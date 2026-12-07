@@ -1,0 +1,391 @@
+//! Offline mail store of Hermod: raw RFC 822 messages as content-addressed blobs plus a SQLite
+//! index.
+//!
+//! Layout of the data directory: `index.sqlite` (WAL mode) and `blobs/ab/cdef…`, named by the
+//! BLAKE3 hash of the raw message. SQLite is the source of truth for flags and sync state.
+//!
+//! The API is synchronous (rusqlite); async callers run it via `spawn_blocking`.
+//!
+//! The full-text index sees exactly the body text the caller passes to [`Store::insert_messages`];
+//! the store does not parse MIME. Callers must never pass decrypted plaintext of encrypted mail.
+
+mod blobs;
+mod migrations;
+mod search;
+
+use blobs::BlobStore;
+use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Everything that can go wrong in the store.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("database error: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("I/O error at {path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("schema migration failed: {0}")]
+    Migration(#[from] rusqlite_migration::Error),
+    #[error("invalid blob hash {0:?}")]
+    InvalidBlobHash(String),
+    #[error("unknown mailbox {0}")]
+    UnknownMailbox(MailboxId),
+    #[error("unknown message {0}")]
+    UnknownMessage(MessageId),
+    #[error("no message with UID {uid} in mailbox {mailbox}")]
+    UnknownUid { mailbox: MailboxId, uid: Uid },
+}
+
+/// Envelope fields of a message, as the caller parsed them from the headers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Envelope {
+    pub subject: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub cc: Option<String>,
+    /// `Date` header as Unix seconds.
+    pub date: Option<i64>,
+    pub message_id: Option<String>,
+    pub in_reply_to: Option<String>,
+    pub references: Option<String>,
+}
+
+/// A message fetched from the server, to be stored.
+#[derive(Debug, Clone)]
+pub struct NewMessage<'a> {
+    pub uid: Uid,
+    pub flags: Flags,
+    /// IMAP INTERNALDATE as Unix seconds; messages are listed newest first by it.
+    pub internal_date: i64,
+    pub envelope: Envelope,
+    /// The raw RFC 822 message.
+    pub raw: &'a [u8],
+    /// Plain body text for the full-text index. Never decrypted plaintext.
+    pub body_text: &'a str,
+}
+
+/// A stored message as listed in a mailbox (without the raw bytes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageSummary {
+    pub id: MessageId,
+    pub uid: Uid,
+    pub flags: Flags,
+    pub internal_date: i64,
+    pub size: u64,
+    pub envelope: Envelope,
+}
+
+/// What the last sync of a mailbox knew about the server state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SyncState {
+    pub uid_validity: Option<UidValidity>,
+    pub highest_modseq: Option<ModSeq>,
+    pub uid_next: Option<Uid>,
+    /// Unix seconds of the last completed sync.
+    pub last_synced_at: Option<i64>,
+}
+
+/// The offline mail store of one data directory.
+pub struct Store {
+    connection: Connection,
+    blobs: BlobStore,
+}
+
+const SUMMARY_COLUMNS: &str = "id, uid, flags, internal_date, size, subject, from_header, \
+     to_header, cc_header, sent_at, message_id_header, in_reply_to, references_header";
+
+impl Store {
+    /// Opens the store in `data_dir` (created if missing) and migrates its schema.
+    pub fn open(data_dir: &Path) -> Result<Self, Error> {
+        let blobs = BlobStore::open(data_dir.join("blobs"))?;
+        let mut connection = Connection::open(data_dir.join("index.sqlite"))?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        connection
+            .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
+        connection.pragma_update(None, "synchronous", "NORMAL")?;
+        connection.pragma_update(None, "foreign_keys", true)?;
+        migrations::migrations().to_latest(&mut connection)?;
+        Ok(Self { connection, blobs })
+    }
+
+    pub fn upsert_account(&self, account: &AccountId) -> Result<(), Error> {
+        self.connection.execute(
+            "INSERT INTO accounts (id) VALUES (?1) ON CONFLICT DO NOTHING",
+            [account.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Creates the mailbox `name` of `account` or updates its delimiter; returns its id.
+    pub fn upsert_mailbox(
+        &self,
+        account: &AccountId,
+        name: &str,
+        delimiter: Option<char>,
+    ) -> Result<MailboxId, Error> {
+        let id = self.connection.query_row(
+            "INSERT INTO mailboxes (account_id, name, delimiter) VALUES (?1, ?2, ?3)
+             ON CONFLICT (account_id, name) DO UPDATE SET delimiter = excluded.delimiter
+             RETURNING id",
+            params![account.to_string(), name, delimiter.map(String::from)],
+            |row| row.get(0),
+        )?;
+        Ok(MailboxId(id))
+    }
+
+    pub fn sync_state(&self, mailbox: MailboxId) -> Result<SyncState, Error> {
+        self.connection
+            .query_row(
+                "SELECT uidvalidity, highestmodseq, uidnext, last_synced_at
+                 FROM mailboxes WHERE id = ?1",
+                [mailbox.0],
+                |row| {
+                    Ok(SyncState {
+                        uid_validity: row.get::<_, Option<u32>>(0)?.map(UidValidity),
+                        highest_modseq: row.get::<_, Option<u64>>(1)?.map(ModSeq),
+                        uid_next: row.get::<_, Option<u32>>(2)?.map(Uid),
+                        last_synced_at: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or(Error::UnknownMailbox(mailbox))
+    }
+
+    pub fn record_sync_state(&self, mailbox: MailboxId, state: &SyncState) -> Result<(), Error> {
+        let updated = self.connection.execute(
+            "UPDATE mailboxes SET uidvalidity = ?2, highestmodseq = ?3, uidnext = ?4,
+             last_synced_at = ?5 WHERE id = ?1",
+            params![
+                mailbox.0,
+                state.uid_validity.map(|validity| validity.0),
+                state.highest_modseq.map(|modseq| modseq.0),
+                state.uid_next.map(|uid| uid.0),
+                state.last_synced_at,
+            ],
+        )?;
+        if updated == 0 {
+            return Err(Error::UnknownMailbox(mailbox));
+        }
+        Ok(())
+    }
+
+    /// The server changed UIDVALIDITY: drops the mailbox's message rows (and their search
+    /// entries), keeps the blobs for re-use and starts its sync state over with `uid_validity`.
+    /// Returns the number of dropped messages.
+    pub fn reset_mailbox(
+        &mut self,
+        mailbox: MailboxId,
+        uid_validity: UidValidity,
+    ) -> Result<usize, Error> {
+        let transaction = self.connection.transaction()?;
+        let updated = transaction.execute(
+            "UPDATE mailboxes SET uidvalidity = ?2, highestmodseq = NULL, uidnext = NULL
+             WHERE id = ?1",
+            params![mailbox.0, uid_validity.0],
+        )?;
+        if updated == 0 {
+            return Err(Error::UnknownMailbox(mailbox));
+        }
+        let dropped =
+            transaction.execute("DELETE FROM messages WHERE mailbox_id = ?1", [mailbox.0])?;
+        transaction.commit()?;
+        Ok(dropped)
+    }
+
+    /// Stores one message; see [`Store::insert_messages`].
+    pub fn insert_message(
+        &mut self,
+        mailbox: MailboxId,
+        message: &NewMessage<'_>,
+    ) -> Result<MessageId, Error> {
+        let ids = self.insert_messages(mailbox, std::slice::from_ref(message))?;
+        Ok(ids[0])
+    }
+
+    /// Stores the messages (blobs first, then all rows in one transaction) and returns their ids
+    /// in order. Idempotent: a UID already stored in the mailbox keeps its row and id.
+    pub fn insert_messages(
+        &mut self,
+        mailbox: MailboxId,
+        messages: &[NewMessage<'_>],
+    ) -> Result<Vec<MessageId>, Error> {
+        let hashes = messages
+            .iter()
+            .map(|message| self.blobs.write(message.raw))
+            .collect::<Result<Vec<_>, _>>()?;
+        let transaction = self.connection.transaction()?;
+        let ids = messages
+            .iter()
+            .zip(&hashes)
+            .map(|(message, hash)| insert_message_row(&transaction, mailbox, message, hash))
+            .collect::<Result<Vec<_>, _>>()?;
+        transaction.commit()?;
+        Ok(ids)
+    }
+
+    pub fn update_flags(&self, mailbox: MailboxId, uid: Uid, flags: &Flags) -> Result<(), Error> {
+        let updated = self.connection.execute(
+            "UPDATE messages SET flags = ?3 WHERE mailbox_id = ?1 AND uid = ?2",
+            params![mailbox.0, uid.0, flags_to_text(flags)],
+        )?;
+        if updated == 0 {
+            return Err(Error::UnknownUid { mailbox, uid });
+        }
+        Ok(())
+    }
+
+    /// One page of a mailbox's messages, newest (by internal date) first.
+    pub fn list_messages(
+        &self,
+        mailbox: MailboxId,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<MessageSummary>, Error> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {SUMMARY_COLUMNS} FROM messages WHERE mailbox_id = ?1
+             ORDER BY internal_date DESC, id DESC LIMIT ?2 OFFSET ?3"
+        ))?;
+        let summaries = statement
+            .query_map(params![mailbox.0, limit, offset], summary_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(summaries)
+    }
+
+    /// The raw RFC 822 bytes of a stored message.
+    pub fn raw_message(&self, message: MessageId) -> Result<Vec<u8>, Error> {
+        let hash: String = self
+            .connection
+            .query_row(
+                "SELECT blob_hash FROM messages WHERE id = ?1",
+                [message.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(Error::UnknownMessage(message))?;
+        self.blobs.read(&hash)
+    }
+
+    /// Full-text search over subject, sender, recipients and body; best matches first. Every
+    /// word of `query` must match (as a prefix); FTS5 syntax in it is taken literally.
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<MessageId>, Error> {
+        let Some(fts_query) = search::fts_query(query) else {
+            return Ok(Vec::new());
+        };
+        let mut statement = self.connection.prepare_cached(
+            "SELECT rowid FROM message_search WHERE message_search MATCH ?1 ORDER BY rank LIMIT ?2",
+        )?;
+        let ids = statement
+            .query_map(params![fts_query, limit], |row| row.get(0).map(MessageId))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ids)
+    }
+
+    /// Deletes blobs no message references any more; returns how many. Must not run while
+    /// another store instance on the same directory inserts messages.
+    pub fn gc_blobs(&self) -> Result<usize, Error> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT DISTINCT blob_hash FROM messages")?;
+        let referenced = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<HashSet<String>, _>>()?;
+        self.blobs.remove_unreferenced(&referenced)
+    }
+}
+
+/// Inserts the row and its search entry unless the UID is already stored; returns the row id.
+fn insert_message_row(
+    transaction: &Transaction<'_>,
+    mailbox: MailboxId,
+    message: &NewMessage<'_>,
+    blob_hash: &str,
+) -> Result<MessageId, Error> {
+    let envelope = &message.envelope;
+    let inserted: Option<i64> = transaction
+        .prepare_cached(
+            "INSERT INTO messages (mailbox_id, uid, blob_hash, flags, internal_date, size, subject,
+             from_header, to_header, cc_header, sent_at, message_id_header, in_reply_to,
+             references_header) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             ON CONFLICT (mailbox_id, uid) DO NOTHING RETURNING id",
+        )?
+        .query_row(
+            params![
+                mailbox.0,
+                message.uid.0,
+                blob_hash,
+                flags_to_text(&message.flags),
+                message.internal_date,
+                message.raw.len(),
+                envelope.subject,
+                envelope.from,
+                envelope.to,
+                envelope.cc,
+                envelope.date,
+                envelope.message_id,
+                envelope.in_reply_to,
+                envelope.references,
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(id) = inserted else {
+        let existing = transaction
+            .prepare_cached("SELECT id FROM messages WHERE mailbox_id = ?1 AND uid = ?2")?
+            .query_row(params![mailbox.0, message.uid.0], |row| row.get(0))?;
+        return Ok(MessageId(existing));
+    };
+    let recipients = [envelope.to.as_deref(), envelope.cc.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    transaction
+        .prepare_cached(
+            "INSERT INTO message_search (rowid, subject, sender, recipients, body)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?
+        .execute(params![
+            id,
+            envelope.subject,
+            envelope.from,
+            recipients,
+            message.body_text
+        ])?;
+    Ok(MessageId(id))
+}
+
+fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<MessageSummary> {
+    Ok(MessageSummary {
+        id: MessageId(row.get(0)?),
+        uid: Uid(row.get(1)?),
+        flags: flags_from_text(&row.get::<_, String>(2)?),
+        internal_date: row.get(3)?,
+        size: row.get(4)?,
+        envelope: Envelope {
+            subject: row.get(5)?,
+            from: row.get(6)?,
+            to: row.get(7)?,
+            cc: row.get(8)?,
+            date: row.get(9)?,
+            message_id: row.get(10)?,
+            in_reply_to: row.get(11)?,
+            references: row.get(12)?,
+        },
+    })
+}
+
+/// Flags are stored space-separated; IMAP flags never contain spaces.
+fn flags_to_text(flags: &Flags) -> String {
+    flags.iter().collect::<Vec<_>>().join(" ")
+}
+
+fn flags_from_text(text: &str) -> Flags {
+    text.split_whitespace().collect()
+}

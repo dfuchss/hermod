@@ -1,0 +1,87 @@
+//! Content-addressed storage of raw RFC 822 messages: `<root>/ab/cdef…` named by the BLAKE3 hash.
+
+use crate::Error;
+use std::collections::HashSet;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+pub(crate) struct BlobStore {
+    root: PathBuf,
+}
+
+impl BlobStore {
+    pub(crate) fn open(root: PathBuf) -> Result<Self, Error> {
+        fs::create_dir_all(&root).map_err(io_error(&root))?;
+        Ok(Self { root })
+    }
+
+    /// Stores `bytes` unless a blob with the same hash exists; returns the hex hash.
+    ///
+    /// Written to a temp file in the target directory, synced, then renamed into place, so a
+    /// blob is either complete or absent (the rename replaces atomically on Windows too).
+    pub(crate) fn write(&self, bytes: &[u8]) -> Result<String, Error> {
+        let hash = blake3::hash(bytes).to_hex().to_string();
+        let (shard_dir, path) = self.locate(&hash)?;
+        if path.exists() {
+            return Ok(hash);
+        }
+        fs::create_dir_all(&shard_dir).map_err(io_error(&shard_dir))?;
+        let mut temp_file =
+            tempfile::NamedTempFile::new_in(&shard_dir).map_err(io_error(&shard_dir))?;
+        temp_file
+            .write_all(bytes)
+            .map_err(io_error(temp_file.path()))?;
+        temp_file
+            .as_file()
+            .sync_all()
+            .map_err(io_error(temp_file.path()))?;
+        temp_file
+            .persist(&path)
+            .map_err(|persist_error| io_error(&path)(persist_error.error))?;
+        Ok(hash)
+    }
+
+    pub(crate) fn read(&self, hash: &str) -> Result<Vec<u8>, Error> {
+        let (_, path) = self.locate(hash)?;
+        fs::read(&path).map_err(io_error(&path))
+    }
+
+    /// Deletes every file under the root that is not a referenced blob (also crash leftovers of
+    /// temp files). Must not run while another store instance writes blobs.
+    pub(crate) fn remove_unreferenced(&self, referenced: &HashSet<String>) -> Result<usize, Error> {
+        let mut removed = 0;
+        for shard in fs::read_dir(&self.root).map_err(io_error(&self.root))? {
+            let shard = shard.map_err(io_error(&self.root))?;
+            if !shard.path().is_dir() {
+                continue;
+            }
+            let shard_name = shard.file_name().to_string_lossy().into_owned();
+            for blob in fs::read_dir(shard.path()).map_err(io_error(&shard.path()))? {
+                let blob = blob.map_err(io_error(&shard.path()))?;
+                let hash = format!("{shard_name}{}", blob.file_name().to_string_lossy());
+                if !referenced.contains(&hash) {
+                    fs::remove_file(blob.path()).map_err(io_error(&blob.path()))?;
+                    removed += 1;
+                }
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Shard directory and file path of a blob.
+    fn locate(&self, hash: &str) -> Result<(PathBuf, PathBuf), Error> {
+        let (shard, rest) = hash
+            .split_at_checked(2)
+            .filter(|_| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .ok_or_else(|| Error::InvalidBlobHash(hash.to_owned()))?;
+        let shard_dir = self.root.join(shard);
+        let path = shard_dir.join(rest);
+        Ok((shard_dir, path))
+    }
+}
+
+fn io_error(path: &Path) -> impl FnOnce(io::Error) -> Error {
+    let path = path.to_owned();
+    move |source| Error::Io { path, source }
+}

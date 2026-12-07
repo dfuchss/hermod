@@ -1,0 +1,267 @@
+use hermod_core::{AccountId, Flags, MailboxId, ModSeq, Uid, UidValidity};
+use hermod_store::{Envelope, NewMessage, Store, SyncState};
+use std::path::Path;
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+
+fn open_with_inbox() -> (TempDir, Store, MailboxId) {
+    let data_dir = TempDir::new().expect("temp dir");
+    let store = Store::open(data_dir.path()).expect("open store");
+    let account = AccountId::new("private").expect("account id");
+    store.upsert_account(&account).expect("upsert account");
+    let inbox = store
+        .upsert_mailbox(&account, "INBOX", Some('/'))
+        .expect("upsert mailbox");
+    (data_dir, store, inbox)
+}
+
+fn message<'a>(uid: u32, subject: &str, raw: &'a [u8], body_text: &'a str) -> NewMessage<'a> {
+    NewMessage {
+        uid: Uid(uid),
+        flags: Flags::default(),
+        internal_date: 1_700_000_000 + i64::from(uid),
+        envelope: Envelope {
+            subject: Some(subject.to_owned()),
+            from: Some("Alice <alice@example.org>".to_owned()),
+            to: Some("bob@example.org".to_owned()),
+            message_id: Some(format!("<{uid}@example.org>")),
+            ..Envelope::default()
+        },
+        raw,
+        body_text,
+    }
+}
+
+fn blob_count(data_dir: &Path) -> usize {
+    std::fs::read_dir(data_dir.join("blobs"))
+        .expect("blob dir")
+        .map(|shard| {
+            let shard = shard.expect("shard entry").path();
+            std::fs::read_dir(shard).expect("shard dir").count()
+        })
+        .sum()
+}
+
+#[test]
+fn message_round_trips() {
+    let (_data_dir, mut store, inbox) = open_with_inbox();
+    let mut new_message = message(7, "Hello", b"Subject: Hello\r\n\r\nHi Bob", "Hi Bob");
+    new_message.flags = ["\\Seen", "$Forwarded"].into_iter().collect();
+    let id = store.insert_message(inbox, &new_message).unwrap();
+
+    assert_eq!(store.raw_message(id).unwrap(), new_message.raw);
+    let listed = store.list_messages(inbox, 0, 10).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, id);
+    assert_eq!(listed[0].uid, Uid(7));
+    assert_eq!(listed[0].flags, new_message.flags);
+    assert_eq!(listed[0].size, new_message.raw.len() as u64);
+    assert_eq!(listed[0].envelope, new_message.envelope);
+
+    let flagged: Flags = ["\\Flagged"].into_iter().collect();
+    store.update_flags(inbox, Uid(7), &flagged).unwrap();
+    assert_eq!(store.list_messages(inbox, 0, 10).unwrap()[0].flags, flagged);
+}
+
+#[test]
+fn messages_are_listed_newest_first_in_pages() {
+    let (_data_dir, mut store, inbox) = open_with_inbox();
+    let messages: Vec<_> = (1..=5)
+        .map(|uid| message(uid, "page", b"raw", ""))
+        .collect();
+    store.insert_messages(inbox, &messages).unwrap();
+
+    let uids =
+        |page: Vec<hermod_store::MessageSummary>| page.iter().map(|m| m.uid.0).collect::<Vec<_>>();
+    assert_eq!(uids(store.list_messages(inbox, 0, 2).unwrap()), [5, 4]);
+    assert_eq!(uids(store.list_messages(inbox, 2, 2).unwrap()), [3, 2]);
+    assert_eq!(uids(store.list_messages(inbox, 4, 2).unwrap()), [1]);
+}
+
+#[test]
+fn inserting_the_same_uid_twice_is_idempotent() {
+    let (data_dir, mut store, inbox) = open_with_inbox();
+    let first = store
+        .insert_message(inbox, &message(1, "Once", b"raw", "body"))
+        .unwrap();
+    let second = store
+        .insert_message(inbox, &message(1, "Once", b"raw", "body"))
+        .unwrap();
+
+    assert_eq!(first, second);
+    assert_eq!(store.list_messages(inbox, 0, 10).unwrap().len(), 1);
+    assert_eq!(store.search("once", 10).unwrap(), [first]);
+    assert_eq!(blob_count(data_dir.path()), 1);
+}
+
+#[test]
+fn uidvalidity_reset_keeps_blobs_until_gc() {
+    let (data_dir, mut store, inbox) = open_with_inbox();
+    let id = store
+        .insert_message(inbox, &message(1, "Old", b"old raw", "old"))
+        .unwrap();
+    store
+        .insert_message(inbox, &message(2, "Kept", b"kept raw", "kept"))
+        .unwrap();
+    store
+        .record_sync_state(
+            inbox,
+            &SyncState {
+                uid_validity: Some(UidValidity(1)),
+                highest_modseq: Some(ModSeq(99)),
+                uid_next: Some(Uid(3)),
+                last_synced_at: Some(1_700_000_000),
+            },
+        )
+        .unwrap();
+
+    assert_eq!(store.reset_mailbox(inbox, UidValidity(2)).unwrap(), 2);
+    assert_eq!(store.list_messages(inbox, 0, 10).unwrap(), Vec::new());
+    assert_eq!(store.search("old", 10).unwrap(), Vec::new());
+    assert!(store.raw_message(id).is_err());
+    let state = store.sync_state(inbox).unwrap();
+    assert_eq!(state.uid_validity, Some(UidValidity(2)));
+    assert_eq!((state.highest_modseq, state.uid_next), (None, None));
+    assert_eq!(blob_count(data_dir.path()), 2);
+
+    // The server re-sends one of them under a new UID: its blob is re-used, the other is orphaned.
+    store
+        .insert_message(inbox, &message(10, "Kept", b"kept raw", "kept"))
+        .unwrap();
+    assert_eq!(store.gc_blobs().unwrap(), 1);
+    assert_eq!(blob_count(data_dir.path()), 1);
+    let kept = store.list_messages(inbox, 0, 10).unwrap()[0].id;
+    assert_eq!(store.raw_message(kept).unwrap(), b"kept raw");
+}
+
+#[test]
+fn schema_is_created_fresh_and_kept_on_reopen() {
+    let data_dir = TempDir::new().unwrap();
+    let account = AccountId::new("work").unwrap();
+    let inbox = {
+        let store = Store::open(data_dir.path()).unwrap();
+        store.upsert_account(&account).unwrap();
+        store.upsert_mailbox(&account, "INBOX", None).unwrap()
+    };
+    let reopened = Store::open(data_dir.path()).unwrap();
+    assert_eq!(
+        reopened.upsert_mailbox(&account, "INBOX", None).unwrap(),
+        inbox
+    );
+
+    let connection = rusqlite::Connection::open(data_dir.path().join("index.sqlite")).unwrap();
+    let version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 1);
+    let journal_mode: String = connection
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .unwrap();
+    assert_eq!(journal_mode, "wal");
+    for table in [
+        "accounts",
+        "mailboxes",
+        "messages",
+        "message_search",
+        "op_queue",
+    ] {
+        let count: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1, "table {table} missing");
+    }
+}
+
+#[test]
+fn search_takes_special_characters_literally() {
+    let (_data_dir, mut store, inbox) = open_with_inbox();
+    let id = store
+        .insert_message(
+            inbox,
+            &message(
+                1,
+                "Quarterly report",
+                b"raw",
+                "numbers: c++ \"draft\" NEAR end",
+            ),
+        )
+        .unwrap();
+
+    assert_eq!(store.search("quart", 10).unwrap(), [id]);
+    assert_eq!(store.search("alice", 10).unwrap(), [id]);
+    assert_eq!(store.search("REPORT draft", 10).unwrap(), [id]);
+    assert_eq!(store.search("report missing", 10).unwrap(), Vec::new());
+    for query in [
+        "\"",
+        "\"draft",
+        "c++",
+        "*",
+        "-report",
+        "report OR",
+        "AND",
+        "NEAR(a b)",
+        "subject:report",
+        "^report",
+        "a'b",
+        "(",
+        "{x}",
+        "",
+        "   ",
+        "über-straße",
+        "\0",
+    ] {
+        assert!(store.search(query, 10).is_ok(), "query {query:?} failed");
+    }
+}
+
+// Slow (one synced blob file per message): run with `cargo test --release -- --ignored`.
+#[test]
+#[ignore = "inserts 10k messages, takes ~40 s"]
+fn search_in_10k_messages_is_fast() {
+    let (_data_dir, mut store, inbox) = open_with_inbox();
+    let words = [
+        "invoice", "meeting", "holiday", "project", "release", "budget", "travel",
+    ];
+    let raws: Vec<String> = (0..10_000)
+        .map(|n| format!("Subject: Message {n}\r\n\r\nBody {n}"))
+        .collect();
+    let bodies: Vec<String> = (0..10_000)
+        .map(|n| {
+            format!(
+                "{} notes about the {} with number {n}",
+                words[n % 7],
+                words[(n / 7) % 7]
+            )
+        })
+        .collect();
+    let messages: Vec<NewMessage<'_>> = (0..10_000)
+        .map(|n| {
+            let subject = format!("{} update {n}", words[(n / 3) % 7]);
+            message(
+                u32::try_from(n).unwrap() + 1,
+                &subject,
+                raws[n].as_bytes(),
+                &bodies[n],
+            )
+        })
+        .collect();
+    let insert_started = Instant::now();
+    for chunk in messages.chunks(500) {
+        store.insert_messages(inbox, chunk).unwrap();
+    }
+    println!("inserted 10k messages in {:?}", insert_started.elapsed());
+
+    let search_started = Instant::now();
+    let hits = store.search("invoice meet", 50).unwrap();
+    let elapsed = search_started.elapsed();
+    println!("searched 10k messages in {elapsed:?}");
+    assert_eq!(hits.len(), 50);
+    assert!(
+        elapsed < Duration::from_millis(100),
+        "search took {elapsed:?}"
+    );
+}

@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/protocol",
     "crates/core",
+    "crates/store",
     "app/src-tauri",
     "app/ui",
 ]
@@ -10,6 +11,7 @@ members = [
 default-members = [
     "crates/protocol",
     "crates/core",
+    "crates/store",
     "app/src-tauri",
 ]
 
@@ -25,18 +27,22 @@ description = "A personal mail client built with Rust and Tauri"
 [workspace.dependencies]
 hermod-protocol = { path = "crates/protocol" }
 hermod-core = { path = "crates/core" }
+hermod-store = { path = "crates/store" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tauri = "=2.12.5"
 tauri-build = "2.7"
+async-channel = "2"
 futures-util = "0.3"
 rustls-platform-verifier = "0.7"
 tokio = "1"
 tokio-rustls = "0.26"
-rusqlite = { version = "0.43", features = ["bundled"] }
+utf7-imap = "0.3"
+rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
 blake3 = "1"
 tempfile = "3"
+rusqlite_migration = "2.9"
 
 # Smaller release binaries; panic stays unwind.
 [profile.release]
