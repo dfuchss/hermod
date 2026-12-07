@@ -1,0 +1,254 @@
+//! Turns parsed server responses (imap-proto) into the domain types.
+
+use crate::types::{
+    FlagFetch, MailboxInfo, MailboxStatus, MessageFlags, ModSeq, RawMessage, SpecialUse, Uid,
+    UidValidity,
+};
+use async_imap::imap_proto::{
+    AttributeValue, Capability, MailboxDatum, NameAttribute, Response, ResponseCode, Status,
+};
+use async_imap::types::Name;
+use std::ops::RangeInclusive;
+
+/// Records one response of an EXAMINE into the mailbox status.
+pub(crate) fn apply_to_mailbox_status(status: &mut MailboxStatus, response: &Response<'_>) {
+    match response {
+        Response::MailboxData(MailboxDatum::Exists(count)) => status.message_count = *count,
+        Response::Data {
+            status: Status::Ok,
+            outcome,
+        } => match outcome.code {
+            Some(ResponseCode::UidValidity(validity)) => {
+                status.uid_validity = Some(UidValidity(validity));
+            }
+            Some(ResponseCode::UidNext(next)) => status.uid_next = Some(Uid(next)),
+            Some(ResponseCode::HighestModSeq(modseq)) => {
+                status.highest_modseq = Some(ModSeq(modseq));
+            }
+            _ => {}
+        },
+        Response::Vanished { uids, .. } => status.vanished.extend(uid_ranges(uids)),
+        Response::Fetch(_, attributes) => status.changed.extend(message_flags(attributes)),
+        _ => {}
+    }
+}
+
+/// Records one response of a flag fetch.
+pub(crate) fn apply_to_flag_fetch(flag_fetch: &mut FlagFetch, response: &Response<'_>) {
+    match response {
+        Response::Fetch(_, attributes) => flag_fetch.messages.extend(message_flags(attributes)),
+        Response::Vanished { uids, .. } => flag_fetch.vanished.extend(uid_ranges(uids)),
+        _ => {}
+    }
+}
+
+/// The raw message in a `FETCH (UID BODY[])` response; None for other responses.
+pub(crate) fn raw_message(response: &Response<'_>) -> Option<RawMessage> {
+    let Response::Fetch(_, attributes) = response else {
+        return None;
+    };
+    let uid = fetched_uid(attributes)?;
+    let bytes = attributes.iter().find_map(|attribute| match attribute {
+        AttributeValue::BodySection {
+            section: None,
+            data: Some(data),
+            ..
+        }
+        | AttributeValue::Rfc822(Some(data)) => Some(data.to_vec()),
+        _ => None,
+    })?;
+    Some(RawMessage { uid, bytes })
+}
+
+/// The capability names in a `CAPABILITY` response.
+pub(crate) fn capability_names(response: &Response<'_>) -> Vec<String> {
+    let Response::Capabilities(capabilities) = response else {
+        return Vec::new();
+    };
+    capabilities
+        .iter()
+        .map(|capability| match capability {
+            Capability::Imap4rev1 => "IMAP4REV1".to_owned(),
+            Capability::Auth(mechanism) => format!("AUTH={mechanism}"),
+            Capability::Atom(name) => name.to_string(),
+        })
+        .collect()
+}
+
+/// A LIST entry as mailbox info.
+pub(crate) fn mailbox_info(name: &Name) -> MailboxInfo {
+    mailbox_info_from_parts(name.name(), name.delimiter(), name.attributes())
+}
+
+fn mailbox_info_from_parts(
+    name: &str,
+    delimiter: Option<&str>,
+    attributes: &[NameAttribute<'_>],
+) -> MailboxInfo {
+    let selectable = !attributes.iter().any(|attribute| match attribute {
+        NameAttribute::NoSelect => true,
+        NameAttribute::Extension(extension) => extension.eq_ignore_ascii_case("\\NonExistent"),
+        _ => false,
+    });
+    let special_use = attributes.iter().find_map(|attribute| match attribute {
+        NameAttribute::All => Some(SpecialUse::All),
+        NameAttribute::Archive => Some(SpecialUse::Archive),
+        NameAttribute::Drafts => Some(SpecialUse::Drafts),
+        NameAttribute::Flagged => Some(SpecialUse::Flagged),
+        NameAttribute::Junk => Some(SpecialUse::Junk),
+        NameAttribute::Sent => Some(SpecialUse::Sent),
+        NameAttribute::Trash => Some(SpecialUse::Trash),
+        _ => None,
+    });
+    MailboxInfo {
+        name: name.to_owned(),
+        display_name: utf7_imap::decode_utf7_imap(name.to_owned()),
+        delimiter: delimiter.map(ToOwned::to_owned),
+        selectable,
+        special_use,
+    }
+}
+
+/// UID, flags and modseq of a FETCH response; None if it carries no UID or no flags
+/// (e.g. an unsolicited FETCH of something else).
+fn message_flags(attributes: &[AttributeValue<'_>]) -> Option<MessageFlags> {
+    let uid = fetched_uid(attributes)?;
+    let flags = attributes.iter().find_map(|attribute| match attribute {
+        AttributeValue::Flags(flags) => Some(flags.iter().map(ToString::to_string).collect()),
+        _ => None,
+    })?;
+    let modseq = attributes.iter().find_map(|attribute| match attribute {
+        AttributeValue::ModSeq(modseq) => Some(ModSeq(*modseq)),
+        _ => None,
+    });
+    Some(MessageFlags { uid, flags, modseq })
+}
+
+fn fetched_uid(attributes: &[AttributeValue<'_>]) -> Option<Uid> {
+    attributes.iter().find_map(|attribute| match attribute {
+        AttributeValue::Uid(uid) => Some(Uid(*uid)),
+        _ => None,
+    })
+}
+
+fn uid_ranges(ranges: &[RangeInclusive<u32>]) -> impl Iterator<Item = RangeInclusive<Uid>> + '_ {
+    ranges
+        .iter()
+        .map(|range| Uid(*range.start())..=Uid(*range.end()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Flags;
+
+    fn parse(line: &[u8]) -> Response<'_> {
+        Response::parse(line).unwrap().1
+    }
+
+    #[test]
+    fn mailbox_status_from_qresync_examine() {
+        let lines: [&[u8]; 6] = [
+            b"* 3 EXISTS\r\n",
+            b"* OK [UIDVALIDITY 67890007] UIDs valid\r\n",
+            b"* OK [UIDNEXT 600] Predicted next UID\r\n",
+            b"* OK [HIGHESTMODSEQ 90060115205545359] Highest\r\n",
+            b"* VANISHED (EARLIER) 41,43:116\r\n",
+            b"* 2 FETCH (UID 50 FLAGS (\\Seen $Forwarded) MODSEQ (90060115194045000))\r\n",
+        ];
+        let mut status = MailboxStatus::default();
+        for line in lines {
+            apply_to_mailbox_status(&mut status, &parse(line));
+        }
+        assert_eq!(
+            status,
+            MailboxStatus {
+                uid_validity: Some(UidValidity(67_890_007)),
+                uid_next: Some(Uid(600)),
+                highest_modseq: Some(ModSeq(90_060_115_205_545_359)),
+                message_count: 3,
+                vanished: vec![Uid(41)..=Uid(41), Uid(43)..=Uid(116)],
+                changed: vec![MessageFlags {
+                    uid: Uid(50),
+                    flags: ["\\Seen", "$Forwarded"].into_iter().collect(),
+                    modseq: Some(ModSeq(90_060_115_194_045_000)),
+                }],
+            }
+        );
+    }
+
+    #[test]
+    fn flag_fetch_without_modseq() {
+        let mut flag_fetch = FlagFetch::default();
+        apply_to_flag_fetch(&mut flag_fetch, &parse(b"* 1 FETCH (UID 7 FLAGS ())\r\n"));
+        apply_to_flag_fetch(&mut flag_fetch, &parse(b"* 4 EXISTS\r\n"));
+        assert_eq!(
+            flag_fetch.messages,
+            [MessageFlags {
+                uid: Uid(7),
+                flags: Flags::default(),
+                modseq: None,
+            }]
+        );
+        assert_eq!(flag_fetch.vanished, Vec::new());
+    }
+
+    #[test]
+    fn fetch_without_uid_is_ignored() {
+        let mut flag_fetch = FlagFetch::default();
+        apply_to_flag_fetch(&mut flag_fetch, &parse(b"* 1 FETCH (FLAGS (\\Seen))\r\n"));
+        assert_eq!(flag_fetch.messages, Vec::new());
+    }
+
+    #[test]
+    fn raw_message_from_body_fetch() {
+        let response = parse(b"* 1 FETCH (UID 9 BODY[] {11}\r\nSubject: x\n)\r\n");
+        assert_eq!(
+            raw_message(&response),
+            Some(RawMessage {
+                uid: Uid(9),
+                bytes: b"Subject: x\n".to_vec(),
+            })
+        );
+    }
+
+    #[test]
+    fn mailbox_info_decodes_name_and_attributes() {
+        let attributes = [
+            NameAttribute::Drafts,
+            NameAttribute::Extension("\\HasNoChildren".into()),
+        ];
+        let info = mailbox_info_from_parts("Entw&APw-rfe", Some("/"), &attributes);
+        assert_eq!(
+            info,
+            MailboxInfo {
+                name: "Entw&APw-rfe".to_owned(),
+                display_name: "Entwürfe".to_owned(),
+                delimiter: Some("/".to_owned()),
+                selectable: true,
+                special_use: Some(SpecialUse::Drafts),
+            }
+        );
+    }
+
+    #[test]
+    fn noselect_and_nonexistent_are_not_selectable() {
+        let noselect = mailbox_info_from_parts("a", None, &[NameAttribute::NoSelect]);
+        let nonexistent = mailbox_info_from_parts(
+            "b",
+            None,
+            &[NameAttribute::Extension("\\NonExistent".into())],
+        );
+        assert!(!noselect.selectable);
+        assert!(!nonexistent.selectable);
+    }
+
+    #[test]
+    fn capability_names_are_listed() {
+        let response = parse(b"* CAPABILITY IMAP4rev1 AUTH=PLAIN IDLE QRESYNC\r\n");
+        let capabilities = crate::ServerCapabilities::new(capability_names(&response));
+        assert!(capabilities.has("imap4rev1"));
+        assert!(capabilities.has("AUTH=PLAIN"));
+        assert!(capabilities.has("QRESYNC"));
+    }
+}

@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/protocol",
     "crates/core",
+    "crates/imap",
     "crates/store",
     "app/src-tauri",
     "app/ui",
@@ -11,6 +12,7 @@ members = [
 default-members = [
     "crates/protocol",
     "crates/core",
+    "crates/imap",
     "crates/store",
     "app/src-tauri",
 ]
@@ -27,12 +29,14 @@ description = "A personal mail client built with Rust and Tauri"
 [workspace.dependencies]
 hermod-protocol = { path = "crates/protocol" }
 hermod-core = { path = "crates/core" }
+hermod-imap = { path = "crates/imap" }
 hermod-store = { path = "crates/store" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tauri = "=2.12.5"
 tauri-build = "2.7"
+async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 async-channel = "2"
 futures-util = "0.3"
 rustls-platform-verifier = "0.7"

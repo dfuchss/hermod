@@ -1,0 +1,31 @@
+[package]
+name = "hermod-imap"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description.workspace = true
+
+[features]
+# Integration tests against a real IMAP server (env HERMOD_IT_IMAP_*); run with
+# `cargo test -p hermod-imap --features it -- --ignored`.
+it = []
+
+[dependencies]
+async-channel.workspace = true
+async-imap.workspace = true
+futures-util.workspace = true
+hermod-core.workspace = true
+rustls-platform-verifier.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "time"] }
+tokio-rustls.workspace = true
+utf7-imap.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

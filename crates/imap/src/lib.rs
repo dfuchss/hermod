@@ -1,0 +1,24 @@
+//! IMAP access for Hermod's sync engine.
+//!
+//! The engine talks to the narrow [`ImapSession`] trait; [`AsyncImapSession`] implements it
+//! on top of async-imap (tokio), [`connect`] opens one over TLS or STARTTLS.
+
+mod capabilities;
+mod commands;
+mod connect;
+mod error;
+mod responses;
+mod session;
+mod tls;
+mod types;
+mod uid_set;
+
+pub use capabilities::{AuthMethod, ChangeDetection, ServerCapabilities};
+pub use connect::{Security, ServerAddress, TlsImapSession, connect};
+pub use error::{ImapError, Result};
+pub use session::{AsyncImapSession, Credentials, Greeting, ImapSession, Transport};
+pub use types::{
+    FlagFetch, Flags, IdleOutcome, KnownMailboxState, MailboxInfo, MailboxStatus, MessageFlags,
+    ModSeq, RawMessage, SpecialUse, Uid, UidValidity,
+};
+pub use uid_set::UidSet;

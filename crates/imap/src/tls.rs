@@ -1,0 +1,26 @@
+//! TLS connection setup: rustls with the operating system's certificate verifier.
+
+use crate::error::{ImapError, Result};
+use rustls_platform_verifier::ConfigVerifierExt;
+use std::sync::Arc;
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
+use tokio_rustls::rustls::ClientConfig;
+use tokio_rustls::rustls::pki_types::ServerName;
+
+/// Opens a TCP connection to `host:port`.
+pub(crate) async fn connect_tcp(host: &str, port: u16) -> Result<TcpStream> {
+    Ok(TcpStream::connect((host, port)).await?)
+}
+
+/// Runs the TLS handshake over `tcp`, verifying the certificate for `host` with the platform
+/// verifier (system trust store, revocation where the OS supports it).
+pub(crate) async fn upgrade_to_tls(tcp: TcpStream, host: &str) -> Result<TlsStream<TcpStream>> {
+    let config = ClientConfig::with_platform_verifier()
+        .map_err(|error| ImapError::Tls(error.to_string()))?;
+    let server_name = ServerName::try_from(host.to_owned())
+        .map_err(|_| ImapError::InvalidServerName(host.to_owned()))?;
+    let connector = TlsConnector::from(Arc::new(config));
+    Ok(connector.connect(server_name, tcp).await?)
+}

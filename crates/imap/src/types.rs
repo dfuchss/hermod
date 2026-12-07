@@ -1,0 +1,85 @@
+//! Domain types the IMAP session hands to the sync engine.
+//!
+//! The shared mail types (UID, UIDVALIDITY, modseq, flags) come from `hermod-core`.
+
+pub use hermod_core::{Flags, ModSeq, Uid, UidValidity};
+use std::ops::RangeInclusive;
+
+/// Special use of a mailbox (RFC 6154), as announced by LIST.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SpecialUse {
+    All,
+    Archive,
+    Drafts,
+    Flagged,
+    Junk,
+    Sent,
+    Trash,
+}
+
+/// A mailbox as reported by LIST.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailboxInfo {
+    /// Name as the server sent it (modified UTF-7); pass it back unchanged to select.
+    pub name: String,
+    /// The name decoded from modified UTF-7 for display, e.g. `Entwürfe`.
+    pub display_name: String,
+    pub delimiter: Option<String>,
+    /// False for `\Noselect` / `\NonExistent` entries, which only structure the hierarchy.
+    pub selectable: bool,
+    pub special_use: Option<SpecialUse>,
+}
+
+/// What the client remembers about a mailbox from the last sync; enables QRESYNC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KnownMailboxState {
+    pub uid_validity: UidValidity,
+    pub highest_modseq: ModSeq,
+}
+
+/// Flags (and the modification sequence, if CONDSTORE is active) of one message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageFlags {
+    pub uid: Uid,
+    pub flags: Flags,
+    pub modseq: Option<ModSeq>,
+}
+
+/// State of a mailbox after EXAMINE, plus the changes QRESYNC reported on the way.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MailboxStatus {
+    pub uid_validity: Option<UidValidity>,
+    pub uid_next: Option<Uid>,
+    /// None if the server does not support CONDSTORE or reported `NOMODSEQ`.
+    pub highest_modseq: Option<ModSeq>,
+    pub message_count: u32,
+    /// UID ranges expunged since the known state (QRESYNC only). The server may include UIDs
+    /// the client never saw, so intersect with the known UIDs instead of expanding the ranges.
+    pub vanished: Vec<RangeInclusive<Uid>>,
+    /// Messages whose flags changed since the known state (QRESYNC only).
+    pub changed: Vec<MessageFlags>,
+}
+
+/// Result of a flag fetch: the messages, and with QRESYNC the UIDs expunged meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FlagFetch {
+    pub messages: Vec<MessageFlags>,
+    /// See [`MailboxStatus::vanished`].
+    pub vanished: Vec<RangeInclusive<Uid>>,
+}
+
+/// The complete RFC 822 bytes of one message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawMessage {
+    pub uid: Uid,
+    pub bytes: Vec<u8>,
+}
+
+/// Why an IDLE wait ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdleOutcome {
+    /// The server reported a change in the selected mailbox.
+    Changed,
+    /// Nothing happened within the timeout; the caller should re-IDLE (RFC 2177: < 29 min).
+    TimedOut,
+}

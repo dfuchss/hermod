@@ -1,0 +1,178 @@
+//! Runs `AsyncImapSession` against a scripted server over an in-memory pipe.
+
+use hermod_imap::{
+    AsyncImapSession, ChangeDetection, Credentials, FlagFetch, Greeting, IdleOutcome, ImapSession,
+    KnownMailboxState, MessageFlags, ModSeq, RawMessage, Uid, UidSet, UidValidity,
+};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+
+/// Each step: the exact line the client must send, and the server's answer.
+const QRESYNC_SCRIPT: &[(&str, &str)] = &[
+    (
+        "A0001 CAPABILITY",
+        "* CAPABILITY IMAP4rev1 AUTH=PLAIN\r\nA0001 OK done\r\n",
+    ),
+    ("A0002 AUTHENTICATE PLAIN", "+ \r\n"),
+    // base64("\0me\0secret")
+    ("AG1lAHNlY3JldA==", "A0002 OK logged in\r\n"),
+    (
+        "A0003 CAPABILITY",
+        "* CAPABILITY IMAP4rev1 IDLE CONDSTORE QRESYNC ENABLE\r\nA0003 OK done\r\n",
+    ),
+    (
+        "A0004 ENABLE QRESYNC",
+        "* ENABLED QRESYNC\r\nA0004 OK enabled\r\n",
+    ),
+    (
+        r#"A0005 EXAMINE "INBOX" (QRESYNC (67890007 90060115194045000))"#,
+        "* 3 EXISTS\r\n\
+         * OK [UIDVALIDITY 67890007] UIDs valid\r\n\
+         * OK [UIDNEXT 600] Predicted next UID\r\n\
+         * OK [HIGHESTMODSEQ 90060115205545359] Highest\r\n\
+         * VANISHED (EARLIER) 41,43:116\r\n\
+         * 2 FETCH (UID 50 FLAGS (\\Seen) MODSEQ (90060115205545359))\r\n\
+         A0005 OK [READ-ONLY] EXAMINE completed\r\n",
+    ),
+    (
+        "A0006 UID FETCH 1:* (UID FLAGS MODSEQ) (CHANGEDSINCE 90060115205545359 VANISHED)",
+        "* VANISHED (EARLIER) 300\r\n\
+         * 1 FETCH (UID 7 FLAGS (\\Flagged) MODSEQ (90060115205545400))\r\n\
+         A0006 OK Fetch completed\r\n",
+    ),
+    (
+        "A0007 UID FETCH 7 (UID BODY.PEEK[])",
+        "* 1 FETCH (UID 7 BODY[] {11}\r\nSubject: x\n)\r\nA0007 OK Fetch completed\r\n",
+    ),
+    ("A0008 LOGOUT", "* BYE bye\r\nA0008 OK logged out\r\n"),
+];
+
+/// A server without CONDSTORE: LOGIN, plain EXAMINE, full flag fetch, one IDLE round.
+const PLAIN_SCRIPT: &[(&str, &str)] = &[
+    (
+        "A0001 CAPABILITY",
+        "* CAPABILITY IMAP4rev1 IDLE\r\nA0001 OK done\r\n",
+    ),
+    (r#"A0002 LOGIN "me" "secret""#, "A0002 OK logged in\r\n"),
+    (
+        "A0003 CAPABILITY",
+        "* CAPABILITY IMAP4rev1 IDLE\r\nA0003 OK done\r\n",
+    ),
+    (
+        r#"A0004 EXAMINE "INBOX""#,
+        "* 1 EXISTS\r\n* OK [UIDVALIDITY 5] UIDs valid\r\nA0004 OK [READ-ONLY] done\r\n",
+    ),
+    (
+        "A0005 UID FETCH 1:* (UID FLAGS)",
+        "* 1 FETCH (UID 3 FLAGS (\\Seen))\r\nA0005 OK done\r\n",
+    ),
+    ("A0006 IDLE", "+ idling\r\n* 2 EXISTS\r\n"),
+    ("DONE", "A0006 OK idle done\r\n"),
+];
+
+fn credentials() -> Credentials {
+    Credentials {
+        username: "me".to_owned(),
+        password: "secret".to_owned(),
+    }
+}
+
+async fn run_scripted_server(
+    stream: DuplexStream,
+    script: &'static [(&'static str, &'static str)],
+) {
+    let (reader, mut writer) = tokio::io::split(stream);
+    let mut lines = BufReader::new(reader).lines();
+    writer
+        .write_all(b"* OK scripted server ready\r\n")
+        .await
+        .expect("write greeting");
+    for (expected_line, answer) in script {
+        let line = lines
+            .next_line()
+            .await
+            .expect("read command")
+            .expect("client closed early");
+        assert_eq!(&line, expected_line);
+        writer
+            .write_all(answer.as_bytes())
+            .await
+            .expect("write answer");
+    }
+}
+
+#[tokio::test]
+async fn qresync_examine_fetch_and_logout() {
+    let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn(run_scripted_server(server_stream, QRESYNC_SCRIPT));
+    let mut session = AsyncImapSession::login(client_stream, &credentials(), Greeting::Pending)
+        .await
+        .unwrap();
+    assert_eq!(session.change_detection(), ChangeDetection::QuickResync);
+
+    let known_state = KnownMailboxState {
+        uid_validity: UidValidity(67_890_007),
+        highest_modseq: ModSeq(90_060_115_194_045_000),
+    };
+    let status = session.examine("INBOX", Some(known_state)).await.unwrap();
+    assert_eq!(status.uid_validity, Some(UidValidity(67_890_007)));
+    assert_eq!(status.uid_next, Some(Uid(600)));
+    assert_eq!(status.message_count, 3);
+    assert_eq!(status.vanished, [Uid(41)..=Uid(41), Uid(43)..=Uid(116)]);
+    assert_eq!(status.changed.len(), 1);
+    let highest_modseq = status.highest_modseq.unwrap();
+
+    let flag_fetch = session
+        .fetch_flags(&UidSet::all(), Some(highest_modseq))
+        .await
+        .unwrap();
+    assert_eq!(
+        flag_fetch,
+        FlagFetch {
+            messages: vec![MessageFlags {
+                uid: Uid(7),
+                flags: ["\\Flagged"].into_iter().collect(),
+                modseq: Some(ModSeq(90_060_115_205_545_400)),
+            }],
+            vanished: vec![Uid(300)..=Uid(300)],
+        }
+    );
+
+    let uids = UidSet::from_uids(&[Uid(7)]).unwrap();
+    let messages = session.fetch_raw(&uids).await.unwrap();
+    assert_eq!(
+        messages,
+        [RawMessage {
+            uid: Uid(7),
+            bytes: b"Subject: x\n".to_vec(),
+        }]
+    );
+
+    session.logout().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn plain_server_examine_fetch_and_idle() {
+    let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn(run_scripted_server(server_stream, PLAIN_SCRIPT));
+    let mut session = AsyncImapSession::login(client_stream, &credentials(), Greeting::Pending)
+        .await
+        .unwrap();
+    assert_eq!(session.change_detection(), ChangeDetection::UidAndFlagDiff);
+
+    let status = session.examine("INBOX", None).await.unwrap();
+    assert_eq!(status.uid_validity, Some(UidValidity(5)));
+    assert_eq!(status.highest_modseq, None);
+
+    // CHANGEDSINCE is dropped without CONDSTORE, so all flags come back.
+    let flag_fetch = session
+        .fetch_flags(&UidSet::all(), Some(ModSeq(1)))
+        .await
+        .unwrap();
+    assert_eq!(flag_fetch.messages[0].uid, Uid(3));
+
+    let outcome = session.idle(Duration::from_secs(5)).await.unwrap();
+    assert_eq!(outcome, IdleOutcome::Changed);
+    server.await.unwrap();
+}
