@@ -1,0 +1,5 @@
+/target/
+**/target/
+.DS_Store
+app/ui/dist/
+app/src-tauri/gen/

@@ -1,0 +1,72 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/protocol",
+    "crates/core",
+    "app/src-tauri",
+    "app/ui",
+]
+# app/ui is a wasm crate built by Trunk; keep it out of plain `cargo build/test`.
+default-members = [
+    "crates/protocol",
+    "crates/core",
+    "app/src-tauri",
+]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.98"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/dfuchss/hermod"
+authors = ["Dominik Fuchß"]
+description = "A personal mail client built with Rust and Tauri"
+
+[workspace.dependencies]
+hermod-protocol = { path = "crates/protocol" }
+hermod-core = { path = "crates/core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tauri = "=2.12.5"
+tauri-build = "2.7"
+futures-util = "0.3"
+rustls-platform-verifier = "0.7"
+tokio = "1"
+tokio-rustls = "0.26"
+rusqlite = { version = "0.43", features = ["bundled"] }
+blake3 = "1"
+tempfile = "3"
+
+# Smaller release binaries; panic stays unwind.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+# Stripping the wasm UI removes its target_features section, which wasm-opt then needs.
+[profile.release.package.hermod-ui]
+strip = false
+
+# Clean-code rules for every crate (each opts in with `lints.workspace = true`); thresholds
+# live in clippy.toml. Run everything with scripts/check.sh.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused = { level = "deny", priority = -1 }
+dead_code = "deny"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cognitive_complexity = "warn"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+unwrap_used = "deny"
+# Allowed pedantic lints, with the reason:
+# - application crates, not a published API: no `# Errors`/`# Panics` sections, no `#[must_use]` everywhere
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"

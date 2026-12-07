@@ -1,0 +1,22 @@
+[package]
+name = "hermod"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description.workspace = true
+
+[lib]
+name = "hermod_lib"
+
+[dependencies]
+hermod-protocol.workspace = true
+tauri.workspace = true
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[lints]
+workspace = true
