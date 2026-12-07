@@ -34,6 +34,9 @@ pub enum Error {
     Migration(#[from] rusqlite_migration::Error),
     #[error("invalid blob hash {0:?}")]
     InvalidBlobHash(String),
+    /// The blob is gone or damaged (it is not synced to disk); fetch the message again.
+    #[error("blob {0} is missing or damaged")]
+    MissingBlob(String),
     #[error("unknown mailbox {0}")]
     UnknownMailbox(MailboxId),
     #[error("unknown message {0}")]

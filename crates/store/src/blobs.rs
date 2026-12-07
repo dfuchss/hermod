@@ -18,8 +18,11 @@ impl BlobStore {
 
     /// Stores `bytes` unless a blob with the same hash exists; returns the hex hash.
     ///
-    /// Written to a temp file in the target directory, synced, then renamed into place, so a
-    /// blob is either complete or absent (the rename replaces atomically on Windows too).
+    /// Written to a temp file in the target directory, then renamed into place (atomically on
+    /// Windows too). Not synced to disk: every blob so far is server mail that can be fetched
+    /// again, and a per-file sync limits inserts to a few hundred messages per second. After a
+    /// power loss a blob may be truncated; [`BlobStore::read`] detects that by its hash.
+    /// Local-only data (drafts, POP3 mail deleted on the server) will need a synced write.
     pub(crate) fn write(&self, bytes: &[u8]) -> Result<String, Error> {
         let hash = blake3::hash(bytes).to_hex().to_string();
         let (shard_dir, path) = self.locate(&hash)?;
@@ -33,18 +36,26 @@ impl BlobStore {
             .write_all(bytes)
             .map_err(io_error(temp_file.path()))?;
         temp_file
-            .as_file()
-            .sync_all()
-            .map_err(io_error(temp_file.path()))?;
-        temp_file
             .persist(&path)
             .map_err(|persist_error| io_error(&path)(persist_error.error))?;
         Ok(hash)
     }
 
+    /// Reads a blob and checks it against its hash. A missing or damaged blob gives
+    /// [`Error::MissingBlob`], so the caller can fetch the message again.
     pub(crate) fn read(&self, hash: &str) -> Result<Vec<u8>, Error> {
         let (_, path) = self.locate(hash)?;
-        fs::read(&path).map_err(io_error(&path))
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(Error::MissingBlob(hash.to_owned()));
+            }
+            Err(error) => return Err(io_error(&path)(error)),
+        };
+        if blake3::hash(&bytes).to_hex().as_str() != hash {
+            return Err(Error::MissingBlob(hash.to_owned()));
+        }
+        Ok(bytes)
     }
 
     /// Deletes every file under the root that is not a referenced blob (also crash leftovers of

@@ -1,5 +1,5 @@
 use hermod_core::{AccountId, Flags, MailboxId, ModSeq, Uid, UidValidity};
-use hermod_store::{Envelope, NewMessage, Store, SyncState};
+use hermod_store::{Envelope, Error, NewMessage, Store, SyncState};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -61,6 +61,27 @@ fn message_round_trips() {
     let flagged: Flags = ["\\Flagged"].into_iter().collect();
     store.update_flags(inbox, Uid(7), &flagged).unwrap();
     assert_eq!(store.list_messages(inbox, 0, 10).unwrap()[0].flags, flagged);
+}
+
+#[test]
+fn damaged_blob_is_reported_as_missing() {
+    let (data_dir, mut store, inbox) = open_with_inbox();
+    let raw: &[u8] = b"Subject: Hello\r\n\r\nHi Bob";
+    let id = store
+        .insert_message(inbox, &message(1, "Hello", raw, "Hi Bob"))
+        .unwrap();
+    let hash = blake3::hash(raw).to_hex().to_string();
+    let blob_path = data_dir
+        .path()
+        .join("blobs")
+        .join(&hash[..2])
+        .join(&hash[2..]);
+
+    std::fs::write(&blob_path, b"Subject: Hel").unwrap();
+    assert!(matches!(store.raw_message(id), Err(Error::MissingBlob(missing)) if missing == hash));
+
+    std::fs::remove_file(&blob_path).unwrap();
+    assert!(matches!(store.raw_message(id), Err(Error::MissingBlob(missing)) if missing == hash));
 }
 
 #[test]
