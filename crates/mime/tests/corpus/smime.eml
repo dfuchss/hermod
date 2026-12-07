@@ -1,0 +1,7 @@
+From: a@example.com
+Subject: S/MIME
+MIME-Version: 1.0
+Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name=smime.p7m
+Content-Transfer-Encoding: base64
+
+SGVsbG8gd29ybGQh

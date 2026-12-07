@@ -1,0 +1,29 @@
+From: a@example.com
+To: b@example.com
+Subject: Forwarded secret
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="o1"
+
+--o1
+Content-Type: text/plain
+
+FYI
+--o1
+Content-Type: message/rfc822
+
+From: x@example.com
+Subject: inner
+MIME-Version: 1.0
+Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="i1"
+
+--i1
+Content-Type: application/pgp-encrypted
+
+Version: 1
+
+--i1
+Content-Type: application/octet-stream
+
+ciphertext
+--i1--
+--o1--

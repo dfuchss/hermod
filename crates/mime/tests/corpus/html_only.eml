@@ -1,0 +1,6 @@
+From: a@example.com
+To: b@example.com
+Subject: Html only
+Content-Type: text/html; charset=utf-8
+
+<html><body><h1>Title</h1><p>Some <a href="https://example.com/x">link</a> text</p></body></html>

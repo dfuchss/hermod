@@ -1,0 +1,15 @@
+From: a@example.com
+To: b@example.com
+Subject: Alternative
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="b1"
+
+--b1
+Content-Type: text/plain; charset=utf-8
+
+Plain version
+--b1
+Content-Type: text/html; charset=utf-8
+
+<html><body><p>HTML <b>version</b></p><img src="https://tracker.example/p.gif"><script>alert(1)</script></body></html>
+--b1--

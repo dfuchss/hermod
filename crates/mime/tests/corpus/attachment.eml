@@ -1,0 +1,17 @@
+From: a@example.com
+To: b@example.com
+Subject: With attachment
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="m1"
+
+--m1
+Content-Type: text/plain
+
+See attached.
+--m1
+Content-Type: application/pdf; name="report.pdf"
+Content-Disposition: attachment; filename="report.pdf"
+Content-Transfer-Encoding: base64
+
+SGVsbG8gd29ybGQh
+--m1--

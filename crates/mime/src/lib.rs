@@ -1,0 +1,143 @@
+//! MIME parsing for Hermod: what the store indexes and what the reader displays.
+//!
+//! Parsing is done by `mail-parser`; this crate only picks fields and bodies out of it. It
+//! never panics on malformed input and is independent of `hermod-store` (the engine maps
+//! [`Envelope`] onto the store's type). For signature work (M3) use [`parse`], which exposes
+//! the `mail-parser` message including every part's byte offsets.
+
+mod address;
+mod body;
+mod encrypted;
+mod sanitize;
+
+use mail_parser::{Message, MessageParser, MessagePart};
+
+pub use mail_parser;
+
+/// Header fields of one message; the same shape as the store's envelope.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Envelope {
+    pub subject: Option<String>,
+    /// `Name <address>` entries, comma-separated.
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub cc: Option<String>,
+    /// `Date` header as Unix seconds.
+    pub date: Option<i64>,
+    /// Identifiers without angle brackets.
+    pub message_id: Option<String>,
+    pub in_reply_to: Option<String>,
+    /// Space-separated identifiers.
+    pub references: Option<String>,
+}
+
+/// What the store needs to index a message.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IndexFields {
+    pub envelope: Envelope,
+    /// Empty for encrypted mail: decrypted text must never be indexed.
+    pub body_text: String,
+}
+
+/// An attachment as listed in the reader.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentInfo {
+    pub filename: Option<String>,
+    /// Lowercase `type/subtype`.
+    pub mime_type: String,
+    /// Decoded size in bytes.
+    pub size: usize,
+}
+
+/// A message prepared for the reader.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DisplayMessage {
+    pub headers: Envelope,
+    /// Plain-text body: `text/plain` preferred, HTML converted to text otherwise.
+    pub body_text: String,
+    /// HTML body with scripts, handlers and every remote load removed, for a sandboxed iframe.
+    pub sanitized_html: Option<String>,
+    pub attachments: Vec<AttachmentInfo>,
+    /// The message (or a part of it) is encrypted; the body is not readable yet.
+    pub encrypted: bool,
+}
+
+/// Parses raw RFC 5322 bytes; `None` if nothing message-like is found.
+pub fn parse(raw: &[u8]) -> Option<Message<'_>> {
+    MessageParser::new().parse(raw)
+}
+
+/// Extracts the fields the store indexes. Garbage in gives empty fields out.
+pub fn index_fields(raw: &[u8]) -> IndexFields {
+    let Some(message) = parse(raw) else {
+        return IndexFields::default();
+    };
+    let body_text = if encrypted::is_encrypted(&message) {
+        String::new()
+    } else {
+        body::plain_text(&message)
+    };
+    IndexFields {
+        envelope: envelope(&message),
+        body_text,
+    }
+}
+
+/// Builds the reader's view of a message. Garbage in gives an empty message out.
+pub fn display(raw: &[u8]) -> DisplayMessage {
+    let Some(message) = parse(raw) else {
+        return DisplayMessage::default();
+    };
+    let encrypted = encrypted::is_encrypted(&message);
+    DisplayMessage {
+        headers: envelope(&message),
+        body_text: body::plain_text(&message),
+        sanitized_html: if encrypted {
+            None
+        } else {
+            body::html(&message).map(|html| sanitize::sanitize_html(&html))
+        },
+        attachments: message.attachments().map(attachment_info).collect(),
+        encrypted,
+    }
+}
+
+fn envelope(message: &Message<'_>) -> Envelope {
+    Envelope {
+        subject: non_empty(message.subject().map(str::to_owned)),
+        from: address::format_list(message.from()),
+        to: address::format_list(message.to()),
+        cc: address::format_list(message.cc()),
+        date: message.date().map(|date| date.to_timestamp()),
+        message_id: non_empty(message.message_id().map(str::to_owned)),
+        in_reply_to: message
+            .in_reply_to()
+            .and_then(|ids| non_empty(Some(ids.iter().collect::<Vec<_>>().join(" ")))),
+        references: message
+            .references()
+            .and_then(|ids| non_empty(Some(ids.iter().collect::<Vec<_>>().join(" ")))),
+    }
+}
+
+fn attachment_info(part: MessagePart<'_>) -> AttachmentInfo {
+    let mime_type = part.content_type().map_or_else(
+        || "application/octet-stream".to_owned(),
+        |content_type| {
+            format!(
+                "{}/{}",
+                content_type.ctype(),
+                content_type.subtype().unwrap_or("octet-stream")
+            )
+            .to_ascii_lowercase()
+        },
+    );
+    AttachmentInfo {
+        filename: part.attachment_name().map(str::to_owned),
+        mime_type,
+        size: part.decoded_len(),
+    }
+}
+
+fn non_empty(value: Option<String>) -> Option<String> {
+    value.filter(|text| !text.trim().is_empty())
+}

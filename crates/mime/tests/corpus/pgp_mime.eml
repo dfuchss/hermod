@@ -1,0 +1,20 @@
+From: a@example.com
+To: b@example.com
+Subject: Secret
+MIME-Version: 1.0
+Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="e1"
+
+--e1
+Content-Type: application/pgp-encrypted
+
+Version: 1
+
+--e1
+Content-Type: application/octet-stream
+
+-----BEGIN PGP MESSAGE-----
+
+hQEMA0000000000000
+-----END PGP MESSAGE-----
+
+--e1--

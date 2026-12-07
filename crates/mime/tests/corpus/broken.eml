@@ -1,0 +1,12 @@
+Subject: Broken =?UTF-8?Q?=ZZ
+From: <<<not an address
+Date: not a date
+Content-Type: multipart/mixed; boundary="x"
+
+--x
+Content-Type: text/plain; charset=nonsense
+Content-Transfer-Encoding: base64
+
+!!!not base64
+--x
+Content-Ty

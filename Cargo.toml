@@ -5,6 +5,7 @@ members = [
     "crates/core",
     "crates/imap",
     "crates/store",
+    "crates/mime",
     "app/src-tauri",
     "app/ui",
 ]
@@ -14,6 +15,7 @@ default-members = [
     "crates/core",
     "crates/imap",
     "crates/store",
+    "crates/mime",
     "app/src-tauri",
 ]
 
@@ -31,6 +33,7 @@ hermod-protocol = { path = "crates/protocol" }
 hermod-core = { path = "crates/core" }
 hermod-imap = { path = "crates/imap" }
 hermod-store = { path = "crates/store" }
+hermod-mime = { path = "crates/mime" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -47,6 +50,10 @@ rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
 blake3 = "1"
 tempfile = "3"
 rusqlite_migration = "2.9"
+mail-parser = "1.0"
+html2text = "0.17"
+ammonia = "4"
+proptest = "1"
 
 # Smaller release binaries; panic stays unwind.
 [profile.release]
