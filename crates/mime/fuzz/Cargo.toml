@@ -1,0 +1,35 @@
+# cargo-fuzz targets for the mail parser (needs a nightly toolchain and `cargo install cargo-fuzz`):
+#   cd crates/mime && cargo +nightly fuzz run index_fields -- -max_total_time=60
+#   cd crates/mime && cargo +nightly fuzz run display -- -max_total_time=60
+# Seeds: `cargo +nightly fuzz run display ../tests/corpus` . Run `cargo clean` here afterwards: the
+# target directory is large.
+
+[package]
+name = "hermod-mime-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+hermod-mime = { path = ".." }
+
+[[bin]]
+name = "index_fields"
+path = "fuzz_targets/index_fields.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "display"
+path = "fuzz_targets/display.rs"
+test = false
+doc = false
+bench = false
+
+# Not a member of the Hermod workspace.
+[workspace]

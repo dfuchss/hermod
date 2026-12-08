@@ -5,6 +5,11 @@ use mail_parser::{Message, MessagePart, PartKind};
 /// Wide enough that the converter never wraps; the reader and the index wrap themselves.
 const TEXT_WIDTH: usize = 10_000;
 
+/// The most HTML (in bytes) converted to text. html2text has no depth or size limit and its time
+/// grows with the square of the nesting depth (16 000 nested `<div>` take seconds), so hostile
+/// mail is cut off here. Real mail stays far below.
+const MAX_HTML_BYTES: usize = 128 * 1024;
+
 /// The readable body as plain text: `text/plain` parts, HTML converted when there is no text.
 pub(crate) fn plain_text(message: &Message<'_>) -> String {
     let parts: Vec<String> = message
@@ -32,5 +37,37 @@ fn part_as_text(part: &MessagePart<'_>) -> Option<String> {
 }
 
 fn html_to_text(html: &str) -> String {
-    html2text::from_read(html.as_bytes(), TEXT_WIDTH).unwrap_or_default()
+    let capped = truncate_at_char_boundary(html, MAX_HTML_BYTES);
+    html2text::from_read(capped.as_bytes(), TEXT_WIDTH).unwrap_or_default()
+}
+
+fn truncate_at_char_boundary(text: &str, max_bytes: usize) -> &str {
+    let end = (0..=max_bytes.min(text.len()))
+        .rev()
+        .find(|&index| text.is_char_boundary(index))
+        .unwrap_or(0);
+    &text[..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_beyond_the_cap_is_not_converted() {
+        let filler = "<p>filler</p>".repeat(MAX_HTML_BYTES / 13);
+        let html = format!("<p>first</p>{filler}<p>beyond the cap</p>");
+
+        let text = html_to_text(&html);
+
+        assert!(text.contains("first"));
+        assert!(!text.contains("beyond the cap"));
+    }
+
+    #[test]
+    fn truncation_keeps_multibyte_characters_whole() {
+        assert_eq!(truncate_at_char_boundary("aé", 2), "a");
+        assert_eq!(truncate_at_char_boundary("aé", 3), "aé");
+        assert_eq!(truncate_at_char_boundary("abc", 10), "abc");
+    }
 }
