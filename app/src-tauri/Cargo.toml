@@ -12,8 +12,16 @@ description.workspace = true
 name = "hermod_lib"
 
 [dependencies]
+hermod-engine.workspace = true
 hermod-protocol.workspace = true
 tauri.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+hermod-engine = { workspace = true, features = ["fake"] }
+keyring-core.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 
 [build-dependencies]
 tauri-build.workspace = true

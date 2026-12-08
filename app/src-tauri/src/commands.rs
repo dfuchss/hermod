@@ -1,6 +1,18 @@
-//! Commands the UI can invoke.
+//! Commands the UI can invoke. Arguments are camelCase on the JS side; errors are plain
+//! messages. The work happens in [`crate::mail`].
 
-use hermod_protocol::AppInfo;
+#![expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects `State` and deserializes arguments by value; commands cannot take references"
+)]
+
+use crate::mail::{self, CommandResult, Page, account_id};
+use crate::state::AppState;
+use hermod_protocol::{
+    AccountSummary, AddedAccount, AppInfo, DisplayMessage, MailboxSummary, MessageSummary,
+    NewAccount,
+};
+use tauri::{AppHandle, Manager, State};
 
 /// Name and version of the app, for the UI header. The version is the workspace version, which
 /// is also the bundle version (`tauri.conf.json` has no `version`).
@@ -10,4 +22,115 @@ pub(crate) fn app_info() -> AppInfo {
         name: "Hermod".to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
     }
+}
+
+#[tauri::command]
+pub(crate) fn list_accounts(state: State<'_, AppState>) -> Vec<AccountSummary> {
+    state.engine.accounts()
+}
+
+/// Adds the account, then syncs and watches it in the background.
+#[tauri::command]
+pub(crate) async fn add_account(
+    app: AppHandle,
+    account: NewAccount,
+) -> CommandResult<AddedAccount> {
+    let state = app.state::<AppState>();
+    let added =
+        mail::add_account(&state.engine, &state.config_file, &state.passwords, account).await?;
+    watch_later(app.clone(), added.account.id.clone());
+    Ok(added)
+}
+
+#[tauri::command]
+pub(crate) async fn list_mailboxes(
+    state: State<'_, AppState>,
+    account: String,
+) -> CommandResult<Vec<MailboxSummary>> {
+    mail::mailboxes(&state.engine, &account).await
+}
+
+/// A page of a mailbox, newest first.
+#[tauri::command]
+pub(crate) async fn list_messages(
+    state: State<'_, AppState>,
+    account: String,
+    mailbox: String,
+    offset: usize,
+    limit: usize,
+) -> CommandResult<Vec<MessageSummary>> {
+    mail::messages(&state.engine, &account, &mailbox, Page { offset, limit }).await
+}
+
+#[tauri::command]
+pub(crate) async fn get_message(
+    state: State<'_, AppState>,
+    id: i64,
+) -> CommandResult<DisplayMessage> {
+    mail::message(&state.engine, id).await
+}
+
+/// A page of the full-text search over every account, best matches first.
+#[tauri::command]
+pub(crate) async fn search(
+    state: State<'_, AppState>,
+    query: String,
+    offset: usize,
+    limit: usize,
+) -> CommandResult<Vec<MessageSummary>> {
+    mail::search(&state.engine, &query, Page { offset, limit }).await
+}
+
+/// Syncs every account in the background; progress and errors arrive as engine events.
+#[tauri::command]
+pub(crate) fn sync_now(app: AppHandle) {
+    for account in app.state::<AppState>().engine.accounts() {
+        sync_later(app.clone(), account.id);
+    }
+}
+
+/// Accounts waiting for a password (also announced by the `password-needed` event).
+#[tauri::command]
+pub(crate) fn password_requests(state: State<'_, AppState>) -> Vec<String> {
+    state.passwords.missing()
+}
+
+/// Uses `password` for the account until the app quits, then syncs it.
+#[tauri::command]
+pub(crate) fn provide_password(
+    app: AppHandle,
+    account: String,
+    password: String,
+) -> CommandResult<()> {
+    let id = account_id(&account)?;
+    app.state::<AppState>().passwords.remember(id, password);
+    sync_later(app, account);
+    Ok(())
+}
+
+/// Starts watching every configured account; called once at startup.
+pub(crate) fn watch_all(app: &AppHandle) {
+    for account in app.state::<AppState>().engine.accounts() {
+        watch_later(app.clone(), account.id);
+    }
+}
+
+fn watch_later(app: AppHandle, account: String) {
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        if let Ok(id) = account_id(&account) {
+            // Only fails for an unknown account; watching reports its own errors as events.
+            let _ = state.engine.watch(&id).await;
+        }
+    });
+}
+
+fn sync_later(app: AppHandle, account: String) {
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        if let Ok(id) = account_id(&account) {
+            // Failures go out as `sync-failed` events.
+            let _ = state.engine.sync(&id).await;
+        }
+    });
 }
