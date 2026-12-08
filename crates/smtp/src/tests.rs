@@ -139,3 +139,10 @@ fn tls_transport_builds_with_the_platform_verifier() {
         assert!(transport(&server, &credentials).is_ok());
     }
 }
+
+#[test]
+fn refused_addresses_are_permanent() {
+    assert!(SmtpError::NoRecipients.is_permanent());
+    let invalid = envelope("not an address", &strings(&["bob@example.com"])).unwrap_err();
+    assert!(invalid.is_permanent());
+}

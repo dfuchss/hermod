@@ -60,6 +60,17 @@ pub enum SmtpError {
     Smtp(#[from] lettre::transport::smtp::Error),
 }
 
+impl SmtpError {
+    /// Whether sending again cannot help (a refused address or a 5xx answer), as opposed to a
+    /// network or server problem that may go away.
+    pub fn is_permanent(&self) -> bool {
+        match self {
+            Self::InvalidAddress { .. } | Self::NoRecipients => true,
+            Self::Smtp(error) => error.is_permanent(),
+        }
+    }
+}
+
 /// Sends `raw_message` as it is to `recipients` (To, Cc and Bcc) through `server`.
 pub async fn send(
     server: &SmtpServer,
