@@ -1,9 +1,10 @@
 //! Opening an authenticated session to a server.
 
-use crate::error::Result;
+use crate::error::{ImapError, Result};
 use crate::session::{AsyncImapSession, Credentials, Greeting, read_greeting};
 use crate::tls::{connect_tcp, upgrade_to_tls};
 use async_imap::Client;
+use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 
@@ -27,8 +28,20 @@ pub struct ServerAddress {
 /// A logged-in session over TLS.
 pub type TlsImapSession = AsyncImapSession<TlsStream<TcpStream>>;
 
-/// Connects, secures the connection and logs in.
+/// How long [`connect`] may take for TCP, TLS and login together.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Connects, secures the connection and logs in; fails after [`CONNECT_TIMEOUT`].
 pub async fn connect(server: &ServerAddress, credentials: &Credentials) -> Result<TlsImapSession> {
+    tokio::time::timeout(CONNECT_TIMEOUT, connect_and_login(server, credentials))
+        .await
+        .map_err(|_| ImapError::ConnectTimeout(CONNECT_TIMEOUT))?
+}
+
+async fn connect_and_login(
+    server: &ServerAddress,
+    credentials: &Credentials,
+) -> Result<TlsImapSession> {
     let tcp = connect_tcp(&server.host, server.port).await?;
     match server.security {
         Security::ImplicitTls => {

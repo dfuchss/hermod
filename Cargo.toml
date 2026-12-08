@@ -54,6 +54,7 @@ mail-parser = "1.0"
 html2text = "0.17"
 ammonia = "4"
 proptest = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 # Smaller release binaries; panic stays unwind.
 [profile.release]

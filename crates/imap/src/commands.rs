@@ -59,9 +59,10 @@ pub(crate) fn fetch_flags_command(
     }
 }
 
-/// `UID FETCH <set> (UID BODY.PEEK[])`: the complete message without setting `\Seen`.
+/// `UID FETCH <set> (UID INTERNALDATE BODY.PEEK[])`: the complete message without setting
+/// `\Seen`.
 pub(crate) fn fetch_raw_command(uids: &UidSet) -> String {
-    format!("UID FETCH {uids} (UID BODY.PEEK[])")
+    format!("UID FETCH {uids} (UID INTERNALDATE BODY.PEEK[])")
 }
 
 #[cfg(test)]
@@ -146,6 +147,9 @@ mod tests {
     #[test]
     fn fetch_raw_peeks() {
         let uids = UidSet::from_uids(&[Uid(4), Uid(5)]).unwrap();
-        assert_eq!(fetch_raw_command(&uids), "UID FETCH 4:5 (UID BODY.PEEK[])");
+        assert_eq!(
+            fetch_raw_command(&uids),
+            "UID FETCH 4:5 (UID INTERNALDATE BODY.PEEK[])"
+        );
     }
 }

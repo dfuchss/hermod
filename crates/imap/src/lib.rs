@@ -14,7 +14,7 @@ mod types;
 mod uid_set;
 
 pub use capabilities::{AuthMethod, ChangeDetection, ServerCapabilities};
-pub use connect::{Security, ServerAddress, TlsImapSession, connect};
+pub use connect::{CONNECT_TIMEOUT, Security, ServerAddress, TlsImapSession, connect};
 pub use error::{ImapError, Result};
 pub use session::{AsyncImapSession, Credentials, Greeting, ImapSession, Transport};
 pub use types::{

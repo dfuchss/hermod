@@ -72,6 +72,8 @@ pub struct FlagFetch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawMessage {
     pub uid: Uid,
+    /// IMAP INTERNALDATE (when the server received the message) as Unix seconds.
+    pub internal_date: Option<i64>,
     pub bytes: Vec<u8>,
 }
 

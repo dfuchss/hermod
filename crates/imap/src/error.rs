@@ -17,6 +17,8 @@ pub enum ImapError {
     CommandFailed { command: String, reason: String },
     #[error("unexpected server response: {0}")]
     UnexpectedResponse(String),
+    #[error("connecting to the server timed out after {0:?}")]
+    ConnectTimeout(std::time::Duration),
     #[error("the connection closed unexpectedly")]
     ConnectionClosed,
     #[error("mailbox name contains a line break")]

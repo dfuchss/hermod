@@ -41,7 +41,7 @@ const QRESYNC_SCRIPT: &[(&str, &str)] = &[
          A0006 OK Fetch completed\r\n",
     ),
     (
-        "A0007 UID FETCH 7 (UID BODY.PEEK[])",
+        "A0007 UID FETCH 7 (UID INTERNALDATE BODY.PEEK[])",
         "* 1 FETCH (UID 7 BODY[] {11}\r\nSubject: x\n)\r\nA0007 OK Fetch completed\r\n",
     ),
     ("A0008 LOGOUT", "* BYE bye\r\nA0008 OK logged out\r\n"),
@@ -144,6 +144,7 @@ async fn qresync_examine_fetch_and_logout() {
         messages,
         [RawMessage {
             uid: Uid(7),
+            internal_date: None,
             bytes: b"Subject: x\n".to_vec(),
         }]
     );

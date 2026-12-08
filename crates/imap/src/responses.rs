@@ -57,7 +57,23 @@ pub(crate) fn raw_message(response: &Response<'_>) -> Option<RawMessage> {
         | AttributeValue::Rfc822(Some(data)) => Some(data.to_vec()),
         _ => None,
     })?;
-    Some(RawMessage { uid, bytes })
+    let internal_date = attributes.iter().find_map(|attribute| match attribute {
+        AttributeValue::InternalDate(date_time) => parse_internal_date(date_time),
+        _ => None,
+    });
+    Some(RawMessage {
+        uid,
+        internal_date,
+        bytes,
+    })
+}
+
+/// Parses an IMAP `date-time` such as `17-Jul-1996 02:44:25 -0700` (the day may be
+/// space-padded) into Unix seconds.
+fn parse_internal_date(date_time: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_str(date_time.trim(), "%d-%b-%Y %H:%M:%S %z")
+        .ok()
+        .map(|parsed| parsed.timestamp())
 }
 
 /// The capability names in a `CAPABILITY` response.
@@ -202,14 +218,25 @@ mod tests {
 
     #[test]
     fn raw_message_from_body_fetch() {
-        let response = parse(b"* 1 FETCH (UID 9 BODY[] {11}\r\nSubject: x\n)\r\n");
+        let response = parse(
+            b"* 1 FETCH (UID 9 INTERNALDATE \" 7-Jul-1996 02:44:25 -0700\" BODY[] {11}\r\n\
+              Subject: x\n)\r\n",
+        );
         assert_eq!(
             raw_message(&response),
             Some(RawMessage {
                 uid: Uid(9),
+                internal_date: Some(836_732_665),
                 bytes: b"Subject: x\n".to_vec(),
             })
         );
+    }
+
+    #[test]
+    fn raw_message_without_internal_date() {
+        let response = parse(b"* 1 FETCH (UID 9 BODY[] {11}\r\nSubject: x\n)\r\n");
+        let message = raw_message(&response).unwrap();
+        assert_eq!(message.internal_date, None);
     }
 
     #[test]
