@@ -1,0 +1,30 @@
+[package]
+name = "hermod-cli"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description.workspace = true
+
+[[bin]]
+name = "hermod-cli"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+clap.workspace = true
+hermod-engine.workspace = true
+hermod-protocol.workspace = true
+rpassword.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal"] }
+
+[dev-dependencies]
+hermod-engine = { workspace = true, features = ["fake"] }
+keyring-core.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

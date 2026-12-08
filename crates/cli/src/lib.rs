@@ -1,0 +1,298 @@
+//! `hermod-cli`: the sync engine on the command line, for trying and debugging it without the
+//! app. Commands write to the [`Console`], so tests can run them against the fake server.
+
+mod output;
+mod passwords;
+
+pub use passwords::KeyringOrPrompt;
+
+use clap::{Parser, Subcommand};
+use hermod_engine::{
+    AccountConfig, AccountId, Config, ConnectionSecurity, Connector, Engine, EngineSettings,
+    ImapServer, MessageId, Paths, secrets,
+};
+use std::io::{self, Write};
+use std::path::PathBuf;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "hermod-cli",
+    version,
+    about = "Hermod's mail sync engine on the command line"
+)]
+pub struct Cli {
+    /// Accounts file [default: accounts.toml in the platform config directory]
+    #[arg(long, global = true, env = "HERMOD_CONFIG")]
+    pub config: Option<PathBuf>,
+    /// Offline store [default: the platform data directory]
+    #[arg(long, global = true, env = "HERMOD_DATA_DIR")]
+    pub data_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Manage accounts
+    #[command(subcommand)]
+    Account(AccountCommand),
+    /// Sync every mailbox once
+    Sync {
+        /// Only this account
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// Keep syncing (IDLE on INBOX, polling for the rest) and print events until Ctrl-C
+    Watch {
+        /// Only this account
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// List the newest messages of a mailbox from the offline store
+    List {
+        /// Mailbox name as on the server, e.g. INBOX
+        mailbox: String,
+        /// Account (needed if there are several)
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show a message as text
+    Show { message_id: i64 },
+    /// Full-text search over all stored mail
+    Search {
+        query: String,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AccountCommand {
+    /// Add an IMAP account; asks for the password and stores it in the OS keyring
+    Add {
+        /// Short name of the account, e.g. work
+        id: String,
+        #[arg(long)]
+        host: String,
+        #[arg(long)]
+        username: String,
+        /// Port [default: 993, or 143 with --starttls]
+        #[arg(long)]
+        port: Option<u16>,
+        /// Use STARTTLS instead of implicit TLS
+        #[arg(long)]
+        starttls: bool,
+    },
+    /// List the configured accounts
+    List,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CliError {
+    #[error(transparent)]
+    Engine(#[from] hermod_engine::Error),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("{0}")]
+    Usage(String),
+}
+
+/// Where commands write and how they ask for passwords.
+pub struct Console<'console> {
+    pub out: &'console mut dyn Write,
+    pub prompt_password: &'console dyn Fn(&str) -> io::Result<String>,
+}
+
+/// Runs one command.
+pub async fn run<C: Connector>(
+    cli: Cli,
+    connector: C,
+    console: &mut Console<'_>,
+) -> Result<(), CliError> {
+    let paths = resolve_paths(&cli)?;
+    let config = Config::load(&paths.config_file)?;
+    match cli.command {
+        Command::Account(AccountCommand::Add {
+            id,
+            host,
+            username,
+            port,
+            starttls,
+        }) => {
+            let security = if starttls {
+                ConnectionSecurity::StartTls
+            } else {
+                ConnectionSecurity::Tls
+            };
+            let imap = ImapServer {
+                host,
+                port: port.unwrap_or(if starttls { 143 } else { 993 }),
+                security,
+                username,
+            };
+            add_account(&paths, config, &id, imap, console)
+        }
+        Command::Account(AccountCommand::List) => output::accounts(console.out, &config),
+        command => {
+            let engine = Engine::open(
+                &paths.data_dir,
+                config.accounts.clone(),
+                connector,
+                EngineSettings::default(),
+            )?;
+            run_engine_command(&engine, &config, command, console.out).await
+        }
+    }
+}
+
+async fn run_engine_command<C: Connector>(
+    engine: &Engine<C>,
+    config: &Config,
+    command: Command,
+    out: &mut dyn Write,
+) -> Result<(), CliError> {
+    match command {
+        Command::Sync { account } => sync(engine, &accounts(config, account)?, out).await,
+        Command::Watch { account } => watch(engine, &accounts(config, account)?, out).await,
+        Command::List {
+            mailbox,
+            account,
+            limit,
+        } => {
+            let account = single_account(config, account)?;
+            let messages = engine.messages(&account, &mailbox, 0, limit).await?;
+            output::message_lines(out, &messages)
+        }
+        Command::Show { message_id } => {
+            let message = engine.message(MessageId(message_id)).await?;
+            output::message(out, &message)
+        }
+        Command::Search { query, limit } => {
+            let messages = engine.search(&query, limit).await?;
+            output::message_lines(out, &messages)
+        }
+        Command::Account(_) => Ok(()),
+    }
+}
+
+fn resolve_paths(cli: &Cli) -> Result<Paths, CliError> {
+    if let (Some(config_file), Some(data_dir)) = (&cli.config, &cli.data_dir) {
+        return Ok(Paths {
+            config_file: config_file.clone(),
+            data_dir: data_dir.clone(),
+        });
+    }
+    let platform = Paths::platform()?;
+    Ok(Paths {
+        config_file: cli.config.clone().unwrap_or(platform.config_file),
+        data_dir: cli.data_dir.clone().unwrap_or(platform.data_dir),
+    })
+}
+
+fn add_account(
+    paths: &Paths,
+    mut config: Config,
+    id: &str,
+    imap: ImapServer,
+    console: &mut Console<'_>,
+) -> Result<(), CliError> {
+    let id = AccountId::new(id).map_err(|error| CliError::Usage(error.to_string()))?;
+    let prompt = format!("Password for {}@{}: ", imap.username, imap.host);
+    config.add_account(AccountConfig {
+        id: id.clone(),
+        imap,
+    })?;
+    let password = (console.prompt_password)(&prompt)?;
+    match secrets::save_password(&id, &password) {
+        Ok(()) => writeln!(console.out, "Password stored in the OS keyring.")?,
+        Err(error) => writeln!(
+            console.out,
+            "Could not store the password in the OS keyring ({error}); \
+             it will be asked for in every session."
+        )?,
+    }
+    config.save(&paths.config_file)?;
+    writeln!(console.out, "Added account {id}.")?;
+    Ok(())
+}
+
+async fn sync<C: Connector>(
+    engine: &Engine<C>,
+    accounts: &[AccountId],
+    out: &mut dyn Write,
+) -> Result<(), CliError> {
+    let mut events = engine.subscribe();
+    for account in accounts {
+        let result = engine.sync(account).await;
+        while let Ok(event) = events.try_recv() {
+            output::event(out, &event)?;
+        }
+        result?;
+    }
+    engine.shutdown().await;
+    Ok(())
+}
+
+async fn watch<C: Connector>(
+    engine: &Engine<C>,
+    accounts: &[AccountId],
+    out: &mut dyn Write,
+) -> Result<(), CliError> {
+    let mut events = engine.subscribe();
+    for account in accounts {
+        engine.watch(account).await?;
+    }
+    writeln!(out, "Watching {} account(s); Ctrl-C ends.", accounts.len())?;
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                Ok(event) => output::event(out, &event)?,
+                Err(error) => writeln!(out, "({error})")?,
+            },
+            _ = tokio::signal::ctrl_c() => break,
+        }
+    }
+    engine.shutdown().await;
+    Ok(())
+}
+
+/// The requested account, or every configured one.
+fn accounts(config: &Config, requested: Option<String>) -> Result<Vec<AccountId>, CliError> {
+    match requested {
+        Some(id) => Ok(vec![configured_account(config, &id)?]),
+        None if config.accounts.is_empty() => Err(no_accounts()),
+        None => Ok(config
+            .accounts
+            .iter()
+            .map(|account| account.id.clone())
+            .collect()),
+    }
+}
+
+/// The requested account, or the only configured one.
+fn single_account(config: &Config, requested: Option<String>) -> Result<AccountId, CliError> {
+    if let Some(id) = requested {
+        return configured_account(config, &id);
+    }
+    match config.accounts.as_slice() {
+        [only] => Ok(only.id.clone()),
+        [] => Err(no_accounts()),
+        _ => Err(CliError::Usage(
+            "several accounts are configured; pick one with --account".to_owned(),
+        )),
+    }
+}
+
+fn configured_account(config: &Config, id: &str) -> Result<AccountId, CliError> {
+    let id = AccountId::new(id).map_err(|error| CliError::Usage(error.to_string()))?;
+    config
+        .account(&id)
+        .map(|account| account.id.clone())
+        .ok_or_else(|| CliError::Usage(format!("no account {id}; see `account list`")))
+}
+
+fn no_accounts() -> CliError {
+    CliError::Usage("no accounts configured; add one with `account add`".to_owned())
+}

@@ -1,0 +1,161 @@
+//! The CLI commands end to end against the in-memory fake server: each `run` opens the engine
+//! anew, like separate invocations of the binary.
+
+use clap::Parser;
+use hermod_cli::{Cli, CliError, Console, run};
+use hermod_engine::fake::{FakeConnector, FakeServer, QRESYNC};
+use hermod_engine::{AccountId, secrets};
+use tempfile::TempDir;
+
+struct Setup {
+    directory: TempDir,
+    server: FakeServer,
+}
+
+impl Setup {
+    fn new() -> Self {
+        Self {
+            directory: TempDir::new().expect("temp dir"),
+            server: FakeServer::new(QRESYNC),
+        }
+    }
+
+    /// Runs `hermod-cli <arguments>` and returns its output.
+    async fn run(&self, arguments: &[&str]) -> Result<String, CliError> {
+        let config = self.directory.path().join("accounts.toml");
+        let data_dir = self.directory.path().join("data");
+        let mut command_line = vec![
+            "hermod-cli".to_owned(),
+            "--config".to_owned(),
+            config.display().to_string(),
+            "--data-dir".to_owned(),
+            data_dir.display().to_string(),
+        ];
+        command_line.extend(arguments.iter().map(|argument| (*argument).to_owned()));
+        let cli = Cli::try_parse_from(command_line).expect("valid command line");
+        let mut output = Vec::new();
+        let mut console = Console {
+            out: &mut output,
+            prompt_password: &|_prompt| Ok("secret".to_owned()),
+        };
+        run(cli, FakeConnector(self.server.clone()), &mut console).await?;
+        Ok(String::from_utf8(output).expect("UTF-8 output"))
+    }
+}
+
+fn mail(subject: &str, body: &str) -> Vec<u8> {
+    format!(
+        "From: Alice <alice@example.org>\r\nTo: me@example.org\r\nSubject: {subject}\r\n\
+         Date: Mon, 7 Dec 2026 10:00:00 +0000\r\n\r\n{body}\r\n"
+    )
+    .into_bytes()
+}
+
+/// The message id at the start of the first output line.
+fn first_id(listing: &str) -> String {
+    listing
+        .split_whitespace()
+        .next()
+        .expect("a listed message")
+        .to_owned()
+}
+
+async fn add_account(setup: &Setup) {
+    let added = setup
+        .run(&[
+            "account",
+            "add",
+            "work",
+            "--host",
+            "imap.example.org",
+            "--username",
+            "me",
+        ])
+        .await
+        .expect("account add");
+    assert!(
+        added.contains("Password stored in the OS keyring."),
+        "{added}"
+    );
+    let account = AccountId::new("work").expect("valid account id");
+    let stored = secrets::load_password(&account).expect("keyring read");
+    assert_eq!(stored.as_deref(), Some("secret"));
+    let accounts = setup.run(&["account", "list"]).await.expect("account list");
+    assert!(
+        accounts.contains("work\tme@imap.example.org:993"),
+        "{accounts}"
+    );
+}
+
+async fn sync_and_read_offline(setup: &Setup) {
+    setup
+        .server
+        .deliver("INBOX", &mail("Budget 2027", "numbers inside"));
+    setup.server.deliver("INBOX", &mail("Lunch", "pizza?"));
+    let synced = setup.run(&["sync"]).await.expect("sync");
+    assert!(
+        synced.contains("work: INBOX: 2 new, 0 flag changes, 0 removed"),
+        "{synced}"
+    );
+
+    // A later invocation reads from the store without the server.
+    let listed = setup.run(&["list", "INBOX"]).await.expect("list");
+    assert_eq!(listed.lines().count(), 2, "{listed}");
+    assert!(
+        listed.contains("Budget 2027") && listed.contains("Lunch"),
+        "{listed}"
+    );
+    assert!(
+        listed.contains("2026-12-07 10:00  N  Alice <alice@example.org>"),
+        "{listed}"
+    );
+
+    let found = setup.run(&["search", "budget"]).await.expect("search");
+    assert_eq!(found.lines().count(), 1, "{found}");
+    let shown = setup.run(&["show", &first_id(&found)]).await.expect("show");
+    assert!(shown.contains("Subject: Budget 2027"), "{shown}");
+    assert!(shown.contains("numbers inside"), "{shown}");
+
+    let resynced = setup
+        .run(&["sync", "--account", "work"])
+        .await
+        .expect("sync");
+    assert!(
+        resynced.contains("INBOX: 0 new, 0 flag changes, 0 removed"),
+        "{resynced}"
+    );
+    assert_eq!(
+        setup.server.downloaded_messages(),
+        2,
+        "nothing downloaded twice"
+    );
+}
+
+async fn survive_uidvalidity_reset(setup: &Setup) {
+    setup.server.renumber("INBOX", 42);
+    let reset = setup.run(&["sync"]).await.expect("sync");
+    assert!(reset.contains("INBOX: 2 new"), "{reset}");
+    assert!(reset.contains("UIDVALIDITY changed"), "{reset}");
+    let listed = setup.run(&["list", "INBOX"]).await.expect("list");
+    assert_eq!(listed.lines().count(), 2, "{listed}");
+    let found = setup.run(&["search", "budget"]).await.expect("search");
+    assert_eq!(found.lines().count(), 1, "{found}");
+}
+
+#[tokio::test]
+async fn add_sync_read_offline_search_and_reset() {
+    keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
+    let setup = Setup::new();
+    add_account(&setup).await;
+    sync_and_read_offline(&setup).await;
+    survive_uidvalidity_reset(&setup).await;
+}
+
+#[tokio::test]
+async fn commands_without_accounts_explain_what_to_do() {
+    let setup = Setup::new();
+    let error = setup.run(&["sync"]).await.unwrap_err().to_string();
+    assert!(error.contains("account add"), "{error}");
+    let error = setup.run(&["list", "INBOX"]).await.unwrap_err().to_string();
+    assert!(error.contains("account add"), "{error}");
+}
