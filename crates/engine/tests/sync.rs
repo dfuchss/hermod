@@ -308,6 +308,31 @@ async fn unknown_account_is_an_error() {
 }
 
 #[tokio::test]
+async fn account_added_while_running_syncs() {
+    let server = FakeServer::new(PLAIN);
+    server.deliver("INBOX", &mail("hello", "first"));
+    let data_dir = TempDir::new().unwrap();
+    let engine = Engine::open(
+        data_dir.path(),
+        Vec::new(),
+        FakeConnector(server.clone()),
+        EngineSettings::default(),
+    )
+    .unwrap();
+    assert_eq!(engine.accounts(), []);
+
+    engine.add_account(account()).await.unwrap();
+    assert_eq!(engine.accounts().len(), 1);
+    assert!(matches!(
+        engine.add_account(account()).await,
+        Err(Error::DuplicateAccount(id)) if id == "work"
+    ));
+    engine.sync(&account_id()).await.unwrap();
+    assert_eq!(subjects(&engine, "INBOX").await, ["hello"]);
+    engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn qresync_and_condstore_sync_without_listing_every_message() {
     for (capabilities, listings_after_expunge) in [(QRESYNC, 1), (CONDSTORE, 2)] {
         let server = FakeServer::new(capabilities);

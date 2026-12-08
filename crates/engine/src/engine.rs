@@ -12,7 +12,7 @@ use hermod_protocol::{
 };
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 use tokio::sync::{Mutex, broadcast, oneshot};
 
@@ -42,7 +42,8 @@ const EVENT_CAPACITY: usize = 256;
 
 /// The headless mail engine: offline store plus one sync actor per account.
 pub struct Engine<C: Connector> {
-    accounts: Vec<AccountConfig>,
+    /// Grows with [`Engine::add_account`]; the lock is never held across an `.await`.
+    accounts: RwLock<Vec<AccountConfig>>,
     connector: Arc<C>,
     store: StoreHandle,
     events: broadcast::Sender<EngineEvent>,
@@ -60,7 +61,7 @@ impl<C: Connector> Engine<C> {
     ) -> Result<Self, Error> {
         let store = StoreHandle::open(data_dir, &accounts)?;
         Ok(Self {
-            accounts,
+            accounts: RwLock::new(accounts),
             connector: Arc::new(connector),
             store,
             events: broadcast::channel(EVENT_CAPACITY).0,
@@ -75,7 +76,32 @@ impl<C: Connector> Engine<C> {
     }
 
     pub fn accounts(&self) -> Vec<AccountSummary> {
-        self.accounts.iter().map(dto::account_summary).collect()
+        self.accounts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(dto::account_summary)
+            .collect()
+    }
+
+    /// Adds an account while running; saving it to the accounts file is the caller's job.
+    pub async fn add_account(&self, account: AccountConfig) -> Result<(), Error> {
+        if self.account(&account.id).is_ok() {
+            return Err(Error::DuplicateAccount(account.id.to_string()));
+        }
+        let id = account.id.clone();
+        self.store
+            .run(move |store| store.upsert_account(&id))
+            .await?;
+        let mut accounts = self
+            .accounts
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if accounts.iter().any(|known| known.id == account.id) {
+            return Err(Error::DuplicateAccount(account.id.to_string()));
+        }
+        accounts.push(account);
+        Ok(())
     }
 
     /// Syncs every mailbox of the account once; progress also goes out as events.
@@ -105,7 +131,7 @@ impl<C: Connector> Engine<C> {
 
     /// The stored mailboxes of the account.
     pub async fn mailboxes(&self, account: &AccountId) -> Result<Vec<MailboxSummary>, Error> {
-        let account = self.account(account)?.id.clone();
+        let account = self.account(account)?.id;
         let stored_account = account.clone();
         let mailboxes = self
             .store
@@ -192,16 +218,19 @@ impl<C: Connector> Engine<C> {
             .map_err(|_| Error::ActorStopped(account.to_string()))?
     }
 
-    fn account(&self, id: &AccountId) -> Result<&AccountConfig, Error> {
+    fn account(&self, id: &AccountId) -> Result<AccountConfig, Error> {
         self.accounts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .find(|account| &account.id == id)
+            .cloned()
             .ok_or_else(|| Error::UnknownAccount(id.to_string()))
     }
 
     /// Sends a command to the account's actor, starting the actor first if needed.
     async fn send(&self, account: &AccountId, command: Command) -> Result<(), Error> {
-        let account_config = self.account(account)?.clone();
+        let account_config = self.account(account)?;
         let commands = {
             let mut actors = self.actors.lock().await;
             let actor = actors.entry(account.clone()).or_insert_with(|| {

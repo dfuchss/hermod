@@ -13,6 +13,28 @@ pub struct AccountSummary {
     pub host: String,
 }
 
+/// The add-account form of the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewAccount {
+    /// Short name of the account, e.g. `work`.
+    pub id: String,
+    pub host: String,
+    pub port: u16,
+    /// STARTTLS on a plain connection instead of TLS from the first byte.
+    pub starttls: bool,
+    pub username: String,
+    pub password: String,
+}
+
+/// Result of adding an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddedAccount {
+    pub account: AccountSummary,
+    /// Why the password could not be stored in the OS keyring; it is then kept for this
+    /// session only and asked for again after a restart.
+    pub keyring_error: Option<String>,
+}
+
 /// A mailbox of an account as stored offline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailboxSummary {
@@ -22,6 +44,8 @@ pub struct MailboxSummary {
     pub name: String,
     /// The name decoded for display, e.g. `Entwürfe`.
     pub display_name: String,
+    /// Hierarchy delimiter of the name, e.g. `/` in `Archive/2026`; None for a flat name.
+    pub delimiter: Option<String>,
     pub message_count: u64,
 }
 

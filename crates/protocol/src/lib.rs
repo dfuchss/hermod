@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 mod mail;
 
 pub use mail::{
-    AccountSummary, AttachmentSummary, DisplayMessage, EngineEvent, MailboxSummary, MessageSummary,
-    SyncCounts,
+    AccountSummary, AddedAccount, AttachmentSummary, DisplayMessage, EngineEvent, MailboxSummary,
+    MessageSummary, NewAccount, SyncCounts,
 };
 
 /// Names of the events the backend sends to the UI.
@@ -15,6 +15,8 @@ pub mod event {
     pub const APP_READY: &str = "app-ready";
     /// An [`EngineEvent`](crate::EngineEvent) of the sync engine.
     pub const ENGINE: &str = "engine";
+    /// An account needs its password (payload: the account id): the keyring has none.
+    pub const PASSWORD_NEEDED: &str = "password-needed";
 }
 
 /// Name and version of the running app, shown by the UI.
