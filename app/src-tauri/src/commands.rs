@@ -9,8 +9,8 @@
 use crate::mail::{self, CommandResult, Page, account_id};
 use crate::state::AppState;
 use hermod_protocol::{
-    AccountSummary, AddedAccount, AppInfo, DisplayMessage, MailboxSummary, MessageSummary,
-    NewAccount,
+    AccountSummary, AddedAccount, AppInfo, ComposeDraft, DisplayMessage, MailboxSummary,
+    MessageSummary, NewAccount, ReplyKind,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -68,6 +68,58 @@ pub(crate) async fn get_message(
     id: i64,
 ) -> CommandResult<DisplayMessage> {
     mail::message(&state.engine, id).await
+}
+
+/// Sets (`set`) or clears a flag such as `\\Seen` at once; the server follows when online.
+#[tauri::command]
+pub(crate) async fn set_flag(
+    state: State<'_, AppState>,
+    id: i64,
+    flag: String,
+    set: bool,
+) -> CommandResult<()> {
+    mail::set_flag(&state.engine, id, &flag, set).await
+}
+
+/// Moves a message to another mailbox (server name) of its account.
+#[tauri::command]
+pub(crate) async fn move_message(
+    state: State<'_, AppState>,
+    id: i64,
+    mailbox: String,
+) -> CommandResult<()> {
+    mail::move_message(&state.engine, id, &mailbox).await
+}
+
+/// Moves a message to Trash (or deletes it there for good).
+#[tauri::command]
+pub(crate) async fn delete_message(state: State<'_, AppState>, id: i64) -> CommandResult<()> {
+    mail::delete_message(&state.engine, id).await
+}
+
+/// The compose window's fields for a reply, reply to all or forward.
+#[tauri::command]
+pub(crate) async fn reply_draft(
+    state: State<'_, AppState>,
+    id: i64,
+    kind: ReplyKind,
+) -> CommandResult<ComposeDraft> {
+    mail::reply_draft(&state.engine, id, kind).await
+}
+
+/// Queues a message for sending; it goes out at once when online, later otherwise.
+#[tauri::command]
+pub(crate) async fn send_message(
+    state: State<'_, AppState>,
+    draft: ComposeDraft,
+) -> CommandResult<()> {
+    mail::send(&state.engine, draft).await
+}
+
+/// Opens a web link from a message after the user confirmed it; true if opened.
+#[tauri::command]
+pub(crate) async fn open_url(app: AppHandle, url: String) -> CommandResult<bool> {
+    crate::links::open_url(&app, &url).await
 }
 
 /// A page of the full-text search over every account, best matches first.

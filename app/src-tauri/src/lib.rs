@@ -3,6 +3,7 @@
 
 mod commands;
 mod events;
+mod links;
 mod mail;
 mod passwords;
 mod state;
@@ -16,7 +17,10 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Builds and runs the Tauri application.
 pub fn run() {
+    // The plugins are used from Rust only; no capability lets the webview call them.
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let state = AppState::open(app.handle())?;
             let engine_events = state.engine.subscribe();
@@ -37,6 +41,12 @@ pub fn run() {
             commands::list_messages,
             commands::get_message,
             commands::search,
+            commands::set_flag,
+            commands::move_message,
+            commands::delete_message,
+            commands::reply_draft,
+            commands::send_message,
+            commands::open_url,
             commands::sync_now,
             commands::password_requests,
             commands::provide_password,

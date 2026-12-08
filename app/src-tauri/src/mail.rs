@@ -6,7 +6,11 @@ use hermod_engine::{
     AccountConfig, AccountId, Config, ConnectionSecurity, Connector, Engine, ImapServer, MessageId,
     Sender, SmtpServer, secrets,
 };
-use hermod_protocol::{AddedAccount, DisplayMessage, MailboxSummary, MessageSummary, NewAccount};
+use hermod_mime::{Draft, OutgoingAttachment, format_mailboxes, parse_mailboxes};
+use hermod_protocol::{
+    AddedAccount, ComposeDraft, DisplayMessage, MailboxSummary, MessageSummary, NewAccount,
+    ReplyKind,
+};
 use std::path::Path;
 
 pub(crate) type CommandResult<T> = Result<T, String>;
@@ -66,6 +70,107 @@ pub(crate) async fn message<C: Connector>(
         .message(MessageId(id))
         .await
         .map_err(|error| error.to_string())
+}
+
+/// Sets (`set`) or clears a flag such as `\\Seen`; the server follows when online.
+pub(crate) async fn set_flag<C: Connector>(
+    engine: &Engine<C>,
+    id: i64,
+    flag: &str,
+    set: bool,
+) -> CommandResult<()> {
+    engine
+        .set_flag(MessageId(id), flag, set)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) async fn move_message<C: Connector>(
+    engine: &Engine<C>,
+    id: i64,
+    mailbox: &str,
+) -> CommandResult<()> {
+    engine
+        .move_message(MessageId(id), mailbox)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) async fn delete_message<C: Connector>(engine: &Engine<C>, id: i64) -> CommandResult<()> {
+    engine
+        .delete_message(MessageId(id))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The compose window's fields for answering or forwarding the message.
+pub(crate) async fn reply_draft<C: Connector>(
+    engine: &Engine<C>,
+    id: i64,
+    kind: ReplyKind,
+) -> CommandResult<ComposeDraft> {
+    let message = MessageId(id);
+    let account = engine
+        .message(message)
+        .await
+        .map_err(|error| error.to_string())?
+        .account;
+    let kind = match kind {
+        ReplyKind::Reply => hermod_mime::ReplyKind::Reply,
+        ReplyKind::ReplyAll => hermod_mime::ReplyKind::ReplyAll,
+        ReplyKind::Forward => hermod_mime::ReplyKind::Forward,
+    };
+    let draft = engine
+        .reply_draft(message, kind)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(ComposeDraft {
+        account,
+        to: format_mailboxes(&draft.to),
+        cc: format_mailboxes(&draft.cc),
+        bcc: String::new(),
+        subject: draft.subject,
+        body_markdown: draft.body_markdown,
+        html_alternative: false,
+        in_reply_to: draft.in_reply_to,
+        references: draft.references,
+        attachments: Vec::new(),
+    })
+}
+
+/// Queues the message for sending (it goes out at once when online).
+pub(crate) async fn send<C: Connector>(
+    engine: &Engine<C>,
+    compose: ComposeDraft,
+) -> CommandResult<()> {
+    let account = account_id(&compose.account)?;
+    engine
+        .send(&account, draft_of(compose))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+fn draft_of(compose: ComposeDraft) -> Draft {
+    Draft {
+        from: None,
+        to: parse_mailboxes(&compose.to),
+        cc: parse_mailboxes(&compose.cc),
+        bcc: parse_mailboxes(&compose.bcc),
+        subject: compose.subject,
+        body_markdown: compose.body_markdown,
+        html_alternative: compose.html_alternative,
+        attachments: compose
+            .attachments
+            .into_iter()
+            .map(|attachment| OutgoingAttachment {
+                filename: attachment.filename,
+                mime_type: attachment.mime_type,
+                data: attachment.data,
+            })
+            .collect(),
+        in_reply_to: compose.in_reply_to,
+        references: compose.references,
+    }
 }
 
 /// Saves the account to the accounts file and its password to the keyring (or, without one,
@@ -272,6 +377,51 @@ mod tests {
         };
         let page = search(&setup.engine, "about", second).await.unwrap();
         assert_eq!(page, hits[1..2]);
+        setup.engine.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn flag_reply_and_send_go_through_the_engine() {
+        let setup = Setup::new();
+        setup.server.add_mailbox("Sent");
+        setup.server.deliver("INBOX", &mail("question"));
+        setup.add(new_account()).await.unwrap();
+        let work = account_id("work").unwrap();
+        setup.engine.sync(&work).await.unwrap();
+        let page = Page {
+            offset: 0,
+            limit: 5,
+        };
+        let id = messages(&setup.engine, "work", "INBOX", page)
+            .await
+            .unwrap()[0]
+            .id;
+
+        set_flag(&setup.engine, id, "\\Seen", true).await.unwrap();
+        assert_eq!(message(&setup.engine, id).await.unwrap().flags, ["\\Seen"]);
+
+        let mut draft = reply_draft(&setup.engine, id, ReplyKind::Reply)
+            .await
+            .unwrap();
+        assert_eq!(draft.account, "work");
+        assert_eq!(draft.to, "Alice <alice@example.org>");
+        draft.bcc = "carol@example.org".to_owned();
+        send(&setup.engine, draft).await.unwrap();
+        setup.engine.sync(&work).await.unwrap();
+        let sent = setup.server.sent_mail();
+        assert_eq!(
+            sent[0].recipients,
+            ["alice@example.org", "carol@example.org"]
+        );
+        assert!(sent[0].raw.contains("In-Reply-To: <question@example.org>"));
+
+        delete_message(&setup.engine, id).await.unwrap();
+        assert_eq!(
+            messages(&setup.engine, "work", "INBOX", page)
+                .await
+                .unwrap(),
+            []
+        );
         setup.engine.shutdown().await;
     }
 

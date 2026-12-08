@@ -15,6 +15,9 @@ name = "hermod_lib"
 hermod-engine.workspace = true
 hermod-protocol.workspace = true
 tauri.workspace = true
+tauri-plugin-dialog.workspace = true
+tauri-plugin-opener.workspace = true
+hermod-mime.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 
 [dev-dependencies]
