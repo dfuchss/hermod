@@ -6,6 +6,7 @@ members = [
     "crates/imap",
     "crates/store",
     "crates/mime",
+    "crates/engine",
     "app/src-tauri",
     "app/ui",
 ]
@@ -16,6 +17,7 @@ default-members = [
     "crates/imap",
     "crates/store",
     "crates/mime",
+    "crates/engine",
     "app/src-tauri",
 ]
 
@@ -34,6 +36,7 @@ hermod-core = { path = "crates/core" }
 hermod-imap = { path = "crates/imap" }
 hermod-store = { path = "crates/store" }
 hermod-mime = { path = "crates/mime" }
+hermod-engine = { path = "crates/engine" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -55,6 +58,12 @@ html2text = "0.17"
 ammonia = "4"
 proptest = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+toml = "1"
+dirs = "7"
+keyring-core = "1"
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+windows-native-keyring-store = "1"
+zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 
 # Smaller release binaries; panic stays unwind.
 [profile.release]

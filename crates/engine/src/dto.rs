@@ -1,0 +1,64 @@
+//! Mapping store and MIME types onto the UI's protocol types.
+
+use crate::config::AccountConfig;
+use hermod_core::{AccountId, MessageId};
+use hermod_protocol::{
+    AccountSummary, AttachmentSummary, DisplayMessage, MailboxSummary, MessageSummary,
+};
+use hermod_store::StoredMailbox;
+
+pub(crate) fn account_summary(account: &AccountConfig) -> AccountSummary {
+    AccountSummary {
+        id: account.id.to_string(),
+        username: account.imap.username.clone(),
+        host: account.imap.host.clone(),
+    }
+}
+
+pub(crate) fn mailbox_summary(account: &AccountId, mailbox: StoredMailbox) -> MailboxSummary {
+    MailboxSummary {
+        id: mailbox.id.0,
+        account: account.to_string(),
+        display_name: utf7_imap::decode_utf7_imap(mailbox.name.clone()),
+        name: mailbox.name,
+        message_count: mailbox.message_count,
+    }
+}
+
+pub(crate) fn message_summary(message: hermod_store::MessageSummary) -> MessageSummary {
+    MessageSummary {
+        id: message.id.0,
+        date: message.envelope.date.unwrap_or(message.internal_date),
+        subject: message.envelope.subject,
+        from: message.envelope.from,
+        flags: message.flags.iter().map(str::to_owned).collect(),
+        size: message.size,
+    }
+}
+
+pub(crate) fn display_message(
+    id: MessageId,
+    message: hermod_mime::DisplayMessage,
+) -> DisplayMessage {
+    let headers = message.headers;
+    DisplayMessage {
+        id: id.0,
+        subject: headers.subject,
+        from: headers.from,
+        to: headers.to,
+        cc: headers.cc,
+        date: headers.date,
+        body_text: message.body_text,
+        sanitized_html: message.sanitized_html,
+        attachments: message
+            .attachments
+            .into_iter()
+            .map(|attachment| AttachmentSummary {
+                filename: attachment.filename,
+                mime_type: attachment.mime_type,
+                size: attachment.size,
+            })
+            .collect(),
+        encrypted: message.encrypted,
+    }
+}

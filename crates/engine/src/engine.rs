@@ -1,0 +1,223 @@
+//! The engine façade the app and the CLI use.
+
+use crate::actor::{self, ActorContext, ActorHandle, Command};
+use crate::config::AccountConfig;
+use crate::connector::Connector;
+use crate::dto;
+use crate::error::Error;
+use crate::store_handle::StoreHandle;
+use hermod_core::{AccountId, MessageId};
+use hermod_protocol::{
+    AccountSummary, DisplayMessage, EngineEvent, MailboxSummary, MessageSummary,
+};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{Mutex, broadcast, oneshot};
+
+/// Timing of the background sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineSettings {
+    /// How often a watched account polls every mailbox.
+    pub poll_interval: Duration,
+    /// How long one IDLE lasts before it is renewed (RFC 2177: below 29 minutes).
+    pub idle_timeout: Duration,
+    /// Pause before the IDLE connection is opened again after a failure.
+    pub reconnect_delay: Duration,
+}
+
+impl Default for EngineSettings {
+    fn default() -> Self {
+        Self {
+            poll_interval: Duration::from_mins(5),
+            idle_timeout: Duration::from_mins(25),
+            reconnect_delay: Duration::from_secs(60),
+        }
+    }
+}
+
+/// How many events a slow subscriber may fall behind before it misses some.
+const EVENT_CAPACITY: usize = 256;
+
+/// The headless mail engine: offline store plus one sync actor per account.
+pub struct Engine<C: Connector> {
+    accounts: Vec<AccountConfig>,
+    connector: Arc<C>,
+    store: StoreHandle,
+    events: broadcast::Sender<EngineEvent>,
+    settings: EngineSettings,
+    actors: Mutex<HashMap<AccountId, ActorHandle>>,
+}
+
+impl<C: Connector> Engine<C> {
+    /// Opens (or creates) the store in `data_dir` for the configured accounts.
+    pub fn open(
+        data_dir: &Path,
+        accounts: Vec<AccountConfig>,
+        connector: C,
+        settings: EngineSettings,
+    ) -> Result<Self, Error> {
+        let store = StoreHandle::open(data_dir, &accounts)?;
+        Ok(Self {
+            accounts,
+            connector: Arc::new(connector),
+            store,
+            events: broadcast::channel(EVENT_CAPACITY).0,
+            settings,
+            actors: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Receives every event from now on.
+    pub fn subscribe(&self) -> broadcast::Receiver<EngineEvent> {
+        self.events.subscribe()
+    }
+
+    pub fn accounts(&self) -> Vec<AccountSummary> {
+        self.accounts.iter().map(dto::account_summary).collect()
+    }
+
+    /// Syncs every mailbox of the account once; progress also goes out as events.
+    pub async fn sync(&self, account: &AccountId) -> Result<(), Error> {
+        let (reply, response) = oneshot::channel();
+        self.send(account, Command::Sync { reply }).await?;
+        response
+            .await
+            .map_err(|_| Error::ActorStopped(account.to_string()))?
+    }
+
+    /// Keeps the account in sync in the background (IDLE on INBOX, polling for the rest)
+    /// until [`Engine::shutdown`] or the engine is dropped.
+    pub async fn watch(&self, account: &AccountId) -> Result<(), Error> {
+        self.send(account, Command::Watch).await
+    }
+
+    /// Stops every actor and waits until their connections are logged out.
+    pub async fn shutdown(&self) {
+        let actors: Vec<ActorHandle> = self.actors.lock().await.drain().map(|(_, a)| a).collect();
+        for actor in actors {
+            drop(actor.commands);
+            // A panicked actor has nothing left to clean up.
+            let _ = actor.task.await;
+        }
+    }
+
+    /// The stored mailboxes of the account.
+    pub async fn mailboxes(&self, account: &AccountId) -> Result<Vec<MailboxSummary>, Error> {
+        let account = self.account(account)?.id.clone();
+        let stored_account = account.clone();
+        let mailboxes = self
+            .store
+            .run(move |store| store.mailboxes(&stored_account))
+            .await?;
+        Ok(mailboxes
+            .into_iter()
+            .map(|mailbox| dto::mailbox_summary(&account, mailbox))
+            .collect())
+    }
+
+    /// A page of a mailbox (by its server name), newest first.
+    pub async fn messages(
+        &self,
+        account: &AccountId,
+        mailbox: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<MessageSummary>, Error> {
+        let mailbox_id = self
+            .mailboxes(account)
+            .await?
+            .into_iter()
+            .find(|candidate| candidate.name == mailbox)
+            .ok_or_else(|| Error::UnknownMailbox {
+                account: account.to_string(),
+                mailbox: mailbox.to_owned(),
+            })?
+            .id;
+        let messages = self
+            .store
+            .run(move |store| {
+                store.list_messages(hermod_core::MailboxId(mailbox_id), offset, limit)
+            })
+            .await?;
+        Ok(messages.into_iter().map(dto::message_summary).collect())
+    }
+
+    /// Full-text search over all accounts, best matches first.
+    pub async fn search(&self, query: &str, limit: usize) -> Result<Vec<MessageSummary>, Error> {
+        let query = query.to_owned();
+        let messages = self
+            .store
+            .run(move |store| {
+                store
+                    .search(&query, limit)?
+                    .into_iter()
+                    .map(|id| store.message_summary(id))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .await?;
+        Ok(messages.into_iter().map(dto::message_summary).collect())
+    }
+
+    /// A message prepared for reading; downloads it again if its stored copy is damaged.
+    pub async fn message(&self, message: MessageId) -> Result<DisplayMessage, Error> {
+        let raw = match self
+            .store
+            .run(move |store| store.raw_message(message))
+            .await
+        {
+            Ok(raw) => raw,
+            Err(Error::Store(hermod_store::Error::MissingBlob(_))) => self.refetch(message).await?,
+            Err(error) => return Err(error),
+        };
+        Ok(dto::display_message(message, hermod_mime::display(&raw)))
+    }
+
+    async fn refetch(&self, message: MessageId) -> Result<Vec<u8>, Error> {
+        let location = self
+            .store
+            .run(move |store| store.message_location(message))
+            .await?;
+        let account = location.account.clone();
+        let (reply, response) = oneshot::channel();
+        let command = Command::Refetch {
+            message,
+            location,
+            reply,
+        };
+        self.send(&account, command).await?;
+        response
+            .await
+            .map_err(|_| Error::ActorStopped(account.to_string()))?
+    }
+
+    fn account(&self, id: &AccountId) -> Result<&AccountConfig, Error> {
+        self.accounts
+            .iter()
+            .find(|account| &account.id == id)
+            .ok_or_else(|| Error::UnknownAccount(id.to_string()))
+    }
+
+    /// Sends a command to the account's actor, starting the actor first if needed.
+    async fn send(&self, account: &AccountId, command: Command) -> Result<(), Error> {
+        let account_config = self.account(account)?.clone();
+        let commands = {
+            let mut actors = self.actors.lock().await;
+            let actor = actors.entry(account.clone()).or_insert_with(|| {
+                actor::spawn(ActorContext {
+                    account: account_config,
+                    connector: Arc::clone(&self.connector),
+                    store: self.store.clone(),
+                    events: self.events.clone(),
+                    settings: self.settings,
+                })
+            });
+            actor.commands.clone()
+        };
+        commands
+            .send(command)
+            .await
+            .map_err(|_| Error::ActorStopped(account.to_string()))
+    }
+}

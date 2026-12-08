@@ -1,0 +1,280 @@
+//! The sync of mailboxes over one IMAP session into the store.
+//!
+//! Change detection best-first: QRESYNC (EXAMINE reports changes and vanished UIDs), else
+//! CONDSTORE (flags changed since the known modseq), else the full UID and flag list. The
+//! incremental answers are checked against the server's message count; on a mismatch (e.g.
+//! expunges under CONDSTORE) the full list decides. The server always wins over the store.
+
+use crate::changes::MailboxChanges;
+use crate::error::Error;
+use crate::store_handle::StoreHandle;
+use hermod_core::{AccountId, Flags, MailboxId, MessageId, Uid};
+use hermod_imap::{
+    ChangeDetection, ImapSession, KnownMailboxState, MailboxInfo, MailboxStatus, RawMessage, UidSet,
+};
+use hermod_protocol::SyncCounts;
+use hermod_store::{Envelope, MessageLocation, NewMessage, SyncState};
+use std::collections::{BTreeMap, HashMap};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Messages per `UID FETCH` of full bodies.
+const DOWNLOAD_BATCH_SIZE: usize = 50;
+
+/// The selectable mailboxes of the account; INBOX only if `inbox_only`.
+pub(crate) async fn mailboxes_to_sync(
+    session: &mut impl ImapSession,
+    inbox_only: bool,
+) -> Result<Vec<MailboxInfo>, Error> {
+    let mut mailboxes = session.list_mailboxes().await?;
+    mailboxes.retain(|mailbox| {
+        mailbox.selectable && (!inbox_only || mailbox.name.eq_ignore_ascii_case("INBOX"))
+    });
+    Ok(mailboxes)
+}
+
+/// Brings the stored copy of one mailbox up to the server's state.
+pub(crate) async fn sync_mailbox(
+    session: &mut impl ImapSession,
+    store: &StoreHandle,
+    account: &AccountId,
+    mailbox: &MailboxInfo,
+) -> Result<SyncCounts, Error> {
+    let (mailbox_id, mut state) = open_mailbox(store, account, mailbox).await?;
+    let known_state = known_state(session.change_detection(), &state);
+    let status = session.examine(&mailbox.name, known_state).await?;
+    let uid_validity = status
+        .uid_validity
+        .ok_or_else(|| Error::MissingUidValidity(mailbox.name.clone()))?;
+    let reset = state
+        .uid_validity
+        .is_some_and(|stored| stored != uid_validity);
+    if reset {
+        store
+            .run(move |store| store.reset_mailbox(mailbox_id, uid_validity))
+            .await?;
+        state = SyncState::default();
+    }
+    let local = store
+        .run(move |store| store.message_flags(mailbox_id))
+        .await?;
+    let changes = detect_changes(session, &status, &state, &local).await?;
+    apply_changes(session, store, mailbox_id, &changes).await?;
+    let synced_state = SyncState {
+        uid_validity: Some(uid_validity),
+        highest_modseq: status.highest_modseq,
+        uid_next: status.uid_next,
+        last_synced_at: Some(unix_now()),
+    };
+    store
+        .run(move |store| store.record_sync_state(mailbox_id, &synced_state))
+        .await?;
+    Ok(changes.counts(reset))
+}
+
+/// Downloads one stored message again (its blob is missing or damaged) and stores it.
+pub(crate) async fn refetch_message(
+    session: &mut impl ImapSession,
+    store: &StoreHandle,
+    message: MessageId,
+    location: MessageLocation,
+) -> Result<Vec<u8>, Error> {
+    let mailbox_id = location.mailbox;
+    let stored_state = store.run(move |store| store.sync_state(mailbox_id)).await?;
+    let status = session.examine(&location.mailbox_name, None).await?;
+    if status.uid_validity != stored_state.uid_validity {
+        return Err(Error::MailboxRenumbered(location.mailbox_name));
+    }
+    let uid = location.uid;
+    let uids = UidSet::from_uids(&[uid]).ok_or(Error::MessageGone(message))?;
+    let fetched = session.fetch_raw(&uids).await?;
+    let Some(raw) = fetched.into_iter().find(|raw| raw.uid == uid) else {
+        store
+            .run(move |store| store.remove_messages(mailbox_id, &[uid]))
+            .await?;
+        return Err(Error::MessageGone(message));
+    };
+    let bytes = raw.bytes;
+    store
+        .run(move |store| {
+            store.restore_blob(message, &bytes)?;
+            Ok(bytes)
+        })
+        .await
+}
+
+async fn open_mailbox(
+    store: &StoreHandle,
+    account: &AccountId,
+    mailbox: &MailboxInfo,
+) -> Result<(MailboxId, SyncState), Error> {
+    let account = account.clone();
+    let name = mailbox.name.clone();
+    let delimiter = mailbox
+        .delimiter
+        .as_deref()
+        .and_then(|text| text.chars().next());
+    store
+        .run(move |store| {
+            let mailbox_id = store.upsert_mailbox(&account, &name, delimiter)?;
+            Ok((mailbox_id, store.sync_state(mailbox_id)?))
+        })
+        .await
+}
+
+/// The state to resume from with QRESYNC; None for other change detections.
+fn known_state(detection: ChangeDetection, state: &SyncState) -> Option<KnownMailboxState> {
+    match (detection, state.uid_validity, state.highest_modseq) {
+        (ChangeDetection::QuickResync, Some(uid_validity), Some(highest_modseq)) => {
+            Some(KnownMailboxState {
+                uid_validity,
+                highest_modseq,
+            })
+        }
+        _ => None,
+    }
+}
+
+async fn detect_changes(
+    session: &mut impl ImapSession,
+    status: &MailboxStatus,
+    state: &SyncState,
+    local: &HashMap<Uid, Flags>,
+) -> Result<MailboxChanges, Error> {
+    let server_count = status.message_count as usize;
+    // A mailbox without modseqs (NOMODSEQ) can only be compared in full.
+    let known_modseq = state
+        .highest_modseq
+        .filter(|_| status.highest_modseq.is_some());
+    let incremental = match (session.change_detection(), known_modseq) {
+        (ChangeDetection::QuickResync, Some(_)) => Some(MailboxChanges::from_delta(
+            status.changed.clone(),
+            &status.vanished,
+            local,
+        )),
+        (ChangeDetection::ConditionalStore, Some(known))
+            if status.highest_modseq == Some(known) =>
+        {
+            Some(MailboxChanges::default())
+        }
+        (ChangeDetection::ConditionalStore, Some(known)) => {
+            let changed = session.fetch_flags(&UidSet::all(), Some(known)).await?;
+            Some(MailboxChanges::from_delta(
+                changed.messages,
+                &changed.vanished,
+                local,
+            ))
+        }
+        _ => None,
+    };
+    if let Some(changes) = incremental
+        && changes.resulting_count(local.len()) == server_count
+    {
+        return Ok(changes);
+    }
+    let server = if server_count == 0 {
+        Vec::new()
+    } else {
+        session.fetch_flags(&UidSet::all(), None).await?.messages
+    };
+    Ok(MailboxChanges::from_full_list(server, local))
+}
+
+async fn apply_changes(
+    session: &mut impl ImapSession,
+    store: &StoreHandle,
+    mailbox_id: MailboxId,
+    changes: &MailboxChanges,
+) -> Result<(), Error> {
+    let removed = changes.removed.clone();
+    let flag_updates = changes.flag_updates.clone();
+    store
+        .run(move |store| {
+            store.remove_messages(mailbox_id, &removed)?;
+            for (uid, flags) in &flag_updates {
+                store.update_flags(mailbox_id, *uid, flags)?;
+            }
+            Ok(())
+        })
+        .await?;
+    download_new(session, store, mailbox_id, &changes.new).await
+}
+
+/// Fetches the new messages in batches, indexes and stores each batch.
+async fn download_new(
+    session: &mut impl ImapSession,
+    store: &StoreHandle,
+    mailbox_id: MailboxId,
+    new: &BTreeMap<Uid, Flags>,
+) -> Result<(), Error> {
+    let uids: Vec<Uid> = new.keys().copied().collect();
+    for batch in UidSet::batches(&uids, DOWNLOAD_BATCH_SIZE) {
+        let fetched = session.fetch_raw(&batch).await?;
+        let prepared: Vec<PreparedMessage> = fetched
+            .into_iter()
+            .map(|raw| PreparedMessage::new(raw, new))
+            .collect();
+        store
+            .run(move |store| {
+                let messages: Vec<NewMessage<'_>> = prepared
+                    .iter()
+                    .map(PreparedMessage::as_new_message)
+                    .collect();
+                store.insert_messages(mailbox_id, &messages)
+            })
+            .await?;
+    }
+    Ok(())
+}
+
+/// A fetched message with its parsed index fields, ready for the store.
+struct PreparedMessage {
+    raw: RawMessage,
+    flags: Flags,
+    envelope: Envelope,
+    body_text: String,
+}
+
+impl PreparedMessage {
+    fn new(raw: RawMessage, flags_by_uid: &BTreeMap<Uid, Flags>) -> Self {
+        let fields = hermod_mime::index_fields(&raw.bytes);
+        let envelope = fields.envelope;
+        Self {
+            flags: flags_by_uid.get(&raw.uid).cloned().unwrap_or_default(),
+            envelope: Envelope {
+                subject: envelope.subject,
+                from: envelope.from,
+                to: envelope.to,
+                cc: envelope.cc,
+                date: envelope.date,
+                message_id: envelope.message_id,
+                in_reply_to: envelope.in_reply_to,
+                references: envelope.references,
+            },
+            body_text: fields.body_text,
+            raw,
+        }
+    }
+
+    fn as_new_message(&self) -> NewMessage<'_> {
+        NewMessage {
+            uid: self.raw.uid,
+            flags: self.flags.clone(),
+            internal_date: self
+                .raw
+                .internal_date
+                .or(self.envelope.date)
+                .unwrap_or_default(),
+            envelope: self.envelope.clone(),
+            raw: &self.raw.bytes,
+            body_text: &self.body_text,
+        }
+    }
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
+}

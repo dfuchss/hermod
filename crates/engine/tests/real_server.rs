@@ -1,0 +1,88 @@
+//! Syncs a real account into a temporary store. Needs the `it` feature and the variables of
+//! hermod-imap's real-server test: `HERMOD_IT_IMAP_HOST`, `HERMOD_IT_IMAP_USER`,
+//! `HERMOD_IT_IMAP_PASSWORD`, optional `HERMOD_IT_IMAP_PORT` and `HERMOD_IT_IMAP_STARTTLS=1`.
+//! It downloads every mailbox, so use a small test account.
+//!
+//! `cargo test -p hermod-engine --features it -- --ignored`
+#![cfg(feature = "it")]
+
+use hermod_engine::{
+    AccountConfig, AccountId, ConnectionSecurity, Engine, EngineEvent, EngineSettings, Error,
+    ImapServer, MessageId, PasswordSource, TlsConnector,
+};
+use std::env;
+use std::sync::Arc;
+
+fn required(name: &str) -> String {
+    env::var(name).unwrap_or_else(|_| panic!("set {name}"))
+}
+
+struct EnvironmentPassword;
+
+impl PasswordSource for EnvironmentPassword {
+    fn password(&self, _account: &AccountId) -> Result<String, Error> {
+        Ok(required("HERMOD_IT_IMAP_PASSWORD"))
+    }
+}
+
+fn account() -> AccountConfig {
+    let starttls = env::var("HERMOD_IT_IMAP_STARTTLS").is_ok_and(|value| value == "1");
+    let default_port = if starttls { 143 } else { 993 };
+    AccountConfig {
+        id: AccountId::new("it").expect("valid account id"),
+        imap: ImapServer {
+            host: required("HERMOD_IT_IMAP_HOST"),
+            port: env::var("HERMOD_IT_IMAP_PORT")
+                .map_or(default_port, |port| port.parse().expect("numeric port")),
+            security: if starttls {
+                ConnectionSecurity::StartTls
+            } else {
+                ConnectionSecurity::Tls
+            },
+            username: required("HERMOD_IT_IMAP_USER"),
+        },
+    }
+}
+
+fn open_engine(data_dir: &std::path::Path) -> Engine<TlsConnector> {
+    let connector = TlsConnector::new(Arc::new(EnvironmentPassword));
+    Engine::open(
+        data_dir,
+        vec![account()],
+        connector,
+        EngineSettings::default(),
+    )
+    .expect("open engine")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a real IMAP server (see module docs)"]
+async fn syncs_reads_and_resyncs_a_real_account() {
+    let data_dir = tempfile::TempDir::new().unwrap();
+    let account_id = account().id;
+    let engine = open_engine(data_dir.path());
+    engine.sync(&account_id).await.unwrap();
+    let mailboxes = engine.mailboxes(&account_id).await.unwrap();
+    assert!(mailboxes.iter().any(|mailbox| mailbox.name == "INBOX"));
+    let inbox = engine.messages(&account_id, "INBOX", 0, 5).await.unwrap();
+    if let Some(newest) = inbox.first() {
+        engine.message(MessageId(newest.id)).await.unwrap();
+    }
+    engine.shutdown().await;
+    drop(engine);
+
+    // After a restart nothing is downloaded again (unless mail arrived meanwhile).
+    let reopened = open_engine(data_dir.path());
+    let mut events = reopened.subscribe();
+    reopened.sync(&account_id).await.unwrap();
+    while let Ok(event) = events.try_recv() {
+        if let EngineEvent::MailboxSynced {
+            mailbox, counts, ..
+        } = event
+        {
+            println!("{mailbox}: {counts:?}");
+            assert!(!counts.reset, "{mailbox} was reset");
+        }
+    }
+    reopened.shutdown().await;
+}

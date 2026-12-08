@@ -1,0 +1,48 @@
+[package]
+name = "hermod-engine"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description.workspace = true
+
+[features]
+# The in-memory fake IMAP server (`hermod_engine::fake`) for tests of the engine and its users.
+fake = []
+# Integration tests against a real IMAP server (env HERMOD_IT_IMAP_*); run with
+# `cargo test -p hermod-engine --features it -- --ignored`.
+it = []
+
+[dependencies]
+dirs.workspace = true
+hermod-core.workspace = true
+hermod-imap.workspace = true
+hermod-mime.workspace = true
+hermod-protocol.workspace = true
+hermod-store.workspace = true
+keyring-core.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+toml.workspace = true
+utf7-imap.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store.workspace = true
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus-secret-service-keyring-store.workspace = true
+
+[dev-dependencies]
+hermod-engine = { workspace = true, features = ["fake"] }
+hermod-imap.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
+
+[lints]
+workspace = true

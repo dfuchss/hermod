@@ -2,10 +2,19 @@
 
 use serde::{Deserialize, Serialize};
 
+mod mail;
+
+pub use mail::{
+    AccountSummary, AttachmentSummary, DisplayMessage, EngineEvent, MailboxSummary, MessageSummary,
+    SyncCounts,
+};
+
 /// Names of the events the backend sends to the UI.
 pub mod event {
     /// The backend finished starting up.
     pub const APP_READY: &str = "app-ready";
+    /// An [`EngineEvent`](crate::EngineEvent) of the sync engine.
+    pub const ENGINE: &str = "engine";
 }
 
 /// Name and version of the running app, shown by the UI.

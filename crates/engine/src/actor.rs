@@ -1,0 +1,256 @@
+//! The per-account actor: one tokio task owning the account's worker connection.
+//!
+//! It runs syncs and re-fetches on request. Once told to watch, it also polls every mailbox
+//! on an interval and runs a second task that keeps an IDLE connection on INBOX and asks the
+//! actor to sync INBOX whenever the server reports a change.
+
+use crate::config::AccountConfig;
+use crate::connector::Connector;
+use crate::engine::EngineSettings;
+use crate::error::Error;
+use crate::store_handle::StoreHandle;
+use crate::sync;
+use hermod_core::MessageId;
+use hermod_imap::{IdleOutcome, ImapSession};
+use hermod_protocol::EngineEvent;
+use hermod_store::MessageLocation;
+use std::sync::Arc;
+use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::task::JoinHandle;
+use tokio::time::MissedTickBehavior;
+
+/// Requests to an account actor.
+pub(crate) enum Command {
+    /// Sync every mailbox and report the outcome.
+    Sync {
+        reply: oneshot::Sender<Result<(), Error>>,
+    },
+    /// The IDLE connection saw a change in INBOX.
+    SyncInbox,
+    /// Start IDLE and interval polling.
+    Watch,
+    /// Download a stored message again whose blob is missing.
+    Refetch {
+        message: MessageId,
+        location: MessageLocation,
+        reply: oneshot::Sender<Result<Vec<u8>, Error>>,
+    },
+}
+
+/// The engine's end of a running actor. Dropping it ends the actor after its current work.
+pub(crate) struct ActorHandle {
+    pub(crate) commands: mpsc::Sender<Command>,
+    pub(crate) task: JoinHandle<()>,
+}
+
+/// What an actor shares with the engine.
+pub(crate) struct ActorContext<C: Connector> {
+    pub(crate) account: AccountConfig,
+    pub(crate) connector: Arc<C>,
+    pub(crate) store: StoreHandle,
+    pub(crate) events: broadcast::Sender<EngineEvent>,
+    pub(crate) settings: EngineSettings,
+}
+
+impl<C: Connector> Clone for ActorContext<C> {
+    fn clone(&self) -> Self {
+        Self {
+            account: self.account.clone(),
+            connector: Arc::clone(&self.connector),
+            store: self.store.clone(),
+            events: self.events.clone(),
+            settings: self.settings,
+        }
+    }
+}
+
+impl<C: Connector> ActorContext<C> {
+    fn emit(&self, event: EngineEvent) {
+        // No subscriber is fine: nobody is listening.
+        let _ = self.events.send(event);
+    }
+
+    fn account_name(&self) -> String {
+        self.account.id.to_string()
+    }
+}
+
+pub(crate) fn spawn<C: Connector>(context: ActorContext<C>) -> ActorHandle {
+    let (commands, receiver) = mpsc::channel(16);
+    let actor = AccountActor {
+        context,
+        session: None,
+        idle_task: None,
+        commands: commands.downgrade(),
+    };
+    ActorHandle {
+        commands,
+        task: tokio::spawn(actor.run(receiver)),
+    }
+}
+
+struct AccountActor<C: Connector> {
+    context: ActorContext<C>,
+    /// The worker connection, opened on first use and dropped after an IMAP error.
+    session: Option<C::Session>,
+    /// Set once watching.
+    idle_task: Option<JoinHandle<()>>,
+    /// Handed to the IDLE task; weak, so the actor ends when the engine drops its handle.
+    commands: mpsc::WeakSender<Command>,
+}
+
+impl<C: Connector> AccountActor<C> {
+    async fn run(mut self, mut commands: mpsc::Receiver<Command>) {
+        let mut poll = tokio::time::interval(self.context.settings.poll_interval);
+        poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                command = commands.recv() => match command {
+                    Some(command) => self.handle(command).await,
+                    None => break,
+                },
+                _ = poll.tick(), if self.idle_task.is_some() => {
+                    // Failures are reported as events; the next tick retries.
+                    let _ = self.sync(false).await;
+                }
+            }
+        }
+        if let Some(idle_task) = self.idle_task.take() {
+            idle_task.abort();
+        }
+        if let Some(session) = self.session.take() {
+            // The connection goes away either way.
+            let _ = session.logout().await;
+        }
+    }
+
+    async fn handle(&mut self, command: Command) {
+        match command {
+            Command::Sync { reply } => {
+                let _ = reply.send(self.sync(false).await);
+            }
+            Command::SyncInbox => {
+                let _ = self.sync(true).await;
+            }
+            Command::Watch => self.start_watching(),
+            Command::Refetch {
+                message,
+                location,
+                reply,
+            } => {
+                let result = self.refetch(message, location).await;
+                let _ = reply.send(result);
+            }
+        }
+    }
+
+    fn start_watching(&mut self) {
+        if self.idle_task.is_none() {
+            let task = watch_inbox(self.context.clone(), self.commands.clone());
+            self.idle_task = Some(tokio::spawn(task));
+        }
+    }
+
+    /// Syncs every mailbox (or INBOX only) and reports progress as events.
+    async fn sync(&mut self, inbox_only: bool) -> Result<(), Error> {
+        let account = self.context.account_name();
+        self.context.emit(EngineEvent::SyncStarted {
+            account: account.clone(),
+        });
+        let result = self.sync_mailboxes(inbox_only).await;
+        self.context.emit(match &result {
+            Ok(()) => EngineEvent::SyncFinished { account },
+            Err(error) => EngineEvent::SyncFailed {
+                account,
+                error: error.to_string(),
+            },
+        });
+        self.forget_broken_session(&result);
+        result
+    }
+
+    async fn sync_mailboxes(&mut self, inbox_only: bool) -> Result<(), Error> {
+        let context = &self.context;
+        let session = ensure_session(&mut self.session, context).await?;
+        for mailbox in sync::mailboxes_to_sync(session, inbox_only).await? {
+            let counts =
+                sync::sync_mailbox(session, &context.store, &context.account.id, &mailbox).await?;
+            context.emit(EngineEvent::MailboxSynced {
+                account: context.account_name(),
+                mailbox: mailbox.name,
+                counts,
+            });
+        }
+        Ok(())
+    }
+
+    async fn refetch(
+        &mut self,
+        message: MessageId,
+        location: MessageLocation,
+    ) -> Result<Vec<u8>, Error> {
+        let context = &self.context;
+        let result = match ensure_session(&mut self.session, context).await {
+            Ok(session) => sync::refetch_message(session, &context.store, message, location).await,
+            Err(error) => Err(error),
+        };
+        self.forget_broken_session(&result);
+        result
+    }
+
+    /// After an IMAP error the connection state is unknown; reconnect next time.
+    fn forget_broken_session<Value>(&mut self, result: &Result<Value, Error>) {
+        if matches!(result, Err(Error::Imap(_))) {
+            self.session = None;
+        }
+    }
+}
+
+/// The open session in `slot`, connecting first if there is none.
+async fn ensure_session<'slot, C: Connector>(
+    slot: &'slot mut Option<C::Session>,
+    context: &ActorContext<C>,
+) -> Result<&'slot mut C::Session, Error> {
+    let session = match slot.take() {
+        Some(session) => session,
+        None => context.connector.connect(&context.account).await?,
+    };
+    Ok(slot.insert(session))
+}
+
+/// Keeps an IDLE connection on INBOX until the actor is gone; reconnects after failures.
+async fn watch_inbox<C: Connector>(context: ActorContext<C>, commands: mpsc::WeakSender<Command>) {
+    loop {
+        match idle_on_inbox(&context, &commands).await {
+            Ok(()) => return,
+            Err(error) => context.emit(EngineEvent::IdleFailed {
+                account: context.account_name(),
+                error: error.to_string(),
+            }),
+        }
+        tokio::time::sleep(context.settings.reconnect_delay).await;
+    }
+}
+
+/// IDLEs on INBOX and forwards changes. Ok when IDLE is unsupported (polling covers INBOX
+/// then) or the actor is gone; Err when the connection failed.
+async fn idle_on_inbox<C: Connector>(
+    context: &ActorContext<C>,
+    commands: &mpsc::WeakSender<Command>,
+) -> Result<(), Error> {
+    let mut session = context.connector.connect(&context.account).await?;
+    if !session.capabilities().supports_idle() {
+        return Ok(());
+    }
+    session.examine("INBOX", None).await?;
+    loop {
+        if session.idle(context.settings.idle_timeout).await? == IdleOutcome::Changed {
+            let Some(sender) = commands.upgrade() else {
+                return Ok(());
+            };
+            if sender.send(Command::SyncInbox).await.is_err() {
+                return Ok(());
+            }
+        }
+    }
+}
