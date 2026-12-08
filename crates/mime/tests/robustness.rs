@@ -43,3 +43,19 @@ proptest! {
         let _ = display(&raw);
     }
 }
+
+/// HTML is cut off at 128 KiB before ammonia sees it too: like html2text, its time grows with
+/// the square of the nesting depth, so hostile mail must not reach it whole.
+#[test]
+fn html_beyond_the_cap_is_not_sanitised() {
+    let filler = "<p>filler</p>".repeat(128 * 1024 / 13);
+    let raw = format!(
+        "From: a@example.org\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+         <p>first</p>{filler}<p>beyond the cap</p>\r\n"
+    );
+    let sanitized = display(raw.as_bytes())
+        .sanitized_html
+        .expect("an HTML body");
+    assert!(sanitized.contains("first"));
+    assert!(!sanitized.contains("beyond the cap"));
+}

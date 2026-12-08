@@ -101,7 +101,7 @@ pub fn display(raw: &[u8]) -> DisplayMessage {
         sanitized_html: if encrypted {
             None
         } else {
-            body::html(&message).map(|html| sanitize::sanitize_html(&html))
+            body::html(&message).map(|html| sanitize::sanitize_html(body::capped(&html)))
         },
         attachments: message.attachments().map(attachment_info).collect(),
         encrypted,
