@@ -1,0 +1,172 @@
+//! The sync status line: what the engine's events say about each account.
+
+use hermod_protocol::{EngineEvent, SyncCounts};
+use std::collections::BTreeMap;
+
+/// Tally seen in the running or last sync of an account.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Tally {
+    pub new_messages: u32,
+    pub flag_changes: u32,
+    pub removed: u32,
+}
+
+impl Tally {
+    fn add(&mut self, counts: SyncCounts) {
+        self.new_messages += counts.new_messages;
+        self.flag_changes += counts.flag_changes;
+        self.removed += counts.removed;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AccountStatus {
+    Syncing(Tally),
+    Synced(Tally),
+    Failed(String),
+}
+
+/// Status per account, by account id.
+pub(crate) type SyncStatus = BTreeMap<String, AccountStatus>;
+
+/// Updates the status with one engine event.
+pub(crate) fn apply(status: &mut SyncStatus, event: &EngineEvent) {
+    match event {
+        EngineEvent::SyncStarted { account } => {
+            status.insert(account.clone(), AccountStatus::Syncing(Tally::default()));
+        }
+        EngineEvent::MailboxSynced {
+            account, counts, ..
+        } => {
+            let entry = status
+                .entry(account.clone())
+                .or_insert(AccountStatus::Syncing(Tally::default()));
+            if let AccountStatus::Syncing(changes) = entry {
+                changes.add(*counts);
+            }
+        }
+        EngineEvent::SyncFinished { account } => {
+            let changes = match status.get(account) {
+                Some(AccountStatus::Syncing(changes)) => *changes,
+                _ => Tally::default(),
+            };
+            status.insert(account.clone(), AccountStatus::Synced(changes));
+        }
+        EngineEvent::SyncFailed { account, error } => {
+            status.insert(account.clone(), AccountStatus::Failed(error.clone()));
+        }
+        EngineEvent::IdleFailed { account, error } => {
+            status.insert(
+                account.clone(),
+                AccountStatus::Failed(format!("push updates paused: {error}")),
+            );
+        }
+    }
+}
+
+fn describe_tally(changes: Tally) -> String {
+    let parts: Vec<String> = [
+        (changes.new_messages, "new"),
+        (changes.flag_changes, "changed"),
+        (changes.removed, "removed"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, label)| format!("{count} {label}"))
+    .collect();
+    if parts.is_empty() {
+        "no changes".to_owned()
+    } else {
+        parts.join(", ")
+    }
+}
+
+/// One text per account, e.g. `work: synced (3 new)`.
+pub(crate) fn describe(account: &str, status: &AccountStatus) -> String {
+    match status {
+        AccountStatus::Syncing(changes) if *changes == Tally::default() => {
+            format!("{account}: syncing…")
+        }
+        AccountStatus::Syncing(changes) => {
+            format!("{account}: syncing… ({})", describe_tally(*changes))
+        }
+        AccountStatus::Synced(changes) => {
+            format!("{account}: synced ({})", describe_tally(*changes))
+        }
+        AccountStatus::Failed(error) => format!("{account}: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synced(new_messages: u32, flag_changes: u32) -> EngineEvent {
+        EngineEvent::MailboxSynced {
+            account: "work".to_owned(),
+            mailbox: "INBOX".to_owned(),
+            counts: SyncCounts {
+                new_messages,
+                flag_changes,
+                removed: 0,
+                reset: false,
+            },
+        }
+    }
+
+    fn text(status: &SyncStatus) -> Vec<String> {
+        status
+            .iter()
+            .map(|(account, status)| describe(account, status))
+            .collect()
+    }
+
+    #[test]
+    fn a_sync_adds_up_its_mailboxes() {
+        let mut status = SyncStatus::new();
+        let account = "work".to_owned();
+        apply(
+            &mut status,
+            &EngineEvent::SyncStarted {
+                account: account.clone(),
+            },
+        );
+        assert_eq!(text(&status), ["work: syncing…"]);
+        apply(&mut status, &synced(2, 0));
+        apply(&mut status, &synced(1, 4));
+        assert_eq!(text(&status), ["work: syncing… (3 new, 4 changed)"]);
+        apply(
+            &mut status,
+            &EngineEvent::SyncFinished {
+                account: account.clone(),
+            },
+        );
+        assert_eq!(text(&status), ["work: synced (3 new, 4 changed)"]);
+
+        apply(
+            &mut status,
+            &EngineEvent::SyncStarted {
+                account: account.clone(),
+            },
+        );
+        apply(&mut status, &EngineEvent::SyncFinished { account });
+        assert_eq!(text(&status), ["work: synced (no changes)"]);
+    }
+
+    #[test]
+    fn failures_show_the_error() {
+        let mut status = SyncStatus::new();
+        apply(
+            &mut status,
+            &EngineEvent::SyncFailed {
+                account: "home".to_owned(),
+                error: "connection refused".to_owned(),
+            },
+        );
+        apply(&mut status, &synced(1, 0));
+        assert_eq!(
+            text(&status),
+            ["home: connection refused", "work: syncing… (1 new)"]
+        );
+    }
+}

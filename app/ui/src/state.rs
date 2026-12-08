@@ -1,0 +1,202 @@
+//! UI state shared by the components (as a Leptos context) and how backend data flows into it.
+
+use crate::api;
+use crate::status::{self, SyncStatus};
+use hermod_protocol::{AccountSummary, EngineEvent, MailboxSummary};
+use leptos::prelude::*;
+use std::collections::HashMap;
+
+/// What the message list shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ListSource {
+    Mailbox(OpenMailbox),
+    Search(String),
+}
+
+/// The mailbox shown in the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OpenMailbox {
+    pub account: String,
+    /// Server name, to address the mailbox.
+    pub name: String,
+    pub message_count: u64,
+    /// Bumped when a sync changed the mailbox, so the list loads again.
+    pub revision: u32,
+}
+
+impl OpenMailbox {
+    pub(crate) fn of(mailbox: &MailboxSummary) -> Self {
+        Self {
+            account: mailbox.account.clone(),
+            name: mailbox.name.clone(),
+            message_count: mailbox.message_count,
+            revision: 0,
+        }
+    }
+
+    pub(crate) fn is(&self, account: &str, name: &str) -> bool {
+        self.account == account && self.name == name
+    }
+}
+
+/// The list shows search hits while a query is set, else the open mailbox.
+pub(crate) fn list_source(mailbox: Option<OpenMailbox>, query: &str) -> Option<ListSource> {
+    let query = query.trim();
+    if query.is_empty() {
+        mailbox.map(ListSource::Mailbox)
+    } else {
+        Some(ListSource::Search(query.to_owned()))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Ui {
+    pub accounts: RwSignal<Vec<AccountSummary>>,
+    /// Mailboxes by account id.
+    pub mailboxes: RwSignal<HashMap<String, Vec<MailboxSummary>>>,
+    pub mailbox: RwSignal<Option<OpenMailbox>>,
+    /// The search query of the list; empty shows the mailbox.
+    pub query: RwSignal<String>,
+    pub message: RwSignal<Option<i64>>,
+    pub sync: RwSignal<SyncStatus>,
+    /// The last failure of a command, shown in the status line.
+    pub notice: RwSignal<Option<String>>,
+    /// Accounts waiting for the user to type their password.
+    pub password_requests: RwSignal<Vec<String>>,
+    pub adding_account: RwSignal<bool>,
+}
+
+impl Ui {
+    pub(crate) fn new() -> Self {
+        Self {
+            accounts: RwSignal::new(Vec::new()),
+            mailboxes: RwSignal::new(HashMap::new()),
+            mailbox: RwSignal::new(None),
+            query: RwSignal::new(String::new()),
+            message: RwSignal::new(None),
+            sync: RwSignal::new(SyncStatus::new()),
+            notice: RwSignal::new(None),
+            password_requests: RwSignal::new(Vec::new()),
+            adding_account: RwSignal::new(false),
+        }
+    }
+
+    pub(crate) fn report<T>(self, result: Result<T, String>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(error) => {
+                self.notice.set(Some(error));
+                None
+            }
+        }
+    }
+
+    pub(crate) fn open_mailbox(self, mailbox: &MailboxSummary) {
+        self.query.set(String::new());
+        self.message.set(None);
+        self.mailbox.set(Some(OpenMailbox::of(mailbox)));
+    }
+
+    pub(crate) fn request_password(self, account: String) {
+        self.password_requests.update(|requests| {
+            if !requests.contains(&account) {
+                requests.push(account);
+            }
+        });
+    }
+
+    /// Loads every account and its mailboxes.
+    pub(crate) async fn load_accounts(self) {
+        let Some(accounts) = self.report(api::list_accounts().await) else {
+            return;
+        };
+        self.accounts.set(accounts.clone());
+        for account in accounts {
+            self.load_mailboxes(&account.id, false).await;
+        }
+    }
+
+    /// Loads the mailboxes of an account; opens its INBOX if nothing is open yet. With
+    /// `changed`, the open mailbox of this account is loaded again too.
+    pub(crate) async fn load_mailboxes(self, account: &str, changed: bool) {
+        let Some(mailboxes) = self.report(api::list_mailboxes(account).await) else {
+            return;
+        };
+        let open = self.mailbox.get_untracked();
+        match open {
+            None => {
+                if let Some(inbox) = mailboxes.iter().find(|mailbox| mailbox.name == "INBOX") {
+                    self.open_mailbox(inbox);
+                }
+            }
+            Some(open) if open.account == account => {
+                if let Some(current) = mailboxes
+                    .iter()
+                    .find(|mailbox| open.is(account, &mailbox.name))
+                {
+                    let mut updated = OpenMailbox::of(current);
+                    updated.revision = open.revision + u32::from(changed);
+                    if updated != open {
+                        self.mailbox.set(Some(updated));
+                    }
+                }
+            }
+            Some(_) => {}
+        }
+        self.mailboxes.update(|all| {
+            all.insert(account.to_owned(), mailboxes);
+        });
+    }
+
+    /// Updates the status line and reloads what a sync changed.
+    pub(crate) fn on_engine_event(self, event: EngineEvent) {
+        self.sync.update(|sync| status::apply(sync, &event));
+        let reload = match event {
+            EngineEvent::MailboxSynced {
+                account,
+                mailbox,
+                counts,
+            } => {
+                let changed =
+                    counts.new_messages + counts.flag_changes + counts.removed > 0 || counts.reset;
+                let open = self.mailbox.with_untracked(|open| {
+                    open.as_ref()
+                        .is_some_and(|open| open.is(&account, &mailbox))
+                });
+                (changed && open).then_some((account, true))
+            }
+            EngineEvent::SyncFinished { account } => Some((account, false)),
+            _ => None,
+        };
+        if let Some((account, changed)) = reload {
+            leptos::task::spawn_local(async move { self.load_mailboxes(&account, changed).await });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inbox() -> OpenMailbox {
+        OpenMailbox {
+            account: "work".to_owned(),
+            name: "INBOX".to_owned(),
+            message_count: 3,
+            revision: 0,
+        }
+    }
+
+    #[test]
+    fn a_query_replaces_the_mailbox() {
+        assert_eq!(list_source(None, ""), None);
+        assert_eq!(
+            list_source(Some(inbox()), "  "),
+            Some(ListSource::Mailbox(inbox()))
+        );
+        assert_eq!(
+            list_source(Some(inbox()), " invoice "),
+            Some(ListSource::Search("invoice".to_owned()))
+        );
+    }
+}

@@ -1,0 +1,101 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f1f2f4; --panel: #ffffff; --fg: #1c1e21; --sub: #6b7280; --line: #d9dce1;
+  --accent: #3b82f6; --danger: #dc2626; --warn-bg: rgba(217,119,6,.16); --hover: rgba(0,0,0,.06);
+  --sel: rgba(59,130,246,.14);
+  --shadow: 0 6px 24px rgba(0,0,0,.25);
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  /* Fixed sizes that keep the layout from jumping. */
+  --row-h: 26px;       /* message list rows: one line each, so virtualisation can count */
+  --sidebar-w: 230px;
+  --list-w: minmax(380px, 1fr);
+  --reader-w: minmax(420px, 1.2fr);
+  --col-from: 180px; --col-date: 90px;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #1b1c1f; --panel: #26272b; --fg: #e8e9ec; --sub: #9aa0aa; --line: #3a3c42;
+    --hover: rgba(255,255,255,.07); --sel: rgba(59,130,246,.25); }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+button { font: inherit; color: inherit; cursor: pointer; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; }
+button:hover:not(:disabled) { background-image: linear-gradient(var(--hover), var(--hover)); }
+button:disabled { opacity: .45; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.ghost { border-color: transparent; background: transparent; color: var(--sub); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input, select { font: inherit; color: inherit; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+.muted { color: var(--sub); }
+.error { color: var(--danger); }
+.spacer { flex: 1; }
+.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.empty { padding: 16px; }
+
+.app { display: flex; flex-direction: column; height: 100vh; }
+.panes { flex: 1; min-height: 0; display: grid;
+  grid-template-columns: var(--sidebar-w) var(--list-w) var(--reader-w); }
+
+/* Accounts and mailboxes */
+.sidebar { overflow-y: auto; padding: 8px; border-right: 1px solid var(--line); background: var(--panel); }
+.sidebar-actions { display: flex; gap: 6px; margin-bottom: 6px; }
+.account h4 { margin: 12px 4px 4px; font-size: 11px; text-transform: uppercase; color: var(--sub); }
+.entry { display: flex; justify-content: space-between; gap: 8px; width: 100%; border: none;
+  background: transparent; text-align: left; border-radius: 6px; padding: 3px 8px;
+  padding-left: calc(8px + var(--depth, 0) * 14px); }
+.entry.parent { cursor: default; }
+.entry.active { background: var(--sel); font-weight: 600; }
+.entry .count { font-variant-numeric: tabular-nums; }
+.version { font-size: 11px; margin: 16px 4px 0; }
+
+/* Message list */
+.list-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  border-right: 1px solid var(--line); }
+.search { padding: 6px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.search input { width: 100%; }
+.message-list { flex: 1; min-height: 0; overflow-y: auto; }
+.messages { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.messages thead th { position: sticky; top: 0; z-index: 1; background: var(--panel); text-align: left;
+  font-weight: 500; color: var(--sub); padding: 4px 8px; border-bottom: 1px solid var(--line); }
+.messages th:nth-child(2) { width: var(--col-from); }
+.messages th:nth-child(3) { width: var(--col-date); }
+.messages tbody tr { height: var(--row-h); cursor: default; }
+.messages td { padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  border-bottom: 1px solid var(--line); }
+.messages td:nth-child(3) { color: var(--sub); font-variant-numeric: tabular-nums; }
+.messages tr.unread { font-weight: 600; }
+.messages tbody tr:hover { background: var(--hover); }
+.messages tr.selected { background: var(--sel); }
+
+/* Reader */
+.reader { overflow-y: auto; min-width: 0; background: var(--panel); }
+.message { padding: 12px 16px; }
+.message h2 { margin: 0 0 8px; font-size: 17px; }
+.headers { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 0 0 10px; }
+.headers dt { color: var(--sub); }
+.headers dd { margin: 0; overflow-wrap: anywhere; }
+.encrypted { padding: 6px 10px; border-radius: 6px; background: var(--warn-bg); }
+.attachments { list-style: none; padding: 6px 0; margin: 0 0 10px; border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line); }
+.attachments .name { font-weight: 500; }
+.body { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+
+/* Status line */
+.status { display: flex; align-items: center; gap: 8px; padding: 3px 10px; min-height: 26px;
+  font-size: 12px; color: var(--sub); background: var(--panel); border-top: 1px solid var(--line); }
+.status .notice { color: var(--danger); max-width: 60%; }
+
+/* Dialogs */
+.dialog { border: 1px solid var(--line); border-radius: 10px; padding: 0; background: var(--panel);
+  color: var(--fg); box-shadow: var(--shadow); width: min(420px, 90vw); }
+.dialog::backdrop { background: rgba(0,0,0,.35); }
+.dialog-body { padding: 16px; }
+.dialog-body h3 { margin: 0 0 12px; }
+.form { display: flex; flex-direction: column; gap: 10px; }
+.form label { display: flex; flex-direction: column; gap: 3px; color: var(--sub); }
+.form label input, .form label select { color: var(--fg); }
+.form .row { display: flex; gap: 10px; }
+.form .row label:first-child { flex: 1; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
