@@ -1,0 +1,25 @@
+[package]
+name = "hermod-smtp"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description.workspace = true
+
+[features]
+# Integration test against a real SMTP server (env HERMOD_IT_SMTP_*); run with
+# `cargo test -p hermod-smtp --features it -- --ignored`.
+it = []
+
+[dependencies]
+lettre.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+mailin-embedded.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

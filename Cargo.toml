@@ -6,6 +6,7 @@ members = [
     "crates/imap",
     "crates/store",
     "crates/mime",
+    "crates/smtp",
     "crates/engine",
     "crates/cli",
     "app/src-tauri",
@@ -18,6 +19,7 @@ default-members = [
     "crates/imap",
     "crates/store",
     "crates/mime",
+    "crates/smtp",
     "crates/engine",
     "crates/cli",
     "app/src-tauri",
@@ -59,6 +61,8 @@ mail-parser = "1.0"
 html2text = "0.17"
 mail-builder = { version = "2", default-features = false }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1-rustls", "rustls-platform-verifier", "aws-lc-rs"] }
+mailin-embedded = "0.8"
 ammonia = "4"
 proptest = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
