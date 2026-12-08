@@ -20,16 +20,33 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Messages per `UID FETCH` of full bodies.
 const DOWNLOAD_BATCH_SIZE: usize = 50;
 
-/// The selectable mailboxes of the account; INBOX only if `inbox_only`.
-pub(crate) async fn mailboxes_to_sync(
+/// The selectable mailboxes of the account.
+pub(crate) async fn selectable_mailboxes(
     session: &mut impl ImapSession,
-    inbox_only: bool,
 ) -> Result<Vec<MailboxInfo>, Error> {
     let mut mailboxes = session.list_mailboxes().await?;
-    mailboxes.retain(|mailbox| {
-        mailbox.selectable && (!inbox_only || mailbox.name.eq_ignore_ascii_case("INBOX"))
-    });
+    mailboxes.retain(|mailbox| mailbox.selectable);
     Ok(mailboxes)
+}
+
+/// Removes the stored mailboxes the server no longer lists; returns how many.
+pub(crate) async fn remove_deleted_mailboxes(
+    store: &StoreHandle,
+    account: &AccountId,
+    listed: &[MailboxInfo],
+) -> Result<usize, Error> {
+    let account = account.clone();
+    let listed_names: Vec<String> = listed.iter().map(|mailbox| mailbox.name.clone()).collect();
+    store
+        .run(move |store| store.remove_mailboxes_except(&account, &listed_names))
+        .await
+}
+
+/// Deletes the blobs no stored message references any more. The store's mutex keeps this from
+/// running between a blob write and its row insert.
+pub(crate) async fn collect_unreferenced_blobs(store: &StoreHandle) -> Result<(), Error> {
+    store.run(|store| store.gc_blobs()).await?;
+    Ok(())
 }
 
 /// Brings the stored copy of one mailbox up to the server's state.

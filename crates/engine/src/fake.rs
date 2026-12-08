@@ -98,6 +98,12 @@ impl FakeServer {
             .or_insert_with(|| FakeMailbox::new(1));
     }
 
+    /// Deletes the mailbox with all its messages, as `DELETE` on a real server.
+    pub fn delete_mailbox(&self, name: &str) {
+        self.state().mailboxes.remove(name);
+        self.changes.notify_one();
+    }
+
     /// Appends a message and returns its UID.
     pub fn deliver(&self, mailbox: &str, raw: &[u8]) -> Uid {
         let uid = self.change(mailbox, |mailbox| {

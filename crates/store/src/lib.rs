@@ -181,6 +181,28 @@ impl Store {
         Ok(mailboxes)
     }
 
+    /// Deletes the mailboxes of `account` whose names are not in `kept_names` (deleted on the
+    /// server) with their messages and search entries. Blobs stay until [`Store::gc_blobs`].
+    /// Returns how many mailboxes were deleted.
+    pub fn remove_mailboxes_except(
+        &mut self,
+        account: &AccountId,
+        kept_names: &[String],
+    ) -> Result<usize, Error> {
+        let stored = self.mailboxes(account)?;
+        let transaction = self.connection.transaction()?;
+        let mut removed = 0;
+        for mailbox in stored
+            .iter()
+            .filter(|mailbox| !kept_names.contains(&mailbox.name))
+        {
+            removed +=
+                transaction.execute("DELETE FROM mailboxes WHERE id = ?1", [mailbox.id.0])?;
+        }
+        transaction.commit()?;
+        Ok(removed)
+    }
+
     pub fn sync_state(&self, mailbox: MailboxId) -> Result<SyncState, Error> {
         self.connection
             .query_row(

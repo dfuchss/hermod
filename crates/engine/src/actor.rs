@@ -169,17 +169,34 @@ impl<C: Connector> AccountActor<C> {
         result
     }
 
+    /// A full sync (not `inbox_only`) also forgets mailboxes deleted on the server and, if
+    /// anything left the store, deletes the blobs nobody references any more.
     async fn sync_mailboxes(&mut self, inbox_only: bool) -> Result<(), Error> {
         let context = &self.context;
         let session = ensure_session(&mut self.session, context).await?;
-        for mailbox in sync::mailboxes_to_sync(session, inbox_only).await? {
+        let listed = sync::selectable_mailboxes(session).await?;
+        let mut storage_shrunk = false;
+        if !inbox_only {
+            let removed =
+                sync::remove_deleted_mailboxes(&context.store, &context.account.id, &listed)
+                    .await?;
+            storage_shrunk = removed > 0;
+        }
+        for mailbox in listed {
+            if inbox_only && !mailbox.name.eq_ignore_ascii_case("INBOX") {
+                continue;
+            }
             let counts =
                 sync::sync_mailbox(session, &context.store, &context.account.id, &mailbox).await?;
+            storage_shrunk |= counts.removed > 0 || counts.reset;
             context.emit(EngineEvent::MailboxSynced {
                 account: context.account_name(),
                 mailbox: mailbox.name,
                 counts,
             });
+        }
+        if storage_shrunk {
+            sync::collect_unreferenced_blobs(&context.store).await?;
         }
         Ok(())
     }

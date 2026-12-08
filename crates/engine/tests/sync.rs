@@ -97,6 +97,23 @@ fn delete_all_blobs(data_dir: &Path) {
     std::fs::remove_dir_all(data_dir.join("blobs")).expect("delete blobs");
 }
 
+/// Number of blob files below the data directory.
+fn blob_files(data_dir: &Path) -> usize {
+    let mut pending = vec![data_dir.join("blobs")];
+    let mut files = 0;
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(directory).expect("read blob directory") {
+            let path = entry.expect("blob entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                files += 1;
+            }
+        }
+    }
+    files
+}
+
 #[tokio::test]
 async fn initial_sync_stores_every_mailbox() {
     let server = FakeServer::new(QRESYNC);
@@ -189,6 +206,37 @@ async fn expunged_mail_leaves_the_index() {
         );
         assert_eq!(search_ids(&engine, "vanishes").await, Vec::<i64>::new());
     }
+}
+
+#[tokio::test]
+async fn mailbox_deleted_on_the_server_leaves_the_store() {
+    let server = FakeServer::new(QRESYNC);
+    server.deliver("INBOX", &mail("Keep", "stays"));
+    server.add_mailbox("Old");
+    server.deliver("Old", &mail("Orphan", "unique orphan text"));
+    let data_dir = TempDir::new().unwrap();
+    let engine = open_engine(&server, data_dir.path());
+    sync_inbox(&engine).await;
+    assert_eq!(subjects(&engine, "Old").await, ["Orphan"]);
+
+    server.delete_mailbox("Old");
+    sync_inbox(&engine).await;
+
+    let names: Vec<String> = engine
+        .mailboxes(&account_id())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|mailbox| mailbox.name)
+        .collect();
+    assert_eq!(names, ["INBOX"]);
+    assert_eq!(search_ids(&engine, "orphan").await, Vec::<i64>::new());
+    assert_eq!(subjects(&engine, "INBOX").await, ["Keep"]);
+    assert_eq!(
+        blob_files(data_dir.path()),
+        1,
+        "the orphan's blob is collected"
+    );
 }
 
 #[tokio::test]
