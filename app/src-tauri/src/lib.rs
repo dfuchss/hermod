@@ -8,7 +8,11 @@ mod passwords;
 mod state;
 
 use state::AppState;
-use tauri::Manager;
+use std::time::Duration;
+use tauri::{Manager, RunEvent};
+
+/// How long quitting waits for the IMAP connections to log out before giving up.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Builds and runs the Tauri application.
 pub fn run() {
@@ -37,6 +41,23 @@ pub fn run() {
             commands::password_requests,
             commands::provide_password,
         ])
-        .run(tauri::generate_context!())
-        .unwrap_or_else(|error| panic!("error while running Hermod: {error}"));
+        .build(tauri::generate_context!())
+        .unwrap_or_else(|error| panic!("error while building Hermod: {error}"))
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                shut_down_engine(app);
+            }
+        });
+}
+
+/// Logs the IMAP connections out; a slow or unreachable server must not keep the app open.
+fn shut_down_engine(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    // A timeout only means the connections are dropped without LOGOUT.
+    let _ = tauri::async_runtime::block_on(tokio::time::timeout(
+        SHUTDOWN_TIMEOUT,
+        state.engine.shutdown(),
+    ));
 }
