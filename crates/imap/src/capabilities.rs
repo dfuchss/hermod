@@ -73,6 +73,16 @@ impl ServerCapabilities {
     pub fn supports_idle(&self) -> bool {
         self.has("IDLE")
     }
+
+    /// `UID MOVE` (RFC 6851).
+    pub fn supports_move(&self) -> bool {
+        self.has("MOVE")
+    }
+
+    /// UIDPLUS (RFC 4315): `UID EXPUNGE`, and the new UIDs in APPENDUID and COPYUID.
+    pub fn supports_uidplus(&self) -> bool {
+        self.has("UIDPLUS")
+    }
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ use crate::config::AccountConfig;
 use crate::connector::Connector;
 use crate::engine::EngineSettings;
 use crate::error::Error;
+use crate::replay;
 use crate::store_handle::StoreHandle;
 use crate::sync;
 use hermod_core::MessageId;
@@ -27,6 +28,9 @@ pub(crate) enum Command {
     },
     /// The IDLE connection saw a change in INBOX.
     SyncInbox,
+    /// A local change was queued: replay the queue now if the server is reachable (else the
+    /// next sync does).
+    Replay,
     /// Start IDLE and interval polling.
     Watch,
     /// Download a stored message again whose blob is missing.
@@ -65,7 +69,7 @@ impl<C: Connector> Clone for ActorContext<C> {
 }
 
 impl<C: Connector> ActorContext<C> {
-    fn emit(&self, event: EngineEvent) {
+    pub(crate) fn emit(&self, event: EngineEvent) {
         // No subscriber is fine: nobody is listening.
         let _ = self.events.send(event);
     }
@@ -132,6 +136,7 @@ impl<C: Connector> AccountActor<C> {
             Command::SyncInbox => {
                 let _ = self.sync(true).await;
             }
+            Command::Replay => self.replay().await,
             Command::Watch => self.start_watching(),
             Command::Refetch {
                 message,
@@ -169,11 +174,13 @@ impl<C: Connector> AccountActor<C> {
         result
     }
 
-    /// A full sync (not `inbox_only`) also forgets mailboxes deleted on the server and, if
-    /// anything left the store, deletes the blobs nobody references any more.
+    /// Replays the queued local changes first. A full sync (not `inbox_only`) also forgets
+    /// mailboxes deleted on the server and, if anything left the store, deletes the blobs
+    /// nobody references any more.
     async fn sync_mailboxes(&mut self, inbox_only: bool) -> Result<(), Error> {
         let context = &self.context;
         let session = ensure_session(&mut self.session, context).await?;
+        replay::replay_queue(session, context).await?;
         let listed = sync::selectable_mailboxes(session).await?;
         let mut storage_shrunk = false;
         if !inbox_only {
@@ -199,6 +206,17 @@ impl<C: Connector> AccountActor<C> {
             sync::collect_unreferenced_blobs(&context.store).await?;
         }
         Ok(())
+    }
+
+    /// Replays the queue if connected or connectable; offline the changes stay queued and
+    /// failures of single changes are reported as events, so there is nothing to return.
+    async fn replay(&mut self) {
+        let context = &self.context;
+        let result = match ensure_session(&mut self.session, context).await {
+            Ok(session) => replay::replay_queue(session, context).await,
+            Err(error) => Err(error),
+        };
+        self.forget_broken_session(&result);
     }
 
     async fn refetch(

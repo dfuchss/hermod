@@ -1,13 +1,18 @@
 //! The `ImapSession` trait the sync engine talks to, and its async-imap implementation.
 
 use crate::capabilities::{AuthMethod, ChangeDetection, ServerCapabilities};
-use crate::commands::{examine_command, fetch_flags_command, fetch_raw_command};
+use crate::commands::{
+    append_command, examine_command, fetch_flags_command, fetch_raw_command, select_command,
+    store_command, transfer_command,
+};
 use crate::error::{ImapError, Result};
 use crate::responses::{
-    apply_to_flag_fetch, apply_to_mailbox_status, capability_names, mailbox_info, raw_message,
+    appended_uid, apply_to_flag_fetch, apply_to_mailbox_status, apply_to_store_outcome,
+    capability_names, copied_uid, mailbox_info, raw_message,
 };
 use crate::types::{
-    FlagFetch, IdleOutcome, KnownMailboxState, MailboxInfo, MailboxStatus, ModSeq, RawMessage,
+    FlagAction, FlagFetch, IdleOutcome, KnownMailboxState, MailboxInfo, MailboxStatus, ModSeq,
+    RawMessage, StoreOutcome, Uid,
 };
 use crate::uid_set::UidSet;
 use async_imap::extensions::idle::IdleResponse;
@@ -18,9 +23,10 @@ use futures_util::TryStreamExt;
 use std::fmt;
 use std::future::Future;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
-/// What the read-only sync needs from an IMAP connection, in domain terms.
+/// What the sync and the replay of offline changes need from an IMAP connection, in domain
+/// terms.
 /// Implemented by [`AsyncImapSession`]; tests of the engine can use a fake.
 pub trait ImapSession: Send {
     /// Capabilities after login.
@@ -50,6 +56,47 @@ pub trait ImapSession: Send {
 
     /// The complete raw messages; batch large sets with [`UidSet::batches`].
     fn fetch_raw(&mut self, uids: &UidSet) -> impl Future<Output = Result<Vec<RawMessage>>> + Send;
+
+    /// Opens a mailbox read-write, for the changes below.
+    fn select(&mut self, mailbox: &str) -> impl Future<Output = Result<MailboxStatus>> + Send;
+
+    /// Adds or removes flags of one message in the selected mailbox; with `unchanged_since`
+    /// only if the message did not change on the server after that modseq (CONDSTORE).
+    fn store_flags(
+        &mut self,
+        uid: Uid,
+        action: FlagAction,
+        flags: &[String],
+        unchanged_since: Option<ModSeq>,
+    ) -> impl Future<Output = Result<StoreOutcome>> + Send;
+
+    /// Copies one message of the selected mailbox to `target`; its new UID if the server has
+    /// UIDPLUS.
+    fn copy_message(
+        &mut self,
+        uid: Uid,
+        target: &str,
+    ) -> impl Future<Output = Result<Option<Uid>>> + Send;
+
+    /// Moves one message of the selected mailbox to `target` (needs MOVE); its new UID if the
+    /// server has UIDPLUS.
+    fn move_message(
+        &mut self,
+        uid: Uid,
+        target: &str,
+    ) -> impl Future<Output = Result<Option<Uid>>> + Send;
+
+    /// Expunges one `\Deleted` message of the selected mailbox (`UID EXPUNGE`, needs UIDPLUS).
+    fn expunge_message(&mut self, uid: Uid) -> impl Future<Output = Result<()>> + Send;
+
+    /// Appends `message` byte for byte to `mailbox` with `flags`; its UID if the server has
+    /// UIDPLUS.
+    fn append(
+        &mut self,
+        mailbox: &str,
+        flags: &[String],
+        message: &[u8],
+    ) -> impl Future<Output = Result<Option<Uid>>> + Send;
 
     /// Waits (IDLE) until the open mailbox changes or `timeout` passes.
     fn idle(&mut self, timeout: Duration) -> impl Future<Output = Result<IdleOutcome>> + Send;
@@ -138,6 +185,16 @@ impl<Stream: Transport> AsyncImapSession<Stream> {
         let tag = session.run_command(command).await?;
         collect_until_tagged(session, &tag, command, on_response).await
     }
+
+    /// `UID COPY` or `UID MOVE` of one message; the COPYUID target UID if reported.
+    async fn transfer(&mut self, verb: &str, uid: Uid, target: &str) -> Result<Option<Uid>> {
+        let mut target_uid = None;
+        self.run_command_with(&transfer_command(verb, uid, target)?, |response| {
+            target_uid = target_uid.or(copied_uid(response));
+        })
+        .await?;
+        Ok(target_uid)
+    }
 }
 
 impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
@@ -195,6 +252,69 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
         Ok(messages)
     }
 
+    async fn select(&mut self, mailbox: &str) -> Result<MailboxStatus> {
+        let mut status = MailboxStatus::default();
+        self.run_command_with(&select_command(mailbox)?, |response| {
+            apply_to_mailbox_status(&mut status, response);
+        })
+        .await?;
+        Ok(status)
+    }
+
+    async fn store_flags(
+        &mut self,
+        uid: Uid,
+        action: FlagAction,
+        flags: &[String],
+        unchanged_since: Option<ModSeq>,
+    ) -> Result<StoreOutcome> {
+        let command = store_command(uid, action, flags, unchanged_since)?;
+        let mut outcome = StoreOutcome::default();
+        self.run_command_with(&command, |response| {
+            apply_to_store_outcome(&mut outcome, response);
+        })
+        .await?;
+        Ok(outcome)
+    }
+
+    async fn copy_message(&mut self, uid: Uid, target: &str) -> Result<Option<Uid>> {
+        self.transfer("COPY", uid, target).await
+    }
+
+    async fn move_message(&mut self, uid: Uid, target: &str) -> Result<Option<Uid>> {
+        self.transfer("MOVE", uid, target).await
+    }
+
+    async fn expunge_message(&mut self, uid: Uid) -> Result<()> {
+        self.run_command_with(&format!("UID EXPUNGE {uid}"), |_| {})
+            .await
+    }
+
+    /// async-imap's own `append` drops the APPENDUID code, so this sends the same command
+    /// sequence itself: the command, the server's continuation, then the literal written
+    /// straight to the stream (async-imap writes it the same way, unbuffered).
+    async fn append(
+        &mut self,
+        mailbox: &str,
+        flags: &[String],
+        message: &[u8],
+    ) -> Result<Option<Uid>> {
+        let command = append_command(mailbox, flags, message.len())?;
+        let session = self.session()?;
+        let tag = session.run_command(&command).await?;
+        wait_for_continuation(session, &tag, &command).await?;
+        let stream = session.get_mut();
+        stream.write_all(message).await?;
+        stream.write_all(b"\r\n").await?;
+        stream.flush().await?;
+        let mut uid = None;
+        collect_until_tagged(session, &tag, &command, |response| {
+            uid = uid.or(appended_uid(response));
+        })
+        .await?;
+        Ok(uid)
+    }
+
     async fn idle(&mut self, timeout: Duration) -> Result<IdleOutcome> {
         let session = self.session.take().ok_or(ImapError::ConnectionClosed)?;
         let mut idle_handle = session.idle();
@@ -216,7 +336,8 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
     }
 }
 
-/// Reads responses until the tagged one for `tag`; fails unless it is OK.
+/// Reads responses until the tagged one for `tag`; fails unless it is OK. `on_response` sees
+/// every response, the tagged OK included (it may carry a response code).
 async fn collect_until_tagged<Stream: Transport>(
     connection: &mut Connection<Stream>,
     tag: &RequestId,
@@ -235,7 +356,10 @@ async fn collect_until_tagged<Stream: Transport>(
                 outcome,
             } if done_tag == tag => {
                 return match status {
-                    Status::Ok => Ok(()),
+                    Status::Ok => {
+                        on_response(response.parsed());
+                        Ok(())
+                    }
                     _ => Err(ImapError::CommandFailed {
                         command: command_name(command),
                         reason: outcome.information.as_deref().unwrap_or("").to_owned(),
@@ -247,6 +371,39 @@ async fn collect_until_tagged<Stream: Transport>(
                 ..
             } => return Err(ImapError::ConnectionClosed),
             other => on_response(other),
+        }
+    }
+}
+
+/// Reads until the server's `+` continuation for a literal; fails if the command is answered
+/// (refused) instead.
+async fn wait_for_continuation<Stream: Transport>(
+    connection: &mut Connection<Stream>,
+    tag: &RequestId,
+    command: &str,
+) -> Result<()> {
+    loop {
+        let response = connection
+            .read_response()
+            .await?
+            .ok_or(ImapError::ConnectionClosed)?;
+        match response.parsed() {
+            Response::Continue { .. } => return Ok(()),
+            Response::Done {
+                tag: done_tag,
+                outcome,
+                ..
+            } if done_tag == tag => {
+                return Err(ImapError::CommandFailed {
+                    command: command_name(command),
+                    reason: outcome.information.as_deref().unwrap_or("").to_owned(),
+                });
+            }
+            Response::Data {
+                status: Status::Bye,
+                ..
+            } => return Err(ImapError::ConnectionClosed),
+            _ => {}
         }
     }
 }

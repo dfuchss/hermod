@@ -24,12 +24,20 @@ impl StoreHandle {
         &self,
         task: impl FnOnce(&mut Store) -> Result<Output, hermod_store::Error> + Send + 'static,
     ) -> Result<Output, Error> {
+        self.try_run(move |store| Ok(task(store)?)).await
+    }
+
+    /// Like [`StoreHandle::run`] for tasks that fail with engine errors.
+    pub(crate) async fn try_run<Output: Send + 'static>(
+        &self,
+        task: impl FnOnce(&mut Store) -> Result<Output, Error> + Send + 'static,
+    ) -> Result<Output, Error> {
         let store = Arc::clone(&self.0);
         tokio::task::spawn_blocking(move || {
             let mut guard = store
                 .lock()
                 .map_err(|_| Error::StoreTask("an earlier store task panicked".to_owned()))?;
-            Ok(task(&mut guard)?)
+            task(&mut guard)
         })
         .await
         .map_err(|error| Error::StoreTask(error.to_string()))?

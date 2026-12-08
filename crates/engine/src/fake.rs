@@ -3,7 +3,10 @@
 //! [`FakeServer`] holds mailboxes that tests change between syncs; [`FakeConnector`] hands
 //! out [`FakeSession`]s on it. The sessions answer like a server with the given capabilities:
 //! QRESYNC reports changes and vanished UIDs on EXAMINE, CONDSTORE filters flag fetches by
-//! modseq, a plain server only lists UIDs and flags. IDLE wakes up on every change.
+//! modseq, a plain server only lists UIDs and flags. IDLE wakes up on every change. Changes
+//! follow the capabilities too: UID MOVE needs `MOVE`, UID EXPUNGE and the new UIDs of COPY
+//! and APPEND need `UIDPLUS`, `UNCHANGEDSINCE` fails on messages changed after it. SMTP
+//! submissions are recorded; the server can go offline (connecting and sending fail).
 #![allow(
     clippy::unused_async_trait_impl,
     reason = "the fake answers from memory, but implements the async session trait"
@@ -12,10 +15,11 @@
 use crate::config::AccountConfig;
 use crate::connector::Connector;
 use crate::error::Error;
+use crate::operations::OutgoingMail;
 use hermod_imap::{
-    ChangeDetection, FlagFetch, Flags, IdleOutcome, ImapError, ImapSession, KnownMailboxState,
-    MailboxInfo, MailboxStatus, MessageFlags, ModSeq, RawMessage, ServerCapabilities, Uid, UidSet,
-    UidValidity,
+    ChangeDetection, FlagAction, FlagFetch, Flags, IdleOutcome, ImapError, ImapSession,
+    KnownMailboxState, MailboxInfo, MailboxStatus, MessageFlags, ModSeq, RawMessage,
+    ServerCapabilities, SpecialUse, StoreOutcome, Uid, UidSet, UidValidity,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -28,6 +32,10 @@ pub const QRESYNC: &[&str] = &["IMAP4rev1", "IDLE", "ENABLE", "CONDSTORE", "QRES
 pub const CONDSTORE: &[&str] = &["IMAP4rev1", "IDLE", "CONDSTORE"];
 /// Capabilities of a server with neither.
 pub const PLAIN: &[&str] = &["IMAP4rev1", "IDLE"];
+/// A CONDSTORE server with MOVE and UIDPLUS.
+pub const CONDSTORE_MOVE_UIDPLUS: &[&str] = &["IMAP4rev1", "IDLE", "CONDSTORE", "MOVE", "UIDPLUS"];
+/// A plain server with UIDPLUS but no MOVE.
+pub const PLAIN_UIDPLUS: &[&str] = &["IMAP4rev1", "IDLE", "UIDPLUS"];
 
 /// A mutable in-memory IMAP server; clones share the same state.
 #[derive(Clone)]
@@ -41,6 +49,10 @@ struct ServerState {
     mailboxes: BTreeMap<String, FakeMailbox>,
     downloaded_messages: usize,
     full_flag_listings: usize,
+    store_commands: usize,
+    offline: bool,
+    reject_mail: bool,
+    sent_mail: Vec<OutgoingMail>,
 }
 
 struct FakeMailbox {
@@ -50,6 +62,7 @@ struct FakeMailbox {
     messages: BTreeMap<Uid, FakeMessage>,
     /// Expunged UIDs with the modseq of the expunge, for QRESYNC's VANISHED.
     expunged: Vec<(Uid, u64)>,
+    special_use: Option<SpecialUse>,
 }
 
 struct FakeMessage {
@@ -66,12 +79,32 @@ impl FakeMailbox {
             highest_modseq: 1,
             messages: BTreeMap::new(),
             expunged: Vec::new(),
+            special_use: None,
         }
     }
 
     fn next_modseq(&mut self) -> u64 {
         self.highest_modseq += 1;
         self.highest_modseq
+    }
+
+    /// Stores a new message under the next UID.
+    fn add(&mut self, raw: Vec<u8>, flags: Flags) -> Uid {
+        let uid = Uid(self.uid_next);
+        self.uid_next += 1;
+        let modseq = self.next_modseq();
+        self.messages
+            .insert(uid, FakeMessage { flags, modseq, raw });
+        uid
+    }
+
+    fn remove(&mut self, uid: Uid) -> Option<FakeMessage> {
+        let modseq = self.next_modseq();
+        let removed = self.messages.remove(&uid);
+        if removed.is_some() {
+            self.expunged.push((uid, modseq));
+        }
+        removed
     }
 }
 
@@ -84,6 +117,10 @@ impl FakeServer {
                 mailboxes: BTreeMap::new(),
                 downloaded_messages: 0,
                 full_flag_listings: 0,
+                store_commands: 0,
+                offline: false,
+                reject_mail: false,
+                sent_mail: Vec::new(),
             })),
             changes: Arc::new(Notify::new()),
         };
@@ -98,6 +135,59 @@ impl FakeServer {
             .or_insert_with(|| FakeMailbox::new(1));
     }
 
+    /// Adds a mailbox that LIST announces with a special use, e.g. Trash.
+    pub fn add_special_mailbox(&self, name: &str, special_use: SpecialUse) {
+        self.add_mailbox(name);
+        self.change(name, |mailbox| mailbox.special_use = Some(special_use));
+    }
+
+    /// Offline, connecting and sending fail; changes made meanwhile wait in the op queue.
+    pub fn set_offline(&self, offline: bool) {
+        self.state().offline = offline;
+    }
+
+    /// Lets the SMTP side refuse every message for good (like a 5xx answer).
+    pub fn reject_mail(&self, reject: bool) {
+        self.state().reject_mail = reject;
+    }
+
+    /// The messages submitted by SMTP so far.
+    pub fn sent_mail(&self) -> Vec<OutgoingMail> {
+        self.state().sent_mail.clone()
+    }
+
+    /// How many STORE commands sessions sent.
+    pub fn store_commands(&self) -> usize {
+        self.state().store_commands
+    }
+
+    /// The UIDs in a mailbox, ascending.
+    pub fn uids(&self, mailbox: &str) -> Vec<Uid> {
+        self.change(mailbox, |mailbox| {
+            mailbox.messages.keys().copied().collect()
+        })
+    }
+
+    /// The flags of a message, None if there is no such message.
+    pub fn flags(&self, mailbox: &str, uid: Uid) -> Option<Vec<String>> {
+        self.change(mailbox, |mailbox| {
+            mailbox
+                .messages
+                .get(&uid)
+                .map(|message| message.flags.iter().map(str::to_owned).collect())
+        })
+    }
+
+    /// The raw bytes of a message, None if there is no such message.
+    pub fn raw(&self, mailbox: &str, uid: Uid) -> Option<Vec<u8>> {
+        self.change(mailbox, |mailbox| {
+            mailbox
+                .messages
+                .get(&uid)
+                .map(|message| message.raw.clone())
+        })
+    }
+
     /// Deletes the mailbox with all its messages, as `DELETE` on a real server.
     pub fn delete_mailbox(&self, name: &str) {
         self.state().mailboxes.remove(name);
@@ -107,16 +197,7 @@ impl FakeServer {
     /// Appends a message and returns its UID.
     pub fn deliver(&self, mailbox: &str, raw: &[u8]) -> Uid {
         let uid = self.change(mailbox, |mailbox| {
-            let uid = Uid(mailbox.uid_next);
-            mailbox.uid_next += 1;
-            let modseq = mailbox.next_modseq();
-            let message = FakeMessage {
-                flags: Flags::default(),
-                modseq,
-                raw: raw.to_vec(),
-            };
-            mailbox.messages.insert(uid, message);
-            uid
+            mailbox.add(raw.to_vec(), Flags::default())
         });
         self.changes.notify_one();
         uid
@@ -134,12 +215,7 @@ impl FakeServer {
     }
 
     pub fn expunge(&self, mailbox: &str, uid: Uid) {
-        self.change(mailbox, |mailbox| {
-            let modseq = mailbox.next_modseq();
-            if mailbox.messages.remove(&uid).is_some() {
-                mailbox.expunged.push((uid, modseq));
-            }
-        });
+        self.change(mailbox, |mailbox| mailbox.remove(uid));
         self.changes.notify_one();
     }
 
@@ -203,7 +279,26 @@ impl Connector for FakeConnector {
     type Session = FakeSession;
 
     async fn connect(&self, _account: &AccountConfig) -> Result<FakeSession, Error> {
+        if self.0.state().offline {
+            return Err(Error::Imap(ImapError::ConnectionClosed));
+        }
         Ok(self.0.session())
+    }
+
+    async fn send_mail(&self, _account: &AccountConfig, mail: &OutgoingMail) -> Result<(), Error> {
+        let mut state = self.0.state();
+        let failure = |permanent| Error::Smtp {
+            reason: "the fake server refused".to_owned(),
+            permanent,
+        };
+        if state.offline {
+            return Err(failure(false));
+        }
+        if state.reject_mail {
+            return Err(failure(true));
+        }
+        state.sent_mail.push(mail.clone());
+        Ok(())
     }
 }
 
@@ -228,6 +323,45 @@ impl FakeSession {
             .and_then(|name| state.mailboxes.get(name))
             .ok_or_else(|| command_failed("FETCH", "no mailbox selected"))?;
         Ok(read(mailbox))
+    }
+
+    /// An open connection breaks when the server goes offline.
+    fn check_online(&self) -> Result<(), ImapError> {
+        if self.server.state().offline {
+            return Err(ImapError::ConnectionClosed);
+        }
+        Ok(())
+    }
+
+    /// Runs `change` on the selected mailbox and wakes IDLE.
+    fn change_selected<Output>(
+        &self,
+        command: &str,
+        change: impl FnOnce(&mut FakeMailbox) -> Result<Output, ImapError>,
+    ) -> Result<Output, ImapError> {
+        let mut state = self.server.state();
+        let mailbox = self
+            .selected
+            .as_ref()
+            .and_then(|name| state.mailboxes.get_mut(name))
+            .ok_or_else(|| command_failed(command, "no mailbox selected"))?;
+        let output = change(mailbox)?;
+        drop(state);
+        self.server.changes.notify_one();
+        Ok(output)
+    }
+
+    /// Adds a message to `target` (COPY, MOVE, APPEND); its UID with UIDPLUS.
+    fn add_to(&self, target: &str, raw: Vec<u8>, flags: Flags) -> Result<Option<Uid>, ImapError> {
+        let mut state = self.server.state();
+        let mailbox = state
+            .mailboxes
+            .get_mut(target)
+            .ok_or_else(|| command_failed("COPY", "[TRYCREATE] no such mailbox"))?;
+        let uid = mailbox.add(raw, flags);
+        drop(state);
+        self.server.changes.notify_one();
+        Ok(self.capabilities.supports_uidplus().then_some(uid))
     }
 
     fn uses_modseq(&self) -> bool {
@@ -277,15 +411,17 @@ impl ImapSession for FakeSession {
     }
 
     async fn list_mailboxes(&mut self) -> Result<Vec<MailboxInfo>, ImapError> {
-        let names: Vec<String> = self.server.state().mailboxes.keys().cloned().collect();
-        Ok(names
-            .into_iter()
-            .map(|name| MailboxInfo {
+        self.check_online()?;
+        let state = self.server.state();
+        Ok(state
+            .mailboxes
+            .iter()
+            .map(|(name, mailbox)| MailboxInfo {
                 display_name: name.clone(),
-                name,
+                name: name.clone(),
                 delimiter: Some("/".to_owned()),
                 selectable: true,
-                special_use: None,
+                special_use: mailbox.special_use,
             })
             .collect())
     }
@@ -347,6 +483,100 @@ impl ImapSession for FakeSession {
         })?;
         self.server.state().downloaded_messages += messages.len();
         Ok(messages)
+    }
+
+    async fn select(&mut self, mailbox: &str) -> Result<MailboxStatus, ImapError> {
+        self.check_online()?;
+        self.examine(mailbox, None).await
+    }
+
+    async fn store_flags(
+        &mut self,
+        uid: Uid,
+        action: FlagAction,
+        flags: &[String],
+        unchanged_since: Option<ModSeq>,
+    ) -> Result<StoreOutcome, ImapError> {
+        self.server.state().store_commands += 1;
+        let uses_modseq = self.uses_modseq();
+        self.change_selected("STORE", |mailbox| {
+            let modseq = mailbox.highest_modseq + 1;
+            let Some(message) = mailbox.messages.get_mut(&uid) else {
+                return Ok(StoreOutcome::default());
+            };
+            if unchanged_since.is_some_and(|since| message.modseq > since.0) {
+                return Ok(StoreOutcome {
+                    conflict: true,
+                    ..StoreOutcome::default()
+                });
+            }
+            for flag in flags {
+                message.flags.set(flag, action == FlagAction::Add);
+            }
+            message.modseq = modseq;
+            let updated = MessageFlags {
+                uid,
+                flags: message.flags.clone(),
+                modseq: uses_modseq.then_some(ModSeq(modseq)),
+            };
+            mailbox.highest_modseq = modseq;
+            Ok(StoreOutcome {
+                updated: vec![updated],
+                conflict: false,
+            })
+        })
+    }
+
+    async fn copy_message(&mut self, uid: Uid, target: &str) -> Result<Option<Uid>, ImapError> {
+        let copy = self.change_selected("COPY", |mailbox| {
+            mailbox
+                .messages
+                .get(&uid)
+                .map(|message| (message.raw.clone(), message.flags.clone()))
+                .ok_or_else(|| command_failed("COPY", "no such message"))
+        })?;
+        self.add_to(target, copy.0, copy.1)
+    }
+
+    async fn move_message(&mut self, uid: Uid, target: &str) -> Result<Option<Uid>, ImapError> {
+        if !self.capabilities.supports_move() {
+            return Err(command_failed("MOVE", "unknown command"));
+        }
+        let moved = self.change_selected("MOVE", |mailbox| {
+            mailbox
+                .remove(uid)
+                .ok_or_else(|| command_failed("MOVE", "no such message"))
+        })?;
+        self.add_to(target, moved.raw, moved.flags)
+    }
+
+    async fn expunge_message(&mut self, uid: Uid) -> Result<(), ImapError> {
+        if !self.capabilities.supports_uidplus() {
+            return Err(command_failed("UID EXPUNGE", "unknown command"));
+        }
+        self.change_selected("UID EXPUNGE", |mailbox| {
+            if mailbox
+                .messages
+                .get(&uid)
+                .is_some_and(|message| message.flags.contains("\\Deleted"))
+            {
+                mailbox.remove(uid);
+            }
+            Ok(())
+        })
+    }
+
+    async fn append(
+        &mut self,
+        mailbox: &str,
+        flags: &[String],
+        message: &[u8],
+    ) -> Result<Option<Uid>, ImapError> {
+        self.add_to(
+            mailbox,
+            message.to_vec(),
+            flags.iter().map(String::as_str).collect(),
+        )
     }
 
     async fn idle(&mut self, timeout: Duration) -> Result<IdleOutcome, ImapError> {

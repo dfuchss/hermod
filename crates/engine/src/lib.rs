@@ -17,11 +17,15 @@ mod engine;
 mod error;
 #[cfg(feature = "fake")]
 pub mod fake;
+mod operations;
+mod replay;
 pub mod secrets;
 mod store_handle;
 mod sync;
 
-pub use config::{AccountConfig, Config, ConnectionSecurity, ImapServer, Paths};
+pub use config::{
+    AccountConfig, Config, ConnectionSecurity, ImapServer, Paths, Sender, SmtpServer,
+};
 pub use connector::{Connector, PasswordSource, TlsConnector};
 pub use engine::{Engine, EngineSettings};
 pub use error::Error;
@@ -29,3 +33,4 @@ pub use hermod_core::{AccountId, MessageId};
 pub use hermod_protocol::{
     AccountSummary, DisplayMessage, EngineEvent, MailboxSummary, MessageSummary, SyncCounts,
 };
+pub use operations::OutgoingMail;

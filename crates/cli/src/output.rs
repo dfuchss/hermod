@@ -96,6 +96,10 @@ pub(crate) fn event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> 
         EngineEvent::IdleFailed { account, error } => {
             writeln!(out, "{account}: IDLE connection failed: {error}")
         }
+        EngineEvent::OperationFailed { account, error } => {
+            writeln!(out, "{account}: a local change was dropped: {error}")
+        }
+        EngineEvent::MessageSent { account } => writeln!(out, "{account}: message sent"),
     }
 }
 

@@ -1,8 +1,8 @@
 //! Runs `AsyncImapSession` against a scripted server over an in-memory pipe.
 
 use hermod_imap::{
-    AsyncImapSession, ChangeDetection, Credentials, FlagFetch, Greeting, IdleOutcome, ImapSession,
-    KnownMailboxState, MessageFlags, ModSeq, RawMessage, Uid, UidSet, UidValidity,
+    AsyncImapSession, ChangeDetection, Credentials, FlagAction, FlagFetch, Greeting, IdleOutcome,
+    ImapSession, KnownMailboxState, MessageFlags, ModSeq, RawMessage, Uid, UidSet, UidValidity,
 };
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
@@ -68,6 +68,54 @@ const PLAIN_SCRIPT: &[(&str, &str)] = &[
     ),
     ("A0006 IDLE", "+ idling\r\n* 2 EXISTS\r\n"),
     ("DONE", "A0006 OK idle done\r\n"),
+];
+
+/// Changes on a CONDSTORE server with MOVE and UIDPLUS: SELECT, a conditional STORE that
+/// conflicts and one that succeeds, MOVE, COPY, UID EXPUNGE and an APPEND whose literal the
+/// server reads line by line.
+const WRITE_SCRIPT: &[(&str, &str)] = &[
+    (
+        "A0001 CAPABILITY",
+        "* CAPABILITY IMAP4rev1 AUTH=PLAIN\r\nA0001 OK done\r\n",
+    ),
+    ("A0002 AUTHENTICATE PLAIN", "+ \r\n"),
+    ("AG1lAHNlY3JldA==", "A0002 OK logged in\r\n"),
+    (
+        "A0003 CAPABILITY",
+        "* CAPABILITY IMAP4rev1 CONDSTORE MOVE UIDPLUS\r\nA0003 OK done\r\n",
+    ),
+    (
+        r#"A0004 SELECT "INBOX""#,
+        "* 2 EXISTS\r\n* OK [UIDVALIDITY 9] UIDs valid\r\nA0004 OK [READ-WRITE] done\r\n",
+    ),
+    (
+        r"A0005 UID STORE 4 (UNCHANGEDSINCE 100) +FLAGS (\Seen)",
+        "A0005 OK [MODIFIED 4] Conditional STORE failed\r\n",
+    ),
+    (
+        r"A0006 UID STORE 4 (UNCHANGEDSINCE 130) -FLAGS (\Flagged)",
+        "* 1 FETCH (UID 4 MODSEQ (131) FLAGS (\\Seen))\r\nA0006 OK Store completed\r\n",
+    ),
+    (
+        r#"A0007 UID MOVE 4 "Trash""#,
+        "* OK [COPYUID 77 4 12] Moved\r\n* 1 EXPUNGE\r\nA0007 OK Move completed\r\n",
+    ),
+    (
+        r#"A0008 UID COPY 5 "Archive""#,
+        "A0008 OK [COPYUID 78 5 3] Copy completed\r\n",
+    ),
+    (
+        "A0009 UID EXPUNGE 5",
+        "* 1 EXPUNGE\r\nA0009 OK Expunged\r\n",
+    ),
+    (
+        r#"A0010 APPEND "Sent" (\Seen) {20}"#,
+        "+ Ready for literal\r\n",
+    ),
+    ("Subject: hi", ""),
+    ("", ""),
+    // The CRLF after the literal ends this line.
+    (".body", "A0010 OK [APPENDUID 79 41] APPEND completed\r\n"),
 ];
 
 fn credentials() -> Credentials {
@@ -175,5 +223,47 @@ async fn plain_server_examine_fetch_and_idle() {
 
     let outcome = session.idle(Duration::from_secs(5)).await.unwrap();
     assert_eq!(outcome, IdleOutcome::Changed);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn store_move_copy_expunge_and_append() {
+    let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn(run_scripted_server(server_stream, WRITE_SCRIPT));
+    let mut session = AsyncImapSession::login(client_stream, &credentials(), Greeting::Pending)
+        .await
+        .unwrap();
+    assert!(session.capabilities().supports_move());
+    assert!(session.capabilities().supports_uidplus());
+
+    let status = session.select("INBOX").await.unwrap();
+    assert_eq!(status.uid_validity, Some(UidValidity(9)));
+    let seen = ["\\Seen".to_owned()];
+    let conflict = session
+        .store_flags(Uid(4), FlagAction::Add, &seen, Some(ModSeq(100)))
+        .await
+        .unwrap();
+    assert!(conflict.conflict);
+    let flagged = ["\\Flagged".to_owned()];
+    let stored = session
+        .store_flags(Uid(4), FlagAction::Remove, &flagged, Some(ModSeq(130)))
+        .await
+        .unwrap();
+    assert!(!stored.conflict);
+    assert_eq!(stored.updated[0].modseq, Some(ModSeq(131)));
+
+    assert_eq!(
+        session.move_message(Uid(4), "Trash").await.unwrap(),
+        Some(Uid(12))
+    );
+    assert_eq!(
+        session.copy_message(Uid(5), "Archive").await.unwrap(),
+        Some(Uid(3))
+    );
+    session.expunge_message(Uid(5)).await.unwrap();
+    let message = b"Subject: hi\r\n\r\n.body";
+    assert_eq!(message.len(), 20);
+    let appended = session.append("Sent", &seen, message).await.unwrap();
+    assert_eq!(appended, Some(Uid(41)));
     server.await.unwrap();
 }

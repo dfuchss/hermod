@@ -21,9 +21,11 @@ hermod-core.workspace = true
 hermod-imap.workspace = true
 hermod-mime.workspace = true
 hermod-protocol.workspace = true
+hermod-smtp.workspace = true
 hermod-store.workspace = true
 keyring-core.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 toml.workspace = true
@@ -39,6 +41,7 @@ windows-native-keyring-store.workspace = true
 zbus-secret-service-keyring-store.workspace = true
 
 [dev-dependencies]
+hermod-mime.workspace = true
 hermod-engine = { workspace = true, features = ["fake"] }
 hermod-imap.workspace = true
 tempfile.workspace = true

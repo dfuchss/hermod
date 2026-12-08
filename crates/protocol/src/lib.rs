@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 mod mail;
 
 pub use mail::{
-    AccountSummary, AddedAccount, AttachmentSummary, DisplayMessage, EngineEvent, MailboxSummary,
-    MessageSummary, NewAccount, SyncCounts,
+    AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, DisplayMessage, DraftAttachment,
+    EngineEvent, MailboxSummary, MessageSummary, NewAccount, ReplyKind, SyncCounts,
 };
 
 /// Names of the events the backend sends to the UI.

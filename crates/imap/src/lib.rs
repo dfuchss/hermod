@@ -14,11 +14,12 @@ mod types;
 mod uid_set;
 
 pub use capabilities::{AuthMethod, ChangeDetection, ServerCapabilities};
+pub use commands::is_valid_flag;
 pub use connect::{CONNECT_TIMEOUT, Security, ServerAddress, TlsImapSession, connect};
 pub use error::{ImapError, Result};
 pub use session::{AsyncImapSession, Credentials, Greeting, ImapSession, Transport};
 pub use types::{
-    FlagFetch, Flags, IdleOutcome, KnownMailboxState, MailboxInfo, MailboxStatus, MessageFlags,
-    ModSeq, RawMessage, SpecialUse, Uid, UidValidity,
+    FlagAction, FlagFetch, Flags, IdleOutcome, KnownMailboxState, MailboxInfo, MailboxStatus,
+    MessageFlags, ModSeq, RawMessage, SpecialUse, StoreOutcome, Uid, UidValidity,
 };
 pub use uid_set::UidSet;

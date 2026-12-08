@@ -200,9 +200,12 @@ fn add_account(
 ) -> Result<(), CliError> {
     let id = AccountId::new(id).map_err(|error| CliError::Usage(error.to_string()))?;
     let prompt = format!("Password for {}@{}: ", imap.username, imap.host);
+    // Sending needs `smtp` and `sender` in the accounts file (or the app's account form).
     config.add_account(AccountConfig {
         id: id.clone(),
         imap,
+        smtp: None,
+        sender: None,
     })?;
     let password = (console.prompt_password)(&prompt)?;
     match secrets::save_password(&id, &password) {

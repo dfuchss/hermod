@@ -1,9 +1,10 @@
 //! Turns parsed server responses (imap-proto) into the domain types.
 
 use crate::types::{
-    FlagFetch, MailboxInfo, MailboxStatus, MessageFlags, ModSeq, RawMessage, SpecialUse, Uid,
-    UidValidity,
+    FlagFetch, MailboxInfo, MailboxStatus, MessageFlags, ModSeq, RawMessage, SpecialUse,
+    StoreOutcome, Uid, UidValidity,
 };
+use async_imap::imap_proto::rfc4315::UidSetMember;
 use async_imap::imap_proto::{
     AttributeValue, Capability, MailboxDatum, NameAttribute, Response, ResponseCode, Status,
 };
@@ -40,6 +41,74 @@ pub(crate) fn apply_to_flag_fetch(flag_fetch: &mut FlagFetch, response: &Respons
         Response::Vanished { uids, .. } => flag_fetch.vanished.extend(uid_ranges(uids)),
         _ => {}
     }
+}
+
+/// Records one response of a STORE: the new flags, or the `MODIFIED` code of a failed
+/// `UNCHANGEDSINCE`. imap-proto does not know that code, so it arrives as the text of the
+/// tagged OK (or an untagged OK).
+pub(crate) fn apply_to_store_outcome(outcome: &mut StoreOutcome, response: &Response<'_>) {
+    match response {
+        Response::Fetch(_, attributes) => outcome.updated.extend(message_flags(attributes)),
+        Response::Done {
+            status: Status::Ok,
+            outcome: response_outcome,
+            ..
+        }
+        | Response::Data {
+            status: Status::Ok,
+            outcome: response_outcome,
+        } => {
+            let text = response_outcome.information.as_deref().unwrap_or_default();
+            if text
+                .get(..10)
+                .is_some_and(|code| code.eq_ignore_ascii_case("[MODIFIED "))
+            {
+                outcome.conflict = true;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The UID a copied or moved message got in the target mailbox (UIDPLUS `COPYUID`, in the
+/// tagged OK of COPY or an untagged OK before the expunges of MOVE).
+pub(crate) fn copied_uid(response: &Response<'_>) -> Option<Uid> {
+    match response_code(response)? {
+        ResponseCode::CopyUid(_, _, targets) => first_uid(targets),
+        _ => None,
+    }
+}
+
+/// The UID an appended message got (UIDPLUS `APPENDUID`).
+pub(crate) fn appended_uid(response: &Response<'_>) -> Option<Uid> {
+    match response_code(response)? {
+        ResponseCode::AppendUid(_, uids) => first_uid(uids),
+        _ => None,
+    }
+}
+
+fn response_code<'response>(
+    response: &'response Response<'_>,
+) -> Option<&'response ResponseCode<'response>> {
+    match response {
+        Response::Done {
+            status: Status::Ok,
+            outcome,
+            ..
+        }
+        | Response::Data {
+            status: Status::Ok,
+            outcome,
+        } => outcome.code.as_ref(),
+        _ => None,
+    }
+}
+
+fn first_uid(members: &[UidSetMember]) -> Option<Uid> {
+    members.first().map(|member| match member {
+        UidSetMember::Uid(uid) => Uid(*uid),
+        UidSetMember::UidRange(range) => Uid(*range.start()),
+    })
 }
 
 /// The raw message in a `FETCH (UID BODY[])` response; None for other responses.
@@ -214,6 +283,35 @@ mod tests {
         let mut flag_fetch = FlagFetch::default();
         apply_to_flag_fetch(&mut flag_fetch, &parse(b"* 1 FETCH (FLAGS (\\Seen))\r\n"));
         assert_eq!(flag_fetch.messages, Vec::new());
+    }
+
+    #[test]
+    fn copy_and_append_uids_from_uidplus_codes() {
+        let copied = parse(b"A3 OK [COPYUID 38505 304,319:320 3956:3958] Done\r\n");
+        assert_eq!(copied_uid(&copied), Some(Uid(3956)));
+        let moved = parse(b"* OK [COPYUID 432432 42 7] Moved\r\n");
+        assert_eq!(copied_uid(&moved), Some(Uid(7)));
+        let appended = parse(b"A4 OK [APPENDUID 38505 3955] APPEND completed\r\n");
+        assert_eq!(appended_uid(&appended), Some(Uid(3955)));
+        assert_eq!(copied_uid(&appended), None);
+        assert_eq!(appended_uid(&parse(b"A5 OK done\r\n")), None);
+    }
+
+    #[test]
+    fn store_outcome_records_flags_and_conflicts() {
+        let mut outcome = StoreOutcome::default();
+        apply_to_store_outcome(
+            &mut outcome,
+            &parse(b"* 4 FETCH (UID 9 FLAGS (\\Seen) MODSEQ (320))\r\n"),
+        );
+        apply_to_store_outcome(&mut outcome, &parse(b"A6 OK Store completed\r\n"));
+        assert!(!outcome.conflict);
+        assert_eq!(outcome.updated[0].modseq, Some(ModSeq(320)));
+        apply_to_store_outcome(
+            &mut outcome,
+            &parse(b"A7 OK [MODIFIED 9] Conditional STORE failed\r\n"),
+        );
+        assert!(outcome.conflict);
     }
 
     #[test]

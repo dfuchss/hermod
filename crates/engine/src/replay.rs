@@ -1,0 +1,344 @@
+//! Replays the op queue on the server, oldest change first, before every sync.
+//!
+//! The server wins: a message expunged there drops its change, and with CONDSTORE a flag
+//! change on a message that changed there meanwhile (`UNCHANGEDSINCE` fails) is dropped and the
+//! local flags are refreshed. A change the server refuses is dropped and reported; network
+//! trouble stops the replay and keeps the rest queued.
+
+use crate::actor::ActorContext;
+use crate::connector::Connector;
+use crate::error::Error;
+use crate::operations::{
+    MailboxRole, MessageTarget, Operation, OutgoingMail, mailbox_named, reported_flags,
+    split_changes,
+};
+use hermod_core::{ModSeq, Uid};
+use hermod_imap::{ChangeDetection, FlagAction, ImapSession, UidSet};
+use hermod_protocol::EngineEvent;
+use std::collections::BTreeMap;
+
+/// Replays every queued change of the account; stops at the first transient failure.
+pub(crate) async fn replay_queue<C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+) -> Result<(), Error> {
+    let account = context.account.id.clone();
+    loop {
+        let queue_account = account.clone();
+        let next = context
+            .store
+            .run(move |store| store.queued_operations(&queue_account))
+            .await?
+            .into_iter()
+            .next();
+        let Some(queued) = next else {
+            return Ok(());
+        };
+        let result = match Operation::parse(&queued) {
+            Ok(operation) => replay(session, context, queued.id, &operation).await,
+            Err(error) => Err(error),
+        };
+        match result {
+            Err(error) if error.is_transient() => return Err(error),
+            Err(error) => {
+                context.emit(EngineEvent::OperationFailed {
+                    account: account.to_string(),
+                    error: error.to_string(),
+                });
+                give_up(context, &queued).await?;
+            }
+            Ok(()) => finish(context, queued.id, queued.payload).await?,
+        }
+    }
+}
+
+async fn replay<C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+    id: i64,
+    operation: &Operation,
+) -> Result<(), Error> {
+    match operation {
+        Operation::Flags {
+            target,
+            changes,
+            unchanged_since,
+        } => replay_flags(session, context, target, changes, *unchanged_since).await,
+        Operation::Move {
+            target,
+            destination,
+        } => replay_move(session, context, target, destination).await,
+        Operation::Delete { target } => replay_delete(session, context, target).await,
+        Operation::Send { mail } => send(context, id, mail).await,
+        Operation::AppendToSent { mail } => append_to_sent(session, context, mail).await,
+    }
+}
+
+/// Removes a replayed change, unless a local change merged into it meanwhile: then it is
+/// replayed again (its payload no longer matches), now from the modseq just recorded.
+async fn finish<C: Connector>(
+    context: &ActorContext<C>,
+    id: i64,
+    replayed_payload: String,
+) -> Result<(), Error> {
+    let account = context.account.id.clone();
+    context
+        .store
+        .run(move |store| {
+            let unchanged = store
+                .queued_operations(&account)?
+                .iter()
+                .any(|queued| queued.id == id && queued.payload == replayed_payload);
+            if unchanged {
+                store.remove_operation(id)?;
+            }
+            Ok(())
+        })
+        .await
+}
+
+/// Drops a change the server refused; a hidden (moved or deleted) message shows again.
+async fn give_up<C: Connector>(
+    context: &ActorContext<C>,
+    queued: &hermod_store::QueuedOperation,
+) -> Result<(), Error> {
+    let id = queued.id;
+    let hidden_message = match Operation::parse(queued) {
+        Ok(Operation::Move { target, .. } | Operation::Delete { target }) => Some(target.message),
+        _ => None,
+    };
+    context
+        .store
+        .run(move |store| {
+            if let Some(message) = hidden_message {
+                // The row may be gone already; then there is nothing to show.
+                let _ = store.set_hidden(message, false);
+            }
+            store.remove_operation(id)
+        })
+        .await
+}
+
+/// Selects the target's mailbox; false if the message is gone there (expunged, or the UIDs
+/// renumbered), after removing it locally: the server wins over the local change.
+async fn select_existing<C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+    target: &MessageTarget,
+) -> Result<bool, Error> {
+    let status = session.select(&target.mailbox).await?;
+    let renumbered = target
+        .uid_validity
+        .is_some_and(|known| status.uid_validity != Some(known));
+    let exists = !renumbered && current_flags(session, target.uid).await?.is_some();
+    if !exists {
+        let message = target.message;
+        context
+            .store
+            .run(move |store| store.remove_message(message))
+            .await?;
+    }
+    Ok(exists)
+}
+
+async fn current_flags(
+    session: &mut impl ImapSession,
+    uid: Uid,
+) -> Result<Option<hermod_imap::MessageFlags>, Error> {
+    let uids = UidSet::from_uids(&[uid]).ok_or(hermod_imap::ImapError::ConnectionClosed)?;
+    let fetched = session.fetch_flags(&uids, None).await?;
+    Ok(fetched
+        .messages
+        .into_iter()
+        .find(|message| message.uid == uid))
+}
+
+async fn replay_flags<C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+    target: &MessageTarget,
+    changes: &BTreeMap<String, bool>,
+    unchanged_since: Option<ModSeq>,
+) -> Result<(), Error> {
+    if !select_existing(session, context, target).await? {
+        return Ok(());
+    }
+    let detection = session.change_detection();
+    let mut condition = conditional_modseq(detection, context, target, unchanged_since).await?;
+    let (set, cleared) = split_changes(changes);
+    for (action, flags) in [(FlagAction::Add, set), (FlagAction::Remove, cleared)] {
+        if flags.is_empty() {
+            continue;
+        }
+        let outcome = session
+            .store_flags(target.uid, action, &flags, condition)
+            .await?;
+        if outcome.conflict {
+            return refresh_flags(session, context, target).await;
+        }
+        if let Some((flags, modseq)) = reported_flags(&outcome.updated, target.uid) {
+            condition = condition.and(modseq).or(condition);
+            record_flags(context, target, flags, modseq).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The `UNCHANGEDSINCE` modseq: the queued one, or a newer one recorded by an earlier replay of
+/// this message (a change merged in while that ran). None without CONDSTORE.
+async fn conditional_modseq<C: Connector>(
+    detection: ChangeDetection,
+    context: &ActorContext<C>,
+    target: &MessageTarget,
+    unchanged_since: Option<ModSeq>,
+) -> Result<Option<ModSeq>, Error> {
+    if detection == ChangeDetection::UidAndFlagDiff {
+        return Ok(None);
+    }
+    let message = target.message;
+    let known = context
+        .store
+        .run(move |store| store.message_state(message))
+        .await
+        .ok()
+        .and_then(|state| state.known_modseq);
+    Ok(unchanged_since.max(known))
+}
+
+/// The server changed the message meanwhile: its flags win.
+async fn refresh_flags<C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+    target: &MessageTarget,
+) -> Result<(), Error> {
+    if let Some(current) = current_flags(session, target.uid).await? {
+        record_flags(context, target, current.flags, current.modseq).await?;
+    }
+    Ok(())
+}
+
+async fn record_flags<C: Connector>(
+    context: &ActorContext<C>,
+    target: &MessageTarget,
+    flags: hermod_core::Flags,
+    modseq: Option<ModSeq>,
+) -> Result<(), Error> {
+    let message = target.message;
+    context
+        .store
+        .run(move |store| {
+            let Ok(state) = store.message_state(message) else {
+                return Ok(());
+            };
+            let location = state.location;
+            store.record_stored_flags(location.mailbox, location.uid, &flags, modseq)
+        })
+        .await
+}
+
+/// UID MOVE if the server has it, else COPY, `\Deleted` and (with UIDPLUS) UID EXPUNGE.
+/// Without UIDPLUS nothing is expunged, since a plain EXPUNGE would also remove other
+/// clients' deleted mail; the message then stays `\Deleted` in the source and hidden here.
+async fn replay_move<C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+    target: &MessageTarget,
+    destination: &str,
+) -> Result<(), Error> {
+    if !select_existing(session, context, target).await? {
+        return Ok(());
+    }
+    let capabilities = session.capabilities().clone();
+    let (new_uid, expunged) = if capabilities.supports_move() {
+        (session.move_message(target.uid, destination).await?, true)
+    } else {
+        let new_uid = session.copy_message(target.uid, destination).await?;
+        (new_uid, mark_deleted(session, target.uid).await?)
+    };
+    let account = context.account.id.clone();
+    let message = target.message;
+    let destination = destination.to_owned();
+    context
+        .store
+        .try_run(move |store| {
+            let destination_id = mailbox_named(store, &account, &destination)?;
+            match (new_uid, destination_id) {
+                (Some(uid), Some(mailbox)) => store.relocate_message(message, mailbox, uid)?,
+                _ if expunged => store.remove_message(message)?,
+                _ => {}
+            }
+            Ok(())
+        })
+        .await
+}
+
+/// Deleting without Trash: `\Deleted`, then UID EXPUNGE with UIDPLUS (see [`replay_move`]).
+async fn replay_delete<C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+    target: &MessageTarget,
+) -> Result<(), Error> {
+    if !select_existing(session, context, target).await? {
+        return Ok(());
+    }
+    if mark_deleted(session, target.uid).await? {
+        let message = target.message;
+        context
+            .store
+            .run(move |store| store.remove_message(message))
+            .await?;
+    }
+    Ok(())
+}
+
+/// Sets `\Deleted` and expunges the message if the server has UIDPLUS; true if expunged.
+async fn mark_deleted(session: &mut impl ImapSession, uid: Uid) -> Result<bool, Error> {
+    let deleted = ["\\Deleted".to_owned()];
+    session
+        .store_flags(uid, FlagAction::Add, &deleted, None)
+        .await?;
+    if !session.capabilities().supports_uidplus() {
+        return Ok(false);
+    }
+    session.expunge_message(uid).await?;
+    Ok(true)
+}
+
+/// Submits the mail, then turns the queued change into the APPEND to Sent, so a failing
+/// APPEND never sends the mail twice.
+async fn send<C: Connector>(
+    context: &ActorContext<C>,
+    id: i64,
+    mail: &OutgoingMail,
+) -> Result<(), Error> {
+    context.connector.send_mail(&context.account, mail).await?;
+    let next = Operation::AppendToSent { mail: mail.clone() };
+    context
+        .store
+        .try_run(move |store| next.replace(store, id))
+        .await?;
+    context.emit(EngineEvent::MessageSent {
+        account: context.account.id.to_string(),
+    });
+    Ok(())
+}
+
+/// Appends the sent bytes unchanged to the Sent mailbox, marked `\Seen`; the next sync of
+/// Sent downloads it.
+async fn append_to_sent<C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+    mail: &OutgoingMail,
+) -> Result<(), Error> {
+    let account = context.account.id.clone();
+    let sent = context
+        .store
+        .try_run(move |store| MailboxRole::Sent.find(store, &account))
+        .await?
+        .ok_or_else(|| Error::NoSentMailbox(context.account.id.to_string()))?;
+    let seen = ["\\Seen".to_owned()];
+    session
+        .append(&sent.name, &seen, mail.raw.as_bytes())
+        .await?;
+    Ok(())
+}

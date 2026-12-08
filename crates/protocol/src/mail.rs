@@ -24,6 +24,16 @@ pub struct NewAccount {
     pub starttls: bool,
     pub username: String,
     pub password: String,
+    /// Sender address; empty for an account that only reads mail.
+    pub email: String,
+    /// Sender name shown to recipients; may be empty.
+    pub display_name: String,
+    /// SMTP submission server; empty for an account that only reads mail. It logs in with
+    /// the same user name and password.
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    /// STARTTLS (port 587) instead of TLS from the first byte (port 465).
+    pub smtp_starttls: bool,
 }
 
 /// Result of adding an account.
@@ -46,6 +56,8 @@ pub struct MailboxSummary {
     pub display_name: String,
     /// Hierarchy delimiter of the name, e.g. `/` in `Archive/2026`; None for a flat name.
     pub delimiter: Option<String>,
+    /// RFC 6154 special use, e.g. `\\Trash` or `\\Sent`.
+    pub special_use: Option<String>,
     pub message_count: u64,
 }
 
@@ -74,6 +86,11 @@ pub struct AttachmentSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisplayMessage {
     pub id: i64,
+    pub account: String,
+    /// Server name of the mailbox the message is in.
+    pub mailbox: String,
+    /// IMAP flags such as `\\Seen`.
+    pub flags: Vec<String>,
     pub subject: Option<String>,
     pub from: Option<String>,
     pub to: Option<String>,
@@ -85,6 +102,45 @@ pub struct DisplayMessage {
     pub attachments: Vec<AttachmentSummary>,
     /// The body is encrypted and not readable yet.
     pub encrypted: bool,
+}
+
+/// What a new draft is based on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReplyKind {
+    Reply,
+    ReplyAll,
+    Forward,
+}
+
+/// A file attached in the compose window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftAttachment {
+    pub filename: String,
+    /// `type/subtype`; `application/octet-stream` if unknown.
+    pub mime_type: String,
+    pub data: Vec<u8>,
+}
+
+/// The compose window's fields. Address fields are lists as typed, e.g.
+/// `Ann <ann@example.org>, bob@example.org`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComposeDraft {
+    /// The sending account.
+    pub account: String,
+    pub to: String,
+    pub cc: String,
+    pub bcc: String,
+    pub subject: String,
+    /// Markdown; sent as it is as text/plain.
+    pub body_markdown: String,
+    /// Also send an HTML alternative rendered from the Markdown.
+    pub html_alternative: bool,
+    /// Message-ID of the message answered, without angle brackets.
+    pub in_reply_to: Option<String>,
+    /// Message-IDs of the thread, oldest first.
+    pub references: Vec<String>,
+    pub attachments: Vec<DraftAttachment>,
 }
 
 /// What one mailbox sync changed in the offline store.
@@ -120,6 +176,16 @@ pub enum EngineEvent {
     IdleFailed {
         account: String,
         error: String,
+    },
+    /// The server refused a queued local change; it was dropped (a moved or deleted message
+    /// shows again).
+    OperationFailed {
+        account: String,
+        error: String,
+    },
+    /// A queued message went out by SMTP.
+    MessageSent {
+        account: String,
     },
 }
 

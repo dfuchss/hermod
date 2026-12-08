@@ -42,6 +42,15 @@ impl Flags {
     pub fn iter(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(String::as_str)
     }
+
+    /// Sets (`set`) or clears a flag.
+    pub fn set(&mut self, flag: &str, set: bool) {
+        if set {
+            self.0.insert(flag.to_owned());
+        } else {
+            self.0.remove(flag);
+        }
+    }
 }
 
 impl<Flag: Into<String>> FromIterator<Flag> for Flags {
@@ -77,6 +86,15 @@ mod tests {
         let flags: Flags = ["\\Seen", "\\Flagged", "\\Seen"].into_iter().collect();
         assert!(flags.contains("\\Seen"));
         assert_eq!(flags.iter().collect::<Vec<_>>(), ["\\Flagged", "\\Seen"]);
+    }
+
+    #[test]
+    fn flags_are_set_and_cleared() {
+        let mut flags = Flags::default();
+        flags.set("\\Seen", true);
+        flags.set("\\Flagged", true);
+        flags.set("\\Seen", false);
+        assert_eq!(flags.iter().collect::<Vec<_>>(), ["\\Flagged"]);
     }
 
     #[test]

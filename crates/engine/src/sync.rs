@@ -10,7 +10,8 @@ use crate::error::Error;
 use crate::store_handle::StoreHandle;
 use hermod_core::{AccountId, Flags, MailboxId, MessageId, Uid};
 use hermod_imap::{
-    ChangeDetection, ImapSession, KnownMailboxState, MailboxInfo, MailboxStatus, RawMessage, UidSet,
+    ChangeDetection, ImapSession, KnownMailboxState, MailboxInfo, MailboxStatus, RawMessage,
+    SpecialUse, UidSet,
 };
 use hermod_protocol::SyncCounts;
 use hermod_store::{Envelope, MessageLocation, NewMessage, SyncState};
@@ -130,12 +131,27 @@ async fn open_mailbox(
         .delimiter
         .as_deref()
         .and_then(|text| text.chars().next());
+    let special_use = mailbox.special_use.map(special_use_attribute);
     store
         .run(move |store| {
             let mailbox_id = store.upsert_mailbox(&account, &name, delimiter)?;
+            store.set_special_use(mailbox_id, special_use)?;
             Ok((mailbox_id, store.sync_state(mailbox_id)?))
         })
         .await
+}
+
+/// The LIST attribute of a special use, as the store keeps it.
+fn special_use_attribute(special_use: SpecialUse) -> &'static str {
+    match special_use {
+        SpecialUse::All => "\\All",
+        SpecialUse::Archive => "\\Archive",
+        SpecialUse::Drafts => "\\Drafts",
+        SpecialUse::Flagged => "\\Flagged",
+        SpecialUse::Junk => "\\Junk",
+        SpecialUse::Sent => "\\Sent",
+        SpecialUse::Trash => "\\Trash",
+    }
 }
 
 /// The state to resume from with QRESYNC; None for other change detections.

@@ -2,7 +2,7 @@
 
 use crate::capabilities::ChangeDetection;
 use crate::error::{ImapError, Result};
-use crate::types::{KnownMailboxState, ModSeq};
+use crate::types::{FlagAction, KnownMailboxState, ModSeq, Uid};
 use crate::uid_set::UidSet;
 
 /// Quotes a mailbox name as an IMAP quoted string. Names come from LIST, so they are already
@@ -63,6 +63,65 @@ pub(crate) fn fetch_flags_command(
 /// `\Seen`.
 pub(crate) fn fetch_raw_command(uids: &UidSet) -> String {
     format!("UID FETCH {uids} (UID INTERNALDATE BODY.PEEK[])")
+}
+
+/// `SELECT` (read-write, for changes). Plain: CONDSTORE is enabled by `UNCHANGEDSINCE` itself.
+pub(crate) fn select_command(mailbox: &str) -> Result<String> {
+    Ok(format!("SELECT {}", quote_mailbox_name(mailbox)?))
+}
+
+/// `UID STORE <uid> [(UNCHANGEDSINCE <modseq>)] +FLAGS|-FLAGS (<flags>)`. Not `.SILENT`: the
+/// answer carries the new flags (and modseq) the caller records.
+pub(crate) fn store_command(
+    uid: Uid,
+    action: FlagAction,
+    flags: &[String],
+    unchanged_since: Option<ModSeq>,
+) -> Result<String> {
+    let flag_list = flag_list(flags)?;
+    let condition = unchanged_since.map_or_else(String::new, |modseq| {
+        format!(" (UNCHANGEDSINCE {})", modseq.0)
+    });
+    let sign = match action {
+        FlagAction::Add => '+',
+        FlagAction::Remove => '-',
+    };
+    Ok(format!(
+        "UID STORE {uid}{condition} {sign}FLAGS {flag_list}"
+    ))
+}
+
+/// `UID COPY <uid> <mailbox>` or `UID MOVE <uid> <mailbox>`.
+pub(crate) fn transfer_command(verb: &str, uid: Uid, target: &str) -> Result<String> {
+    Ok(format!("UID {verb} {uid} {}", quote_mailbox_name(target)?))
+}
+
+/// `APPEND <mailbox> (<flags>) {<length>}`; the message follows as a synchronizing literal.
+pub(crate) fn append_command(mailbox: &str, flags: &[String], length: usize) -> Result<String> {
+    Ok(format!(
+        "APPEND {} {} {{{length}}}",
+        quote_mailbox_name(mailbox)?,
+        flag_list(flags)?
+    ))
+}
+
+/// Whether `flag` can be sent as an IMAP flag: one atom, optionally after `\`. Flags come
+/// from the user interface, so this keeps anything from being injected into a command.
+pub fn is_valid_flag(flag: &str) -> bool {
+    let is_atom_char = |character: char| {
+        character.is_ascii_graphic()
+            && !matches!(character, '(' | ')' | '{' | '%' | '*' | '"' | '\\' | ']')
+    };
+    let name = flag.strip_prefix('\\').unwrap_or(flag);
+    !name.is_empty() && name.chars().all(is_atom_char)
+}
+
+/// `(\Seen $Label)`; fails on a flag that is not [valid](is_valid_flag).
+fn flag_list(flags: &[String]) -> Result<String> {
+    if let Some(invalid) = flags.iter().find(|flag| !is_valid_flag(flag)) {
+        return Err(ImapError::InvalidFlag(invalid.clone()));
+    }
+    Ok(format!("({})", flags.join(" ")))
 }
 
 #[cfg(test)]
@@ -142,6 +201,49 @@ mod tests {
             fetch_flags_command(&all, ChangeDetection::QuickResync, since),
             "UID FETCH 1:* (UID FLAGS MODSEQ) (CHANGEDSINCE 77 VANISHED)"
         );
+    }
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn store_with_and_without_condition() {
+        let flags = strings(&["\\Seen", "$Label1"]);
+        assert_eq!(
+            store_command(Uid(5), FlagAction::Add, &flags, None).unwrap(),
+            "UID STORE 5 +FLAGS (\\Seen $Label1)"
+        );
+        assert_eq!(
+            store_command(Uid(5), FlagAction::Remove, &flags[..1], Some(ModSeq(12))).unwrap(),
+            "UID STORE 5 (UNCHANGEDSINCE 12) -FLAGS (\\Seen)"
+        );
+    }
+
+    #[test]
+    fn flags_cannot_inject_commands() {
+        for bad in ["", "\\", "two words", "\\Seen)\r\nA1 LOGOUT", "{5}", "x\\y"] {
+            assert!(
+                matches!(
+                    store_command(Uid(1), FlagAction::Add, &strings(&[bad]), None),
+                    Err(ImapError::InvalidFlag(_))
+                ),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn copy_move_and_append() {
+        assert_eq!(
+            transfer_command("MOVE", Uid(9), "Trash").unwrap(),
+            r#"UID MOVE 9 "Trash""#
+        );
+        assert_eq!(
+            append_command("Sent", &strings(&["\\Seen"]), 120).unwrap(),
+            r#"APPEND "Sent" (\Seen) {120}"#
+        );
+        assert_eq!(select_command("INBOX").unwrap(), r#"SELECT "INBOX""#);
     }
 
     #[test]

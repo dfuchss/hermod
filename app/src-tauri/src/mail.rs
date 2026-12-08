@@ -4,7 +4,7 @@
 use crate::passwords::SessionPasswords;
 use hermod_engine::{
     AccountConfig, AccountId, Config, ConnectionSecurity, Connector, Engine, ImapServer, MessageId,
-    secrets,
+    Sender, SmtpServer, secrets,
 };
 use hermod_protocol::{AddedAccount, DisplayMessage, MailboxSummary, MessageSummary, NewAccount};
 use std::path::Path;
@@ -109,20 +109,38 @@ fn account_config(new: &NewAccount) -> CommandResult<AccountConfig> {
     if host.is_empty() || username.is_empty() {
         return Err("server and user name are required".to_owned());
     }
-    let security = if new.starttls {
-        ConnectionSecurity::StartTls
-    } else {
-        ConnectionSecurity::Tls
-    };
     Ok(AccountConfig {
         id: account_id(new.id.trim())?,
         imap: ImapServer {
             host: host.to_owned(),
             port: new.port,
-            security,
+            security: security(new.starttls),
             username: username.to_owned(),
         },
+        smtp: non_empty(&new.smtp_host).map(|smtp_host| SmtpServer {
+            host: smtp_host,
+            port: new.smtp_port,
+            security: security(new.smtp_starttls),
+            username: username.to_owned(),
+        }),
+        sender: non_empty(&new.email).map(|email| Sender {
+            name: non_empty(&new.display_name),
+            email,
+        }),
     })
+}
+
+fn security(starttls: bool) -> ConnectionSecurity {
+    if starttls {
+        ConnectionSecurity::StartTls
+    } else {
+        ConnectionSecurity::Tls
+    }
+}
+
+fn non_empty(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 #[cfg(test)]
@@ -148,6 +166,11 @@ mod tests {
             starttls: true,
             username: "me".to_owned(),
             password: "secret".to_owned(),
+            email: "me@example.org".to_owned(),
+            display_name: String::new(),
+            smtp_host: "smtp.example.org".to_owned(),
+            smtp_port: 587,
+            smtp_starttls: true,
         }
     }
 

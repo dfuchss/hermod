@@ -85,3 +85,20 @@ pub enum IdleOutcome {
     /// Nothing happened within the timeout; the caller should re-IDLE (RFC 2177: < 29 min).
     TimedOut,
 }
+
+/// Whether a STORE adds flags to a message or removes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlagAction {
+    Add,
+    Remove,
+}
+
+/// What the server answered to a STORE.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StoreOutcome {
+    /// The new flags (and modseq with CONDSTORE) the server reported for the message.
+    pub updated: Vec<MessageFlags>,
+    /// The `UNCHANGEDSINCE` condition failed (RFC 7162 `MODIFIED`): the message changed on the
+    /// server since that modseq and nothing was stored.
+    pub conflict: bool,
+}

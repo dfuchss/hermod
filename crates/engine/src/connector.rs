@@ -1,7 +1,8 @@
-//! Opening IMAP sessions for an account.
+//! The engine's way to the network: IMAP sessions and SMTP submission for an account.
 
 use crate::config::AccountConfig;
 use crate::error::Error;
+use crate::operations::OutgoingMail;
 use hermod_core::AccountId;
 use hermod_imap::{Credentials, ImapSession, TlsImapSession};
 use std::future::Future;
@@ -15,6 +16,13 @@ pub trait Connector: Send + Sync + 'static {
         &self,
         account: &AccountConfig,
     ) -> impl Future<Output = Result<Self::Session, Error>> + Send;
+
+    /// Submits `mail` through the account's SMTP server, its bytes unchanged.
+    fn send_mail(
+        &self,
+        account: &AccountConfig,
+        mail: &OutgoingMail,
+    ) -> impl Future<Output = Result<(), Error>> + Send;
 }
 
 /// Where [`TlsConnector`] gets passwords: the keyring, or a prompt if there is none. May block.
@@ -33,22 +41,51 @@ impl TlsConnector {
     }
 }
 
-impl Connector for TlsConnector {
-    type Session = TlsImapSession;
-
-    async fn connect(&self, account: &AccountConfig) -> Result<TlsImapSession, Error> {
+impl TlsConnector {
+    /// The account's password; the source may block (keyring, prompt).
+    async fn password(&self, account: &AccountConfig) -> Result<String, Error> {
         let passwords = Arc::clone(&self.passwords);
         let account_id = account.id.clone();
-        let password = tokio::task::spawn_blocking(move || passwords.password(&account_id))
+        tokio::task::spawn_blocking(move || passwords.password(&account_id))
             .await
             .map_err(|error| Error::Password {
                 account: account.id.to_string(),
                 reason: error.to_string(),
-            })??;
+            })?
+    }
+}
+
+impl Connector for TlsConnector {
+    type Session = TlsImapSession;
+
+    async fn connect(&self, account: &AccountConfig) -> Result<TlsImapSession, Error> {
         let credentials = Credentials {
             username: account.imap.username.clone(),
-            password,
+            password: self.password(account).await?,
         };
         Ok(hermod_imap::connect(&account.imap.address(), &credentials).await?)
+    }
+
+    async fn send_mail(&self, account: &AccountConfig, mail: &OutgoingMail) -> Result<(), Error> {
+        let smtp = account
+            .smtp
+            .as_ref()
+            .ok_or_else(|| Error::NotSendingAccount(account.id.to_string()))?;
+        let credentials = hermod_smtp::SmtpCredentials {
+            username: smtp.username.clone(),
+            password: self.password(account).await?,
+        };
+        hermod_smtp::send(
+            &smtp.address(),
+            &credentials,
+            &mail.envelope_from,
+            &mail.recipients,
+            mail.raw.as_bytes(),
+        )
+        .await
+        .map_err(|error| Error::Smtp {
+            reason: error.to_string(),
+            permanent: error.is_permanent(),
+        })
     }
 }

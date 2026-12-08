@@ -5,8 +5,10 @@ use crate::config::AccountConfig;
 use crate::connector::Connector;
 use crate::dto;
 use crate::error::Error;
+use crate::operations::{self, Operation, OutgoingMail};
 use crate::store_handle::StoreHandle;
 use hermod_core::{AccountId, MessageId};
+use hermod_mime::{Draft, Mailbox, ReplyKind};
 use hermod_protocol::{
     AccountSummary, DisplayMessage, EngineEvent, MailboxSummary, MessageSummary,
 };
@@ -14,7 +16,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
-use tokio::sync::{Mutex, broadcast, oneshot};
+use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 /// Timing of the background sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,7 +109,7 @@ impl<C: Connector> Engine<C> {
     /// Syncs every mailbox of the account once; progress also goes out as events.
     pub async fn sync(&self, account: &AccountId) -> Result<(), Error> {
         let (reply, response) = oneshot::channel();
-        self.send(account, Command::Sync { reply }).await?;
+        self.send_command(account, Command::Sync { reply }).await?;
         response
             .await
             .map_err(|_| Error::ActorStopped(account.to_string()))?
@@ -116,7 +118,7 @@ impl<C: Connector> Engine<C> {
     /// Keeps the account in sync in the background (IDLE on INBOX, polling for the rest)
     /// until [`Engine::shutdown`] or the engine is dropped.
     pub async fn watch(&self, account: &AccountId) -> Result<(), Error> {
-        self.send(account, Command::Watch).await
+        self.send_command(account, Command::Watch).await
     }
 
     /// Stops every actor and waits until their connections are logged out.
@@ -188,16 +190,130 @@ impl<C: Connector> Engine<C> {
 
     /// A message prepared for reading; downloads it again if its stored copy is damaged.
     pub async fn message(&self, message: MessageId) -> Result<DisplayMessage, Error> {
-        let raw = match self
+        let raw = self.raw_message(message).await?;
+        let state = self
+            .store
+            .run(move |store| store.message_state(message))
+            .await?;
+        let shown = tokio::task::spawn_blocking(move || hermod_mime::display(&raw))
+            .await
+            .map_err(|error| Error::StoreTask(error.to_string()))?;
+        Ok(dto::display_message(message, state, shown))
+    }
+
+    /// A draft answering or forwarding the message, from the account it is in.
+    pub async fn reply_draft(&self, message: MessageId, kind: ReplyKind) -> Result<Draft, Error> {
+        let raw = self.raw_message(message).await?;
+        let location = self
+            .store
+            .run(move |store| store.message_location(message))
+            .await?;
+        let account = self.account(&location.account)?;
+        let own_addresses: Vec<String> = account
+            .sender
+            .iter()
+            .map(|sender| sender.email.clone())
+            .chain(std::iter::once(account.imap.username.clone()))
+            .collect();
+        Ok(hermod_mime::reply_draft(&raw, kind, &own_addresses))
+    }
+
+    /// Sets (`set`) or clears a flag such as `\Seen` at once in the store; the server follows
+    /// when the account is online.
+    pub async fn set_flag(&self, message: MessageId, flag: &str, set: bool) -> Result<(), Error> {
+        if !hermod_imap::is_valid_flag(flag) {
+            return Err(Error::InvalidFlag(flag.to_owned()));
+        }
+        let flag = flag.to_owned();
+        let account = self
+            .store
+            .try_run(move |store| operations::change_flag(store, message, &flag, set))
+            .await?;
+        self.replay_soon(&account).await
+    }
+
+    /// Moves the message to another mailbox (server name) of its account: it leaves the list at
+    /// once; it shows in the target after the server did the move and that mailbox synced.
+    pub async fn move_message(&self, message: MessageId, destination: &str) -> Result<(), Error> {
+        let destination = destination.to_owned();
+        let account = self
+            .store
+            .try_run(move |store| operations::move_message(store, message, &destination))
+            .await?;
+        self.replay_soon(&account).await
+    }
+
+    /// Moves the message to Trash; deletes it for good if there is no Trash or it is in there.
+    pub async fn delete_message(&self, message: MessageId) -> Result<(), Error> {
+        let account = self
+            .store
+            .try_run(move |store| operations::delete_message(store, message))
+            .await?;
+        self.replay_soon(&account).await
+    }
+
+    /// Composes the draft and queues it (the outbox): it goes out by SMTP when the account is
+    /// online, then the same bytes are appended to Sent. The account's sender is the `From`.
+    pub async fn send(&self, account: &AccountId, mut draft: Draft) -> Result<(), Error> {
+        let config = self.account(account)?;
+        let (Some(sender), Some(_)) = (&config.sender, &config.smtp) else {
+            return Err(Error::NotSendingAccount(account.to_string()));
+        };
+        draft.from = Some(Mailbox {
+            name: sender.name.clone(),
+            email: sender.email.clone(),
+        });
+        let composed = hermod_mime::compose(&draft)?;
+        let raw = String::from_utf8(composed.bytes).map_err(|_| Error::Smtp {
+            reason: "the composed message is not 7-bit".to_owned(),
+            permanent: true,
+        })?;
+        let operation = Operation::Send {
+            mail: OutgoingMail {
+                envelope_from: composed.envelope_from,
+                recipients: composed.recipients,
+                raw,
+            },
+        };
+        let queue_account = account.clone();
+        self.store
+            .try_run(move |store| operation.enqueue(store, &queue_account))
+            .await?;
+        self.replay_soon(account).await
+    }
+
+    /// How many local changes and outgoing messages of the account wait for the server.
+    pub async fn pending_operations(&self, account: &AccountId) -> Result<usize, Error> {
+        let account = account.clone();
+        self.store
+            .run(move |store| store.count_operations(&account))
+            .await
+    }
+
+    /// Asks the account's actor to replay the queue; returns at once. A full channel means the
+    /// actor is busy (e.g. connecting while offline) and replays before its next sync anyway.
+    async fn replay_soon(&self, account: &AccountId) -> Result<(), Error> {
+        match self
+            .actor_commands(account)
+            .await?
+            .try_send(Command::Replay)
+        {
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                Err(Error::ActorStopped(account.to_string()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    async fn raw_message(&self, message: MessageId) -> Result<Vec<u8>, Error> {
+        match self
             .store
             .run(move |store| store.raw_message(message))
             .await
         {
-            Ok(raw) => raw,
-            Err(Error::Store(hermod_store::Error::MissingBlob(_))) => self.refetch(message).await?,
-            Err(error) => return Err(error),
-        };
-        Ok(dto::display_message(message, hermod_mime::display(&raw)))
+            Err(Error::Store(hermod_store::Error::MissingBlob(_))) => self.refetch(message).await,
+            other => other,
+        }
     }
 
     async fn refetch(&self, message: MessageId) -> Result<Vec<u8>, Error> {
@@ -212,7 +328,7 @@ impl<C: Connector> Engine<C> {
             location,
             reply,
         };
-        self.send(&account, command).await?;
+        self.send_command(&account, command).await?;
         response
             .await
             .map_err(|_| Error::ActorStopped(account.to_string()))?
@@ -229,24 +345,27 @@ impl<C: Connector> Engine<C> {
     }
 
     /// Sends a command to the account's actor, starting the actor first if needed.
-    async fn send(&self, account: &AccountId, command: Command) -> Result<(), Error> {
-        let account_config = self.account(account)?;
-        let commands = {
-            let mut actors = self.actors.lock().await;
-            let actor = actors.entry(account.clone()).or_insert_with(|| {
-                actor::spawn(ActorContext {
-                    account: account_config,
-                    connector: Arc::clone(&self.connector),
-                    store: self.store.clone(),
-                    events: self.events.clone(),
-                    settings: self.settings,
-                })
-            });
-            actor.commands.clone()
-        };
-        commands
+    async fn send_command(&self, account: &AccountId, command: Command) -> Result<(), Error> {
+        self.actor_commands(account)
+            .await?
             .send(command)
             .await
             .map_err(|_| Error::ActorStopped(account.to_string()))
+    }
+
+    /// The command channel of the account's actor, starting the actor first if needed.
+    async fn actor_commands(&self, account: &AccountId) -> Result<mpsc::Sender<Command>, Error> {
+        let account_config = self.account(account)?;
+        let mut actors = self.actors.lock().await;
+        let actor = actors.entry(account.clone()).or_insert_with(|| {
+            actor::spawn(ActorContext {
+                account: account_config,
+                connector: Arc::clone(&self.connector),
+                store: self.store.clone(),
+                events: self.events.clone(),
+                settings: self.settings,
+            })
+        });
+        Ok(actor.commands.clone())
     }
 }

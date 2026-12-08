@@ -5,7 +5,7 @@ use hermod_core::{AccountId, MessageId};
 use hermod_protocol::{
     AccountSummary, AttachmentSummary, DisplayMessage, MailboxSummary, MessageSummary,
 };
-use hermod_store::StoredMailbox;
+use hermod_store::{MessageState, StoredMailbox};
 
 pub(crate) fn account_summary(account: &AccountConfig) -> AccountSummary {
     AccountSummary {
@@ -22,6 +22,7 @@ pub(crate) fn mailbox_summary(account: &AccountId, mailbox: StoredMailbox) -> Ma
         display_name: utf7_imap::decode_utf7_imap(mailbox.name.clone()),
         name: mailbox.name,
         delimiter: mailbox.delimiter,
+        special_use: mailbox.special_use,
         message_count: mailbox.message_count,
     }
 }
@@ -39,11 +40,15 @@ pub(crate) fn message_summary(message: hermod_store::MessageSummary) -> MessageS
 
 pub(crate) fn display_message(
     id: MessageId,
+    state: MessageState,
     message: hermod_mime::DisplayMessage,
 ) -> DisplayMessage {
     let headers = message.headers;
     DisplayMessage {
         id: id.0,
+        account: state.location.account.to_string(),
+        mailbox: state.location.mailbox_name,
+        flags: state.flags.iter().map(str::to_owned).collect(),
         subject: headers.subject,
         from: headers.from,
         to: headers.to,

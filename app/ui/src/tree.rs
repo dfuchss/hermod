@@ -83,6 +83,7 @@ mod tests {
             name: display_name.to_owned(),
             display_name: display_name.to_owned(),
             delimiter: delimiter.map(str::to_owned),
+            special_use: None,
             message_count: 0,
         }
     }

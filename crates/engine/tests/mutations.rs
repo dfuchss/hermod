@@ -1,0 +1,491 @@
+//! Local changes and sending against the fake server: applied to the store at once, queued
+//! while offline and replayed on the server when the account is reachable again.
+
+use hermod_engine::fake::{
+    CONDSTORE, CONDSTORE_MOVE_UIDPLUS, FakeConnector, FakeServer, PLAIN, PLAIN_UIDPLUS, QRESYNC,
+};
+use hermod_engine::{
+    AccountConfig, AccountId, ConnectionSecurity, Engine, EngineEvent, EngineSettings, Error,
+    ImapServer, MessageId, Sender, SmtpServer,
+};
+use hermod_imap::{SpecialUse, Uid};
+use hermod_mime::{Draft, Mailbox};
+use tempfile::TempDir;
+
+fn account_id() -> AccountId {
+    AccountId::new("work").expect("valid account id")
+}
+
+fn account() -> AccountConfig {
+    AccountConfig {
+        id: account_id(),
+        imap: ImapServer {
+            host: "imap.example.org".to_owned(),
+            port: 993,
+            security: ConnectionSecurity::Tls,
+            username: "me@example.org".to_owned(),
+        },
+        smtp: Some(SmtpServer {
+            host: "smtp.example.org".to_owned(),
+            port: 587,
+            security: ConnectionSecurity::StartTls,
+            username: "me@example.org".to_owned(),
+        }),
+        sender: Some(Sender {
+            name: Some("Me".to_owned()),
+            email: "me@example.org".to_owned(),
+        }),
+    }
+}
+
+fn mail(subject: &str) -> Vec<u8> {
+    format!(
+        "From: Alice <alice@example.org>\r\nTo: me@example.org\r\nSubject: {subject}\r\n\
+         Message-ID: <{subject}@example.org>\r\n\r\nabout {subject}\r\n"
+    )
+    .into_bytes()
+}
+
+/// A synced engine on a server with `capabilities`, INBOX holding `subjects` and the extra
+/// `mailboxes`.
+struct Setup {
+    _directory: TempDir,
+    server: FakeServer,
+    engine: Engine<FakeConnector>,
+}
+
+impl Setup {
+    async fn new(
+        capabilities: &[&str],
+        subjects: &[&str],
+        mailboxes: &[(&str, Option<SpecialUse>)],
+    ) -> Self {
+        let directory = TempDir::new().expect("temp dir");
+        let server = FakeServer::new(capabilities);
+        for (name, special_use) in mailboxes {
+            match special_use {
+                Some(special_use) => server.add_special_mailbox(name, *special_use),
+                None => server.add_mailbox(name),
+            }
+        }
+        for subject in subjects {
+            server.deliver("INBOX", &mail(subject));
+        }
+        let engine = Engine::open(
+            directory.path(),
+            vec![account()],
+            FakeConnector(server.clone()),
+            EngineSettings::default(),
+        )
+        .expect("open engine");
+        engine.sync(&account_id()).await.expect("first sync");
+        Self {
+            _directory: directory,
+            server,
+            engine,
+        }
+    }
+
+    /// The stored id of the INBOX message with `subject`.
+    async fn message(&self, mailbox: &str, subject: &str) -> Option<MessageId> {
+        self.engine
+            .messages(&account_id(), mailbox, 0, 100)
+            .await
+            .expect("list messages")
+            .into_iter()
+            .find(|message| message.subject.as_deref() == Some(subject))
+            .map(|message| MessageId(message.id))
+    }
+
+    async fn inbox_message(&self, subject: &str) -> MessageId {
+        self.message("INBOX", subject)
+            .await
+            .expect("message in INBOX")
+    }
+
+    async fn local_flags(&self, message: MessageId) -> Vec<String> {
+        self.engine.message(message).await.expect("message").flags
+    }
+
+    async fn pending(&self) -> usize {
+        self.engine
+            .pending_operations(&account_id())
+            .await
+            .expect("pending operations")
+    }
+
+    async fn sync(&self) {
+        self.engine.sync(&account_id()).await.expect("sync");
+    }
+
+    async fn sync_offline(&self) {
+        assert!(self.engine.sync(&account_id()).await.is_err());
+    }
+}
+
+fn strings(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| (*value).to_owned()).collect()
+}
+
+#[tokio::test]
+async fn queued_flag_change_is_replayed_after_reconnect() {
+    for capabilities in [QRESYNC, CONDSTORE, PLAIN] {
+        let setup = Setup::new(capabilities, &["one"], &[]).await;
+        let message = setup.inbox_message("one").await;
+        setup.server.set_offline(true);
+
+        setup
+            .engine
+            .set_flag(message, "\\Seen", true)
+            .await
+            .unwrap();
+        setup.sync_offline().await;
+
+        assert_eq!(setup.local_flags(message).await, ["\\Seen"]);
+        assert_eq!(setup.server.flags("INBOX", Uid(1)), Some(Vec::new()));
+        assert_eq!(setup.pending().await, 1);
+
+        setup.server.set_offline(false);
+        setup.sync().await;
+        assert_eq!(
+            setup.server.flags("INBOX", Uid(1)),
+            Some(strings(&["\\Seen"]))
+        );
+        assert_eq!(setup.pending().await, 0);
+        assert_eq!(setup.local_flags(message).await, ["\\Seen"]);
+        setup.engine.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn consecutive_flag_changes_of_a_message_merge() {
+    let setup = Setup::new(CONDSTORE, &["one", "two"], &[]).await;
+    let one = setup.inbox_message("one").await;
+    let two = setup.inbox_message("two").await;
+    setup.server.set_offline(true);
+
+    setup.engine.set_flag(one, "\\Seen", true).await.unwrap();
+    setup.engine.set_flag(two, "\\Seen", true).await.unwrap();
+    setup.engine.set_flag(one, "\\Flagged", true).await.unwrap();
+    setup.engine.set_flag(one, "\\Seen", false).await.unwrap();
+    setup.sync_offline().await;
+    assert_eq!(setup.pending().await, 2);
+
+    setup.server.set_offline(false);
+    setup.sync().await;
+    assert_eq!(
+        setup.server.flags("INBOX", Uid(1)),
+        Some(strings(&["\\Flagged"]))
+    );
+    assert_eq!(
+        setup.server.flags("INBOX", Uid(2)),
+        Some(strings(&["\\Seen"]))
+    );
+    // One STORE adds \Flagged and one removes \Seen on "one", one adds \Seen on "two".
+    assert_eq!(setup.server.store_commands(), 3);
+    assert_eq!(setup.local_flags(one).await, ["\\Flagged"]);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn move_uses_uid_move_and_keeps_the_stored_copy() {
+    let setup = Setup::new(
+        CONDSTORE_MOVE_UIDPLUS,
+        &["one", "two"],
+        &[("Archive", None)],
+    )
+    .await;
+    let message = setup.inbox_message("one").await;
+    let downloaded = setup.server.downloaded_messages();
+
+    setup.engine.move_message(message, "Archive").await.unwrap();
+    assert_eq!(setup.message("INBOX", "one").await, None);
+    setup.sync().await;
+
+    assert_eq!(setup.server.uids("INBOX"), [Uid(2)]);
+    assert_eq!(setup.server.uids("Archive"), [Uid(1)]);
+    assert_eq!(setup.message("Archive", "one").await, Some(message));
+    assert_eq!(setup.server.downloaded_messages(), downloaded);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn move_without_move_copies_deletes_and_expunges_with_uidplus() {
+    let setup = Setup::new(PLAIN_UIDPLUS, &["one"], &[("Archive", None)]).await;
+    let message = setup.inbox_message("one").await;
+
+    setup.engine.move_message(message, "Archive").await.unwrap();
+    setup.sync().await;
+
+    assert_eq!(setup.server.uids("INBOX"), []);
+    assert_eq!(setup.server.uids("Archive"), [Uid(1)]);
+    assert_eq!(setup.message("Archive", "one").await, Some(message));
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn move_without_uidplus_expunges_nothing() {
+    let setup = Setup::new(PLAIN, &["one", "theirs"], &[("Archive", None)]).await;
+    // Another client's deleted message must survive.
+    setup.server.set_flags("INBOX", Uid(2), &["\\Deleted"]);
+    setup.sync().await;
+    let message = setup.inbox_message("one").await;
+
+    setup.engine.move_message(message, "Archive").await.unwrap();
+    setup.sync().await;
+
+    assert_eq!(setup.server.uids("INBOX"), [Uid(1), Uid(2)]);
+    assert_eq!(
+        setup.server.flags("INBOX", Uid(1)),
+        Some(strings(&["\\Deleted"]))
+    );
+    assert_eq!(setup.server.uids("Archive"), [Uid(1)]);
+    assert_eq!(setup.message("INBOX", "one").await, None);
+    assert!(setup.message("Archive", "one").await.is_some());
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn delete_moves_to_trash() {
+    let trash = [("Bin", Some(SpecialUse::Trash))];
+    let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &["one"], &trash).await;
+    let message = setup.inbox_message("one").await;
+
+    setup.engine.delete_message(message).await.unwrap();
+    setup.sync().await;
+
+    assert_eq!(setup.server.uids("INBOX"), []);
+    assert_eq!(setup.server.uids("Bin"), [Uid(1)]);
+    // Deleting it in Trash removes it for good.
+    let in_trash = setup.message("Bin", "one").await.expect("in Trash");
+    setup.engine.delete_message(in_trash).await.unwrap();
+    setup.sync().await;
+    assert_eq!(setup.server.uids("Bin"), []);
+    assert_eq!(setup.message("Bin", "one").await, None);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn delete_without_trash_expunges() {
+    let setup = Setup::new(PLAIN_UIDPLUS, &["one", "two"], &[]).await;
+    let message = setup.inbox_message("one").await;
+
+    setup.engine.delete_message(message).await.unwrap();
+    setup.sync().await;
+
+    assert_eq!(setup.server.uids("INBOX"), [Uid(2)]);
+    assert_eq!(setup.message("INBOX", "one").await, None);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn message_expunged_on_the_server_drops_the_change() {
+    let setup = Setup::new(QRESYNC, &["one", "two"], &[("Archive", None)]).await;
+    let one = setup.inbox_message("one").await;
+    let two = setup.inbox_message("two").await;
+    setup.server.set_offline(true);
+    setup.engine.set_flag(one, "\\Flagged", true).await.unwrap();
+    setup.engine.move_message(two, "Archive").await.unwrap();
+    setup.sync_offline().await;
+    setup.server.expunge("INBOX", Uid(1));
+    setup.server.expunge("INBOX", Uid(2));
+
+    setup.server.set_offline(false);
+    setup.sync().await;
+
+    assert_eq!(setup.pending().await, 0);
+    assert_eq!(setup.server.uids("Archive"), []);
+    assert_eq!(setup.message("INBOX", "one").await, None);
+    assert_eq!(setup.server.store_commands(), 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn condstore_conflict_lets_the_server_win() {
+    for capabilities in [QRESYNC, CONDSTORE] {
+        let setup = Setup::new(capabilities, &["one"], &[]).await;
+        let message = setup.inbox_message("one").await;
+        setup.server.set_offline(true);
+        setup
+            .engine
+            .set_flag(message, "\\Flagged", true)
+            .await
+            .unwrap();
+        setup.sync_offline().await;
+        // Another client reads the message meanwhile.
+        setup.server.set_flags("INBOX", Uid(1), &["\\Seen"]);
+
+        setup.server.set_offline(false);
+        setup.sync().await;
+
+        assert_eq!(
+            setup.server.flags("INBOX", Uid(1)),
+            Some(strings(&["\\Seen"]))
+        );
+        assert_eq!(setup.local_flags(message).await, ["\\Seen"]);
+        assert_eq!(setup.pending().await, 0);
+        setup.engine.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn own_changes_in_a_row_do_not_conflict() {
+    let setup = Setup::new(CONDSTORE, &["one"], &[]).await;
+    let message = setup.inbox_message("one").await;
+    setup
+        .engine
+        .set_flag(message, "\\Flagged", true)
+        .await
+        .unwrap();
+    // Wait for the replay the change triggered; no sync runs in between, so the next change
+    // must start from the modseq that replay recorded, not the older HIGHESTMODSEQ.
+    for _ in 0..100 {
+        if setup.pending().await == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(setup.pending().await, 0);
+    setup
+        .engine
+        .set_flag(message, "\\Seen", true)
+        .await
+        .unwrap();
+    setup.sync().await;
+    assert_eq!(
+        setup.server.flags("INBOX", Uid(1)),
+        Some(strings(&["\\Flagged", "\\Seen"]))
+    );
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn moving_to_an_unknown_mailbox_fails_at_once() {
+    let setup = Setup::new(PLAIN, &["one"], &[]).await;
+    let message = setup.inbox_message("one").await;
+    let result = setup.engine.move_message(message, "Nowhere").await;
+    assert!(
+        matches!(result, Err(Error::UnknownMailbox { .. })),
+        "{result:?}"
+    );
+    assert!(matches!(
+        setup.engine.set_flag(message, "\\Seen) X", true).await,
+        Err(Error::InvalidFlag(_))
+    ));
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+fn draft(subject: &str) -> Draft {
+    Draft {
+        to: vec![Mailbox {
+            name: None,
+            email: "bob@example.org".to_owned(),
+        }],
+        bcc: vec![Mailbox {
+            name: None,
+            email: "carol@example.org".to_owned(),
+        }],
+        subject: subject.to_owned(),
+        body_markdown: "Hello *Bob*".to_owned(),
+        html_alternative: true,
+        ..Draft::default()
+    }
+}
+
+const SENT: [(&str, Option<SpecialUse>); 1] = [("Gesendet", Some(SpecialUse::Sent))];
+
+#[tokio::test]
+async fn sent_message_is_appended_to_sent_unchanged() {
+    let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &[], &SENT).await;
+    let mut events = setup.engine.subscribe();
+
+    setup.engine.send(&account_id(), draft("Hi")).await.unwrap();
+    setup.sync().await;
+
+    let sent = setup.server.sent_mail();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].envelope_from, "me@example.org");
+    assert_eq!(sent[0].recipients, ["bob@example.org", "carol@example.org"]);
+    assert!(
+        sent[0].raw.contains("From: \"Me\" <me@example.org>")
+            || sent[0].raw.contains("From: Me <me@example.org>"),
+        "{}",
+        sent[0].raw
+    );
+    assert!(!sent[0].raw.contains("carol"), "Bcc must not be written");
+    let copy = setup.server.raw("Gesendet", Uid(1)).expect("copy in Sent");
+    assert_eq!(copy, sent[0].raw.as_bytes());
+    assert_eq!(
+        setup.server.flags("Gesendet", Uid(1)),
+        Some(strings(&["\\Seen"]))
+    );
+    assert!(setup.message("Gesendet", "Hi").await.is_some());
+    assert_eq!(setup.pending().await, 0);
+    let mut announced = false;
+    while let Ok(event) = events.try_recv() {
+        announced |= matches!(event, EngineEvent::MessageSent { .. });
+    }
+    assert!(announced);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn offline_send_waits_in_the_outbox() {
+    let setup = Setup::new(PLAIN, &[], &SENT).await;
+    setup.server.set_offline(true);
+    setup
+        .engine
+        .send(&account_id(), draft("Later"))
+        .await
+        .unwrap();
+    setup.sync_offline().await;
+    assert_eq!(setup.server.sent_mail(), []);
+    assert_eq!(setup.pending().await, 1);
+
+    setup.server.set_offline(false);
+    setup.sync().await;
+    assert_eq!(setup.server.sent_mail().len(), 1);
+    assert_eq!(setup.server.uids("Gesendet"), [Uid(1)]);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn refused_message_is_reported_and_dropped() {
+    let setup = Setup::new(PLAIN, &[], &SENT).await;
+    setup.server.reject_mail(true);
+    let mut events = setup.engine.subscribe();
+    setup
+        .engine
+        .send(&account_id(), draft("Refused"))
+        .await
+        .unwrap();
+    setup.sync().await;
+    assert_eq!(setup.pending().await, 0);
+    assert_eq!(setup.server.uids("Gesendet"), []);
+    let mut reported = false;
+    while let Ok(event) = events.try_recv() {
+        reported |= matches!(event, EngineEvent::OperationFailed { .. });
+    }
+    assert!(reported);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn reply_draft_quotes_and_leaves_out_the_account_itself() {
+    let setup = Setup::new(PLAIN, &["question"], &[]).await;
+    let message = setup.inbox_message("question").await;
+    let draft = setup
+        .engine
+        .reply_draft(message, hermod_mime::ReplyKind::ReplyAll)
+        .await
+        .unwrap();
+    assert_eq!(draft.subject, "Re: question");
+    assert_eq!(draft.to.len(), 1);
+    assert_eq!(draft.to[0].email, "alice@example.org");
+    assert_eq!(draft.in_reply_to.as_deref(), Some("question@example.org"));
+    assert!(draft.body_markdown.contains("> about question"));
+    setup.engine.shutdown().await;
+}

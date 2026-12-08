@@ -23,6 +23,8 @@ pub enum ImapError {
     ConnectionClosed,
     #[error("mailbox name contains a line break")]
     InvalidMailboxName,
+    #[error("{0:?} is not a valid IMAP flag")]
+    InvalidFlag(String),
     #[error(transparent)]
     Protocol(#[from] async_imap::error::Error),
 }

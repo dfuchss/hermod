@@ -26,6 +26,8 @@ fn account() -> AccountConfig {
             security: ConnectionSecurity::Tls,
             username: "me@example.org".to_owned(),
         },
+        smtp: None,
+        sender: None,
     }
 }
 

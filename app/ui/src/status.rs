@@ -61,6 +61,8 @@ pub(crate) fn apply(status: &mut SyncStatus, event: &EngineEvent) {
                 AccountStatus::Failed(format!("push updates paused: {error}")),
             );
         }
+        // Shown as notices (state.rs), not as sync status.
+        EngineEvent::OperationFailed { .. } | EngineEvent::MessageSent { .. } => {}
     }
 }
 

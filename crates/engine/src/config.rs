@@ -12,13 +12,13 @@ use std::path::{Path, PathBuf};
 /// the app and the CLI share their files.
 const APP_DIRECTORY: &str = "org.fuchss.hermod";
 
-/// How the IMAP connection is secured.
+/// How a server connection is secured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ConnectionSecurity {
-    /// TLS from the first byte (port 993).
+    /// TLS from the first byte (IMAP port 993, SMTP 465).
     Tls,
-    /// STARTTLS on a plain connection (port 143).
+    /// STARTTLS on a plain connection (IMAP port 143, SMTP 587).
     StartTls,
 }
 
@@ -44,11 +44,46 @@ impl ImapServer {
     }
 }
 
-/// One mail account.
+/// The SMTP submission server of an account. It logs in with the account's (IMAP) password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmtpServer {
+    pub host: String,
+    pub port: u16,
+    pub security: ConnectionSecurity,
+    pub username: String,
+}
+
+impl SmtpServer {
+    pub fn address(&self) -> hermod_smtp::SmtpServer {
+        hermod_smtp::SmtpServer {
+            host: self.host.clone(),
+            port: self.port,
+            security: match self.security {
+                ConnectionSecurity::Tls => hermod_smtp::Security::ImplicitTls,
+                ConnectionSecurity::StartTls => hermod_smtp::Security::StartTls,
+            },
+        }
+    }
+}
+
+/// Who the account's mail is from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sender {
+    /// Display name, e.g. `Ada Lovelace`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub email: String,
+}
+
+/// One mail account. Without `smtp` and `sender` it can read mail but not send it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountConfig {
     pub id: AccountId,
     pub imap: ImapServer,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smtp: Option<SmtpServer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<Sender>,
 }
 
 /// Contents of the accounts file: `[[account]]` tables.
@@ -133,7 +168,33 @@ mod tests {
                 security: ConnectionSecurity::Tls,
                 username: "me@example.org".to_owned(),
             },
+            smtp: None,
+            sender: None,
         }
+    }
+
+    #[test]
+    fn smtp_settings_round_trip_and_stay_optional() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("accounts.toml");
+        let mut sending = account("private");
+        sending.smtp = Some(SmtpServer {
+            host: "smtp.example.org".to_owned(),
+            port: 587,
+            security: ConnectionSecurity::StartTls,
+            username: "me@example.org".to_owned(),
+        });
+        sending.sender = Some(Sender {
+            name: Some("Me".to_owned()),
+            email: "me@example.org".to_owned(),
+        });
+        let config = Config {
+            accounts: vec![account("work"), sending],
+        };
+        config.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[account.smtp]"), "{text}");
+        assert_eq!(Config::load(&path).unwrap(), config);
     }
 
     #[test]

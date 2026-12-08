@@ -35,4 +35,38 @@ pub enum Error {
     ActorStopped(String),
     #[error("a store task failed: {0}")]
     StoreTask(String),
+    #[error("sending failed: {reason}")]
+    Smtp { reason: String, permanent: bool },
+    #[error("account {0} has no SMTP server or sender address")]
+    NotSendingAccount(String),
+    #[error(transparent)]
+    Compose(#[from] hermod_mime::ComposeError),
+    #[error("the message was sent, but account {0} has no Sent mailbox to keep a copy in")]
+    NoSentMailbox(String),
+    #[error("{0:?} is not a flag Hermod can set")]
+    InvalidFlag(String),
+    #[error("a queued change cannot be read: {0}")]
+    BadQueueEntry(#[from] serde_json::Error),
+}
+
+impl Error {
+    /// Whether retrying later may succeed (the network, the server or the store had a
+    /// problem), as opposed to the server refusing this particular change.
+    pub(crate) fn is_transient(&self) -> bool {
+        match self {
+            Self::Imap(error) => !matches!(
+                error,
+                hermod_imap::ImapError::CommandFailed { .. }
+                    | hermod_imap::ImapError::InvalidFlag(_)
+                    | hermod_imap::ImapError::InvalidMailboxName
+            ),
+            Self::Smtp { permanent, .. } => !permanent,
+            Self::Store(_)
+            | Self::StoreTask(_)
+            | Self::Keyring(_)
+            | Self::Password { .. }
+            | Self::ActorStopped(_) => true,
+            _ => false,
+        }
+    }
 }
