@@ -10,6 +10,7 @@ mod address;
 mod body;
 mod compose;
 mod encrypted;
+mod reply;
 mod sanitize;
 
 use mail_parser::{Message, MessageParser, MessagePart};
@@ -19,6 +20,7 @@ pub use compose::{
 };
 pub use mail_builder;
 pub use mail_parser;
+pub use reply::{ReplyKind, format_mailboxes, parse_mailboxes, reply_draft};
 
 /// Header fields of one message; the same shape as the store's envelope.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
