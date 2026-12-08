@@ -57,6 +57,8 @@ tempfile = "3"
 rusqlite_migration = "2.9"
 mail-parser = "1.0"
 html2text = "0.17"
+mail-builder = { version = "2", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 ammonia = "4"
 proptest = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }

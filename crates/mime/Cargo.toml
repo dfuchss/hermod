@@ -12,6 +12,9 @@ description.workspace = true
 mail-parser.workspace = true
 html2text.workspace = true
 ammonia.workspace = true
+mail-builder.workspace = true
+pulldown-cmark.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

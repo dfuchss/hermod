@@ -1,4 +1,5 @@
-//! MIME parsing for Hermod: what the store indexes and what the reader displays.
+//! MIME for Hermod: parsing what the store indexes and the reader displays, and building
+//! outgoing mail ([`compose`]).
 //!
 //! Parsing is done by `mail-parser`; this crate only picks fields and bodies out of it. It
 //! never panics on malformed input and is independent of `hermod-store` (the engine maps
@@ -7,11 +8,16 @@
 
 mod address;
 mod body;
+mod compose;
 mod encrypted;
 mod sanitize;
 
 use mail_parser::{Message, MessageParser, MessagePart};
 
+pub use compose::{
+    ComposeError, ComposedMessage, Draft, Mailbox, OutgoingAttachment, body_part, compose,
+};
+pub use mail_builder;
 pub use mail_parser;
 
 /// Header fields of one message; the same shape as the store's envelope.
