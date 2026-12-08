@@ -11,10 +11,12 @@
 
 mod blobs;
 mod migrations;
+mod queue;
 mod search;
 
 use blobs::BlobStore;
 use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
+pub use queue::QueuedOperation;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -101,6 +103,9 @@ pub struct StoredMailbox {
     /// Name as the server sent it (modified UTF-7).
     pub name: String,
     pub delimiter: Option<String>,
+    /// RFC 6154 special use as LIST announced it, e.g. `\\Trash`.
+    pub special_use: Option<String>,
+    /// Messages in the index, without the hidden ones.
     pub message_count: u64,
 }
 
@@ -111,6 +116,17 @@ pub struct MessageLocation {
     pub mailbox: MailboxId,
     pub mailbox_name: String,
     pub uid: Uid,
+}
+
+/// What a local change of a message needs to know about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageState {
+    pub location: MessageLocation,
+    pub flags: Flags,
+    pub uid_validity: Option<UidValidity>,
+    /// The modseq the stored flags are known to be current at: the larger of the message's own
+    /// (after a change Hermod stored) and the mailbox's HIGHESTMODSEQ. None without CONDSTORE.
+    pub known_modseq: Option<ModSeq>,
 }
 
 /// The offline mail store of one data directory.
@@ -164,8 +180,8 @@ impl Store {
     /// The mailboxes of `account`, ordered by name.
     pub fn mailboxes(&self, account: &AccountId) -> Result<Vec<StoredMailbox>, Error> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT mailboxes.id, name, delimiter, COUNT(messages.id) FROM mailboxes
-             LEFT JOIN messages ON messages.mailbox_id = mailboxes.id
+            "SELECT mailboxes.id, name, delimiter, special_use, COUNT(messages.id) FROM mailboxes
+             LEFT JOIN messages ON messages.mailbox_id = mailboxes.id AND messages.hidden = 0
              WHERE account_id = ?1 GROUP BY mailboxes.id ORDER BY name",
         )?;
         let mailboxes = statement
@@ -174,11 +190,28 @@ impl Store {
                     id: MailboxId(row.get(0)?),
                     name: row.get(1)?,
                     delimiter: row.get(2)?,
-                    message_count: row.get(3)?,
+                    special_use: row.get(3)?,
+                    message_count: row.get(4)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(mailboxes)
+    }
+
+    /// Records the RFC 6154 special use of a mailbox (`\\Trash`, `\\Sent`, ...).
+    pub fn set_special_use(
+        &self,
+        mailbox: MailboxId,
+        special_use: Option<&str>,
+    ) -> Result<(), Error> {
+        let updated = self.connection.execute(
+            "UPDATE mailboxes SET special_use = ?2 WHERE id = ?1",
+            params![mailbox.0, special_use],
+        )?;
+        if updated == 0 {
+            return Err(Error::UnknownMailbox(mailbox));
+        }
+        Ok(())
     }
 
     /// Deletes the mailboxes of `account` whose names are not in `kept_names` (deleted on the
@@ -305,6 +338,113 @@ impl Store {
         Ok(())
     }
 
+    /// Records flags the server confirmed for a change Hermod stored, with the modseq it
+    /// reported (kept if None).
+    pub fn record_stored_flags(
+        &self,
+        mailbox: MailboxId,
+        uid: Uid,
+        flags: &Flags,
+        modseq: Option<ModSeq>,
+    ) -> Result<(), Error> {
+        let updated = self.connection.execute(
+            "UPDATE messages SET flags = ?3, modseq = coalesce(?4, modseq)
+             WHERE mailbox_id = ?1 AND uid = ?2",
+            params![
+                mailbox.0,
+                uid.0,
+                flags_to_text(flags),
+                modseq.map(|modseq| modseq.0)
+            ],
+        )?;
+        if updated == 0 {
+            return Err(Error::UnknownUid { mailbox, uid });
+        }
+        Ok(())
+    }
+
+    /// Hides a message moved or deleted locally (or shows it again if that failed).
+    pub fn set_hidden(&self, message: MessageId, hidden: bool) -> Result<(), Error> {
+        let updated = self.connection.execute(
+            "UPDATE messages SET hidden = ?2 WHERE id = ?1",
+            params![message.0, hidden],
+        )?;
+        if updated == 0 {
+            return Err(Error::UnknownMessage(message));
+        }
+        Ok(())
+    }
+
+    /// The server moved the message to `mailbox` as `uid` (UIDPLUS told the new UID): the row
+    /// moves along and is shown again, so the target need not download it. A row the target
+    /// already has for that UID is the same message and gives way.
+    pub fn relocate_message(
+        &mut self,
+        message: MessageId,
+        mailbox: MailboxId,
+        uid: Uid,
+    ) -> Result<(), Error> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "DELETE FROM messages WHERE mailbox_id = ?1 AND uid = ?2 AND id != ?3",
+            params![mailbox.0, uid.0, message.0],
+        )?;
+        let updated = transaction.execute(
+            "UPDATE messages SET mailbox_id = ?2, uid = ?3, hidden = 0, modseq = NULL
+             WHERE id = ?1",
+            params![message.0, mailbox.0, uid.0],
+        )?;
+        if updated == 0 {
+            return Err(Error::UnknownMessage(message));
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Removes one message (and its search entry); unknown ids are ignored.
+    pub fn remove_message(&self, message: MessageId) -> Result<(), Error> {
+        self.connection
+            .execute("DELETE FROM messages WHERE id = ?1", [message.0])?;
+        Ok(())
+    }
+
+    /// Where a message is, its flags and the modseq they are current at.
+    pub fn message_state(&self, message: MessageId) -> Result<MessageState, Error> {
+        let location = self.message_location(message)?;
+        let (flags, uid_validity, known_modseq) = self.connection.query_row(
+            "SELECT flags, uidvalidity,
+                    nullif(max(coalesce(modseq, 0), coalesce(highestmodseq, 0)), 0)
+             FROM messages JOIN mailboxes ON mailboxes.id = messages.mailbox_id
+             WHERE messages.id = ?1",
+            [message.0],
+            |row| {
+                Ok((
+                    flags_from_text(&row.get::<_, String>(0)?),
+                    row.get::<_, Option<u32>>(1)?.map(UidValidity),
+                    row.get::<_, Option<u64>>(2)?.map(ModSeq),
+                ))
+            },
+        )?;
+        Ok(MessageState {
+            location,
+            flags,
+            uid_validity,
+            known_modseq,
+        })
+    }
+
+    /// The stored id of the message with `uid` in the mailbox, if any.
+    pub fn message_id_of(&self, mailbox: MailboxId, uid: Uid) -> Result<Option<MessageId>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT id FROM messages WHERE mailbox_id = ?1 AND uid = ?2",
+                params![mailbox.0, uid.0],
+                |row| row.get(0).map(MessageId),
+            )
+            .optional()?)
+    }
+
     /// UIDs and flags of every stored message of the mailbox, for diffing against the server.
     pub fn message_flags(&self, mailbox: MailboxId) -> Result<HashMap<Uid, Flags>, Error> {
         let mut statement = self
@@ -386,7 +526,8 @@ impl Store {
         Ok(())
     }
 
-    /// One page of a mailbox's messages, newest (by internal date) first.
+    /// One page of a mailbox's messages (without the hidden ones), newest (by internal date)
+    /// first.
     pub fn list_messages(
         &self,
         mailbox: MailboxId,
@@ -394,7 +535,7 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<MessageSummary>, Error> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {SUMMARY_COLUMNS} FROM messages WHERE mailbox_id = ?1
+            "SELECT {SUMMARY_COLUMNS} FROM messages WHERE mailbox_id = ?1 AND hidden = 0
              ORDER BY internal_date DESC, id DESC LIMIT ?2 OFFSET ?3"
         ))?;
         let summaries = statement
@@ -417,14 +558,17 @@ impl Store {
         self.blobs.read(&hash)
     }
 
-    /// Full-text search over subject, sender, recipients and body; best matches first. Every
+    /// Full-text search over subject, sender, recipients and body (hidden messages left out);
+    /// best matches first. Every
     /// word of `query` must match (as a prefix); FTS5 syntax in it is taken literally.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<MessageId>, Error> {
         let Some(fts_query) = search::fts_query(query) else {
             return Ok(Vec::new());
         };
         let mut statement = self.connection.prepare_cached(
-            "SELECT rowid FROM message_search WHERE message_search MATCH ?1 ORDER BY rank LIMIT ?2",
+            "SELECT rowid FROM message_search WHERE message_search MATCH ?1
+             AND rowid NOT IN (SELECT id FROM messages WHERE hidden = 1)
+             ORDER BY rank LIMIT ?2",
         )?;
         let ids = statement
             .query_map(params![fts_query, limit], |row| row.get(0).map(MessageId))?

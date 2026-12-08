@@ -13,6 +13,8 @@ CREATE TABLE mailboxes (
     highestmodseq INTEGER,
     uidnext INTEGER,
     last_synced_at INTEGER,
+    -- RFC 6154 special use from LIST, e.g. `\Trash` or `\Sent`.
+    special_use TEXT,
     UNIQUE (account_id, name)
 ) STRICT;
 
@@ -32,6 +34,11 @@ CREATE TABLE messages (
     message_id_header TEXT,
     in_reply_to TEXT,
     references_header TEXT,
+    -- The modseq the server reported for the last change Hermod stored itself (CONDSTORE); a
+    -- conditional STORE starts from the larger of this and the mailbox's HIGHESTMODSEQ.
+    modseq INTEGER,
+    -- Moved or deleted locally and not yet done on the server: no longer listed or found.
+    hidden INTEGER NOT NULL DEFAULT 0,
     UNIQUE (mailbox_id, uid)
 ) STRICT;
 
@@ -50,7 +57,7 @@ CREATE TRIGGER messages_leave_search AFTER DELETE ON messages BEGIN
     DELETE FROM message_search WHERE rowid = old.id;
 END;
 
--- Offline operations to replay against the server (M2); schema only for now.
+-- Local changes (flags, moves, deletes, outgoing mail) to replay on the server, oldest first.
 CREATE TABLE op_queue (
     id INTEGER PRIMARY KEY,
     account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,

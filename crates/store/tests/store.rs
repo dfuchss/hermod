@@ -347,3 +347,73 @@ fn damaged_blob_is_restored_and_located() {
     assert_eq!(store.raw_message(id).unwrap(), raw);
     assert_eq!(store.message_summary(id).unwrap().uid, Uid(4));
 }
+
+#[test]
+fn hidden_messages_are_neither_listed_nor_found() {
+    let (_data_dir, mut store, inbox) = open_with_inbox();
+    let id = store
+        .insert_message(
+            inbox,
+            &message(1, "Hidden", b"Subject: Hidden\r\n\r\nx", "needle"),
+        )
+        .unwrap();
+    store.set_hidden(id, true).unwrap();
+    assert_eq!(store.list_messages(inbox, 0, 10).unwrap(), []);
+    assert_eq!(store.search("needle", 10).unwrap(), []);
+    let account = AccountId::new("private").unwrap();
+    assert_eq!(store.mailboxes(&account).unwrap()[0].message_count, 0);
+    // The sync still sees it, so it is not downloaded again.
+    assert_eq!(store.message_flags(inbox).unwrap().len(), 1);
+
+    store.set_hidden(id, false).unwrap();
+    assert_eq!(store.search("needle", 10).unwrap(), [id]);
+}
+
+#[test]
+fn relocated_message_keeps_its_row_in_the_target() {
+    let (_data_dir, mut store, inbox) = open_with_inbox();
+    let account = AccountId::new("private").unwrap();
+    let trash = store.upsert_mailbox(&account, "Trash", Some('/')).unwrap();
+    store.set_special_use(trash, Some("\\Trash")).unwrap();
+    let id = store
+        .insert_message(inbox, &message(4, "Moved", b"Subject: Moved\r\n\r\nx", "x"))
+        .unwrap();
+    store.set_hidden(id, true).unwrap();
+
+    store.relocate_message(id, trash, Uid(9)).unwrap();
+
+    assert_eq!(store.list_messages(inbox, 0, 10).unwrap(), []);
+    assert_eq!(store.list_messages(trash, 0, 10).unwrap()[0].id, id);
+    assert_eq!(store.message_id_of(trash, Uid(9)).unwrap(), Some(id));
+    let mailboxes = store.mailboxes(&account).unwrap();
+    assert_eq!(mailboxes[1].special_use.as_deref(), Some("\\Trash"));
+}
+
+#[test]
+fn message_state_knows_the_larger_modseq() {
+    let (_data_dir, mut store, inbox) = open_with_inbox();
+    let id = store
+        .insert_message(inbox, &message(2, "State", b"Subject: State\r\n\r\nx", "x"))
+        .unwrap();
+    assert_eq!(store.message_state(id).unwrap().known_modseq, None);
+    let state = SyncState {
+        uid_validity: Some(UidValidity(7)),
+        highest_modseq: Some(ModSeq(50)),
+        ..SyncState::default()
+    };
+    store.record_sync_state(inbox, &state).unwrap();
+    assert_eq!(
+        store.message_state(id).unwrap().known_modseq,
+        Some(ModSeq(50))
+    );
+
+    let seen: Flags = ["\\Seen"].into_iter().collect();
+    store
+        .record_stored_flags(inbox, Uid(2), &seen, Some(ModSeq(80)))
+        .unwrap();
+    let message_state = store.message_state(id).unwrap();
+    assert_eq!(message_state.known_modseq, Some(ModSeq(80)));
+    assert_eq!(message_state.flags, seen);
+    assert_eq!(message_state.uid_validity, Some(UidValidity(7)));
+    assert_eq!(message_state.location.uid, Uid(2));
+}
