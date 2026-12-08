@@ -5,11 +5,12 @@ use leptos::html;
 use leptos::prelude::*;
 
 /// Shows `children` as a modal while `open` is true; `on_close` runs when the user closes it
-/// (Escape) and should set `open` to false.
+/// (Escape) and should set `open` to false. `class` adds a class for dialogs of another size.
 #[component]
 pub(crate) fn Modal(
     #[prop(into)] open: Signal<bool>,
     on_close: impl Fn() + 'static,
+    #[prop(optional)] class: &'static str,
     children: ChildrenFn,
 ) -> impl IntoView {
     let dialog = NodeRef::<html::Dialog>::new();
@@ -29,7 +30,7 @@ pub(crate) fn Modal(
         }
     });
     view! {
-        <dialog class="dialog" node_ref=dialog on:close=move |_| on_close()>
+        <dialog class=format!("dialog {class}") node_ref=dialog on:close=move |_| on_close()>
             <Show when=move || open.get()>{children()}</Show>
         </dialog>
     }

@@ -2,8 +2,8 @@
 
 use crate::tauri::call;
 use hermod_protocol::{
-    AccountSummary, AddedAccount, AppInfo, DisplayMessage, MailboxSummary, MessageSummary,
-    NewAccount,
+    AccountSummary, AddedAccount, AppInfo, ComposeDraft, DisplayMessage, MailboxSummary,
+    MessageSummary, NewAccount, ReplyKind,
 };
 use serde::Serialize;
 
@@ -105,4 +105,61 @@ struct PasswordArguments<'a> {
 
 pub(crate) async fn provide_password(account: &str, password: &str) -> Result<(), String> {
     call("provide_password", PasswordArguments { account, password }).await
+}
+
+#[derive(Serialize)]
+struct FlagArguments<'a> {
+    id: i64,
+    flag: &'a str,
+    set: bool,
+}
+
+/// Sets (`set`) or clears a flag such as `\\Seen`.
+pub(crate) async fn set_flag(id: i64, flag: &str, set: bool) -> Result<(), String> {
+    call("set_flag", FlagArguments { id, flag, set }).await
+}
+
+#[derive(Serialize)]
+struct MoveArguments<'a> {
+    id: i64,
+    mailbox: &'a str,
+}
+
+/// Moves a message to another mailbox (server name) of its account.
+pub(crate) async fn move_message(id: i64, mailbox: &str) -> Result<(), String> {
+    call("move_message", MoveArguments { id, mailbox }).await
+}
+
+pub(crate) async fn delete_message(id: i64) -> Result<(), String> {
+    call("delete_message", MessageArgument { id }).await
+}
+
+#[derive(Serialize)]
+struct ReplyArguments {
+    id: i64,
+    kind: ReplyKind,
+}
+
+pub(crate) async fn reply_draft(id: i64, kind: ReplyKind) -> Result<ComposeDraft, String> {
+    call("reply_draft", ReplyArguments { id, kind }).await
+}
+
+#[derive(Serialize)]
+struct SendArguments<'a> {
+    draft: &'a ComposeDraft,
+}
+
+/// Queues the message; it goes out at once when the account is online.
+pub(crate) async fn send_message(draft: &ComposeDraft) -> Result<(), String> {
+    call("send_message", SendArguments { draft }).await
+}
+
+#[derive(Serialize)]
+struct UrlArgument<'a> {
+    url: &'a str,
+}
+
+/// Asks the user (natively) whether to open the web link; true if opened.
+pub(crate) async fn open_url(url: &str) -> Result<bool, String> {
+    call("open_url", UrlArgument { url }).await
 }

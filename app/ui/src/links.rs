@@ -1,0 +1,129 @@
+//! Finds web and mail links in plain text, so the reader can make them clickable.
+
+/// A piece of a text: plain, or a link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Segment {
+    Text(String),
+    /// An `http://` or `https://` address.
+    Web(String),
+    /// A `mailto:` address.
+    Mail(String),
+}
+
+const SCHEMES: [&str; 3] = ["https://", "http://", "mailto:"];
+
+/// Punctuation that usually ends the sentence around a link rather than the link.
+const TRAILING: &[char] = &['.', ',', ';', ':', '!', '?', ')', ']', '\'', '"', '>'];
+
+/// Splits `text` into plain parts and links. A link runs to the next whitespace or `<`, `>`,
+/// `"`; trailing punctuation stays text.
+pub(crate) fn segments(text: &str) -> Vec<Segment> {
+    let mut result = Vec::new();
+    let mut rest = text;
+    while let Some(start) = next_link_start(rest) {
+        let candidate = &rest[start..];
+        let end = candidate
+            .find(|character: char| {
+                character.is_whitespace() || matches!(character, '<' | '>' | '"')
+            })
+            .unwrap_or(candidate.len());
+        let link = candidate[..end].trim_end_matches(TRAILING);
+        let scheme_length = SCHEMES
+            .iter()
+            .find(|scheme| starts_with_ignoring_case(candidate, scheme))
+            .map_or(0, |scheme| scheme.len());
+        if link.len() <= scheme_length {
+            // A scheme with nothing after it is text.
+            let consumed = start + scheme_length.max(1);
+            push_text(&mut result, &rest[..consumed]);
+            rest = &rest[consumed..];
+            continue;
+        }
+        let consumed = start + link.len();
+        push_text(&mut result, &rest[..start]);
+        result.push(if starts_with_ignoring_case(link, "mailto:") {
+            Segment::Mail(link.to_owned())
+        } else {
+            Segment::Web(link.to_owned())
+        });
+        rest = &rest[consumed..];
+    }
+    push_text(&mut result, rest);
+    result
+}
+
+fn starts_with_ignoring_case(text: &str, prefix: &str) -> bool {
+    text.get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+}
+
+/// The byte offset of the first scheme in `text`, matched case-insensitively.
+fn next_link_start(text: &str) -> Option<usize> {
+    let lower = text.to_ascii_lowercase();
+    SCHEMES.iter().filter_map(|scheme| lower.find(scheme)).min()
+}
+
+fn push_text(result: &mut Vec<Segment>, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(Segment::Text(previous)) = result.last_mut() {
+        previous.push_str(text);
+    } else {
+        result.push(Segment::Text(text.to_owned()));
+    }
+}
+
+/// The address of a `mailto:` link, without the scheme and any `?subject=…` part.
+pub(crate) fn mail_address(link: &str) -> &str {
+    let address = link.get(7..).unwrap_or_default();
+    address.split('?').next().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(value: &str) -> Segment {
+        Segment::Text(value.to_owned())
+    }
+
+    #[test]
+    fn links_are_found_between_text() {
+        assert_eq!(
+            segments("See https://example.org/a?b=1, or (http://x.org).\nBye"),
+            [
+                text("See "),
+                Segment::Web("https://example.org/a?b=1".to_owned()),
+                text(", or ("),
+                Segment::Web("http://x.org".to_owned()),
+                text(").\nBye"),
+            ]
+        );
+    }
+
+    #[test]
+    fn mail_links_and_footnotes() {
+        assert_eq!(
+            segments("[1]: <HTTPS://Example.org/x> mailto:ann@example.org?subject=Hi"),
+            [
+                text("[1]: <"),
+                Segment::Web("HTTPS://Example.org/x".to_owned()),
+                text("> "),
+                Segment::Mail("mailto:ann@example.org?subject=Hi".to_owned()),
+            ]
+        );
+        assert_eq!(
+            mail_address("mailto:ann@example.org?subject=Hi"),
+            "ann@example.org"
+        );
+    }
+
+    #[test]
+    fn plain_text_and_bare_schemes_stay_text() {
+        assert_eq!(segments("no links here"), [text("no links here")]);
+        assert_eq!(segments("try https:// later"), [text("try https:// later")]);
+        assert_eq!(segments("mailto: nobody"), [text("mailto: nobody")]);
+        assert_eq!(segments(""), []);
+    }
+}

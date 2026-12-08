@@ -11,6 +11,8 @@ pub struct AccountSummary {
     pub id: String,
     pub username: String,
     pub host: String,
+    /// The sender address; None if the account cannot send (no SMTP server or address).
+    pub sender: Option<String>,
 }
 
 /// The add-account form of the UI.

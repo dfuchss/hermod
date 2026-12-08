@@ -2,7 +2,7 @@
 
 use crate::api;
 use crate::status::{self, SyncStatus};
-use hermod_protocol::{AccountSummary, EngineEvent, MailboxSummary};
+use hermod_protocol::{AccountSummary, ComposeDraft, EngineEvent, MailboxSummary};
 use leptos::prelude::*;
 use std::collections::HashMap;
 
@@ -64,6 +64,8 @@ pub(crate) struct Ui {
     /// Accounts waiting for the user to type their password.
     pub password_requests: RwSignal<Vec<String>>,
     pub adding_account: RwSignal<bool>,
+    /// The draft in the compose window; None while it is closed.
+    pub compose: RwSignal<Option<ComposeDraft>>,
 }
 
 impl Ui {
@@ -78,6 +80,7 @@ impl Ui {
             notice: RwSignal::new(None),
             password_requests: RwSignal::new(Vec::new()),
             adding_account: RwSignal::new(false),
+            compose: RwSignal::new(None),
         }
     }
 
@@ -95,6 +98,32 @@ impl Ui {
         self.query.set(String::new());
         self.message.set(None);
         self.mailbox.set(Some(OpenMailbox::of(mailbox)));
+    }
+
+    /// Opens the compose window with an empty draft from the first account that can send.
+    pub(crate) fn compose_new(self) {
+        let sending_account = self.accounts.with_untracked(|accounts| {
+            accounts
+                .iter()
+                .find(|account| account.sender.is_some())
+                .map(|account| account.id.clone())
+        });
+        match sending_account {
+            Some(account) => self.compose.set(Some(ComposeDraft {
+                account,
+                ..ComposeDraft::default()
+            })),
+            None => self.notice.set(Some(
+                "No account can send yet: add one with an email address and SMTP server."
+                    .to_owned(),
+            )),
+        }
+    }
+
+    /// A local change (flags, move, delete) was made: loads the account's mailboxes and the
+    /// open list again.
+    pub(crate) fn changed_locally(self, account: String) {
+        leptos::task::spawn_local(async move { self.load_mailboxes(&account, true).await });
     }
 
     pub(crate) fn request_password(self, account: String) {
@@ -166,6 +195,15 @@ impl Ui {
                 (changed && open).then_some((account, true))
             }
             EngineEvent::SyncFinished { account } => Some((account, false)),
+            EngineEvent::OperationFailed { account, error } => {
+                self.notice
+                    .set(Some(format!("{account}: a change was undone: {error}")));
+                Some((account, true))
+            }
+            EngineEvent::MessageSent { account } => {
+                self.notice.set(Some(format!("{account}: message sent")));
+                None
+            }
             _ => None,
         };
         if let Some((account, changed)) = reload {

@@ -125,10 +125,26 @@ pub(crate) fn MessageList() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let source = Memo::new(move |_| crate::state::list_source(ui.mailbox.get(), &ui.query.get()));
     let selected_index = RwSignal::new(None::<usize>);
-    // A new list starts without a selection.
+    // Another mailbox or query starts without a selection; a reload of the same list (after a
+    // sync or a flag change) keeps it.
+    let list_identity = Memo::new(move |_| {
+        source.with(|source| match source {
+            Some(ListSource::Mailbox(mailbox)) => {
+                Some((mailbox.account.clone(), mailbox.name.clone()))
+            }
+            Some(ListSource::Search(query)) => Some((String::new(), query.clone())),
+            None => None,
+        })
+    });
     Effect::new(move |_| {
-        source.track();
+        list_identity.track();
         selected_index.set(None);
+    });
+    // A message moved or deleted from the reader leaves the list: so does the selection.
+    Effect::new(move |_| {
+        if ui.message.with(Option::is_none) {
+            selected_index.set(None);
+        }
     });
     let on_selection_change = move |event: SelectionChangeEvent<MessageRow>| {
         let message = event

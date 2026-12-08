@@ -1,4 +1,4 @@
-//! Accounts with their mailbox trees, and the buttons to add an account or sync.
+//! Accounts with their mailbox trees, and the buttons to compose, add an account or sync.
 
 use crate::api;
 use crate::state::Ui;
@@ -18,6 +18,13 @@ pub(crate) fn Sidebar() -> impl IntoView {
     view! {
         <nav class="sidebar">
             <div class="sidebar-actions">
+                <button
+                    class="primary"
+                    on:click=move |_| ui.compose_new()
+                    disabled=move || ui.accounts.with(Vec::is_empty)
+                >
+                    "Compose"
+                </button>
                 <button on:click=move |_| ui.adding_account.set(true)>"Add account"</button>
                 <button on:click=sync_now disabled=move || ui.accounts.with(Vec::is_empty)>
                     "Sync"

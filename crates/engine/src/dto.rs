@@ -12,6 +12,11 @@ pub(crate) fn account_summary(account: &AccountConfig) -> AccountSummary {
         id: account.id.to_string(),
         username: account.imap.username.clone(),
         host: account.imap.host.clone(),
+        sender: account
+            .sender
+            .as_ref()
+            .filter(|_| account.smtp.is_some())
+            .map(|sender| sender.email.clone()),
     }
 }
 

@@ -8,8 +8,10 @@
 
 mod account_dialog;
 mod api;
+mod compose;
 mod dialog;
 mod format;
+mod links;
 mod message_list;
 mod password_dialog;
 mod reader;
@@ -20,6 +22,7 @@ mod tauri;
 mod tree;
 
 use crate::account_dialog::AddAccountDialog;
+use crate::compose::ComposeWindow;
 use crate::message_list::MessageList;
 use crate::password_dialog::PasswordDialog;
 use crate::reader::Reader;
@@ -137,6 +140,7 @@ fn App() -> impl IntoView {
             <StatusLine/>
             <AddAccountDialog/>
             <PasswordDialog/>
+            <ComposeWindow/>
         </div>
     }
 }

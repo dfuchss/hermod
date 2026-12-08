@@ -11,6 +11,13 @@
   --list-w: minmax(380px, 1fr);
   --reader-w: minmax(420px, 1.2fr);
   --col-from: 180px; --col-date: 90px;
+  --radius: 6px; --gap: 8px;
+  --compose-w: min(720px, 94vw);
+  --compose-body-h: 40vh;
+  --html-body-h: 70vh;
+  /* HTML mail is written for a light page, whatever the app's theme. */
+  --html-bg: #ffffff;
+  --link: var(--accent);
 }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #1b1c1f; --panel: #26272b; --fg: #e8e9ec; --sub: #9aa0aa; --line: #3a3c42;
@@ -99,3 +106,34 @@ input, select { font: inherit; color: inherit; background: var(--panel);
 .form .row { display: flex; gap: 10px; }
 .form .row label:first-child { flex: 1; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+
+/* Message actions (reader toolbar) */
+.message-actions { display: flex; flex-wrap: wrap; gap: var(--gap); margin-bottom: 10px; }
+.action-group { display: flex; gap: 4px; }
+.action[aria-pressed="true"] { background: var(--sel); }
+.action.danger { color: var(--danger); }
+.move-target { max-width: 180px; }
+
+/* Message body: text with links, or sanitised HTML */
+.body-view { display: inline-flex; gap: 2px; margin-bottom: 8px; }
+.body-view-option[aria-pressed="true"] { background: var(--sel); border-color: var(--accent); }
+.html-body { display: block; width: 100%; height: var(--html-body-h); border: 1px solid var(--line);
+  border-radius: var(--radius); background: var(--html-bg); }
+.link { color: var(--link); text-decoration: underline; cursor: pointer; }
+
+/* Account form */
+.form-section { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 8px 10px; margin: 0; }
+.form-section legend { color: var(--sub); padding: 0 4px; }
+.hint { margin: 0; font-size: 12px; color: var(--sub); }
+
+/* Compose window */
+.compose-dialog { width: var(--compose-w); }
+.compose .compose-field input, .compose .compose-field select { width: 100%; }
+.compose-text { font: 13px/1.45 var(--mono); color: var(--fg); background: var(--panel);
+  border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 8px;
+  height: var(--compose-body-h); resize: vertical; }
+.form label.compose-option { flex-direction: row; align-items: center; gap: 6px; }
+.link-button { align-self: flex-start; border: none; background: none; color: var(--link); padding: 0; }
+.attachment-list { list-style: none; margin: 0; padding: 0; }
+.attachment-item { display: flex; align-items: center; justify-content: space-between; gap: var(--gap); }
