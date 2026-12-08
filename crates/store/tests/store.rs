@@ -286,3 +286,64 @@ fn search_in_10k_messages_is_fast() {
         "search took {elapsed:?}"
     );
 }
+
+#[test]
+fn expunged_messages_leave_index_and_search_but_keep_blobs() {
+    let (data_dir, mut store, inbox) = open_with_inbox();
+    let messages = [
+        message(1, "keep", b"raw one", "alpha"),
+        message(2, "drop", b"raw two", "alpha"),
+    ];
+    let ids = store.insert_messages(inbox, &messages).unwrap();
+
+    assert_eq!(store.remove_messages(inbox, &[Uid(2), Uid(99)]).unwrap(), 1);
+
+    assert_eq!(store.search("alpha", 10).unwrap(), [ids[0]]);
+    let flags = store.message_flags(inbox).unwrap();
+    assert_eq!(flags.keys().copied().collect::<Vec<_>>(), [Uid(1)]);
+    assert_eq!(blob_count(data_dir.path()), 2);
+    assert_eq!(store.gc_blobs().unwrap(), 1);
+}
+
+#[test]
+fn mailboxes_are_listed_with_message_counts() {
+    let (_data_dir, mut store, inbox) = open_with_inbox();
+    let account = AccountId::new("private").unwrap();
+    let archive = store.upsert_mailbox(&account, "Archive", None).unwrap();
+    store
+        .insert_message(inbox, &message(1, "one", b"raw", ""))
+        .unwrap();
+
+    let mailboxes = store.mailboxes(&account).unwrap();
+    let listed: Vec<_> = mailboxes
+        .iter()
+        .map(|mailbox| (mailbox.id, mailbox.name.as_str(), mailbox.message_count))
+        .collect();
+    assert_eq!(listed, [(archive, "Archive", 0), (inbox, "INBOX", 1)]);
+    assert_eq!(mailboxes[1].delimiter.as_deref(), Some("/"));
+}
+
+#[test]
+fn damaged_blob_is_restored_and_located() {
+    let (data_dir, mut store, inbox) = open_with_inbox();
+    let raw: &[u8] = b"Subject: Hello\r\n\r\nHi Bob";
+    let id = store
+        .insert_message(inbox, &message(4, "Hello", raw, "Hi Bob"))
+        .unwrap();
+    let hash = blake3::hash(raw).to_hex().to_string();
+    let blob_path = data_dir
+        .path()
+        .join("blobs")
+        .join(&hash[..2])
+        .join(&hash[2..]);
+    std::fs::write(&blob_path, b"Subject: Hel").unwrap();
+
+    let location = store.message_location(id).unwrap();
+    assert_eq!(location.account, AccountId::new("private").unwrap());
+    assert_eq!((location.mailbox, location.uid), (inbox, Uid(4)));
+    assert_eq!(location.mailbox_name, "INBOX");
+
+    store.restore_blob(id, raw).unwrap();
+    assert_eq!(store.raw_message(id).unwrap(), raw);
+    assert_eq!(store.message_summary(id).unwrap().uid, Uid(4));
+}

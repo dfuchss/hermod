@@ -25,10 +25,23 @@ impl BlobStore {
     /// Local-only data (drafts, POP3 mail deleted on the server) will need a synced write.
     pub(crate) fn write(&self, bytes: &[u8]) -> Result<String, Error> {
         let hash = blake3::hash(bytes).to_hex().to_string();
-        let (shard_dir, path) = self.locate(&hash)?;
+        let (_, path) = self.locate(&hash)?;
         if path.exists() {
             return Ok(hash);
         }
+        self.write_file(&hash, bytes)?;
+        Ok(hash)
+    }
+
+    /// Like [`BlobStore::write`], but replaces an existing (possibly damaged) blob.
+    pub(crate) fn write_replacing(&self, bytes: &[u8]) -> Result<String, Error> {
+        let hash = blake3::hash(bytes).to_hex().to_string();
+        self.write_file(&hash, bytes)?;
+        Ok(hash)
+    }
+
+    fn write_file(&self, hash: &str, bytes: &[u8]) -> Result<(), Error> {
+        let (shard_dir, path) = self.locate(hash)?;
         fs::create_dir_all(&shard_dir).map_err(io_error(&shard_dir))?;
         let mut temp_file =
             tempfile::NamedTempFile::new_in(&shard_dir).map_err(io_error(&shard_dir))?;
@@ -38,7 +51,7 @@ impl BlobStore {
         temp_file
             .persist(&path)
             .map_err(|persist_error| io_error(&path)(persist_error.error))?;
-        Ok(hash)
+        Ok(())
     }
 
     /// Reads a blob and checks it against its hash. A missing or damaged blob gives

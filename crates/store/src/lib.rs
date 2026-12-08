@@ -16,7 +16,7 @@ mod search;
 use blobs::BlobStore;
 use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -94,6 +94,25 @@ pub struct SyncState {
     pub last_synced_at: Option<i64>,
 }
 
+/// A mailbox as stored, with the number of messages in the index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredMailbox {
+    pub id: MailboxId,
+    /// Name as the server sent it (modified UTF-7).
+    pub name: String,
+    pub delimiter: Option<String>,
+    pub message_count: u64,
+}
+
+/// Where a stored message lives on the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageLocation {
+    pub account: AccountId,
+    pub mailbox: MailboxId,
+    pub mailbox_name: String,
+    pub uid: Uid,
+}
+
 /// The offline mail store of one data directory.
 pub struct Store {
     connection: Connection,
@@ -140,6 +159,26 @@ impl Store {
             |row| row.get(0),
         )?;
         Ok(MailboxId(id))
+    }
+
+    /// The mailboxes of `account`, ordered by name.
+    pub fn mailboxes(&self, account: &AccountId) -> Result<Vec<StoredMailbox>, Error> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT mailboxes.id, name, delimiter, COUNT(messages.id) FROM mailboxes
+             LEFT JOIN messages ON messages.mailbox_id = mailboxes.id
+             WHERE account_id = ?1 GROUP BY mailboxes.id ORDER BY name",
+        )?;
+        let mailboxes = statement
+            .query_map([account.to_string()], |row| {
+                Ok(StoredMailbox {
+                    id: MailboxId(row.get(0)?),
+                    name: row.get(1)?,
+                    delimiter: row.get(2)?,
+                    message_count: row.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(mailboxes)
     }
 
     pub fn sync_state(&self, mailbox: MailboxId) -> Result<SyncState, Error> {
@@ -240,6 +279,87 @@ impl Store {
         )?;
         if updated == 0 {
             return Err(Error::UnknownUid { mailbox, uid });
+        }
+        Ok(())
+    }
+
+    /// UIDs and flags of every stored message of the mailbox, for diffing against the server.
+    pub fn message_flags(&self, mailbox: MailboxId) -> Result<HashMap<Uid, Flags>, Error> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT uid, flags FROM messages WHERE mailbox_id = ?1")?;
+        let flags = statement
+            .query_map([mailbox.0], |row| {
+                Ok((Uid(row.get(0)?), flags_from_text(&row.get::<_, String>(1)?)))
+            })?
+            .collect::<Result<HashMap<_, _>, _>>()?;
+        Ok(flags)
+    }
+
+    /// Removes the messages (expunged on the server) and their search entries; UIDs that are not
+    /// stored are ignored. Blobs stay until [`Store::gc_blobs`]. Returns how many were removed.
+    pub fn remove_messages(&mut self, mailbox: MailboxId, uids: &[Uid]) -> Result<usize, Error> {
+        let transaction = self.connection.transaction()?;
+        let mut removed = 0;
+        {
+            let mut statement = transaction
+                .prepare_cached("DELETE FROM messages WHERE mailbox_id = ?1 AND uid = ?2")?;
+            for uid in uids {
+                removed += statement.execute(params![mailbox.0, uid.0])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(removed)
+    }
+
+    /// One stored message without its raw bytes.
+    pub fn message_summary(&self, message: MessageId) -> Result<MessageSummary, Error> {
+        self.connection
+            .prepare_cached(&format!(
+                "SELECT {SUMMARY_COLUMNS} FROM messages WHERE id = ?1"
+            ))?
+            .query_row([message.0], summary_from_row)
+            .optional()?
+            .ok_or(Error::UnknownMessage(message))
+    }
+
+    /// Account, mailbox and UID of a stored message, e.g. to fetch it again.
+    pub fn message_location(&self, message: MessageId) -> Result<MessageLocation, Error> {
+        self.connection
+            .query_row(
+                "SELECT account_id, mailbox_id, name, uid FROM messages
+                 JOIN mailboxes ON mailboxes.id = messages.mailbox_id WHERE messages.id = ?1",
+                [message.0],
+                |row| {
+                    let account = AccountId::new(row.get::<_, String>(0)?).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            0,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        )
+                    })?;
+                    Ok(MessageLocation {
+                        account,
+                        mailbox: MailboxId(row.get(1)?),
+                        mailbox_name: row.get(2)?,
+                        uid: Uid(row.get(3)?),
+                    })
+                },
+            )
+            .optional()?
+            .ok_or(Error::UnknownMessage(message))
+    }
+
+    /// Stores the raw bytes of a message again after [`Error::MissingBlob`], replacing a damaged
+    /// blob.
+    pub fn restore_blob(&self, message: MessageId, raw: &[u8]) -> Result<(), Error> {
+        let hash = self.blobs.write_replacing(raw)?;
+        let updated = self.connection.execute(
+            "UPDATE messages SET blob_hash = ?2 WHERE id = ?1",
+            params![message.0, hash],
+        )?;
+        if updated == 0 {
+            return Err(Error::UnknownMessage(message));
         }
         Ok(())
     }
