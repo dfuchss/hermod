@@ -129,6 +129,39 @@ fn attachments_make_a_mixed_message() {
 }
 
 #[test]
+fn attachment_type_and_name_cannot_inject_headers() {
+    let attachment = |mime_type: &str| OutgoingAttachment {
+        filename: "evil\r\nBcc: eve@example.org.txt".to_owned(),
+        mime_type: mime_type.to_owned(),
+        data: b"x".to_vec(),
+    };
+    let message = compose(&Draft {
+        attachments: vec![
+            attachment("text/plain\r\nBcc: eve@example.org"),
+            attachment("Image/PNG; name=x"),
+        ],
+        ..draft()
+    })
+    .unwrap();
+    let text = String::from_utf8(message.bytes.clone()).unwrap();
+    assert!(!text.contains("\r\nBcc:"), "{text}");
+    let parsed = parse(&message.bytes).unwrap();
+    let types: Vec<String> = parsed
+        .attachments()
+        .map(|part| {
+            let content_type = part.content_type().unwrap();
+            format!(
+                "{}/{}",
+                content_type.ctype(),
+                content_type.subtype().unwrap_or("")
+            )
+        })
+        .collect();
+    assert_eq!(types, ["application/octet-stream", "image/png"]);
+    assert_transport_safe(&message.bytes);
+}
+
+#[test]
 fn non_ascii_subject_names_and_body_are_encoded_and_round_trip() {
     let body = format!("Grüße aus Köln 🌧\n{}\nend  \n", "x".repeat(200));
     let message = compose(&Draft {

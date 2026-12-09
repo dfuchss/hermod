@@ -2358,6 +2358,7 @@ dependencies = [
  "html2text",
  "mail-builder",
  "mail-parser",
+ "mime",
  "proptest",
  "pulldown-cmark",
  "thiserror 2.0.21",

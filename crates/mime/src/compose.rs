@@ -108,10 +108,21 @@ pub fn body_part(draft: &Draft) -> MimePart<'_> {
     }
     let mut parts = vec![text];
     parts.extend(draft.attachments.iter().map(|attachment| {
-        MimePart::new(attachment.mime_type.as_str(), attachment.data.as_slice())
+        let content_type = ContentType::new(attachment_type(&attachment.mime_type));
+        MimePart::new(content_type, attachment.data.as_slice())
             .attachment(attachment.filename.as_str())
     }));
     multipart("multipart/mixed", parts)
+}
+
+/// The attachment's `type/subtype` if it is one (parameters dropped, lowercase), else
+/// `application/octet-stream`: the type comes from the webview and is written into a header,
+/// so nothing else (e.g. a line break starting a new header) may pass.
+fn attachment_type(mime_type: &str) -> String {
+    mime_type.parse::<mime::Mime>().map_or_else(
+        |_| "application/octet-stream".to_owned(),
+        |parsed| parsed.essence_str().to_ascii_lowercase(),
+    )
 }
 
 /// A multipart part whose boundary is chosen now, not when it is written, so every write of it
