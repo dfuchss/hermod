@@ -62,7 +62,9 @@ pub(crate) fn apply(status: &mut SyncStatus, event: &EngineEvent) {
             );
         }
         // Shown as notices (state.rs), not as sync status.
-        EngineEvent::OperationFailed { .. } | EngineEvent::MessageSent { .. } => {}
+        EngineEvent::OperationFailed { .. }
+        | EngineEvent::MessageSent { .. }
+        | EngineEvent::SendFailed { .. } => {}
     }
 }
 

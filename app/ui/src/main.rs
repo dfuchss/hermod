@@ -15,6 +15,7 @@ mod format;
 mod keys;
 mod links;
 mod message_list;
+mod outbox;
 mod password_dialog;
 mod reader;
 mod sidebar;
@@ -276,6 +277,7 @@ fn App() -> impl IntoView {
                                 <header class="list-header">
                                     <SearchBox />
                                     <ListTitle />
+                                    <outbox::FailedMailBanners />
                                 </header>
                                 <MessageList />
                             </section>

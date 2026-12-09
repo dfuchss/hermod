@@ -697,23 +697,83 @@ async fn forward_mark_is_skipped_where_keywords_are_not_kept() {
 }
 
 #[tokio::test]
-async fn refused_message_is_reported_and_dropped() {
-    let setup = Setup::new(PLAIN, &[], &SENT).await;
+async fn refused_message_is_kept_to_retry_edit_or_discard() {
+    let setup = Setup::new(PLAIN, &["question"], &SENT).await;
+    let question = setup.inbox_message("question").await;
     setup.server.reject_mail(true);
     let mut events = setup.engine.subscribe();
+    let reply = (question, hermod_mime::ReplyKind::Reply);
     setup
         .engine
-        .send(&account_id(), draft("Refused"), None)
+        .send(&account_id(), draft("Refused"), Some(reply))
         .await
         .unwrap();
     setup.sync().await;
-    assert_eq!(setup.pending().await, 0);
+    setup.sync().await;
+
+    assert_eq!(setup.server.sent_mail(), []);
     assert_eq!(setup.server.uids("Gesendet"), []);
+    let failed = setup.engine.failed_mail().await.unwrap();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].subject.as_deref(), Some("Refused"));
+    assert_eq!(
+        failed[0].recipients,
+        ["bob@example.org", "carol@example.org"]
+    );
     let mut reported = false;
     while let Ok(event) = events.try_recv() {
-        reported |= matches!(event, EngineEvent::OperationFailed { .. });
+        reported |= matches!(event, EngineEvent::SendFailed { .. });
     }
     assert!(reported);
+    // Its draft can be edited and sent again.
+    let (account, edited, original) = setup.engine.failed_mail_draft(failed[0].id).await.unwrap();
+    assert_eq!(account, account_id());
+    assert_eq!(edited.subject, "Refused");
+    assert_eq!(edited.bcc[0].email, "carol@example.org");
+    assert_eq!(original, Some(reply));
+
+    // Retried once the server takes it: sent once, the original marked.
+    setup.server.reject_mail(false);
+    setup.engine.retry_failed_mail(failed[0].id).await.unwrap();
+    setup.sync().await;
+    assert_eq!(setup.server.sent_mail().len(), 1);
+    assert_eq!(setup.engine.failed_mail().await.unwrap(), []);
+    assert_eq!(setup.server.uids("Gesendet"), [Uid(1)]);
+    assert_eq!(
+        setup.server.flags("INBOX", Uid(1)),
+        Some(strings(&["\\Answered"]))
+    );
+
+    // Discarding drops it for good.
+    setup.server.reject_mail(true);
+    setup
+        .engine
+        .send(&account_id(), draft("Again"), None)
+        .await
+        .unwrap();
+    setup.sync().await;
+    let failed = setup.engine.failed_mail().await.unwrap();
+    setup
+        .engine
+        .discard_failed_mail(failed[0].id)
+        .await
+        .unwrap();
+    assert_eq!(setup.engine.failed_mail().await.unwrap(), []);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn invalid_address_is_refused_before_queueing() {
+    let setup = Setup::new(PLAIN, &[], &SENT).await;
+    let mut bad = draft("Bad");
+    bad.to[0].email = "bob@exa mple".to_owned();
+    let result = setup.engine.send(&account_id(), bad, None).await;
+    assert!(
+        matches!(result, Err(Error::InvalidAddress(_))),
+        "{result:?}"
+    );
+    assert_eq!(setup.pending().await, 0);
     setup.engine.shutdown().await;
 }
 

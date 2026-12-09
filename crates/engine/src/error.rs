@@ -43,6 +43,10 @@ pub enum Error {
     Compose(#[from] hermod_mime::ComposeError),
     #[error("the message was sent, but account {0} has no Sent mailbox to keep a copy in")]
     NoSentMailbox(String),
+    #[error("{0}")]
+    InvalidAddress(String),
+    #[error("no failed outgoing message {0}")]
+    UnknownFailedMail(i64),
     #[error("{0:?} is not a flag Hermod can set")]
     InvalidFlag(String),
     #[error("a queued change cannot be read: {0}")]

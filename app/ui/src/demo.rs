@@ -34,6 +34,26 @@ pub(crate) async fn open_view(ui: Ui) {
             });
         }
         "add-account" => ui.adding_account.set(true),
+        "outbox" => {
+            wait_for_messages(ui).await;
+            select_first(ui).await;
+            let Some(account) = ui.accounts.with_untracked(|accounts| {
+                accounts
+                    .iter()
+                    .find(|account| account.sender.is_some())
+                    .map(|account| account.id.clone())
+            }) else {
+                return;
+            };
+            let draft = ComposeDraft {
+                account,
+                to: "Tobias Okafor <t.okafor@larkspur.example>".to_owned(),
+                subject: "Fire escape widths for the north wing".to_owned(),
+                body_markdown: COMPOSE_TEXT.to_owned(),
+                ..ComposeDraft::default()
+            };
+            ui.report(api::send_message(&draft).await);
+        }
         "html" => {
             wait_for_messages(ui).await;
             open_mailbox(ui, "Personal");

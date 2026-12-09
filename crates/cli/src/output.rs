@@ -115,6 +115,11 @@ pub(crate) fn event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> 
             )
         }
         EngineEvent::MessageSent { account } => writeln!(out, "{account}: message sent"),
+        EngineEvent::SendFailed { account, error } => writeln!(
+            out,
+            "{account}: a message was not sent and waits in the outbox: {}",
+            one_line(error)
+        ),
     }
 }
 

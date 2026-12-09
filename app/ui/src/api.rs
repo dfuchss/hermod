@@ -2,8 +2,8 @@
 
 use crate::tauri::call;
 use hermod_protocol::{
-    AccountSummary, AddedAccount, AppInfo, ComposeDraft, DisplayMessage, MailboxSummary,
-    MessageSummary, NewAccount, ReplyKind,
+    AccountSummary, AddedAccount, AppInfo, ComposeDraft, DisplayMessage, FailedMail,
+    MailboxSummary, MessageSummary, NewAccount, ReplyKind,
 };
 use serde::Serialize;
 
@@ -152,6 +152,31 @@ struct SendArguments<'a> {
 /// Queues the message; it goes out at once when the account is online.
 pub(crate) async fn send_message(draft: &ComposeDraft) -> Result<(), String> {
     call("send_message", SendArguments { draft }).await
+}
+
+/// Outgoing mail the SMTP server refused, of every account.
+pub(crate) async fn failed_mail() -> Result<Vec<FailedMail>, String> {
+    call("failed_mail", ()).await
+}
+
+#[derive(Serialize)]
+struct FailedMailArgument {
+    id: i64,
+}
+
+/// Queues refused mail for sending again.
+pub(crate) async fn retry_failed_mail(id: i64) -> Result<(), String> {
+    call("retry_failed_mail", FailedMailArgument { id }).await
+}
+
+/// Drops refused mail for good.
+pub(crate) async fn discard_failed_mail(id: i64) -> Result<(), String> {
+    call("discard_failed_mail", FailedMailArgument { id }).await
+}
+
+/// The compose window's fields of refused mail, to edit it.
+pub(crate) async fn failed_mail_draft(id: i64) -> Result<ComposeDraft, String> {
+    call("failed_mail_draft", FailedMailArgument { id }).await
 }
 
 #[derive(Serialize)]

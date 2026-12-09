@@ -5,7 +5,8 @@
 //!
 //! Environment (only read in demo mode):
 //! - `HERMOD_DEMO_VIEW`: what the UI shows first: `inbox` (default), `reader`, `html`,
-//!   `compose`, `add-account`, or `welcome` (no accounts).
+//!   `compose`, `add-account`, `welcome` (no accounts), or `outbox` (a message the SMTP
+//!   server refused).
 //! - `HERMOD_DEMO_THEME`: `light` (default) or `dark`.
 //! - `HERMOD_DEMO_WINDOW_POSITION`: `x,y` of the window (logical pixels); its size is
 //!   1280×800.
@@ -69,6 +70,13 @@ impl Connector for DemoConnector {
     }
 
     async fn send_mail(&self, _account: &AccountConfig, _mail: &OutgoingMail) -> Result<(), Error> {
+        if view() == "outbox" {
+            return Err(Error::Smtp {
+                reason: "550 5.1.1 <t.okafor@larkspur.example>: Recipient address rejected"
+                    .to_owned(),
+                permanent: true,
+            });
+        }
         Ok(())
     }
 }

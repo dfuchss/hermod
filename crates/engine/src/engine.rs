@@ -10,7 +10,7 @@ use crate::store_handle::StoreHandle;
 use hermod_core::{AccountId, MessageId};
 use hermod_mime::{Draft, Mailbox, ReplyKind};
 use hermod_protocol::{
-    AccountSummary, DisplayMessage, EngineEvent, MailboxSummary, MessageSummary,
+    AccountSummary, DisplayMessage, EngineEvent, FailedMail, MailboxSummary, MessageSummary,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -285,6 +285,9 @@ impl<C: Connector> Engine<C> {
             email: sender.email.clone(),
         });
         let composed = hermod_mime::compose(&draft)?;
+        // An address the SMTP server could never take is refused here, before it is queued.
+        hermod_smtp::envelope(&composed.envelope_from, &composed.recipients)
+            .map_err(|error| Error::InvalidAddress(error.to_string()))?;
         let raw = String::from_utf8(composed.bytes).map_err(|_| Error::Smtp {
             reason: "the composed message is not 7-bit".to_owned(),
             permanent: true,
@@ -302,6 +305,102 @@ impl<C: Connector> Engine<C> {
             .try_run(move |store| operation.enqueue(store, &queue_account))
             .await?;
         self.replay_soon(account).await
+    }
+
+    /// Outgoing mail of every account the SMTP server refused, oldest first.
+    pub async fn failed_mail(&self) -> Result<Vec<FailedMail>, Error> {
+        let accounts: Vec<AccountId> = self
+            .accounts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|account| account.id.clone())
+            .collect();
+        let queued = self
+            .store
+            .run(move |store| {
+                accounts
+                    .into_iter()
+                    .map(|account| Ok((store.queued_operations(&account)?, account)))
+                    .collect::<Result<Vec<_>, hermod_store::Error>>()
+            })
+            .await?;
+        Ok(queued
+            .into_iter()
+            .flat_map(|(operations, account)| {
+                operations.into_iter().filter_map(move |queued| {
+                    let Ok(Operation::FailedSend { mail, error, .. }) = Operation::parse(&queued)
+                    else {
+                        return None;
+                    };
+                    Some(FailedMail {
+                        id: queued.id,
+                        account: account.to_string(),
+                        subject: hermod_mime::index_fields(mail.raw.as_bytes())
+                            .envelope
+                            .subject,
+                        recipients: mail.recipients,
+                        error,
+                    })
+                })
+            })
+            .collect())
+    }
+
+    /// Queues refused mail for sending again, unchanged.
+    pub async fn retry_failed_mail(&self, id: i64) -> Result<(), Error> {
+        let (account, mail, original) = self.failed(id).await?;
+        let retry = Operation::Send { mail, original };
+        self.store
+            .try_run(move |store| retry.replace(store, id))
+            .await?;
+        self.replay_soon(&account).await
+    }
+
+    /// Drops refused mail for good (after the user edited and sent it again, or gave up).
+    pub async fn discard_failed_mail(&self, id: i64) -> Result<(), Error> {
+        self.failed(id).await?;
+        self.store
+            .run(move |store| store.remove_operation(id))
+            .await
+    }
+
+    /// The draft refused mail was built from, to edit and send it again: its account, the
+    /// draft and the message it answers or forwards.
+    pub async fn failed_mail_draft(
+        &self,
+        id: i64,
+    ) -> Result<(AccountId, Draft, Option<(MessageId, ReplyKind)>), Error> {
+        let (account, mail, original) = self.failed(id).await?;
+        let draft = hermod_mime::draft_of_sent(mail.raw.as_bytes(), &mail.recipients);
+        let original = original.map(|original| (original.message, original.kind()));
+        Ok((account, draft, original))
+    }
+
+    /// The account, mail and original of the failed mail `id`.
+    async fn failed(
+        &self,
+        id: i64,
+    ) -> Result<(AccountId, OutgoingMail, Option<OriginalMark>), Error> {
+        let failed = self.failed_mail().await?;
+        let account = failed
+            .iter()
+            .find(|mail| mail.id == id)
+            .map(|mail| mail.account.clone())
+            .ok_or(Error::UnknownFailedMail(id))?;
+        let account = AccountId::new(account).map_err(|_| Error::UnknownFailedMail(id))?;
+        let queue_account = account.clone();
+        let queued = self
+            .store
+            .run(move |store| store.queued_operations(&queue_account))
+            .await?
+            .into_iter()
+            .find(|queued| queued.id == id)
+            .ok_or(Error::UnknownFailedMail(id))?;
+        match Operation::parse(&queued)? {
+            Operation::FailedSend { mail, original, .. } => Ok((account, mail, original)),
+            _ => Err(Error::UnknownFailedMail(id)),
+        }
     }
 
     /// How many local changes and outgoing messages of the account wait for the server.

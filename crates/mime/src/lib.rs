@@ -21,7 +21,7 @@ pub use compose::{
 };
 pub use mail_builder;
 pub use mail_parser;
-pub use reply::{ReplyKind, format_mailboxes, parse_mailboxes, reply_draft};
+pub use reply::{ReplyKind, draft_of_sent, format_mailboxes, parse_mailboxes, reply_draft};
 
 /// Header fields of one message; the same shape as the store's envelope.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -147,7 +147,7 @@ fn envelope(message: &Message<'_>) -> Envelope {
     }
 }
 
-fn attachment_info(part: MessagePart<'_>) -> AttachmentInfo {
+pub(crate) fn attachment_info(part: MessagePart<'_>) -> AttachmentInfo {
     let mime_type = part.content_type().map_or_else(
         || "application/octet-stream".to_owned(),
         |content_type| {

@@ -208,6 +208,23 @@ pub enum EngineEvent {
     MessageSent {
         account: String,
     },
+    /// The SMTP server refused a queued message for good; it stays in the outbox as failed
+    /// mail ([`FailedMail`]) to retry, edit or discard.
+    SendFailed {
+        account: String,
+        error: String,
+    },
+}
+
+/// Outgoing mail the SMTP server refused; kept until the user retries or discards it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedMail {
+    pub id: i64,
+    pub account: String,
+    pub subject: Option<String>,
+    pub recipients: Vec<String>,
+    /// Why the server refused it.
+    pub error: String,
 }
 
 #[cfg(test)]

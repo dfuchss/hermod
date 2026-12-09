@@ -2,7 +2,7 @@
 
 use crate::api;
 use crate::status::{self, SyncStatus};
-use hermod_protocol::{AccountSummary, ComposeDraft, EngineEvent, MailboxSummary};
+use hermod_protocol::{AccountSummary, ComposeDraft, EngineEvent, FailedMail, MailboxSummary};
 use leptos::prelude::*;
 use std::collections::HashMap;
 
@@ -83,6 +83,8 @@ pub(crate) struct Ui {
     pub adding_account: RwSignal<bool>,
     /// The draft in the compose window; None while it is closed.
     pub compose: RwSignal<Option<ComposeDraft>>,
+    /// Outgoing mail the SMTP server refused, waiting for the user.
+    pub failed_mail: RwSignal<Vec<FailedMail>>,
 }
 
 impl Ui {
@@ -99,6 +101,7 @@ impl Ui {
             password_requests: RwSignal::new(Vec::new()),
             adding_account: RwSignal::new(false),
             compose: RwSignal::new(None),
+            failed_mail: RwSignal::new(Vec::new()),
         }
     }
 
@@ -159,6 +162,13 @@ impl Ui {
         });
     }
 
+    /// Loads the outgoing mail the SMTP server refused.
+    pub(crate) async fn load_failed_mail(self) {
+        if let Some(failed) = self.report(api::failed_mail().await) {
+            self.failed_mail.set(failed);
+        }
+    }
+
     /// Loads every account and its mailboxes.
     pub(crate) async fn load_accounts(self) {
         let Some(accounts) = self.report(api::list_accounts().await) else {
@@ -166,6 +176,7 @@ impl Ui {
         };
         self.accounts.set(accounts.clone());
         self.accounts_loaded.set(true);
+        self.load_failed_mail().await;
         for account in accounts {
             self.load_mailboxes(&account.id, false).await;
         }
@@ -227,6 +238,14 @@ impl Ui {
                     format!("{account}: a change was undone: {error}"),
                 );
                 Some((account, true))
+            }
+            EngineEvent::SendFailed { account, error } => {
+                self.notify(
+                    NoticeKind::Error,
+                    format!("{account}: a message was not sent: {error}"),
+                );
+                leptos::task::spawn_local(self.load_failed_mail());
+                None
             }
             EngineEvent::MessageSent { account } => {
                 self.notify(NoticeKind::Success, format!("Message sent from {account}"));

@@ -24,6 +24,15 @@ pub(crate) struct OriginalMark {
 }
 
 impl OriginalMark {
+    /// What kind of draft set this mark, to edit the draft again.
+    pub(crate) fn kind(&self) -> hermod_mime::ReplyKind {
+        if self.flag == "$Forwarded" {
+            hermod_mime::ReplyKind::Forward
+        } else {
+            hermod_mime::ReplyKind::Reply
+        }
+    }
+
     pub(crate) fn new(message: MessageId, kind: hermod_mime::ReplyKind) -> Self {
         let flag = match kind {
             hermod_mime::ReplyKind::Reply | hermod_mime::ReplyKind::ReplyAll => "\\Answered",
@@ -93,9 +102,22 @@ pub(crate) enum Operation {
     AppendToSent {
         mail: OutgoingMail,
     },
+    /// Refused for good by the SMTP server: parked (never dropped) until the user retries
+    /// (back to [`Operation::Send`]) or discards it.
+    FailedSend {
+        mail: OutgoingMail,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        original: Option<OriginalMark>,
+        error: String,
+    },
 }
 
 impl Operation {
+    /// Outgoing mail not yet sent: the outbox handles it, without IMAP.
+    pub(crate) fn is_unsent_mail(&self) -> bool {
+        matches!(self, Self::Send { .. } | Self::FailedSend { .. })
+    }
+
     /// The `kind` column of the queue.
     fn kind(&self) -> &'static str {
         match self {
@@ -104,6 +126,7 @@ impl Operation {
             Self::Delete { .. } => "delete",
             Self::Send { .. } => "send",
             Self::AppendToSent { .. } => "append-to-sent",
+            Self::FailedSend { .. } => "failed-send",
         }
     }
 

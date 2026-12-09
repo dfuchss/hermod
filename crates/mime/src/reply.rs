@@ -1,9 +1,9 @@
 //! Drafts prefilled from a received message: reply, reply to all and forward, plus the address
 //! lists the compose form shows and reads back.
 
-use crate::compose::{Draft, Mailbox};
+use crate::compose::{Draft, Mailbox, OutgoingAttachment};
 use crate::{body, encrypted, parse};
-use mail_parser::{AddressList, Message};
+use mail_parser::{AddressList, Message, PartKind};
 
 /// How a draft refers to the message it is based on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +57,65 @@ pub fn reply_draft(raw: &[u8], kind: ReplyKind, own_addresses: &[String]) -> Dra
         in_reply_to: message_id,
         references,
         ..Draft::default()
+    }
+}
+
+/// The draft a composed outgoing message was built from, to edit it again (e.g. after the SMTP
+/// server refused it): recipients (Bcc from the envelope `recipients` not in To or Cc),
+/// subject, the Markdown source (the `text/plain` part), the HTML choice, attachments and the
+/// thread headers. Garbage in gives an empty draft out.
+pub fn draft_of_sent(raw: &[u8], recipients: &[String]) -> Draft {
+    let Some(message) = parse(raw) else {
+        return Draft::default();
+    };
+    let to = mailboxes(message.to());
+    let cc = mailboxes(message.cc());
+    let bcc = recipients
+        .iter()
+        .filter(|recipient| {
+            !to.iter()
+                .chain(&cc)
+                .any(|listed| listed.email.eq_ignore_ascii_case(recipient))
+        })
+        .map(|recipient| Mailbox {
+            name: None,
+            email: recipient.clone(),
+        })
+        .collect();
+    let body_markdown = message
+        .text_body()
+        .next()
+        .and_then(|part| part.text().map(|text| text.replace("\r\n", "\n")))
+        .unwrap_or_default();
+    let attachments = message
+        .attachments()
+        .map(|part| {
+            let data = part.decoded().to_vec();
+            let filename = part.attachment_name().unwrap_or("attachment").to_owned();
+            OutgoingAttachment {
+                filename,
+                mime_type: crate::attachment_info(part).mime_type,
+                data,
+            }
+        })
+        .collect();
+    Draft {
+        from: None,
+        to,
+        cc,
+        bcc,
+        subject: message.subject().unwrap_or_default().to_owned(),
+        body_markdown,
+        html_alternative: message
+            .html_body()
+            .any(|part| matches!(part.kind(), PartKind::Html)),
+        attachments,
+        in_reply_to: message
+            .in_reply_to()
+            .and_then(|ids| ids.iter().next().map(ToString::to_string)),
+        references: message.references().map_or_else(Vec::new, |ids| {
+            ids.iter().map(ToString::to_string).collect()
+        }),
     }
 }
 

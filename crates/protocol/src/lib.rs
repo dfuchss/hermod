@@ -6,7 +6,8 @@ mod mail;
 
 pub use mail::{
     AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, DisplayMessage, DraftAttachment,
-    DraftOrigin, EngineEvent, MailboxSummary, MessageSummary, NewAccount, ReplyKind, SyncCounts,
+    DraftOrigin, EngineEvent, FailedMail, MailboxSummary, MessageSummary, NewAccount, ReplyKind,
+    SyncCounts,
 };
 
 /// Names of the events the backend sends to the UI.

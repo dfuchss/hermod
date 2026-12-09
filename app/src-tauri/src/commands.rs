@@ -9,8 +9,8 @@
 use crate::mail::{self, CommandResult, Page, account_id};
 use crate::state::AppState;
 use hermod_protocol::{
-    AccountSummary, AddedAccount, AppInfo, ComposeDraft, DisplayMessage, MailboxSummary,
-    MessageSummary, NewAccount, ReplyKind,
+    AccountSummary, AddedAccount, AppInfo, ComposeDraft, DisplayMessage, FailedMail,
+    MailboxSummary, MessageSummary, NewAccount, ReplyKind,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -114,6 +114,31 @@ pub(crate) async fn send_message(
     draft: ComposeDraft,
 ) -> CommandResult<()> {
     mail::send(&state.engine, draft).await
+}
+
+/// Outgoing mail the SMTP server refused, to retry, edit or discard.
+#[tauri::command]
+pub(crate) async fn failed_mail(state: State<'_, AppState>) -> CommandResult<Vec<FailedMail>> {
+    mail::failed_mail(&state.engine).await
+}
+
+#[tauri::command]
+pub(crate) async fn retry_failed_mail(state: State<'_, AppState>, id: i64) -> CommandResult<()> {
+    mail::retry_failed_mail(&state.engine, id).await
+}
+
+#[tauri::command]
+pub(crate) async fn discard_failed_mail(state: State<'_, AppState>, id: i64) -> CommandResult<()> {
+    mail::discard_failed_mail(&state.engine, id).await
+}
+
+/// The compose window's fields of refused mail, to edit it.
+#[tauri::command]
+pub(crate) async fn failed_mail_draft(
+    state: State<'_, AppState>,
+    id: i64,
+) -> CommandResult<ComposeDraft> {
+    mail::failed_mail_draft(&state.engine, id).await
 }
 
 /// Opens a web link from a message after the user confirmed it; true if opened.

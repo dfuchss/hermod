@@ -20,7 +20,8 @@ use std::collections::BTreeMap;
 
 /// Submits the queued outgoing mail by SMTP, independent of IMAP: each sent message becomes
 /// its APPEND to Sent, which waits for [`replay_queue`]. Stops at the first transient failure;
-/// a message the SMTP server refuses for good is dropped and reported.
+/// a message the SMTP server refuses for good is parked as failed mail and reported, never
+/// dropped.
 pub(crate) async fn send_outbox<C: Connector>(context: &ActorContext<C>) -> Result<(), Error> {
     let account = context.account.id.clone();
     let outbox: Vec<(i64, OutgoingMail, Option<OriginalMark>)> = context
@@ -34,17 +35,22 @@ pub(crate) async fn send_outbox<C: Connector>(context: &ActorContext<C>) -> Resu
         })
         .collect();
     for (id, mail, original) in outbox {
-        match send(context, id, &mail, original).await {
+        match send(context, id, &mail, original.clone()).await {
             Err(error) if error.is_transient() => return Err(error),
             Err(error) => {
-                context.emit(EngineEvent::OperationFailed {
+                let failed = Operation::FailedSend {
+                    mail,
+                    original,
+                    error: error.to_string(),
+                };
+                context
+                    .store
+                    .try_run(move |store| failed.replace(store, id))
+                    .await?;
+                context.emit(EngineEvent::SendFailed {
                     account: context.account.id.to_string(),
                     error: error.to_string(),
                 });
-                context
-                    .store
-                    .run(move |store| store.remove_operation(id))
-                    .await?;
             }
             Ok(()) => {}
         }
@@ -67,7 +73,7 @@ pub(crate) async fn replay_queue<C: Connector>(
             .await?
             .into_iter()
             .map(|queued| (Operation::parse(&queued), queued))
-            .find(|(operation, _)| !matches!(operation, Ok(Operation::Send { .. })));
+            .find(|(operation, _)| !operation.as_ref().is_ok_and(Operation::is_unsent_mail));
         let Some((operation, queued)) = next else {
             return Ok(());
         };
@@ -130,7 +136,7 @@ async fn replay<C: Connector>(
             replay_delete(session, context, &target).await
         }
         // Left to the outbox, which needs no IMAP connection.
-        Operation::Send { .. } => Ok(()),
+        Operation::Send { .. } | Operation::FailedSend { .. } => Ok(()),
         Operation::AppendToSent { mail } => append_to_sent(session, context, mail).await,
     }
 }

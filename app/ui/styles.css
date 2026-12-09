@@ -480,6 +480,11 @@ tr.unread .row .date { color: var(--accent-text); font-weight: var(--weight-medi
 .banner svg { width: 18px; height: 18px; color: var(--accent-text); margin-top: 1px; }
 .banner strong { display: block; font-weight: var(--weight-semibold); }
 .banner p { color: var(--text-secondary); font-size: var(--text-sm); }
+.banner.error { background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger), transparent 72%); }
+.banner.error > svg { color: var(--danger); }
+.banner-text { flex: 1; min-width: 0; }
+.banner-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-2); }
+.outbox-banner { margin-top: var(--space-2); max-width: none; }
 
 .attachments { list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-4) 0 0; padding: 0; }
 .attachment-chip {

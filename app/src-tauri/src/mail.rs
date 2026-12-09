@@ -8,8 +8,8 @@ use hermod_engine::{
 };
 use hermod_mime::{Draft, OutgoingAttachment, format_mailboxes, parse_mailboxes};
 use hermod_protocol::{
-    AddedAccount, ComposeDraft, DisplayMessage, DraftOrigin, MailboxSummary, MessageSummary,
-    NewAccount, ReplyKind,
+    AddedAccount, ComposeDraft, DisplayMessage, DraftAttachment, DraftOrigin, FailedMail,
+    MailboxSummary, MessageSummary, NewAccount, ReplyKind,
 };
 use std::path::Path;
 
@@ -132,6 +132,77 @@ pub(crate) async fn reply_draft<C: Connector>(
         references: draft.references,
         attachments: Vec::new(),
         original: Some(original),
+    })
+}
+
+/// Outgoing mail the SMTP server refused, of every account.
+pub(crate) async fn failed_mail<C: Connector>(
+    engine: &Engine<C>,
+) -> CommandResult<Vec<FailedMail>> {
+    engine
+        .failed_mail()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Queues refused mail for sending again.
+pub(crate) async fn retry_failed_mail<C: Connector>(
+    engine: &Engine<C>,
+    id: i64,
+) -> CommandResult<()> {
+    engine
+        .retry_failed_mail(id)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Drops refused mail for good.
+pub(crate) async fn discard_failed_mail<C: Connector>(
+    engine: &Engine<C>,
+    id: i64,
+) -> CommandResult<()> {
+    engine
+        .discard_failed_mail(id)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The compose window's fields of refused mail, to edit and send it again.
+pub(crate) async fn failed_mail_draft<C: Connector>(
+    engine: &Engine<C>,
+    id: i64,
+) -> CommandResult<ComposeDraft> {
+    let (account, draft, original) = engine
+        .failed_mail_draft(id)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(ComposeDraft {
+        account: account.to_string(),
+        to: format_mailboxes(&draft.to),
+        cc: format_mailboxes(&draft.cc),
+        bcc: format_mailboxes(&draft.bcc),
+        subject: draft.subject,
+        body_markdown: draft.body_markdown,
+        html_alternative: draft.html_alternative,
+        in_reply_to: draft.in_reply_to,
+        references: draft.references,
+        attachments: draft
+            .attachments
+            .into_iter()
+            .map(|attachment| DraftAttachment {
+                filename: attachment.filename,
+                mime_type: attachment.mime_type,
+                data: attachment.data,
+            })
+            .collect(),
+        original: original.map(|(message, kind)| DraftOrigin {
+            message: message.0,
+            kind: match kind {
+                hermod_mime::ReplyKind::Reply => ReplyKind::Reply,
+                hermod_mime::ReplyKind::ReplyAll => ReplyKind::ReplyAll,
+                hermod_mime::ReplyKind::Forward => ReplyKind::Forward,
+            },
+        }),
     })
 }
 

@@ -129,6 +129,37 @@ fn attachments_make_a_mixed_message() {
 }
 
 #[test]
+fn sent_message_gives_back_its_draft() {
+    let original = Draft {
+        to: vec![mailbox(Some("Bob"), "bob@example.com")],
+        cc: vec![mailbox(None, "carol@example.com")],
+        bcc: vec![mailbox(None, "dave@example.net")],
+        subject: "Grüße".to_owned(),
+        body_markdown: "Hello *Bob*\n".to_owned(),
+        html_alternative: true,
+        attachments: vec![OutgoingAttachment {
+            filename: "plan.pdf".to_owned(),
+            mime_type: "application/pdf".to_owned(),
+            data: vec![1, 2, 3, 0, 255],
+        }],
+        in_reply_to: Some("q@example.org".to_owned()),
+        references: vec!["p@example.org".to_owned(), "q@example.org".to_owned()],
+        ..draft()
+    };
+    let message = compose(&original).unwrap();
+
+    let draft = hermod_mime::draft_of_sent(&message.bytes, &message.recipients);
+
+    assert_eq!(
+        draft,
+        Draft {
+            from: None,
+            ..original
+        }
+    );
+}
+
+#[test]
 fn attachment_type_and_name_cannot_inject_headers() {
     let attachment = |mime_type: &str| OutgoingAttachment {
         filename: "evil\r\nBcc: eve@example.org.txt".to_owned(),

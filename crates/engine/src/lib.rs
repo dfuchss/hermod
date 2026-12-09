@@ -31,6 +31,7 @@ pub use engine::{Engine, EngineSettings};
 pub use error::Error;
 pub use hermod_core::{AccountId, MessageId};
 pub use hermod_protocol::{
-    AccountSummary, DisplayMessage, EngineEvent, MailboxSummary, MessageSummary, SyncCounts,
+    AccountSummary, DisplayMessage, EngineEvent, FailedMail, MailboxSummary, MessageSummary,
+    SyncCounts,
 };
 pub use operations::OutgoingMail;
