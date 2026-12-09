@@ -376,6 +376,32 @@ async fn move_by_copy_is_not_copied_again_after_a_broken_connection() {
     }
 }
 
+/// A move by COPY interrupted before the original is deleted: if the source's UIDVALIDITY
+/// changed meanwhile, the old UID names another message, which must not be deleted.
+#[tokio::test]
+async fn interrupted_copy_deletes_nothing_after_the_source_renumbered() {
+    let setup = Setup::new(PLAIN, &["one", "two"], &[("Archive", None)]).await;
+    let message = setup.inbox_message("two").await;
+    setup.server.break_after_next_copy();
+    setup.engine.move_message(message, "Archive").await.unwrap();
+    let _ = setup.engine.sync(&account_id()).await;
+    assert_eq!(setup.server.uids("Archive"), [Uid(1)]);
+
+    // "two" becomes UID 1; UID 2, the one queued, now is another message.
+    setup.server.expunge("INBOX", Uid(1));
+    setup.server.renumber("INBOX", 4242);
+    let other = setup.server.deliver("INBOX", &mail("other"));
+    assert_eq!(other, Uid(2));
+    setup.server.set_offline(false);
+    setup.sync().await;
+
+    assert_eq!(setup.server.flags("INBOX", Uid(2)), Some(Vec::new()));
+    assert_eq!(setup.server.uids("Archive"), [Uid(1)]);
+    assert_eq!(listed(&setup, "INBOX").await, ["other", "two"]);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
 #[tokio::test]
 async fn move_without_uidplus_expunges_nothing() {
     let setup = Setup::new(PLAIN, &["one", "theirs"], &[("Archive", None)]).await;

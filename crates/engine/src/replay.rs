@@ -427,6 +427,8 @@ struct MoveStep<'a> {
 }
 
 /// The second half of a move by COPY: deletes the original in the source (if still there).
+/// If the source's UIDs were renumbered meanwhile, its UID may now be another message: the
+/// original is left alone (the source's sync lists it again).
 async fn finish_copied_move<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
@@ -434,8 +436,11 @@ async fn finish_copied_move<C: Connector>(
     new_uid: Option<Uid>,
 ) -> Result<(), Error> {
     let target = step.target;
-    session.select(&target.mailbox).await?;
-    let expunged = if current_flags(session, target.uid).await?.is_some() {
+    let status = session.select(&target.mailbox).await?;
+    let renumbered = target
+        .uid_validity
+        .is_some_and(|known| status.uid_validity != Some(known));
+    let expunged = if !renumbered && current_flags(session, target.uid).await?.is_some() {
         mark_deleted(session, target.uid).await?
     } else {
         true
