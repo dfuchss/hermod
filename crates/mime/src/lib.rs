@@ -46,6 +46,9 @@ pub struct IndexFields {
     pub envelope: Envelope,
     /// Empty for encrypted mail: decrypted text must never be indexed.
     pub body_text: String,
+    /// The message has attachments a reader would open; signatures and the parts of encrypted
+    /// mail do not count.
+    pub has_attachments: bool,
 }
 
 /// An attachment as listed in the reader.
@@ -81,15 +84,31 @@ pub fn index_fields(raw: &[u8]) -> IndexFields {
     let Some(message) = parse(raw) else {
         return IndexFields::default();
     };
-    let body_text = if encrypted::is_encrypted(&message) {
+    let encrypted = encrypted::is_encrypted(&message);
+    let body_text = if encrypted {
         String::new()
     } else {
         body::plain_text(&message)
     };
+    let has_attachments = !encrypted
+        && message
+            .attachments()
+            .any(|part| !is_signature(&attachment_info(part).mime_type));
     IndexFields {
         envelope: envelope(&message),
         body_text,
+        has_attachments,
     }
+}
+
+/// A detached PGP or S/MIME signature, which mail clients do not show as an attachment.
+fn is_signature(mime_type: &str) -> bool {
+    matches!(
+        mime_type,
+        "application/pgp-signature"
+            | "application/pkcs7-signature"
+            | "application/x-pkcs7-signature"
+    )
 }
 
 /// Builds the reader's view of a message. Garbage in gives an empty message out.

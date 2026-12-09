@@ -22,6 +22,10 @@ const ROW_HEIGHT: i32 = 68;
 
 /// One line of the list, with the texts already formatted.
 #[derive(TableRow, Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent markers, each shown as its own icon"
+)]
 pub(crate) struct MessageRow {
     #[table(skip)]
     pub id: i64,
@@ -31,6 +35,8 @@ pub(crate) struct MessageRow {
     pub flagged: bool,
     #[table(skip)]
     pub answered: bool,
+    #[table(skip)]
+    pub has_attachments: bool,
     pub subject: String,
     pub from: String,
     pub date: String,
@@ -45,6 +51,7 @@ impl MessageRow {
             unread: !has("\\Seen"),
             flagged: has("\\Flagged"),
             answered: has("\\Answered"),
+            has_attachments: summary.has_attachments,
             subject: summary
                 .subject
                 .clone()
@@ -155,6 +162,7 @@ fn message_row(
             unread,
             flagged,
             answered,
+            has_attachments,
             subject,
             from,
             date,
@@ -178,6 +186,7 @@ fn message_row(
                         <div class="row-bottom">
                             <span class="subject ellipsis" title=subject_tooltip>{subject}</span>
                             <span class="row-icons">
+                                {has_attachments.then(|| view! { <span aria-label="Has attachments"><Icon icon=icondata::LuPaperclip /></span> })}
                                 {answered.then(|| view! { <span aria-label="Answered"><Icon icon=icondata::LuReply /></span> })}
                                 {flagged.then(|| view! { <span class="flagged" aria-label="Flagged"><Icon icon=icondata::LuFlag /></span> })}
                             </span>
@@ -356,6 +365,7 @@ mod tests {
             date: 0,
             flags: flags.iter().map(|flag| (*flag).to_owned()).collect(),
             size: 10,
+            has_attachments: false,
         }
     }
 

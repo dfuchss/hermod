@@ -265,6 +265,7 @@ struct PreparedMessage {
     flags: Flags,
     envelope: Envelope,
     body_text: String,
+    has_attachments: bool,
 }
 
 impl PreparedMessage {
@@ -284,6 +285,7 @@ impl PreparedMessage {
                 references: envelope.references,
             },
             body_text: fields.body_text,
+            has_attachments: fields.has_attachments,
             raw,
         }
     }
@@ -300,6 +302,7 @@ impl PreparedMessage {
             envelope: self.envelope.clone(),
             raw: &self.raw.bytes,
             body_text: &self.body_text,
+            has_attachments: self.has_attachments,
         }
     }
 }

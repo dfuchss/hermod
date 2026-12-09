@@ -73,6 +73,7 @@ pub struct NewMessage<'a> {
     pub raw: &'a [u8],
     /// Plain body text for the full-text index. Never decrypted plaintext.
     pub body_text: &'a str,
+    pub has_attachments: bool,
 }
 
 /// A stored message as listed in a mailbox (without the raw bytes).
@@ -84,6 +85,7 @@ pub struct MessageSummary {
     pub internal_date: i64,
     pub size: u64,
     pub envelope: Envelope,
+    pub has_attachments: bool,
 }
 
 /// What the last sync of a mailbox knew about the server state.
@@ -138,7 +140,7 @@ pub struct Store {
 }
 
 const SUMMARY_COLUMNS: &str = "id, uid, flags, internal_date, size, subject, from_header, \
-     to_header, cc_header, sent_at, message_id_header, in_reply_to, references_header";
+     to_header, cc_header, sent_at, message_id_header, in_reply_to, references_header, has_attachments";
 
 impl Store {
     /// Opens the store in `data_dir` (created if missing) and migrates its schema.
@@ -606,7 +608,8 @@ fn insert_message_row(
         .prepare_cached(
             "INSERT INTO messages (mailbox_id, uid, blob_hash, flags, internal_date, size, subject,
              from_header, to_header, cc_header, sent_at, message_id_header, in_reply_to,
-             references_header) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             references_header, has_attachments)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
              ON CONFLICT (mailbox_id, uid) DO NOTHING RETURNING id",
         )?
         .query_row(
@@ -625,6 +628,7 @@ fn insert_message_row(
                 envelope.message_id,
                 envelope.in_reply_to,
                 envelope.references,
+                message.has_attachments,
             ],
             |row| row.get(0),
         )
@@ -672,6 +676,7 @@ fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<MessageSummary> {
             in_reply_to: row.get(11)?,
             references: row.get(12)?,
         },
+        has_attachments: row.get(13)?,
     })
 }
 

@@ -62,6 +62,7 @@ fn attachment_is_listed_and_not_indexed() {
     let raw = corpus("attachment");
     let fields = index_fields(&raw);
     assert_eq!(fields.body_text.trim(), "See attached.");
+    assert!(fields.has_attachments);
     let shown = display(&raw);
     assert_eq!(shown.attachments.len(), 1);
     let attachment = &shown.attachments[0];
@@ -136,4 +137,27 @@ fn sanitizer_removes_active_and_remote_content() {
     }
     assert!(cleaned.contains("Hi"));
     assert!(cleaned.contains("link text"));
+}
+
+/// The list's paperclip: real attachments only, not signatures or the parts of encrypted mail.
+#[test]
+fn only_real_attachments_count_for_the_list() {
+    for name in [
+        "plain",
+        "alternative",
+        "html_only",
+        "pgp_mime",
+        "pgp_nested",
+        "smime",
+    ] {
+        assert!(!index_fields(&corpus(name)).has_attachments, "{name}");
+    }
+    assert!(index_fields(&corpus("attachment")).has_attachments);
+    let signed = "From: a@example.org\r\nContent-Type: multipart/signed; \
+                  protocol=\"application/pgp-signature\"; boundary=b\r\n\r\n\
+                  --b\r\nContent-Type: text/plain\r\n\r\nHello\r\n\
+                  --b\r\nContent-Type: application/pgp-signature; name=signature.asc\r\n\
+                  Content-Disposition: attachment; filename=signature.asc\r\n\r\n\
+                  -----BEGIN PGP SIGNATURE-----\r\n\r\n--b--\r\n";
+    assert!(!index_fields(signed.as_bytes()).has_attachments);
 }

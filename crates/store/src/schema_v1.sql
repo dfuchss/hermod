@@ -34,6 +34,8 @@ CREATE TABLE messages (
     message_id_header TEXT,
     in_reply_to TEXT,
     references_header TEXT,
+    -- The message has attachments to show in the list (hermod-mime decides at insert time).
+    has_attachments INTEGER NOT NULL DEFAULT 0,
     -- The modseq the server reported for the last change Hermod stored itself (CONDSTORE); a
     -- conditional STORE starts from the larger of this and the mailbox's HIGHESTMODSEQ.
     modseq INTEGER,

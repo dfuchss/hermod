@@ -29,6 +29,7 @@ fn message<'a>(uid: u32, subject: &str, raw: &'a [u8], body_text: &'a str) -> Ne
         },
         raw,
         body_text,
+        has_attachments: false,
     }
 }
 
@@ -426,4 +427,26 @@ fn message_state_knows_the_larger_modseq() {
     assert_eq!(message_state.flags, seen);
     assert_eq!(message_state.uid_validity, Some(UidValidity(7)));
     assert_eq!(message_state.location.uid, Uid(2));
+}
+
+#[test]
+fn attachment_marker_is_listed() {
+    let (_data_dir, mut store, inbox) = open_with_inbox();
+    let mut with_attachment = message(1, "report", b"raw one", "");
+    with_attachment.has_attachments = true;
+    store
+        .insert_messages(
+            inbox,
+            &[with_attachment, message(2, "chat", b"raw two", "")],
+        )
+        .unwrap();
+
+    let listed = store.list_messages(inbox, 0, 10).unwrap();
+
+    let marked: Vec<(u32, bool)> = listed
+        .iter()
+        .map(|summary| (summary.uid.0, summary.has_attachments))
+        .collect();
+    assert_eq!(marked, [(2, false), (1, true)]);
+    assert!(store.message_summary(listed[1].id).unwrap().has_attachments);
 }

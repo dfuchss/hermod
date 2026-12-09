@@ -76,6 +76,8 @@ pub struct MessageSummary {
     /// IMAP flags such as `\Seen`.
     pub flags: Vec<String>,
     pub size: u64,
+    /// Shown as a paperclip in the list.
+    pub has_attachments: bool,
 }
 
 /// An attachment as listed in the reader.
