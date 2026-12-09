@@ -115,8 +115,17 @@ async fn replay<C: Connector>(
             changes,
             unchanged_since,
         } => {
-            let target = current_target(context, target).await;
-            replay_flags(session, context, &target, changes, *unchanged_since).await
+            let current = current_target(context, target).await;
+            // Moved since the change was queued: the queued modseq belongs to the old mailbox
+            // and says nothing about the message's modseq in the new one, so the STORE is
+            // unconditional (the user's change was made on the message as it was then).
+            let moved = current.mailbox != target.mailbox || current.uid != target.uid;
+            let condition = if moved {
+                StoreCondition::None
+            } else {
+                StoreCondition::UnchangedSince(*unchanged_since)
+            };
+            replay_flags(session, context, &current, changes, condition).await
         }
         Operation::Move {
             target,
@@ -251,7 +260,7 @@ async fn replay_flags<C: Connector>(
     context: &ActorContext<C>,
     target: &MessageTarget,
     changes: &BTreeMap<String, bool>,
-    unchanged_since: Option<ModSeq>,
+    condition: StoreCondition,
 ) -> Result<(), Error> {
     let Some(status) = select_existing(session, context, target).await? else {
         return Ok(());
@@ -263,7 +272,12 @@ async fn replay_flags<C: Connector>(
         .into_iter()
         .partition(|(flag, _)| status.keeps_flag(flag));
     let detection = session.change_detection();
-    let mut condition = conditional_modseq(detection, context, target, unchanged_since).await?;
+    let mut condition = match condition {
+        StoreCondition::UnchangedSince(queued) => {
+            conditional_modseq(detection, context, target, queued).await?
+        }
+        StoreCondition::None => None,
+    };
     let (set, cleared) = split_changes(&kept);
     for (action, flags) in [(FlagAction::Add, set), (FlagAction::Remove, cleared)] {
         if flags.is_empty() {
@@ -296,6 +310,14 @@ async fn replay_flags<C: Connector>(
         refresh_flags(session, context, target).await?;
     }
     Ok(())
+}
+
+/// Whether a flag change is stored with CONDSTORE's `UNCHANGEDSINCE`.
+enum StoreCondition {
+    /// From the modseq queued with the change (or a newer one recorded since).
+    UnchangedSince(Option<ModSeq>),
+    /// Unconditionally: the message moved since, so no modseq of it is known.
+    None,
 }
 
 /// The `UNCHANGEDSINCE` modseq: the queued one, or a newer one recorded by an earlier replay of

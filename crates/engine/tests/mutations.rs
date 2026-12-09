@@ -271,6 +271,36 @@ async fn moved_message_is_listed_in_the_target_at_once() {
 }
 
 #[tokio::test]
+async fn flag_set_while_moving_reaches_a_target_with_higher_modseqs() {
+    let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &["one"], &[("Archive", None)]).await;
+    // The target's modseqs run far ahead of the source's.
+    for subject in ["a", "b", "c", "d", "e", "f"] {
+        let uid = setup.server.deliver("Archive", &mail(subject));
+        setup.server.set_flags("Archive", uid, &["\\Seen"]);
+    }
+    setup.sync().await;
+    let message = setup.inbox_message("one").await;
+    setup.server.set_offline(true);
+    setup.engine.move_message(message, "Archive").await.unwrap();
+    setup
+        .engine
+        .set_flag(message, "\\Flagged", true)
+        .await
+        .unwrap();
+
+    setup.server.set_offline(false);
+    setup.sync().await;
+
+    assert_eq!(
+        setup.server.flags("Archive", Uid(7)),
+        Some(strings(&["\\Flagged"]))
+    );
+    assert_eq!(setup.local_flags(message).await, ["\\Flagged"]);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn refused_move_lists_the_message_in_its_mailbox_again() {
     let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &["one"], &[("Archive", None)]).await;
     let message = setup.inbox_message("one").await;
