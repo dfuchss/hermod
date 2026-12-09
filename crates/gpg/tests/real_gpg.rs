@@ -456,3 +456,29 @@ async fn the_home_directory_is_the_configured_one() {
         Some(home.path())
     );
 }
+
+#[tokio::test]
+async fn an_export_for_an_address_keeps_only_its_user_ids() {
+    let Some(source_home) = TestHome::new() else {
+        return;
+    };
+    let Some(target_home) = TestHome::new() else {
+        return;
+    };
+    let bob = source_home.generate_key(BOB, "");
+    source_home.gpg(&["--quick-add-uid", bob.as_str(), "Other <other@example.net>"]);
+    let armored = source_home
+        .backend()
+        .export_key(&bob, Some("BOB@example.org"))
+        .await
+        .unwrap();
+    let target = target_home.backend();
+    target.import(&armored).await.unwrap();
+    let keys = target.list_keys(false).await.unwrap();
+    let emails: Vec<&str> = keys[0]
+        .user_ids
+        .iter()
+        .map(|user_id| user_id.email.as_str())
+        .collect();
+    assert_eq!(emails, [BOB]);
+}

@@ -68,6 +68,33 @@ impl GpgBackend {
         list_keys_with(&self.runner, secret, &[]).await
     }
 
+    /// The public key, ASCII-armored. With `only_address`, only the user IDs for that address are
+    /// kept (`--export-filter keep-uid=mbox = ...`), so a fetched key brings no other identities.
+    pub async fn export_key(
+        &self,
+        fingerprint: &Fingerprint,
+        only_address: Option<&str>,
+    ) -> Result<Vec<u8>, GpgError> {
+        let mut export = arguments(&["--armor"]);
+        if let Some(address) = only_address {
+            let filter = format!("keep-uid=mbox = {}", validated_email(address)?);
+            export.extend(arguments(&["--export-filter", &filter]));
+        }
+        export.extend(arguments(&["--export", "--", fingerprint.as_str()]));
+        let output = run_gpg(
+            &self.runner,
+            export,
+            &[],
+            PassphrasePrompt::Never,
+            Network::Forbidden,
+        )
+        .await?;
+        if !output.succeeded() {
+            return Err(GpgError::Failed(output.diagnostics()));
+        }
+        Ok(output.stdout)
+    }
+
     async fn verdicts_with_signer_user_ids(
         &self,
         mut verdicts: Vec<SignatureVerdict>,
@@ -192,22 +219,15 @@ async fn locate_in_home(runner: &ProcessRunner, email: &str) -> Result<Vec<Exter
     if keys.is_empty() && !output.succeeded() {
         return Err(GpgError::Failed(output.diagnostics()));
     }
+    let lookup_backend = GpgBackend::new(runner.clone());
     let mut found = Vec::with_capacity(keys.len());
     for key in keys {
-        let export = arguments(&["--armor", "--export", "--", &key.fingerprint]);
-        let exported = run_gpg(
-            runner,
-            export,
-            &[],
-            PassphrasePrompt::Never,
-            Network::Forbidden,
-        )
-        .await?;
-        if exported.succeeded() && !exported.stdout.is_empty() {
-            found.push(ExternalKey {
-                key,
-                armored: exported.stdout,
-            });
+        let Ok(fingerprint) = Fingerprint::parse(&key.fingerprint) else {
+            continue;
+        };
+        let armored = lookup_backend.export_key(&fingerprint, Some(email)).await?;
+        if !armored.is_empty() {
+            found.push(ExternalKey { key, armored });
         }
     }
     Ok(found)
