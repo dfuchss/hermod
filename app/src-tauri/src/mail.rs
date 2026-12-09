@@ -3,13 +3,14 @@
 
 use crate::passwords::SessionPasswords;
 use hermod_engine::{
-    AccountConfig, AccountId, Config, ConnectionSecurity, Connector, Engine, ImapServer, MessageId,
-    Sender, SmtpServer, secrets,
+    AccountConfig, AccountId, Config, ConnectionSecurity, Connector, Engine, FailedDraft,
+    ImapServer, MessageId, PassphrasePrompt, Protection, SendOptions, Sender, SmtpServer, secrets,
 };
 use hermod_mime::{Draft, OutgoingAttachment, format_mailboxes, parse_mailboxes};
 use hermod_protocol::{
-    AddedAccount, ComposeDraft, DisplayMessage, DraftAttachment, DraftOrigin, FailedMail,
-    MailboxSummary, MessageSummary, NewAccount, ReplyKind,
+    AddedAccount, ComposeDraft, DisplayMessage, DraftAttachment, DraftOrigin, EncryptionSummary,
+    FailedMail, FoundKey, MailboxSummary, MessageSummary, NewAccount, RecipientKeyStatus,
+    ReplyKind, SenderCrypto,
 };
 use std::path::Path;
 
@@ -62,12 +63,76 @@ pub(crate) async fn search<C: Connector>(
     Ok(hits.into_iter().skip(page.offset).collect())
 }
 
+/// The message for the reader: the user opened it, so gpg may ask for the passphrase to
+/// decrypt it.
 pub(crate) async fn message<C: Connector>(
     engine: &Engine<C>,
     id: i64,
 ) -> CommandResult<DisplayMessage> {
     engine
-        .message(MessageId(id))
+        .open_message(MessageId(id), PassphrasePrompt::Allow)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The account's own key and signing and encryption defaults for the compose window.
+pub(crate) async fn sender_crypto<C: Connector>(
+    engine: &Engine<C>,
+    account: &str,
+) -> CommandResult<SenderCrypto> {
+    engine
+        .sender_crypto(&account_id(account)?)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The encryption key of every address in the address lists (as typed in the compose window).
+pub(crate) async fn recipient_keys<C: Connector>(
+    engine: &Engine<C>,
+    address_lists: &[String],
+) -> CommandResult<Vec<RecipientKeyStatus>> {
+    let addresses: Vec<String> = address_lists
+        .iter()
+        .flat_map(|list| parse_mailboxes(list))
+        .map(|mailbox| mailbox.email)
+        .collect();
+    if addresses.is_empty() {
+        return Ok(Vec::new());
+    }
+    engine
+        .recipient_keys(&addresses)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) async fn pin_recipient_key<C: Connector>(
+    engine: &Engine<C>,
+    address: &str,
+    fingerprint: &str,
+) -> CommandResult<()> {
+    engine
+        .pin_recipient_key(address, fingerprint)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) async fn locate_recipient_key<C: Connector>(
+    engine: &Engine<C>,
+    address: &str,
+) -> CommandResult<Vec<FoundKey>> {
+    engine
+        .locate_recipient_key(address)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) async fn import_recipient_key<C: Connector>(
+    engine: &Engine<C>,
+    address: &str,
+    fingerprint: &str,
+) -> CommandResult<()> {
+    engine
+        .import_recipient_key(address, fingerprint)
         .await
         .map_err(|error| error.to_string())
 }
@@ -103,25 +168,25 @@ pub(crate) async fn delete_message<C: Connector>(engine: &Engine<C>, id: i64) ->
         .map_err(|error| error.to_string())
 }
 
-/// The compose window's fields for answering or forwarding the message.
+/// The compose window's fields for answering or forwarding the message. An answer to an
+/// encrypted message starts encrypted.
 pub(crate) async fn reply_draft<C: Connector>(
     engine: &Engine<C>,
     id: i64,
     kind: ReplyKind,
 ) -> CommandResult<ComposeDraft> {
     let message = MessageId(id);
-    let account = engine
+    let shown = engine
         .message(message)
         .await
-        .map_err(|error| error.to_string())?
-        .account;
+        .map_err(|error| error.to_string())?;
     let original = DraftOrigin { message: id, kind };
     let draft = engine
         .reply_draft(message, mime_reply_kind(kind))
         .await
         .map_err(|error| error.to_string())?;
     Ok(ComposeDraft {
-        account,
+        account: shown.account,
         to: format_mailboxes(&draft.to),
         cc: format_mailboxes(&draft.cc),
         bcc: String::new(),
@@ -133,6 +198,11 @@ pub(crate) async fn reply_draft<C: Connector>(
         attachments: Vec::new(),
         original: Some(original),
         replaces_failed: None,
+        sign: false,
+        encrypt: matches!(
+            shown.security.encryption,
+            EncryptionSummary::Decrypted | EncryptionSummary::Locked { .. }
+        ),
     })
 }
 
@@ -173,7 +243,11 @@ pub(crate) async fn failed_mail_draft<C: Connector>(
     engine: &Engine<C>,
     id: i64,
 ) -> CommandResult<ComposeDraft> {
-    let (account, draft, original) = engine
+    let FailedDraft {
+        account,
+        draft,
+        options,
+    } = engine
         .failed_mail_draft(id)
         .await
         .map_err(|error| error.to_string())?;
@@ -196,7 +270,7 @@ pub(crate) async fn failed_mail_draft<C: Connector>(
                 data: attachment.data,
             })
             .collect(),
-        original: original.map(|(message, kind)| DraftOrigin {
+        original: options.original.map(|(message, kind)| DraftOrigin {
             message: message.0,
             kind: match kind {
                 hermod_mime::ReplyKind::Reply => ReplyKind::Reply,
@@ -205,6 +279,8 @@ pub(crate) async fn failed_mail_draft<C: Connector>(
             },
         }),
         replaces_failed: Some(id),
+        sign: options.protection.sign,
+        encrypt: options.protection.encrypt,
     })
 }
 
@@ -226,13 +302,20 @@ pub(crate) async fn send<C: Connector>(
     let original = compose
         .original
         .map(|origin| (MessageId(origin.message), mime_reply_kind(origin.kind)));
+    let options = SendOptions {
+        original,
+        protection: Protection {
+            sign: compose.sign,
+            encrypt: compose.encrypt,
+        },
+    };
     let sent = match compose.replaces_failed {
         Some(failed) => {
             engine
-                .send_edited_failed_mail(failed, &account, draft_of(compose), original)
+                .send_edited_failed_mail(failed, &account, draft_of(compose), options)
                 .await
         }
-        None => engine.send(&account, draft_of(compose), original).await,
+        None => engine.send(&account, draft_of(compose), options).await,
     };
     sent.map_err(|error| error.to_string())
 }
@@ -309,6 +392,7 @@ fn account_config(new: &NewAccount) -> CommandResult<AccountConfig> {
             security: security(new.starttls),
             username: username.to_owned(),
         },
+        openpgp: hermod_engine::OpenPgpSettings::default(),
         smtp: non_empty(&new.smtp_host).map(|smtp_host| SmtpServer {
             host: smtp_host,
             port: new.smtp_port,

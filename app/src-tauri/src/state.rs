@@ -4,7 +4,7 @@ use crate::events;
 use crate::passwords::SessionPasswords;
 #[cfg(not(feature = "demo"))]
 use hermod_engine::{Config, TlsConnector, secrets};
-use hermod_engine::{Engine, EngineSettings, Paths};
+use hermod_engine::{Engine, EngineSettings, GpgBackend, Paths};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::AppHandle;
@@ -32,7 +32,9 @@ impl AppState {
         let config = Config::load(&paths.config_file)?;
         let passwords = session_passwords(app);
         let connector = TlsConnector::new(Arc::clone(&passwords) as _);
-        Self::with(paths, config.accounts, connector, passwords)
+        // Without gpg, mail is neither signed nor encrypted; the UI says why.
+        let crypto = GpgBackend::discover(None, None).ok();
+        Self::with(paths, config.accounts, connector, passwords, crypto)
     }
 
     /// Opens the engine on the demo's throwaway directories and fake servers; refuses to start
@@ -47,12 +49,20 @@ impl AppState {
         }
         crate::demo::arrange_window(app);
         let demo = crate::demo::setup()?;
-        Self::with(
+        let state = Self::with(
             demo.paths,
             demo.accounts,
             demo.connector,
             session_passwords(app),
-        )
+            demo.crypto,
+        )?;
+        for (address, fingerprint) in demo.pins {
+            // Only the key-changed example is missing without it.
+            let _ = tauri::async_runtime::block_on(
+                state.engine.pin_recipient_key(&address, &fingerprint),
+            );
+        }
+        Ok(state)
     }
 
     fn with(
@@ -60,13 +70,17 @@ impl AppState {
         accounts: Vec<hermod_engine::AccountConfig>,
         connector: AppConnector,
         passwords: Arc<SessionPasswords>,
+        crypto: Option<GpgBackend>,
     ) -> Result<Self, hermod_engine::Error> {
-        let engine = Engine::open(
+        let mut engine = Engine::open(
             &paths.data_dir,
             accounts,
             connector,
             EngineSettings::default(),
         )?;
+        if let Some(backend) = crypto {
+            engine = engine.with_crypto(backend);
+        }
         Ok(Self {
             engine,
             passwords,

@@ -45,6 +45,7 @@ fn account() -> AccountConfig {
             },
             username: required("HERMOD_IT_IMAP_USER"),
         },
+        openpgp: hermod_engine::OpenPgpSettings::default(),
         smtp: env::var("HERMOD_IT_SMTP_HOST").ok().map(|host| SmtpServer {
             host,
             port: required("HERMOD_IT_SMTP_PORT")
@@ -152,7 +153,10 @@ async fn sends_and_keeps_a_copy_in_sent() {
         html_alternative: true,
         ..hermod_mime::Draft::default()
     };
-    engine.send(&account.id, draft, None).await.unwrap();
+    engine
+        .send(&account.id, draft, hermod_engine::SendOptions::default())
+        .await
+        .unwrap();
     engine.sync(&account.id).await.unwrap();
     assert_eq!(engine.pending_operations(&account.id).await.unwrap(), 0);
     let hits = engine.search(&subject, 10).await.unwrap();

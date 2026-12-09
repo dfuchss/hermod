@@ -5,6 +5,7 @@ use crate::api;
 use crate::dialog::Modal;
 use crate::format;
 use crate::links::{self, Segment};
+use crate::security::SecurityStatus;
 use crate::sidebar::{LOGO, mailbox_icon};
 use crate::state::Ui;
 use crate::tree::mailbox_tree;
@@ -142,19 +143,7 @@ fn Message(message: DisplayMessage) -> impl IntoView {
                         {recipients("Cc", message.cc)}
                     </div>
                 </div>
-                {message
-                    .encrypted
-                    .then(|| {
-                        view! {
-                            <div class="banner" role="note">
-                                <Icon icon=icondata::LuLock />
-                                <div>
-                                    <strong>"This message is encrypted"</strong>
-                                    <p>"Hermod cannot decrypt messages yet; open it in another client for now."</p>
-                                </div>
-                            </div>
-                        }
-                    })}
+                <SecurityStatus security=message.security />
                 <Attachments attachments=message.attachments />
                 <MessageBody text=message.body_text html=message.sanitized_html />
             </article>

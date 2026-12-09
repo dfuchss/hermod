@@ -204,6 +204,7 @@ fn add_account(
     config.add_account(AccountConfig {
         id: id.clone(),
         imap,
+        openpgp: hermod_engine::OpenPgpSettings::default(),
         smtp: None,
         sender: None,
     })?;

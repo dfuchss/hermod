@@ -2,7 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 
+mod crypto;
 mod mail;
+
+pub use crypto::{
+    EncryptionSummary, FoundKey, MessageSecurity, RecipientKey, RecipientKeyState,
+    RecipientKeyStatus, SenderCrypto, SignatureLevel, SignatureSummary,
+};
 
 pub use mail::{
     AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, DisplayMessage, DraftAttachment,

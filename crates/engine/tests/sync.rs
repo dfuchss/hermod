@@ -26,6 +26,7 @@ fn account() -> AccountConfig {
             security: ConnectionSecurity::Tls,
             username: "me@example.org".to_owned(),
         },
+        openpgp: hermod_engine::OpenPgpSettings::default(),
         smtp: None,
         sender: None,
     }

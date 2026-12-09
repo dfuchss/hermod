@@ -9,8 +9,8 @@
 use crate::mail::{self, CommandResult, Page, account_id};
 use crate::state::AppState;
 use hermod_protocol::{
-    AccountSummary, AddedAccount, AppInfo, ComposeDraft, DisplayMessage, FailedMail,
-    MailboxSummary, MessageSummary, NewAccount, ReplyKind,
+    AccountSummary, AddedAccount, AppInfo, ComposeDraft, DisplayMessage, FailedMail, FoundKey,
+    MailboxSummary, MessageSummary, NewAccount, RecipientKeyStatus, ReplyKind, SenderCrypto,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -114,6 +114,53 @@ pub(crate) async fn send_message(
     draft: ComposeDraft,
 ) -> CommandResult<()> {
     mail::send(&state.engine, draft).await
+}
+
+/// The sending account's own key and its signing and encryption defaults.
+#[tauri::command]
+pub(crate) async fn sender_crypto(
+    state: State<'_, AppState>,
+    account: String,
+) -> CommandResult<SenderCrypto> {
+    mail::sender_crypto(&state.engine, &account).await
+}
+
+/// The encryption key of every recipient in the address lists (To, Cc, Bcc as typed).
+#[tauri::command]
+pub(crate) async fn recipient_keys(
+    state: State<'_, AppState>,
+    addresses: Vec<String>,
+) -> CommandResult<Vec<RecipientKeyStatus>> {
+    mail::recipient_keys(&state.engine, &addresses).await
+}
+
+/// Uses this key for the address from now on (the user confirmed or chose it).
+#[tauri::command]
+pub(crate) async fn pin_recipient_key(
+    state: State<'_, AppState>,
+    address: String,
+    fingerprint: String,
+) -> CommandResult<()> {
+    mail::pin_recipient_key(&state.engine, &address, &fingerprint).await
+}
+
+/// Looks up keys for the address on the network; nothing is imported yet.
+#[tauri::command]
+pub(crate) async fn locate_recipient_key(
+    state: State<'_, AppState>,
+    address: String,
+) -> CommandResult<Vec<FoundKey>> {
+    mail::locate_recipient_key(&state.engine, &address).await
+}
+
+/// Imports a key found by `locate_recipient_key` after the user confirmed it, and pins it.
+#[tauri::command]
+pub(crate) async fn import_recipient_key(
+    state: State<'_, AppState>,
+    address: String,
+    fingerprint: String,
+) -> CommandResult<()> {
+    mail::import_recipient_key(&state.engine, &address, &fingerprint).await
 }
 
 /// Outgoing mail the SMTP server refused, to retry, edit or discard.

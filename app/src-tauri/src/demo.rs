@@ -5,12 +5,15 @@
 //!
 //! Environment (only read in demo mode):
 //! - `HERMOD_DEMO_VIEW`: what the UI shows first: `inbox` (default), `reader`, `html`,
-//!   `compose`, `add-account`, `welcome` (no accounts), or `outbox` (a message the SMTP
-//!   server refused).
+//!   `compose`, `add-account`, `welcome` (no accounts), `outbox` (a message the SMTP
+//!   server refused), the `OpenPGP` states `signed`, `unverified`, `tampered`, `encrypted`, or
+//!   the encrypted draft `compose-encrypted` and its `key-changed` dialog. Signed and
+//!   encrypted demo mail is made with real gpg in a throwaway home (see `demo_pgp`).
 //! - `HERMOD_DEMO_THEME`: `light` (default) or `dark`.
 //! - `HERMOD_DEMO_WINDOW_POSITION`: `x,y` of the window (logical pixels); its size is
 //!   1280×800.
 
+use crate::demo_pgp::DemoGpg;
 use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakeServer, FakeSession};
 use hermod_engine::{
     AccountConfig, AccountId, ConnectionSecurity, Connector, Error, ImapServer, OutgoingMail,
@@ -18,8 +21,7 @@ use hermod_engine::{
 };
 use hermod_imap::SpecialUse;
 use mail_builder::MessageBuilder;
-use mail_builder::headers::content_type::ContentType;
-use mail_builder::mime::{BodyPart, MimePart};
+use mail_builder::mime::MimePart;
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -86,6 +88,10 @@ pub(crate) struct DemoSetup {
     pub paths: Paths,
     pub accounts: Vec<AccountConfig>,
     pub connector: DemoConnector,
+    /// gpg on the demo's own `GnuPG` home; `None` without gpg.
+    pub crypto: Option<hermod_engine::GpgBackend>,
+    /// Recipient keys to pin once the engine runs (address, fingerprint).
+    pub pins: Vec<(String, String)>,
 }
 
 /// Fresh demo directories under the temp directory, a mock keyring, and the seeded servers.
@@ -98,13 +104,14 @@ pub(crate) fn setup() -> Result<DemoSetup, Error> {
         config_file: directory.join("accounts.toml"),
         data_dir: directory.join("data"),
     };
+    let gpg = DemoGpg::create();
     let mut servers = HashMap::new();
     let mut accounts = Vec::new();
     if view() != "welcome" {
         let now = unix_now();
         for account in demo_accounts() {
             let server = FakeServer::new(CONDSTORE_MOVE_UIDPLUS);
-            seed(&server, &account.id, now);
+            seed(&server, &account.id, now, gpg.as_ref());
             servers.insert(account.id.to_string(), server);
             accounts.push(account);
         }
@@ -115,6 +122,12 @@ pub(crate) fn setup() -> Result<DemoSetup, Error> {
         connector: DemoConnector {
             servers: Mutex::new(servers),
         },
+        crypto: gpg.as_ref().and_then(DemoGpg::backend),
+        pins: gpg
+            .and_then(|gpg| gpg.ines_old_key)
+            .map(|old_key| (crate::demo_pgp::INES.to_owned(), old_key))
+            .into_iter()
+            .collect(),
     })
 }
 
@@ -154,6 +167,7 @@ fn demo_accounts() -> Vec<AccountConfig> {
             security: ConnectionSecurity::Tls,
             username: email.to_owned(),
         },
+        openpgp: hermod_engine::OpenPgpSettings::default(),
         smtp: Some(SmtpServer {
             host: format!("smtp.{host}"),
             port: 465,
@@ -198,6 +212,11 @@ enum Kind {
     Plain,
     Newsletter,
     WithAttachments,
+    /// PGP/MIME signed by the sender (green or yellow, depending on the sender's key).
+    Signed,
+    /// Signed, then changed: the signature is broken (red).
+    Tampered,
+    /// Signed by the sender, then encrypted to Robin (RFC 3156, 6.1).
     Encrypted,
 }
 
@@ -206,7 +225,7 @@ const DAY: i64 = 24 * HOUR;
 
 /// Adds the mailboxes of an account and delivers its messages, oldest first (the fake server's
 /// arrival order is the list order).
-fn seed(server: &FakeServer, account: &AccountId, now: i64) {
+fn seed(server: &FakeServer, account: &AccountId, now: i64, gpg: Option<&DemoGpg>) {
     for (name, special_use) in [
         ("Archive", SpecialUse::Archive),
         ("Drafts", SpecialUse::Drafts),
@@ -230,7 +249,7 @@ fn seed(server: &FakeServer, account: &AccountId, now: i64) {
     };
     mails.sort_by_key(|mail| std::cmp::Reverse(mail.minutes_ago));
     for mail in mails {
-        let raw = build(&mail, me, now);
+        let raw = build(&mail, me, now, gpg);
         let uid = server.deliver(mail.mailbox, &raw);
         let mut flags = Vec::new();
         if mail.seen {
@@ -245,7 +264,7 @@ fn seed(server: &FakeServer, account: &AccountId, now: i64) {
     }
 }
 
-fn build(mail: &DemoMail, me: (&str, &str), now: i64) -> Vec<u8> {
+fn build(mail: &DemoMail, me: (&str, &str), now: i64, gpg: Option<&DemoGpg>) -> Vec<u8> {
     let sent_by_me = mail.mailbox == "Sent";
     let (from, to) = if sent_by_me {
         (me, mail.from)
@@ -262,30 +281,44 @@ fn build(mail: &DemoMail, me: (&str, &str), now: i64) -> Vec<u8> {
             mail.minutes_ago,
             mail.subject.len()
         ));
-    let builder = match mail.kind {
-        Kind::Plain => builder.text_body(mail.body),
-        Kind::Newsletter => builder.text_body(mail.body).html_body(NEWSLETTER_HTML),
-        Kind::WithAttachments => builder
+    let protected = gpg.and_then(|gpg| protected_body(gpg, mail, from.1));
+    let builder = match (mail.kind, protected) {
+        (Kind::Signed | Kind::Tampered | Kind::Encrypted, Some(body)) => {
+            builder.body(MimePart::raw(body))
+        }
+        (Kind::Newsletter, _) => builder.text_body(mail.body).html_body(NEWSLETTER_HTML),
+        (Kind::WithAttachments, _) => builder
             .text_body(mail.body)
             .attachment("application/pdf", "Atlas-floor-plan-rev4.pdf", demo_pdf())
             .attachment("image/png", "site-photo-north.png", demo_png()),
-        Kind::Encrypted => builder.body(encrypted_body()),
+        _ => builder.text_body(mail.body),
     };
     builder.write_to_vec().unwrap_or_default()
 }
 
-/// A PGP/MIME envelope (RFC 3156) with a fictional armored payload.
-fn encrypted_body() -> MimePart<'static> {
-    let control = MimePart::new("application/pgp-encrypted", "Version: 1\r\n");
-    let payload = MimePart::new(
-        "application/octet-stream",
-        "-----BEGIN PGP MESSAGE-----\r\n\r\nhQEMA1demoONLYnotREALciphertextAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\r\n=demo\r\n-----END PGP MESSAGE-----\r\n",
-    )
-    .attachment("encrypted.asc");
-    MimePart::new(
-        ContentType::new("multipart/encrypted").attribute("protocol", "application/pgp-encrypted"),
-        BodyPart::Multipart(vec![control, payload]),
-    )
+/// The PGP/MIME body of a signed, tampered or encrypted demo message, made with real gpg.
+fn protected_body(gpg: &DemoGpg, mail: &DemoMail, sender: &str) -> Option<Vec<u8>> {
+    let draft = hermod_mime::Draft {
+        body_markdown: mail.body.to_owned(),
+        ..hermod_mime::Draft::default()
+    };
+    let signable = hermod_mime::signable_body(&draft);
+    let signature = gpg.sign(sender, &signable)?;
+    let signed = hermod_mime::signed_body(&signable, &signature, "pgp-sha256");
+    match mail.kind {
+        Kind::Signed => Some(signed),
+        // A changed time: exactly what a signature must catch.
+        Kind::Tampered => Some(
+            String::from_utf8(signed)
+                .ok()?
+                .replacen("07:00", "05:00", 1)
+                .into_bytes(),
+        ),
+        Kind::Encrypted => Some(hermod_mime::encrypted_body(
+            &gpg.encrypt(crate::demo_pgp::ROBIN[0], &signed)?,
+        )),
+        _ => None,
+    }
 }
 
 /// Bytes that only need a plausible size for the attachment chips.
@@ -335,7 +368,7 @@ macro_rules! mail {
 
 #[expect(clippy::too_many_lines, reason = "a list of demo messages")]
 fn work_mails() -> Vec<DemoMail> {
-    use Kind::{Encrypted, Plain, WithAttachments};
+    use Kind::{Encrypted, Plain, Signed, Tampered, WithAttachments};
     vec![
         mail!(
             "INBOX",
@@ -354,7 +387,7 @@ fn work_mails() -> Vec<DemoMail> {
             52,
             false,
             false,
-            Plain,
+            Signed,
             "Robin,\n\nthe numbers for level 3 look fine with the lighter slab. I would still like a second pair of eyes on the cantilever over the entrance; the deflection is close to the limit.\n\nCan we take 20 minutes after stand-up tomorrow?\n\nTobias"
         ),
         mail!(
@@ -374,7 +407,7 @@ fn work_mails() -> Vec<DemoMail> {
             3 * HOUR + 40,
             true,
             false,
-            Plain,
+            Tampered,
             "Hello all,\n\nthe file servers and the VPN will be unavailable on Saturday between 07:00 and 09:00 for scheduled maintenance. Please save your work and disconnect before then.\n\nNo action is needed otherwise.\n\nLarkspur IT"
         ),
         mail!(
@@ -415,7 +448,17 @@ fn work_mails() -> Vec<DemoMail> {
             false,
             false,
             Encrypted,
-            ""
+            "Hi Robin,\n\nhere are our figures for the Harbor tender, as agreed only for you and Mara:\n\n| Lot | Offer | Margin |\n|---|---|---|\n| Facade | 412,000 | 9 % |\n| Roof | 188,500 | 11 % |\n\nPlease do not forward this mail; the tender closes on the 18th.\n\nGrace"
+        ),
+        mail!(
+            "INBOX",
+            ("Mara Lindqvist", "mara@larkspur.example"),
+            "Atlas: site meeting moved to Friday",
+            31,
+            false,
+            false,
+            Signed,
+            "Hi Robin,\n\nthe site meeting for Atlas moves to Friday, 10:00, at the north entrance. Tobias joins for the structural walk-through; please bring the revised stair section.\n\nMara"
         ),
         mail!(
             "INBOX",

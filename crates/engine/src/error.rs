@@ -54,6 +54,23 @@ pub enum Error {
     UnknownFailedMail(i64),
     #[error("{0:?} is not a flag Hermod can set")]
     InvalidFlag(String),
+    #[error("encrypted mail cannot be edited; send it again unchanged or discard it")]
+    EncryptedFailedMail,
+    #[error("OpenPGP: {0}")]
+    Crypto(#[from] hermod_gpg::GpgError),
+    #[error("GnuPG (gpg) was not found; install it to sign and encrypt mail")]
+    NoCrypto,
+    #[error("{0}")]
+    OwnKey(String),
+    #[error("encryption keys need your attention: {0}")]
+    RecipientKeys(String),
+    #[error("{fingerprint} is not a usable key for {address}")]
+    UnusableKey {
+        address: String,
+        fingerprint: String,
+    },
+    #[error("look up the key for {0} again; it is no longer known")]
+    UnknownFoundKey(String),
     #[error("a queued change cannot be read: {0}")]
     BadQueueEntry(#[from] serde_json::Error),
 }

@@ -34,6 +34,10 @@ pub(crate) async fn open_view(ui: Ui) {
             });
         }
         "add-account" => ui.adding_account.set(true),
+        "signed" | "unverified" | "tampered" | "encrypted" => {
+            open_subject(ui, security_example(&view)).await;
+        }
+        "compose-encrypted" | "key-changed" => compose_encrypted(ui, view == "key-changed").await,
         "outbox" => {
             wait_for_messages(ui).await;
             select_first(ui).await;
@@ -73,6 +77,62 @@ const COMPOSE_TEXT: &str = "Hi Mara,\n\nthanks for revision 4, the stair core wo
     two metres east. I checked the fire escape widths against the new layout:\n\n\
     - **North stair:** 1.20 m, fine\n- **East stair:** 1.10 m, needs 10 cm more\n\n\
     I will send Tobias the numbers this afternoon.\n\nBest,\nRobin";
+
+/// Opens an encrypted draft to recipients with every key state; `review_changed` opens the
+/// dialog for the changed key.
+async fn compose_encrypted(ui: Ui, review_changed: bool) {
+    wait_for_messages(ui).await;
+    ui.compose_new();
+    ui.compose.update(|draft| {
+        if let Some(draft) = draft {
+            *draft = ComposeDraft {
+                to: "Mara Lindqvist <mara@larkspur.example>, Tobias Okafor <tobias@larkspur.example>"
+                    .to_owned(),
+                cc: "Ines Moreau <ines.moreau@ferrowpike.example>".to_owned(),
+                bcc: "teo.marsh@ferrowpike.example, sam@harbor.example".to_owned(),
+                subject: "Harbor tender: our final figures".to_owned(),
+                body_markdown: COMPOSE_TEXT.to_owned(),
+                sign: true,
+                encrypt: true,
+                ..draft.clone()
+            };
+        }
+    });
+    if review_changed {
+        TimeoutFuture::new(1500).await;
+        click(".key-row.changed .key-action");
+    }
+}
+
+/// The subject of the demo message that shows a signature or encryption state.
+fn security_example(view: &str) -> &'static str {
+    match view {
+        "signed" => "Atlas: site meeting moved to Friday",
+        "unverified" => "Re: Load calculations for level 3",
+        "tampered" => "Scheduled maintenance this Saturday",
+        _ => "Encrypted: tender figures",
+    }
+}
+
+/// Opens the Work INBOX message whose subject starts with `subject`.
+async fn open_subject(ui: Ui, subject: &str) {
+    wait_for_messages(ui).await;
+    let Ok(messages) = api::list_messages("Work", "INBOX", 0, 100).await else {
+        return;
+    };
+    let found = messages.into_iter().find(|message| {
+        message
+            .subject
+            .as_deref()
+            .is_some_and(|text| text.starts_with(subject))
+    });
+    if let Some(message) = found {
+        TimeoutFuture::new(400).await;
+        ui.message.set(Some(message.id));
+        TimeoutFuture::new(600).await;
+        click(".security-chip[aria-expanded]");
+    }
+}
 
 /// Waits until a mailbox with messages is open (the first sync filled the store).
 async fn wait_for_messages(ui: Ui) {

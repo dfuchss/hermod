@@ -5,6 +5,7 @@
 use crate::api;
 use crate::dialog::Modal;
 use crate::format;
+use crate::protection::{Protection, ProtectionToggles, RecipientKeys};
 use crate::state::Ui;
 use hermod_protocol::{ComposeDraft, DraftAttachment};
 use leptos::html;
@@ -41,6 +42,16 @@ fn ComposeForm(draft: ComposeDraft) -> impl IntoView {
         draft.original,
         draft.replaces_failed,
     ));
+    let protection = Protection::new(draft.sign, draft.encrypt);
+    // New messages follow the account's defaults; replies and edits keep what they have.
+    let fresh = draft.original.is_none() && draft.replaces_failed.is_none();
+    Effect::new(move |previous: Option<()>| {
+        protection.load_sender(account.get(), fresh && previous.is_none());
+    });
+    protection
+        .watch_keys(move || vec![to.get_untracked(), cc.get_untracked(), bcc.get_untracked()]);
+    let has_bcc = Signal::derive(move || !bcc.get().trim().is_empty());
+    let addresses_changed = move |_| protection.refresh_keys();
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let submit = move |event: leptos::ev::SubmitEvent| {
@@ -59,6 +70,8 @@ fn ComposeForm(draft: ComposeDraft) -> impl IntoView {
             attachments: attachments.get_untracked(),
             original,
             replaces_failed,
+            sign: protection.sign.get_untracked(),
+            encrypt: protection.encrypt.get_untracked(),
         };
         busy.set(true);
         leptos::task::spawn_local(async move {
@@ -109,6 +122,7 @@ fn ComposeForm(draft: ComposeDraft) -> impl IntoView {
                     autofocus
                     placeholder="Ann <ann@example.org>, bob@example.org"
                     bind:value=to
+                    on:change=addresses_changed
                 />
                 <Show when=move || !show_copies.get()>
                     <button type="button" class="ghost cc-toggle" on:click=move |_| show_copies.set(true)>
@@ -117,8 +131,14 @@ fn ComposeForm(draft: ComposeDraft) -> impl IntoView {
                 </Show>
             </div>
             <Show when=move || show_copies.get()>
-                <label class="compose-field"><span>"Cc"</span><input bind:value=cc /></label>
-                <label class="compose-field"><span>"Bcc"</span><input bind:value=bcc /></label>
+                <label class="compose-field">
+                    <span>"Cc"</span>
+                    <input bind:value=cc on:change=addresses_changed />
+                </label>
+                <label class="compose-field">
+                    <span>"Bcc"</span>
+                    <input bind:value=bcc on:change=addresses_changed />
+                </label>
             </Show>
             <label class="compose-field">
                 <span>"Subject"</span>
@@ -133,6 +153,7 @@ fn ComposeForm(draft: ComposeDraft) -> impl IntoView {
                 bind:value=body
             ></textarea>
             <AttachmentList attachments />
+            <RecipientKeys protection has_bcc />
             {move || {
                 error
                     .get()
@@ -161,9 +182,18 @@ fn ComposeForm(draft: ComposeDraft) -> impl IntoView {
                     <input type="checkbox" bind:checked=html_alternative />
                     "Also send as HTML"
                 </label>
+                <span class="toolbar-divider"></span>
+                <ProtectionToggles protection />
                 <span class="spacer"></span>
-                <span class="markdown-hint">"Markdown"</span>
-                <button type="submit" class="primary" disabled=busy>
+                {move || match protection.blocked() {
+                    Some(reason) => view! { <span class="send-hint">{reason}</span> }.into_any(),
+                    None => view! { <span class="markdown-hint">"Markdown"</span> }.into_any(),
+                }}
+                <button
+                    type="submit"
+                    class="primary"
+                    disabled=move || busy.get() || protection.blocked().is_some()
+                >
                     <Icon icon=icondata::LuSend />
                     {move || if busy.get() { "Sending…" } else { "Send" }}
                 </button>

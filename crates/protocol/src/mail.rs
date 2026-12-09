@@ -106,8 +106,8 @@ pub struct DisplayMessage {
     /// Sanitised HTML for a sandboxed iframe, if the message has an HTML body.
     pub sanitized_html: Option<String>,
     pub attachments: Vec<AttachmentSummary>,
-    /// The body is encrypted and not readable yet.
-    pub encrypted: bool,
+    /// Signature and encryption of the message.
+    pub security: crate::MessageSecurity,
 }
 
 /// What a new draft is based on.
@@ -159,6 +159,12 @@ pub struct ComposeDraft {
     /// discards it, so it cannot also be retried.
     #[serde(default)]
     pub replaces_failed: Option<i64>,
+    /// Sign with the account's `OpenPGP` key (PGP/MIME).
+    #[serde(default)]
+    pub sign: bool,
+    /// Encrypt to every recipient and the sender (PGP/MIME).
+    #[serde(default)]
+    pub encrypt: bool,
 }
 
 /// The message a reply or forward is based on.

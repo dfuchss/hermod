@@ -2304,6 +2304,7 @@ dependencies = [
  "dirs",
  "hermod-core",
  "hermod-engine",
+ "hermod-gpg",
  "hermod-imap",
  "hermod-mime",
  "hermod-protocol",

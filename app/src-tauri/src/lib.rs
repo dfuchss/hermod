@@ -4,6 +4,8 @@
 mod commands;
 #[cfg(feature = "demo")]
 mod demo;
+#[cfg(feature = "demo")]
+mod demo_pgp;
 mod events;
 mod links;
 mod mail;
@@ -49,6 +51,11 @@ pub fn run() {
             commands::reply_draft,
             commands::send_message,
             commands::failed_mail,
+            commands::sender_crypto,
+            commands::recipient_keys,
+            commands::pin_recipient_key,
+            commands::locate_recipient_key,
+            commands::import_recipient_key,
             commands::retry_failed_mail,
             commands::discard_failed_mail,
             commands::failed_mail_draft,
@@ -63,6 +70,8 @@ pub fn run() {
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 shut_down_engine(app);
+                #[cfg(feature = "demo")]
+                demo_pgp::shut_down();
             }
         });
 }

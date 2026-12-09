@@ -18,6 +18,7 @@ it = []
 [dependencies]
 dirs.workspace = true
 hermod-core.workspace = true
+hermod-gpg.workspace = true
 hermod-imap.workspace = true
 hermod-mime.workspace = true
 hermod-protocol.workspace = true

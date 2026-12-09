@@ -2,8 +2,8 @@
 
 use crate::tauri::call;
 use hermod_protocol::{
-    AccountSummary, AddedAccount, AppInfo, ComposeDraft, DisplayMessage, FailedMail,
-    MailboxSummary, MessageSummary, NewAccount, ReplyKind,
+    AccountSummary, AddedAccount, AppInfo, ComposeDraft, DisplayMessage, FailedMail, FoundKey,
+    MailboxSummary, MessageSummary, NewAccount, RecipientKeyStatus, ReplyKind, SenderCrypto,
 };
 use serde::Serialize;
 
@@ -192,4 +192,61 @@ pub(crate) async fn open_url(url: &str) -> Result<bool, String> {
 /// The view to open first in demo mode (`HERMOD_DEMO_VIEW`); None in the real app.
 pub(crate) async fn demo_view() -> Result<Option<String>, String> {
     call("demo_view", ()).await
+}
+
+/// The account's own key and its signing and encryption defaults.
+pub(crate) async fn sender_crypto(account: &str) -> Result<SenderCrypto, String> {
+    call("sender_crypto", AccountArgument { account }).await
+}
+
+#[derive(Serialize)]
+struct AddressListsArgument<'a> {
+    addresses: &'a [String],
+}
+
+/// The encryption key of every recipient in the address lists (To, Cc, Bcc as typed).
+pub(crate) async fn recipient_keys(
+    addresses: &[String],
+) -> Result<Vec<RecipientKeyStatus>, String> {
+    call("recipient_keys", AddressListsArgument { addresses }).await
+}
+
+#[derive(Serialize)]
+struct RecipientKeyArguments<'a> {
+    address: &'a str,
+    fingerprint: &'a str,
+}
+
+/// Uses this key for the address from now on.
+pub(crate) async fn pin_recipient_key(address: &str, fingerprint: &str) -> Result<(), String> {
+    call(
+        "pin_recipient_key",
+        RecipientKeyArguments {
+            address,
+            fingerprint,
+        },
+    )
+    .await
+}
+
+#[derive(Serialize)]
+struct AddressArgument<'a> {
+    address: &'a str,
+}
+
+/// Looks up keys for the address on the network (nothing is imported).
+pub(crate) async fn locate_recipient_key(address: &str) -> Result<Vec<FoundKey>, String> {
+    call("locate_recipient_key", AddressArgument { address }).await
+}
+
+/// Imports a key the lookup found and uses it for the address.
+pub(crate) async fn import_recipient_key(address: &str, fingerprint: &str) -> Result<(), String> {
+    call(
+        "import_recipient_key",
+        RecipientKeyArguments {
+            address,
+            fingerprint,
+        },
+    )
+    .await
 }

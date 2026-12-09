@@ -3,20 +3,39 @@
 use crate::actor::{self, ActorContext, ActorHandle, Command};
 use crate::config::AccountConfig;
 use crate::connector::Connector;
+use crate::crypto::Protection;
 use crate::dto;
 use crate::error::Error;
 use crate::operations::{self, FAILED_SEND, Operation, OriginalMark, OutgoingMail};
 use crate::store_handle::StoreHandle;
 use hermod_core::{AccountId, MessageId};
+use hermod_gpg::{GpgBackend, PassphrasePrompt};
 use hermod_mime::{Draft, Mailbox, ReplyKind};
 use hermod_protocol::{
-    AccountSummary, DisplayMessage, EngineEvent, FailedMail, MailboxSummary, MessageSummary,
+    AccountSummary, DisplayMessage, EncryptionSummary, EngineEvent, FailedMail, MailboxSummary,
+    MessageSummary,
 };
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
+
+/// How a draft is sent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SendOptions {
+    /// The message it answers or forwards: marked `\\Answered` or `$Forwarded` once sent.
+    pub original: Option<(MessageId, ReplyKind)>,
+    pub protection: Protection,
+}
+
+/// Refused mail as a draft to edit and send it again.
+pub struct FailedDraft {
+    pub account: AccountId,
+    pub draft: Draft,
+    /// How it was sent (encrypted mail cannot be edited, so never encrypted).
+    pub options: SendOptions,
+}
 
 /// Timing of the background sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,10 +66,14 @@ pub struct Engine<C: Connector> {
     /// Grows with [`Engine::add_account`]; the lock is never held across an `.await`.
     accounts: RwLock<Vec<AccountConfig>>,
     connector: Arc<C>,
-    store: StoreHandle,
+    pub(crate) store: StoreHandle,
     events: broadcast::Sender<EngineEvent>,
     settings: EngineSettings,
     actors: Mutex<HashMap<AccountId, ActorHandle>>,
+    /// gpg for signing, encryption and their checks; `None` if it is not installed.
+    pub(crate) crypto: Option<GpgBackend>,
+    /// Keys found on the network for the user to confirm, by fingerprint (armored).
+    pub(crate) located_keys: std::sync::Mutex<HashMap<String, Vec<u8>>>,
 }
 
 impl<C: Connector> Engine<C> {
@@ -69,7 +92,17 @@ impl<C: Connector> Engine<C> {
             events: broadcast::channel(EVENT_CAPACITY).0,
             settings,
             actors: Mutex::new(HashMap::new()),
+            crypto: None,
+            located_keys: std::sync::Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Uses `backend` (gpg) for `OpenPGP`; without it, mail is neither signed nor encrypted,
+    /// and signatures and encrypted mail are not checked.
+    #[must_use]
+    pub fn with_crypto(mut self, backend: GpgBackend) -> Self {
+        self.crypto = Some(backend);
+        self
     }
 
     /// Receives every event from now on.
@@ -189,7 +222,20 @@ impl<C: Connector> Engine<C> {
     }
 
     /// A message prepared for reading; downloads it again if its stored copy is damaged.
+    /// Signatures are checked; encrypted mail is only decrypted if gpg-agent has the
+    /// passphrase already (no prompt), see [`Self::open_message`].
     pub async fn message(&self, message: MessageId) -> Result<DisplayMessage, Error> {
+        self.open_message(message, PassphrasePrompt::Never).await
+    }
+
+    /// A message prepared for reading, with its signature checked and, if the whole message is
+    /// encrypted (`multipart/encrypted` at the top), decrypted; `prompt` allows gpg to ask for
+    /// the passphrase. The plaintext only lives in the returned value: it is never stored.
+    pub async fn open_message(
+        &self,
+        message: MessageId,
+        prompt: PassphrasePrompt,
+    ) -> Result<DisplayMessage, Error> {
         let raw = self.raw_message(message).await?;
         let state = self
             .store
@@ -209,10 +255,25 @@ impl<C: Connector> Engine<C> {
                 Ok(state)
             })
             .await?;
-        let shown = tokio::task::spawn_blocking(move || hermod_mime::display(&raw))
+        let (security, decrypted) = self.message_security(&raw, prompt).await?;
+        let mut shown = tokio::task::spawn_blocking(move || hermod_mime::display(&raw))
             .await
             .map_err(|error| Error::StoreTask(error.to_string()))?;
-        Ok(dto::display_message(message, state, shown))
+        match decrypted {
+            // Only the decrypted entity is shown: nothing around it (EFAIL).
+            Some(inner) => {
+                shown.body_text = inner.body_text;
+                shown.sanitized_html = inner.sanitized_html;
+                shown.attachments = inner.attachments;
+            }
+            None if matches!(security.encryption, EncryptionSummary::Locked { .. }) => {
+                shown.body_text.clear();
+                shown.sanitized_html = None;
+                shown.attachments.clear();
+            }
+            None => {}
+        }
+        Ok(dto::display_message(message, state, shown, security))
     }
 
     /// A draft answering or forwarding the message, from the account it is in.
@@ -270,13 +331,15 @@ impl<C: Connector> Engine<C> {
     /// online, then the same bytes are appended to Sent. The account's sender is the `From`.
     /// `original` is the message the draft answers or forwards: once sent, it gets
     /// `\\Answered` (reply) or `$Forwarded` (forward, if the server keeps that keyword).
+    /// With `protection`, the mail is signed and/or encrypted (PGP/MIME) now, gpg may ask for
+    /// the passphrase; the queued (and later Sent) bytes are the protected ones.
     pub async fn send(
         &self,
         account: &AccountId,
         draft: Draft,
-        original: Option<(MessageId, ReplyKind)>,
+        options: SendOptions,
     ) -> Result<(), Error> {
-        self.queue_mail(account, draft, original, None).await
+        self.queue_mail(account, draft, options, None).await
     }
 
     /// Like [`Self::send`] for an edit of the refused mail `failed`: queueing it discards the
@@ -286,17 +349,16 @@ impl<C: Connector> Engine<C> {
         failed: i64,
         account: &AccountId,
         draft: Draft,
-        original: Option<(MessageId, ReplyKind)>,
+        options: SendOptions,
     ) -> Result<(), Error> {
-        self.queue_mail(account, draft, original, Some(failed))
-            .await
+        self.queue_mail(account, draft, options, Some(failed)).await
     }
 
     async fn queue_mail(
         &self,
         account: &AccountId,
         mut draft: Draft,
-        original: Option<(MessageId, ReplyKind)>,
+        options: SendOptions,
         replaces_failed: Option<i64>,
     ) -> Result<(), Error> {
         let config = self.account(account)?;
@@ -307,7 +369,14 @@ impl<C: Connector> Engine<C> {
             name: sender.name.clone(),
             email: sender.email.clone(),
         });
-        let composed = hermod_mime::compose(&draft)?;
+        // Checked before anything is signed, so gpg is not asked in vain.
+        let mut composed = hermod_mime::compose(&draft)?;
+        if options.protection.sign || options.protection.encrypt {
+            let body = self
+                .protected_body(&config, &draft, options.protection)
+                .await?;
+            composed = hermod_mime::compose_with_body(&draft, &body)?;
+        }
         // An address the SMTP server could never take is refused here, before it is queued.
         hermod_smtp::envelope(&composed.envelope_from, &composed.recipients)
             .map_err(|error| Error::InvalidAddress(error.to_string()))?;
@@ -321,7 +390,9 @@ impl<C: Connector> Engine<C> {
                 recipients: composed.recipients,
                 raw,
             },
-            original: original.map(|(message, kind)| OriginalMark::new(message, kind)),
+            original: options
+                .original
+                .map(|(message, kind)| OriginalMark::new(message, kind)),
         };
         let queue_account = account.clone();
         self.store
@@ -406,14 +477,26 @@ impl<C: Connector> Engine<C> {
 
     /// The draft refused mail was built from, to edit and send it again: its account, the
     /// draft and the message it answers or forwards.
-    pub async fn failed_mail_draft(
-        &self,
-        id: i64,
-    ) -> Result<(AccountId, Draft, Option<(MessageId, ReplyKind)>), Error> {
+    /// Encrypted mail cannot be edited (its text is only in the ciphertext); retry or discard it.
+    pub async fn failed_mail_draft(&self, id: i64) -> Result<FailedDraft, Error> {
         let (account, mail, original) = self.failed(id).await?;
+        let structure = hermod_mime::pgp_structure(mail.raw.as_bytes());
+        if structure.encrypted.is_some() {
+            return Err(Error::EncryptedFailedMail);
+        }
         let draft = hermod_mime::draft_of_sent(mail.raw.as_bytes(), &mail.recipients);
         let original = original.map(|original| (original.message, original.kind()));
-        Ok((account, draft, original))
+        Ok(FailedDraft {
+            account,
+            draft,
+            options: SendOptions {
+                original,
+                protection: Protection {
+                    sign: structure.signed.is_some(),
+                    encrypt: false,
+                },
+            },
+        })
     }
 
     /// The account, mail and original of the failed mail `id`.
@@ -494,7 +577,7 @@ impl<C: Connector> Engine<C> {
             .map_err(|_| Error::ActorStopped(account.to_string()))?
     }
 
-    fn account(&self, id: &AccountId) -> Result<AccountConfig, Error> {
+    pub(crate) fn account(&self, id: &AccountId) -> Result<AccountConfig, Error> {
         self.accounts
             .read()
             .unwrap_or_else(PoisonError::into_inner)

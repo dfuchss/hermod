@@ -1,0 +1,583 @@
+//! `OpenPGP` end to end: compose, sign and encrypt, send through the fake server, fetch it back,
+//! verify and decrypt, with real gpg in a throwaway `GNUPGHOME` (never the user's keyring; its
+//! agent is stopped on drop). Skipped when gpg is not installed.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakeConnector, FakeServer};
+use hermod_engine::{
+    AccountConfig, AccountId, ConnectionSecurity, Engine, EngineSettings, Error, GpgBackend,
+    ImapServer, MessageId, OpenPgpSettings, PassphrasePrompt, Protection, SendOptions, Sender,
+    SmtpServer,
+};
+use hermod_imap::SpecialUse;
+use hermod_mime::{Draft, Mailbox};
+use hermod_protocol::{DisplayMessage, EncryptionSummary, RecipientKeyState, SignatureLevel};
+use tempfile::TempDir;
+
+const ME: &str = "alice@example.org";
+const BOB: &str = "bob@example.org";
+const CAROL: &str = "carol@example.org";
+
+/// A temporary `GnuPG` home whose daemons are stopped on drop.
+struct Home {
+    gpg: PathBuf,
+    directory: TempDir,
+}
+
+impl Home {
+    fn new() -> Option<Self> {
+        let gpg = hermod_gpg::find_gpg(None, &hermod_gpg::SystemEnvironment)?;
+        // Short path: gpg-agent's socket path must stay below ~104 bytes on macOS.
+        let directory = tempfile::Builder::new()
+            .prefix("hg")
+            .tempdir_in(if cfg!(unix) {
+                PathBuf::from("/tmp")
+            } else {
+                std::env::temp_dir()
+            })
+            .expect("temporary GnuPG home");
+        Some(Self { gpg, directory })
+    }
+
+    fn backend(&self) -> GpgBackend {
+        GpgBackend::discover(Some(&self.gpg), Some(self.directory.path().to_path_buf()))
+            .expect("gpg backend")
+    }
+
+    fn gpg(&self, arguments: &[&str], input: &[u8]) -> Vec<u8> {
+        let mut child = Command::new(&self.gpg)
+            .arg("--homedir")
+            .arg(self.directory.path())
+            .args(["--batch", "--no-tty", "--yes"])
+            .args(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("gpg runs");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(input)
+            .expect("write stdin");
+        let output = child.wait_with_output().expect("gpg finishes");
+        assert!(
+            output.status.success(),
+            "gpg {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    }
+
+    /// Generates a key without passphrase; returns its fingerprint.
+    fn generate(&self, user_id: &str) -> String {
+        let status = self.gpg(
+            &[
+                "--status-fd",
+                "1",
+                "--passphrase",
+                "",
+                "--pinentry-mode",
+                "loopback",
+                "--quick-gen-key",
+                user_id,
+                "default",
+                "default",
+                "never",
+            ],
+            b"",
+        );
+        String::from_utf8(status)
+            .expect("UTF-8 status")
+            .lines()
+            .find_map(|line| line.strip_prefix("[GNUPG:] KEY_CREATED "))
+            .and_then(|rest| rest.split_whitespace().nth(1))
+            .expect("KEY_CREATED")
+            .to_owned()
+    }
+
+    /// A key made in another home and imported here: unverified in this keyring.
+    fn import_foreign_key(&self, user_id: &str) -> String {
+        let other = Self::new().expect("gpg");
+        let fingerprint = other.generate(user_id);
+        let public = other.gpg(&["--armor", "--export", &fingerprint], b"");
+        self.gpg(&["--import"], &public);
+        fingerprint
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = Command::new(self.gpg.with_file_name("gpgconf"))
+            .arg("--homedir")
+            .arg(self.directory.path())
+            .args(["--kill", "all"])
+            .status();
+    }
+}
+
+fn account_id() -> AccountId {
+    AccountId::new("work").expect("valid account id")
+}
+
+fn account() -> AccountConfig {
+    AccountConfig {
+        id: account_id(),
+        imap: ImapServer {
+            host: "imap.example.org".to_owned(),
+            port: 993,
+            security: ConnectionSecurity::Tls,
+            username: ME.to_owned(),
+        },
+        smtp: Some(SmtpServer {
+            host: "smtp.example.org".to_owned(),
+            port: 587,
+            security: ConnectionSecurity::StartTls,
+            username: ME.to_owned(),
+        }),
+        sender: Some(Sender {
+            name: Some("Alice".to_owned()),
+            email: ME.to_owned(),
+        }),
+        openpgp: OpenPgpSettings::default(),
+    }
+}
+
+struct Setup {
+    directory: TempDir,
+    server: FakeServer,
+    engine: Engine<FakeConnector>,
+    home: Home,
+}
+
+impl Setup {
+    /// `None` (test skipped) without gpg. Alice (the account) has a key.
+    async fn new() -> Option<Self> {
+        let home = Home::new()?;
+        home.generate(&format!("Alice <{ME}>"));
+        let directory = TempDir::new().expect("temp dir");
+        let server = FakeServer::new(CONDSTORE_MOVE_UIDPLUS);
+        server.add_special_mailbox("Sent", SpecialUse::Sent);
+        let engine = Engine::open(
+            directory.path(),
+            vec![account()],
+            FakeConnector(server.clone()),
+            EngineSettings::default(),
+        )
+        .expect("open engine")
+        .with_crypto(home.backend());
+        engine.sync(&account_id()).await.expect("first sync");
+        Some(Self {
+            directory,
+            server,
+            engine,
+            home,
+        })
+    }
+
+    async fn send(&self, draft: Draft, protection: Protection) -> Result<(), Error> {
+        let options = SendOptions {
+            original: None,
+            protection,
+        };
+        self.engine.send(&account_id(), draft, options).await?;
+        self.engine.sync(&account_id()).await.expect("sync");
+        Ok(())
+    }
+
+    fn last_sent(&self) -> String {
+        self.server
+            .sent_mail()
+            .last()
+            .expect("sent mail")
+            .raw
+            .clone()
+    }
+
+    /// Delivers `raw` to INBOX and opens it as the reader does.
+    async fn receive(&self, raw: &[u8]) -> DisplayMessage {
+        let uid = self.server.deliver("INBOX", raw);
+        self.engine.sync(&account_id()).await.expect("sync");
+        let id = self
+            .engine
+            .messages(&account_id(), "INBOX", 0, 100)
+            .await
+            .expect("list")
+            .into_iter()
+            .map(|message| MessageId(message.id))
+            .max_by_key(|id| id.0)
+            .expect("delivered message");
+        let _ = uid;
+        self.engine
+            .open_message(id, PassphrasePrompt::Never)
+            .await
+            .expect("open message")
+    }
+
+    /// Whether any file of the data directory (index, WAL, blobs) contains `marker`.
+    fn on_disk(&self, marker: &str) -> bool {
+        files(self.directory.path()).into_iter().any(|file| {
+            std::fs::read(&file).is_ok_and(|bytes| {
+                bytes
+                    .windows(marker.len())
+                    .any(|window| window == marker.as_bytes())
+            })
+        })
+    }
+}
+
+fn files(directory: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(directory).expect("read dir").flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
+
+fn draft(to: &[&str], bcc: &[&str], body: &str) -> Draft {
+    let mailboxes = |addresses: &[&str]| -> Vec<Mailbox> {
+        addresses
+            .iter()
+            .map(|address| Mailbox {
+                name: None,
+                email: (*address).to_owned(),
+            })
+            .collect()
+    };
+    Draft {
+        to: mailboxes(to),
+        bcc: mailboxes(bcc),
+        subject: "Quarterly numbers".to_owned(),
+        body_markdown: body.to_owned(),
+        ..Draft::default()
+    }
+}
+
+const SIGN: Protection = Protection {
+    sign: true,
+    encrypt: false,
+};
+const SIGN_AND_ENCRYPT: Protection = Protection {
+    sign: true,
+    encrypt: true,
+};
+
+#[tokio::test]
+async fn signed_and_encrypted_mail_round_trips_and_its_plaintext_stays_off_disk() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup.home.generate(&format!("Bob <{BOB}>"));
+    let marker = "ROUNDTRIP-PLAINTEXT-MARKER";
+    let body = format!("Hi Bob,\n\n{marker}\nFrom here on it is secret.\n");
+    setup
+        .send(draft(&[BOB], &[], &body), SIGN_AND_ENCRYPT)
+        .await
+        .expect("send");
+
+    let sent = setup.last_sent();
+    assert!(sent.contains("multipart/encrypted"), "{sent}");
+    assert!(!sent.contains(marker));
+    // The Sent copy is the encrypted message, byte for byte.
+    let sent_uid = setup.server.uids("Sent")[0];
+    assert_eq!(
+        setup.server.raw("Sent", sent_uid).expect("Sent copy"),
+        sent.as_bytes()
+    );
+
+    let shown = setup.receive(sent.as_bytes()).await;
+    assert_eq!(shown.security.encryption, EncryptionSummary::Decrypted);
+    let signature = shown.security.signature.expect("signature");
+    assert_eq!(
+        signature.level,
+        SignatureLevel::Verified,
+        "{}",
+        signature.reason
+    );
+    assert!(shown.body_text.contains(marker), "{}", shown.body_text);
+    assert!(shown.body_text.contains("From here on"));
+
+    // Decrypted only for the view: not in the index, the database or the blobs.
+    assert_eq!(setup.engine.search(marker, 10).await.expect("search"), []);
+    assert!(!setup.on_disk(marker));
+    // Bob's key is pinned now that it was used.
+    let keys = setup
+        .engine
+        .recipient_keys(&[BOB.to_owned()])
+        .await
+        .expect("keys");
+    assert!(matches!(keys[0].state, RecipientKeyState::Ready { .. }));
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_signed_mail_is_green_and_a_changed_body_is_red() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup
+        .send(draft(&[BOB], &[], "The meeting is at 10:00.\n"), SIGN)
+        .await
+        .expect("send");
+    let sent = setup.last_sent();
+    assert!(sent.contains("multipart/signed"), "{sent}");
+
+    let shown = setup.receive(sent.as_bytes()).await;
+    let signature = shown.security.signature.expect("signature");
+    assert_eq!(
+        signature.level,
+        SignatureLevel::Verified,
+        "{}",
+        signature.reason
+    );
+    assert_eq!(shown.security.encryption, EncryptionSummary::None);
+    assert!(signature.signer.expect("signer").contains(ME));
+
+    let tampered = sent.replace("10:00", "11:00");
+    let shown = setup.receive(tampered.as_bytes()).await;
+    let signature = shown.security.signature.expect("signature");
+    assert_eq!(
+        signature.level,
+        SignatureLevel::Invalid,
+        "{}",
+        signature.reason
+    );
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_signature_by_someone_else_than_the_sender_is_yellow() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup
+        .send(draft(&[BOB], &[], "Signed by Alice.\n"), SIGN)
+        .await
+        .expect("send");
+    let sent = setup.last_sent();
+    let (headers, body) = sent.split_once("\r\n\r\n").expect("header block");
+    let forged = format!(
+        "{}\r\n\r\n{body}",
+        headers.replace(&format!("<{ME}>"), "<mallory@example.org>")
+    );
+    let shown = setup.receive(forged.as_bytes()).await;
+    let signature = shown.security.signature.expect("signature");
+    assert_eq!(signature.level, SignatureLevel::Warning);
+    assert!(signature.reason.contains("sender"), "{}", signature.reason);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_changed_recipient_key_blocks_sending_until_confirmed() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let old = setup.home.import_foreign_key(&format!("Bob <{BOB}>"));
+    setup
+        .engine
+        .pin_recipient_key(BOB, &old)
+        .await
+        .expect("pin old key");
+    let new = setup.home.import_foreign_key(&format!("Bob <{BOB}>"));
+    // Alice verifies the new key: it is now the clear choice, but not the pinned one.
+    setup.home.gpg(&["--quick-lsign-key", &new], b"");
+
+    let blocked = setup
+        .send(draft(&[BOB], &[], "hello"), SIGN_AND_ENCRYPT)
+        .await;
+    assert!(
+        matches!(blocked, Err(Error::RecipientKeys(_))),
+        "{blocked:?}"
+    );
+    assert_eq!(setup.server.sent_mail().len(), 0);
+    let keys = setup
+        .engine
+        .recipient_keys(&[BOB.to_owned()])
+        .await
+        .expect("keys");
+    let RecipientKeyState::Changed {
+        pinned,
+        pinned_still_usable,
+        candidate,
+    } = &keys[0].state
+    else {
+        panic!("not a key change: {keys:?}");
+    };
+    assert_eq!(pinned, &old);
+    assert!(pinned_still_usable);
+    assert_eq!(candidate.fingerprint, new);
+    assert!(candidate.verified);
+
+    setup
+        .engine
+        .pin_recipient_key(BOB, &new)
+        .await
+        .expect("confirm");
+    setup
+        .send(draft(&[BOB], &[], "hello"), SIGN_AND_ENCRYPT)
+        .await
+        .expect("send after confirming");
+    assert_eq!(setup.server.sent_mail().len(), 1);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn ambiguous_recipient_keys_block_sending_until_one_is_chosen() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let first = setup.home.import_foreign_key(&format!("Carol <{CAROL}>"));
+    setup
+        .home
+        .import_foreign_key(&format!("Carol (laptop) <{CAROL}>"));
+
+    let blocked = setup
+        .send(draft(&[CAROL], &[], "hello"), SIGN_AND_ENCRYPT)
+        .await;
+    assert!(
+        matches!(blocked, Err(Error::RecipientKeys(_))),
+        "{blocked:?}"
+    );
+    let keys = setup
+        .engine
+        .recipient_keys(&[CAROL.to_owned()])
+        .await
+        .expect("keys");
+    let RecipientKeyState::Ambiguous { candidates } = &keys[0].state else {
+        panic!("not ambiguous: {keys:?}");
+    };
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates.iter().all(|candidate| !candidate.verified));
+    // A fingerprint that is not one of Carol's keys cannot be pinned.
+    let alice_or_stranger = setup.home.import_foreign_key("Dave <dave@example.org>");
+    assert!(
+        setup
+            .engine
+            .pin_recipient_key(CAROL, &alice_or_stranger)
+            .await
+            .is_err()
+    );
+
+    setup
+        .engine
+        .pin_recipient_key(CAROL, &first)
+        .await
+        .expect("choose");
+    setup
+        .send(draft(&[CAROL], &[], "hello"), SIGN_AND_ENCRYPT)
+        .await
+        .expect("send after choosing");
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn bcc_recipients_are_encrypted_to_without_their_key_id() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup.home.generate(&format!("Bob <{BOB}>"));
+    let carol = setup.home.generate(&format!("Carol <{CAROL}>"));
+    setup
+        .send(
+            draft(&[BOB], &[CAROL], "for Bob, and Carol in secret"),
+            SIGN_AND_ENCRYPT,
+        )
+        .await
+        .expect("send");
+    let sent = setup.last_sent();
+    let structure = hermod_mime::pgp_structure(sent.as_bytes());
+    let ciphertext = structure.encrypted.expect("encrypted");
+    let packets = String::from_utf8(setup.home.gpg(&["--list-packets"], &ciphertext))
+        .expect("packet listing");
+    let listing = String::from_utf8(
+        setup
+            .home
+            .gpg(&["--with-colons", "--list-keys", &carol], b""),
+    )
+    .expect("listing");
+    for subkey_id in listing
+        .lines()
+        .filter(|line| line.starts_with("sub:"))
+        .filter_map(|line| line.split(':').nth(4))
+    {
+        assert!(
+            !packets.contains(subkey_id),
+            "Carol's key ID is in the message"
+        );
+    }
+    assert!(packets.contains("keyid 0000000000000000"), "{packets}");
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_encrypted_part_inside_other_content_is_not_decrypted() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let ciphertext = setup.home.gpg(
+        &[
+            "--armor",
+            "--trust-model",
+            "always",
+            "--encrypt",
+            "--recipient",
+            ME,
+        ],
+        b"Content-Type: text/plain\r\n\r\nHIDDEN-EFAIL-MARKER\r\n",
+    );
+    let encrypted = String::from_utf8(hermod_mime::encrypted_body(&ciphertext)).expect("ASCII");
+    let message = format!(
+        "From: Mallory <mallory@example.org>\r\nTo: {ME}\r\nSubject: look\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n\
+         --outer\r\nContent-Type: text/plain\r\n\r\nVISIBLE-OUTER-TEXT\r\n\
+         --outer\r\n{encrypted}\r\n--outer--\r\n"
+    );
+    let shown = setup.receive(message.as_bytes()).await;
+    assert_eq!(shown.security.encryption, EncryptionSummary::NotAutomatic);
+    assert!(shown.body_text.contains("VISIBLE-OUTER-TEXT"));
+    assert!(!shown.body_text.contains("HIDDEN-EFAIL-MARKER"));
+    assert!(
+        !shown
+            .sanitized_html
+            .unwrap_or_default()
+            .contains("HIDDEN-EFAIL-MARKER")
+    );
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_message_without_integrity_protection_shows_no_plaintext() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/no-mdc");
+    let key = std::fs::read(fixtures.join("key.asc")).expect("fixture key");
+    setup.home.gpg(&["--import"], &key);
+    let ciphertext = std::fs::read(fixtures.join("message.asc")).expect("fixture message");
+    let encrypted = String::from_utf8(hermod_mime::encrypted_body(&ciphertext)).expect("ASCII");
+    let message = format!(
+        "From: Mallory <mallory@example.org>\r\nTo: nomdc@example.org\r\nSubject: old\r\n\
+         MIME-Version: 1.0\r\n{encrypted}"
+    );
+    let shown = setup.receive(message.as_bytes()).await;
+    let EncryptionSummary::Locked { reason } = &shown.security.encryption else {
+        panic!(
+            "decrypted without integrity protection: {:?}",
+            shown.security
+        );
+    };
+    assert!(reason.contains("integrity"), "{reason}");
+    assert!(!shown.body_text.contains("NOMDC-SECRET-MARKER"));
+    assert_eq!(shown.body_text, "");
+    assert_eq!(shown.attachments.len(), 0);
+    setup.engine.shutdown().await;
+}

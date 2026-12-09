@@ -59,9 +59,7 @@ pub(crate) fn message(
         }
     }
     writeln!(out)?;
-    if message.encrypted {
-        writeln!(out, "[encrypted message; decryption comes later]")?;
-    }
+    write_security(out, &message.security)?;
     writeln!(out, "{}", multi_line(message.body_text.trim_end()))?;
     for attachment in &message.attachments {
         writeln!(
@@ -152,6 +150,40 @@ fn format_date(unix_seconds: i64) -> String {
         || unix_seconds.to_string(),
         |date| date.format("%Y-%m-%d %H:%M").to_string(),
     )
+}
+
+/// The `OpenPGP` verdict as bracketed lines before the body.
+fn write_security(
+    out: &mut dyn Write,
+    security: &hermod_protocol::MessageSecurity,
+) -> std::io::Result<()> {
+    use hermod_protocol::{EncryptionSummary, SignatureLevel};
+    match &security.encryption {
+        EncryptionSummary::None => {}
+        EncryptionSummary::Decrypted => writeln!(out, "[encrypted; decrypted for this view]")?,
+        EncryptionSummary::Locked { reason } => {
+            writeln!(out, "[encrypted; not decrypted: {}]", one_line(reason))?;
+        }
+        EncryptionSummary::NotAutomatic => writeln!(
+            out,
+            "[contains encrypted parts that are not decrypted automatically]"
+        )?,
+    }
+    if let Some(signature) = &security.signature {
+        let level = match signature.level {
+            SignatureLevel::Verified => "verified signature",
+            SignatureLevel::Warning => "signature with a warning",
+            SignatureLevel::Invalid => "INVALID signature",
+        };
+        let signer = signature.signer.as_deref().unwrap_or("unknown signer");
+        writeln!(
+            out,
+            "[{level} by {}: {}]",
+            one_line(signer),
+            one_line(&signature.reason)
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1,0 +1,209 @@
+//! `OpenPGP` for demo mode: throwaway `GnuPG` homes with fictional keys (no passphrases), so the
+//! demo's signed and encrypted messages go through the real verification and decryption, and
+//! the compose window shows every recipient key state. Robin's keyring is one home; the
+//! contacts' keys are made in a second one and only their public keys are imported into
+//! Robin's (keys made in a home count as the owner's own and would all be trusted). The user's
+//! own `GnuPG` home is never used; both homes' agents are stopped when the app quits.
+
+use hermod_engine::GpgBackend;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Short, fixed paths: gpg-agent's socket path must stay below ~104 bytes on macOS.
+const ROBIN_HOME: &str = "/tmp/hermod-demo-gnupg";
+const CONTACTS_HOME: &str = "/tmp/hermod-demo-contacts";
+
+/// The sender's own key (both demo accounts' addresses).
+pub(crate) const ROBIN: [&str; 2] = ["robin@larkspur.example", "robin.vale@fjordmail.example"];
+
+/// Keys Robin verified (signed locally): their signatures are green.
+const VERIFIED: [(&str, &str); 3] = [
+    ("Mara Lindqvist", "mara@larkspur.example"),
+    ("Larkspur IT", "it-desk@larkspur.example"),
+    ("Grace Adeyemi", "grace@northwind-energy.example"),
+];
+/// Keys nobody verified: usable, but flagged.
+const UNVERIFIED: [(&str, &str); 1] = [("Tobias Okafor", "tobias@larkspur.example")];
+/// Ines got a new (verified) key; the old one is pinned, so sending to her needs a
+/// confirmation.
+pub(crate) const INES: &str = "ines.moreau@ferrowpike.example";
+/// Teo has two unverified keys: the user must choose one.
+const TEO: &str = "teo.marsh@ferrowpike.example";
+
+/// One `GnuPG` home.
+struct Keyring {
+    gpg: PathBuf,
+    home: PathBuf,
+}
+
+impl Keyring {
+    /// An empty home at `path` (an old one is stopped and removed first).
+    fn fresh(gpg: &Path, path: &str) -> Option<Self> {
+        stop_agent(gpg, path);
+        let home = PathBuf::from(path);
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).ok()?;
+        restrict_permissions(&home);
+        Some(Self {
+            gpg: gpg.to_path_buf(),
+            home,
+        })
+    }
+
+    fn run(&self, arguments: &[&str], input: &[u8]) -> Option<Vec<u8>> {
+        let mut child = Command::new(&self.gpg)
+            .arg("--homedir")
+            .arg(&self.home)
+            .args(["--batch", "--no-tty", "--quiet", "--yes"])
+            .args(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        child.stdin.take()?.write_all(input).ok()?;
+        let output = child.wait_with_output().ok()?;
+        output.status.success().then_some(output.stdout)
+    }
+
+    /// Generates a key without passphrase; returns its fingerprint (`KEY_CREATED` status).
+    fn generate(&self, name: &str, email: &str) -> Option<String> {
+        let user_id = format!("{name} <{email}>");
+        let arguments = [
+            "--status-fd",
+            "1",
+            "--passphrase",
+            "",
+            "--pinentry-mode",
+            "loopback",
+            "--quick-gen-key",
+            &user_id,
+            "default",
+            "default",
+            "never",
+        ];
+        String::from_utf8(self.run(&arguments, b"")?)
+            .ok()?
+            .lines()
+            .find_map(|line| line.strip_prefix("[GNUPG:] KEY_CREATED "))
+            .and_then(|rest| rest.split_whitespace().nth(1))
+            .map(str::to_owned)
+    }
+}
+
+/// The demo's keyrings.
+pub(crate) struct DemoGpg {
+    robin: Keyring,
+    contacts: Keyring,
+    /// Ines's old key, to pin once the engine runs.
+    pub ines_old_key: Option<String>,
+}
+
+impl DemoGpg {
+    /// Creates both homes with every demo key; `None` if gpg is not installed or fails.
+    pub(crate) fn create() -> Option<Self> {
+        let backend = GpgBackend::discover(None, None).ok()?;
+        let gpg = backend.runner().program();
+        let mut demo = Self {
+            robin: Keyring::fresh(gpg, ROBIN_HOME)?,
+            contacts: Keyring::fresh(gpg, CONTACTS_HOME)?,
+            ines_old_key: None,
+        };
+        demo.generate_keys()?;
+        Some(demo)
+    }
+
+    fn generate_keys(&mut self) -> Option<()> {
+        let robin = self.robin.generate("Robin Vale", ROBIN[0])?;
+        let second_address = format!("Robin Vale <{}>", ROBIN[1]);
+        self.robin
+            .run(&["--quick-add-uid", &robin, &second_address], b"")?;
+        for (name, email) in VERIFIED {
+            self.contact(name, email, true)?;
+        }
+        for (name, email) in UNVERIFIED {
+            self.contact(name, email, false)?;
+        }
+        self.ines_old_key = Some(self.contact("Ines Moreau", INES, false)?);
+        self.contact("Ines Moreau", INES, true)?;
+        self.contact("Teo Marsh", TEO, false)?;
+        self.contact("Teo Marsh (laptop)", TEO, false)?;
+        Some(())
+    }
+
+    /// Makes a contact's key and imports its public key into Robin's keyring; `verified` signs
+    /// it with Robin's key. Returns the fingerprint.
+    fn contact(&self, name: &str, email: &str, verified: bool) -> Option<String> {
+        let key = self.contacts.generate(name, email)?;
+        let public = self.contacts.run(&["--armor", "--export", &key], b"")?;
+        self.robin.run(&["--import"], &public)?;
+        if verified {
+            self.robin.run(&["--quick-lsign-key", &key], b"")?;
+        }
+        Some(key)
+    }
+
+    /// An armored detached signature of `data` by the contact `signer`.
+    pub(crate) fn sign(&self, signer: &str, data: &[u8]) -> Option<Vec<u8>> {
+        self.contacts.run(
+            &[
+                "--armor",
+                "--digest-algo",
+                "SHA256",
+                "--detach-sign",
+                "--local-user",
+                signer,
+            ],
+            data,
+        )
+    }
+
+    /// `data` encrypted to `recipient` (armored).
+    pub(crate) fn encrypt(&self, recipient: &str, data: &[u8]) -> Option<Vec<u8>> {
+        self.robin.run(
+            &[
+                "--armor",
+                "--trust-model",
+                "always",
+                "--encrypt",
+                "--recipient",
+                recipient,
+            ],
+            data,
+        )
+    }
+
+    /// The backend the demo engine uses: Robin's keyring.
+    pub(crate) fn backend(&self) -> Option<GpgBackend> {
+        GpgBackend::discover(Some(&self.robin.gpg), Some(self.robin.home.clone())).ok()
+    }
+}
+
+/// Stops the demo homes' gpg-agents (and keyboxd, dirmngr) when the app quits.
+pub(crate) fn shut_down() {
+    if let Ok(backend) = GpgBackend::discover(None, None) {
+        for home in [ROBIN_HOME, CONTACTS_HOME] {
+            stop_agent(backend.runner().program(), home);
+        }
+    }
+}
+
+fn stop_agent(gpg: &Path, home: &str) {
+    let _ = Command::new(gpg.with_file_name("gpgconf"))
+        .arg("--homedir")
+        .arg(home)
+        .args(["--kill", "all"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(unix)]
+fn restrict_permissions(home: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+fn restrict_permissions(_home: &Path) {}

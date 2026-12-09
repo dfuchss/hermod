@@ -12,6 +12,7 @@ mod actor;
 mod changes;
 mod config;
 mod connector;
+mod crypto;
 mod dto;
 mod engine;
 mod error;
@@ -20,16 +21,20 @@ pub mod fake;
 mod operations;
 mod replay;
 pub mod secrets;
+mod security;
 mod store_handle;
 mod sync;
 
 pub use config::{
-    AccountConfig, Config, ConnectionSecurity, ImapServer, Paths, Sender, SmtpServer,
+    AccountConfig, Config, ConnectionSecurity, ImapServer, OpenPgpSettings, Paths, Sender,
+    SmtpServer,
 };
 pub use connector::{Connector, PasswordSource, TlsConnector};
-pub use engine::{Engine, EngineSettings};
+pub use crypto::Protection;
+pub use engine::{Engine, EngineSettings, FailedDraft, SendOptions};
 pub use error::Error;
 pub use hermod_core::{AccountId, MessageId};
+pub use hermod_gpg::{GpgBackend, PassphrasePrompt};
 pub use hermod_protocol::{
     AccountSummary, DisplayMessage, EngineEvent, FailedMail, MailboxSummary, MessageSummary,
     SyncCounts,

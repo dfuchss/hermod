@@ -6,7 +6,7 @@ use hermod_engine::fake::{
 };
 use hermod_engine::{
     AccountConfig, AccountId, ConnectionSecurity, Engine, EngineEvent, EngineSettings, Error,
-    ImapServer, MessageId, Sender, SmtpServer,
+    FailedDraft, ImapServer, MessageId, SendOptions, Sender, SmtpServer,
 };
 use hermod_imap::{SpecialUse, Uid};
 use hermod_mime::{Draft, Mailbox};
@@ -25,6 +25,7 @@ fn account() -> AccountConfig {
             security: ConnectionSecurity::Tls,
             username: "me@example.org".to_owned(),
         },
+        openpgp: hermod_engine::OpenPgpSettings::default(),
         smtp: Some(SmtpServer {
             host: "smtp.example.org".to_owned(),
             port: 587,
@@ -52,6 +53,14 @@ struct Setup {
     _directory: TempDir,
     server: FakeServer,
     engine: Engine<FakeConnector>,
+}
+
+/// Send options for a reply or forward of `original`.
+fn replying(original: (MessageId, hermod_mime::ReplyKind)) -> SendOptions {
+    SendOptions {
+        original: Some(original),
+        ..SendOptions::default()
+    }
 }
 
 impl Setup {
@@ -647,7 +656,7 @@ async fn sent_message_is_appended_to_sent_unchanged() {
 
     setup
         .engine
-        .send(&account_id(), draft("Hi"), None)
+        .send(&account_id(), draft("Hi"), SendOptions::default())
         .await
         .unwrap();
     setup.sync().await;
@@ -685,7 +694,7 @@ async fn offline_send_waits_in_the_outbox() {
     setup.server.set_offline(true);
     setup
         .engine
-        .send(&account_id(), draft("Later"), None)
+        .send(&account_id(), draft("Later"), SendOptions::default())
         .await
         .unwrap();
     setup.sync_offline().await;
@@ -706,7 +715,7 @@ async fn mail_is_sent_while_imap_is_down_and_appended_to_sent_later() {
     setup.server.set_imap_offline(true);
     setup
         .engine
-        .send(&account_id(), draft("Now"), None)
+        .send(&account_id(), draft("Now"), SendOptions::default())
         .await
         .unwrap();
     setup.sync_offline().await;
@@ -739,13 +748,13 @@ async fn sent_reply_and_forward_mark_their_original() {
         let reply = (question, hermod_mime::ReplyKind::Reply);
         setup
             .engine
-            .send(&account_id(), draft("Re: question"), Some(reply))
+            .send(&account_id(), draft("Re: question"), replying(reply))
             .await
             .unwrap();
         let forward = (news, hermod_mime::ReplyKind::Forward);
         setup
             .engine
-            .send(&account_id(), draft("Fwd: news"), Some(forward))
+            .send(&account_id(), draft("Fwd: news"), replying(forward))
             .await
             .unwrap();
         setup.sync().await;
@@ -776,7 +785,7 @@ async fn forward_mark_is_skipped_where_keywords_are_not_kept() {
 
     setup
         .engine
-        .send(&account_id(), draft("Fwd: news"), Some(forward))
+        .send(&account_id(), draft("Fwd: news"), replying(forward))
         .await
         .unwrap();
     setup.sync().await;
@@ -798,7 +807,7 @@ async fn refused_message_is_kept_to_retry_edit_or_discard() {
     let reply = (question, hermod_mime::ReplyKind::Reply);
     setup
         .engine
-        .send(&account_id(), draft("Refused"), Some(reply))
+        .send(&account_id(), draft("Refused"), replying(reply))
         .await
         .unwrap();
     setup.sync().await;
@@ -813,17 +822,20 @@ async fn refused_message_is_kept_to_retry_edit_or_discard() {
         failed[0].recipients,
         ["bob@example.org", "carol@example.org"]
     );
-    let mut reported = false;
-    while let Ok(event) = events.try_recv() {
-        reported |= matches!(event, EngineEvent::SendFailed { .. });
-    }
-    assert!(reported);
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(event, EngineEvent::SendFailed { .. }))
+    );
     // Its draft can be edited and sent again.
-    let (account, edited, original) = setup.engine.failed_mail_draft(failed[0].id).await.unwrap();
+    let FailedDraft {
+        account,
+        draft: edited,
+        options,
+    } = setup.engine.failed_mail_draft(failed[0].id).await.unwrap();
     assert_eq!(account, account_id());
     assert_eq!(edited.subject, "Refused");
     assert_eq!(edited.bcc[0].email, "carol@example.org");
-    assert_eq!(original, Some(reply));
+    assert_eq!(options.original, Some(reply));
 
     // Retried once the server takes it: sent once, the original marked.
     setup.server.reject_mail(false);
@@ -841,7 +853,7 @@ async fn refused_message_is_kept_to_retry_edit_or_discard() {
     setup.server.reject_mail(true);
     setup
         .engine
-        .send(&account_id(), draft("Again"), None)
+        .send(&account_id(), draft("Again"), SendOptions::default())
         .await
         .unwrap();
     setup.sync().await;
@@ -864,18 +876,22 @@ async fn edited_refused_mail_replaces_it() {
     setup.server.reject_mail(true);
     setup
         .engine
-        .send(&account_id(), draft("Refused"), None)
+        .send(&account_id(), draft("Refused"), SendOptions::default())
         .await
         .unwrap();
     setup.sync().await;
     let id = setup.engine.failed_mail().await.unwrap()[0].id;
-    let (account, mut edited, original) = setup.engine.failed_mail_draft(id).await.unwrap();
+    let FailedDraft {
+        account,
+        draft: mut edited,
+        options,
+    } = setup.engine.failed_mail_draft(id).await.unwrap();
     edited.subject = "Edited".to_owned();
 
     setup.server.reject_mail(false);
     setup
         .engine
-        .send_edited_failed_mail(id, &account, edited, original)
+        .send_edited_failed_mail(id, &account, edited, options)
         .await
         .unwrap();
     assert!(setup.engine.retry_failed_mail(id).await.is_err());
@@ -897,7 +913,7 @@ async fn retried_mail_cannot_be_discarded_nor_retried_after_discarding() {
     setup.server.reject_mail(true);
     setup
         .engine
-        .send(&account_id(), draft("Refused"), None)
+        .send(&account_id(), draft("Refused"), SendOptions::default())
         .await
         .unwrap();
     setup.sync().await;
@@ -928,7 +944,10 @@ async fn invalid_address_is_refused_before_queueing() {
     let setup = Setup::new(PLAIN, &[], &SENT).await;
     let mut bad = draft("Bad");
     bad.to[0].email = "bob@exa mple".to_owned();
-    let result = setup.engine.send(&account_id(), bad, None).await;
+    let result = setup
+        .engine
+        .send(&account_id(), bad, SendOptions::default())
+        .await;
     assert!(
         matches!(result, Err(Error::InvalidAddress(_))),
         "{result:?}"

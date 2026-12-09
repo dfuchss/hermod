@@ -54,6 +54,22 @@ pub(crate) fn full_date(timestamp: i64, offset_seconds: i32) -> String {
 
 /// The name of the first sender in a `Name <address>, ...` list (the address if it has no
 /// name), for the message list.
+/// A fingerprint in groups of four, e.g. `ABCD 1234 …`, as gpg shows it.
+pub(crate) fn fingerprint(fingerprint: &str) -> String {
+    let characters: Vec<char> = fingerprint.chars().collect();
+    characters
+        .chunks(4)
+        .map(|group| group.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A day as `2026-12-09`, for key creation dates.
+pub(crate) fn day(timestamp: i64) -> String {
+    chrono::DateTime::from_timestamp(timestamp, 0)
+        .map_or_else(String::new, |date| date.format("%Y-%m-%d").to_string())
+}
+
 pub(crate) fn sender_name(from: &str) -> String {
     let first = first_address(from.trim());
     if let Some(quoted) = first.strip_prefix('"') {
@@ -124,6 +140,12 @@ pub(crate) fn size(bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fingerprints_come_in_groups_of_four() {
+        assert_eq!(fingerprint("01B77AC750683"), "01B7 7AC7 5068 3");
+        assert_eq!(day(1_796_731_200), "2026-12-08");
+    }
 
     /// Tue, 8 Dec 2026 12:00:00 UTC.
     const NOON: i64 = 1_796_731_200;

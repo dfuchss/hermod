@@ -3,7 +3,8 @@
 use crate::config::AccountConfig;
 use hermod_core::{AccountId, MessageId};
 use hermod_protocol::{
-    AccountSummary, AttachmentSummary, DisplayMessage, MailboxSummary, MessageSummary,
+    AccountSummary, AttachmentSummary, DisplayMessage, MailboxSummary, MessageSecurity,
+    MessageSummary,
 };
 use hermod_store::{MessageState, StoredMailbox};
 
@@ -49,6 +50,7 @@ pub(crate) fn display_message(
     id: MessageId,
     state: MessageState,
     message: hermod_mime::DisplayMessage,
+    security: MessageSecurity,
 ) -> DisplayMessage {
     let headers = message.headers;
     DisplayMessage {
@@ -72,6 +74,6 @@ pub(crate) fn display_message(
                 size: attachment.size,
             })
             .collect(),
-        encrypted: message.encrypted,
+        security,
     }
 }

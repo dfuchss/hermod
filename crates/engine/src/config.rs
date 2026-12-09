@@ -75,6 +75,27 @@ pub struct Sender {
     pub email: String,
 }
 
+/// `OpenPGP` settings of an account (`[account.openpgp]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenPgpSettings {
+    /// Fingerprint of the own key that signs (and that encrypted mail is also encrypted to);
+    /// without it, the only secret key with a user ID for the sender address is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_key: Option<String>,
+    /// New messages start signed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sign_by_default: bool,
+    /// New messages start encrypted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub encrypt_by_default: bool,
+}
+
+impl OpenPgpSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// One mail account. Without `smtp` and `sender` it can read mail but not send it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountConfig {
@@ -84,6 +105,8 @@ pub struct AccountConfig {
     pub smtp: Option<SmtpServer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender: Option<Sender>,
+    #[serde(default, skip_serializing_if = "OpenPgpSettings::is_default")]
+    pub openpgp: OpenPgpSettings,
 }
 
 /// Contents of the accounts file: `[[account]]` tables.
@@ -168,6 +191,7 @@ mod tests {
                 security: ConnectionSecurity::Tls,
                 username: "me@example.org".to_owned(),
             },
+            openpgp: OpenPgpSettings::default(),
             smtp: None,
             sender: None,
         }
