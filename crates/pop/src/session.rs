@@ -111,6 +111,7 @@ impl PopSession {
     /// Starts a session on an already open stream and reads the greeting.
     pub async fn new(stream: impl Transport + 'static, inactivity: Duration) -> Result<Self> {
         let mut session = Self::without_greeting(Box::new(stream), inactivity);
+        session.broken = true;
         let result = session.read_status("greeting", false).await;
         session.greeting = session.track(result)?;
         Ok(session)
@@ -222,6 +223,8 @@ impl PopSession {
 
     async fn exchange(&mut self, command: &'static str, line: &str, auth: bool) -> Result<String> {
         self.ensure_usable()?;
+        // Broken until the answer is fully read: a cancelled future leaves it on the wire.
+        self.broken = true;
         let result = self.send_and_read_status(command, line, auth).await;
         self.track(result)
     }
@@ -232,6 +235,7 @@ impl PopSession {
         line: &str,
     ) -> Result<(String, Vec<u8>)> {
         self.ensure_usable()?;
+        self.broken = true;
         let result = self.send_and_read_multiline(command, line).await;
         self.track(result)
     }
@@ -265,11 +269,10 @@ impl PopSession {
         }
     }
 
-    /// Marks the session unusable after an error that may have left the stream out of step.
+    /// Ends an exchange: the session is usable again unless the error may have left the
+    /// stream out of step.
     fn track<T>(&mut self, result: Result<T>) -> Result<T> {
-        if result.as_ref().is_err_and(PopError::breaks_connection) {
-            self.broken = true;
-        }
+        self.broken = result.as_ref().is_err_and(PopError::breaks_connection);
         result
     }
 

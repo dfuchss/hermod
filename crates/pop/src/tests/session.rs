@@ -263,3 +263,27 @@ mod timing {
         assert!(matches!(error, PopError::Timeout(_)));
     }
 }
+
+mod cancellation {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_command_poisons_the_session() -> TestResult {
+        let (client, server) = tokio::io::duplex(4096);
+        let fake = Fake {
+            messages: vec![vec![b'x'; 10_000]],
+            slow_retr: Some((1_000, Duration::from_secs(8))),
+            ..Fake::default()
+        };
+        tokio::spawn(fake.serve(server));
+        let mut session = PopSession::new(client, Duration::from_secs(60)).await?;
+        session.login(&credentials("secret")).await?;
+        let cancelled = tokio::time::timeout(Duration::from_secs(10), session.retr(1)).await;
+        assert!(cancelled.is_err(), "the caller gave up mid-message");
+        assert!(matches!(
+            session.dele(1).await,
+            Err(PopError::ConnectionClosed)
+        ));
+        Ok(())
+    }
+}
