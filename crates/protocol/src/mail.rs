@@ -120,11 +120,15 @@ pub enum ReplyKind {
 }
 
 /// A file attached in the compose window.
+#[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftAttachment {
     pub filename: String,
     /// `type/subtype`; `application/octet-stream` if unknown.
     pub mime_type: String,
+    /// Crosses the IPC bridge as one base64 string: a third larger than the bytes, where a
+    /// JSON array of numbers is about four times larger and slow to parse.
+    #[serde_as(as = "serde_with::base64::Base64")]
     pub data: Vec<u8>,
 }
 
@@ -218,5 +222,20 @@ mod tests {
         let json = serde_json::to_string(&event).unwrap();
         assert_eq!(json, r#"{"kind":"sync-finished","account":"work"}"#);
         assert_eq!(serde_json::from_str::<EngineEvent>(&json).unwrap(), event);
+    }
+
+    #[test]
+    fn attachment_bytes_cross_ipc_as_base64() {
+        let attachment = DraftAttachment {
+            filename: "a.bin".to_owned(),
+            mime_type: "application/octet-stream".to_owned(),
+            data: vec![0, 1, 2, 250, 255],
+        };
+        let json = serde_json::to_string(&attachment).unwrap();
+        assert!(json.contains(r#""data":"AAEC+v8=""#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<DraftAttachment>(&json).unwrap(),
+            attachment
+        );
     }
 }

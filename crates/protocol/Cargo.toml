@@ -10,6 +10,7 @@ description.workspace = true
 
 [dependencies]
 serde.workspace = true
+serde_with.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
