@@ -39,12 +39,13 @@ fn ComposeForm(draft: ComposeDraft) -> impl IntoView {
         draft.in_reply_to.clone(),
         draft.references.clone(),
         draft.original,
+        draft.replaces_failed,
     ));
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let (in_reply_to, references, original) = thread.get_value();
+        let (in_reply_to, references, original, replaces_failed) = thread.get_value();
         let outgoing = ComposeDraft {
             account: account.get_untracked(),
             to: to.get_untracked(),
@@ -57,11 +58,18 @@ fn ComposeForm(draft: ComposeDraft) -> impl IntoView {
             references,
             attachments: attachments.get_untracked(),
             original,
+            replaces_failed,
         };
         busy.set(true);
         leptos::task::spawn_local(async move {
             match api::send_message(&outgoing).await {
-                Ok(()) => ui.compose.set(None),
+                Ok(()) => {
+                    ui.compose.set(None);
+                    // The refused mail this was an edit of is gone now.
+                    if replaces_failed.is_some() {
+                        ui.load_failed_mail().await;
+                    }
+                }
                 Err(message) => error.set(Some(message)),
             }
             busy.set(false);

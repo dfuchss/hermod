@@ -155,6 +155,10 @@ pub struct ComposeDraft {
     /// once the mail is sent.
     #[serde(default)]
     pub original: Option<DraftOrigin>,
+    /// The refused mail ([`FailedMail::id`]) this draft is an edit of: sending the draft
+    /// discards it, so it cannot also be retried.
+    #[serde(default)]
+    pub replaces_failed: Option<i64>,
 }
 
 /// The message a reply or forward is based on.

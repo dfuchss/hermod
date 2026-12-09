@@ -132,6 +132,7 @@ pub(crate) async fn reply_draft<C: Connector>(
         references: draft.references,
         attachments: Vec::new(),
         original: Some(original),
+        replaces_failed: None,
     })
 }
 
@@ -203,6 +204,7 @@ pub(crate) async fn failed_mail_draft<C: Connector>(
                 hermod_mime::ReplyKind::Forward => ReplyKind::Forward,
             },
         }),
+        replaces_failed: Some(id),
     })
 }
 
@@ -224,10 +226,15 @@ pub(crate) async fn send<C: Connector>(
     let original = compose
         .original
         .map(|origin| (MessageId(origin.message), mime_reply_kind(origin.kind)));
-    engine
-        .send(&account, draft_of(compose), original)
-        .await
-        .map_err(|error| error.to_string())
+    let sent = match compose.replaces_failed {
+        Some(failed) => {
+            engine
+                .send_edited_failed_mail(failed, &account, draft_of(compose), original)
+                .await
+        }
+        None => engine.send(&account, draft_of(compose), original).await,
+    };
+    sent.map_err(|error| error.to_string())
 }
 
 fn draft_of(compose: ComposeDraft) -> Draft {

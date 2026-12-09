@@ -856,6 +856,39 @@ async fn refused_message_is_kept_to_retry_edit_or_discard() {
     setup.engine.shutdown().await;
 }
 
+/// Sending the edit of refused mail discards the refused one: a later Retry finds nothing, so
+/// the mail goes out once, as edited.
+#[tokio::test]
+async fn edited_refused_mail_replaces_it() {
+    let setup = Setup::new(PLAIN, &[], &SENT).await;
+    setup.server.reject_mail(true);
+    setup
+        .engine
+        .send(&account_id(), draft("Refused"), None)
+        .await
+        .unwrap();
+    setup.sync().await;
+    let id = setup.engine.failed_mail().await.unwrap()[0].id;
+    let (account, mut edited, original) = setup.engine.failed_mail_draft(id).await.unwrap();
+    edited.subject = "Edited".to_owned();
+
+    setup.server.reject_mail(false);
+    setup
+        .engine
+        .send_edited_failed_mail(id, &account, edited, original)
+        .await
+        .unwrap();
+    assert!(setup.engine.retry_failed_mail(id).await.is_err());
+    setup.sync().await;
+
+    let sent = setup.server.sent_mail();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].raw.contains("Subject: Edited"));
+    assert_eq!(setup.engine.failed_mail().await.unwrap(), []);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
 /// Retry and Discard of one refused mail (two clicks, two windows): whichever comes second
 /// finds it no longer refused and changes nothing.
 #[tokio::test]

@@ -20,13 +20,22 @@ pub(crate) fn failed_title(mail: &FailedMail) -> String {
     }
 }
 
-/// One banner per refused message, with Retry, Edit and Discard.
+/// One banner per refused message, with Retry, Edit and Discard; none for the one being
+/// edited, so it cannot be retried besides.
 #[component]
 pub(crate) fn FailedMailBanners() -> impl IntoView {
     let ui = expect_context::<Ui>();
+    let shown = move || {
+        let editing = ui
+            .compose
+            .with(|draft| draft.as_ref().and_then(|draft| draft.replaces_failed));
+        let mut failed = ui.failed_mail.get();
+        failed.retain(|mail| Some(mail.id) != editing);
+        failed
+    };
     view! {
         <For
-            each=move || ui.failed_mail.get()
+            each=shown
             key=|mail| mail.id
             children=move |mail| view! { <FailedMailBanner mail /> }
         />

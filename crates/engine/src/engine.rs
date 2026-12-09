@@ -273,8 +273,31 @@ impl<C: Connector> Engine<C> {
     pub async fn send(
         &self,
         account: &AccountId,
+        draft: Draft,
+        original: Option<(MessageId, ReplyKind)>,
+    ) -> Result<(), Error> {
+        self.queue_mail(account, draft, original, None).await
+    }
+
+    /// Like [`Self::send`] for an edit of the refused mail `failed`: queueing it discards the
+    /// refused one (if not retried or discarded meanwhile), so it cannot be sent twice.
+    pub async fn send_edited_failed_mail(
+        &self,
+        failed: i64,
+        account: &AccountId,
+        draft: Draft,
+        original: Option<(MessageId, ReplyKind)>,
+    ) -> Result<(), Error> {
+        self.queue_mail(account, draft, original, Some(failed))
+            .await
+    }
+
+    async fn queue_mail(
+        &self,
+        account: &AccountId,
         mut draft: Draft,
         original: Option<(MessageId, ReplyKind)>,
+        replaces_failed: Option<i64>,
     ) -> Result<(), Error> {
         let config = self.account(account)?;
         let (Some(sender), Some(_)) = (&config.sender, &config.smtp) else {
@@ -302,7 +325,13 @@ impl<C: Connector> Engine<C> {
         };
         let queue_account = account.clone();
         self.store
-            .try_run(move |store| operation.enqueue(store, &queue_account))
+            .try_run(move |store| {
+                operation.enqueue(store, &queue_account)?;
+                if let Some(failed) = replaces_failed {
+                    store.remove_operation_of_kind(failed, FAILED_SEND)?;
+                }
+                Ok(())
+            })
             .await?;
         self.replay_soon(account).await
     }
