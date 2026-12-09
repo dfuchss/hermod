@@ -2366,6 +2366,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermod-pop"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "rustls-platform-verifier",
+ "socket2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "hermod-protocol"
 version = "0.1.0"
 dependencies = [

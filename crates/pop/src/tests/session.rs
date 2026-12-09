@@ -1,0 +1,265 @@
+use super::fake::Fake;
+use crate::{Credentials, PopError, PopSession, Security};
+use std::error::Error;
+use std::time::Duration;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const PATIENCE: Duration = Duration::from_secs(5);
+
+fn credentials(password: &str) -> Credentials {
+    Credentials {
+        username: "alice".to_owned(),
+        password: password.to_owned(),
+    }
+}
+
+async fn connect(fake: Fake) -> Result<PopSession, PopError> {
+    let port = fake.listen().await;
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+    PopSession::new(tcp, PATIENCE).await
+}
+
+async fn logged_in(fake: Fake) -> Result<PopSession, PopError> {
+    let mut session = connect(fake).await?;
+    session.login(&credentials("secret")).await?;
+    Ok(session)
+}
+
+fn mailbox(messages: &[&[u8]]) -> Fake {
+    Fake {
+        messages: messages.iter().map(|message| message.to_vec()).collect(),
+        ..Fake::default()
+    }
+}
+
+#[tokio::test]
+async fn login_succeeds_and_reads_greeting() -> TestResult {
+    let mut session = connect(Fake::default()).await?;
+    assert_eq!(session.greeting(), "fake POP3 ready");
+    session.login(&credentials("secret")).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn refused_password_is_an_authentication_failure() -> TestResult {
+    let mut session = connect(Fake::default()).await?;
+    let error = session
+        .login(&credentials("wrong"))
+        .await
+        .expect_err("refused");
+    assert!(matches!(error, PopError::AuthenticationFailed(_)));
+    assert!(error.is_authentication_failure() && !error.is_transient());
+    Ok(())
+}
+
+#[tokio::test]
+async fn plain_err_on_pass_without_code_is_an_authentication_failure() -> TestResult {
+    let fake = Fake {
+        refusal: "-ERR bad credentials",
+        ..Fake::default()
+    };
+    let error = connect(fake)
+        .await?
+        .login(&credentials("x"))
+        .await
+        .expect_err("refused");
+    assert!(error.is_authentication_failure());
+    Ok(())
+}
+
+#[tokio::test]
+async fn in_use_and_temporary_are_transient_not_authentication_failures() -> TestResult {
+    for (refusal, in_use) in [
+        ("-ERR [IN-USE] mailbox locked", true),
+        ("-ERR [SYS/TEMP] try later", false),
+        ("-ERR [LOGIN-DELAY] too soon", false),
+    ] {
+        let fake = Fake {
+            refusal,
+            ..Fake::default()
+        };
+        let error = connect(fake)
+            .await?
+            .login(&credentials("x"))
+            .await
+            .expect_err("refused");
+        assert!(
+            error.is_transient() && !error.is_authentication_failure(),
+            "{refusal}"
+        );
+        assert_eq!(
+            matches!(error, PopError::MailboxInUse(_)),
+            in_use,
+            "{refusal}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn listings_stat_and_capabilities() -> TestResult {
+    let mut session = logged_in(mailbox(&[b"a\r\n", b"bb\r\n"])).await?;
+    let stat = session.stat().await?;
+    assert_eq!((stat.messages, stat.octets), (2, 1234));
+    assert_eq!(
+        session.uidl().await?,
+        [(1, "uid-1".to_owned()), (2, "uid-2".to_owned())]
+    );
+    assert_eq!(session.list().await?, [(1, 3), (2, 4)]);
+    let capabilities = session.capa().await?;
+    assert!(capabilities.has("uidl") && capabilities.has("TOP") && !capabilities.has("STLS"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn retr_is_dot_unstuffed_and_exact() -> TestResult {
+    let messages: [&[u8]; 5] = [
+        b"Subject: x\r\n\r\n.leading dot\r\n..two dots\r\n.\r\nafter the lone dot\r\n",
+        b"\r\n\r\n\r\n",
+        b"no final line break",
+        b"bare\nlf\r\nand bare cr\rinside\r\n",
+        b"..\r\n.\r\n.",
+    ];
+    let mut session = logged_in(mailbox(&messages)).await?;
+    for (index, message) in (1u32..).zip(messages) {
+        let mut expected = message.to_vec();
+        if !expected.ends_with(b"\n") {
+            expected.extend_from_slice(b"\r\n");
+        }
+        assert_eq!(session.retr(index).await?, expected, "message {index}");
+    }
+    assert_eq!(session.top(1, 0).await?.len(), messages[0].len());
+    Ok(())
+}
+
+#[tokio::test]
+async fn refused_command_is_typed_and_keeps_the_session_usable() -> TestResult {
+    let mut session = logged_in(mailbox(&[b"a\r\n"])).await?;
+    let error = session.retr(9).await.expect_err("no such message");
+    assert!(matches!(
+        error,
+        PopError::Refused {
+            command: "RETR",
+            ..
+        }
+    ));
+    assert_eq!(session.retr(1).await?, b"a\r\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn dele_is_committed_by_quit_only() -> TestResult {
+    let fake = mailbox(&[b"a\r\n", b"b\r\n"]);
+    let committed = fake.committed.clone();
+    let mut session = logged_in(fake).await?;
+    session.dele(2).await?;
+    assert!(committed.lock().expect("lock").is_empty());
+    session.quit().await?;
+    assert_eq!(*committed.lock().expect("lock"), [2]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dropped_connection_is_reported_and_poisons_the_session() -> TestResult {
+    let fake = Fake {
+        drop_on: Some("STAT"),
+        ..Fake::default()
+    };
+    let mut session = logged_in(fake).await?;
+    let error = session.stat().await.expect_err("dropped");
+    assert!(matches!(error, PopError::ConnectionClosed) && error.is_transient());
+    assert!(matches!(
+        session.uidl().await,
+        Err(PopError::ConnectionClosed)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn starttls_refused_by_the_server_is_an_error() -> TestResult {
+    let session = connect(Fake::default()).await?;
+    let error = session.start_tls("localhost").await.expect_err("no STLS");
+    assert!(matches!(
+        error,
+        PopError::Refused {
+            command: "STLS",
+            ..
+        }
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn line_breaks_in_credentials_are_rejected() -> TestResult {
+    let mut session = connect(Fake::default()).await?;
+    let error = session
+        .login(&credentials("x\r\nDELE 1"))
+        .await
+        .expect_err("injection");
+    assert!(matches!(error, PopError::InvalidInput(_)));
+    Ok(())
+}
+
+#[test]
+fn debug_output_hides_the_password() {
+    let shown = format!("{:?}", credentials("hunter2"));
+    assert!(shown.contains("alice") && !shown.contains("hunter2"));
+    assert_eq!(Security::Tls, Security::Tls);
+}
+
+/// The timing tests run on an in-memory pipe under tokio's virtual time, so they are exact
+/// and instant.
+mod timing {
+    use super::*;
+
+    async fn over_pipe(fake: Fake, inactivity: Duration) -> Result<PopSession, PopError> {
+        let (client, server) = tokio::io::duplex(4096);
+        tokio::spawn(fake.serve(server));
+        let mut session = PopSession::new(client, inactivity).await?;
+        session.login(&credentials("secret")).await?;
+        Ok(session)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_large_slow_retr_does_not_trip_the_inactivity_timeout() -> TestResult {
+        let message: Vec<u8> = (0..200_000u32)
+            .flat_map(|n| format!(".line {n}\r\n").into_bytes())
+            .collect();
+        let fake = Fake {
+            messages: vec![message.clone()],
+            // 100 pieces, 8 s apart: 800 s in total against a 10 s inactivity timeout.
+            slow_retr: Some((message.len() / 100 + 1, Duration::from_secs(8))),
+            ..Fake::default()
+        };
+        let mut session = over_pipe(fake, Duration::from_secs(10)).await?;
+        assert_eq!(session.retr(1).await?, message);
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_server_times_out() -> TestResult {
+        let fake = Fake {
+            stall_on: Some("STAT"),
+            ..Fake::default()
+        };
+        let mut session = over_pipe(fake, Duration::from_secs(30)).await?;
+        let error = session.stat().await.expect_err("stalled");
+        assert!(matches!(error, PopError::Timeout(limit) if limit == Duration::from_secs(30)));
+        assert!(error.is_transient());
+        assert!(matches!(
+            session.stat().await,
+            Err(PopError::ConnectionClosed)
+        ));
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_never_greets_times_out() {
+        let (client, _silent) = tokio::io::duplex(64);
+        let error = PopSession::new(client, Duration::from_secs(30))
+            .await
+            .expect_err("silent");
+        assert!(matches!(error, PopError::Timeout(_)));
+    }
+}

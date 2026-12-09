@@ -1,0 +1,368 @@
+//! One POP3 connection.
+
+use crate::error::{PopError, Result};
+use crate::tls::{connect_tcp, upgrade_to_tls};
+use std::fmt;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::time::timeout;
+
+/// How long the server may stay silent before the connection is given up. The timer restarts
+/// whenever bytes arrive, so a large message on a slow line is fine as long as it keeps
+/// flowing; TCP keepalive notices a dead peer sooner (see `tls::connect_tcp`).
+pub const DEFAULT_INACTIVITY_TIMEOUT: Duration = Duration::from_mins(5);
+
+/// Longest status line (or `CAPA`/`LIST`/`UIDL` listing line) accepted.
+const MAX_STATUS_LINE: usize = 8 * 1024;
+/// Largest multi-line response accepted (a message or a listing).
+const MAX_RESPONSE: usize = 512 * 1024 * 1024;
+
+/// Anything a POP3 session can run over: TCP, TLS, or an in-memory pipe in tests.
+pub trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Transport for T {}
+
+/// How to secure the connection. There is deliberately no plaintext option.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Security {
+    /// TLS from the first byte (port 995).
+    Tls,
+    /// Plain connection upgraded with `STLS` before logging in (port 110).
+    StartTls,
+}
+
+/// User name and password. The password is redacted in `Debug` output.
+#[derive(Clone)]
+pub struct Credentials {
+    pub username: String,
+    pub password: String,
+}
+
+impl fmt::Debug for Credentials {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Credentials")
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+/// The answer to `STAT`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stat {
+    pub messages: u32,
+    pub octets: u64,
+}
+
+/// The lines of a `CAPA` answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Capabilities(pub Vec<String>);
+
+impl Capabilities {
+    /// Whether the server advertises `name` (case-insensitive, first word of a line).
+    pub fn has(&self, name: &str) -> bool {
+        self.0.iter().any(|line| {
+            line.split_whitespace()
+                .next()
+                .is_some_and(|word| word.eq_ignore_ascii_case(name))
+        })
+    }
+}
+
+/// A POP3 session. Every network step fails with [`PopError::Timeout`] once the server has
+/// been silent for the inactivity timeout; after a network or protocol error the session
+/// refuses further commands.
+pub struct PopSession {
+    reader: BufReader<Box<dyn Transport>>,
+    inactivity: Duration,
+    greeting: String,
+    broken: bool,
+}
+
+impl fmt::Debug for PopSession {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PopSession")
+            .field("greeting", &self.greeting)
+            .field("broken", &self.broken)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PopSession {
+    /// Connects to `host:port` securely and reads the greeting. Log in with
+    /// [`PopSession::login`] afterwards.
+    pub async fn connect(
+        host: &str,
+        port: u16,
+        security: Security,
+        inactivity: Duration,
+    ) -> Result<Self> {
+        let tcp = connect_tcp(host, port, inactivity).await?;
+        match security {
+            Security::Tls => {
+                let tls = upgrade_to_tls(tcp, host, inactivity).await?;
+                Self::new(tls, inactivity).await
+            }
+            Security::StartTls => Self::new(tcp, inactivity).await?.start_tls(host).await,
+        }
+    }
+
+    /// Starts a session on an already open stream and reads the greeting.
+    pub async fn new(stream: impl Transport + 'static, inactivity: Duration) -> Result<Self> {
+        let mut session = Self::without_greeting(Box::new(stream), inactivity);
+        let result = session.read_status("greeting", false).await;
+        session.greeting = session.track(result)?;
+        Ok(session)
+    }
+
+    fn without_greeting(stream: Box<dyn Transport>, inactivity: Duration) -> Self {
+        Self {
+            reader: BufReader::new(stream),
+            inactivity,
+            greeting: String::new(),
+            broken: false,
+        }
+    }
+
+    /// The text after `+OK` in the server greeting.
+    pub fn greeting(&self) -> &str {
+        &self.greeting
+    }
+
+    /// Upgrades the connection with `STLS`. Call before [`PopSession::login`]; capabilities
+    /// learned earlier no longer hold afterwards.
+    pub async fn start_tls(mut self, host: &str) -> Result<Self> {
+        self.exchange("STLS", "STLS", false).await?;
+        if !self.reader.buffer().is_empty() {
+            // Bytes already received in the clear must not be trusted as post-TLS data.
+            return Err(PopError::UnexpectedResponse(
+                "data received before the TLS handshake".to_owned(),
+            ));
+        }
+        let inactivity = self.inactivity;
+        let tls = upgrade_to_tls(self.reader.into_inner(), host, inactivity).await?;
+        Ok(Self::without_greeting(Box::new(tls), inactivity))
+    }
+
+    /// `USER` and `PASS`. A refused password is [`PopError::AuthenticationFailed`].
+    pub async fn login(&mut self, credentials: &Credentials) -> Result<()> {
+        for value in [&credentials.username, &credentials.password] {
+            if value.contains(['\r', '\n']) {
+                return Err(PopError::InvalidInput(
+                    "line break in user name or password",
+                ));
+            }
+        }
+        self.exchange("USER", &format!("USER {}", credentials.username), true)
+            .await?;
+        self.exchange("PASS", &format!("PASS {}", credentials.password), true)
+            .await?;
+        Ok(())
+    }
+
+    /// `CAPA`.
+    pub async fn capa(&mut self) -> Result<Capabilities> {
+        let (_, body) = self.exchange_multiline("CAPA", "CAPA").await?;
+        Ok(Capabilities(lines(&body)))
+    }
+
+    /// `STAT`: message count and total size.
+    pub async fn stat(&mut self) -> Result<Stat> {
+        let text = self.exchange("STAT", "STAT", false).await?;
+        let parsed = text
+            .split_once(' ')
+            .and_then(|(count, octets)| Some((count.parse().ok()?, octets.parse().ok()?)));
+        let (messages, octets) = parsed.ok_or(PopError::UnexpectedResponse(text))?;
+        Ok(Stat { messages, octets })
+    }
+
+    /// `LIST`: `(message number, size in octets)` of every message.
+    pub async fn list(&mut self) -> Result<Vec<(u32, u64)>> {
+        let (_, body) = self.exchange_multiline("LIST", "LIST").await?;
+        scan_listing(&body)
+    }
+
+    /// `UIDL`: `(message number, unique id)` of every message.
+    pub async fn uidl(&mut self) -> Result<Vec<(u32, String)>> {
+        let (_, body) = self.exchange_multiline("UIDL", "UIDL").await?;
+        scan_listing(&body)
+    }
+
+    /// `RETR`: the raw message, dot-unstuffed, each line ending as the server sent it.
+    pub async fn retr(&mut self, message: u32) -> Result<Vec<u8>> {
+        let (_, body) = self
+            .exchange_multiline("RETR", &format!("RETR {message}"))
+            .await?;
+        Ok(body)
+    }
+
+    /// `TOP`: the headers and the first `lines` body lines of a message.
+    pub async fn top(&mut self, message: u32, lines: u32) -> Result<Vec<u8>> {
+        let (_, body) = self
+            .exchange_multiline("TOP", &format!("TOP {message} {lines}"))
+            .await?;
+        Ok(body)
+    }
+
+    /// `DELE`: marks a message for deletion; it is removed when the session ends with
+    /// [`PopSession::quit`].
+    pub async fn dele(&mut self, message: u32) -> Result<()> {
+        self.exchange("DELE", &format!("DELE {message}"), false)
+            .await
+            .map(drop)
+    }
+
+    /// `QUIT`: commits the deletions. An `-ERR` here means some of them were not applied.
+    pub async fn quit(mut self) -> Result<()> {
+        self.exchange("QUIT", "QUIT", false).await.map(drop)
+    }
+
+    // -- wire level --
+
+    async fn exchange(&mut self, command: &'static str, line: &str, auth: bool) -> Result<String> {
+        self.ensure_usable()?;
+        let result = self.send_and_read_status(command, line, auth).await;
+        self.track(result)
+    }
+
+    async fn exchange_multiline(
+        &mut self,
+        command: &'static str,
+        line: &str,
+    ) -> Result<(String, Vec<u8>)> {
+        self.ensure_usable()?;
+        let result = self.send_and_read_multiline(command, line).await;
+        self.track(result)
+    }
+
+    async fn send_and_read_status(
+        &mut self,
+        command: &'static str,
+        line: &str,
+        auth: bool,
+    ) -> Result<String> {
+        self.send(line).await?;
+        self.read_status(command, auth).await
+    }
+
+    async fn send_and_read_multiline(
+        &mut self,
+        command: &'static str,
+        line: &str,
+    ) -> Result<(String, Vec<u8>)> {
+        self.send(line).await?;
+        let status = self.read_status(command, false).await?;
+        let body = self.read_multiline().await?;
+        Ok((status, body))
+    }
+
+    fn ensure_usable(&self) -> Result<()> {
+        if self.broken {
+            Err(PopError::ConnectionClosed)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Marks the session unusable after an error that may have left the stream out of step.
+    fn track<T>(&mut self, result: Result<T>) -> Result<T> {
+        if result.as_ref().is_err_and(PopError::breaks_connection) {
+            self.broken = true;
+        }
+        result
+    }
+
+    /// Writes one command line. Never logged: it may carry the password.
+    async fn send(&mut self, line: &str) -> Result<()> {
+        let inactivity = self.inactivity;
+        let stream = self.reader.get_mut();
+        let write = async {
+            stream.write_all(line.as_bytes()).await?;
+            stream.write_all(b"\r\n").await?;
+            stream.flush().await
+        };
+        timeout(inactivity, write)
+            .await
+            .map_err(|_| PopError::Timeout(inactivity))??;
+        Ok(())
+    }
+
+    /// Reads `+OK text` and returns the text, or maps `-ERR text` to an error.
+    async fn read_status(&mut self, command: &'static str, auth: bool) -> Result<String> {
+        let mut raw = Vec::new();
+        self.read_line(&mut raw, MAX_STATUS_LINE).await?;
+        let line = String::from_utf8_lossy(&raw);
+        let line = line.trim_end_matches(['\r', '\n']);
+        let (word, text) = line.split_once(' ').unwrap_or((line, ""));
+        if word.eq_ignore_ascii_case("+OK") {
+            Ok(text.trim().to_owned())
+        } else if word.eq_ignore_ascii_case("-ERR") {
+            Err(PopError::from_err_line(command, text.trim(), auth))
+        } else {
+            Err(PopError::UnexpectedResponse(line.to_owned()))
+        }
+    }
+
+    /// Reads a dot-terminated body, undoing the byte stuffing; the terminator is dropped and
+    /// every other line keeps its line ending, so a message arrives byte for byte.
+    async fn read_multiline(&mut self) -> Result<Vec<u8>> {
+        let mut body = Vec::new();
+        loop {
+            let start = body.len();
+            self.read_line(&mut body, MAX_RESPONSE).await?;
+            let line = &body[start..];
+            if line == b".\r\n" || line == b".\n" {
+                body.truncate(start);
+                return Ok(body);
+            }
+            if line.first() == Some(&b'.') {
+                body.remove(start);
+            }
+        }
+    }
+
+    /// Appends one line, including its `\n`, to `out`. The inactivity timer covers each
+    /// read, not the whole line, so a long line arriving slowly is fine.
+    async fn read_line(&mut self, out: &mut Vec<u8>, limit: usize) -> Result<()> {
+        let inactivity = self.inactivity;
+        loop {
+            let chunk = timeout(inactivity, self.reader.fill_buf())
+                .await
+                .map_err(|_| PopError::Timeout(inactivity))??;
+            if chunk.is_empty() {
+                return Err(PopError::ConnectionClosed);
+            }
+            let line_end = chunk.iter().position(|&byte| byte == b'\n');
+            let taken = line_end.map_or(chunk.len(), |index| index + 1);
+            out.extend_from_slice(&chunk[..taken]);
+            self.reader.consume(taken);
+            if out.len() > limit {
+                return Err(PopError::ResponseTooLarge);
+            }
+            if line_end.is_some() {
+                return Ok(());
+            }
+        }
+    }
+}
+
+fn lines(body: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(body)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Parses `number value` lines of a `LIST` or `UIDL` listing.
+fn scan_listing<Value: std::str::FromStr>(body: &[u8]) -> Result<Vec<(u32, Value)>> {
+    lines(body)
+        .into_iter()
+        .map(|line| {
+            let parsed = line.split_once(' ').and_then(|(number, value)| {
+                Some((number.parse().ok()?, value.trim().parse().ok()?))
+            });
+            parsed.ok_or(PopError::UnexpectedResponse(line))
+        })
+        .collect()
+}
