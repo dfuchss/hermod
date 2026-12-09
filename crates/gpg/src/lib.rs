@@ -4,11 +4,13 @@
 //! The [`CryptoBackend`] trait lives here for now: it is the only crypto interface and its types
 //! are gpg-shaped; S/MIME (gpgsm) will reuse [`ProcessRunner`] behind the same trait.
 
+mod discovery;
 mod error;
 mod keys;
 mod resolution;
 mod status;
 
+pub use discovery::{DiscoveryEnvironment, Platform, SystemEnvironment, candidate_paths, find_gpg};
 pub use error::{GpgError, InvalidKey};
 pub use keys::{Fingerprint, Key, Subkey, UserId, Validity, email_of_user_id, parse_key_listing};
 pub use resolution::{
