@@ -367,3 +367,19 @@ async fn server_text_echoing_the_password_is_not_copied_into_errors() {
         assert!(!format!("{error} {error:?}").contains("hunter2"), "{reply}");
     }
 }
+
+#[tokio::test]
+async fn start_tls_is_refused_after_login_or_on_an_encrypted_stream() -> TestResult {
+    let session = logged_in(Fake::default()).await?;
+    assert!(matches!(
+        session.start_tls("localhost").await,
+        Err(PopError::InvalidInput(_))
+    ));
+    let mut secured = connect(Fake::default()).await?;
+    secured.secured = true;
+    assert!(matches!(
+        secured.start_tls("localhost").await,
+        Err(PopError::InvalidInput(_))
+    ));
+    Ok(())
+}

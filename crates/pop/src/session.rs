@@ -53,7 +53,7 @@ impl Pace {
 }
 
 /// Anything a POP3 session can run over: TCP, TLS, or an in-memory pipe in tests.
-pub trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}
+pub(crate) trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Transport for T {}
 
 /// How to secure the connection. There is deliberately no plaintext option.
@@ -112,6 +112,9 @@ pub struct PopSession {
     inactivity: Duration,
     greeting: String,
     broken: bool,
+    /// The stream is encrypted (TLS from the start, or after `STLS`).
+    pub(crate) secured: bool,
+    logged_in: bool,
 }
 
 impl fmt::Debug for PopSession {
@@ -137,14 +140,21 @@ impl PopSession {
         match security {
             Security::Tls => {
                 let tls = upgrade_to_tls(tcp, host, inactivity).await?;
-                Self::new(tls, inactivity).await
+                let mut session = Self::new(tls, inactivity).await?;
+                session.secured = true;
+                Ok(session)
             }
             Security::StartTls => Self::new(tcp, inactivity).await?.start_tls(host).await,
         }
     }
 
-    /// Starts a session on an already open stream and reads the greeting.
-    pub async fn new(stream: impl Transport + 'static, inactivity: Duration) -> Result<Self> {
+    /// Starts a session on an already open stream and reads the greeting. Crate-private: a
+    /// session over a stream of unknown security must not be handed to callers, who log in
+    /// over it.
+    pub(crate) async fn new(
+        stream: impl Transport + 'static,
+        inactivity: Duration,
+    ) -> Result<Self> {
         let mut session = Self::without_greeting(Box::new(stream), inactivity);
         session.broken = true;
         let result = session.read_status("greeting", false).await;
@@ -158,6 +168,8 @@ impl PopSession {
             inactivity,
             greeting: String::new(),
             broken: false,
+            secured: false,
+            logged_in: false,
         }
     }
 
@@ -169,6 +181,11 @@ impl PopSession {
     /// Upgrades the connection with `STLS`. Call before [`PopSession::login`]; capabilities
     /// learned earlier no longer hold afterwards.
     pub async fn start_tls(mut self, host: &str) -> Result<Self> {
+        if self.secured || self.logged_in {
+            return Err(PopError::InvalidInput(
+                "STLS needs a plain connection that is not logged in yet",
+            ));
+        }
         self.exchange("STLS", "STLS", false).await?;
         if !self.reader.buffer().is_empty() {
             // Bytes already received in the clear must not be trusted as post-TLS data.
@@ -178,7 +195,9 @@ impl PopSession {
         }
         let inactivity = self.inactivity;
         let tls = upgrade_to_tls(self.reader.into_inner(), host, inactivity).await?;
-        Ok(Self::without_greeting(Box::new(tls), inactivity))
+        let mut session = Self::without_greeting(Box::new(tls), inactivity);
+        session.secured = true;
+        Ok(session)
     }
 
     /// `USER` and `PASS`. A refused password is [`PopError::AuthenticationFailed`].
@@ -194,6 +213,7 @@ impl PopSession {
             .await?;
         self.exchange("PASS", &format!("PASS {}", credentials.password), true)
             .await?;
+        self.logged_in = true;
         Ok(())
     }
 
