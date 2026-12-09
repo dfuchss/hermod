@@ -85,6 +85,7 @@ mod tests {
             delimiter: delimiter.map(str::to_owned),
             special_use: None,
             message_count: 0,
+            unread_count: 0,
         }
     }
 

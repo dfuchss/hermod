@@ -107,6 +107,8 @@ pub struct StoredMailbox {
     pub special_use: Option<String>,
     /// Messages in the index, without the hidden ones.
     pub message_count: u64,
+    /// Of those, the ones without `\\Seen`.
+    pub unread_count: u64,
 }
 
 /// Where a stored message lives on the server.
@@ -180,7 +182,9 @@ impl Store {
     /// The mailboxes of `account`, ordered by name.
     pub fn mailboxes(&self, account: &AccountId) -> Result<Vec<StoredMailbox>, Error> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT mailboxes.id, name, delimiter, special_use, COUNT(messages.id) FROM mailboxes
+            "SELECT mailboxes.id, name, delimiter, special_use, COUNT(messages.id),
+                 COUNT(messages.id) FILTER (WHERE ' ' || messages.flags || ' ' NOT LIKE '% \\Seen %')
+             FROM mailboxes
              LEFT JOIN messages ON messages.mailbox_id = mailboxes.id AND messages.hidden = 0
              WHERE account_id = ?1 GROUP BY mailboxes.id ORDER BY name",
         )?;
@@ -192,6 +196,7 @@ impl Store {
                     delimiter: row.get(2)?,
                     special_use: row.get(3)?,
                     message_count: row.get(4)?,
+                    unread_count: row.get(5)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;

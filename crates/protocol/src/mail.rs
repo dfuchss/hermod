@@ -61,6 +61,8 @@ pub struct MailboxSummary {
     /// RFC 6154 special use, e.g. `\\Trash` or `\\Sent`.
     pub special_use: Option<String>,
     pub message_count: u64,
+    /// Messages without `\\Seen`.
+    pub unread_count: u64,
 }
 
 /// One line of a message list.

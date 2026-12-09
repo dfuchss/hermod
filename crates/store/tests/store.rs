@@ -313,13 +313,23 @@ fn mailboxes_are_listed_with_message_counts() {
     store
         .insert_message(inbox, &message(1, "one", b"raw", ""))
         .unwrap();
+    let mut read = message(2, "two", b"raw two", "");
+    read.flags = ["$Forwarded", "\\Seen"].into_iter().collect();
+    store.insert_message(inbox, &read).unwrap();
 
     let mailboxes = store.mailboxes(&account).unwrap();
     let listed: Vec<_> = mailboxes
         .iter()
-        .map(|mailbox| (mailbox.id, mailbox.name.as_str(), mailbox.message_count))
+        .map(|mailbox| {
+            (
+                mailbox.id,
+                mailbox.name.as_str(),
+                mailbox.message_count,
+                mailbox.unread_count,
+            )
+        })
         .collect();
-    assert_eq!(listed, [(archive, "Archive", 0), (inbox, "INBOX", 1)]);
+    assert_eq!(listed, [(archive, "Archive", 0, 0), (inbox, "INBOX", 2, 1)]);
     assert_eq!(mailboxes[1].delimiter.as_deref(), Some("/"));
 }
 
