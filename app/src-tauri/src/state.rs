@@ -2,13 +2,21 @@
 
 use crate::events;
 use crate::passwords::SessionPasswords;
-use hermod_engine::{Config, Engine, EngineSettings, Paths, TlsConnector, secrets};
+#[cfg(not(feature = "demo"))]
+use hermod_engine::{Config, TlsConnector, secrets};
+use hermod_engine::{Engine, EngineSettings, Paths};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::AppHandle;
 
+/// The engine's way to the servers: real ones, or the demo's fake servers (feature `demo`).
+#[cfg(not(feature = "demo"))]
+pub(crate) type AppConnector = TlsConnector;
+#[cfg(feature = "demo")]
+pub(crate) type AppConnector = crate::demo::DemoConnector;
+
 pub(crate) struct AppState {
-    pub engine: Engine<TlsConnector>,
+    pub engine: Engine<AppConnector>,
     pub passwords: Arc<SessionPasswords>,
     pub config_file: PathBuf,
 }
@@ -16,19 +24,46 @@ pub(crate) struct AppState {
 impl AppState {
     /// Opens the engine on the platform directories (shared with `hermod-cli`) with the
     /// platform keyring. Without a keyring, passwords are asked for in the UI.
+    #[cfg(not(feature = "demo"))]
     pub(crate) fn open(app: &AppHandle) -> Result<Self, hermod_engine::Error> {
         let paths = Paths::platform()?;
         // On failure every keyring lookup fails as well, which asks the user instead.
         let _ = secrets::use_platform_keyring();
         let config = Config::load(&paths.config_file)?;
-        let notifier = app.clone();
-        let passwords = Arc::new(SessionPasswords::new(move |account| {
-            events::password_needed(&notifier, account);
-        }));
+        let passwords = session_passwords(app);
         let connector = TlsConnector::new(Arc::clone(&passwords) as _);
+        Self::with(paths, config.accounts, connector, passwords)
+    }
+
+    /// Opens the engine on the demo's throwaway directories and fake servers; refuses to start
+    /// without `HERMOD_DEMO=1`, so a demo build is never mistaken for the real app.
+    #[cfg(feature = "demo")]
+    pub(crate) fn open(app: &AppHandle) -> Result<Self, hermod_engine::Error> {
+        if !crate::demo::enabled() {
+            return Err(hermod_engine::Error::Config {
+                path: PathBuf::from("HERMOD_DEMO"),
+                reason: "this build has the demo feature; start it with HERMOD_DEMO=1".to_owned(),
+            });
+        }
+        crate::demo::arrange_window(app);
+        let demo = crate::demo::setup()?;
+        Self::with(
+            demo.paths,
+            demo.accounts,
+            demo.connector,
+            session_passwords(app),
+        )
+    }
+
+    fn with(
+        paths: Paths,
+        accounts: Vec<hermod_engine::AccountConfig>,
+        connector: AppConnector,
+        passwords: Arc<SessionPasswords>,
+    ) -> Result<Self, hermod_engine::Error> {
         let engine = Engine::open(
             &paths.data_dir,
-            config.accounts,
+            accounts,
             connector,
             EngineSettings::default(),
         )?;
@@ -38,4 +73,11 @@ impl AppState {
             config_file: paths.config_file,
         })
     }
+}
+
+fn session_passwords(app: &AppHandle) -> Arc<SessionPasswords> {
+    let notifier = app.clone();
+    Arc::new(SessionPasswords::new(move |account| {
+        events::password_needed(&notifier, account);
+    }))
 }

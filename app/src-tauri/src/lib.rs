@@ -2,6 +2,8 @@
 //! forwards the engine's events to the UI.
 
 mod commands;
+#[cfg(feature = "demo")]
+mod demo;
 mod events;
 mod links;
 mod mail;
@@ -50,6 +52,7 @@ pub fn run() {
             commands::sync_now,
             commands::password_requests,
             commands::provide_password,
+            commands::demo_view,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|error| panic!("error while building Hermod: {error}"))

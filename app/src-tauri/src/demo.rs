@@ -1,0 +1,730 @@
+//! Demo mode (cargo feature `demo`, started with `HERMOD_DEMO=1`): fictional accounts on the
+//! engine's in-memory fake IMAP server, for screenshots and trying the UI. It uses a throwaway
+//! data directory and config file and a mock keyring, so the real configuration, mail store and
+//! OS keyring are never read or written. Sending "succeeds" without leaving the process.
+//!
+//! Environment (only read in demo mode):
+//! - `HERMOD_DEMO_VIEW`: what the UI shows first: `inbox` (default), `reader`, `html`,
+//!   `compose`, `add-account`, or `welcome` (no accounts).
+//! - `HERMOD_DEMO_THEME`: `light` (default) or `dark`.
+//! - `HERMOD_DEMO_WINDOW_POSITION`: `x,y` of the window (logical pixels); its size is
+//!   1280×800.
+
+use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakeServer, FakeSession};
+use hermod_engine::{
+    AccountConfig, AccountId, ConnectionSecurity, Connector, Error, ImapServer, OutgoingMail,
+    Paths, Sender, SmtpServer,
+};
+use hermod_imap::SpecialUse;
+use mail_builder::MessageBuilder;
+use mail_builder::headers::content_type::ContentType;
+use mail_builder::mime::{BodyPart, MimePart};
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Window size in demo mode (logical pixels).
+const WINDOW_SIZE: (f64, f64) = (1280.0, 800.0);
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// Whether the app was started in demo mode.
+pub(crate) fn enabled() -> bool {
+    env("HERMOD_DEMO").as_deref() == Some("1")
+}
+
+/// The view the UI opens first (`HERMOD_DEMO_VIEW`).
+pub(crate) fn view() -> String {
+    env("HERMOD_DEMO_VIEW").unwrap_or_else(|| "inbox".to_owned())
+}
+
+/// Hands out sessions on one fake server per account; accounts added in the demo get an
+/// empty server of their own.
+pub(crate) struct DemoConnector {
+    servers: Mutex<HashMap<String, FakeServer>>,
+}
+
+impl DemoConnector {
+    fn server(&self, account: &AccountConfig) -> FakeServer {
+        self.servers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(account.id.to_string())
+            .or_insert_with(|| FakeServer::new(CONDSTORE_MOVE_UIDPLUS))
+            .clone()
+    }
+}
+
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "the fake answers from memory, but implements the async connector trait"
+)]
+impl Connector for DemoConnector {
+    type Session = FakeSession;
+
+    async fn connect(&self, account: &AccountConfig) -> Result<FakeSession, Error> {
+        Ok(self.server(account).session())
+    }
+
+    async fn send_mail(&self, _account: &AccountConfig, _mail: &OutgoingMail) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// What the app opens in demo mode instead of the platform directories and keyring.
+pub(crate) struct DemoSetup {
+    pub paths: Paths,
+    pub accounts: Vec<AccountConfig>,
+    pub connector: DemoConnector,
+}
+
+/// Fresh demo directories under the temp directory, a mock keyring, and the seeded servers.
+pub(crate) fn setup() -> Result<DemoSetup, Error> {
+    let directory = std::env::temp_dir().join("hermod-demo");
+    // Leftovers of an earlier run; a missing directory is fine.
+    let _ = std::fs::remove_dir_all(&directory);
+    keyring_core::set_default_store(keyring_core::mock::Store::new()?);
+    let paths = Paths {
+        config_file: directory.join("accounts.toml"),
+        data_dir: directory.join("data"),
+    };
+    let mut servers = HashMap::new();
+    let mut accounts = Vec::new();
+    if view() != "welcome" {
+        let now = unix_now();
+        for account in demo_accounts() {
+            let server = FakeServer::new(CONDSTORE_MOVE_UIDPLUS);
+            seed(&server, &account.id, now);
+            servers.insert(account.id.to_string(), server);
+            accounts.push(account);
+        }
+    }
+    Ok(DemoSetup {
+        paths,
+        accounts,
+        connector: DemoConnector {
+            servers: Mutex::new(servers),
+        },
+    })
+}
+
+/// Sizes and places the window and applies `HERMOD_DEMO_THEME`.
+pub(crate) fn arrange_window(app: &tauri::AppHandle) {
+    use tauri::{LogicalPosition, LogicalSize, Manager, Theme};
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let dark = env("HERMOD_DEMO_THEME").as_deref() == Some("dark");
+    // Cosmetic only: a failure leaves the window as configured.
+    let _ = window.set_theme(Some(if dark { Theme::Dark } else { Theme::Light }));
+    let _ = window.set_size(LogicalSize::new(WINDOW_SIZE.0, WINDOW_SIZE.1));
+    let position = env("HERMOD_DEMO_WINDOW_POSITION").and_then(|text| {
+        let (x, y) = text.split_once(',')?;
+        Some((x.trim().parse::<f64>().ok()?, y.trim().parse::<f64>().ok()?))
+    });
+    if let Some((x, y)) = position {
+        let _ = window.set_position(LogicalPosition::new(x, y));
+    }
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+fn demo_accounts() -> Vec<AccountConfig> {
+    let account = |id: &str, host: &str, name: &str, email: &str| AccountConfig {
+        id: AccountId::new(id).unwrap_or_else(|_| unreachable!("demo ids are not empty")),
+        imap: ImapServer {
+            host: format!("imap.{host}"),
+            port: 993,
+            security: ConnectionSecurity::Tls,
+            username: email.to_owned(),
+        },
+        smtp: Some(SmtpServer {
+            host: format!("smtp.{host}"),
+            port: 465,
+            security: ConnectionSecurity::Tls,
+            username: email.to_owned(),
+        }),
+        sender: Some(Sender {
+            name: Some(name.to_owned()),
+            email: email.to_owned(),
+        }),
+    };
+    vec![
+        account(
+            "Work",
+            "larkspur.example",
+            "Robin Vale",
+            "robin@larkspur.example",
+        ),
+        account(
+            "Personal",
+            "fjordmail.example",
+            "Robin Vale",
+            "robin.vale@fjordmail.example",
+        ),
+    ]
+}
+
+/// One seeded message: who sent it, what it says and how it is flagged.
+struct DemoMail {
+    mailbox: &'static str,
+    from: (&'static str, &'static str),
+    subject: &'static str,
+    body: &'static str,
+    minutes_ago: i64,
+    seen: bool,
+    flagged: bool,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Plain,
+    Newsletter,
+    WithAttachments,
+    Encrypted,
+}
+
+const HOUR: i64 = 60;
+const DAY: i64 = 24 * HOUR;
+
+/// Adds the mailboxes of an account and delivers its messages, oldest first (the fake server's
+/// arrival order is the list order).
+fn seed(server: &FakeServer, account: &AccountId, now: i64) {
+    for (name, special_use) in [
+        ("Archive", SpecialUse::Archive),
+        ("Drafts", SpecialUse::Drafts),
+        ("Junk", SpecialUse::Junk),
+        ("Sent", SpecialUse::Sent),
+        ("Trash", SpecialUse::Trash),
+    ] {
+        server.add_special_mailbox(name, special_use);
+    }
+    let (me, mut mails) = if account.to_string() == "Work" {
+        server.add_mailbox("Projects");
+        server.add_mailbox("Projects/Atlas");
+        server.add_mailbox("Projects/Harbor");
+        server.add_mailbox("Receipts");
+        (("Robin Vale", "robin@larkspur.example"), work_mails())
+    } else {
+        (
+            ("Robin Vale", "robin.vale@fjordmail.example"),
+            personal_mails(),
+        )
+    };
+    mails.sort_by_key(|mail| std::cmp::Reverse(mail.minutes_ago));
+    for mail in mails {
+        let raw = build(&mail, me, now);
+        let uid = server.deliver(mail.mailbox, &raw);
+        let mut flags = Vec::new();
+        if mail.seen {
+            flags.push("\\Seen");
+        }
+        if mail.flagged {
+            flags.push("\\Flagged");
+        }
+        if !flags.is_empty() {
+            server.set_flags(mail.mailbox, uid, &flags);
+        }
+    }
+}
+
+fn build(mail: &DemoMail, me: (&str, &str), now: i64) -> Vec<u8> {
+    let sent_by_me = mail.mailbox == "Sent";
+    let (from, to) = if sent_by_me {
+        (me, mail.from)
+    } else {
+        (mail.from, me)
+    };
+    let builder = MessageBuilder::new()
+        .from(from)
+        .to(to)
+        .subject(mail.subject)
+        .date(now - mail.minutes_ago * 60)
+        .message_id(format!(
+            "demo-{}-{}@hermod.example",
+            mail.minutes_ago,
+            mail.subject.len()
+        ));
+    let builder = match mail.kind {
+        Kind::Plain => builder.text_body(mail.body),
+        Kind::Newsletter => builder.text_body(mail.body).html_body(NEWSLETTER_HTML),
+        Kind::WithAttachments => builder
+            .text_body(mail.body)
+            .attachment("application/pdf", "Atlas-floor-plan-rev4.pdf", demo_pdf())
+            .attachment("image/png", "site-photo-north.png", demo_png()),
+        Kind::Encrypted => builder.body(encrypted_body()),
+    };
+    builder.write_to_vec().unwrap_or_default()
+}
+
+/// A PGP/MIME envelope (RFC 3156) with a fictional armored payload.
+fn encrypted_body() -> MimePart<'static> {
+    let control = MimePart::new("application/pgp-encrypted", "Version: 1\r\n");
+    let payload = MimePart::new(
+        "application/octet-stream",
+        "-----BEGIN PGP MESSAGE-----\r\n\r\nhQEMA1demoONLYnotREALciphertextAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\r\n=demo\r\n-----END PGP MESSAGE-----\r\n",
+    )
+    .attachment("encrypted.asc");
+    MimePart::new(
+        ContentType::new("multipart/encrypted").attribute("protocol", "application/pgp-encrypted"),
+        BodyPart::Multipart(vec![control, payload]),
+    )
+}
+
+/// Bytes that only need a plausible size for the attachment chips.
+fn demo_pdf() -> Vec<u8> {
+    let mut bytes = b"%PDF-1.4\n% Hermod demo attachment\n".to_vec();
+    bytes.resize(248_000, b' ');
+    bytes
+}
+
+fn demo_png() -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.resize(1_320_000, 0);
+    bytes
+}
+
+const NEWSLETTER_HTML: &str = r#"<!doctype html><html><body style="margin:0;background:#f4f1ea;font-family:Georgia,serif;color:#222">
+<table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px">
+<table width="560" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:8px">
+<tr><td style="padding:28px 32px 8px;border-bottom:3px solid #2f6f5e">
+<p style="margin:0;font:600 12px/1.4 Helvetica,Arial,sans-serif;letter-spacing:.12em;color:#2f6f5e">THE TIDEWATER DISPATCH · ISSUE 48</p>
+<h1 style="margin:8px 0 12px;font-size:28px;line-height:1.2">Winter routes worth the cold</h1></td></tr>
+<tr><td style="padding:20px 32px;font-size:16px;line-height:1.6">
+<p>Hello Robin,</p>
+<p>The first frost is here, and so is our favourite season for quiet roads. This issue collects three coastal loops our mechanics ride every December, a checklist for studded tyres, and a recipe for the cardamom buns we hand out at the Saturday group ride.</p>
+<h2 style="font-size:20px;margin:24px 0 8px">1. The lighthouse loop · 42 km</h2>
+<p>Flat, sheltered from the westerly wind and finishing at the harbour café. Ideal for a first winter ride.</p>
+<h2 style="font-size:20px;margin:24px 0 8px">2. Pine ridge climb · 61 km</h2>
+<p>Two long climbs with views over the bay. Bring a second layer for the descent.</p>
+<p style="margin:28px 0"><a href="https://tidewater-bikes.example/routes" style="background:#2f6f5e;color:#fff;padding:12px 20px;border-radius:6px;text-decoration:none;font-family:Helvetica,Arial,sans-serif">See all routes</a></p>
+<p style="font-size:13px;color:#666">You receive this because you joined the Tidewater Bikes club. Unsubscribe any time.</p>
+</td></tr></table></td></tr></table></body></html>"#;
+
+macro_rules! mail {
+    ($mailbox:expr, ($name:expr, $address:expr), $subject:expr, $minutes:expr, $seen:expr, $flagged:expr, $kind:expr, $body:expr) => {
+        DemoMail {
+            mailbox: $mailbox,
+            from: ($name, $address),
+            subject: $subject,
+            body: $body,
+            minutes_ago: $minutes,
+            seen: $seen,
+            flagged: $flagged,
+            kind: $kind,
+        }
+    };
+}
+
+#[expect(clippy::too_many_lines, reason = "a list of demo messages")]
+fn work_mails() -> Vec<DemoMail> {
+    use Kind::{Encrypted, Plain, WithAttachments};
+    vec![
+        mail!(
+            "INBOX",
+            ("Mara Lindqvist", "mara@larkspur.example"),
+            "Atlas: revised floor plan for the north wing",
+            14,
+            false,
+            true,
+            WithAttachments,
+            "Hi Robin,\n\nattached is revision 4 of the floor plan, with the stair core moved two metres east as we discussed on Monday. I also added a photo from this morning's site visit: the north facade gets far more light than the survey suggested.\n\nCould you check the fire escape widths against the new layout before Thursday? Tobias needs the numbers for the structural review.\n\nThanks,\nMara\n\n--\nMara Lindqvist · Lead Architect\nLarkspur Analytics · https://larkspur.example"
+        ),
+        mail!(
+            "INBOX",
+            ("Tobias Okafor", "tobias@larkspur.example"),
+            "Re: Load calculations for level 3",
+            52,
+            false,
+            false,
+            Plain,
+            "Robin,\n\nthe numbers for level 3 look fine with the lighter slab. I would still like a second pair of eyes on the cantilever over the entrance; the deflection is close to the limit.\n\nCan we take 20 minutes after stand-up tomorrow?\n\nTobias"
+        ),
+        mail!(
+            "INBOX",
+            ("Priya Raman", "priya.raman@ferrowpike.example"),
+            "Contract draft for the Harbor pavilion",
+            2 * HOUR + 5,
+            false,
+            false,
+            Plain,
+            "Dear Robin,\n\nas promised, here is a summary of the open points in the contract draft for the Harbor pavilion:\n\n1. Payment schedule: 30 / 40 / 30 instead of 50 / 50.\n2. The maintenance period starts at handover, not at completion.\n3. We need a named contact for design changes after tender.\n\nI am available on Wednesday afternoon for a call. Let me know what suits you.\n\nKind regards,\nPriya Raman\nFerrow & Pike Architects"
+        ),
+        mail!(
+            "INBOX",
+            ("Larkspur IT", "it-desk@larkspur.example"),
+            "Scheduled maintenance this Saturday, 07:00–09:00",
+            3 * HOUR + 40,
+            true,
+            false,
+            Plain,
+            "Hello all,\n\nthe file servers and the VPN will be unavailable on Saturday between 07:00 and 09:00 for scheduled maintenance. Please save your work and disconnect before then.\n\nNo action is needed otherwise.\n\nLarkspur IT"
+        ),
+        mail!(
+            "INBOX",
+            ("Elena Sorrentino", "elena@quillonpress.example"),
+            "Interview questions for the spring issue",
+            5 * HOUR,
+            false,
+            true,
+            Plain,
+            "Hi Robin,\n\nthank you again for agreeing to the interview. Here are the questions we would like to cover; feel free to skip any of them:\n\n- What drew you to adaptive reuse projects?\n- How do you balance daylight and energy targets?\n- Which recent building surprised you most?\n\nWe would publish in March. Would a 45 minute call next week work?\n\nBest,\nElena Sorrentino\nQuillon Press"
+        ),
+        mail!(
+            "INBOX",
+            ("Kenji Mori", "kenji.mori@larkspur.example"),
+            "Lunch on Friday?",
+            6 * HOUR + 30,
+            true,
+            false,
+            Plain,
+            "The new noodle place on Harbour Street opened. Friday at 12:30? I will ask Sofia too.\n\nKenji"
+        ),
+        mail!(
+            "INBOX",
+            ("Sofia Halvorsen", "sofia@larkspur.example"),
+            "Team offsite: venue shortlist",
+            DAY + 2 * HOUR,
+            true,
+            false,
+            Plain,
+            "Hi everyone,\n\nI narrowed the offsite venues down to three:\n\n- The Old Mill, Ashford (40 people, own kitchen)\n- Saltmarsh Lodge (30 people, sea view, a bit remote)\n- Greenhouse Studios in town (no overnight stay)\n\nPlease vote in the team channel by Friday.\n\nSofia"
+        ),
+        mail!(
+            "INBOX",
+            ("Grace Adeyemi", "grace@northwind-energy.example"),
+            "Encrypted: tender figures",
+            DAY + 5 * HOUR,
+            false,
+            false,
+            Encrypted,
+            ""
+        ),
+        mail!(
+            "INBOX",
+            ("Liam Brennan", "liam.brennan@larkspur.example"),
+            "Daylight study results",
+            DAY + 9 * HOUR,
+            true,
+            true,
+            Plain,
+            "Robin,\n\nthe daylight simulation finished overnight. Average daylight factor on level 2 is 3.1 %, which meets the target. Level 1 is at 1.8 % in the deep plan offices; light shelves would bring it to about 2.4 %.\n\nFull report is on the project drive under Atlas/Studies.\n\nLiam"
+        ),
+        mail!(
+            "INBOX",
+            ("Nadia Petrova", "nadia@larkspur.example"),
+            "Holiday rota",
+            2 * DAY + HOUR,
+            true,
+            false,
+            Plain,
+            "Hi Robin,\n\ncould you add your days off over the holidays to the rota by the end of the week? We need two people in the office on 28 and 29 December.\n\nThanks,\nNadia"
+        ),
+        mail!(
+            "INBOX",
+            ("Otto Brandt", "otto.brandt@brandt-timber.example"),
+            "Quote for cross-laminated timber panels",
+            2 * DAY + 6 * HOUR,
+            true,
+            false,
+            Plain,
+            "Dear Mr Vale,\n\nthank you for your enquiry. For 480 m² of CLT panels in 160 mm, including delivery to site, we can offer EUR 92,400 excluding VAT. Lead time is currently eleven weeks.\n\nThe offer is valid until the end of January.\n\nYours sincerely,\nOtto Brandt\nBrandt Timber"
+        ),
+        mail!(
+            "INBOX",
+            ("Rafael Ortega", "rafael@larkspur.example"),
+            "Re: Render settings for the competition entry",
+            3 * DAY,
+            true,
+            false,
+            Plain,
+            "I switched the renders to the warmer evening light, it reads much better. New versions are in the shared folder.\n\nRafael"
+        ),
+        mail!(
+            "INBOX",
+            ("Aiyana Clearwater", "aiyana@cityplanning.example"),
+            "Planning committee date confirmed",
+            3 * DAY + 4 * HOUR,
+            true,
+            true,
+            Plain,
+            "Dear Robin,\n\nthe planning committee will discuss the Atlas application on 14 January at 10:00 in the council chamber. You are welcome to present for up to ten minutes.\n\nPlease send any additional material by 7 January.\n\nRegards,\nAiyana Clearwater\nCity Planning Office"
+        ),
+        mail!(
+            "INBOX",
+            ("Mara Lindqvist", "mara@larkspur.example"),
+            "Material samples arrived",
+            4 * DAY,
+            true,
+            false,
+            Plain,
+            "The brick and timber samples arrived, they are on the table in meeting room 2. The darker brick looks great next to the oak.\n\nMara"
+        ),
+        mail!(
+            "INBOX",
+            ("Larkspur People", "people@larkspur.example"),
+            "Your annual review is scheduled",
+            5 * DAY,
+            true,
+            false,
+            Plain,
+            "Hello Robin,\n\nyour annual review with Nadia Petrova is scheduled for 18 December at 14:00. Please complete the self-assessment form beforehand.\n\nLarkspur People Team"
+        ),
+        mail!(
+            "INBOX",
+            ("Tobias Okafor", "tobias@larkspur.example"),
+            "Site visit photos",
+            6 * DAY,
+            true,
+            false,
+            Plain,
+            "Uploaded the photos from the Harbor site visit. The ground is wetter than expected near the quay wall; we should talk to the geotechnical engineer.\n\nTobias"
+        ),
+        mail!(
+            "INBOX",
+            ("Quillon Press", "events@quillonpress.example"),
+            "Invitation: Architecture Book Night",
+            8 * DAY,
+            true,
+            false,
+            Plain,
+            "You are invited to our Architecture Book Night on 12 December at the Quillon Press shop. Wine, conversation and the launch of 'Buildings That Breathe'.\n\nRSVP by replying to this message."
+        ),
+        mail!(
+            "INBOX",
+            ("Kenji Mori", "kenji.mori@larkspur.example"),
+            "BIM model handover checklist",
+            12 * DAY,
+            true,
+            false,
+            Plain,
+            "Here is the checklist for the BIM handover. Please tick off your parts by the end of the month.\n\nKenji"
+        ),
+        mail!(
+            "Projects/Atlas",
+            ("Mara Lindqvist", "mara@larkspur.example"),
+            "Atlas kick-off notes",
+            30 * DAY,
+            true,
+            false,
+            Plain,
+            "Notes from the kick-off are on the project drive. Key dates: concept in December, planning in January, tender in April."
+        ),
+        mail!(
+            "Projects/Atlas",
+            ("Liam Brennan", "liam.brennan@larkspur.example"),
+            "Energy targets for Atlas",
+            25 * DAY,
+            true,
+            false,
+            Plain,
+            "The client confirmed the energy targets: 45 kWh/m²a for heating, PV on the whole roof."
+        ),
+        mail!(
+            "Projects/Atlas",
+            ("Aiyana Clearwater", "aiyana@cityplanning.example"),
+            "Pre-application feedback",
+            20 * DAY,
+            false,
+            false,
+            Plain,
+            "The pre-application feedback is positive overall. The committee would like to see more greenery on the street side."
+        ),
+        mail!(
+            "Projects/Harbor",
+            ("Priya Raman", "priya.raman@ferrowpike.example"),
+            "Harbor pavilion brief",
+            40 * DAY,
+            true,
+            false,
+            Plain,
+            "Attached you find the brief for the pavilion. Looking forward to working together."
+        ),
+        mail!(
+            "Receipts",
+            ("Northline Rail", "tickets@northline.example"),
+            "Your ticket: Westport → Ashford",
+            15 * DAY,
+            true,
+            false,
+            Plain,
+            "Booking reference K7Q-22M. Departure 08:14, platform 3. Have a good trip."
+        ),
+        mail!(
+            "Archive",
+            ("Sofia Halvorsen", "sofia@larkspur.example"),
+            "Summer party photos",
+            150 * DAY,
+            true,
+            false,
+            Plain,
+            "The photos from the summer party are online. Thanks to everyone who helped!"
+        ),
+        mail!(
+            "Sent",
+            ("Mara Lindqvist", "mara@larkspur.example"),
+            "Re: Stair core position",
+            3 * DAY + 2 * HOUR,
+            true,
+            false,
+            Plain,
+            "Moving it two metres east works for me. It frees up the corner for the meeting room."
+        ),
+        mail!(
+            "Sent",
+            ("Priya Raman", "priya.raman@ferrowpike.example"),
+            "Harbor pavilion: next steps",
+            9 * DAY,
+            true,
+            false,
+            Plain,
+            "Dear Priya,\n\nthank you for the meeting. I will send the contract comments by next week.\n\nBest,\nRobin"
+        ),
+        mail!(
+            "Trash",
+            ("Deals Daily", "offers@dealsdaily.example"),
+            "Last chance: 70 % off office chairs",
+            2 * DAY,
+            true,
+            false,
+            Plain,
+            "Our biggest sale of the year ends tonight."
+        ),
+        mail!(
+            "Junk",
+            ("Prize Centre", "winner@prize-centre.example"),
+            "You have won a cruise!!!",
+            DAY,
+            false,
+            false,
+            Plain,
+            "Claim your prize now by sending your bank details."
+        ),
+    ]
+}
+
+#[expect(clippy::too_many_lines, reason = "a list of demo messages")]
+fn personal_mails() -> Vec<DemoMail> {
+    use Kind::{Newsletter, Plain};
+    vec![
+        mail!(
+            "INBOX",
+            ("Tidewater Bikes", "dispatch@tidewater-bikes.example"),
+            "The Tidewater Dispatch: Winter routes worth the cold",
+            35,
+            false,
+            false,
+            Newsletter,
+            "THE TIDEWATER DISPATCH · ISSUE 48\n\nWinter routes worth the cold\n\nHello Robin,\n\nthe first frost is here, and so is our favourite season for quiet roads. This issue collects three coastal loops, a checklist for studded tyres and a recipe for cardamom buns.\n\nSee all routes: https://tidewater-bikes.example/routes"
+        ),
+        mail!(
+            "INBOX",
+            ("Ingrid Vale", "ingrid.vale@fjordmail.example"),
+            "Sunday dinner",
+            3 * HOUR,
+            false,
+            false,
+            Plain,
+            "Hi love,\n\nare you coming on Sunday? Dad is making his fish soup. Bring the photos from Lisbon if you can!\n\nMum"
+        ),
+        mail!(
+            "INBOX",
+            ("Jonas Weber", "jonas.weber@fjordmail.example"),
+            "Climbing on Thursday?",
+            7 * HOUR,
+            true,
+            true,
+            Plain,
+            "The new bouldering wall opened at the Rockhouse. Thursday after work? I can pick you up at 18:30.\n\nJonas"
+        ),
+        mail!(
+            "INBOX",
+            ("Harbourview Dental", "reception@harbourview-dental.example"),
+            "Appointment reminder: 16 December, 09:15",
+            DAY + 3 * HOUR,
+            true,
+            false,
+            Plain,
+            "This is a reminder of your appointment on 16 December at 09:15 with Dr. Amara Nwosu. Reply to this message to reschedule."
+        ),
+        mail!(
+            "INBOX",
+            ("Fjordmail", "noreply@fjordmail.example"),
+            "Your storage is 80 % full",
+            2 * DAY + 3 * HOUR,
+            true,
+            false,
+            Plain,
+            "Your mailbox uses 12 of 15 GB. Delete old messages or upgrade your plan."
+        ),
+        mail!(
+            "INBOX",
+            ("Westport Library", "loans@westport-library.example"),
+            "Two loans are due on Friday",
+            3 * DAY + HOUR,
+            false,
+            false,
+            Plain,
+            "'The Timber Age' and 'Light and Space' are due on Friday. You can renew them online."
+        ),
+        mail!(
+            "INBOX",
+            ("Anna Kowalski", "anna.k@fjordmail.example"),
+            "Photos from the wedding",
+            4 * DAY + 5 * HOUR,
+            true,
+            false,
+            Plain,
+            "Finally sorted the wedding photos! The album link is below. My favourite is the one on the pier.\n\nhttps://photos.fjordmail.example/album/winter-wedding\n\nAnna"
+        ),
+        mail!(
+            "INBOX",
+            ("Greenleaf Co-op", "orders@greenleaf.example"),
+            "Your vegetable box is on its way",
+            5 * DAY + 2 * HOUR,
+            true,
+            false,
+            Plain,
+            "This week: kale, beetroot, winter squash, apples and a jar of plum jam."
+        ),
+        mail!(
+            "INBOX",
+            ("Jonas Weber", "jonas.weber@fjordmail.example"),
+            "Ski trip in February",
+            9 * DAY,
+            true,
+            false,
+            Plain,
+            "We found a cabin for the second week of February, sleeps six. Are you in?"
+        ),
+        mail!(
+            "Sent",
+            ("Jonas Weber", "jonas.weber@fjordmail.example"),
+            "Re: Ski trip in February",
+            8 * DAY,
+            true,
+            false,
+            Plain,
+            "Count me in! I can drive if we leave on Friday morning."
+        ),
+        mail!(
+            "Archive",
+            ("Ingrid Vale", "ingrid.vale@fjordmail.example"),
+            "Recipe for the fish soup",
+            60 * DAY,
+            true,
+            true,
+            Plain,
+            "As promised: the fish soup recipe from grandma's notebook."
+        ),
+    ]
+}

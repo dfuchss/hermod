@@ -160,6 +160,22 @@ pub(crate) fn provide_password(
     Ok(())
 }
 
+/// The view the UI opens first in demo mode (`HERMOD_DEMO_VIEW`); None in the real app.
+#[tauri::command]
+#[cfg_attr(
+    feature = "demo",
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "always Some in a demo build and None in the real app"
+    )
+)]
+pub(crate) fn demo_view() -> Option<String> {
+    #[cfg(feature = "demo")]
+    return Some(crate::demo::view());
+    #[cfg(not(feature = "demo"))]
+    None
+}
+
 /// Starts watching every configured account; called once at startup.
 pub(crate) fn watch_all(app: &AppHandle) {
     for account in app.state::<AppState>().engine.accounts() {
