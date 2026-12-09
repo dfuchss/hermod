@@ -75,3 +75,11 @@ CREATE TABLE op_queue (
     created_at INTEGER NOT NULL DEFAULT (unixepoch()),
     attempts INTEGER NOT NULL DEFAULT 0
 ) STRICT;
+
+-- The OpenPGP key used for a recipient address (pinned when first used or confirmed by the
+-- user): a different key for the address is only used after the user confirmed it.
+CREATE TABLE recipient_keys (
+    address TEXT PRIMARY KEY NOT NULL,
+    fingerprint TEXT NOT NULL,
+    pinned_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;

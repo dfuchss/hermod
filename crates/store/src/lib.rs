@@ -11,6 +11,7 @@
 
 mod blobs;
 mod migrations;
+mod pins;
 mod queue;
 mod search;
 
