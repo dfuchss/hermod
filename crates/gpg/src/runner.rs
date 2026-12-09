@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use percent_encoding::percent_decode_str;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
@@ -179,9 +180,8 @@ impl ProcessRunner {
         command
     }
 
-    /// Stops the gpg-agent, dirmngr and other daemons of `homedir` (`gpgconf --kill all`), so a
-    /// temporary home leaves nothing running. Errors are ignored: there may be nothing to stop.
-    pub async fn kill_daemons(&self, homedir: &Path) {
+    /// `gpgconf` next to the program, quiet and killed with the caller.
+    fn gpgconf_command(&self) -> Command {
         let gpgconf = self.program.with_file_name(if cfg!(windows) {
             "gpgconf.exe"
         } else {
@@ -189,14 +189,41 @@ impl ProcessRunner {
         });
         let mut command = Command::new(gpgconf);
         command
-            .arg("--homedir")
-            .arg(homedir)
-            .args(["--kill", "all"])
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        let _ = tokio::time::timeout(self.timeout, command.status()).await;
+        command
+    }
+
+    /// The `GnuPG` home in use: the configured one, else what `gpgconf --list-dirs homedir` says.
+    pub async fn home_directory(&self) -> Option<PathBuf> {
+        if let Some(homedir) = &self.homedir {
+            return Some(homedir.clone());
+        }
+        let mut command = self.gpgconf_command();
+        command.args(["--list-dirs", "homedir"]);
+        let output = tokio::time::timeout(self.timeout, command.output())
+            .await
+            .ok()?
+            .ok()?;
+        let line = String::from_utf8_lossy(&output.stdout);
+        // gpgconf percent-escapes special characters (e.g. `%3a` for `:`).
+        let path = percent_decode_str(line.trim())
+            .decode_utf8_lossy()
+            .into_owned();
+        (output.status.success() && !path.is_empty()).then(|| PathBuf::from(path))
+    }
+
+    /// Stops the gpg-agent, dirmngr and other daemons of `homedir` (`gpgconf --kill all`), so a
+    /// temporary home leaves nothing running. Errors are ignored: there may be nothing to stop.
+    pub async fn kill_daemons(&self, homedir: &Path) {
+        let mut command = self.gpgconf_command();
+        command
+            .arg("--homedir")
+            .arg(homedir)
+            .args(["--kill", "all"]);
+        let _ = tokio::time::timeout(self.timeout, command.output()).await;
     }
 }
 

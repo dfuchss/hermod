@@ -447,3 +447,12 @@ async fn sign_and_encrypt_by_an_unknown_signer_still_decrypts() {
     assert_eq!(decrypted.plaintext, MESSAGE);
     assert_eq!(decrypted.signatures[0].status, SignatureStatus::UnknownKey);
 }
+
+#[tokio::test]
+async fn the_home_directory_is_the_configured_one() {
+    let Some(home) = TestHome::new() else { return };
+    assert_eq!(
+        home.runner().home_directory().await.as_deref(),
+        Some(home.path())
+    );
+}

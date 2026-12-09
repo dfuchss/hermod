@@ -28,6 +28,8 @@ const IMPORT_OPTIONS: &str = "import-clean,self-sigs-only";
 /// Where `locate_external` looks: Web Key Directory, then the default keyserver.
 const EXTERNAL_LOOKUP_MECHANISMS: &str = "clear,wkd,keyserver";
 
+const DIRMNGR_CONFIG: &str = "dirmngr.conf";
+
 /// Whether a run may go to the network (key lookups).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Network {
@@ -211,6 +213,22 @@ async fn locate_in_home(runner: &ProcessRunner, email: &str) -> Result<Vec<Exter
     Ok(found)
 }
 
+/// Copies the user's `dirmngr.conf` (keyserver, Tor and proxy settings) into the lookup home, so
+/// the lookup goes the way the user configured. A config that cannot be copied stops the lookup
+/// rather than bypassing, say, Tor.
+async fn copy_dirmngr_config(user_home: Option<&Path>, lookup_home: &Path) -> Result<(), GpgError> {
+    let Some(source) = user_home.map(|home| home.join(DIRMNGR_CONFIG)) else {
+        return Ok(());
+    };
+    if !tokio::fs::try_exists(&source).await.unwrap_or(false) {
+        return Ok(());
+    }
+    tokio::fs::copy(&source, lookup_home.join(DIRMNGR_CONFIG))
+        .await
+        .map(|_| ())
+        .map_err(|error| GpgError::Failed(format!("could not copy {}: {error}", source.display())))
+}
+
 /// Writes the detached signature to a temporary file for `gpg --verify <file> -`.
 fn signature_file(signature: &[u8]) -> Result<tempfile::NamedTempFile, GpgError> {
     let mut file =
@@ -358,7 +376,11 @@ impl CryptoBackend for GpgBackend {
             .tempdir()
             .map_err(|error| GpgError::Failed(error.to_string()))?;
         let lookup_runner = self.runner.with_homedir(home.path());
-        let found = locate_in_home(&lookup_runner, email).await;
+        let user_home = self.runner.home_directory().await;
+        let found = match copy_dirmngr_config(user_home.as_deref(), home.path()).await {
+            Ok(()) => locate_in_home(&lookup_runner, email).await,
+            Err(error) => Err(error),
+        };
         self.runner.kill_daemons(home.path()).await;
         found
     }
@@ -401,6 +423,24 @@ impl CryptoBackend for GpgBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn copies_the_users_dirmngr_config_into_the_lookup_home() {
+        let user_home = tempfile::tempdir().unwrap();
+        let lookup_home = tempfile::tempdir().unwrap();
+        copy_dirmngr_config(Some(user_home.path()), lookup_home.path())
+            .await
+            .unwrap();
+        assert!(!lookup_home.path().join(DIRMNGR_CONFIG).exists());
+
+        std::fs::write(user_home.path().join(DIRMNGR_CONFIG), "use-tor\n").unwrap();
+        copy_dirmngr_config(Some(user_home.path()), lookup_home.path())
+            .await
+            .unwrap();
+        let copied = std::fs::read_to_string(lookup_home.path().join(DIRMNGR_CONFIG)).unwrap();
+        assert_eq!(copied, "use-tor\n");
+        copy_dirmngr_config(None, lookup_home.path()).await.unwrap();
+    }
 
     #[test]
     fn accepts_plain_addresses_only() {
