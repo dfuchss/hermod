@@ -5,7 +5,7 @@ use hermod_imap::{
     ImapSession, KnownMailboxState, MessageFlags, ModSeq, RawMessage, Uid, UidSet, UidValidity,
 };
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
 /// Each step: the exact line the client must send, and the server's answer.
 const QRESYNC_SCRIPT: &[(&str, &str)] = &[
@@ -116,6 +116,19 @@ const WRITE_SCRIPT: &[(&str, &str)] = &[
     ("", ""),
     // The CRLF after the literal ends this line.
     (".body", "A0010 OK [APPENDUID 79 41] APPEND completed\r\n"),
+];
+
+/// Login without extensions.
+const LOGIN_ONLY: &[(&str, &str)] = &[
+    (
+        "A0001 CAPABILITY",
+        "* CAPABILITY IMAP4rev1\r\nA0001 OK done\r\n",
+    ),
+    (r#"A0002 LOGIN "me" "secret""#, "A0002 OK logged in\r\n"),
+    (
+        "A0003 CAPABILITY",
+        "* CAPABILITY IMAP4rev1\r\nA0003 OK done\r\n",
+    ),
 ];
 
 fn credentials() -> Credentials {
@@ -268,21 +281,81 @@ async fn store_move_copy_expunge_and_append() {
     server.await.unwrap();
 }
 
+/// A server that answers slowly but steadily (a large message on a slow line) is waited for,
+/// however long the whole answer takes: the timeout counts silence only.
+#[tokio::test(start_paused = true)]
+async fn slow_but_steady_answers_do_not_time_out() {
+    let (client_stream, server_stream) = tokio::io::duplex(1024);
+    let server = tokio::spawn(async move {
+        let (reader, mut writer) = tokio::io::split(server_stream);
+        let mut reader = BufReader::with_capacity(64, reader);
+        writer.write_all(b"* OK ready\r\n").await.expect("greeting");
+        for (expected_line, answer) in LOGIN_ONLY {
+            assert_eq!(read_line(&mut reader).await, *expected_line);
+            writer.write_all(answer.as_bytes()).await.expect("answer");
+        }
+        // A 31-byte message in three parts, minutes apart.
+        assert_eq!(
+            read_line(&mut reader).await,
+            "A0004 UID FETCH 7 (UID INTERNALDATE BODY.PEEK[])"
+        );
+        writer
+            .write_all(b"* 1 FETCH (UID 7 BODY[] {31}\r\n")
+            .await
+            .expect("answer");
+        for part in [&b"Subject: x\n"[..], b"0123456789", b"abcdefghij"] {
+            tokio::time::sleep(Duration::from_mins(4)).await;
+            writer.write_all(part).await.expect("answer");
+        }
+        writer
+            .write_all(b")\r\nA0004 OK done\r\n")
+            .await
+            .expect("answer");
+        // A 4 KiB literal, taken 1 KiB (the pipe's capacity) every 4 minutes.
+        assert_eq!(
+            read_line(&mut reader).await,
+            r#"A0005 APPEND "Sent" (\Seen) {4096}"#
+        );
+        writer.write_all(b"+ go\r\n").await.expect("answer");
+        let mut literal = vec![0; 4096 + 2];
+        for chunk in literal.chunks_mut(1024) {
+            tokio::time::sleep(Duration::from_mins(4)).await;
+            reader.read_exact(chunk).await.expect("literal");
+        }
+        writer
+            .write_all(b"A0005 OK APPEND completed\r\n")
+            .await
+            .expect("answer");
+    });
+    let mut session = AsyncImapSession::login(client_stream, &credentials(), Greeting::Pending)
+        .await
+        .expect("login");
+    let started = tokio::time::Instant::now();
+
+    let fetched = session
+        .fetch_raw(&UidSet::from_uids(&[Uid(7)]).expect("uids"))
+        .await
+        .expect("slow fetch");
+    assert_eq!(fetched[0].bytes, b"Subject: x\n0123456789abcdefghij");
+    session
+        .append("Sent", &["\\Seen".to_owned()], &[b'x'; 4096])
+        .await
+        .expect("slow append");
+
+    assert!(started.elapsed() > Duration::from_mins(20));
+    server.await.expect("server");
+}
+
+async fn read_line(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> String {
+    let mut line = String::new();
+    reader.read_line(&mut line).await.expect("read command");
+    line.trim_end_matches("\r\n").to_owned()
+}
+
 /// Logs in, then never answers (a half-open connection): the next command times out after
 /// `RESPONSE_TIMEOUT` (virtual time here) and the session is dropped.
 #[tokio::test(start_paused = true)]
 async fn silent_server_times_out_and_drops_the_session() {
-    const LOGIN_ONLY: &[(&str, &str)] = &[
-        (
-            "A0001 CAPABILITY",
-            "* CAPABILITY IMAP4rev1\r\nA0001 OK done\r\n",
-        ),
-        (r#"A0002 LOGIN "me" "secret""#, "A0002 OK logged in\r\n"),
-        (
-            "A0003 CAPABILITY",
-            "* CAPABILITY IMAP4rev1\r\nA0003 OK done\r\n",
-        ),
-    ];
     let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
     let server = tokio::spawn(async move {
         run_scripted_server_and_hang(server_stream, LOGIN_ONLY).await;

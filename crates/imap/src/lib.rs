@@ -3,6 +3,7 @@
 //! The engine talks to the narrow [`ImapSession`] trait; [`AsyncImapSession`] implements it
 //! on top of async-imap (tokio), [`connect`] opens one over TLS or STARTTLS.
 
+mod activity;
 mod capabilities;
 mod commands;
 mod connect;

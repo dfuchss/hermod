@@ -1,5 +1,6 @@
 //! The `ImapSession` trait the sync engine talks to, and its async-imap implementation.
 
+use crate::activity::{Activity, Watched, within};
 use crate::capabilities::{AuthMethod, ChangeDetection, ServerCapabilities};
 use crate::commands::{
     append_command, examine_command, fetch_flags_command, fetch_raw_command, select_command,
@@ -24,22 +25,6 @@ use std::fmt;
 use std::future::Future;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-
-/// How long the server may stay silent while Hermod waits for (the rest of) an answer. A
-/// half-open connection would otherwise hang the account for good. Generous, since one
-/// response may be a large message on a slow line; TCP keepalive usually notices a dead peer
-/// sooner (see `tls::connect_tcp`).
-pub(crate) const RESPONSE_TIMEOUT: Duration = Duration::from_mins(5);
-
-/// Runs one network step of a command, failing after [`RESPONSE_TIMEOUT`].
-async fn within<Output, Failure: Into<ImapError>>(
-    step: impl Future<Output = std::result::Result<Output, Failure>>,
-) -> Result<Output> {
-    tokio::time::timeout(RESPONSE_TIMEOUT, step)
-        .await
-        .map_err(|_| ImapError::ResponseTimeout(RESPONSE_TIMEOUT))?
-        .map_err(Into::into)
-}
 
 /// What the sync and the replay of offline changes need from an IMAP connection, in domain
 /// terms.
@@ -154,8 +139,9 @@ pub enum Greeting {
 /// [`ImapSession`] on top of async-imap.
 #[derive(Debug)]
 pub struct AsyncImapSession<Stream: Transport> {
-    /// None only after an IDLE failed half-way; then the connection is unusable.
-    session: Option<Session<Stream>>,
+    /// None only after an IDLE failed half-way or a timeout; then the connection is unusable.
+    session: Option<Session<Watched<Stream>>>,
+    activity: Activity,
     capabilities: ServerCapabilities,
     change_detection: ChangeDetection,
 }
@@ -167,6 +153,8 @@ impl<Stream: Transport> AsyncImapSession<Stream> {
         credentials: &Credentials,
         greeting: Greeting,
     ) -> Result<Self> {
+        let stream = Watched::new(stream);
+        let activity = stream.activity().clone();
         let mut client = Client::new(stream);
         if greeting == Greeting::Pending {
             read_greeting(&mut client).await?;
@@ -181,12 +169,13 @@ impl<Stream: Transport> AsyncImapSession<Stream> {
         }
         Ok(Self {
             session: Some(session),
+            activity,
             capabilities,
             change_detection,
         })
     }
 
-    fn session(&mut self) -> Result<&mut Session<Stream>> {
+    fn session(&mut self) -> Result<&mut Session<Watched<Stream>>> {
         self.session.as_mut().ok_or(ImapError::ConnectionClosed)
     }
 
@@ -207,7 +196,7 @@ impl<Stream: Transport> AsyncImapSession<Stream> {
         on_response: impl FnMut(&Response<'_>) + Send,
     ) -> Result<()> {
         let result = match self.session.as_mut() {
-            Some(session) => match within(session.run_command(command)).await {
+            Some(session) => match within(&self.activity, session.run_command(command)).await {
                 Ok(tag) => collect_until_tagged(session, &tag, command, on_response).await,
                 Err(error) => Err(error),
             },
@@ -237,12 +226,13 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
     }
 
     async fn list_mailboxes(&mut self) -> Result<Vec<MailboxInfo>> {
+        let activity = self.activity.clone();
         let session = self.session()?;
         let listing = async {
             let names = session.list(Some(""), Some("*")).await?;
             names.map_ok(|name| mailbox_info(&name)).try_collect().await
         };
-        let result = within::<Vec<MailboxInfo>, async_imap::error::Error>(listing).await;
+        let result = within::<Vec<MailboxInfo>, async_imap::error::Error>(&activity, listing).await;
         self.forget_after_timeout(result)
     }
 
@@ -331,14 +321,15 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
         message: &[u8],
     ) -> Result<Option<Uid>> {
         let command = append_command(mailbox, flags, message.len())?;
+        let activity = self.activity.clone();
         let session = self.session()?;
         let appending = async {
-            let tag = within(session.run_command(&command)).await?;
+            let tag = within(&activity, session.run_command(&command)).await?;
             wait_for_continuation(session, &tag, &command).await?;
             let stream = session.get_mut();
-            within(stream.write_all(message)).await?;
-            within(stream.write_all(b"\r\n")).await?;
-            within(stream.flush()).await?;
+            within(&activity, stream.write_all(message)).await?;
+            within(&activity, stream.write_all(b"\r\n")).await?;
+            within(&activity, stream.flush()).await?;
             let mut uid = None;
             collect_until_tagged(session, &tag, &command, |response| {
                 uid = uid.or(appended_uid(response));
@@ -353,13 +344,13 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
     async fn idle(&mut self, timeout: Duration) -> Result<IdleOutcome> {
         let session = self.session.take().ok_or(ImapError::ConnectionClosed)?;
         let mut idle_handle = session.idle();
-        within(idle_handle.init()).await?;
+        within(&self.activity, idle_handle.init()).await?;
         let idle_response = {
             // Dropping the stop source would end the wait at once, so keep it bound.
             let (wait_for_change, _interrupt) = idle_handle.wait_with_timeout(timeout);
             wait_for_change.await?
         };
-        self.session = Some(within(idle_handle.done()).await?);
+        self.session = Some(within(&self.activity, idle_handle.done()).await?);
         Ok(match idle_response {
             IdleResponse::NewData(_) => IdleOutcome::Changed,
             IdleResponse::Timeout | IdleResponse::ManualInterrupt => IdleOutcome::TimedOut,
@@ -367,20 +358,22 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
     }
 
     async fn logout(mut self) -> Result<()> {
-        within(self.session()?.logout()).await
+        let activity = self.activity.clone();
+        within(&activity, self.session()?.logout()).await
     }
 }
 
 /// Reads responses until the tagged one for `tag`; fails unless it is OK. `on_response` sees
 /// every response, the tagged OK included (it may carry a response code).
 async fn collect_until_tagged<Stream: Transport>(
-    connection: &mut Connection<Stream>,
+    connection: &mut Connection<Watched<Stream>>,
     tag: &RequestId,
     command: &str,
     mut on_response: impl FnMut(&Response<'_>) + Send,
 ) -> Result<()> {
+    let activity = connection.get_ref().activity().clone();
     loop {
-        let response = within(connection.read_response())
+        let response = within(&activity, connection.read_response())
             .await?
             .ok_or(ImapError::ConnectionClosed)?;
         match response.parsed() {
@@ -412,12 +405,13 @@ async fn collect_until_tagged<Stream: Transport>(
 /// Reads until the server's `+` continuation for a literal; fails if the command is answered
 /// (refused) instead.
 async fn wait_for_continuation<Stream: Transport>(
-    connection: &mut Connection<Stream>,
+    connection: &mut Connection<Watched<Stream>>,
     tag: &RequestId,
     command: &str,
 ) -> Result<()> {
+    let activity = connection.get_ref().activity().clone();
     loop {
-        let response = within(connection.read_response())
+        let response = within(&activity, connection.read_response())
             .await?
             .ok_or(ImapError::ConnectionClosed)?;
         match response.parsed() {
