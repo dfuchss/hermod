@@ -1,0 +1,112 @@
+//! The crypto backend interface the engine uses (`OpenPGP` via gpg now, S/MIME via gpgsm later).
+
+use std::future::Future;
+
+use serde::{Deserialize, Serialize};
+
+use crate::GpgError;
+use crate::keys::{Fingerprint, Key};
+use crate::resolution::{RecipientRequest, RecipientResolution};
+use crate::verdict::SignatureVerdict;
+
+/// Whether gpg may ask for a passphrase (pinentry). Background work uses [`Self::Never`]: gpg
+/// then fails at once with [`GpgError::PassphraseNeeded`] unless the agent has it cached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PassphrasePrompt {
+    Allow,
+    Never,
+}
+
+/// A detached, ASCII-armored signature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetachedSignature {
+    pub armored: Vec<u8>,
+    /// The RFC 3156 `micalg` parameter, e.g. `pgp-sha256`.
+    pub micalg: String,
+}
+
+/// What to encrypt to (and optionally sign with). Recipients are fingerprints the caller
+/// resolved with [`CryptoBackend::resolve_recipients`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptRequest {
+    pub recipients: Vec<Fingerprint>,
+    /// The sender's own key, so the sent copy stays readable.
+    pub encrypt_to_self: Fingerprint,
+    /// Also sign with this key (sign+encrypt).
+    pub signer: Option<Fingerprint>,
+    pub prompt: PassphrasePrompt,
+}
+
+/// A decrypted message. Only returned when decryption verifiably succeeded with integrity
+/// protection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decrypted {
+    pub plaintext: Vec<u8>,
+    /// Signatures inside the encrypted data (sign+encrypt); empty if it was not signed.
+    pub signatures: Vec<SignatureVerdict>,
+    /// Key IDs the message was encrypted to.
+    pub encrypted_to: Vec<String>,
+}
+
+/// A key found outside the keyring (WKD, keyserver); not imported yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalKey {
+    pub key: Key,
+    /// The key, ASCII-armored, ready for [`CryptoBackend::import`].
+    pub armored: Vec<u8>,
+}
+
+/// What an import changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportSummary {
+    /// Fingerprints of the keys imported or updated.
+    pub fingerprints: Vec<String>,
+    pub considered: u64,
+    pub imported: u64,
+    pub unchanged: u64,
+}
+
+/// Signing, encryption and key handling for mail.
+pub trait CryptoBackend: Send + Sync {
+    fn sign_detached(
+        &self,
+        data: &[u8],
+        signer: &Fingerprint,
+        prompt: PassphrasePrompt,
+    ) -> impl Future<Output = Result<DetachedSignature, GpgError>> + Send;
+
+    /// Encrypts to the recipients and the sender's own key; returns ASCII armor.
+    fn encrypt(
+        &self,
+        data: &[u8],
+        request: &EncryptRequest,
+    ) -> impl Future<Output = Result<Vec<u8>, GpgError>> + Send;
+
+    fn decrypt(
+        &self,
+        data: &[u8],
+        prompt: PassphrasePrompt,
+    ) -> impl Future<Output = Result<Decrypted, GpgError>> + Send;
+
+    /// Checks a detached signature over `data`; at least one verdict or an error.
+    fn verify_detached(
+        &self,
+        data: &[u8],
+        signature: &[u8],
+    ) -> impl Future<Output = Result<Vec<SignatureVerdict>, GpgError>> + Send;
+
+    /// One key per address from the keyring, checked against the pinned fingerprints.
+    fn resolve_recipients(
+        &self,
+        requests: &[RecipientRequest],
+    ) -> impl Future<Output = Result<Vec<RecipientResolution>, GpgError>> + Send;
+
+    /// Looks up keys for `email` on the network without touching the keyring.
+    fn locate_external(
+        &self,
+        email: &str,
+    ) -> impl Future<Output = Result<Vec<ExternalKey>, GpgError>> + Send;
+
+    /// Imports ASCII-armored or binary keys into the keyring.
+    fn import(&self, keys: &[u8]) -> impl Future<Output = Result<ImportSummary, GpgError>> + Send;
+}

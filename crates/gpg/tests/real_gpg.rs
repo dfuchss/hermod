@@ -1,0 +1,352 @@
+//! Integration tests against the locally installed gpg, each in a throwaway `GNUPGHOME` (never
+//! the user's keyring). Skipped when gpg is not installed.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use hermod_gpg::{
+    CryptoBackend, DEFAULT_TIMEOUT, EncryptRequest, Fingerprint, GpgBackend, GpgError,
+    PassphrasePrompt, ProcessRunner, RecipientRequest, Resolution, SignatureStatus, StatusEvent,
+    SystemEnvironment, TrustLevel, find_gpg,
+};
+
+const ALICE: &str = "alice@example.org";
+const BOB: &str = "bob@example.org";
+const MESSAGE: &[u8] = b"Hello Bob,\r\nthis is signed.\r\n";
+
+/// A temporary `GnuPG` home; its daemons are killed and the directory removed on drop.
+struct TestHome {
+    gpg: PathBuf,
+    directory: tempfile::TempDir,
+}
+
+impl TestHome {
+    /// `None` (test skipped) when gpg is not installed.
+    fn new() -> Option<Self> {
+        let gpg = find_gpg(None, &SystemEnvironment)?;
+        // Short path: gpg-agent's socket path must stay below ~104 bytes on macOS.
+        let builder = tempfile::Builder::new()
+            .prefix("hg")
+            .tempdir_in(short_temp_root());
+        Some(Self {
+            gpg,
+            directory: builder.expect("temporary GnuPG home"),
+        })
+    }
+
+    fn path(&self) -> &Path {
+        self.directory.path()
+    }
+
+    fn backend(&self) -> GpgBackend {
+        GpgBackend::new(self.runner())
+    }
+
+    fn runner(&self) -> ProcessRunner {
+        ProcessRunner::new(
+            self.gpg.clone(),
+            Some(self.path().to_path_buf()),
+            DEFAULT_TIMEOUT,
+        )
+    }
+
+    fn gpg(&self, arguments: &[&str]) -> Vec<u8> {
+        let output = Command::new(&self.gpg)
+            .arg("--homedir")
+            .arg(self.path())
+            .args(["--batch", "--no-tty"])
+            .args(arguments)
+            .output()
+            .expect("gpg runs");
+        assert!(
+            output.status.success(),
+            "gpg {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    }
+
+    /// Generates a key for `email` and returns its fingerprint.
+    fn generate_key(&self, email: &str, passphrase: &str) -> Fingerprint {
+        let user_id = format!("Test <{email}>");
+        self.gpg(&[
+            "--passphrase",
+            passphrase,
+            "--pinentry-mode",
+            "loopback",
+            "--quick-gen-key",
+            &user_id,
+            "default",
+            "default",
+            "never",
+        ]);
+        let listing = String::from_utf8(self.gpg(&["--with-colons", "--list-keys", email]))
+            .expect("UTF-8 listing");
+        let fingerprint = listing
+            .lines()
+            .find_map(|line| line.strip_prefix("fpr:"))
+            .and_then(|rest| rest.split(':').nth(8))
+            .expect("fingerprint record");
+        Fingerprint::parse(fingerprint).expect("valid fingerprint")
+    }
+
+    fn export(&self, fingerprint: &Fingerprint) -> Vec<u8> {
+        self.gpg(&["--armor", "--export", fingerprint.as_str()])
+    }
+
+    fn kill_agent(&self) {
+        let _ = Command::new(self.gpg.with_file_name("gpgconf"))
+            .arg("--homedir")
+            .arg(self.path())
+            .args(["--kill", "all"])
+            .status();
+    }
+}
+
+impl Drop for TestHome {
+    fn drop(&mut self) {
+        self.kill_agent();
+    }
+}
+
+fn short_temp_root() -> PathBuf {
+    if cfg!(unix) {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    }
+}
+
+fn encrypt_request(
+    recipient: &Fingerprint,
+    own: &Fingerprint,
+    signer: Option<&Fingerprint>,
+) -> EncryptRequest {
+    EncryptRequest {
+        recipients: vec![recipient.clone()],
+        encrypt_to_self: own.clone(),
+        signer: signer.cloned(),
+        prompt: PassphrasePrompt::Never,
+    }
+}
+
+#[tokio::test]
+async fn status_lines_arrive_on_stderr_while_the_log_goes_to_the_log_file() {
+    let Some(home) = TestHome::new() else { return };
+    let alice = home.generate_key(ALICE, "");
+    let signature = home
+        .backend()
+        .sign_detached(MESSAGE, &alice, PassphrasePrompt::Never)
+        .await
+        .unwrap();
+    let signature_path = home.path().join("message.sig");
+    std::fs::write(&signature_path, &signature.armored).unwrap();
+    let output = home
+        .runner()
+        .run(
+            [
+                "--verify".as_ref(),
+                signature_path.as_os_str(),
+                "-".as_ref(),
+            ],
+            MESSAGE,
+        )
+        .await
+        .unwrap();
+    assert!(output.has(|event| matches!(event, StatusEvent::GoodSig { .. })));
+    assert!(output.status.iter().all(
+        |event| !matches!(event, StatusEvent::Unknown { keyword, .. } if keyword.starts_with("gpg"))
+    ));
+    assert!(output.log.contains("Good signature"), "log: {}", output.log);
+}
+
+#[tokio::test]
+async fn sign_and_verify_detached_good_and_tampered() {
+    let Some(home) = TestHome::new() else { return };
+    let alice = home.generate_key(ALICE, "");
+    let backend = home.backend();
+    let signature = backend
+        .sign_detached(MESSAGE, &alice, PassphrasePrompt::Never)
+        .await
+        .unwrap();
+    assert!(
+        signature.micalg.starts_with("pgp-sha"),
+        "{}",
+        signature.micalg
+    );
+
+    let verdicts = backend
+        .verify_detached(MESSAGE, &signature.armored)
+        .await
+        .unwrap();
+    assert_eq!(verdicts.len(), 1);
+    let verdict = &verdicts[0];
+    assert_eq!(verdict.status, SignatureStatus::Good);
+    assert_eq!(verdict.primary_fingerprint.as_deref(), Some(alice.as_str()));
+    assert_eq!(verdict.trust, Some(TrustLevel::Ultimate));
+    assert!(
+        verdict
+            .signer_user_ids
+            .iter()
+            .any(|user_id| user_id.email == ALICE)
+    );
+
+    let tampered = backend
+        .verify_detached(b"Hello Bob,\r\nthis is forged.\r\n", &signature.armored)
+        .await
+        .unwrap();
+    assert_eq!(tampered[0].status, SignatureStatus::Bad);
+}
+
+#[tokio::test]
+async fn encrypt_and_decrypt_round_trip() {
+    let Some(home) = TestHome::new() else { return };
+    let alice = home.generate_key(ALICE, "");
+    let bob = home.generate_key(BOB, "");
+    let backend = home.backend();
+    let ciphertext = backend
+        .encrypt(MESSAGE, &encrypt_request(&bob, &alice, None))
+        .await
+        .unwrap();
+    assert!(ciphertext.starts_with(b"-----BEGIN PGP MESSAGE-----"));
+    let decrypted = backend
+        .decrypt(&ciphertext, PassphrasePrompt::Never)
+        .await
+        .unwrap();
+    assert_eq!(decrypted.plaintext, MESSAGE);
+    assert_eq!(decrypted.encrypted_to.len(), 2);
+    assert_eq!(decrypted.signatures, Vec::new());
+}
+
+#[tokio::test]
+async fn sign_and_encrypt_then_decrypt_shows_a_good_signature() {
+    let Some(home) = TestHome::new() else { return };
+    let alice = home.generate_key(ALICE, "");
+    let bob = home.generate_key(BOB, "");
+    let backend = home.backend();
+    let request = encrypt_request(&bob, &alice, Some(&alice));
+    let ciphertext = backend.encrypt(MESSAGE, &request).await.unwrap();
+    let decrypted = backend
+        .decrypt(&ciphertext, PassphrasePrompt::Never)
+        .await
+        .unwrap();
+    assert_eq!(decrypted.plaintext, MESSAGE);
+    assert_eq!(decrypted.signatures.len(), 1);
+    assert_eq!(decrypted.signatures[0].status, SignatureStatus::Good);
+    assert_eq!(
+        decrypted.signatures[0].primary_fingerprint.as_deref(),
+        Some(alice.as_str())
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_signer_is_reported_as_unknown_key() {
+    let Some(signer_home) = TestHome::new() else {
+        return;
+    };
+    let Some(other_home) = TestHome::new() else {
+        return;
+    };
+    let alice = signer_home.generate_key(ALICE, "");
+    let signature = signer_home
+        .backend()
+        .sign_detached(MESSAGE, &alice, PassphrasePrompt::Never)
+        .await
+        .unwrap();
+    let verdicts = other_home
+        .backend()
+        .verify_detached(MESSAGE, &signature.armored)
+        .await
+        .unwrap();
+    assert_eq!(verdicts[0].status, SignatureStatus::UnknownKey);
+    assert_eq!(
+        verdicts[0].signer_fingerprint.as_deref(),
+        Some(alice.as_str())
+    );
+    assert_eq!(verdicts[0].signer_user_ids, Vec::new());
+}
+
+#[tokio::test]
+async fn a_passphrase_protected_key_fails_fast_without_pinentry() {
+    let Some(home) = TestHome::new() else { return };
+    let bob = home.generate_key(BOB, "a passphrase");
+    let backend = home.backend();
+    let ciphertext = home.gpg(&[
+        "--trust-model",
+        "always",
+        "--armor",
+        "--encrypt",
+        "--recipient",
+        bob.as_str(),
+    ]);
+    // Forget the passphrase cached while generating the key.
+    home.kill_agent();
+    let started = Instant::now();
+    let result = backend.decrypt(&ciphertext, PassphrasePrompt::Never).await;
+    assert_eq!(result, Err(GpgError::PassphraseNeeded));
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[tokio::test]
+async fn imported_keys_resolve_as_unverified_and_can_be_encrypted_to() {
+    let Some(sender_home) = TestHome::new() else {
+        return;
+    };
+    let Some(bob_home) = TestHome::new() else {
+        return;
+    };
+    let alice = sender_home.generate_key(ALICE, "");
+    let bob = bob_home.generate_key(BOB, "");
+    let backend = sender_home.backend();
+
+    let summary = backend.import(&bob_home.export(&bob)).await.unwrap();
+    assert_eq!(summary.fingerprints, [bob.as_str()]);
+    assert_eq!(summary.imported, 1);
+
+    let request = RecipientRequest {
+        address: "Bob@Example.org".into(),
+        pinned: None,
+    };
+    let resolutions = backend.resolve_recipients(&[request]).await.unwrap();
+    let Resolution::Resolved(key) = &resolutions[0].resolution else {
+        panic!("not resolved: {resolutions:?}");
+    };
+    assert_eq!(key.fingerprint, bob);
+    assert!(!key.verified);
+
+    let ciphertext = backend
+        .encrypt(MESSAGE, &encrypt_request(&bob, &alice, None))
+        .await
+        .unwrap();
+    let decrypted = bob_home
+        .backend()
+        .decrypt(&ciphertext, PassphrasePrompt::Never)
+        .await
+        .unwrap();
+    assert_eq!(decrypted.plaintext, MESSAGE);
+}
+
+#[tokio::test]
+async fn decrypting_garbage_or_signed_only_data_fails() {
+    let Some(home) = TestHome::new() else { return };
+    let alice = home.generate_key(ALICE, "");
+    let backend = home.backend();
+    let garbage = backend
+        .decrypt(b"not a pgp message", PassphrasePrompt::Never)
+        .await;
+    assert!(
+        matches!(garbage, Err(GpgError::DecryptionFailed(_))),
+        "{garbage:?}"
+    );
+    let signed = home.gpg(&[
+        "--armor",
+        "--sign",
+        "--local-user",
+        alice.as_str(),
+        "--output",
+        "-",
+    ]);
+    let result = backend.decrypt(&signed, PassphrasePrompt::Never).await;
+    assert_eq!(result, Err(GpgError::NotEncrypted));
+}

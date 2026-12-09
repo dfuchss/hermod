@@ -1,0 +1,225 @@
+//! Runs gpg (and later gpgsm) as a child process and collects its output and status lines.
+//!
+//! The status channel is stderr (`--status-fd 2`) on every platform, and gpg's human-readable
+//! log goes to a per-run temporary file (`--log-file`), so stderr carries only `[GNUPG:]` lines.
+//! Windows cannot hand a child an extra descriptor such as fd 3, but stderr works everywhere.
+//! User IDs in status lines are percent-escaped, so they cannot fake a line.
+//!
+//! Own code: no maintained crate wraps the gpg command line; the process handling itself is
+//! tokio's, the temporary files are tempfile's.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::process::Command;
+
+use crate::GpgError;
+use crate::status::{StatusEvent, parse_status};
+
+/// Caps on what one run may produce; above them the child is killed (a compressed message can
+/// expand to gigabytes).
+const MAX_STDOUT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_STATUS_BYTES: usize = 4 * 1024 * 1024;
+const MAX_LOG_BYTES: u64 = 1024 * 1024;
+/// How many log lines an error message quotes.
+const DIAGNOSTIC_LINES: usize = 4;
+
+/// What a finished run produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunOutput {
+    /// `None` when the process was ended by a signal.
+    pub exit_code: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub status: Vec<StatusEvent>,
+    /// gpg's human-readable log (never contains plaintext).
+    pub log: String,
+}
+
+impl RunOutput {
+    pub fn succeeded(&self) -> bool {
+        self.exit_code == Some(0)
+    }
+
+    pub fn has(&self, predicate: impl Fn(&StatusEvent) -> bool) -> bool {
+        self.status.iter().any(predicate)
+    }
+
+    /// The last log lines without their timestamp and program prefix, for error messages.
+    pub fn diagnostics(&self) -> String {
+        let lines: Vec<&str> = self
+            .log
+            .lines()
+            .map(|line| {
+                line.split_once("] ")
+                    .map_or(line, |(_, message)| message)
+                    .trim()
+            })
+            .filter(|line| !line.is_empty())
+            .collect();
+        lines[lines.len().saturating_sub(DIAGNOSTIC_LINES)..].join("; ")
+    }
+}
+
+/// Runs one `GnuPG` program (gpg, gpgsm) with a fixed home directory and timeout.
+#[derive(Debug, Clone)]
+pub struct ProcessRunner {
+    program: PathBuf,
+    homedir: Option<PathBuf>,
+    timeout: Duration,
+}
+
+impl ProcessRunner {
+    /// `homedir` `None` uses the user's `GnuPG` home.
+    pub fn new(program: PathBuf, homedir: Option<PathBuf>, timeout: Duration) -> Self {
+        Self {
+            program,
+            homedir,
+            timeout,
+        }
+    }
+
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    pub fn homedir(&self) -> Option<&Path> {
+        self.homedir.as_deref()
+    }
+
+    /// The same program with another home directory.
+    #[must_use]
+    pub fn with_homedir(&self, homedir: &Path) -> Self {
+        Self::new(
+            self.program.clone(),
+            Some(homedir.to_path_buf()),
+            self.timeout,
+        )
+    }
+
+    /// Runs the program with `--batch --status-fd 2 --log-file <temp>` and `arguments`, feeding
+    /// `stdin`. The child is killed when the timeout passes or an output cap is exceeded.
+    pub async fn run<Argument: AsRef<OsStr>>(
+        &self,
+        arguments: impl IntoIterator<Item = Argument>,
+        stdin: &[u8],
+    ) -> Result<RunOutput, GpgError> {
+        let log_directory = tempfile::Builder::new()
+            .prefix("hermod-gpg")
+            .tempdir()
+            .map_err(|error| GpgError::Launch(error.to_string()))?;
+        let log_file = log_directory.path().join("gpg.log");
+        let mut command = self.command(arguments, &log_file);
+        let mut child = command
+            .spawn()
+            .map_err(|error| GpgError::Launch(format!("{}: {error}", self.program.display())))?;
+        let (Some(mut input), Some(output), Some(status_channel)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Err(GpgError::Launch("missing pipes".into()));
+        };
+        let write_input = async {
+            // gpg may exit before reading everything (e.g. on a bad key); that is not an error here.
+            let _ = input.write_all(stdin).await;
+            drop(input);
+            Ok(())
+        };
+        let communicate = async {
+            let ((), stdout, status_bytes) = tokio::try_join!(
+                write_input,
+                read_capped(output, MAX_STDOUT_BYTES),
+                read_capped(status_channel, MAX_STATUS_BYTES),
+            )?;
+            let exit = child
+                .wait()
+                .await
+                .map_err(|error| GpgError::Launch(error.to_string()))?;
+            Ok::<_, GpgError>((exit, stdout, status_bytes))
+        };
+        let (exit, stdout, status_bytes) = tokio::time::timeout(self.timeout, communicate)
+            .await
+            .map_err(|_| GpgError::TimedOut)??;
+        Ok(RunOutput {
+            exit_code: exit.code(),
+            stdout,
+            status: parse_status(&String::from_utf8_lossy(&status_bytes)),
+            log: read_log(&log_file).await,
+        })
+    }
+
+    fn command<Argument: AsRef<OsStr>>(
+        &self,
+        arguments: impl IntoIterator<Item = Argument>,
+        log_file: &Path,
+    ) -> Command {
+        let mut command = Command::new(&self.program);
+        if let Some(homedir) = &self.homedir {
+            command.arg("--homedir").arg(homedir);
+        }
+        command
+            .args(["--batch", "--status-fd", "2", "--log-file"])
+            .arg(log_file)
+            .args(arguments)
+            // English messages, so log texts are predictable.
+            .env_remove("LC_ALL")
+            .env("LC_MESSAGES", "C")
+            .env("LANGUAGE", "C")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        {
+            /// `CREATE_NO_WINDOW`: no console window flashes up for a GUI app.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        command
+    }
+
+    /// Stops the gpg-agent, dirmngr and other daemons of `homedir` (`gpgconf --kill all`), so a
+    /// temporary home leaves nothing running. Errors are ignored: there may be nothing to stop.
+    pub async fn kill_daemons(&self, homedir: &Path) {
+        let gpgconf = self.program.with_file_name(if cfg!(windows) {
+            "gpgconf.exe"
+        } else {
+            "gpgconf"
+        });
+        let mut command = Command::new(gpgconf);
+        command
+            .arg("--homedir")
+            .arg(homedir)
+            .args(["--kill", "all"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let _ = tokio::time::timeout(self.timeout, command.status()).await;
+    }
+}
+
+async fn read_capped(reader: impl AsyncRead + Unpin, limit: usize) -> Result<Vec<u8>, GpgError> {
+    let mut buffer = Vec::new();
+    let read_limit = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+    reader
+        .take(read_limit)
+        .read_to_end(&mut buffer)
+        .await
+        .map_err(|error| GpgError::Failed(error.to_string()))?;
+    if buffer.len() > limit {
+        return Err(GpgError::OutputTooLarge);
+    }
+    Ok(buffer)
+}
+
+/// The log file's content; empty when gpg wrote none.
+async fn read_log(log_file: &Path) -> String {
+    let Ok(file) = tokio::fs::File::open(log_file).await else {
+        return String::new();
+    };
+    let mut content = Vec::new();
+    let _ = file.take(MAX_LOG_BYTES).read_to_end(&mut content).await;
+    String::from_utf8_lossy(&content).into_owned()
+}
