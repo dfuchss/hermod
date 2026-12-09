@@ -70,6 +70,8 @@ struct DecryptionFacts {
     okay: bool,
     failed: bool,
     unprotected: bool,
+    /// Positive evidence of integrity protection (MDC or AEAD).
+    protected: bool,
     /// An `ERROR` line once decryption began (a session-key failure for one of several
     /// recipients comes before `BEGIN_DECRYPTION` and is harmless).
     error_in_content: bool,
@@ -92,9 +94,14 @@ impl DecryptionFacts {
                 StatusEvent::DecryptionOkay => facts.okay = true,
                 StatusEvent::DecryptionFailed => facts.failed = true,
                 StatusEvent::DecryptionInfo {
-                    mdc_method: 0,
-                    aead_algorithm: 0,
-                } => facts.unprotected = true,
+                    mdc_method,
+                    aead_algorithm,
+                } => {
+                    let protected = *mdc_method != 0 || *aead_algorithm != 0;
+                    facts.protected |= protected;
+                    facts.unprotected |= !protected;
+                }
+                StatusEvent::GoodMdc => facts.protected = true,
                 StatusEvent::Error { location, .. } => {
                     facts.failed |= location.starts_with("decrypt");
                     facts.error_in_content |= facts.began;
@@ -133,6 +140,9 @@ pub(crate) fn evaluate_decryption(output: RunOutput) -> Result<Decrypted, GpgErr
                 mapped
             },
         );
+    }
+    if !facts.protected {
+        return Err(GpgError::IntegrityCheckFailed);
     }
     let signatures = signature_verdicts(&output.status);
     check_content(&facts, &output, &signatures)?;
@@ -239,6 +249,14 @@ mod tests {
         );
         assert_eq!(
             evaluate_decryption(run),
+            Err(GpgError::IntegrityCheckFailed)
+        );
+        let without_evidence = output(
+            "[GNUPG:] BEGIN_DECRYPTION\n[GNUPG:] PLAINTEXT 62 0 \n[GNUPG:] DECRYPTION_OKAY\n",
+            "",
+        );
+        assert_eq!(
+            evaluate_decryption(without_evidence),
             Err(GpgError::IntegrityCheckFailed)
         );
     }
