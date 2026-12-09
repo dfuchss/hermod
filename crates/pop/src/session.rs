@@ -5,7 +5,7 @@ use crate::tls::{connect_tcp, upgrade_to_tls};
 use std::fmt;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 /// How long the server may stay silent before the connection is given up. The timer restarts
 /// whenever bytes arrive, so a large message on a slow line is fine as long as it keeps
@@ -20,6 +20,37 @@ const MAX_CAPA: usize = 1024 * 1024;
 const MAX_LISTING: usize = 64 * 1024 * 1024;
 /// Largest message accepted by `RETR` and `TOP`.
 const MAX_MESSAGE: usize = 256 * 1024 * 1024;
+
+/// Slowest transfer still accepted, measured over one inactivity period. Without a floor a
+/// peer sending a byte just before every timeout would hold the connection forever.
+const MIN_BYTES_PER_SECOND: u64 = 256;
+
+/// Tracks the throughput of one response.
+struct Pace {
+    window_start: Instant,
+    bytes: u64,
+}
+
+impl Pace {
+    fn new() -> Self {
+        Self {
+            window_start: Instant::now(),
+            bytes: 0,
+        }
+    }
+
+    /// Counts `received` bytes; false when a whole `window` passed with too few of them.
+    fn keeps_up(&mut self, received: usize, window: Duration) -> bool {
+        self.bytes += received as u64;
+        if self.window_start.elapsed() < window {
+            return true;
+        }
+        let enough = self.bytes >= window.as_secs() * MIN_BYTES_PER_SECOND;
+        self.window_start = Instant::now();
+        self.bytes = 0;
+        enough
+    }
+}
 
 /// Anything a POP3 session can run over: TCP, TLS, or an in-memory pipe in tests.
 pub trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -300,7 +331,8 @@ impl PopSession {
     /// Reads `+OK text` and returns the text, or maps `-ERR text` to an error.
     async fn read_status(&mut self, command: &'static str, auth: bool) -> Result<String> {
         let mut raw = Vec::new();
-        self.read_line(&mut raw, MAX_STATUS_LINE).await?;
+        self.read_line(&mut raw, MAX_STATUS_LINE, &mut Pace::new())
+            .await?;
         let line = String::from_utf8_lossy(&raw);
         let line = line.trim_end_matches(['\r', '\n']);
         let (word, text) = line.split_once(' ').unwrap_or((line, ""));
@@ -325,9 +357,10 @@ impl PopSession {
     /// every other line keeps its line ending, so a message arrives byte for byte.
     async fn read_multiline(&mut self, limit: usize) -> Result<Vec<u8>> {
         let mut body = Vec::new();
+        let mut pace = Pace::new();
         loop {
             let start = body.len();
-            self.read_line(&mut body, limit).await?;
+            self.read_line(&mut body, limit, &mut pace).await?;
             let line = &body[start..];
             if line == b".\r\n" || line == b".\n" {
                 body.truncate(start);
@@ -340,8 +373,9 @@ impl PopSession {
     }
 
     /// Appends one line, including its `\n`, to `out`. The inactivity timer covers each
-    /// read, not the whole line, so a long line arriving slowly is fine.
-    async fn read_line(&mut self, out: &mut Vec<u8>, limit: usize) -> Result<()> {
+    /// read, not the whole line or response, so a big message on a slow but steady link is
+    /// fine; `pace` ends a trickle that would restart the timer forever.
+    async fn read_line(&mut self, out: &mut Vec<u8>, limit: usize, pace: &mut Pace) -> Result<()> {
         let inactivity = self.inactivity;
         loop {
             let chunk = timeout(inactivity, self.reader.fill_buf())
@@ -354,6 +388,9 @@ impl PopSession {
             let taken = line_end.map_or(chunk.len(), |index| index + 1);
             out.extend_from_slice(&chunk[..taken]);
             self.reader.consume(taken);
+            if !pace.keeps_up(taken, inactivity) {
+                return Err(PopError::Timeout(inactivity));
+            }
             if out.len() > limit {
                 return Err(PopError::ResponseTooLarge);
             }

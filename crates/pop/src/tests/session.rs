@@ -238,6 +238,20 @@ mod timing {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_trickle_that_restarts_the_timer_forever_is_cut_off() -> TestResult {
+        let fake = Fake {
+            messages: vec![vec![b'x'; 200]],
+            // One byte every 8 s never leaves 10 s of silence, yet is far too slow.
+            slow_retr: Some((1, Duration::from_secs(8))),
+            ..Fake::default()
+        };
+        let mut session = over_pipe(fake, Duration::from_secs(10)).await?;
+        let error = session.retr(1).await.expect_err("trickle");
+        assert!(matches!(error, PopError::Timeout(_)));
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_stalled_server_times_out() -> TestResult {
         let fake = Fake {
             stall_on: Some("STAT"),
