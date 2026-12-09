@@ -320,3 +320,20 @@ fn certificate_failures_are_tls_errors_not_transient_io() {
     let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
     assert!(crate::tls::handshake_error(reset).is_transient());
 }
+
+#[tokio::test]
+async fn codeless_lock_and_retry_phrases_on_pass_are_not_refused_passwords() {
+    for (text, in_use) in [
+        ("-ERR Unable to lock maildrop", true),
+        ("-ERR mailbox is in use", true),
+        ("-ERR Temporary system problem, try again", false),
+    ] {
+        let mut session = scripted(format!("+OK\r\n{text}\r\n").as_bytes()).await;
+        let error = session.login(&credentials("x")).await.expect_err("refused");
+        assert!(
+            error.is_transient() && !error.is_authentication_failure(),
+            "{text}"
+        );
+        assert_eq!(matches!(error, PopError::MailboxInUse(_)), in_use, "{text}");
+    }
+}

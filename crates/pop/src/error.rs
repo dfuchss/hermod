@@ -76,6 +76,26 @@ impl PopError {
         )
     }
 
+    /// A login refusal without a response code is a refused password, except for the phrases
+    /// servers that predate RFC 3206 use for a locked or busy mailbox ("Unable to lock
+    /// maildrop", "try again later").
+    fn from_codeless_login_refusal(reason: String) -> Self {
+        let lower = reason.to_ascii_lowercase();
+        if ["lock", "in use", "busy"]
+            .iter()
+            .any(|word| lower.contains(word))
+        {
+            Self::MailboxInUse(reason)
+        } else if ["try again", "temporar"]
+            .iter()
+            .any(|word| lower.contains(word))
+        {
+            Self::Temporary(reason)
+        } else {
+            Self::AuthenticationFailed(reason)
+        }
+    }
+
     /// Maps the text after `-ERR` to an error, honouring RFC 3206 response codes. Without a
     /// code, a refusal in a login step (`auth`) counts as a refused password.
     pub(crate) fn from_err_line(command: &'static str, text: &str, auth: bool) -> Self {
@@ -88,7 +108,7 @@ impl PopError {
             Some("AUTH") => Self::AuthenticationFailed(reason),
             Some("IN-USE") => Self::MailboxInUse(reason),
             Some("SYS/TEMP" | "LOGIN-DELAY") => Self::Temporary(reason),
-            _ if auth && code.is_none() => Self::AuthenticationFailed(reason),
+            None if auth => Self::from_codeless_login_refusal(reason),
             _ => Self::Refused { command, reason },
         }
     }
