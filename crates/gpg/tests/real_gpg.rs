@@ -424,3 +424,26 @@ async fn two_unverified_keys_for_an_address_need_a_choice() {
     };
     assert_eq!(candidates.len(), 2);
 }
+
+#[tokio::test]
+async fn sign_and_encrypt_by_an_unknown_signer_still_decrypts() {
+    let Some(signer_home) = TestHome::new() else {
+        return;
+    };
+    let Some(bob_home) = TestHome::new() else {
+        return;
+    };
+    let alice = signer_home.generate_key(ALICE, "");
+    let bob = bob_home.generate_key(BOB, "");
+    let backend = signer_home.backend();
+    backend.import(&bob_home.export(&bob)).await.unwrap();
+    let request = encrypt_request(&bob, &alice, Some(&alice));
+    let ciphertext = backend.encrypt(MESSAGE, &request).await.unwrap();
+    let decrypted = bob_home
+        .backend()
+        .decrypt(&ciphertext, PassphrasePrompt::Never)
+        .await
+        .unwrap();
+    assert_eq!(decrypted.plaintext, MESSAGE);
+    assert_eq!(decrypted.signatures[0].status, SignatureStatus::UnknownKey);
+}
