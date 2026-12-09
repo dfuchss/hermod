@@ -11,6 +11,7 @@ mod body;
 mod compose;
 mod encrypted;
 mod nesting;
+mod pgp;
 mod reply;
 mod sanitize;
 
@@ -18,9 +19,14 @@ use mail_parser::{Message, MessageParser, MessagePart};
 
 pub use compose::{
     ComposeError, ComposedMessage, Draft, Mailbox, OutgoingAttachment, body_part, compose,
+    compose_with_body,
 };
 pub use mail_builder;
 pub use mail_parser;
+pub use pgp::{
+    PgpStructure, SignedData, encrypted_body, has_from_line, pgp_structure, signable_body,
+    signed_body, to_crlf,
+};
 pub use reply::{ReplyKind, draft_of_sent, format_mailboxes, parse_mailboxes, reply_draft};
 
 /// Header fields of one message; the same shape as the store's envelope.

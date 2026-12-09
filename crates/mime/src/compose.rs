@@ -5,14 +5,18 @@
 //! 7-bit and CRLF-only: `mail-builder` picks quoted-printable or base64 for non-ASCII text, long
 //! lines and trailing whitespace, so a part survives transport unchanged and can be signed
 //! (PGP/MIME, M3). [`body_part`] gives that part; multipart boundaries are fixed when the part is
-//! built, so writing it (or a clone of it) always gives the same bytes.
+//! built, so writing it (or a clone of it) always gives the same bytes. [`compose_with_body`]
+//! puts an already written body (e.g. a PGP/MIME wrapper from [`crate::pgp`]) under the headers.
 
+use std::borrow::Cow;
+
+use base64::Engine as _;
 use mail_builder::MessageBuilder;
 use mail_builder::headers::address::Address;
 use mail_builder::headers::content_type::ContentType;
 use mail_builder::headers::message_id::MessageId;
 use mail_builder::headers::raw::Raw;
-use mail_builder::mime::{MimePart, make_boundary};
+use mail_builder::mime::{BodyPart, MimePart, make_boundary};
 use pulldown_cmark::{Options, Parser};
 
 /// A name and an address, as written in `From`, `To`, `Cc` and `Bcc`.
@@ -75,6 +79,13 @@ pub enum ComposeError {
 
 /// Builds the message for `draft`; `Bcc` goes into [`ComposedMessage::recipients`] only.
 pub fn compose(draft: &Draft) -> Result<ComposedMessage, ComposeError> {
+    compose_with_body(draft, &write_part(body_part(draft)))
+}
+
+/// Builds the message for `draft` with `body` (a complete MIME entity: its `Content-*` headers,
+/// a blank line and the content, CRLF line endings) instead of the draft's own body. The body
+/// is written unchanged, so a signed or encrypted body keeps its bytes.
+pub fn compose_with_body(draft: &Draft, body: &[u8]) -> Result<ComposedMessage, ComposeError> {
     let from = draft.from.as_ref().ok_or(ComposeError::MissingSender)?;
     let domain = sender_domain(&from.email)?;
     let recipients = envelope_recipients(draft);
@@ -84,7 +95,7 @@ pub fn compose(draft: &Draft) -> Result<ComposedMessage, ComposeError> {
     let message_id = format!("{}@{domain}", make_boundary("."));
     let mut bytes = Vec::new();
     message_headers(draft, from, &message_id)
-        .body(body_part(draft))
+        .body(MimePart::raw(body))
         .serialize(&mut bytes);
     Ok(ComposedMessage {
         message_id,
@@ -94,11 +105,25 @@ pub fn compose(draft: &Draft) -> Result<ComposedMessage, ComposeError> {
     })
 }
 
+/// How the text parts of a body are transfer-encoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextEncoding {
+    /// `mail-builder` chooses: 7bit, quoted-printable or base64.
+    Automatic,
+    /// Every part base64, so no line of the written body can start with `From ` (RFC 3156).
+    Base64,
+}
+
 /// The MIME body of `draft` with its `Content-*` headers: the part a PGP/MIME signature covers.
 pub fn body_part(draft: &Draft) -> MimePart<'_> {
-    let plain = MimePart::new("text/plain", draft.body_markdown.as_str());
+    body_part_with(draft, TextEncoding::Automatic)
+}
+
+pub(crate) fn body_part_with(draft: &Draft, encoding: TextEncoding) -> MimePart<'_> {
+    let plain = text_part("text/plain", draft.body_markdown.as_str().into(), encoding);
     let text = if draft.html_alternative {
-        let html = MimePart::new("text/html", markdown_to_html(&draft.body_markdown));
+        let html = markdown_to_html(&draft.body_markdown);
+        let html = text_part("text/html", html.into(), encoding);
         multipart("multipart/alternative", vec![plain, html])
     } else {
         plain
@@ -109,10 +134,51 @@ pub fn body_part(draft: &Draft) -> MimePart<'_> {
     let mut parts = vec![text];
     parts.extend(draft.attachments.iter().map(|attachment| {
         let content_type = ContentType::new(attachment_type(&attachment.mime_type));
-        MimePart::new(content_type, attachment.data.as_slice())
-            .attachment(attachment.filename.as_str())
+        let part = match encoding {
+            TextEncoding::Automatic => MimePart::new(content_type, attachment.data.as_slice()),
+            TextEncoding::Base64 => MimePart::new(
+                content_type,
+                BodyPart::Binary(Cow::Owned(base64_lines(&attachment.data).into_bytes())),
+            )
+            .transfer_encoding("base64"),
+        };
+        part.attachment(attachment.filename.as_str())
     }));
     multipart("multipart/mixed", parts)
+}
+
+/// A `text/*` part in UTF-8.
+fn text_part<'x>(
+    content_type: &'x str,
+    text: Cow<'x, str>,
+    encoding: TextEncoding,
+) -> MimePart<'x> {
+    match encoding {
+        TextEncoding::Automatic => MimePart::new(content_type, text),
+        TextEncoding::Base64 => MimePart::new(
+            content_type,
+            BodyPart::Text(base64_lines(text.as_bytes()).into()),
+        )
+        .transfer_encoding("base64"),
+    }
+}
+
+/// Base64 in lines of 76 characters, CRLF between them (RFC 2045).
+fn base64_lines(data: &[u8]) -> String {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+    let lines: Vec<&str> = encoded
+        .as_bytes()
+        .chunks(76)
+        .filter_map(|line| std::str::from_utf8(line).ok())
+        .collect();
+    lines.join("\r\n")
+}
+
+/// The bytes of a written part.
+pub(crate) fn write_part(part: MimePart<'_>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    part.write_part(&mut bytes);
+    bytes
 }
 
 /// The attachment's `type/subtype` if it is one (parameters dropped, lowercase), else

@@ -2356,6 +2356,7 @@ name = "hermod-mime"
 version = "0.1.0"
 dependencies = [
  "ammonia",
+ "base64 0.22.1",
  "html2text",
  "mail-builder",
  "mail-parser",
