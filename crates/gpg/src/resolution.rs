@@ -34,6 +34,9 @@ pub enum Resolution {
         pinned_still_usable: bool,
         candidate: RecipientKey,
     },
+    /// Several usable keys and none stands out (no single verified one): the user must choose,
+    /// Hermod never picks one by creation time an attacker could set.
+    Ambiguous { candidates: Vec<RecipientKey> },
     /// No usable key for the address.
     NoKey,
 }
@@ -59,31 +62,49 @@ fn usable_for(key: &Key, address: &str) -> Option<RecipientKey> {
     })
 }
 
-/// The best key for `address` among `keys`: verified before unverified, then the newest.
-pub fn best_key(keys: &[Key], address: &str) -> Option<RecipientKey> {
+/// Every key usable for `address`.
+pub fn usable_keys(keys: &[Key], address: &str) -> Vec<RecipientKey> {
     keys.iter()
         .filter_map(|key| usable_for(key, address))
-        .max_by_key(|candidate| (candidate.verified, candidate.created))
+        .collect()
 }
 
-/// Resolves one address against `keys`, honouring the pinned fingerprint.
+/// The key to use when it is clear without asking: the only verified key, or else the only key.
+fn unique_choice(candidates: &[RecipientKey]) -> Option<&RecipientKey> {
+    let mut verified = candidates.iter().filter(|candidate| candidate.verified);
+    match (verified.next(), verified.next()) {
+        (Some(only_verified), None) => Some(only_verified),
+        (Some(_), Some(_)) => None,
+        (None, _) => match candidates {
+            [only] => Some(only),
+            _ => None,
+        },
+    }
+}
+
+/// Resolves one address against `keys`, honouring the pinned fingerprint: a pinned key that is
+/// still usable settles an ambiguity, but a different clear choice needs confirmation.
 pub fn resolve(keys: &[Key], request: &RecipientRequest) -> Resolution {
-    let Some(best) = best_key(keys, &request.address) else {
+    let candidates = usable_keys(keys, &request.address);
+    if candidates.is_empty() {
         return Resolution::NoKey;
-    };
-    match &request.pinned {
-        Some(pinned) if *pinned != best.fingerprint => {
-            let pinned_still_usable = keys
-                .iter()
-                .filter_map(|key| usable_for(key, &request.address))
-                .any(|candidate| candidate.fingerprint == *pinned);
-            Resolution::KeyChanged {
-                pinned: pinned.clone(),
-                pinned_still_usable,
-                candidate: best,
-            }
-        }
-        _ => Resolution::Resolved(best),
+    }
+    let pinned_key = request.pinned.as_ref().and_then(|pinned| {
+        candidates
+            .iter()
+            .find(|candidate| candidate.fingerprint == *pinned)
+    });
+    match (unique_choice(&candidates), &request.pinned) {
+        (Some(choice), Some(pinned)) if choice.fingerprint != *pinned => Resolution::KeyChanged {
+            pinned: pinned.clone(),
+            pinned_still_usable: pinned_key.is_some(),
+            candidate: choice.clone(),
+        },
+        (Some(choice), _) => Resolution::Resolved(choice.clone()),
+        (None, _) => match pinned_key {
+            Some(pinned) => Resolution::Resolved(pinned.clone()),
+            None => Resolution::Ambiguous { candidates },
+        },
     }
 }
 
@@ -136,16 +157,42 @@ mod tests {
     }
 
     #[test]
-    fn prefers_the_newest_among_equally_trusted_and_flags_unverified() {
+    fn several_unverified_keys_are_ambiguous_instead_of_taking_the_newest() {
         let keys = [
             key(OLD, 1, Validity::Unknown),
             key(NEW, 2, Validity::Unknown),
         ];
-        let Resolution::Resolved(best) = resolve(&keys, &request(None)) else {
+        let Resolution::Ambiguous { candidates } = resolve(&keys, &request(None)) else {
+            panic!("not ambiguous");
+        };
+        assert_eq!(candidates.len(), 2);
+    }
+
+    #[test]
+    fn several_verified_keys_are_ambiguous() {
+        let keys = [key(OLD, 1, Validity::Full), key(NEW, 2, Validity::Ultimate)];
+        assert!(matches!(
+            resolve(&keys, &request(None)),
+            Resolution::Ambiguous { .. }
+        ));
+    }
+
+    #[test]
+    fn a_single_unverified_key_is_used_and_flagged() {
+        let keys = [key(NEW, 2, Validity::Unknown)];
+        let Resolution::Resolved(only) = resolve(&keys, &request(None)) else {
             panic!("not resolved");
         };
-        assert_eq!(best.fingerprint.as_str(), NEW);
-        assert!(!best.verified);
+        assert!(!only.verified);
+    }
+
+    #[test]
+    fn a_pin_settles_an_ambiguity() {
+        let keys = [
+            key(OLD, 1, Validity::Unknown),
+            key(NEW, 2, Validity::Unknown),
+        ];
+        assert_eq!(fingerprint_of(&resolve(&keys, &request(Some(OLD)))), OLD);
     }
 
     #[test]
@@ -190,10 +237,7 @@ mod tests {
 
     #[test]
     fn reports_a_changed_key_instead_of_switching_silently() {
-        let keys = [
-            key(OLD, 1, Validity::Unknown),
-            key(NEW, 2, Validity::Unknown),
-        ];
+        let keys = [key(OLD, 1, Validity::Unknown), key(NEW, 2, Validity::Full)];
         let resolution = resolve(&keys, &request(Some(OLD)));
         let Resolution::KeyChanged {
             pinned,

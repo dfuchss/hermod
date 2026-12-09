@@ -24,7 +24,7 @@ pub use error::{GpgError, InvalidKey};
 pub use gpg::{DEFAULT_TIMEOUT, GpgBackend};
 pub use keys::{Fingerprint, Key, Subkey, UserId, Validity, email_of_user_id, parse_key_listing};
 pub use resolution::{
-    RecipientKey, RecipientRequest, RecipientResolution, Resolution, best_key, resolve,
+    RecipientKey, RecipientRequest, RecipientResolution, Resolution, resolve, usable_keys,
 };
 pub use runner::{ProcessRunner, RunOutput};
 pub use status::{StatusEvent, TrustLevel, parse_status, parse_status_line};

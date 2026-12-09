@@ -394,3 +394,33 @@ async fn a_revoked_older_user_id_does_not_make_the_key_unusable() {
     assert_eq!(key.fingerprint, bob);
     assert!(key.verified);
 }
+
+#[tokio::test]
+async fn two_unverified_keys_for_an_address_need_a_choice() {
+    let Some(sender_home) = TestHome::new() else {
+        return;
+    };
+    let Some(bob_home) = TestHome::new() else {
+        return;
+    };
+    let Some(impostor_home) = TestHome::new() else {
+        return;
+    };
+    let bob = bob_home.generate_key(BOB, "");
+    let impostor = impostor_home.generate_key(BOB, "");
+    let backend = sender_home.backend();
+    backend.import(&bob_home.export(&bob)).await.unwrap();
+    backend
+        .import(&impostor_home.export(&impostor))
+        .await
+        .unwrap();
+    let request = RecipientRequest {
+        address: BOB.into(),
+        pinned: None,
+    };
+    let resolutions = backend.resolve_recipients(&[request]).await.unwrap();
+    let Resolution::Ambiguous { candidates } = &resolutions[0].resolution else {
+        panic!("not ambiguous: {resolutions:?}");
+    };
+    assert_eq!(candidates.len(), 2);
+}
