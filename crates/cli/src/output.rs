@@ -1,4 +1,8 @@
 //! Plain-text rendering of accounts, messages and events.
+//!
+//! Everything from mail or a server is untrusted: printed raw, control characters could drive
+//! the terminal (escape sequences rewrite the title, set the clipboard via OSC 52, fake
+//! output). [`one_line`] and [`multi_line`] replace them.
 
 use hermod_engine::{Config, DisplayMessage, EngineEvent, MessageSummary};
 use std::io::{self, Write};
@@ -31,8 +35,8 @@ pub(crate) fn message_lines(
             "{:>6}  {}  {unread}  {:<30.30}  {}",
             message.id,
             format_date(message.date),
-            message.from.as_deref().unwrap_or(""),
-            message.subject.as_deref().unwrap_or("(no subject)")
+            one_line(message.from.as_deref().unwrap_or("")),
+            one_line(message.subject.as_deref().unwrap_or("(no subject)"))
         )?;
     }
     Ok(())
@@ -51,20 +55,20 @@ pub(crate) fn message(
     ];
     for (name, value) in headers {
         if let Some(value) = value {
-            writeln!(out, "{name}: {value}")?;
+            writeln!(out, "{name}: {}", one_line(&value))?;
         }
     }
     writeln!(out)?;
     if message.encrypted {
         writeln!(out, "[encrypted message; decryption comes later]")?;
     }
-    writeln!(out, "{}", message.body_text.trim_end())?;
+    writeln!(out, "{}", multi_line(message.body_text.trim_end()))?;
     for attachment in &message.attachments {
         writeln!(
             out,
             "[attachment] {} ({}, {} bytes)",
-            attachment.filename.as_deref().unwrap_or("unnamed"),
-            attachment.mime_type,
+            one_line(attachment.filename.as_deref().unwrap_or("unnamed")),
+            one_line(&attachment.mime_type),
             attachment.size
         )?;
     }
@@ -86,21 +90,55 @@ pub(crate) fn event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> 
             };
             writeln!(
                 out,
-                "{account}: {mailbox}: {} new, {} flag changes, {} removed{reset}",
-                counts.new_messages, counts.flag_changes, counts.removed
+                "{account}: {}: {} new, {} flag changes, {} removed{reset}",
+                one_line(mailbox),
+                counts.new_messages,
+                counts.flag_changes,
+                counts.removed
             )
         }
         EngineEvent::SyncFailed { account, error } => {
-            writeln!(out, "{account}: sync failed: {error}")
+            writeln!(out, "{account}: sync failed: {}", one_line(error))
         }
         EngineEvent::IdleFailed { account, error } => {
-            writeln!(out, "{account}: IDLE connection failed: {error}")
+            writeln!(
+                out,
+                "{account}: IDLE connection failed: {}",
+                one_line(error)
+            )
         }
         EngineEvent::OperationFailed { account, error } => {
-            writeln!(out, "{account}: a local change was dropped: {error}")
+            writeln!(
+                out,
+                "{account}: a local change was dropped: {}",
+                one_line(error)
+            )
         }
         EngineEvent::MessageSent { account } => writeln!(out, "{account}: message sent"),
     }
+}
+
+/// `text` with every control character (C0, DEL, C1) replaced by U+FFFD, line breaks and tabs
+/// included: for one-line fields such as a subject.
+fn one_line(text: &str) -> String {
+    replace_controls(text, &[])
+}
+
+/// Like [`one_line`] but keeps line breaks and tabs: for a body.
+fn multi_line(text: &str) -> String {
+    replace_controls(text, &['\n', '\t'])
+}
+
+fn replace_controls(text: &str, allowed: &[char]) -> String {
+    text.chars()
+        .map(|character| {
+            if character.is_control() && !allowed.contains(&character) {
+                char::REPLACEMENT_CHARACTER
+            } else {
+                character
+            }
+        })
+        .collect()
 }
 
 /// `YYYY-MM-DD HH:MM` in UTC.
@@ -109,4 +147,23 @@ fn format_date(unix_seconds: i64) -> String {
         || unix_seconds.to_string(),
         |date| date.format("%Y-%m-%d %H:%M").to_string(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_controls_are_replaced() {
+        let hostile = "a\u{1b}]52;c;ZXZpbA==\u{7}b\u{9b}2Jc\r\nd\te\u{7f}";
+        assert_eq!(
+            one_line(hostile),
+            "a\u{fffd}]52;c;ZXZpbA==\u{fffd}b\u{fffd}2Jc\u{fffd}\u{fffd}d\u{fffd}e\u{fffd}"
+        );
+        assert_eq!(
+            multi_line(hostile),
+            "a\u{fffd}]52;c;ZXZpbA==\u{fffd}b\u{fffd}2Jc\u{fffd}\nd\te\u{fffd}"
+        );
+        assert_eq!(one_line("Grüße 🌧"), "Grüße 🌧");
+    }
 }
