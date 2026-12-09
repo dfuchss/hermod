@@ -1,5 +1,6 @@
-//! Asks for the password of an account the keyring has none for; it is kept in memory until
-//! Hermod quits.
+//! Asks for the password of an account the keyring has none for, or whose password the server
+//! refused; it is kept in memory until Hermod quits. "Later" puts the request off; the sidebar
+//! footer asks again.
 
 use crate::api;
 use crate::dialog::Modal;
@@ -15,11 +16,9 @@ pub(crate) fn PasswordDialog() -> impl IntoView {
             .with(|requests| requests.first().cloned())
     });
     let dismiss = move || {
-        ui.password_requests.update(|requests| {
-            if !requests.is_empty() {
-                requests.remove(0);
-            }
-        });
+        if let Some(account) = account.get_untracked() {
+            ui.postpone_password(&account);
+        }
     };
     view! {
         <Modal open=Signal::derive(move || account.with(Option::is_some)) on_close=dismiss>
@@ -34,10 +33,7 @@ fn PasswordForm(account: String) -> impl IntoView {
     let password = RwSignal::new(String::new());
     let title = format!("Password for {account}");
     let later_account = account.clone();
-    let later = move |_| {
-        ui.password_requests
-            .update(|requests| requests.retain(|request| *request != later_account));
-    };
+    let later = move |_| ui.postpone_password(&later_account);
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let account = account.clone();
@@ -54,7 +50,7 @@ fn PasswordForm(account: String) -> impl IntoView {
                 <div class="dialog-icon"><Icon icon=icondata::LuKeyRound /></div>
                 <div>
                     <h3>{title}</h3>
-                    <p>"The OS keyring has no password for this account."</p>
+                    <p>"The OS keyring has none, or the server refused the one Hermod had. Until you type it, Hermod does not log in, so the server cannot lock the account."</p>
                 </div>
             </div>
             <label>

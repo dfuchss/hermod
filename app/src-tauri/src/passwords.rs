@@ -12,6 +12,9 @@ pub(crate) struct SessionPasswords {
     typed: Mutex<HashMap<AccountId, String>>,
     /// Accounts that needed a password and got none yet, for a UI that starts late.
     missing: Mutex<HashSet<AccountId>>,
+    /// Accounts whose password (typed or from the keyring) the server refused: no login is
+    /// tried with it again until the user types a new one.
+    rejected: Mutex<HashSet<AccountId>>,
     on_missing: OnMissing,
 }
 
@@ -20,6 +23,7 @@ impl SessionPasswords {
         Self {
             typed: Mutex::new(HashMap::new()),
             missing: Mutex::new(HashSet::new()),
+            rejected: Mutex::new(HashSet::new()),
             on_missing: Box::new(on_missing),
         }
     }
@@ -27,7 +31,15 @@ impl SessionPasswords {
     /// Keeps `password` for this session.
     pub(crate) fn remember(&self, account: AccountId, password: String) {
         lock(&self.missing).remove(&account);
+        lock(&self.rejected).remove(&account);
         lock(&self.typed).insert(account, password);
+    }
+
+    /// Records that the account waits for the user; tells the UI once (not on every retry).
+    fn ask_for(&self, account: &AccountId) {
+        if lock(&self.missing).insert(account.clone()) {
+            (self.on_missing)(account);
+        }
     }
 
     /// The accounts still waiting for a password, sorted.
@@ -43,20 +55,29 @@ impl SessionPasswords {
 
 impl PasswordSource for SessionPasswords {
     fn password(&self, account: &AccountId) -> Result<String, Error> {
-        if let Some(password) = lock(&self.typed).get(account) {
-            return Ok(password.clone());
-        }
-        let reason = match secrets::load_password(account) {
-            Ok(Some(password)) => return Ok(password),
-            Ok(None) => "the OS keyring has none".to_owned(),
-            Err(error) => error.to_string(),
+        let reason = if lock(&self.rejected).contains(account) {
+            "the server refused it; type it again".to_owned()
+        } else {
+            if let Some(password) = lock(&self.typed).get(account) {
+                return Ok(password.clone());
+            }
+            match secrets::load_password(account) {
+                Ok(Some(password)) => return Ok(password),
+                Ok(None) => "the OS keyring has none".to_owned(),
+                Err(error) => error.to_string(),
+            }
         };
-        lock(&self.missing).insert(account.clone());
-        (self.on_missing)(account);
+        self.ask_for(account);
         Err(Error::Password {
             account: account.to_string(),
             reason,
         })
+    }
+
+    fn rejected(&self, account: &AccountId) {
+        lock(&self.typed).remove(account);
+        lock(&self.rejected).insert(account.clone());
+        self.ask_for(account);
     }
 }
 
@@ -97,8 +118,37 @@ mod tests {
         assert_eq!(*lock(&reported), ["unknown"]);
         assert_eq!(passwords.missing(), ["unknown"]);
 
+        // Asked once, not on every retry.
+        assert!(passwords.password(&account()).is_err());
+        assert_eq!(*lock(&reported), ["unknown"]);
+
         passwords.remember(account(), "secret".to_owned());
         assert_eq!(passwords.password(&account()).unwrap(), "secret");
+        assert_eq!(passwords.missing(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn refused_password_is_not_tried_again_until_typed_anew() {
+        use_mock_keyring();
+        let account = AccountId::new("refused").unwrap();
+        secrets::save_password(&account, "stale").unwrap();
+        let reported = Arc::new(Mutex::new(Vec::new()));
+        let reported_by_callback = Arc::clone(&reported);
+        let passwords = SessionPasswords::new(move |account| {
+            lock(&reported_by_callback).push(account.to_string());
+        });
+        assert_eq!(passwords.password(&account).unwrap(), "stale");
+
+        passwords.rejected(&account);
+
+        // Neither the keyring's password nor any other is handed out: no login is tried.
+        assert!(passwords.password(&account).is_err());
+        assert!(passwords.password(&account).is_err());
+        assert_eq!(*lock(&reported), ["refused"]);
+        assert_eq!(passwords.missing(), ["refused"]);
+
+        passwords.remember(account.clone(), "fresh".to_owned());
+        assert_eq!(passwords.password(&account).unwrap(), "fresh");
         assert_eq!(passwords.missing(), Vec::<String>::new());
     }
 }

@@ -80,6 +80,9 @@ pub(crate) struct Ui {
     pub notice: RwSignal<Option<Notice>>,
     /// Accounts waiting for the user to type their password.
     pub password_requests: RwSignal<Vec<String>>,
+    /// Accounts whose password request the user put off ("Later"); the sidebar offers to
+    /// enter it.
+    pub password_postponed: RwSignal<Vec<String>>,
     pub adding_account: RwSignal<bool>,
     /// The draft in the compose window; None while it is closed.
     pub compose: RwSignal<Option<ComposeDraft>>,
@@ -99,6 +102,7 @@ impl Ui {
             sync: RwSignal::new(SyncStatus::new()),
             notice: RwSignal::new(None),
             password_requests: RwSignal::new(Vec::new()),
+            password_postponed: RwSignal::new(Vec::new()),
             adding_account: RwSignal::new(false),
             compose: RwSignal::new(None),
             failed_mail: RwSignal::new(Vec::new()),
@@ -155,11 +159,32 @@ impl Ui {
     }
 
     pub(crate) fn request_password(self, account: String) {
+        self.password_postponed
+            .update(|postponed| postponed.retain(|waiting| *waiting != account));
         self.password_requests.update(|requests| {
             if !requests.contains(&account) {
                 requests.push(account);
             }
         });
+    }
+
+    /// Puts off the password request of `account`; [`Self::resume_password_requests`] asks
+    /// again.
+    pub(crate) fn postpone_password(self, account: &str) {
+        self.password_requests
+            .update(|requests| requests.retain(|request| request != account));
+        self.password_postponed.update(|postponed| {
+            if !postponed.iter().any(|waiting| waiting == account) {
+                postponed.push(account.to_owned());
+            }
+        });
+    }
+
+    /// Asks again for every password the user put off.
+    pub(crate) fn resume_password_requests(self) {
+        for account in self.password_postponed.get_untracked() {
+            self.request_password(account);
+        }
     }
 
     /// Loads the outgoing mail the SMTP server refused.
@@ -284,5 +309,22 @@ mod tests {
             list_source(Some(inbox()), " invoice "),
             Some(ListSource::Search("invoice".to_owned()))
         );
+    }
+
+    #[test]
+    fn postponed_password_requests_are_asked_again() {
+        let owner = Owner::new();
+        owner.set();
+        let ui = Ui::new();
+        ui.request_password("work".to_owned());
+        ui.request_password("home".to_owned());
+
+        ui.postpone_password("work");
+        assert_eq!(ui.password_requests.get_untracked(), ["home"]);
+        assert_eq!(ui.password_postponed.get_untracked(), ["work"]);
+
+        ui.resume_password_requests();
+        assert_eq!(ui.password_requests.get_untracked(), ["home", "work"]);
+        assert_eq!(ui.password_postponed.get_untracked(), Vec::<String>::new());
     }
 }

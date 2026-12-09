@@ -212,6 +212,22 @@ fn SidebarFooter() -> impl IntoView {
     view! {
         <footer class="sidebar-footer">
             {move || {
+                let waiting = ui.password_postponed.get();
+                (!waiting.is_empty()).then(|| {
+                    let label = format!("Enter the password of {}", waiting.join(", "));
+                    view! {
+                        <button
+                            class="icon-button tooltip-above password-needed"
+                            aria-label=label.clone()
+                            data-tooltip=label
+                            on:click=move |_| ui.resume_password_requests()
+                        >
+                            <Icon icon=icondata::LuKeyRound />
+                        </button>
+                    }
+                })
+            }}
+            {move || {
                 let (class, icon, text, details) = summary();
                 let text = if text.is_empty() { version() } else { text };
                 let tooltip = if details.is_empty() { version() } else { format!("{details}\n{}", version()) };
