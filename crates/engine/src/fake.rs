@@ -5,8 +5,8 @@
 //! QRESYNC reports changes and vanished UIDs on EXAMINE, CONDSTORE filters flag fetches by
 //! modseq, a plain server only lists UIDs and flags. IDLE wakes up on every change. Changes
 //! follow the capabilities too: UID MOVE needs `MOVE`, UID EXPUNGE and the new UIDs of COPY
-//! and APPEND need `UIDPLUS`, `UNCHANGEDSINCE` fails on messages changed after it. SMTP
-//! submissions are recorded; the server can go offline (connecting and sending fail).
+//! and APPEND need `UIDPLUS`, `UNCHANGEDSINCE` fails on messages changed after it, STOREs
+//! can be refused. SMTP submissions are recorded; the server can go offline (connecting and sending fail).
 #![allow(
     clippy::unused_async_trait_impl,
     reason = "the fake answers from memory, but implements the async session trait"
@@ -52,6 +52,7 @@ struct ServerState {
     store_commands: usize,
     offline: bool,
     reject_mail: bool,
+    refuse_flag_changes: bool,
     sent_mail: Vec<OutgoingMail>,
 }
 
@@ -120,6 +121,7 @@ impl FakeServer {
                 store_commands: 0,
                 offline: false,
                 reject_mail: false,
+                refuse_flag_changes: false,
                 sent_mail: Vec::new(),
             })),
             changes: Arc::new(Notify::new()),
@@ -149,6 +151,11 @@ impl FakeServer {
     /// Lets the SMTP side refuse every message for good (like a 5xx answer).
     pub fn reject_mail(&self, reject: bool) {
         self.state().reject_mail = reject;
+    }
+
+    /// Lets every STORE fail with `NO`, as for a read-only mailbox.
+    pub fn refuse_flag_changes(&self, refuse: bool) {
+        self.state().refuse_flag_changes = refuse;
     }
 
     /// The messages submitted by SMTP so far.
@@ -497,7 +504,13 @@ impl ImapSession for FakeSession {
         flags: &[String],
         unchanged_since: Option<ModSeq>,
     ) -> Result<StoreOutcome, ImapError> {
-        self.server.state().store_commands += 1;
+        {
+            let mut state = self.server.state();
+            state.store_commands += 1;
+            if state.refuse_flag_changes {
+                return Err(command_failed("STORE", "permission denied"));
+            }
+        }
         let uses_modseq = self.uses_modseq();
         self.change_selected("STORE", |mailbox| {
             let modseq = mailbox.highest_modseq + 1;

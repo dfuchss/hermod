@@ -2,7 +2,8 @@
 //!
 //! The server wins: a message expunged there drops its change, and with CONDSTORE a flag
 //! change on a message that changed there meanwhile (`UNCHANGEDSINCE` fails) is dropped and the
-//! local flags are refreshed. A change the server refuses is dropped and reported; network
+//! local flags are refreshed. A change the server refuses is dropped and reported (a refused
+//! flag change refreshes the local flags too); network
 //! trouble stops the replay and keeps the rest queued.
 
 use crate::actor::ActorContext;
@@ -170,9 +171,21 @@ async fn replay_flags<C: Connector>(
         if flags.is_empty() {
             continue;
         }
-        let outcome = session
+        let outcome = match session
             .store_flags(target.uid, action, &flags, condition)
-            .await?;
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let error = Error::from(error);
+                if !error.is_transient() {
+                    // Refused (e.g. a read-only mailbox): the server's flags win at once, as
+                    // a later flag sync with CONDSTORE would not see the unchanged message.
+                    refresh_flags(session, context, target).await?;
+                }
+                return Err(error);
+            }
+        };
         if outcome.conflict {
             return refresh_flags(session, context, target).await;
         }
@@ -205,7 +218,7 @@ async fn conditional_modseq<C: Connector>(
     Ok(unchanged_since.max(known))
 }
 
-/// The server changed the message meanwhile: its flags win.
+/// The server changed the message meanwhile or refused the change: its flags win.
 async fn refresh_flags<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,

@@ -330,6 +330,34 @@ async fn condstore_conflict_lets_the_server_win() {
 }
 
 #[tokio::test]
+async fn refused_flag_change_restores_the_server_flags() {
+    for capabilities in [QRESYNC, CONDSTORE, PLAIN] {
+        let setup = Setup::new(capabilities, &["one"], &[]).await;
+        let message = setup.inbox_message("one").await;
+        setup.server.refuse_flag_changes(true);
+        let mut events = setup.engine.subscribe();
+
+        setup
+            .engine
+            .set_flag(message, "\\Flagged", true)
+            .await
+            .unwrap();
+        assert_eq!(setup.local_flags(message).await, ["\\Flagged"]);
+        setup.sync().await;
+
+        assert_eq!(setup.server.flags("INBOX", Uid(1)), Some(Vec::new()));
+        assert_eq!(setup.local_flags(message).await, Vec::<String>::new());
+        assert_eq!(setup.pending().await, 0);
+        let mut reported = false;
+        while let Ok(event) = events.try_recv() {
+            reported |= matches!(event, EngineEvent::OperationFailed { .. });
+        }
+        assert!(reported, "{capabilities:?}");
+        setup.engine.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn own_changes_in_a_row_do_not_conflict() {
     let setup = Setup::new(CONDSTORE, &["one"], &[]).await;
     let message = setup.inbox_message("one").await;
