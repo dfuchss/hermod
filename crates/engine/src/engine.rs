@@ -193,7 +193,21 @@ impl<C: Connector> Engine<C> {
         let raw = self.raw_message(message).await?;
         let state = self
             .store
-            .run(move |store| store.message_state(message))
+            .run(move |store| {
+                let mut state = store.message_state(message)?;
+                // Shown where a pending move lists it.
+                if let Some(pending) = state.pending_mailbox {
+                    let listed = store
+                        .mailboxes(&state.location.account)?
+                        .into_iter()
+                        .find(|mailbox| mailbox.id == pending);
+                    if let Some(listed) = listed {
+                        state.location.mailbox = listed.id;
+                        state.location.mailbox_name = listed.name;
+                    }
+                }
+                Ok(state)
+            })
             .await?;
         let shown = tokio::task::spawn_blocking(move || hermod_mime::display(&raw))
             .await
@@ -232,8 +246,8 @@ impl<C: Connector> Engine<C> {
         self.replay_soon(&account).await
     }
 
-    /// Moves the message to another mailbox (server name) of its account: it leaves the list at
-    /// once; it shows in the target after the server did the move and that mailbox synced.
+    /// Moves the message to another mailbox (server name) of its account: it is listed in the
+    /// target at once, and stays there once the server did the move.
     pub async fn move_message(&self, message: MessageId, destination: &str) -> Result<(), Error> {
         let destination = destination.to_owned();
         let account = self

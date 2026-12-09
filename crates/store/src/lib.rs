@@ -131,6 +131,8 @@ pub struct MessageState {
     /// The modseq the stored flags are known to be current at: the larger of the message's own
     /// (after a change Hermod stored) and the mailbox's HIGHESTMODSEQ. None without CONDSTORE.
     pub known_modseq: Option<ModSeq>,
+    /// Where a pending local move lists it (see [`Store::set_pending_mailbox`]).
+    pub pending_mailbox: Option<MailboxId>,
 }
 
 /// The offline mail store of one data directory.
@@ -187,7 +189,9 @@ impl Store {
             "SELECT mailboxes.id, name, delimiter, special_use, COUNT(messages.id),
                  COUNT(messages.id) FILTER (WHERE ' ' || messages.flags || ' ' NOT LIKE '% \\Seen %')
              FROM mailboxes
-             LEFT JOIN messages ON messages.mailbox_id = mailboxes.id AND messages.hidden = 0
+             LEFT JOIN messages
+                 ON coalesce(messages.pending_mailbox_id, messages.mailbox_id) = mailboxes.id
+                 AND messages.hidden = 0
              WHERE account_id = ?1 GROUP BY mailboxes.id ORDER BY name",
         )?;
         let mailboxes = statement
@@ -370,7 +374,24 @@ impl Store {
         Ok(())
     }
 
-    /// Hides a message moved or deleted locally (or shows it again if that failed).
+    /// Lists a message in `mailbox` until the server did the move ([`Store::relocate_message`]), or again
+    /// where it is (None) if the move failed.
+    pub fn set_pending_mailbox(
+        &self,
+        message: MessageId,
+        mailbox: Option<MailboxId>,
+    ) -> Result<(), Error> {
+        let updated = self.connection.execute(
+            "UPDATE messages SET pending_mailbox_id = ?2 WHERE id = ?1",
+            params![message.0, mailbox.map(|mailbox| mailbox.0)],
+        )?;
+        if updated == 0 {
+            return Err(Error::UnknownMessage(message));
+        }
+        Ok(())
+    }
+
+    /// Hides a message deleted locally (or shows it again if that failed).
     pub fn set_hidden(&self, message: MessageId, hidden: bool) -> Result<(), Error> {
         let updated = self.connection.execute(
             "UPDATE messages SET hidden = ?2 WHERE id = ?1",
@@ -384,7 +405,8 @@ impl Store {
 
     /// The server moved the message to `mailbox` as `uid` (UIDPLUS told the new UID): the row
     /// moves along and is shown again, so the target need not download it. A row the target
-    /// already has for that UID is the same message and gives way.
+    /// already has for that UID is the same message and gives way. A pending move to `mailbox`
+    /// is done; one elsewhere (moved on meanwhile) stays.
     pub fn relocate_message(
         &mut self,
         message: MessageId,
@@ -397,7 +419,8 @@ impl Store {
             params![mailbox.0, uid.0, message.0],
         )?;
         let updated = transaction.execute(
-            "UPDATE messages SET mailbox_id = ?2, uid = ?3, hidden = 0, modseq = NULL
+            "UPDATE messages SET mailbox_id = ?2, uid = ?3, hidden = 0, modseq = NULL,
+                 pending_mailbox_id = nullif(pending_mailbox_id, ?2)
              WHERE id = ?1",
             params![message.0, mailbox.0, uid.0],
         )?;
@@ -418,9 +441,10 @@ impl Store {
     /// Where a message is, its flags and the modseq they are current at.
     pub fn message_state(&self, message: MessageId) -> Result<MessageState, Error> {
         let location = self.message_location(message)?;
-        let (flags, uid_validity, known_modseq) = self.connection.query_row(
+        let (flags, uid_validity, known_modseq, pending_mailbox) = self.connection.query_row(
             "SELECT flags, uidvalidity,
-                    nullif(max(coalesce(modseq, 0), coalesce(highestmodseq, 0)), 0)
+                    nullif(max(coalesce(modseq, 0), coalesce(highestmodseq, 0)), 0),
+                    pending_mailbox_id
              FROM messages JOIN mailboxes ON mailboxes.id = messages.mailbox_id
              WHERE messages.id = ?1",
             [message.0],
@@ -429,6 +453,7 @@ impl Store {
                     flags_from_text(&row.get::<_, String>(0)?),
                     row.get::<_, Option<u32>>(1)?.map(UidValidity),
                     row.get::<_, Option<u64>>(2)?.map(ModSeq),
+                    row.get::<_, Option<i64>>(3)?.map(MailboxId),
                 ))
             },
         )?;
@@ -437,6 +462,7 @@ impl Store {
             flags,
             uid_validity,
             known_modseq,
+            pending_mailbox,
         })
     }
 
@@ -533,8 +559,8 @@ impl Store {
         Ok(())
     }
 
-    /// One page of a mailbox's messages (without the hidden ones), newest (by internal date)
-    /// first.
+    /// One page of a mailbox's messages (without the hidden ones, with those a pending move
+    /// puts there), newest (by internal date) first.
     pub fn list_messages(
         &self,
         mailbox: MailboxId,
@@ -542,7 +568,8 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<MessageSummary>, Error> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {SUMMARY_COLUMNS} FROM messages WHERE mailbox_id = ?1 AND hidden = 0
+            "SELECT {SUMMARY_COLUMNS} FROM messages
+             WHERE coalesce(pending_mailbox_id, mailbox_id) = ?1 AND hidden = 0
              ORDER BY internal_date DESC, id DESC LIMIT ?2 OFFSET ?3"
         ))?;
         let summaries = statement

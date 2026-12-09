@@ -99,15 +99,47 @@ async fn replay<C: Connector>(
             target,
             changes,
             unchanged_since,
-        } => replay_flags(session, context, target, changes, *unchanged_since).await,
+        } => {
+            let target = current_target(context, target).await;
+            replay_flags(session, context, &target, changes, *unchanged_since).await
+        }
         Operation::Move {
             target,
             destination,
-        } => replay_move(session, context, target, destination).await,
-        Operation::Delete { target } => replay_delete(session, context, target).await,
+        } => {
+            let target = current_target(context, target).await;
+            replay_move(session, context, &target, destination).await
+        }
+        Operation::Delete { target } => {
+            let target = current_target(context, target).await;
+            replay_delete(session, context, &target).await
+        }
         // Left to the outbox, which needs no IMAP connection.
         Operation::Send { .. } => Ok(()),
         Operation::AppendToSent { mail } => append_to_sent(session, context, mail).await,
+    }
+}
+
+/// Where the message is now: an earlier replayed move may have relocated it since the change
+/// was queued (e.g. flagged or deleted while its move was pending). The queued target if the
+/// row is gone.
+async fn current_target<C: Connector>(
+    context: &ActorContext<C>,
+    queued: &MessageTarget,
+) -> MessageTarget {
+    let message = queued.message;
+    match context
+        .store
+        .run(move |store| store.message_state(message))
+        .await
+    {
+        Ok(state) => MessageTarget {
+            message,
+            mailbox: state.location.mailbox_name,
+            uid: state.location.uid,
+            uid_validity: state.uid_validity,
+        },
+        Err(_) => queued.clone(),
     }
 }
 
@@ -134,22 +166,25 @@ async fn finish<C: Connector>(
         .await
 }
 
-/// Drops a change the server refused; a hidden (moved or deleted) message shows again.
+/// Drops a change the server refused; a moved or deleted message shows where it is again.
 async fn give_up<C: Connector>(
     context: &ActorContext<C>,
     queued: &hermod_store::QueuedOperation,
 ) -> Result<(), Error> {
     let id = queued.id;
-    let hidden_message = match Operation::parse(queued) {
-        Ok(Operation::Move { target, .. } | Operation::Delete { target }) => Some(target.message),
-        _ => None,
-    };
+    let operation = Operation::parse(queued).ok();
     context
         .store
         .run(move |store| {
-            if let Some(message) = hidden_message {
-                // The row may be gone already; then there is nothing to show.
-                let _ = store.set_hidden(message, false);
+            // The row may be gone already; then there is nothing to show.
+            match operation {
+                Some(Operation::Move { target, .. }) => {
+                    let _ = store.set_pending_mailbox(target.message, None);
+                }
+                Some(Operation::Delete { target }) => {
+                    let _ = store.set_hidden(target.message, false);
+                }
+                _ => {}
             }
             store.remove_operation(id)
         })
@@ -322,8 +357,14 @@ async fn replay_move<C: Connector>(
             let destination_id = mailbox_named(store, &account, &destination)?;
             match (new_uid, destination_id) {
                 (Some(uid), Some(mailbox)) => store.relocate_message(message, mailbox, uid)?,
+                // The target's sync downloads it.
                 _ if expunged => store.remove_message(message)?,
-                _ => {}
+                // Still in the source as `\\Deleted`: hidden there; the target's sync
+                // downloads the copy.
+                _ => {
+                    store.set_pending_mailbox(message, None)?;
+                    store.set_hidden(message, true)?;
+                }
             }
             Ok(())
         })

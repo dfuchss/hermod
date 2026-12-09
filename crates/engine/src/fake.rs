@@ -594,6 +594,9 @@ impl ImapSession for FakeSession {
         if !self.capabilities.supports_move() {
             return Err(command_failed("MOVE", "unknown command"));
         }
+        if !self.server.state().mailboxes.contains_key(target) {
+            return Err(command_failed("MOVE", "[TRYCREATE] no such mailbox"));
+        }
         let moved = self.change_selected("MOVE", |mailbox| {
             mailbox
                 .remove(uid)

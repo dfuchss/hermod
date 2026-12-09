@@ -209,6 +209,105 @@ async fn move_uses_uid_move_and_keeps_the_stored_copy() {
     setup.engine.shutdown().await;
 }
 
+/// The INBOX and Archive listings as subjects.
+async fn listed(setup: &Setup, mailbox: &str) -> Vec<String> {
+    setup
+        .engine
+        .messages(&account_id(), mailbox, 0, 100)
+        .await
+        .expect("list messages")
+        .into_iter()
+        .filter_map(|message| message.subject)
+        .collect()
+}
+
+#[tokio::test]
+async fn moved_message_is_listed_in_the_target_at_once() {
+    for capabilities in [CONDSTORE_MOVE_UIDPLUS, PLAIN_UIDPLUS, PLAIN] {
+        let setup = Setup::new(capabilities, &["one", "two"], &[("Archive", None)]).await;
+        let message = setup.inbox_message("one").await;
+        setup.server.set_offline(true);
+
+        setup.engine.move_message(message, "Archive").await.unwrap();
+        setup.sync_offline().await;
+        assert_eq!(listed(&setup, "INBOX").await, ["two"]);
+        assert_eq!(setup.message("Archive", "one").await, Some(message));
+        let counts: Vec<u64> = setup
+            .engine
+            .mailboxes(&account_id())
+            .await
+            .unwrap()
+            .iter()
+            .map(|mailbox| mailbox.message_count)
+            .collect();
+        assert_eq!(counts, [1, 1], "{capabilities:?}");
+        let shown = setup.engine.message(message).await.unwrap();
+        assert_eq!(shown.mailbox, "Archive");
+        // Flagged while the move is pending: the flag follows it to the target.
+        setup
+            .engine
+            .set_flag(message, "\\Flagged", true)
+            .await
+            .unwrap();
+
+        setup.server.set_offline(false);
+        setup.sync().await;
+        setup.sync().await;
+
+        assert_eq!(listed(&setup, "INBOX").await, ["two"], "{capabilities:?}");
+        assert_eq!(listed(&setup, "Archive").await, ["one"], "{capabilities:?}");
+        assert_eq!(setup.server.uids("Archive"), [Uid(1)]);
+        assert_eq!(setup.pending().await, 0);
+        if capabilities != PLAIN {
+            // With UIDPLUS the row moved along and the flag reached the server.
+            assert_eq!(setup.message("Archive", "one").await, Some(message));
+            assert_eq!(
+                setup.server.flags("Archive", Uid(1)),
+                Some(strings(&["\\Flagged"]))
+            );
+        }
+        setup.engine.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn refused_move_lists_the_message_in_its_mailbox_again() {
+    let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &["one"], &[("Archive", None)]).await;
+    let message = setup.inbox_message("one").await;
+    setup.server.set_offline(true);
+    setup.engine.move_message(message, "Archive").await.unwrap();
+    setup.sync_offline().await;
+    setup.server.delete_mailbox("Archive");
+
+    setup.server.set_offline(false);
+    setup.sync().await;
+
+    assert_eq!(setup.message("INBOX", "one").await, Some(message));
+    assert_eq!(setup.server.uids("INBOX"), [Uid(1)]);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn message_deleted_while_moving_to_trash_is_deleted_for_good() {
+    let trash = [("Bin", Some(SpecialUse::Trash))];
+    let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &["one"], &trash).await;
+    let message = setup.inbox_message("one").await;
+    setup.server.set_offline(true);
+    setup.engine.delete_message(message).await.unwrap();
+    assert_eq!(setup.message("Bin", "one").await, Some(message));
+
+    setup.engine.delete_message(message).await.unwrap();
+    assert_eq!(setup.message("Bin", "one").await, None);
+    setup.server.set_offline(false);
+    setup.sync().await;
+
+    assert_eq!(setup.server.uids("INBOX"), []);
+    assert_eq!(setup.server.uids("Bin"), []);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
 #[tokio::test]
 async fn move_without_move_copies_deletes_and_expunges_with_uidplus() {
     let setup = Setup::new(PLAIN_UIDPLUS, &["one"], &[("Archive", None)]).await;

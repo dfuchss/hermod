@@ -202,26 +202,25 @@ pub(crate) fn change_flag(
     Ok(account)
 }
 
-/// Hides the message and queues its move to `destination` (a mailbox of the same account).
+/// Lists the message in `destination` (a mailbox of the same account) at once and queues the
+/// move; the replay moves the row there for good, or shows it in its mailbox again.
 pub(crate) fn move_message(
     store: &mut Store,
     message: MessageId,
     destination: &str,
 ) -> Result<AccountId, Error> {
     let target = target_of(store, message)?;
-    let account = store.message_location(message)?.account;
-    let known = store
-        .mailboxes(&account)?
-        .iter()
-        .any(|mailbox| mailbox.name == destination);
-    if !known {
+    let state = store.message_state(message)?;
+    let account = state.location.account;
+    let Some(destination_id) = mailbox_named(store, &account, destination)? else {
         return Err(Error::UnknownMailbox {
             account: account.to_string(),
             mailbox: destination.to_owned(),
         });
-    }
-    if target.mailbox != destination {
-        store.set_hidden(message, true)?;
+    };
+    let listed_in = state.pending_mailbox.unwrap_or(state.location.mailbox);
+    if listed_in != destination_id {
+        store.set_pending_mailbox(message, Some(destination_id))?;
         Operation::Move {
             target,
             destination: destination.to_owned(),
@@ -233,11 +232,14 @@ pub(crate) fn move_message(
 
 /// Moves the message to Trash, or deletes it for good when there is no Trash or it is in there.
 pub(crate) fn delete_message(store: &mut Store, message: MessageId) -> Result<AccountId, Error> {
-    let location = store.message_location(message)?;
+    let state = store.message_state(message)?;
+    let location = state.location;
+    let listed_in = state.pending_mailbox.unwrap_or(location.mailbox);
     let trash = MailboxRole::Trash.find(store, &location.account)?;
     match trash {
-        Some(trash) if trash.id != location.mailbox => move_message(store, message, &trash.name),
+        Some(trash) if trash.id != listed_in => move_message(store, message, &trash.name),
         _ => {
+            // In Trash (or moving there: that move replays first): delete for good.
             store.set_hidden(message, true)?;
             Operation::Delete {
                 target: target_of(store, message)?,

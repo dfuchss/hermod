@@ -381,6 +381,47 @@ fn hidden_messages_are_neither_listed_nor_found() {
 }
 
 #[test]
+fn pending_move_lists_the_message_in_the_target_only() {
+    let (_data_dir, mut store, inbox) = open_with_inbox();
+    let account = AccountId::new("private").unwrap();
+    let archive = store
+        .upsert_mailbox(&account, "Archive", Some('/'))
+        .unwrap();
+    let id = store
+        .insert_message(
+            inbox,
+            &message(3, "Moving", b"Subject: Moving\r\n\r\nx", "x"),
+        )
+        .unwrap();
+
+    store.set_pending_mailbox(id, Some(archive)).unwrap();
+
+    assert_eq!(store.list_messages(inbox, 0, 10).unwrap(), []);
+    assert_eq!(store.list_messages(archive, 0, 10).unwrap()[0].id, id);
+    let counts: Vec<u64> = store
+        .mailboxes(&account)
+        .unwrap()
+        .iter()
+        .map(|mailbox| mailbox.message_count)
+        .collect();
+    assert_eq!(counts, [1, 0]);
+    // The sync of the source still sees it under its old UID.
+    assert_eq!(store.message_id_of(inbox, Uid(3)).unwrap(), Some(id));
+    assert_eq!(
+        store.message_state(id).unwrap().pending_mailbox,
+        Some(archive)
+    );
+
+    store.relocate_message(id, archive, Uid(7)).unwrap();
+    assert_eq!(store.message_state(id).unwrap().pending_mailbox, None);
+    assert_eq!(store.list_messages(archive, 0, 10).unwrap()[0].uid, Uid(7));
+
+    store.set_pending_mailbox(id, Some(inbox)).unwrap();
+    store.set_pending_mailbox(id, None).unwrap();
+    assert_eq!(store.list_messages(archive, 0, 10).unwrap()[0].id, id);
+}
+
+#[test]
 fn relocated_message_keeps_its_row_in_the_target() {
     let (_data_dir, mut store, inbox) = open_with_inbox();
     let account = AccountId::new("private").unwrap();

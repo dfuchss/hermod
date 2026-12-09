@@ -39,12 +39,17 @@ CREATE TABLE messages (
     -- The modseq the server reported for the last change Hermod stored itself (CONDSTORE); a
     -- conditional STORE starts from the larger of this and the mailbox's HIGHESTMODSEQ.
     modseq INTEGER,
-    -- Moved or deleted locally and not yet done on the server: no longer listed or found.
+    -- Deleted locally and not yet done on the server: no longer listed or found.
     hidden INTEGER NOT NULL DEFAULT 0,
+    -- Moved locally to this mailbox and not yet done on the server: listed there instead of in
+    -- mailbox_id, where the server (and so the sync) still has it under uid.
+    pending_mailbox_id INTEGER REFERENCES mailboxes (id) ON DELETE SET NULL,
     UNIQUE (mailbox_id, uid)
 ) STRICT;
 
-CREATE INDEX messages_by_date ON messages (mailbox_id, internal_date DESC, id DESC);
+-- The mailbox a message is listed in: where a pending move puts it, else where it is.
+CREATE INDEX messages_by_date
+    ON messages (coalesce(pending_mailbox_id, mailbox_id), internal_date DESC, id DESC);
 
 -- Contentless: the store keeps no second copy of the body text, only the index (rowid = messages.id).
 CREATE VIRTUAL TABLE message_search USING fts5 (
