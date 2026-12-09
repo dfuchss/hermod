@@ -146,18 +146,26 @@ impl Key {
 /// Own code: user IDs are not RFC 5322 headers, so mail header parsers do not fit; this mirrors
 /// gpg's own `<...>` rule.
 pub fn email_of_user_id(user_id: &str) -> Option<String> {
-    let candidate = match (user_id.rfind('<'), user_id.rfind('>')) {
-        (Some(start), Some(end)) if start < end => &user_id[start + 1..end],
-        _ => user_id,
+    let opening_count = user_id.matches('<').count();
+    let closing_count = user_id.matches('>').count();
+    // Like gpg (`mailbox_from_userid`): the address is between the first `<` and the next `>`.
+    // A user ID with several brackets is refused outright, so Hermod and gpg can never disagree
+    // about which address it names.
+    let candidate = match (opening_count, closing_count) {
+        (0, 0) => user_id,
+        (1, 1) => {
+            let start = user_id.find('<')?;
+            let end = user_id.find('>')?;
+            user_id.get(start + 1..end)?
+        }
+        _ => return None,
     }
     .trim();
     let (local, domain) = candidate.split_once('@')?;
     let well_formed = !local.is_empty()
         && !domain.is_empty()
         && !domain.contains('@')
-        && !candidate
-            .chars()
-            .any(|character| character.is_whitespace() || character == '<');
+        && !candidate.chars().any(char::is_whitespace);
     well_formed.then(|| candidate.to_owned())
 }
 
@@ -339,6 +347,22 @@ uid:f::::1796777143::CE9C::Bob only a name::::::::::0:
         assert_eq!(email_of_user_id("Just a name"), None);
         assert_eq!(email_of_user_id("Name <>"), None);
         assert_eq!(email_of_user_id("x@y z@w"), None);
+        assert_eq!(email_of_user_id("Name <a@b.org"), None);
+        assert_eq!(email_of_user_id("a@b.org>"), None);
+    }
+
+    #[test]
+    fn refuses_user_ids_with_several_addresses_in_brackets() {
+        // gpg reads the first address; Hermod must never read a different one.
+        assert_eq!(
+            email_of_user_id("Mallory <m@evil.org> <alice@example.org>"),
+            None
+        );
+        assert_eq!(email_of_user_id("<alice@example.org> <m@evil.org>"), None);
+        assert_eq!(
+            email_of_user_id("Mallory <m@evil.org> alice@example.org>"),
+            None
+        );
     }
 
     #[test]

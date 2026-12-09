@@ -350,3 +350,28 @@ async fn decrypting_garbage_or_signed_only_data_fails() {
     let result = backend.decrypt(&signed, PassphrasePrompt::Never).await;
     assert_eq!(result, Err(GpgError::NotEncrypted));
 }
+
+#[tokio::test]
+async fn a_user_id_with_two_addresses_never_counts_for_the_second_one() {
+    let Some(home) = TestHome::new() else { return };
+    let user_id = format!("Mallory <m@evil.org> <{ALICE}>");
+    home.gpg(&[
+        "--passphrase",
+        "",
+        "--pinentry-mode",
+        "loopback",
+        "--quick-gen-key",
+        &user_id,
+        "default",
+        "default",
+        "never",
+    ]);
+    let backend = home.backend();
+    let request = RecipientRequest {
+        address: ALICE.into(),
+        pinned: None,
+    };
+    let resolutions = backend.resolve_recipients(&[request]).await.unwrap();
+    assert_eq!(resolutions[0].resolution, Resolution::NoKey);
+    assert_eq!(backend.list_keys(false).await.unwrap(), Vec::new());
+}
