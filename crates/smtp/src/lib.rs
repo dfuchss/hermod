@@ -62,12 +62,19 @@ pub enum SmtpError {
 
 impl SmtpError {
     /// Whether sending again cannot help (a refused address or a 5xx answer), as opposed to a
-    /// network or server problem that may go away.
+    /// network or server problem that may go away. Refused credentials are not permanent: the
+    /// mail can go once the user typed the right password.
     pub fn is_permanent(&self) -> bool {
         match self {
             Self::InvalidAddress { .. } | Self::NoRecipients => true,
-            Self::Smtp(error) => error.is_permanent(),
+            Self::Smtp(error) => error.is_permanent() && !self.refused_credentials(),
         }
+    }
+
+    /// Whether the server refused the login (535, RFC 4954).
+    pub fn refused_credentials(&self) -> bool {
+        matches!(self, Self::Smtp(error)
+            if error.status().is_some_and(|code| code.to_string() == "535"))
     }
 }
 

@@ -93,9 +93,15 @@ impl Connector for TlsConnector {
             mail.raw.as_bytes(),
         )
         .await
-        .map_err(|error| Error::Smtp {
-            reason: error.to_string(),
-            permanent: error.is_permanent(),
+        .map_err(|error| {
+            // The mail waits (a transient failure) until a new password is typed.
+            if error.refused_credentials() {
+                self.passwords.rejected(&account.id);
+            }
+            Error::Smtp {
+                reason: error.to_string(),
+                permanent: error.is_permanent(),
+            }
         })
     }
 }

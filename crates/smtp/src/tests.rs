@@ -95,6 +95,46 @@ fn start_server() -> (u16, Arc<Mutex<Received>>) {
     (port, received)
 }
 
+/// A refused login (535) asks for the password again and keeps the mail, unlike other 5xx.
+#[tokio::test]
+async fn refused_login_is_not_a_permanent_failure() {
+    // mailin offers AUTH only over TLS, so this server is scripted.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let (stream, _) = listener.accept().await.unwrap();
+        let (reader, mut writer) = stream.into_split();
+        let mut lines = BufReader::new(reader).lines();
+        writer.write_all(b"220 localhost\r\n").await.unwrap();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let answer: &[u8] = if line.starts_with("EHLO") {
+                b"250-localhost\r\n250 AUTH PLAIN\r\n"
+            } else if line.starts_with("AUTH") {
+                b"535 5.7.8 Authentication credentials invalid\r\n"
+            } else {
+                b"221 bye\r\n"
+            };
+            writer.write_all(answer).await.unwrap();
+        }
+    });
+    let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous("127.0.0.1")
+        .port(port)
+        .credentials(Credentials::new("ada".to_owned(), "wrong".to_owned()))
+        .authentication(vec![Mechanism::Plain])
+        .timeout(Some(COMMAND_TIMEOUT))
+        .build();
+    let envelope = envelope("ada@example.org", &strings(&["bob@example.com"])).unwrap();
+
+    let error = deliver(&transport, &envelope, b"Subject: x\r\n\r\nx\r\n")
+        .await
+        .unwrap_err();
+
+    assert!(error.refused_credentials(), "{error:?}");
+    assert!(!error.is_permanent());
+    assert!(!SmtpError::NoRecipients.refused_credentials());
+}
+
 /// `deliver` passes the bytes through unchanged, lines starting with a dot included (lettre
 /// dot-stuffs them, the server removes the stuffing). Plaintext is only used here: `send`
 /// always requires TLS, which a local server cannot offer with a trusted certificate.
