@@ -69,6 +69,19 @@ fn deeply_nested_mails() -> Vec<(&'static str, String)> {
         ("list", "<ul><li>"),
         ("table", "<table><tr><td>"),
         ("blockquote", "<blockquote>x"),
+        // Markup where a naive scan sees the elements closed or hidden while html5ever nests
+        // them: comment endings, end tags it ignores, end tags inside raw text.
+        ("empty comment", "<!--><div>"),
+        ("bang comment end", "<!-- --!><div>"),
+        ("table scope", "<div><table><td></div>"),
+        ("ordinary end tag", "<span><div></span>"),
+        ("heading end tag", "<h1><div><h2></h1>"),
+        ("formatting end tag", "<b><div></b>"),
+        ("raw text", "<div><style></div></style>"),
+        (
+            "escaped script",
+            "<div><script><!--<script></script></div></script>",
+        ),
     ];
     shapes
         .into_iter()
