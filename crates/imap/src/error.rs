@@ -11,8 +11,13 @@ pub enum ImapError {
     InvalidServerName(String),
     #[error("the server offers no usable login method (LOGINDISABLED without AUTH=PLAIN)")]
     NoUsableAuthMethod,
+    /// The server refused the credentials (a NO without a code saying it was not about them).
     #[error("login failed: {0}")]
     Login(async_imap::error::Error),
+    /// The server refused the login for a reason other than the credentials (RFC 5530
+    /// `UNAVAILABLE`, `INUSE`, `LIMIT`); trying again later may succeed.
+    #[error("the server cannot log in now: {0}")]
+    LoginUnavailable(String),
     #[error("the server refused {command}: {reason}")]
     CommandFailed { command: String, reason: String },
     #[error("unexpected server response: {0}")]

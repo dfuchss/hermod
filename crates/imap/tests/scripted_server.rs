@@ -306,6 +306,53 @@ async fn silent_server_times_out_and_drops_the_session() {
     server.abort();
 }
 
+/// Only a NO without a code like `[UNAVAILABLE]` counts as refused credentials (which stop
+/// retrying until a new password is typed); a busy server or a dropped connection does not.
+#[tokio::test]
+async fn only_a_plain_no_refuses_the_credentials() {
+    const CAPABILITY: (&str, &str) = (
+        "A0001 CAPABILITY",
+        "* CAPABILITY IMAP4rev1\r\nA0001 OK done\r\n",
+    );
+    const LOGIN: &str = r#"A0002 LOGIN "me" "secret""#;
+    const REFUSED: &[(&str, &str)] = &[
+        CAPABILITY,
+        (
+            LOGIN,
+            "A0002 NO [AUTHENTICATIONFAILED] Invalid credentials\r\n",
+        ),
+    ];
+    const REFUSED_WITHOUT_CODE: &[(&str, &str)] =
+        &[CAPABILITY, (LOGIN, "A0002 NO wrong password\r\n")];
+    const UNAVAILABLE: &[(&str, &str)] = &[
+        CAPABILITY,
+        (LOGIN, "A0002 NO [UNAVAILABLE] Try again later\r\n"),
+    ];
+    const IN_USE: &[(&str, &str)] = &[CAPABILITY, (LOGIN, "A0002 NO [INUSE] Mailbox in use\r\n")];
+    const DISCONNECTED: &[(&str, &str)] = &[CAPABILITY];
+    for (script, refused) in [
+        (REFUSED, true),
+        (REFUSED_WITHOUT_CODE, true),
+        (UNAVAILABLE, false),
+        (IN_USE, false),
+        (DISCONNECTED, false),
+    ] {
+        let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
+        let server = tokio::spawn(run_scripted_server(server_stream, script));
+        let result =
+            AsyncImapSession::login(client_stream, &credentials(), Greeting::Pending).await;
+        let Err(error) = result else {
+            panic!("login must fail");
+        };
+        assert_eq!(
+            matches!(error, hermod_imap::ImapError::Login(_)),
+            refused,
+            "{error:?}"
+        );
+        server.await.expect("server");
+    }
+}
+
 /// Like [`run_scripted_server`], then reads and ignores whatever comes, keeping the
 /// connection open without ever answering.
 async fn run_scripted_server_and_hang(

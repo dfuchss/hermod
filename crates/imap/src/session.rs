@@ -498,7 +498,28 @@ async fn authenticate<Stream: Transport>(
         }
         None => return Err(ImapError::NoUsableAuthMethod),
     };
-    login_result.map_err(|(error, _client)| ImapError::Login(error))
+    login_result.map_err(|(error, _client)| login_error(error))
+}
+
+/// RFC 5530 response codes of a refused login that say nothing about the credentials.
+const LOGIN_TEMPORARILY_REFUSED: [&str; 3] = ["[UNAVAILABLE]", "[INUSE]", "[LIMIT]"];
+
+/// Only a NO answer refuses the credentials; a lost connection or a NO with a code like
+/// `[UNAVAILABLE]` does not (async-imap keeps a code imap-proto does not know in the text).
+fn login_error(error: async_imap::error::Error) -> ImapError {
+    match error {
+        async_imap::error::Error::No(text)
+            if LOGIN_TEMPORARILY_REFUSED
+                .iter()
+                .any(|code| text.contains(code)) =>
+        {
+            ImapError::LoginUnavailable(text)
+        }
+        error @ async_imap::error::Error::No(_) => ImapError::Login(error),
+        async_imap::error::Error::Io(error) => ImapError::Io(error),
+        async_imap::error::Error::ConnectionLost => ImapError::ConnectionClosed,
+        error => ImapError::Protocol(error),
+    }
 }
 
 /// SASL PLAIN (RFC 4616): `\0username\0password`.
