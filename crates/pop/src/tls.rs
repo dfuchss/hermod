@@ -46,5 +46,15 @@ pub(crate) async fn upgrade_to_tls<S: Transport>(
     timeout(limit, connector.connect(server_name, stream))
         .await
         .map_err(|_| PopError::Timeout(limit))?
-        .map_err(PopError::from)
+        .map_err(handshake_error)
+}
+
+/// rustls reports certificate and protocol failures as an `io::Error` wrapping its own error;
+/// those are not transient network trouble.
+pub(crate) fn handshake_error(error: std::io::Error) -> PopError {
+    let tls_failure = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<tokio_rustls::rustls::Error>())
+        .map(ToString::to_string);
+    tls_failure.map_or_else(|| PopError::Io(error), PopError::Tls)
 }

@@ -307,3 +307,16 @@ async fn listing_size_limits_apply_before_the_login() {
     let error = scripted(&capa).await.capa().await.expect_err("too large");
     assert!(matches!(error, PopError::ResponseTooLarge));
 }
+
+#[test]
+fn certificate_failures_are_tls_errors_not_transient_io() {
+    use tokio_rustls::rustls::{CertificateError, Error};
+    let wrapped = std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        Error::InvalidCertificate(CertificateError::UnknownIssuer),
+    );
+    let error = crate::tls::handshake_error(wrapped);
+    assert!(matches!(error, PopError::Tls(_)) && !error.is_transient());
+    let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+    assert!(crate::tls::handshake_error(reset).is_transient());
+}
