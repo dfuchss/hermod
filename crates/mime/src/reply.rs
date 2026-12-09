@@ -89,6 +89,8 @@ pub fn draft_of_sent(raw: &[u8], recipients: &[String]) -> Draft {
         .unwrap_or_default();
     let attachments = message
         .attachments()
+        // The signature of signed mail is made again when it is sent.
+        .filter(|part| !crate::is_signature(&crate::attachment_info(*part).mime_type))
         .map(|part| {
             let data = part.decoded().to_vec();
             let filename = part.attachment_name().unwrap_or("attachment").to_owned();

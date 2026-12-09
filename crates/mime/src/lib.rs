@@ -117,6 +117,18 @@ fn is_signature(mime_type: &str) -> bool {
     )
 }
 
+/// The addresses in the `From` header (normally one), to match a signer against.
+pub fn sender_addresses(raw: &[u8]) -> Vec<String> {
+    parse(raw).map_or_else(Vec::new, |message| {
+        message.from().map_or_else(Vec::new, |list| {
+            list.mailboxes()
+                .filter_map(|mailbox| mailbox.address())
+                .map(|address| address.trim().to_owned())
+                .collect()
+        })
+    })
+}
+
 /// Builds the reader's view of a message. Garbage in gives an empty message out.
 pub fn display(raw: &[u8]) -> DisplayMessage {
     let Some(message) = parse(raw) else {
@@ -131,7 +143,12 @@ pub fn display(raw: &[u8]) -> DisplayMessage {
         } else {
             body::html(&message).map(|html| sanitize::sanitize_html(&body::bounded(&html)))
         },
-        attachments: message.attachments().map(attachment_info).collect(),
+        // A PGP/MIME signature is shown as the verdict, not as a file.
+        attachments: message
+            .attachments()
+            .map(attachment_info)
+            .filter(|attachment| !is_signature(&attachment.mime_type))
+            .collect(),
         encrypted,
     }
 }
