@@ -2,16 +2,28 @@
 
 use crate::error::{ImapError, Result};
 use rustls_platform_verifier::ConfigVerifierExt;
+use socket2::{SockRef, TcpKeepalive};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::ClientConfig;
 use tokio_rustls::rustls::pki_types::ServerName;
 
-/// Opens a TCP connection to `host:port`.
+/// Idle time before the first keepalive probe, and the time between probes: a dead peer (a
+/// half-open connection, e.g. after sleep or a network change) is noticed within minutes.
+const KEEPALIVE_TIME: Duration = Duration::from_mins(1);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Opens a TCP connection to `host:port` with TCP keepalive on.
 pub(crate) async fn connect_tcp(host: &str, port: u16) -> Result<TcpStream> {
-    Ok(TcpStream::connect((host, port)).await?)
+    let tcp = TcpStream::connect((host, port)).await?;
+    let keepalive = TcpKeepalive::new()
+        .with_time(KEEPALIVE_TIME)
+        .with_interval(KEEPALIVE_INTERVAL);
+    SockRef::from(&tcp).set_tcp_keepalive(&keepalive)?;
+    Ok(tcp)
 }
 
 /// Runs the TLS handshake over `tcp`, verifying the certificate for `host` with the platform

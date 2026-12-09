@@ -267,3 +267,65 @@ async fn store_move_copy_expunge_and_append() {
     assert_eq!(appended, Some(Uid(41)));
     server.await.unwrap();
 }
+
+/// Logs in, then never answers (a half-open connection): the next command times out after
+/// `RESPONSE_TIMEOUT` (virtual time here) and the session is dropped.
+#[tokio::test(start_paused = true)]
+async fn silent_server_times_out_and_drops_the_session() {
+    const LOGIN_ONLY: &[(&str, &str)] = &[
+        (
+            "A0001 CAPABILITY",
+            "* CAPABILITY IMAP4rev1\r\nA0001 OK done\r\n",
+        ),
+        (r#"A0002 LOGIN "me" "secret""#, "A0002 OK logged in\r\n"),
+        (
+            "A0003 CAPABILITY",
+            "* CAPABILITY IMAP4rev1\r\nA0003 OK done\r\n",
+        ),
+    ];
+    let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn(async move {
+        run_scripted_server_and_hang(server_stream, LOGIN_ONLY).await;
+    });
+    let mut session = AsyncImapSession::login(client_stream, &credentials(), Greeting::Pending)
+        .await
+        .expect("login");
+
+    let started = tokio::time::Instant::now();
+    let result = session.examine("INBOX", None).await;
+
+    assert!(
+        matches!(result, Err(hermod_imap::ImapError::ResponseTimeout(_))),
+        "{result:?}"
+    );
+    assert!(started.elapsed() >= Duration::from_mins(5));
+    assert!(matches!(
+        session.examine("INBOX", None).await,
+        Err(hermod_imap::ImapError::ConnectionClosed)
+    ));
+    server.abort();
+}
+
+/// Like [`run_scripted_server`], then reads and ignores whatever comes, keeping the
+/// connection open without ever answering.
+async fn run_scripted_server_and_hang(
+    stream: DuplexStream,
+    script: &'static [(&'static str, &'static str)],
+) {
+    let (reader, mut writer) = tokio::io::split(stream);
+    let mut lines = BufReader::new(reader).lines();
+    writer
+        .write_all(b"* OK scripted server ready\r\n")
+        .await
+        .expect("write greeting");
+    for (expected_line, answer) in script {
+        let line = lines.next_line().await.expect("read command");
+        assert_eq!(line.as_deref(), Some(*expected_line));
+        writer
+            .write_all(answer.as_bytes())
+            .await
+            .expect("write answer");
+    }
+    while let Ok(Some(_)) = lines.next_line().await {}
+    std::future::pending::<()>().await;
+}

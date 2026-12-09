@@ -25,6 +25,22 @@ use std::future::Future;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
+/// How long the server may stay silent while Hermod waits for (the rest of) an answer. A
+/// half-open connection would otherwise hang the account for good. Generous, since one
+/// response may be a large message on a slow line; TCP keepalive usually notices a dead peer
+/// sooner (see `tls::connect_tcp`).
+pub(crate) const RESPONSE_TIMEOUT: Duration = Duration::from_mins(5);
+
+/// Runs one network step of a command, failing after [`RESPONSE_TIMEOUT`].
+async fn within<Output, Failure: Into<ImapError>>(
+    step: impl Future<Output = std::result::Result<Output, Failure>>,
+) -> Result<Output> {
+    tokio::time::timeout(RESPONSE_TIMEOUT, step)
+        .await
+        .map_err(|_| ImapError::ResponseTimeout(RESPONSE_TIMEOUT))?
+        .map_err(Into::into)
+}
+
 /// What the sync and the replay of offline changes need from an IMAP connection, in domain
 /// terms.
 /// Implemented by [`AsyncImapSession`]; tests of the engine can use a fake.
@@ -174,6 +190,15 @@ impl<Stream: Transport> AsyncImapSession<Stream> {
         self.session.as_mut().ok_or(ImapError::ConnectionClosed)
     }
 
+    /// After a timeout the connection's state is unknown: it is dropped, so every later
+    /// command fails at once and the caller reconnects.
+    fn forget_after_timeout<Output>(&mut self, result: Result<Output>) -> Result<Output> {
+        if matches!(result, Err(ImapError::ResponseTimeout(_))) {
+            self.session = None;
+        }
+        result
+    }
+
     /// Sends `command` and hands every response up to its tagged completion to
     /// `on_response`. Used where async-imap has no typed method (QRESYNC, VANISHED).
     async fn run_command_with(
@@ -181,9 +206,14 @@ impl<Stream: Transport> AsyncImapSession<Stream> {
         command: &str,
         on_response: impl FnMut(&Response<'_>) + Send,
     ) -> Result<()> {
-        let session = self.session()?;
-        let tag = session.run_command(command).await?;
-        collect_until_tagged(session, &tag, command, on_response).await
+        let result = match self.session.as_mut() {
+            Some(session) => match within(session.run_command(command)).await {
+                Ok(tag) => collect_until_tagged(session, &tag, command, on_response).await,
+                Err(error) => Err(error),
+            },
+            None => Err(ImapError::ConnectionClosed),
+        };
+        self.forget_after_timeout(result)
     }
 
     /// `UID COPY` or `UID MOVE` of one message; the COPYUID target UID if reported.
@@ -208,11 +238,12 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
 
     async fn list_mailboxes(&mut self) -> Result<Vec<MailboxInfo>> {
         let session = self.session()?;
-        let names = session.list(Some(""), Some("*")).await?;
-        Ok(names
-            .map_ok(|name| mailbox_info(&name))
-            .try_collect()
-            .await?)
+        let listing = async {
+            let names = session.list(Some(""), Some("*")).await?;
+            names.map_ok(|name| mailbox_info(&name)).try_collect().await
+        };
+        let result = within::<Vec<MailboxInfo>, async_imap::error::Error>(listing).await;
+        self.forget_after_timeout(result)
     }
 
     async fn examine(
@@ -301,30 +332,34 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
     ) -> Result<Option<Uid>> {
         let command = append_command(mailbox, flags, message.len())?;
         let session = self.session()?;
-        let tag = session.run_command(&command).await?;
-        wait_for_continuation(session, &tag, &command).await?;
-        let stream = session.get_mut();
-        stream.write_all(message).await?;
-        stream.write_all(b"\r\n").await?;
-        stream.flush().await?;
-        let mut uid = None;
-        collect_until_tagged(session, &tag, &command, |response| {
-            uid = uid.or(appended_uid(response));
-        })
-        .await?;
-        Ok(uid)
+        let appending = async {
+            let tag = within(session.run_command(&command)).await?;
+            wait_for_continuation(session, &tag, &command).await?;
+            let stream = session.get_mut();
+            within(stream.write_all(message)).await?;
+            within(stream.write_all(b"\r\n")).await?;
+            within(stream.flush()).await?;
+            let mut uid = None;
+            collect_until_tagged(session, &tag, &command, |response| {
+                uid = uid.or(appended_uid(response));
+            })
+            .await?;
+            Ok(uid)
+        };
+        let result = appending.await;
+        self.forget_after_timeout(result)
     }
 
     async fn idle(&mut self, timeout: Duration) -> Result<IdleOutcome> {
         let session = self.session.take().ok_or(ImapError::ConnectionClosed)?;
         let mut idle_handle = session.idle();
-        idle_handle.init().await?;
+        within(idle_handle.init()).await?;
         let idle_response = {
             // Dropping the stop source would end the wait at once, so keep it bound.
             let (wait_for_change, _interrupt) = idle_handle.wait_with_timeout(timeout);
             wait_for_change.await?
         };
-        self.session = Some(idle_handle.done().await?);
+        self.session = Some(within(idle_handle.done()).await?);
         Ok(match idle_response {
             IdleResponse::NewData(_) => IdleOutcome::Changed,
             IdleResponse::Timeout | IdleResponse::ManualInterrupt => IdleOutcome::TimedOut,
@@ -332,7 +367,7 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
     }
 
     async fn logout(mut self) -> Result<()> {
-        Ok(self.session()?.logout().await?)
+        within(self.session()?.logout()).await
     }
 }
 
@@ -345,8 +380,7 @@ async fn collect_until_tagged<Stream: Transport>(
     mut on_response: impl FnMut(&Response<'_>) + Send,
 ) -> Result<()> {
     loop {
-        let response = connection
-            .read_response()
+        let response = within(connection.read_response())
             .await?
             .ok_or(ImapError::ConnectionClosed)?;
         match response.parsed() {
@@ -383,8 +417,7 @@ async fn wait_for_continuation<Stream: Transport>(
     command: &str,
 ) -> Result<()> {
     loop {
-        let response = connection
-            .read_response()
+        let response = within(connection.read_response())
             .await?
             .ok_or(ImapError::ConnectionClosed)?;
         match response.parsed() {
