@@ -18,8 +18,10 @@ CREATE TABLE mailboxes (
     UNIQUE (account_id, name)
 ) STRICT;
 
+-- AUTOINCREMENT here and in op_queue: an id is never reused, so a stale action of the UI
+-- (or a queued change) cannot hit another message after the newest one was deleted.
 CREATE TABLE messages (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     mailbox_id INTEGER NOT NULL REFERENCES mailboxes (id) ON DELETE CASCADE,
     uid INTEGER NOT NULL,
     blob_hash TEXT NOT NULL,
@@ -66,7 +68,7 @@ END;
 
 -- Local changes (flags, moves, deletes, outgoing mail) to replay on the server, oldest first.
 CREATE TABLE op_queue (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
     kind TEXT NOT NULL,
     payload TEXT NOT NULL CHECK (json_valid(payload)),

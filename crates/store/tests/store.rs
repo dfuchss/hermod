@@ -491,3 +491,21 @@ fn attachment_marker_is_listed() {
     assert_eq!(marked, [(2, false), (1, true)]);
     assert!(store.message_summary(listed[1].id).unwrap().has_attachments);
 }
+
+#[test]
+fn ids_are_never_reused() {
+    let (_data_dir, mut store, inbox) = open_with_inbox();
+    let first = store
+        .insert_message(inbox, &message(1, "first", b"raw one", ""))
+        .unwrap();
+    store.remove_message(first).unwrap();
+    let second = store
+        .insert_message(inbox, &message(2, "second", b"raw two", ""))
+        .unwrap();
+    assert!(second.0 > first.0);
+
+    let account = AccountId::new("private").unwrap();
+    let queued = store.enqueue_operation(&account, "flags", "{}").unwrap();
+    store.remove_operation(queued).unwrap();
+    assert!(store.enqueue_operation(&account, "flags", "{}").unwrap() > queued);
+}
