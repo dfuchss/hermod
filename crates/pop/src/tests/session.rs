@@ -383,3 +383,39 @@ async fn start_tls_is_refused_after_login_or_on_an_encrypted_stream() -> TestRes
     ));
     Ok(())
 }
+
+#[tokio::test]
+async fn stat_accepts_trailing_text() -> TestResult {
+    let mut session = scripted(b"+OK 2 320 octets\r\n").await;
+    let stat = session.stat().await?;
+    assert_eq!((stat.messages, stat.octets), (2, 320));
+    Ok(())
+}
+
+#[tokio::test]
+async fn malformed_uidl_listings_are_rejected() {
+    let long = "a".repeat(71);
+    let cases: Vec<Vec<u8>> = vec![
+        b"1 \r\n".to_vec(),
+        b"1 a b\r\n".to_vec(),
+        b"1 a\x01b\r\n".to_vec(),
+        b"1 a\xFFb\r\n2 a\xFEb\r\n".to_vec(),
+        b"1 same\r\n2 same\r\n".to_vec(),
+        b"1 one\r\n1 two\r\n".to_vec(),
+        b"x one\r\n".to_vec(),
+        format!("1 {long}\r\n").into_bytes(),
+    ];
+    for body in cases {
+        let wire = [b"+OK\r\n".as_slice(), &body, b".\r\n"].concat();
+        let error = scripted(&wire).await.uidl().await.expect_err("rejected");
+        assert!(matches!(error, PopError::UnexpectedResponse(_)), "{body:?}");
+    }
+    let ok = scripted(b"+OK\r\n1 abc\r\n2 d~!\r\n.\r\n")
+        .await
+        .uidl()
+        .await;
+    assert_eq!(
+        ok.expect("valid"),
+        [(1, "abc".to_owned()), (2, "d~!".to_owned())]
+    );
+}

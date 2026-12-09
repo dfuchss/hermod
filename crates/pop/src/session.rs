@@ -2,6 +2,7 @@
 
 use crate::error::{PopError, Result};
 use crate::tls::{connect_tcp, upgrade_to_tls};
+use std::collections::HashSet;
 use std::fmt;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -226,8 +227,11 @@ impl PopSession {
     /// `STAT`: message count and total size.
     pub async fn stat(&mut self) -> Result<Stat> {
         let text = self.exchange("STAT", "STAT", false).await?;
-        let parsed = text
-            .split_once(' ')
+        // RFC 1939 allows trailing text ("+OK 2 320 octets").
+        let mut tokens = text.split_whitespace();
+        let parsed = tokens
+            .next()
+            .zip(tokens.next())
             .and_then(|(count, octets)| Some((count.parse().ok()?, octets.parse().ok()?)));
         let (messages, octets) = parsed.ok_or(PopError::UnexpectedResponse(text))?;
         Ok(Stat { messages, octets })
@@ -242,7 +246,7 @@ impl PopSession {
     /// `UIDL`: `(message number, unique id)` of every message.
     pub async fn uidl(&mut self) -> Result<Vec<(u32, String)>> {
         let (_, body) = self.exchange_multiline("UIDL", "UIDL", MAX_LISTING).await?;
-        scan_listing(&body)
+        scan_uidl(&body)
     }
 
     /// `RETR`: the raw message, dot-unstuffed, each line ending as the server sent it.
@@ -439,4 +443,33 @@ fn scan_listing<Value: std::str::FromStr>(body: &[u8]) -> Result<Vec<(u32, Value
             parsed.ok_or(PopError::UnexpectedResponse(line))
         })
         .collect()
+}
+
+/// Parses a `UIDL` listing strictly: a unique id is 1 to 70 bytes of 0x21..=0x7E (RFC 1939),
+/// and neither message numbers nor ids may repeat, or the engine's dedup would be fooled.
+fn scan_uidl(body: &[u8]) -> Result<Vec<(u32, String)>> {
+    let mut numbers = HashSet::new();
+    let mut ids = HashSet::new();
+    let mut entries = Vec::new();
+    for raw in body.split_inclusive(|&byte| byte == b'\n') {
+        let line = raw.strip_suffix(b"\n").unwrap_or(raw);
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let bad = || PopError::UnexpectedResponse("malformed UIDL line".to_owned());
+        let (number, id) = line
+            .iter()
+            .position(|&byte| byte == b' ')
+            .map(|space| (&line[..space], &line[space + 1..]))
+            .ok_or_else(bad)?;
+        let number: u32 = std::str::from_utf8(number)
+            .ok()
+            .and_then(|digits| digits.parse().ok())
+            .ok_or_else(bad)?;
+        let valid_id =
+            (1..=70).contains(&id.len()) && id.iter().all(|byte| (0x21..=0x7E).contains(byte));
+        if !valid_id || !numbers.insert(number) || !ids.insert(id) {
+            return Err(bad());
+        }
+        entries.push((number, String::from_utf8_lossy(id).into_owned()));
+    }
+    Ok(entries)
 }
