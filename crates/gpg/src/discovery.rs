@@ -106,8 +106,10 @@ pub fn candidate_paths(
     let binary = platform.binary_name();
     let mut candidates: Vec<PathBuf> = configured.map(Path::to_path_buf).into_iter().collect();
     if let Some(path_variable) = environment.path_variable() {
-        candidates
-            .extend(std::env::split_paths(&path_variable).map(|directory| directory.join(binary)));
+        // Empty and relative entries name the current directory, which an attacker may control.
+        let directories =
+            std::env::split_paths(&path_variable).filter(|directory| directory.is_absolute());
+        candidates.extend(directories.map(|directory| directory.join(binary)));
     }
     let install_directories: Vec<PathBuf> = match platform {
         Platform::Windows => environment
@@ -236,6 +238,24 @@ mod tests {
                 Path::new(r"C:\Program Files\GnuPG\bin").join("gpg.exe"),
                 Path::new(r"C:\Program Files (x86)\GnuPG\bin").join("gpg.exe"),
             ]
+        );
+    }
+
+    #[test]
+    fn empty_and_relative_path_entries_are_skipped() {
+        let environment = FakeEnvironment {
+            platform: Platform::Other,
+            path_variable: Some("::.:bin:/usr/bin"),
+            registry: None,
+            existing: vec!["gpg", "./gpg", "bin/gpg", "/usr/bin/gpg"],
+        };
+        assert_eq!(
+            candidate_paths(None, &environment),
+            [PathBuf::from("/usr/bin/gpg")]
+        );
+        assert_eq!(
+            find_gpg(None, &environment),
+            Some(PathBuf::from("/usr/bin/gpg"))
         );
     }
 
