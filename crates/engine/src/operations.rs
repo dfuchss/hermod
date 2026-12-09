@@ -118,6 +118,17 @@ impl Operation {
         matches!(self, Self::Send { .. } | Self::FailedSend { .. })
     }
 
+    /// The stored message a change of an existing message is about.
+    pub(crate) fn message(&self) -> Option<MessageId> {
+        match self {
+            Self::Flags { target, .. }
+            | Self::Move { target, .. }
+            | Self::CopiedMove { target, .. }
+            | Self::Delete { target } => Some(target.message),
+            Self::Send { .. } | Self::AppendToSent { .. } | Self::FailedSend { .. } => None,
+        }
+    }
+
     /// The `kind` column of the queue.
     fn kind(&self) -> &'static str {
         match self {

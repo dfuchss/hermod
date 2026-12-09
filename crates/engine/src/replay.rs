@@ -13,7 +13,7 @@ use crate::operations::{
     MailboxRole, MessageTarget, Operation, OriginalMark, OutgoingMail, mailbox_named,
     reported_flags, split_changes,
 };
-use hermod_core::{ModSeq, Uid};
+use hermod_core::{AccountId, MessageId, ModSeq, Uid};
 use hermod_imap::{ChangeDetection, FlagAction, ImapSession, MailboxStatus, UidSet};
 use hermod_protocol::EngineEvent;
 use std::collections::BTreeMap;
@@ -132,14 +132,26 @@ async fn replay<C: Connector>(
             destination,
         } => {
             let target = current_target(context, target).await;
-            replay_move(session, context, id, &target, destination).await
+            let step = MoveStep {
+                id,
+                target: &target,
+                destination,
+            };
+            replay_move(session, context, &step).await
         }
         // Where it was copied from, not where the store may already list it.
         Operation::CopiedMove {
             target,
             destination,
             new_uid,
-        } => finish_copied_move(session, context, target, destination, *new_uid).await,
+        } => {
+            let step = MoveStep {
+                id,
+                target,
+                destination,
+            };
+            finish_copied_move(session, context, &step, *new_uid).await
+        }
         Operation::Delete { target } => {
             let target = current_target(context, target).await;
             replay_delete(session, context, &target).await
@@ -378,16 +390,19 @@ async fn record_flags<C: Connector>(
 async fn replay_move<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
-    id: i64,
-    target: &MessageTarget,
-    destination: &str,
+    step: &MoveStep<'_>,
 ) -> Result<(), Error> {
+    let MoveStep {
+        id,
+        target,
+        destination,
+    } = *step;
     if select_existing(session, context, target).await?.is_none() {
         return Ok(());
     }
     if session.capabilities().supports_move() {
         let new_uid = session.move_message(target.uid, destination).await?;
-        return record_move(context, target, destination, new_uid, true).await;
+        return record_move(context, step, new_uid, true).await;
     }
     let new_uid = session.copy_message(target.uid, destination).await?;
     // Recorded before the original is deleted, so a retry (e.g. after the connection broke)
@@ -401,43 +416,59 @@ async fn replay_move<C: Connector>(
         .store
         .try_run(move |store| copied.replace(store, id))
         .await?;
-    finish_copied_move(session, context, target, destination, new_uid).await
+    finish_copied_move(session, context, step, new_uid).await
+}
+
+/// A queued move (operation `id`) being replayed.
+struct MoveStep<'a> {
+    id: i64,
+    target: &'a MessageTarget,
+    destination: &'a str,
 }
 
 /// The second half of a move by COPY: deletes the original in the source (if still there).
 async fn finish_copied_move<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
-    target: &MessageTarget,
-    destination: &str,
+    step: &MoveStep<'_>,
     new_uid: Option<Uid>,
 ) -> Result<(), Error> {
+    let target = step.target;
     session.select(&target.mailbox).await?;
     let expunged = if current_flags(session, target.uid).await?.is_some() {
         mark_deleted(session, target.uid).await?
     } else {
         true
     };
-    record_move(context, target, destination, new_uid, expunged).await
+    record_move(context, step, new_uid, expunged).await
 }
 
 /// Updates the store after the server moved the message (`expunged`: gone from the source).
+/// Without the new UID, the changes of the message queued after the move cannot reach it:
+/// they are reported failed rather than sent to where it was.
 async fn record_move<C: Connector>(
     context: &ActorContext<C>,
-    target: &MessageTarget,
-    destination: &str,
+    step: &MoveStep<'_>,
     new_uid: Option<Uid>,
     expunged: bool,
 ) -> Result<(), Error> {
+    let MoveStep {
+        id,
+        target,
+        destination,
+    } = *step;
     let account = context.account.id.clone();
     let message = target.message;
-    let destination = destination.to_owned();
-    context
+    let moved_to = destination.to_owned();
+    let unreachable_changes = context
         .store
         .try_run(move |store| {
-            let destination_id = mailbox_named(store, &account, &destination)?;
+            let destination_id = mailbox_named(store, &account, &moved_to)?;
             match (new_uid, destination_id) {
-                (Some(uid), Some(mailbox)) => store.relocate_message(message, mailbox, uid)?,
+                (Some(uid), Some(mailbox)) => {
+                    store.relocate_message(message, mailbox, uid)?;
+                    return Ok(0);
+                }
                 // The target's sync downloads it.
                 _ if expunged => store.remove_message(message)?,
                 // Still in the source as `\\Deleted`: hidden there; the target's sync
@@ -447,9 +478,38 @@ async fn record_move<C: Connector>(
                     store.set_hidden(message, true)?;
                 }
             }
-            Ok(())
+            drop_later_changes(store, &account, id, message)
         })
-        .await
+        .await?;
+    for _ in 0..unreachable_changes {
+        context.emit(EngineEvent::OperationFailed {
+            account: context.account.id.to_string(),
+            error: Error::MovedOutOfReach(destination.to_owned()).to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Removes the changes of `message` queued after operation `id`; how many there were.
+fn drop_later_changes(
+    store: &hermod_store::Store,
+    account: &AccountId,
+    id: i64,
+    message: MessageId,
+) -> Result<usize, Error> {
+    let mut dropped = 0;
+    for queued in store.queued_operations(account)? {
+        let later_change = queued.id > id
+            && Operation::parse(&queued)
+                .ok()
+                .and_then(|operation| operation.message())
+                == Some(message);
+        if later_change {
+            store.remove_operation(queued.id)?;
+            dropped += 1;
+        }
+    }
+    Ok(dropped)
 }
 
 /// Deleting without Trash: `\Deleted`, then UID EXPUNGE with UIDPLUS (see [`replay_move`]).

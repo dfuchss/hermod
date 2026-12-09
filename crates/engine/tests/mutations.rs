@@ -399,6 +399,43 @@ async fn move_without_uidplus_expunges_nothing() {
     setup.engine.shutdown().await;
 }
 
+/// Without UIDPLUS the moved message's new UID is unknown until the target syncs: changes
+/// queued after the move are reported failed, never sent to the copy left in the source.
+#[tokio::test]
+async fn changes_after_a_move_without_uidplus_are_reported_not_misdirected() {
+    let mailboxes = [("Archive", None), ("Other", None)];
+    let setup = Setup::new(PLAIN, &["one"], &mailboxes).await;
+    let message = setup.inbox_message("one").await;
+    let mut events = setup.engine.subscribe();
+    setup.server.set_offline(true);
+    setup.engine.move_message(message, "Archive").await.unwrap();
+    setup
+        .engine
+        .set_flag(message, "\\Flagged", true)
+        .await
+        .unwrap();
+    setup.engine.move_message(message, "Other").await.unwrap();
+
+    setup.server.set_offline(false);
+    setup.sync().await;
+
+    assert_eq!(
+        setup.server.flags("INBOX", Uid(1)),
+        Some(strings(&["\\Deleted"]))
+    );
+    assert_eq!(setup.server.uids("Archive"), [Uid(1)]);
+    assert_eq!(setup.server.flags("Archive", Uid(1)), Some(Vec::new()));
+    assert_eq!(setup.server.uids("Other"), []);
+    assert!(setup.message("Archive", "one").await.is_some());
+    assert_eq!(setup.pending().await, 0);
+    let mut failures = 0;
+    while let Ok(event) = events.try_recv() {
+        failures += usize::from(matches!(event, EngineEvent::OperationFailed { .. }));
+    }
+    assert_eq!(failures, 2);
+    setup.engine.shutdown().await;
+}
+
 #[tokio::test]
 async fn delete_moves_to_trash() {
     let trash = [("Bin", Some(SpecialUse::Trash))];

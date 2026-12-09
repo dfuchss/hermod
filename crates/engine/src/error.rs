@@ -45,6 +45,11 @@ pub enum Error {
     NoSentMailbox(String),
     #[error("{0}")]
     InvalidAddress(String),
+    #[error(
+        "the message was moved to {0} before this change, and the server did not say where it \
+         is now; repeat the change once it shows up there"
+    )]
+    MovedOutOfReach(String),
     #[error("no failed outgoing message {0}")]
     UnknownFailedMail(i64),
     #[error("{0:?} is not a flag Hermod can set")]
