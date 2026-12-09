@@ -11,9 +11,12 @@ description.workspace = true
 [dependencies]
 bytesize = "2"
 chrono.workspace = true
+gloo-timers = { version = "0.3", features = ["futures"] }
 hermod-protocol.workspace = true
+icondata = { version = "0.7", default-features = false, features = ["lucide"] }
 leptos = { version = "0.8", features = ["csr"] }
 leptos-struct-table = "0.20"
+leptos_icons = "0.7"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
@@ -28,6 +31,11 @@ web-sys = { version = "0.3", features = [
     "File",
     "Blob",
     "KeyboardEvent",
+    "KeyboardEventInit",
+    "Document",
+    "Element",
+    "HtmlElement",
+    "EventTarget",
 ] }
 
 [lints]

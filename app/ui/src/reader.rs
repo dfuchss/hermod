@@ -2,11 +2,15 @@
 //! with clickable links or as sanitised HTML in a sandboxed iframe.
 
 use crate::api;
+use crate::dialog::Modal;
 use crate::format;
 use crate::links::{self, Segment};
+use crate::sidebar::{LOGO, mailbox_icon};
 use crate::state::Ui;
+use crate::tree::mailbox_tree;
 use hermod_protocol::{AttachmentSummary, ComposeDraft, DisplayMessage, ReplyKind};
 use leptos::prelude::*;
+use leptos_icons::Icon;
 
 const SEEN: &str = "\\Seen";
 const FLAGGED: &str = "\\Flagged";
@@ -24,18 +28,15 @@ pub(crate) fn Reader() -> impl IntoView {
         }
     });
     view! {
-        <section class="reader">
-            <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
+        <section class="reader" aria-label="Message">
+            <Transition fallback=|| ()>
                 {move || {
                     message
                         .get()
                         .map(|loaded| match loaded {
-                            Ok(Some(message)) => view! { <Message message/> }.into_any(),
-                            Ok(None) => {
-                                view! { <p class="empty muted">"No message selected."</p> }
-                                    .into_any()
-                            }
-                            Err(error) => view! { <p class="error">{error}</p> }.into_any(),
+                            Ok(Some(message)) => view! { <Message message /> }.into_any(),
+                            Ok(None) => view! { <NothingSelected /> }.into_any(),
+                            Err(error) => view! { <p class="reader-error">{error}</p> }.into_any(),
                         })
                 }}
             </Transition>
@@ -43,13 +44,26 @@ pub(crate) fn Reader() -> impl IntoView {
     }
 }
 
-fn header_line(label: &'static str, value: Option<String>) -> impl IntoView {
-    value.map(|value| {
-        view! {
-            <dt>{label}</dt>
-            <dd>{value}</dd>
-        }
-    })
+/// The reader without a message: the logo and the keyboard shortcuts.
+#[component]
+fn NothingSelected() -> impl IntoView {
+    view! {
+        <div class="empty-state">
+            <img class="empty-logo" src=LOGO alt="" />
+            <h2>"No message selected"</h2>
+            <p>"Choose a message from the list to read it here."</p>
+            <dl class="shortcuts">
+                <dt><kbd>"J"</kbd><kbd>"K"</kbd></dt>
+                <dd>"Next and previous message"</dd>
+                <dt><kbd>"R"</kbd></dt>
+                <dd>"Reply"</dd>
+                <dt><kbd>"C"</kbd></dt>
+                <dd>"New message"</dd>
+                <dt><kbd>"/"</kbd></dt>
+                <dd>"Search"</dd>
+            </dl>
+        </div>
+    }
 }
 
 /// The open message's identity and flags, shared by its actions.
@@ -99,31 +113,64 @@ fn Message(message: DisplayMessage) -> impl IntoView {
     let date = message
         .date
         .map(|date| format::full_date(date, format::local_offset_seconds(date)));
+    let from = message.from.unwrap_or_default();
+    let sender = format::sender_name(&from);
+    let sender = if sender.is_empty() {
+        "(unknown sender)".to_owned()
+    } else {
+        sender
+    };
+    let address = format::sender_address(&from);
+    let avatar_class = format!("avatar tone-{}", format::avatar_tone(&sender));
+    let initials = format::initials(&sender);
     view! {
-        <article class="message">
-            <MessageActions open/>
-            <h2 class="message-subject">
-                {message.subject.unwrap_or_else(|| "(no subject)".to_owned())}
-            </h2>
-            <dl class="headers">
-                {header_line("From", message.from)}
-                {header_line("To", message.to)}
-                {header_line("Cc", message.cc)}
-                {header_line("Date", date)}
-            </dl>
-            {message
-                .encrypted
-                .then(|| {
-                    view! {
-                        <p class="encrypted">
-                            "This message is encrypted. Hermod cannot decrypt it yet."
-                        </p>
-                    }
-                })}
-            <Attachments attachments=message.attachments/>
-            <MessageBody text=message.body_text html=message.sanitized_html/>
-        </article>
+        <MessageActions open />
+        <div class="reader-scroll">
+            <article class="message">
+                <h2 class="message-subject">
+                    {message.subject.unwrap_or_else(|| "(no subject)".to_owned())}
+                </h2>
+                <div class="message-head">
+                    <div class=avatar_class aria-hidden="true">{initials}</div>
+                    <div class="sender-block">
+                        <div class="sender-line">
+                            <span class="sender-name ellipsis" title=from.clone()>{sender}</span>
+                            {address.map(|address| view! { <span class="sender-address ellipsis">{address}</span> })}
+                            <span class="message-date">{date}</span>
+                        </div>
+                        {recipients("To", message.to)}
+                        {recipients("Cc", message.cc)}
+                    </div>
+                </div>
+                {message
+                    .encrypted
+                    .then(|| {
+                        view! {
+                            <div class="banner" role="note">
+                                <Icon icon=icondata::LuLock />
+                                <div>
+                                    <strong>"This message is encrypted"</strong>
+                                    <p>"Hermod cannot decrypt messages yet; open it in another client for now."</p>
+                                </div>
+                            </div>
+                        }
+                    })}
+                <Attachments attachments=message.attachments />
+                <MessageBody text=message.body_text html=message.sanitized_html />
+            </article>
+        </div>
     }
+}
+
+fn recipients(label: &'static str, value: Option<String>) -> impl IntoView {
+    value.filter(|value| !value.trim().is_empty()).map(|value| {
+        view! {
+            <div class="recipients">
+                <span class="recipient-label">{label}":"</span>
+                {value}
+            </div>
+        }
+    })
 }
 
 #[component]
@@ -145,61 +192,121 @@ fn MessageActions(open: OpenMessage) -> impl IntoView {
     let delete = move |_| {
         leptos::task::spawn_local(async move { leave(api::delete_message(open.id).await) });
     };
-    let move_to = move |event: leptos::ev::Event| {
-        let destination = event_target_value(&event);
-        if !destination.is_empty() {
-            leptos::task::spawn_local(async move {
-                leave(api::move_message(open.id, &destination).await);
-            });
+    let moving = RwSignal::new(false);
+    let move_to = Callback::new(move |destination: String| {
+        moving.set(false);
+        leptos::task::spawn_local(async move {
+            leave(api::move_message(open.id, &destination).await);
+        });
+    });
+    let toggle = move |flag: &'static str| open.set_flag(ui, flag, !open.has(flag));
+    let read_label = move || {
+        if open.has(SEEN) {
+            "Mark as unread"
+        } else {
+            "Mark as read"
         }
     };
-    let toggle = move |flag: &'static str| open.set_flag(ui, flag, !open.has(flag));
+    let flag_label = move || {
+        if open.has(FLAGGED) {
+            "Remove flag"
+        } else {
+            "Flag"
+        }
+    };
     view! {
-        <div class="message-actions" role="toolbar" aria-label="Message actions">
-            <div class="action-group">
-                <button class="action" on:click=move |_| reply(ReplyKind::Reply)>"Reply"</button>
-                <button class="action" on:click=move |_| reply(ReplyKind::ReplyAll)>
-                    "Reply all"
+        <div class="reader-toolbar" role="toolbar" aria-label="Message actions">
+            <div class="toolbar-group">
+                <button class="icon-button" aria-label="Reply" data-tooltip="Reply  R" data-shortcut="r" on:click=move |_| reply(ReplyKind::Reply)>
+                    <Icon icon=icondata::LuReply />
                 </button>
-                <button class="action" on:click=move |_| reply(ReplyKind::Forward)>"Forward"</button>
-            </div>
-            <div class="action-group">
-                <button class="action" aria-pressed=move || (!open.has(SEEN)).to_string() on:click=move |_| toggle(SEEN)>
-                    {move || if open.has(SEEN) { "Mark unread" } else { "Mark read" }}
+                <button class="icon-button" aria-label="Reply all" data-tooltip="Reply all" on:click=move |_| reply(ReplyKind::ReplyAll)>
+                    <Icon icon=icondata::LuReplyAll />
                 </button>
-                <button class="action" aria-pressed=move || open.has(FLAGGED).to_string() on:click=move |_| toggle(FLAGGED)>
-                    {move || if open.has(FLAGGED) { "Unflag" } else { "Flag" }}
+                <button class="icon-button" aria-label="Forward" data-tooltip="Forward" on:click=move |_| reply(ReplyKind::Forward)>
+                    <Icon icon=icondata::LuForward />
                 </button>
             </div>
-            <div class="action-group">
-                <select class="action move-target" aria-label="Move to mailbox" on:change=move_to>
-                    <option value="" selected>"Move to…"</option>
-                    <MoveTargets open/>
-                </select>
-                <button class="action danger" on:click=delete>"Delete"</button>
+            <span class="toolbar-divider"></span>
+            <div class="toolbar-group">
+                <button
+                    class="icon-button"
+                    aria-label=read_label
+                    data-tooltip=read_label
+                    aria-pressed=move || (!open.has(SEEN)).to_string()
+                    on:click=move |_| toggle(SEEN)
+                >
+                    {move || if open.has(SEEN) { view! { <Icon icon=icondata::LuMailOpen /> } } else { view! { <Icon icon=icondata::LuMail /> } }}
+                </button>
+                <button
+                    class="icon-button flag"
+                    aria-label=flag_label
+                    data-tooltip=flag_label
+                    aria-pressed=move || open.has(FLAGGED).to_string()
+                    on:click=move |_| toggle(FLAGGED)
+                >
+                    <Icon icon=icondata::LuFlag />
+                </button>
+            </div>
+            <span class="toolbar-divider"></span>
+            <div class="toolbar-group">
+                <button class="icon-button" aria-label="Move to mailbox" data-tooltip="Move to…" on:click=move |_| moving.set(true)>
+                    <Icon icon=icondata::LuFolderInput />
+                </button>
+                <button class="icon-button danger" aria-label="Delete" data-tooltip="Delete  ⌫" data-shortcut="Delete" on:click=delete>
+                    <Icon icon=icondata::LuTrash2 />
+                </button>
             </div>
         </div>
+        <Modal open=moving on_close=move || moving.set(false)>
+            <MoveDialog open move_to cancel=Callback::new(move |()| moving.set(false)) />
+        </Modal>
     }
 }
 
-/// The other mailboxes of the message's account, as options of the move select.
+/// The other mailboxes of the message's account, to move it to one of them.
 #[component]
-fn MoveTargets(open: OpenMessage) -> impl IntoView {
+fn MoveDialog(open: OpenMessage, move_to: Callback<String>, cancel: Callback<()>) -> impl IntoView {
     let ui = expect_context::<Ui>();
-    move || {
+    let targets = move || {
         let current = open.mailbox.get_value();
         ui.mailboxes.with(|all| {
             all.get(&open.account.get_value())
+                .map_or_default(|mailboxes| mailbox_tree(mailboxes))
                 .into_iter()
-                .flatten()
-                .filter(|mailbox| mailbox.name != current)
-                .map(|mailbox| {
-                    let name = mailbox.name.clone();
-                    let label = mailbox.display_name.clone();
-                    view! { <option value=name>{label}</option> }
+                .filter_map(|entry| {
+                    let mailbox = entry.mailbox?;
+                    (mailbox.name != current).then(|| {
+                        let icon = mailbox_icon(&mailbox);
+                        let name = mailbox.name.clone();
+                        let indent = format!("--depth: {}", entry.depth);
+                        view! {
+                            <li>
+                                <button class="entry" style=indent on:click=move |_| move_to.run(name.clone())>
+                                    <Icon icon />
+                                    <span class="label ellipsis">{entry.label}</span>
+                                </button>
+                            </li>
+                        }
+                    })
                 })
                 .collect_view()
         })
+    };
+    view! {
+        <div class="dialog-body">
+            <div class="dialog-header">
+                <div class="dialog-icon"><Icon icon=icondata::LuFolderInput /></div>
+                <div>
+                    <h3>"Move message"</h3>
+                    <p>"Choose a mailbox in "{open.account.get_value()}"."</p>
+                </div>
+            </div>
+            <ul class="move-list">{targets}</ul>
+            <div class="dialog-actions">
+                <button type="button" on:click=move |_| cancel.run(())>"Cancel"</button>
+            </div>
+        </div>
     }
 }
 
@@ -215,37 +322,44 @@ fn MessageBody(text: String, html: Option<String>) -> impl IntoView {
         {has_html
             .then(|| {
                 view! {
-                    <div class="body-view" role="group" aria-label="Show the message as">
-                        <button
-                            class="body-view-option"
-                            aria-pressed=move || (!show_html.get()).to_string()
-                            on:click=move |_| show_html.set(false)
-                        >
-                            "Text"
-                        </button>
-                        <button
-                            class="body-view-option"
-                            aria-pressed=move || show_html.get().to_string()
-                            on:click=move |_| show_html.set(true)
-                        >
-                            "HTML"
-                        </button>
+                    <div class="message-meta">
+                        <div class="segmented" role="group" aria-label="Show the message as">
+                            <button
+                                data-view="text"
+                                aria-pressed=move || (!show_html.get()).to_string()
+                                on:click=move |_| show_html.set(false)
+                            >
+                                <Icon icon=icondata::LuAlignLeft />
+                                "Text"
+                            </button>
+                            <button
+                                data-view="html"
+                                aria-pressed=move || show_html.get().to_string()
+                                on:click=move |_| show_html.set(true)
+                            >
+                                <Icon icon=icondata::LuCode />
+                                "HTML"
+                            </button>
+                        </div>
                     </div>
                 }
             })}
+        <hr class="message-divider" />
         {move || {
             if show_html.get() {
                 view! {
-                    <iframe
-                        class="html-body"
-                        title="Message as HTML"
-                        sandbox=""
-                        srcdoc=html.get_value()
-                    ></iframe>
+                    <div class="body-view-html">
+                        <iframe
+                            class="html-body"
+                            title="Message as HTML"
+                            sandbox=""
+                            srcdoc=html.get_value()
+                        ></iframe>
+                    </div>
                 }
                     .into_any()
             } else {
-                view! { <LinkedText text=text.get_value()/> }.into_any()
+                view! { <LinkedText text=text.get_value() /> }.into_any()
             }
         }}
     }
@@ -315,22 +429,25 @@ fn compose_to(ui: Ui, address: &str) {
 fn Attachments(attachments: Vec<AttachmentSummary>) -> impl IntoView {
     (!attachments.is_empty()).then(|| {
         view! {
-            <ul class="attachments">
+            <ul class="attachments" aria-label="Attachments">
                 {attachments
                     .into_iter()
                     .map(|attachment| {
                         let name = attachment
                             .filename
                             .unwrap_or_else(|| "(unnamed)".to_owned());
+                        let icon = if attachment.mime_type.starts_with("image/") {
+                            icondata::LuImage
+                        } else {
+                            icondata::LuFileText
+                        };
+                        let details = format!("{} · {}", name, attachment.mime_type);
                         view! {
-                            <li>
-                                <span class="name">{name}</span>
-                                <span class="muted">
-                                    {format!(
-                                        " {} · {}",
-                                        attachment.mime_type,
-                                        format::size(attachment.size),
-                                    )}
+                            <li class="attachment-chip" title=details>
+                                <span class="file-icon"><Icon icon /></span>
+                                <span class="file-text">
+                                    <span class="file-name ellipsis">{name}</span>
+                                    <span class="file-size">{format::size(attachment.size)}</span>
                                 </span>
                             </li>
                         }

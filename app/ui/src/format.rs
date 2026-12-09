@@ -65,6 +65,45 @@ pub(crate) fn sender_name(from: &str) -> String {
     }
 }
 
+/// The address of the first sender in a `Name <address>, ...` list; None if it is only an
+/// address (then [`sender_name`] already shows it).
+pub(crate) fn sender_address(from: &str) -> Option<String> {
+    let first = first_address(from.trim());
+    let start = first.rfind('<')?;
+    let address = first[start + 1..].trim_end_matches('>').trim();
+    (!address.is_empty() && first[..start].trim() != "").then(|| address.to_owned())
+}
+
+/// Up to two initials for an avatar: of the first and the last word, e.g. `MO` for
+/// `Mara Olsen`; the first letter of an address.
+pub(crate) fn initials(name: &str) -> String {
+    let words: Vec<&str> = name
+        .split(|character: char| character.is_whitespace() || character == '@' || character == '.')
+        .filter(|word| word.chars().next().is_some_and(char::is_alphanumeric))
+        .collect();
+    let first_letter = |word: &&str| word.chars().next();
+    let letters: String = match (words.first(), words.last()) {
+        _ if name.contains('@') => words.first().and_then(first_letter).into_iter().collect(),
+        (Some(first), Some(last)) if words.len() > 1 => first_letter(first)
+            .into_iter()
+            .chain(first_letter(last))
+            .collect(),
+        (Some(first), _) => first_letter(first).into_iter().collect(),
+        _ => String::new(),
+    };
+    letters.to_uppercase()
+}
+
+/// Number of avatar colours in the stylesheet (`.avatar.tone-N`).
+const AVATAR_TONES: u32 = 8;
+
+/// A stable avatar colour for a name, so a person keeps theirs.
+pub(crate) fn avatar_tone(name: &str) -> u32 {
+    name.bytes().fold(0u32, |hash, byte| {
+        hash.wrapping_mul(31).wrapping_add(u32::from(byte))
+    }) % AVATAR_TONES
+}
+
 /// The first entry of a comma-separated address list; quoted names may contain commas.
 fn first_address(list: &str) -> &str {
     let search_from = list.strip_prefix('"').map_or(0, |quoted| {
@@ -130,6 +169,32 @@ mod tests {
             sender_name("carol@example.org, dave@example.org"),
             "carol@example.org"
         );
+    }
+
+    #[test]
+    fn sender_address_needs_a_name_before_it() {
+        assert_eq!(
+            sender_address("Alice Example <alice@example.org>").as_deref(),
+            Some("alice@example.org")
+        );
+        assert_eq!(sender_address("bob@example.org"), None);
+        assert_eq!(sender_address("<bob@example.org>"), None);
+    }
+
+    #[test]
+    fn initials_take_the_first_and_last_word() {
+        assert_eq!(initials("Mara Lindqvist"), "ML");
+        assert_eq!(initials("Ada"), "A");
+        assert_eq!(initials("Jean-Luc de la Vega"), "JV");
+        assert_eq!(initials("bob@example.org"), "B");
+        assert_eq!(initials("  "), "");
+        assert_eq!(initials("élodie roux"), "ÉR");
+    }
+
+    #[test]
+    fn avatar_tones_are_stable_and_in_range() {
+        assert_eq!(avatar_tone("Mara"), avatar_tone("Mara"));
+        assert!((0..AVATAR_TONES).contains(&avatar_tone("Tobias Okafor")));
     }
 
     #[test]

@@ -4,9 +4,12 @@
 
 use crate::api;
 use crate::dialog::Modal;
+use crate::format;
 use crate::state::Ui;
 use hermod_protocol::{ComposeDraft, DraftAttachment};
+use leptos::html;
 use leptos::prelude::*;
+use leptos_icons::Icon;
 use wasm_bindgen_futures::JsFuture;
 
 #[component]
@@ -59,46 +62,98 @@ fn ComposeForm(draft: ComposeDraft) -> impl IntoView {
             busy.set(false);
         });
     };
+    let monospace = RwSignal::new(false);
+    let title = if draft.subject.is_empty() {
+        "New message".to_owned()
+    } else {
+        draft.subject.clone()
+    };
     view! {
-        <form class="dialog-body form compose" on:submit=submit>
-            <h3>{if draft.subject.is_empty() { "New message".to_owned() } else { draft.subject.clone() }}</h3>
+        <form class="compose" on:submit=submit>
+            <div class="compose-titlebar">
+                <h3 class="ellipsis">{title}</h3>
+                <button
+                    type="button"
+                    class="icon-button"
+                    aria-label="Discard"
+                    data-tooltip="Discard"
+                    on:click=move |_| ui.compose.set(None)
+                >
+                    <Icon icon=icondata::LuX />
+                </button>
+            </div>
             <label class="compose-field">
-                "From"
+                <span>"From"</span>
                 <select on:change=move |event| account.set(event_target_value(&event))>
-                    <SendingAccounts selected=draft.account.clone()/>
+                    <SendingAccounts selected=draft.account.clone() />
                 </select>
             </label>
-            <label class="compose-field">
-                "To"
-                <input required autofocus placeholder="Ann <ann@example.org>, bob@example.org" bind:value=to/>
-            </label>
-            <Show
-                when=move || show_copies.get()
-                fallback=move || {
-                    view! {
-                        <button type="button" class="link-button" on:click=move |_| show_copies.set(true)>
-                            "Cc / Bcc"
-                        </button>
-                    }
-                }
-            >
-                <label class="compose-field">"Cc" <input bind:value=cc/></label>
-                <label class="compose-field">"Bcc" <input bind:value=bcc/></label>
+            <div class="compose-field">
+                <label for="compose-to"><span>"To"</span></label>
+                <input
+                    id="compose-to"
+                    required
+                    autofocus
+                    placeholder="Ann <ann@example.org>, bob@example.org"
+                    bind:value=to
+                />
+                <Show when=move || !show_copies.get()>
+                    <button type="button" class="ghost cc-toggle" on:click=move |_| show_copies.set(true)>
+                        "Cc / Bcc"
+                    </button>
+                </Show>
+            </div>
+            <Show when=move || show_copies.get()>
+                <label class="compose-field"><span>"Cc"</span><input bind:value=cc /></label>
+                <label class="compose-field"><span>"Bcc"</span><input bind:value=bcc /></label>
             </Show>
-            <label class="compose-field">"Subject" <input bind:value=subject/></label>
-            <label class="compose-field compose-body">
-                "Message (Markdown)"
-                <textarea class="compose-text" bind:value=body></textarea>
+            <label class="compose-field">
+                <span>"Subject"</span>
+                <input class="compose-subject" bind:value=subject />
             </label>
-            <label class="compose-option">
-                <input type="checkbox" bind:checked=html_alternative/>
-                "Also send as HTML"
-            </label>
-            <AttachmentPicker attachments error/>
-            {move || error.get().map(|message| view! { <p class="error">{message}</p> })}
-            <div class="dialog-actions">
-                <button type="button" on:click=move |_| ui.compose.set(None)>"Discard"</button>
-                <button type="submit" class="primary" disabled=busy>"Send"</button>
+            <label class="visually-hidden" for="compose-text">"Message (Markdown)"</label>
+            <textarea
+                id="compose-text"
+                class="compose-text"
+                class:monospace=monospace
+                placeholder="Write your message… Markdown works: **bold**, _italic_, lists and links."
+                bind:value=body
+            ></textarea>
+            <AttachmentList attachments />
+            {move || {
+                error
+                    .get()
+                    .map(|message| {
+                        view! {
+                            <p class="form-error" role="alert">
+                                <Icon icon=icondata::LuCircleAlert />
+                                {message}
+                            </p>
+                        }
+                    })
+            }}
+            <div class="compose-footer">
+                <AttachButton attachments error />
+                <button
+                    type="button"
+                    class="icon-button"
+                    aria-label="Monospace editor"
+                    data-tooltip="Monospace editor"
+                    aria-pressed=move || monospace.get().to_string()
+                    on:click=move |_| monospace.update(|on| *on = !*on)
+                >
+                    <Icon icon=icondata::LuType />
+                </button>
+                <label class="compose-option">
+                    <input type="checkbox" bind:checked=html_alternative />
+                    "Also send as HTML"
+                </label>
+                <span class="spacer"></span>
+                <span class="markdown-hint">"Markdown"</span>
+                <button type="submit" class="primary" disabled=busy>
+                    <Icon icon=icondata::LuSend />
+                    {move || if busy.get() { "Sending…" } else { "Send" }}
+                </button>
             </div>
         </form>
     }
@@ -123,11 +178,13 @@ fn SendingAccounts(selected: String) -> impl IntoView {
         .collect_view()
 }
 
+/// The paperclip button with its hidden file input.
 #[component]
-fn AttachmentPicker(
+fn AttachButton(
     attachments: RwSignal<Vec<DraftAttachment>>,
     error: RwSignal<Option<String>>,
 ) -> impl IntoView {
+    let file_input = NodeRef::<html::Input>::new();
     let on_files = move |event: leptos::ev::Event| {
         let input: web_sys::HtmlInputElement = event_target(&event);
         leptos::task::spawn_local(async move {
@@ -140,38 +197,58 @@ fn AttachmentPicker(
         });
     };
     view! {
-        <div class="attachment-picker">
-            <label class="compose-option">
-                "Attach files"
-                <input type="file" multiple on:change=on_files/>
-            </label>
-            <ul class="attachment-list">
-                {move || {
-                    attachments
-                        .get()
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, attachment)| {
-                            view! {
-                                <li class="attachment-item">
-                                    <span class="name">{attachment.filename}</span>
-                                    <button
-                                        type="button"
-                                        class="ghost"
-                                        aria-label="Remove attachment"
-                                        on:click=move |_| attachments.update(|attached| {
-                                            attached.remove(index);
-                                        })
-                                    >
-                                        "×"
-                                    </button>
-                                </li>
-                            }
-                        })
-                        .collect_view()
-                }}
-            </ul>
-        </div>
+        <button
+            type="button"
+            class="icon-button"
+            aria-label="Attach files"
+            data-tooltip="Attach files"
+            on:click=move |_| {
+                if let Some(input) = file_input.get_untracked() {
+                    input.click();
+                }
+            }
+        >
+            <Icon icon=icondata::LuPaperclip />
+        </button>
+        <input class="file-input" type="file" multiple node_ref=file_input on:change=on_files />
+    }
+}
+
+/// The attached files as chips, each with a button to remove it.
+#[component]
+fn AttachmentList(attachments: RwSignal<Vec<DraftAttachment>>) -> impl IntoView {
+    view! {
+        <ul class="compose-attachments">
+            {move || {
+                attachments
+                    .get()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, attachment)| {
+                        let size = format::size(attachment.data.len());
+                        view! {
+                            <li class="attachment-chip">
+                                <span class="file-icon"><Icon icon=icondata::LuPaperclip /></span>
+                                <span class="file-text">
+                                    <span class="file-name ellipsis">{attachment.filename}</span>
+                                    <span class="file-size">{size}</span>
+                                </span>
+                                <button
+                                    type="button"
+                                    class="icon-button"
+                                    aria-label="Remove attachment"
+                                    on:click=move |_| attachments.update(|attached| {
+                                        attached.remove(index);
+                                    })
+                                >
+                                    <Icon icon=icondata::LuX />
+                                </button>
+                            </li>
+                        }
+                    })
+                    .collect_view()
+            }}
+        </ul>
     }
 }
 

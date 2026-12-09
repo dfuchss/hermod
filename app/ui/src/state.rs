@@ -49,9 +49,26 @@ pub(crate) fn list_source(mailbox: Option<OpenMailbox>, query: &str) -> Option<L
     }
 }
 
+/// How a notice looks: failures, confirmations and hints differ in colour and icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoticeKind {
+    Error,
+    Success,
+    Info,
+}
+
+/// A message for the user in the corner of the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Notice {
+    pub kind: NoticeKind,
+    pub text: String,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Ui {
     pub accounts: RwSignal<Vec<AccountSummary>>,
+    /// Whether the accounts were loaded once (before that, "no accounts" is not known yet).
+    pub accounts_loaded: RwSignal<bool>,
     /// Mailboxes by account id.
     pub mailboxes: RwSignal<HashMap<String, Vec<MailboxSummary>>>,
     pub mailbox: RwSignal<Option<OpenMailbox>>,
@@ -59,8 +76,8 @@ pub(crate) struct Ui {
     pub query: RwSignal<String>,
     pub message: RwSignal<Option<i64>>,
     pub sync: RwSignal<SyncStatus>,
-    /// The last failure of a command, shown in the status line.
-    pub notice: RwSignal<Option<String>>,
+    /// The last failure or confirmation, shown in the corner of the window.
+    pub notice: RwSignal<Option<Notice>>,
     /// Accounts waiting for the user to type their password.
     pub password_requests: RwSignal<Vec<String>>,
     pub adding_account: RwSignal<bool>,
@@ -72,6 +89,7 @@ impl Ui {
     pub(crate) fn new() -> Self {
         Self {
             accounts: RwSignal::new(Vec::new()),
+            accounts_loaded: RwSignal::new(false),
             mailboxes: RwSignal::new(HashMap::new()),
             mailbox: RwSignal::new(None),
             query: RwSignal::new(String::new()),
@@ -84,11 +102,18 @@ impl Ui {
         }
     }
 
+    pub(crate) fn notify(self, kind: NoticeKind, text: impl Into<String>) {
+        self.notice.set(Some(Notice {
+            kind,
+            text: text.into(),
+        }));
+    }
+
     pub(crate) fn report<T>(self, result: Result<T, String>) -> Option<T> {
         match result {
             Ok(value) => Some(value),
             Err(error) => {
-                self.notice.set(Some(error));
+                self.notify(NoticeKind::Error, error);
                 None
             }
         }
@@ -113,10 +138,10 @@ impl Ui {
                 account,
                 ..ComposeDraft::default()
             })),
-            None => self.notice.set(Some(
-                "No account can send yet: add one with an email address and SMTP server."
-                    .to_owned(),
-            )),
+            None => self.notify(
+                NoticeKind::Info,
+                "No account can send yet: add one with an email address and SMTP server.",
+            ),
         }
     }
 
@@ -140,6 +165,7 @@ impl Ui {
             return;
         };
         self.accounts.set(accounts.clone());
+        self.accounts_loaded.set(true);
         for account in accounts {
             self.load_mailboxes(&account.id, false).await;
         }
@@ -196,12 +222,14 @@ impl Ui {
             }
             EngineEvent::SyncFinished { account } => Some((account, false)),
             EngineEvent::OperationFailed { account, error } => {
-                self.notice
-                    .set(Some(format!("{account}: a change was undone: {error}")));
+                self.notify(
+                    NoticeKind::Error,
+                    format!("{account}: a change was undone: {error}"),
+                );
                 Some((account, true))
             }
             EngineEvent::MessageSent { account } => {
-                self.notice.set(Some(format!("{account}: message sent")));
+                self.notify(NoticeKind::Success, format!("Message sent from {account}"));
                 None
             }
             _ => None,

@@ -163,3 +163,8 @@ struct UrlArgument<'a> {
 pub(crate) async fn open_url(url: &str) -> Result<bool, String> {
     call("open_url", UrlArgument { url }).await
 }
+
+/// The view to open first in demo mode (`HERMOD_DEMO_VIEW`); None in the real app.
+pub(crate) async fn demo_view() -> Result<Option<String>, String> {
+    call("demo_view", ()).await
+}

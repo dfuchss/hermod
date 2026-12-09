@@ -3,9 +3,10 @@
 
 use crate::api;
 use crate::dialog::Modal;
-use crate::state::Ui;
+use crate::state::{NoticeKind, Ui};
 use hermod_protocol::NewAccount;
 use leptos::prelude::*;
+use leptos_icons::Icon;
 
 /// Default IMAP ports of the two connection kinds.
 pub(crate) fn default_port(starttls: bool) -> u16 {
@@ -78,11 +79,14 @@ fn AccountForm() -> impl IntoView {
             match api::add_account(&account).await {
                 Ok(added) => {
                     if let Some(keyring_error) = added.keyring_error {
-                        ui.notice.set(Some(format!(
-                            "The OS keyring is unavailable ({keyring_error}); the password of \
-                             {} is kept until Hermod quits.",
-                            added.account.id
-                        )));
+                        ui.notify(
+                            NoticeKind::Info,
+                            format!(
+                                "The OS keyring is unavailable ({keyring_error}); the password \
+                                 of {} is kept until Hermod quits.",
+                                added.account.id
+                            ),
+                        );
                     }
                     ui.accounts.update(|accounts| accounts.push(added.account));
                     ui.adding_account.set(false);
@@ -103,31 +107,44 @@ fn AccountForm() -> impl IntoView {
         smtp_port.set(default_smtp_port(uses_starttls).to_string());
     };
     view! {
-        <form class="dialog-body form" on:submit=submit>
-            <h3>"Add account"</h3>
-            <label>"Name" <input required autofocus placeholder="work" bind:value=id/></label>
-            <label>"IMAP server" <input required placeholder="imap.example.org" bind:value=host/></label>
-            <div class="row">
-                <label>
-                    "Security"
-                    <select on:change=on_security>
-                        <option value="tls" selected>"TLS"</option>
-                        <option value="starttls">"STARTTLS"</option>
-                    </select>
-                </label>
-                <label>"Port" <input required inputmode="numeric" size="6" bind:value=port/></label>
+        <form class="dialog-body form account-form" on:submit=submit>
+            <div class="dialog-header">
+                <div class="dialog-icon"><Icon icon=icondata::LuUserPlus /></div>
+                <div>
+                    <h3>"Add account"</h3>
+                    <p>"Hermod connects to your mail server directly."</p>
+                </div>
             </div>
-            <label>"User name" <input required autocomplete="username" bind:value=username/></label>
-            <label>
-                "Password"
-                <input required type="password" autocomplete="current-password" bind:value=password/>
-            </label>
+            <label>"Account name" <input required autofocus placeholder="Work" bind:value=id /></label>
+            <fieldset class="form-section">
+                <legend>"Incoming mail (IMAP)"</legend>
+                <div class="row-fields server">
+                    <label>"Server" <input required placeholder="imap.example.org" bind:value=host /></label>
+                    <label>
+                        "Security"
+                        <select on:change=on_security>
+                            <option value="tls" selected>"TLS"</option>
+                            <option value="starttls">"STARTTLS"</option>
+                        </select>
+                    </label>
+                    <label>"Port" <input required inputmode="numeric" bind:value=port /></label>
+                </div>
+                <div class="row-fields equal">
+                    <label>"User name" <input required autocomplete="username" bind:value=username /></label>
+                    <label>
+                        "Password"
+                        <input required type="password" autocomplete="current-password" bind:value=password />
+                    </label>
+                </div>
+            </fieldset>
             <fieldset class="form-section">
                 <legend>"Sending (optional)"</legend>
-                <label>"Email address" <input type="email" placeholder="me@example.org" bind:value=email/></label>
-                <label>"Your name" <input placeholder="Ada Lovelace" bind:value=display_name/></label>
-                <label>"SMTP server" <input placeholder="smtp.example.org" bind:value=smtp_host/></label>
-                <div class="row">
+                <div class="row-fields equal">
+                    <label>"Your name" <input placeholder="Ada Lovelace" bind:value=display_name /></label>
+                    <label>"Email address" <input type="email" placeholder="me@example.org" bind:value=email /></label>
+                </div>
+                <div class="row-fields server">
+                    <label>"SMTP server" <input placeholder="smtp.example.org" bind:value=smtp_host /></label>
                     <label>
                         "Security"
                         <select on:change=on_smtp_security>
@@ -135,14 +152,27 @@ fn AccountForm() -> impl IntoView {
                             <option value="tls">"TLS"</option>
                         </select>
                     </label>
-                    <label>"Port" <input inputmode="numeric" size="6" bind:value=smtp_port/></label>
+                    <label>"Port" <input inputmode="numeric" bind:value=smtp_port /></label>
                 </div>
                 <p class="hint">"SMTP logs in with the user name and password above."</p>
             </fieldset>
-            {move || error.get().map(|message| view! { <p class="error">{message}</p> })}
+            {move || {
+                error
+                    .get()
+                    .map(|message| {
+                        view! {
+                            <p class="form-error" role="alert">
+                                <Icon icon=icondata::LuCircleAlert />
+                                {message}
+                            </p>
+                        }
+                    })
+            }}
             <div class="dialog-actions">
                 <button type="button" on:click=move |_| ui.adding_account.set(false)>"Cancel"</button>
-                <button type="submit" class="primary" disabled=busy>"Add"</button>
+                <button type="submit" class="primary" disabled=busy>
+                    {move || if busy.get() { "Adding…" } else { "Add account" }}
+                </button>
             </div>
         </form>
     }

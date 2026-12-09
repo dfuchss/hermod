@@ -1,47 +1,61 @@
-//! Accounts with their mailbox trees, and the buttons to compose, add an account or sync.
+//! The sidebar: the logo, the compose button, each account with its (collapsible) mailbox tree,
+//! and a footer with the sync state and the buttons to add an account or sync.
 
 use crate::api;
 use crate::state::Ui;
+use crate::status::{self, AccountStatus};
 use crate::tree::{TreeEntry, mailbox_tree};
-use hermod_protocol::AccountSummary;
+use hermod_protocol::{AccountSummary, MailboxSummary};
+use icondata::Icon as IconData;
 use leptos::prelude::*;
+use leptos_icons::Icon;
+
+/// The logo, copied into the page's assets by Trunk (index.html).
+pub(crate) const LOGO: &str = "/assets/hermod-logo.png";
+
+/// The icon of a mailbox: by its RFC 6154 special use, INBOX by name, else a folder.
+pub(crate) fn mailbox_icon(mailbox: &MailboxSummary) -> IconData {
+    if mailbox.name.eq_ignore_ascii_case("INBOX") {
+        return icondata::LuInbox;
+    }
+    match mailbox.special_use.as_deref() {
+        Some("\\Sent") => icondata::LuSend,
+        Some("\\Drafts") => icondata::LuFilePen,
+        Some("\\Trash") => icondata::LuTrash2,
+        Some("\\Archive") => icondata::LuArchive,
+        Some("\\Junk") => icondata::LuShieldAlert,
+        Some("\\Flagged") => icondata::LuFlag,
+        Some("\\All") => icondata::LuMails,
+        _ => icondata::LuFolder,
+    }
+}
 
 #[component]
 pub(crate) fn Sidebar() -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let sync_now = move |_| {
-        leptos::task::spawn_local(async move {
-            ui.report(api::sync_now().await);
-        });
-    };
-    let info = LocalResource::new(api::app_info);
     view! {
-        <nav class="sidebar">
-            <div class="sidebar-actions">
-                <button
-                    class="primary"
-                    on:click=move |_| ui.compose_new()
-                    disabled=move || ui.accounts.with(Vec::is_empty)
-                >
-                    "Compose"
-                </button>
-                <button on:click=move |_| ui.adding_account.set(true)>"Add account"</button>
-                <button on:click=sync_now disabled=move || ui.accounts.with(Vec::is_empty)>
-                    "Sync"
-                </button>
+        <nav class="sidebar" aria-label="Accounts and mailboxes">
+            <div class="brand">
+                <img src=LOGO alt="" />
+                <span class="brand-name">"Hermod"</span>
             </div>
-            <For
-                each=move || ui.accounts.get()
-                key=|account| account.id.clone()
-                children=move |account| view! { <Account account/> }
-            />
-            <p class="version muted">
-                {move || {
-                    info.get()
-                        .and_then(Result::ok)
-                        .map(|info| format!("{} {}", info.name, info.version))
-                }}
-            </p>
+            <button
+                class="primary compose-button"
+                data-shortcut="c"
+                on:click=move |_| ui.compose_new()
+                disabled=move || ui.accounts.with(Vec::is_empty)
+            >
+                <Icon icon=icondata::LuSquarePen />
+                "New message"
+            </button>
+            <div class="mailbox-nav">
+                <For
+                    each=move || ui.accounts.get()
+                    key=|account| account.id.clone()
+                    children=move |account| view! { <Account account /> }
+                />
+            </div>
+            <SidebarFooter />
         </nav>
     }
 }
@@ -50,15 +64,48 @@ pub(crate) fn Sidebar() -> impl IntoView {
 fn Account(account: AccountSummary) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let id = account.id.clone();
+    let mailboxes = Memo::new(move |_| ui.mailboxes.with(|all| all.get(&id).cloned()));
     let entries = Memo::new(move |_| {
-        ui.mailboxes
-            .with(|all| all.get(&id).map(|mailboxes| mailbox_tree(mailboxes)))
-            .unwrap_or_default()
+        mailboxes.with(|mailboxes| mailboxes.as_deref().map_or_default(mailbox_tree))
     });
+    let inbox_unread = move || {
+        mailboxes.with(|mailboxes| {
+            mailboxes
+                .iter()
+                .flatten()
+                .find(|mailbox| mailbox.name.eq_ignore_ascii_case("INBOX"))
+                .map_or(0, |inbox| inbox.unread_count)
+        })
+    };
+    let expanded = RwSignal::new(true);
+    let show_unread = move || !expanded.get() && inbox_unread() > 0;
+    let tooltip = format!("{}@{}", account.username, account.host);
     view! {
         <section class="account">
-            <h4 title=format!("{}@{}", account.username, account.host)>{account.id.clone()}</h4>
-            {move || entries.get().into_iter().map(|entry| view! { <Entry entry/> }).collect_view()}
+            <button
+                class="account-header"
+                title=tooltip
+                aria-expanded=move || expanded.get().to_string()
+                on:click=move |_| expanded.update(|open| *open = !*open)
+            >
+                <Icon icon=icondata::LuChevronDown />
+                <span class="ellipsis">{account.id.clone()}</span>
+                // Collapsed, the account still shows its unread mail.
+                <Show when=show_unread>
+                    <span class="pill account-unread">{inbox_unread}</span>
+                </Show>
+            </button>
+            <Show when=move || expanded.get()>
+                <ul class="mailboxes">
+                    {move || {
+                        entries
+                            .get()
+                            .into_iter()
+                            .map(|entry| view! { <li><Entry entry /></li> })
+                            .collect_view()
+                    }}
+                </ul>
+            </Show>
         </section>
     }
 }
@@ -68,9 +115,13 @@ fn Entry(entry: TreeEntry) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let indent = format!("--depth: {}", entry.depth);
     match entry.mailbox {
-        None => {
-            view! { <div class="entry parent muted" style=indent>{entry.label}</div> }.into_any()
+        None => view! {
+            <div class="entry parent" style=indent>
+                <Icon icon=icondata::LuFolder />
+                <span class="label ellipsis">{entry.label}</span>
+            </div>
         }
+        .into_any(),
         Some(mailbox) => {
             let account = mailbox.account.clone();
             let name = mailbox.name.clone();
@@ -80,19 +131,114 @@ fn Entry(entry: TreeEntry) -> impl IntoView {
                         .mailbox
                         .with(|open| open.as_ref().is_some_and(|open| open.is(&account, &name)))
             };
-            let count = mailbox.message_count;
+            let icon = mailbox_icon(&mailbox);
+            let unread = mailbox.unread_count;
+            let title = format!("{} · {} messages", entry.label, mailbox.message_count);
             view! {
                 <button
                     class="entry"
-                    class:active=is_open
+                    class:active=is_open.clone()
+                    aria-current=move || is_open().then_some("page")
                     style=indent
+                    title=title
                     on:click=move |_| ui.open_mailbox(&mailbox)
                 >
-                    <span class="ellipsis">{entry.label}</span>
-                    <span class="count muted">{count}</span>
+                    <Icon icon />
+                    <span class="label ellipsis">{entry.label}</span>
+                    {(unread > 0)
+                        .then(|| {
+                            view! {
+                                <span class="pill" aria-label=format!("{unread} unread")>
+                                    {unread}
+                                </span>
+                            }
+                        })}
                 </button>
             }
             .into_any()
         }
+    }
+}
+
+/// One line on the sync state of all accounts; the details per account are its tooltip.
+#[component]
+fn SidebarFooter() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let sync_now = move |_| {
+        leptos::task::spawn_local(async move {
+            ui.report(api::sync_now().await);
+        });
+    };
+    let info = LocalResource::new(api::app_info);
+    let summary = move || {
+        ui.sync.with(|sync| {
+            let details = sync
+                .iter()
+                .map(|(account, status)| status::describe(account, status))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let failed = sync
+                .iter()
+                .find(|(_, status)| matches!(status, AccountStatus::Failed(_)));
+            let syncing = sync
+                .values()
+                .any(|status| matches!(status, AccountStatus::Syncing(_)));
+            let (class, icon, text) = if let Some((account, _)) = failed {
+                (
+                    "failed",
+                    icondata::LuCircleAlert,
+                    format!("{account}: sync failed"),
+                )
+            } else if syncing {
+                (
+                    "syncing spinning",
+                    icondata::LuRefreshCw,
+                    "Syncing…".to_owned(),
+                )
+            } else if sync.is_empty() {
+                // No sync reported since the window opened: show the version instead.
+                ("", icondata::LuMail, String::new())
+            } else {
+                ("ok", icondata::LuCircleCheck, "Up to date".to_owned())
+            };
+            (format!("sync-indicator {class}"), icon, text, details)
+        })
+    };
+    let version = move || {
+        info.get()
+            .and_then(Result::ok)
+            .map_or_default(|info| format!("{} {}", info.name, info.version))
+    };
+    view! {
+        <footer class="sidebar-footer">
+            {move || {
+                let (class, icon, text, details) = summary();
+                let text = if text.is_empty() { version() } else { text };
+                let tooltip = if details.is_empty() { version() } else { format!("{details}\n{}", version()) };
+                view! {
+                    <div class=class role="status" title=tooltip>
+                        <Icon icon />
+                        <span class="ellipsis">{text}</span>
+                    </div>
+                }
+            }}
+            <button
+                class="icon-button tooltip-above"
+                aria-label="Sync now"
+                data-tooltip="Sync now"
+                on:click=sync_now
+                disabled=move || ui.accounts.with(Vec::is_empty)
+            >
+                <Icon icon=icondata::LuRefreshCw />
+            </button>
+            <button
+                class="icon-button tooltip-above"
+                aria-label="Add account"
+                data-tooltip="Add account"
+                on:click=move |_| ui.adding_account.set(true)
+            >
+                <Icon icon=icondata::LuUserPlus />
+            </button>
+        </footer>
     }
 }

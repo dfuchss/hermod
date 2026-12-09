@@ -5,6 +5,7 @@ use crate::api;
 use crate::dialog::Modal;
 use crate::state::Ui;
 use leptos::prelude::*;
+use leptos_icons::Icon;
 
 #[component]
 pub(crate) fn PasswordDialog() -> impl IntoView {
@@ -49,9 +50,18 @@ fn PasswordForm(account: String) -> impl IntoView {
     };
     view! {
         <form class="dialog-body form" on:submit=submit>
-            <h3>{title}</h3>
-            <p class="muted">"The OS keyring has no password for this account. It is kept until Hermod quits."</p>
-            <input required autofocus type="password" bind:value=password/>
+            <div class="dialog-header">
+                <div class="dialog-icon"><Icon icon=icondata::LuKeyRound /></div>
+                <div>
+                    <h3>{title}</h3>
+                    <p>"The OS keyring has no password for this account."</p>
+                </div>
+            </div>
+            <label>
+                "Password"
+                <input required autofocus type="password" autocomplete="current-password" bind:value=password />
+            </label>
+            <p class="hint">"Hermod keeps it in memory until it quits."</p>
             <div class="dialog-actions">
                 <button type="button" on:click=later>"Later"</button>
                 <button type="submit" class="primary">"Connect"</button>
