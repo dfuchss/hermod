@@ -6,8 +6,8 @@ use mail_parser::{Message, MessagePart, PartKind};
 const TEXT_WIDTH: usize = 10_000;
 
 /// The most HTML (in bytes) converted to text or sanitised. Neither html2text nor ammonia has a
-/// depth or size limit and both take time growing with the square of the nesting depth (16 000
-/// nested `<div>` take seconds), so hostile mail is cut off here. Real mail stays far below.
+/// size limit, so hostile mail is cut off here (and flattened, see [`crate::nesting`]). Real
+/// mail stays far below.
 const MAX_HTML_BYTES: usize = 128 * 1024;
 
 /// The readable body as plain text: `text/plain` parts, HTML converted when there is no text.
@@ -37,12 +37,13 @@ fn part_as_text(part: &MessagePart<'_>) -> Option<String> {
 }
 
 fn html_to_text(html: &str) -> String {
-    html2text::from_read(capped(html).as_bytes(), TEXT_WIDTH).unwrap_or_default()
+    html2text::from_read(bounded(html).as_bytes(), TEXT_WIDTH).unwrap_or_default()
 }
 
-/// `html` cut off after [`MAX_HTML_BYTES`]; the HTML parsers repair the cut.
-pub(crate) fn capped(html: &str) -> &str {
-    truncate_at_char_boundary(html, MAX_HTML_BYTES)
+/// `html` cut off after [`MAX_HTML_BYTES`] (the HTML parsers repair the cut) and flattened
+/// below the nesting limit, so converting or sanitising it stays fast.
+pub(crate) fn bounded(html: &str) -> Cow<'_, str> {
+    crate::nesting::limit_nesting(truncate_at_char_boundary(html, MAX_HTML_BYTES))
 }
 
 fn truncate_at_char_boundary(text: &str, max_bytes: usize) -> &str {

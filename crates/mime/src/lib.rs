@@ -10,6 +10,7 @@ mod address;
 mod body;
 mod compose;
 mod encrypted;
+mod nesting;
 mod reply;
 mod sanitize;
 
@@ -103,7 +104,7 @@ pub fn display(raw: &[u8]) -> DisplayMessage {
         sanitized_html: if encrypted {
             None
         } else {
-            body::html(&message).map(|html| sanitize::sanitize_html(body::capped(&html)))
+            body::html(&message).map(|html| sanitize::sanitize_html(&body::bounded(&html)))
         },
         attachments: message.attachments().map(attachment_info).collect(),
         encrypted,

@@ -59,3 +59,44 @@ fn html_beyond_the_cap_is_not_sanitised() {
     assert!(sanitized.contains("first"));
     assert!(!sanitized.contains("beyond the cap"));
 }
+
+/// Hostile HTML nested as deep as the 128 KiB cap allows (with room for the text after it), in the shapes html5ever and
+/// html2text handle worst: plain blocks, inline formatting, lists and tables.
+fn deeply_nested_mails() -> Vec<(&'static str, String)> {
+    let shapes = [
+        ("div", "<div>"),
+        ("bold", "<b>"),
+        ("list", "<ul><li>"),
+        ("table", "<table><tr><td>"),
+        ("blockquote", "<blockquote>x"),
+    ];
+    shapes
+        .into_iter()
+        .map(|(name, opening)| {
+            let nested = opening.repeat(120 * 1024 / opening.len());
+            let raw = format!(
+                "From: a@example.org\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+                 <p>first</p>{nested}deepest\r\n"
+            );
+            (name, raw)
+        })
+        .collect()
+}
+
+/// Display (text and sanitised HTML) of the deepest HTML stays fast even in a debug build.
+#[test]
+fn deeply_nested_html_is_displayed_quickly() {
+    for (shape, raw) in deeply_nested_mails() {
+        let started = std::time::Instant::now();
+        let shown = display(raw.as_bytes());
+        let index = index_fields(raw.as_bytes());
+        let elapsed = started.elapsed();
+        eprintln!("{shape}: {elapsed:?}");
+        assert!(shown.body_text.contains("first"), "{shape}");
+        assert!(index.body_text.contains("deepest"), "{shape}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "{shape}: {elapsed:?}"
+        );
+    }
+}
