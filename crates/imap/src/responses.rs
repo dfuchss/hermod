@@ -26,6 +26,9 @@ pub(crate) fn apply_to_mailbox_status(status: &mut MailboxStatus, response: &Res
             Some(ResponseCode::HighestModSeq(modseq)) => {
                 status.highest_modseq = Some(ModSeq(modseq));
             }
+            Some(ResponseCode::PermanentFlags(ref flags)) => {
+                status.permanent_flags = Some(flags.iter().map(AsRef::as_ref).collect());
+            }
             _ => {}
         },
         Response::Vanished { uids, .. } => status.vanished.extend(uid_ranges(uids)),
@@ -233,8 +236,9 @@ mod tests {
 
     #[test]
     fn mailbox_status_from_qresync_examine() {
-        let lines: [&[u8]; 6] = [
+        let lines: [&[u8]; 7] = [
             b"* 3 EXISTS\r\n",
+            b"* OK [PERMANENTFLAGS (\\Seen \\Answered \\*)] Limited\r\n",
             b"* OK [UIDVALIDITY 67890007] UIDs valid\r\n",
             b"* OK [UIDNEXT 600] Predicted next UID\r\n",
             b"* OK [HIGHESTMODSEQ 90060115205545359] Highest\r\n",
@@ -258,8 +262,18 @@ mod tests {
                     flags: ["\\Seen", "$Forwarded"].into_iter().collect(),
                     modseq: Some(ModSeq(90_060_115_194_045_000)),
                 }],
+                permanent_flags: Some(["\\Seen", "\\Answered", "\\*"].into_iter().collect()),
             }
         );
+        assert!(status.keeps_flag("\\Answered"));
+        assert!(status.keeps_flag("$Forwarded"));
+        assert!(!status.keeps_flag("\\Flagged"));
+        let without_keywords = MailboxStatus {
+            permanent_flags: Some(["\\Seen"].into_iter().collect()),
+            ..MailboxStatus::default()
+        };
+        assert!(!without_keywords.keeps_flag("$Forwarded"));
+        assert!(MailboxStatus::default().keeps_flag("$Forwarded"));
     }
 
     #[test]

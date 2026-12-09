@@ -53,6 +53,8 @@ struct ServerState {
     reachable: Reachable,
     reject_mail: bool,
     refuse_flag_changes: bool,
+    /// What SELECT reports as PERMANENTFLAGS; None sends none (all flags are kept).
+    permanent_flags: Option<Flags>,
     sent_mail: Vec<OutgoingMail>,
 }
 
@@ -136,6 +138,7 @@ impl FakeServer {
                 reachable: Reachable::Both,
                 reject_mail: false,
                 refuse_flag_changes: false,
+                permanent_flags: None,
                 sent_mail: Vec::new(),
             })),
             changes: Arc::new(Notify::new()),
@@ -178,6 +181,11 @@ impl FakeServer {
     /// Lets the SMTP side refuse every message for good (like a 5xx answer).
     pub fn reject_mail(&self, reject: bool) {
         self.state().reject_mail = reject;
+    }
+
+    /// Announces PERMANENTFLAGS on SELECT, e.g. without `\\*` so keywords are not kept.
+    pub fn set_permanent_flags(&self, flags: &[&str]) {
+        self.state().permanent_flags = Some(flags.iter().copied().collect());
     }
 
     /// Lets every STORE fail with `NO`, as for a read-only mailbox.
@@ -521,7 +529,11 @@ impl ImapSession for FakeSession {
 
     async fn select(&mut self, mailbox: &str) -> Result<MailboxStatus, ImapError> {
         self.check_online()?;
-        self.examine(mailbox, None).await
+        let status = self.examine(mailbox, None).await?;
+        Ok(MailboxStatus {
+            permanent_flags: self.server.state().permanent_flags.clone(),
+            ..status
+        })
     }
 
     async fn store_flags(

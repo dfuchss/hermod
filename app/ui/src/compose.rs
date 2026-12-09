@@ -35,12 +35,16 @@ fn ComposeForm(draft: ComposeDraft) -> impl IntoView {
     let body = RwSignal::new(draft.body_markdown.clone());
     let html_alternative = RwSignal::new(draft.html_alternative);
     let attachments = RwSignal::new(draft.attachments.clone());
-    let thread = StoredValue::new((draft.in_reply_to.clone(), draft.references.clone()));
+    let thread = StoredValue::new((
+        draft.in_reply_to.clone(),
+        draft.references.clone(),
+        draft.original,
+    ));
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let (in_reply_to, references) = thread.get_value();
+        let (in_reply_to, references, original) = thread.get_value();
         let outgoing = ComposeDraft {
             account: account.get_untracked(),
             to: to.get_untracked(),
@@ -52,6 +56,7 @@ fn ComposeForm(draft: ComposeDraft) -> impl IntoView {
             in_reply_to,
             references,
             attachments: attachments.get_untracked(),
+            original,
         };
         busy.set(true);
         leptos::task::spawn_local(async move {

@@ -16,6 +16,35 @@ pub struct OutgoingMail {
     pub raw: String,
 }
 
+/// The flag a sent reply (`\\Answered`) or forward (`$Forwarded`) sets on its original.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OriginalMark {
+    pub(crate) message: MessageId,
+    pub(crate) flag: String,
+}
+
+impl OriginalMark {
+    pub(crate) fn new(message: MessageId, kind: hermod_mime::ReplyKind) -> Self {
+        let flag = match kind {
+            hermod_mime::ReplyKind::Reply | hermod_mime::ReplyKind::ReplyAll => "\\Answered",
+            hermod_mime::ReplyKind::Forward => "$Forwarded",
+        };
+        Self {
+            message,
+            flag: flag.to_owned(),
+        }
+    }
+
+    /// Sets the flag locally and queues it like a change by the user; nothing if the original
+    /// is gone meanwhile.
+    pub(crate) fn apply(&self, store: &mut Store) -> Result<(), Error> {
+        match change_flag(store, self.message, &self.flag, true) {
+            Err(Error::Store(hermod_store::Error::UnknownMessage(_))) => Ok(()),
+            other => other.map(drop),
+        }
+    }
+}
+
 /// Which message a queued change is about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct MessageTarget {
@@ -47,9 +76,12 @@ pub(crate) enum Operation {
     Delete {
         target: MessageTarget,
     },
-    /// Submit by SMTP; becomes [`Operation::AppendToSent`] once the server accepted it.
+    /// Submit by SMTP; becomes [`Operation::AppendToSent`] once the server accepted it, and
+    /// then marks the message it answers or forwards.
     Send {
         mail: OutgoingMail,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        original: Option<OriginalMark>,
     },
     AppendToSent {
         mail: OutgoingMail,
@@ -281,6 +313,7 @@ mod tests {
                 recipients: vec!["you@example.org".to_owned()],
                 raw: "Subject: x\r\n\r\ny\r\n".to_owned(),
             },
+            original: None,
         };
         let json = serde_json::to_string(&operation).unwrap();
         assert!(json.starts_with(r#"{"kind":"send""#), "{json}");

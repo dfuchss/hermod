@@ -58,6 +58,18 @@ pub struct MailboxStatus {
     pub vanished: Vec<RangeInclusive<Uid>>,
     /// Messages whose flags changed since the known state (QRESYNC only).
     pub changed: Vec<MessageFlags>,
+    /// The flags a STORE changes for good (`PERMANENTFLAGS`, may hold `\*` for "any keyword");
+    /// None if the server did not say, which means all of them.
+    pub permanent_flags: Option<Flags>,
+}
+
+impl MailboxStatus {
+    /// Whether a STORE of `flag` lasts beyond the session (see [`Self::permanent_flags`]).
+    pub fn keeps_flag(&self, flag: &str) -> bool {
+        self.permanent_flags.as_ref().is_none_or(|permanent| {
+            permanent.contains(flag) || (!flag.starts_with('\\') && permanent.contains("\\*"))
+        })
+    }
 }
 
 /// Result of a flag fetch: the messages, and with QRESYNC the UIDs expunged meanwhile.

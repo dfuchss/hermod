@@ -150,7 +150,7 @@ async fn sends_and_keeps_a_copy_in_sent() {
         html_alternative: true,
         ..hermod_mime::Draft::default()
     };
-    engine.send(&account.id, draft).await.unwrap();
+    engine.send(&account.id, draft, None).await.unwrap();
     engine.sync(&account.id).await.unwrap();
     assert_eq!(engine.pending_operations(&account.id).await.unwrap(), 0);
     let hits = engine.search(&subject, 10).await.unwrap();

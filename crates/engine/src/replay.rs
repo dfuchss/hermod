@@ -10,11 +10,11 @@ use crate::actor::ActorContext;
 use crate::connector::Connector;
 use crate::error::Error;
 use crate::operations::{
-    MailboxRole, MessageTarget, Operation, OutgoingMail, mailbox_named, reported_flags,
-    split_changes,
+    MailboxRole, MessageTarget, Operation, OriginalMark, OutgoingMail, mailbox_named,
+    reported_flags, split_changes,
 };
 use hermod_core::{ModSeq, Uid};
-use hermod_imap::{ChangeDetection, FlagAction, ImapSession, UidSet};
+use hermod_imap::{ChangeDetection, FlagAction, ImapSession, MailboxStatus, UidSet};
 use hermod_protocol::EngineEvent;
 use std::collections::BTreeMap;
 
@@ -23,18 +23,18 @@ use std::collections::BTreeMap;
 /// a message the SMTP server refuses for good is dropped and reported.
 pub(crate) async fn send_outbox<C: Connector>(context: &ActorContext<C>) -> Result<(), Error> {
     let account = context.account.id.clone();
-    let outbox: Vec<(i64, OutgoingMail)> = context
+    let outbox: Vec<(i64, OutgoingMail, Option<OriginalMark>)> = context
         .store
         .run(move |store| store.queued_operations(&account))
         .await?
         .iter()
         .filter_map(|queued| match Operation::parse(queued) {
-            Ok(Operation::Send { mail }) => Some((queued.id, mail)),
+            Ok(Operation::Send { mail, original }) => Some((queued.id, mail, original)),
             _ => None,
         })
         .collect();
-    for (id, mail) in outbox {
-        match send(context, id, &mail).await {
+    for (id, mail, original) in outbox {
+        match send(context, id, &mail, original).await {
             Err(error) if error.is_transient() => return Err(error),
             Err(error) => {
                 context.emit(EngineEvent::OperationFailed {
@@ -156,13 +156,13 @@ async fn give_up<C: Connector>(
         .await
 }
 
-/// Selects the target's mailbox; false if the message is gone there (expunged, or the UIDs
+/// Selects the target's mailbox; None if the message is gone there (expunged, or the UIDs
 /// renumbered), after removing it locally: the server wins over the local change.
 async fn select_existing<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
     target: &MessageTarget,
-) -> Result<bool, Error> {
+) -> Result<Option<MailboxStatus>, Error> {
     let status = session.select(&target.mailbox).await?;
     let renumbered = target
         .uid_validity
@@ -175,7 +175,7 @@ async fn select_existing<C: Connector>(
             .run(move |store| store.remove_message(message))
             .await?;
     }
-    Ok(exists)
+    Ok(exists.then_some(status))
 }
 
 async fn current_flags(
@@ -197,12 +197,18 @@ async fn replay_flags<C: Connector>(
     changes: &BTreeMap<String, bool>,
     unchanged_since: Option<ModSeq>,
 ) -> Result<(), Error> {
-    if !select_existing(session, context, target).await? {
+    let Some(status) = select_existing(session, context, target).await? else {
         return Ok(());
-    }
+    };
+    // A flag the server would not keep (not in PERMANENTFLAGS, e.g. `$Forwarded` without
+    // `\\*`) is not sent; the local flags are refreshed from the server instead.
+    let (kept, not_kept): (BTreeMap<String, bool>, BTreeMap<String, bool>) = changes
+        .clone()
+        .into_iter()
+        .partition(|(flag, _)| status.keeps_flag(flag));
     let detection = session.change_detection();
     let mut condition = conditional_modseq(detection, context, target, unchanged_since).await?;
-    let (set, cleared) = split_changes(changes);
+    let (set, cleared) = split_changes(&kept);
     for (action, flags) in [(FlagAction::Add, set), (FlagAction::Remove, cleared)] {
         if flags.is_empty() {
             continue;
@@ -229,6 +235,9 @@ async fn replay_flags<C: Connector>(
             condition = condition.and(modseq).or(condition);
             record_flags(context, target, flags, modseq).await?;
         }
+    }
+    if !not_kept.is_empty() {
+        refresh_flags(session, context, target).await?;
     }
     Ok(())
 }
@@ -294,7 +303,7 @@ async fn replay_move<C: Connector>(
     target: &MessageTarget,
     destination: &str,
 ) -> Result<(), Error> {
-    if !select_existing(session, context, target).await? {
+    if select_existing(session, context, target).await?.is_none() {
         return Ok(());
     }
     let capabilities = session.capabilities().clone();
@@ -327,7 +336,7 @@ async fn replay_delete<C: Connector>(
     context: &ActorContext<C>,
     target: &MessageTarget,
 ) -> Result<(), Error> {
-    if !select_existing(session, context, target).await? {
+    if select_existing(session, context, target).await?.is_none() {
         return Ok(());
     }
     if mark_deleted(session, target.uid).await? {
@@ -359,12 +368,16 @@ async fn send<C: Connector>(
     context: &ActorContext<C>,
     id: i64,
     mail: &OutgoingMail,
+    original: Option<OriginalMark>,
 ) -> Result<(), Error> {
     context.connector.send_mail(&context.account, mail).await?;
     let next = Operation::AppendToSent { mail: mail.clone() };
     context
         .store
-        .try_run(move |store| next.replace(store, id))
+        .try_run(move |store| {
+            next.replace(store, id)?;
+            original.map_or(Ok(()), |original| original.apply(store))
+        })
         .await?;
     context.emit(EngineEvent::MessageSent {
         account: context.account.id.to_string(),

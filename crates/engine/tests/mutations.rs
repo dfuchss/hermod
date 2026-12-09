@@ -429,7 +429,11 @@ async fn sent_message_is_appended_to_sent_unchanged() {
     let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &[], &SENT).await;
     let mut events = setup.engine.subscribe();
 
-    setup.engine.send(&account_id(), draft("Hi")).await.unwrap();
+    setup
+        .engine
+        .send(&account_id(), draft("Hi"), None)
+        .await
+        .unwrap();
     setup.sync().await;
 
     let sent = setup.server.sent_mail();
@@ -465,7 +469,7 @@ async fn offline_send_waits_in_the_outbox() {
     setup.server.set_offline(true);
     setup
         .engine
-        .send(&account_id(), draft("Later"))
+        .send(&account_id(), draft("Later"), None)
         .await
         .unwrap();
     setup.sync_offline().await;
@@ -486,7 +490,7 @@ async fn mail_is_sent_while_imap_is_down_and_appended_to_sent_later() {
     setup.server.set_imap_offline(true);
     setup
         .engine
-        .send(&account_id(), draft("Now"))
+        .send(&account_id(), draft("Now"), None)
         .await
         .unwrap();
     setup.sync_offline().await;
@@ -507,13 +511,76 @@ async fn mail_is_sent_while_imap_is_down_and_appended_to_sent_later() {
 }
 
 #[tokio::test]
+async fn sent_reply_and_forward_mark_their_original() {
+    for permanent_flags in [None, Some(&["\\Seen", "\\Answered", "\\*"][..])] {
+        let setup = Setup::new(QRESYNC, &["question", "news"], &SENT).await;
+        if let Some(flags) = permanent_flags {
+            setup.server.set_permanent_flags(flags);
+        }
+        let question = setup.inbox_message("question").await;
+        let news = setup.inbox_message("news").await;
+
+        let reply = (question, hermod_mime::ReplyKind::Reply);
+        setup
+            .engine
+            .send(&account_id(), draft("Re: question"), Some(reply))
+            .await
+            .unwrap();
+        let forward = (news, hermod_mime::ReplyKind::Forward);
+        setup
+            .engine
+            .send(&account_id(), draft("Fwd: news"), Some(forward))
+            .await
+            .unwrap();
+        setup.sync().await;
+
+        assert_eq!(
+            setup.server.flags("INBOX", Uid(1)),
+            Some(strings(&["\\Answered"]))
+        );
+        assert_eq!(
+            setup.server.flags("INBOX", Uid(2)),
+            Some(strings(&["$Forwarded"]))
+        );
+        assert_eq!(setup.local_flags(question).await, ["\\Answered"]);
+        assert_eq!(setup.local_flags(news).await, ["$Forwarded"]);
+        assert_eq!(setup.pending().await, 0);
+        setup.engine.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn forward_mark_is_skipped_where_keywords_are_not_kept() {
+    let setup = Setup::new(CONDSTORE, &["news"], &SENT).await;
+    setup
+        .server
+        .set_permanent_flags(&["\\Seen", "\\Answered", "\\Deleted"]);
+    let news = setup.inbox_message("news").await;
+    let forward = (news, hermod_mime::ReplyKind::Forward);
+
+    setup
+        .engine
+        .send(&account_id(), draft("Fwd: news"), Some(forward))
+        .await
+        .unwrap();
+    setup.sync().await;
+
+    assert_eq!(setup.server.sent_mail().len(), 1);
+    assert_eq!(setup.server.flags("INBOX", Uid(1)), Some(Vec::new()));
+    assert_eq!(setup.server.store_commands(), 0);
+    assert_eq!(setup.local_flags(news).await, Vec::<String>::new());
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn refused_message_is_reported_and_dropped() {
     let setup = Setup::new(PLAIN, &[], &SENT).await;
     setup.server.reject_mail(true);
     let mut events = setup.engine.subscribe();
     setup
         .engine
-        .send(&account_id(), draft("Refused"))
+        .send(&account_id(), draft("Refused"), None)
         .await
         .unwrap();
     setup.sync().await;

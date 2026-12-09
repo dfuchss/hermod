@@ -5,7 +5,7 @@ use crate::config::AccountConfig;
 use crate::connector::Connector;
 use crate::dto;
 use crate::error::Error;
-use crate::operations::{self, Operation, OutgoingMail};
+use crate::operations::{self, Operation, OriginalMark, OutgoingMail};
 use crate::store_handle::StoreHandle;
 use hermod_core::{AccountId, MessageId};
 use hermod_mime::{Draft, Mailbox, ReplyKind};
@@ -254,7 +254,14 @@ impl<C: Connector> Engine<C> {
 
     /// Composes the draft and queues it (the outbox): it goes out by SMTP when the account is
     /// online, then the same bytes are appended to Sent. The account's sender is the `From`.
-    pub async fn send(&self, account: &AccountId, mut draft: Draft) -> Result<(), Error> {
+    /// `original` is the message the draft answers or forwards: once sent, it gets
+    /// `\\Answered` (reply) or `$Forwarded` (forward, if the server keeps that keyword).
+    pub async fn send(
+        &self,
+        account: &AccountId,
+        mut draft: Draft,
+        original: Option<(MessageId, ReplyKind)>,
+    ) -> Result<(), Error> {
         let config = self.account(account)?;
         let (Some(sender), Some(_)) = (&config.sender, &config.smtp) else {
             return Err(Error::NotSendingAccount(account.to_string()));
@@ -274,6 +281,7 @@ impl<C: Connector> Engine<C> {
                 recipients: composed.recipients,
                 raw,
             },
+            original: original.map(|(message, kind)| OriginalMark::new(message, kind)),
         };
         let queue_account = account.clone();
         self.store

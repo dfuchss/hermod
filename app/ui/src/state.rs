@@ -230,7 +230,8 @@ impl Ui {
             }
             EngineEvent::MessageSent { account } => {
                 self.notify(NoticeKind::Success, format!("Message sent from {account}"));
-                None
+                // A reply or forward marked its original.
+                Some((account, true))
             }
             _ => None,
         };

@@ -8,8 +8,8 @@ use hermod_engine::{
 };
 use hermod_mime::{Draft, OutgoingAttachment, format_mailboxes, parse_mailboxes};
 use hermod_protocol::{
-    AddedAccount, ComposeDraft, DisplayMessage, MailboxSummary, MessageSummary, NewAccount,
-    ReplyKind,
+    AddedAccount, ComposeDraft, DisplayMessage, DraftOrigin, MailboxSummary, MessageSummary,
+    NewAccount, ReplyKind,
 };
 use std::path::Path;
 
@@ -115,13 +115,9 @@ pub(crate) async fn reply_draft<C: Connector>(
         .await
         .map_err(|error| error.to_string())?
         .account;
-    let kind = match kind {
-        ReplyKind::Reply => hermod_mime::ReplyKind::Reply,
-        ReplyKind::ReplyAll => hermod_mime::ReplyKind::ReplyAll,
-        ReplyKind::Forward => hermod_mime::ReplyKind::Forward,
-    };
+    let original = DraftOrigin { message: id, kind };
     let draft = engine
-        .reply_draft(message, kind)
+        .reply_draft(message, mime_reply_kind(kind))
         .await
         .map_err(|error| error.to_string())?;
     Ok(ComposeDraft {
@@ -135,17 +131,30 @@ pub(crate) async fn reply_draft<C: Connector>(
         in_reply_to: draft.in_reply_to,
         references: draft.references,
         attachments: Vec::new(),
+        original: Some(original),
     })
 }
 
-/// Queues the message for sending (it goes out at once when online).
+fn mime_reply_kind(kind: ReplyKind) -> hermod_mime::ReplyKind {
+    match kind {
+        ReplyKind::Reply => hermod_mime::ReplyKind::Reply,
+        ReplyKind::ReplyAll => hermod_mime::ReplyKind::ReplyAll,
+        ReplyKind::Forward => hermod_mime::ReplyKind::Forward,
+    }
+}
+
+/// Queues the message for sending (it goes out at once when online); a reply or forward marks
+/// its original once sent.
 pub(crate) async fn send<C: Connector>(
     engine: &Engine<C>,
     compose: ComposeDraft,
 ) -> CommandResult<()> {
     let account = account_id(&compose.account)?;
+    let original = compose
+        .original
+        .map(|origin| (MessageId(origin.message), mime_reply_kind(origin.kind)));
     engine
-        .send(&account, draft_of(compose))
+        .send(&account, draft_of(compose), original)
         .await
         .map_err(|error| error.to_string())
 }
@@ -414,6 +423,10 @@ mod tests {
             ["alice@example.org", "carol@example.org"]
         );
         assert!(sent[0].raw.contains("In-Reply-To: <question@example.org>"));
+        assert_eq!(
+            message(&setup.engine, id).await.unwrap().flags,
+            ["\\Answered", "\\Seen"]
+        );
 
         delete_message(&setup.engine, id).await.unwrap();
         assert_eq!(

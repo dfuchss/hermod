@@ -147,6 +147,17 @@ pub struct ComposeDraft {
     /// Message-IDs of the thread, oldest first.
     pub references: Vec<String>,
     pub attachments: Vec<DraftAttachment>,
+    /// The message this draft answers or forwards; it is marked `\\Answered` or `$Forwarded`
+    /// once the mail is sent.
+    #[serde(default)]
+    pub original: Option<DraftOrigin>,
+}
+
+/// The message a reply or forward is based on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftOrigin {
+    pub message: i64,
+    pub kind: ReplyKind,
 }
 
 /// What one mailbox sync changed in the offline store.
