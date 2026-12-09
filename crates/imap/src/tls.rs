@@ -34,5 +34,57 @@ pub(crate) async fn upgrade_to_tls(tcp: TcpStream, host: &str) -> Result<TlsStre
     let server_name = ServerName::try_from(host.to_owned())
         .map_err(|_| ImapError::InvalidServerName(host.to_owned()))?;
     let connector = TlsConnector::from(Arc::new(config));
-    Ok(connector.connect(server_name, tcp).await?)
+    connector
+        .connect(server_name, tcp)
+        .await
+        .map_err(handshake_error)
+}
+
+/// tokio-rustls reports certificate and protocol failures as an `io::Error` wrapping the
+/// rustls error; those are TLS errors (retrying cannot help), not network trouble.
+fn handshake_error(error: std::io::Error) -> ImapError {
+    let tls_failure = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<tokio_rustls::rustls::Error>())
+        .map(ToString::to_string);
+    tls_failure.map_or_else(|| ImapError::Io(error), ImapError::Tls)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+    use tokio_rustls::rustls::{CertificateError, Error as TlsError};
+
+    #[test]
+    fn certificate_failures_are_tls_errors() {
+        let refused = std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            TlsError::InvalidCertificate(CertificateError::UnknownIssuer),
+        );
+        assert!(
+            matches!(handshake_error(refused), ImapError::Tls(reason) if reason.contains("certificate"))
+        );
+        let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        assert!(matches!(handshake_error(reset), ImapError::Io(_)));
+    }
+
+    /// A server answering the handshake with plain text (e.g. STARTTLS on the TLS port).
+    #[tokio::test]
+    async fn non_tls_answer_is_a_tls_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.write_all(b"* OK IMAP server ready\r\n").await;
+            let _ = stream.flush().await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        });
+        let tcp = connect_tcp("127.0.0.1", port).await.unwrap();
+
+        let error = upgrade_to_tls(tcp, "localhost").await.unwrap_err();
+
+        assert!(matches!(error, ImapError::Tls(_)), "{error:?}");
+        server.abort();
+    }
 }

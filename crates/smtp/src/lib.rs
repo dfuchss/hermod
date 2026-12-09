@@ -61,14 +61,37 @@ pub enum SmtpError {
 }
 
 impl SmtpError {
-    /// Whether sending again cannot help (a refused address or a 5xx answer), as opposed to a
-    /// network or server problem that may go away. Refused credentials are not permanent: the
-    /// mail can go once the user typed the right password.
+    /// Whether sending again cannot help (a refused address, a 5xx answer or a failed TLS
+    /// handshake), as opposed to a network or server problem that may go away. Refused
+    /// credentials are not permanent: the mail can go once the user typed the right password.
     pub fn is_permanent(&self) -> bool {
         match self {
             Self::InvalidAddress { .. } | Self::NoRecipients => true,
-            Self::Smtp(error) => error.is_permanent() && !self.refused_credentials(),
+            Self::Smtp(error) => {
+                (error.is_permanent() && !self.refused_credentials()) || self.tls_failed()
+            }
         }
+    }
+
+    /// Whether TLS could not be set up: an untrusted certificate, or no TLS at all. lettre
+    /// reports these as connection errors whose source is the `io::Error` tokio-rustls wraps
+    /// the rustls error in.
+    pub fn tls_failed(&self) -> bool {
+        let Self::Smtp(error) = self else {
+            return false;
+        };
+        let is_rustls = |error: &(dyn std::error::Error + 'static)| {
+            error.is::<tokio_rustls::rustls::Error>()
+                || error
+                    .downcast_ref::<std::io::Error>()
+                    .and_then(std::io::Error::get_ref)
+                    .is_some_and(
+                        <dyn std::error::Error + Send + Sync>::is::<tokio_rustls::rustls::Error>,
+                    )
+        };
+        error.is_tls()
+            || std::iter::successors(std::error::Error::source(error), |source| source.source())
+                .any(is_rustls)
     }
 
     /// Whether the server refused the login (535, RFC 4954).

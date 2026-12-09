@@ -16,10 +16,11 @@ it = []
 [dependencies]
 lettre.workspace = true
 thiserror.workspace = true
+tokio-rustls.workspace = true
 
 [dev-dependencies]
 mailin-embedded.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }
 
 [lints]
 workspace = true

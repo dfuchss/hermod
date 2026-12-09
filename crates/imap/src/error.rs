@@ -5,7 +5,8 @@
 pub enum ImapError {
     #[error("network error: {0}")]
     Io(#[from] std::io::Error),
-    #[error("TLS setup failed: {0}")]
+    /// TLS could not be set up: no trusted certificate, or not TLS at all. Not transient.
+    #[error("TLS failed: {0}")]
     Tls(String),
     #[error("invalid server name {0:?}")]
     InvalidServerName(String),

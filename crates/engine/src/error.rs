@@ -66,6 +66,7 @@ impl Error {
             Self::Imap(error) => !matches!(
                 error,
                 hermod_imap::ImapError::CommandFailed { .. }
+                    | hermod_imap::ImapError::Tls(_)
                     | hermod_imap::ImapError::InvalidFlag(_)
                     | hermod_imap::ImapError::InvalidMailboxName
             ),
@@ -77,5 +78,17 @@ impl Error {
             | Self::ActorStopped(_) => true,
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tls_failures_are_not_retried_silently() {
+        assert!(!Error::Imap(ImapError::Tls("invalid peer certificate".to_owned())).is_transient());
+        let network = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        assert!(Error::Imap(ImapError::Io(network)).is_transient());
     }
 }

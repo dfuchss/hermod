@@ -2394,6 +2394,7 @@ dependencies = [
  "mailin-embedded",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

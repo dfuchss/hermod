@@ -95,6 +95,39 @@ fn start_server() -> (u16, Arc<Mutex<Received>>) {
     (port, received)
 }
 
+/// A server that does not speak TLS on the TLS port: a TLS failure, which retrying cannot fix,
+/// so the mail is reported instead of waiting silently.
+#[tokio::test]
+async fn failed_tls_handshake_is_permanent() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        use tokio::io::AsyncWriteExt;
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let _ = stream.write_all(b"220 localhost ESMTP\r\n").await;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    });
+    let server = SmtpServer {
+        host: "127.0.0.1".to_owned(),
+        port,
+        security: Security::ImplicitTls,
+    };
+    let credentials = SmtpCredentials {
+        username: "ada".to_owned(),
+        password: "secret".to_owned(),
+    };
+    let transport = transport(&server, &credentials).unwrap();
+    let envelope = envelope("ada@example.org", &strings(&["bob@example.com"])).unwrap();
+
+    let error = deliver(&transport, &envelope, b"Subject: x\r\n\r\nx\r\n")
+        .await
+        .unwrap_err();
+
+    assert!(error.tls_failed(), "{error:?}");
+    assert!(error.is_permanent());
+    assert!(!SmtpError::NoRecipients.tls_failed());
+}
+
 /// A refused login (535) asks for the password again and keeps the mail, unlike other 5xx.
 #[tokio::test]
 async fn refused_login_is_not_a_permanent_failure() {
