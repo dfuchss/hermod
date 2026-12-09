@@ -18,7 +18,42 @@ use hermod_imap::{ChangeDetection, FlagAction, ImapSession, UidSet};
 use hermod_protocol::EngineEvent;
 use std::collections::BTreeMap;
 
-/// Replays every queued change of the account; stops at the first transient failure.
+/// Submits the queued outgoing mail by SMTP, independent of IMAP: each sent message becomes
+/// its APPEND to Sent, which waits for [`replay_queue`]. Stops at the first transient failure;
+/// a message the SMTP server refuses for good is dropped and reported.
+pub(crate) async fn send_outbox<C: Connector>(context: &ActorContext<C>) -> Result<(), Error> {
+    let account = context.account.id.clone();
+    let outbox: Vec<(i64, OutgoingMail)> = context
+        .store
+        .run(move |store| store.queued_operations(&account))
+        .await?
+        .iter()
+        .filter_map(|queued| match Operation::parse(queued) {
+            Ok(Operation::Send { mail }) => Some((queued.id, mail)),
+            _ => None,
+        })
+        .collect();
+    for (id, mail) in outbox {
+        match send(context, id, &mail).await {
+            Err(error) if error.is_transient() => return Err(error),
+            Err(error) => {
+                context.emit(EngineEvent::OperationFailed {
+                    account: context.account.id.to_string(),
+                    error: error.to_string(),
+                });
+                context
+                    .store
+                    .run(move |store| store.remove_operation(id))
+                    .await?;
+            }
+            Ok(()) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Replays every queued change of the account but the outgoing mail ([`send_outbox`]); stops
+/// at the first transient failure.
 pub(crate) async fn replay_queue<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
@@ -31,12 +66,13 @@ pub(crate) async fn replay_queue<C: Connector>(
             .run(move |store| store.queued_operations(&queue_account))
             .await?
             .into_iter()
-            .next();
-        let Some(queued) = next else {
+            .map(|queued| (Operation::parse(&queued), queued))
+            .find(|(operation, _)| !matches!(operation, Ok(Operation::Send { .. })));
+        let Some((operation, queued)) = next else {
             return Ok(());
         };
-        let result = match Operation::parse(&queued) {
-            Ok(operation) => replay(session, context, queued.id, &operation).await,
+        let result = match operation {
+            Ok(operation) => replay(session, context, &operation).await,
             Err(error) => Err(error),
         };
         match result {
@@ -56,7 +92,6 @@ pub(crate) async fn replay_queue<C: Connector>(
 async fn replay<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
-    id: i64,
     operation: &Operation,
 ) -> Result<(), Error> {
     match operation {
@@ -70,7 +105,8 @@ async fn replay<C: Connector>(
             destination,
         } => replay_move(session, context, target, destination).await,
         Operation::Delete { target } => replay_delete(session, context, target).await,
-        Operation::Send { mail } => send(context, id, mail).await,
+        // Left to the outbox, which needs no IMAP connection.
+        Operation::Send { .. } => Ok(()),
         Operation::AppendToSent { mail } => append_to_sent(session, context, mail).await,
     }
 }
@@ -318,7 +354,7 @@ async fn mark_deleted(session: &mut impl ImapSession, uid: Uid) -> Result<bool, 
 }
 
 /// Submits the mail, then turns the queued change into the APPEND to Sent, so a failing
-/// APPEND never sends the mail twice.
+/// APPEND never sends the mail twice. Only the actor's own task sends, one mail at a time.
 async fn send<C: Connector>(
     context: &ActorContext<C>,
     id: i64,

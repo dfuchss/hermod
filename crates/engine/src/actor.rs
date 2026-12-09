@@ -174,11 +174,14 @@ impl<C: Connector> AccountActor<C> {
         result
     }
 
-    /// Replays the queued local changes first. A full sync (not `inbox_only`) also forgets
+    /// Sends the outbox (SMTP needs no IMAP connection) and replays the queued local changes
+    /// first. A full sync (not `inbox_only`) also forgets
     /// mailboxes deleted on the server and, if anything left the store, deletes the blobs
     /// nobody references any more.
     async fn sync_mailboxes(&mut self, inbox_only: bool) -> Result<(), Error> {
         let context = &self.context;
+        // A transient SMTP failure leaves the mail queued for the next try; IMAP goes on.
+        let _ = replay::send_outbox(context).await;
         let session = ensure_session(&mut self.session, context).await?;
         replay::replay_queue(session, context).await?;
         let listed = sync::selectable_mailboxes(session).await?;
@@ -208,10 +211,12 @@ impl<C: Connector> AccountActor<C> {
         Ok(())
     }
 
-    /// Replays the queue if connected or connectable; offline the changes stay queued and
-    /// failures of single changes are reported as events, so there is nothing to return.
+    /// Sends the outbox if SMTP is reachable, then replays the queue if IMAP is connected or
+    /// connectable; offline the changes stay queued and failures of single changes are
+    /// reported as events, so there is nothing to return.
     async fn replay(&mut self) {
         let context = &self.context;
+        let _ = replay::send_outbox(context).await;
         let result = match ensure_session(&mut self.session, context).await {
             Ok(session) => replay::replay_queue(session, context).await,
             Err(error) => Err(error),

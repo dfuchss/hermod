@@ -50,10 +50,24 @@ struct ServerState {
     downloaded_messages: usize,
     full_flag_listings: usize,
     store_commands: usize,
-    offline: bool,
+    reachable: Reachable,
     reject_mail: bool,
     refuse_flag_changes: bool,
     sent_mail: Vec<OutgoingMail>,
+}
+
+/// Which side of the server answers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reachable {
+    Both,
+    SmtpOnly,
+    Neither,
+}
+
+impl ServerState {
+    fn imap_reachable(&self) -> bool {
+        self.reachable == Reachable::Both
+    }
 }
 
 struct FakeMailbox {
@@ -119,7 +133,7 @@ impl FakeServer {
                 downloaded_messages: 0,
                 full_flag_listings: 0,
                 store_commands: 0,
-                offline: false,
+                reachable: Reachable::Both,
                 reject_mail: false,
                 refuse_flag_changes: false,
                 sent_mail: Vec::new(),
@@ -145,7 +159,20 @@ impl FakeServer {
 
     /// Offline, connecting and sending fail; changes made meanwhile wait in the op queue.
     pub fn set_offline(&self, offline: bool) {
-        self.state().offline = offline;
+        self.state().reachable = if offline {
+            Reachable::Neither
+        } else {
+            Reachable::Both
+        };
+    }
+
+    /// Takes only the IMAP side offline (connecting fails, open sessions break); SMTP works.
+    pub fn set_imap_offline(&self, offline: bool) {
+        self.state().reachable = if offline {
+            Reachable::SmtpOnly
+        } else {
+            Reachable::Both
+        };
     }
 
     /// Lets the SMTP side refuse every message for good (like a 5xx answer).
@@ -286,7 +313,7 @@ impl Connector for FakeConnector {
     type Session = FakeSession;
 
     async fn connect(&self, _account: &AccountConfig) -> Result<FakeSession, Error> {
-        if self.0.state().offline {
+        if !self.0.state().imap_reachable() {
             return Err(Error::Imap(ImapError::ConnectionClosed));
         }
         Ok(self.0.session())
@@ -298,7 +325,7 @@ impl Connector for FakeConnector {
             reason: "the fake server refused".to_owned(),
             permanent,
         };
-        if state.offline {
+        if state.reachable == Reachable::Neither {
             return Err(failure(false));
         }
         if state.reject_mail {
@@ -334,7 +361,7 @@ impl FakeSession {
 
     /// An open connection breaks when the server goes offline.
     fn check_online(&self) -> Result<(), ImapError> {
-        if self.server.state().offline {
+        if !self.server.state().imap_reachable() {
             return Err(ImapError::ConnectionClosed);
         }
         Ok(())
@@ -585,6 +612,7 @@ impl ImapSession for FakeSession {
         flags: &[String],
         message: &[u8],
     ) -> Result<Option<Uid>, ImapError> {
+        self.check_online()?;
         self.add_to(
             mailbox,
             message.to_vec(),

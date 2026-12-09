@@ -481,6 +481,32 @@ async fn offline_send_waits_in_the_outbox() {
 }
 
 #[tokio::test]
+async fn mail_is_sent_while_imap_is_down_and_appended_to_sent_later() {
+    let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &[], &SENT).await;
+    setup.server.set_imap_offline(true);
+    setup
+        .engine
+        .send(&account_id(), draft("Now"))
+        .await
+        .unwrap();
+    setup.sync_offline().await;
+    setup.sync_offline().await;
+
+    // Sent once at once; only the APPEND to Sent waits.
+    assert_eq!(setup.server.sent_mail().len(), 1);
+    assert_eq!(setup.pending().await, 1);
+    assert_eq!(setup.server.uids("Gesendet"), []);
+
+    setup.server.set_imap_offline(false);
+    setup.sync().await;
+    setup.sync().await;
+    assert_eq!(setup.server.sent_mail().len(), 1);
+    assert_eq!(setup.server.uids("Gesendet"), [Uid(1)]);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn refused_message_is_reported_and_dropped() {
     let setup = Setup::new(PLAIN, &[], &SENT).await;
     setup.server.reject_mail(true);
