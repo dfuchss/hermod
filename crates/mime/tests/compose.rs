@@ -225,7 +225,8 @@ fn bcc_is_only_in_the_envelope() {
     .unwrap();
     let raw = text(&message.bytes);
     assert!(!raw.contains("dave@example.net"), "{raw}");
-    assert!(!raw.to_ascii_lowercase().contains("bcc"), "{raw}");
+    // A header only: the random Message-ID may contain the letters.
+    assert!(!raw.to_ascii_lowercase().contains("\nbcc:"), "{raw}");
     assert!(
         raw.contains("Cc: <carol@example.com>, <BOB@example.com>\r\n"),
         "{raw}"
