@@ -1,0 +1,73 @@
+//! Errors of the gpg layer.
+
+use serde::{Deserialize, Serialize};
+
+/// A recipient or signer gpg refused (`INV_RECP` / `INV_SGNR`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvalidKey {
+    /// gpg's reason code (1 = not found, 4 = revoked, 5 = expired, ...).
+    pub reason: u32,
+    /// The key specification gpg was given.
+    pub spec: String,
+}
+
+impl InvalidKey {
+    pub fn reason_text(&self) -> &'static str {
+        match self.reason {
+            1 => "not found",
+            2 => "ambiguous specification",
+            3 => "wrong key usage",
+            4 => "key revoked",
+            5 => "key expired",
+            9 => "not a secret key",
+            10 => "key not trusted",
+            13 => "key disabled",
+            _ => "unusable key",
+        }
+    }
+}
+
+fn describe(keys: &[InvalidKey]) -> String {
+    keys.iter()
+        .map(|key| format!("{} ({})", key.spec, key.reason_text()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Everything that can go wrong when Hermod calls gpg.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum GpgError {
+    #[error("GnuPG (gpg) was not found")]
+    NotFound,
+    #[error("could not run gpg: {0}")]
+    Launch(String),
+    #[error("gpg did not finish in time and was stopped")]
+    TimedOut,
+    #[error("gpg produced more output than allowed and was stopped")]
+    OutputTooLarge,
+    /// The secret key needs a passphrase, but asking for it was not allowed (or it was cancelled).
+    #[error("a passphrase is needed")]
+    PassphraseNeeded,
+    #[error("not a valid fingerprint: {0}")]
+    InvalidFingerprint(String),
+    #[error("not a valid email address: {0}")]
+    InvalidEmail(String),
+    #[error("no recipients given")]
+    NoRecipients,
+    #[error("invalid recipients: {}", describe(.0))]
+    InvalidRecipients(Vec<InvalidKey>),
+    #[error("invalid signing key: {}", describe(.0))]
+    InvalidSigner(Vec<InvalidKey>),
+    #[error("no secret key to decrypt (encrypted to {})", .0.join(", "))]
+    NoSecretKey(Vec<String>),
+    #[error("the message is not integrity protected or was modified; it was not decrypted")]
+    IntegrityCheckFailed,
+    #[error("the data is not encrypted")]
+    NotEncrypted,
+    #[error("no signature found")]
+    NoSignature,
+    #[error("decryption failed: {0}")]
+    DecryptionFailed(String),
+    #[error("gpg failed: {0}")]
+    Failed(String),
+}

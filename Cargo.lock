@@ -2322,6 +2322,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermod-gpg"
+version = "0.1.0"
+dependencies = [
+ "percent-encoding",
+ "proptest",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "winreg",
+]
+
+[[package]]
 name = "hermod-imap"
 version = "0.1.0"
 dependencies = [
