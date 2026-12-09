@@ -46,15 +46,12 @@ pub struct RecipientResolution {
 }
 
 /// A key `key` can encrypt to `address`: usable, encryption-capable, with a non-revoked user ID
-/// whose email equals the address (case-insensitively).
+/// whose email equals the address (case-insensitively); verified if any such user ID is.
 fn usable_for(key: &Key, address: &str) -> Option<RecipientKey> {
     if key.validity.is_unusable() || !key.can_encrypt {
         return None;
     }
-    let user_id = key.user_id_for(address)?;
-    if user_id.validity.is_unusable() {
-        return None;
-    }
+    let user_id = key.best_user_id_for(address)?;
     Some(RecipientKey {
         fingerprint: Fingerprint::parse(&key.fingerprint).ok()?,
         verified: user_id.validity.is_verified(),
@@ -161,6 +158,18 @@ mod tests {
             no_encryption,
         ];
         assert_eq!(resolve(&keys, &request(None)), Resolution::NoKey);
+    }
+
+    #[test]
+    fn a_revoked_older_user_id_does_not_hide_a_valid_one() {
+        let mut bob = key(OLD, 1, Validity::Full);
+        let mut revoked = bob.user_ids[0].clone();
+        revoked.validity = Validity::Revoked;
+        bob.user_ids.insert(0, revoked);
+        let Resolution::Resolved(best) = resolve(&[bob], &request(None)) else {
+            panic!("not resolved");
+        };
+        assert!(best.verified);
     }
 
     #[test]

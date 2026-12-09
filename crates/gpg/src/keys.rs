@@ -133,11 +133,19 @@ pub struct Key {
 }
 
 impl Key {
-    /// The user ID for `email`, compared case-insensitively.
-    pub fn user_id_for(&self, email: &str) -> Option<&UserId> {
+    /// All user IDs for `email`, compared case-insensitively.
+    pub fn user_ids_for<'key>(&'key self, email: &str) -> impl Iterator<Item = &'key UserId> {
+        let email = email.to_owned();
         self.user_ids
             .iter()
-            .find(|user_id| user_id.email.eq_ignore_ascii_case(email))
+            .filter(move |user_id| user_id.email.eq_ignore_ascii_case(&email))
+    }
+
+    /// The best usable user ID for `email`: not revoked or expired, verified ones first.
+    pub fn best_user_id_for(&self, email: &str) -> Option<&UserId> {
+        self.user_ids_for(email)
+            .filter(|user_id| !user_id.validity.is_unusable())
+            .max_by_key(|user_id| user_id.validity.is_verified())
     }
 }
 
@@ -337,7 +345,7 @@ uid:f::::1796777143::CE9C::Bob only a name::::::::::0:
         );
         assert_eq!(alice.subkeys[0].keygrip.as_deref(), Some("BBBB"));
         assert!(alice.subkeys[0].can_encrypt);
-        assert!(alice.user_id_for("alice@example.ORG").is_some());
+        assert!(alice.best_user_id_for("alice@example.ORG").is_some());
     }
 
     #[test]
@@ -363,6 +371,19 @@ uid:f::::1796777143::CE9C::Bob only a name::::::::::0:
             email_of_user_id("Mallory <m@evil.org> alice@example.org>"),
             None
         );
+    }
+
+    #[test]
+    fn a_revoked_user_id_does_not_hide_a_valid_one_for_the_same_address() {
+        let listing = "\
+pub:f:255:22:AAAA:1:::-:::scESC:::::ed25519:::0:
+fpr:::::::::5116578A7D44604D375E84915AA36DA296B7E534:
+uid:r::::1::01::Old <bob@example.org>::::::::::0:
+uid:f::::2::02::Bob <bob@example.org>::::::::::0:
+";
+        let key = &parse_key_listing(listing)[0];
+        let best = key.best_user_id_for("bob@example.org").unwrap();
+        assert_eq!(best.validity, Validity::Full);
     }
 
     #[test]

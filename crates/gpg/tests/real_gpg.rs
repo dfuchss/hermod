@@ -375,3 +375,22 @@ async fn a_user_id_with_two_addresses_never_counts_for_the_second_one() {
     assert_eq!(resolutions[0].resolution, Resolution::NoKey);
     assert_eq!(backend.list_keys(false).await.unwrap(), Vec::new());
 }
+
+#[tokio::test]
+async fn a_revoked_older_user_id_does_not_make_the_key_unusable() {
+    let Some(home) = TestHome::new() else { return };
+    let bob = home.generate_key(BOB, "");
+    let current_user_id = format!("Bob Current <{BOB}>");
+    home.gpg(&["--quick-add-uid", bob.as_str(), &current_user_id]);
+    home.gpg(&["--quick-revoke-uid", bob.as_str(), &format!("Test <{BOB}>")]);
+    let request = RecipientRequest {
+        address: BOB.into(),
+        pinned: None,
+    };
+    let resolutions = home.backend().resolve_recipients(&[request]).await.unwrap();
+    let Resolution::Resolved(key) = &resolutions[0].resolution else {
+        panic!("not resolved: {resolutions:?}");
+    };
+    assert_eq!(key.fingerprint, bob);
+    assert!(key.verified);
+}

@@ -185,7 +185,7 @@ async fn locate_in_home(runner: &ProcessRunner, email: &str) -> Result<Vec<Exter
     let keys: Vec<Key> = list_keys_with(runner, false, &[])
         .await?
         .into_iter()
-        .filter(|key| key.user_id_for(email).is_some())
+        .filter(|key| key.user_ids_for(email).next().is_some())
         .collect();
     if keys.is_empty() && !output.succeeded() {
         return Err(GpgError::Failed(output.diagnostics()));
