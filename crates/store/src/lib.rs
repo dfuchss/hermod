@@ -45,6 +45,8 @@ pub enum Error {
     UnknownMessage(MessageId),
     #[error("no message with UID {uid} in mailbox {mailbox}")]
     UnknownUid { mailbox: MailboxId, uid: Uid },
+    #[error("no queued change {0}")]
+    UnknownOperation(i64),
 }
 
 /// Envelope fields of a message, as the caller parsed them from the headers.

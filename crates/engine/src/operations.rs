@@ -137,7 +137,7 @@ impl Operation {
             Self::Delete { .. } => "delete",
             Self::Send { .. } => "send",
             Self::AppendToSent { .. } => "append-to-sent",
-            Self::FailedSend { .. } => "failed-send",
+            Self::FailedSend { .. } => FAILED_SEND,
         }
     }
 
@@ -154,7 +154,21 @@ impl Operation {
         store.replace_operation(id, self.kind(), &serde_json::to_string(self)?)?;
         Ok(())
     }
+
+    /// Replaces the queued change `id` only while it is refused mail; false if it is not (any
+    /// more).
+    pub(crate) fn replace_failed_send(&self, store: &Store, id: i64) -> Result<bool, Error> {
+        Ok(store.replace_operation_of_kind(
+            id,
+            FAILED_SEND,
+            self.kind(),
+            &serde_json::to_string(self)?,
+        )?)
+    }
 }
+
+/// The queue `kind` of [`Operation::FailedSend`].
+pub(crate) const FAILED_SEND: &str = "failed-send";
 
 /// The special use Hermod looks for, and the name it falls back to without one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

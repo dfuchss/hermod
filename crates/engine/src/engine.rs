@@ -5,7 +5,7 @@ use crate::config::AccountConfig;
 use crate::connector::Connector;
 use crate::dto;
 use crate::error::Error;
-use crate::operations::{self, Operation, OriginalMark, OutgoingMail};
+use crate::operations::{self, FAILED_SEND, Operation, OriginalMark, OutgoingMail};
 use crate::store_handle::StoreHandle;
 use hermod_core::{AccountId, MessageId};
 use hermod_mime::{Draft, Mailbox, ReplyKind};
@@ -351,18 +351,28 @@ impl<C: Connector> Engine<C> {
     pub async fn retry_failed_mail(&self, id: i64) -> Result<(), Error> {
         let (account, mail, original) = self.failed(id).await?;
         let retry = Operation::Send { mail, original };
-        self.store
-            .try_run(move |store| retry.replace(store, id))
+        // Checked again while replacing: it may have been discarded (or retried) meanwhile.
+        let replaced = self
+            .store
+            .try_run(move |store| retry.replace_failed_send(store, id))
             .await?;
+        if !replaced {
+            return Err(Error::UnknownFailedMail(id));
+        }
         self.replay_soon(&account).await
     }
 
     /// Drops refused mail for good (after the user edited and sent it again, or gave up).
     pub async fn discard_failed_mail(&self, id: i64) -> Result<(), Error> {
-        self.failed(id).await?;
-        self.store
-            .run(move |store| store.remove_operation(id))
-            .await
+        let removed = self
+            .store
+            .run(move |store| store.remove_operation_of_kind(id, FAILED_SEND))
+            .await?;
+        if removed {
+            Ok(())
+        } else {
+            Err(Error::UnknownFailedMail(id))
+        }
     }
 
     /// The draft refused mail was built from, to edit and send it again: its account, the

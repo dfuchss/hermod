@@ -856,6 +856,40 @@ async fn refused_message_is_kept_to_retry_edit_or_discard() {
     setup.engine.shutdown().await;
 }
 
+/// Retry and Discard of one refused mail (two clicks, two windows): whichever comes second
+/// finds it no longer refused and changes nothing.
+#[tokio::test]
+async fn retried_mail_cannot_be_discarded_nor_retried_after_discarding() {
+    let setup = Setup::new(PLAIN, &[], &SENT).await;
+    setup.server.reject_mail(true);
+    setup
+        .engine
+        .send(&account_id(), draft("Refused"), None)
+        .await
+        .unwrap();
+    setup.sync().await;
+    let id = setup.engine.failed_mail().await.unwrap()[0].id;
+
+    setup.server.set_offline(true);
+    setup.engine.retry_failed_mail(id).await.unwrap();
+    assert!(matches!(
+        setup.engine.discard_failed_mail(id).await,
+        Err(hermod_engine::Error::UnknownFailedMail(_))
+    ));
+    assert_eq!(setup.pending().await, 1);
+
+    setup.server.set_offline(false);
+    setup.sync().await;
+    assert_eq!(setup.engine.failed_mail().await.unwrap().len(), 1);
+    setup.engine.discard_failed_mail(id).await.unwrap();
+    assert!(matches!(
+        setup.engine.retry_failed_mail(id).await,
+        Err(hermod_engine::Error::UnknownFailedMail(_))
+    ));
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
 #[tokio::test]
 async fn invalid_address_is_refused_before_queueing() {
     let setup = Setup::new(PLAIN, &[], &SENT).await;

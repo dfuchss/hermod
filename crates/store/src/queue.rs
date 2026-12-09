@@ -47,13 +47,32 @@ impl Store {
         Ok(operations)
     }
 
-    /// Replaces a queued change in place, keeping its position (e.g. after merging into it).
+    /// Replaces a queued change in place, keeping its position (e.g. after merging into it);
+    /// fails if it is gone (replayed or dropped meanwhile).
     pub fn replace_operation(&self, id: i64, kind: &str, payload: &str) -> Result<(), Error> {
-        self.connection.execute(
+        let updated = self.connection.execute(
             "UPDATE op_queue SET kind = ?2, payload = ?3 WHERE id = ?1",
             params![id, kind, payload],
         )?;
+        if updated == 0 {
+            return Err(Error::UnknownOperation(id));
+        }
         Ok(())
+    }
+
+    /// Like [`Self::replace_operation`], but only while the change is still of `current_kind`
+    /// (checked and replaced in one statement); false if it is not.
+    pub fn replace_operation_of_kind(
+        &self,
+        id: i64,
+        current_kind: &str,
+        kind: &str,
+        payload: &str,
+    ) -> Result<bool, Error> {
+        Ok(self.connection.execute(
+            "UPDATE op_queue SET kind = ?3, payload = ?4 WHERE id = ?1 AND kind = ?2",
+            params![id, current_kind, kind, payload],
+        )? == 1)
     }
 
     /// Removes a change that is done (or dropped).
@@ -61,6 +80,15 @@ impl Store {
         self.connection
             .execute("DELETE FROM op_queue WHERE id = ?1", [id])?;
         Ok(())
+    }
+
+    /// Removes the change only while it is of `kind` (checked and removed in one statement);
+    /// false if it is not, or gone.
+    pub fn remove_operation_of_kind(&self, id: i64, kind: &str) -> Result<bool, Error> {
+        Ok(self.connection.execute(
+            "DELETE FROM op_queue WHERE id = ?1 AND kind = ?2",
+            params![id, kind],
+        )? == 1)
     }
 
     /// How many changes of the account wait for the server.
@@ -76,6 +104,32 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changes_of_another_kind_are_neither_replaced_nor_removed() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let account = AccountId::new("work").unwrap();
+        store.upsert_account(&account).unwrap();
+        let id = store.enqueue_operation(&account, "send", "{}").unwrap();
+
+        assert!(!store.remove_operation_of_kind(id, "failed-send").unwrap());
+        assert!(
+            !store
+                .replace_operation_of_kind(id, "failed-send", "send", "[]")
+                .unwrap()
+        );
+        assert_eq!(store.queued_operations(&account).unwrap()[0].payload, "{}");
+
+        assert!(
+            store
+                .replace_operation_of_kind(id, "send", "failed-send", "[]")
+                .unwrap()
+        );
+        assert!(store.remove_operation_of_kind(id, "failed-send").unwrap());
+        assert!(!store.remove_operation_of_kind(id, "failed-send").unwrap());
+        assert_eq!(store.count_operations(&account).unwrap(), 0);
+    }
 
     #[test]
     fn operations_queue_in_order_and_are_replaced_in_place() {
@@ -99,6 +153,10 @@ mod tests {
 
         store.remove_operation(first).unwrap();
         assert_eq!(store.count_operations(&account).unwrap(), 1);
+        assert!(matches!(
+            store.replace_operation(first, "flags", "{}"),
+            Err(Error::UnknownOperation(id)) if id == first
+        ));
         assert!(
             store
                 .enqueue_operation(&account, "bad", "not json")
