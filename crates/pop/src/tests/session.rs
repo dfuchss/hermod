@@ -287,3 +287,23 @@ mod cancellation {
         Ok(())
     }
 }
+
+/// A session whose server sent the greeting followed by `replies`, then goes silent.
+async fn scripted(replies: &[u8]) -> PopSession {
+    use tokio::io::AsyncWriteExt;
+    let (client, mut server) = tokio::io::duplex(64 * 1024);
+    let wire = [b"+OK hi\r\n", replies].concat();
+    tokio::spawn(async move {
+        let _ = server.write_all(&wire).await;
+        std::future::pending::<()>().await;
+    });
+    PopSession::new(client, PATIENCE).await.expect("greeting")
+}
+
+#[tokio::test]
+async fn listing_size_limits_apply_before_the_login() {
+    let mut capa = b"+OK\r\n".to_vec();
+    capa.extend(std::iter::repeat_n(*b"CAPABILITY\r\n", 100_000).flatten());
+    let error = scripted(&capa).await.capa().await.expect_err("too large");
+    assert!(matches!(error, PopError::ResponseTooLarge));
+}

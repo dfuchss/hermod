@@ -12,10 +12,14 @@ use tokio::time::timeout;
 /// flowing; TCP keepalive notices a dead peer sooner (see `tls::connect_tcp`).
 pub const DEFAULT_INACTIVITY_TIMEOUT: Duration = Duration::from_mins(5);
 
-/// Longest status line (or `CAPA`/`LIST`/`UIDL` listing line) accepted.
+/// Longest status line accepted.
 const MAX_STATUS_LINE: usize = 8 * 1024;
-/// Largest multi-line response accepted (a message or a listing).
-const MAX_RESPONSE: usize = 512 * 1024 * 1024;
+/// Largest `CAPA` listing accepted (it arrives before the login).
+const MAX_CAPA: usize = 1024 * 1024;
+/// Largest `LIST` or `UIDL` listing accepted.
+const MAX_LISTING: usize = 64 * 1024 * 1024;
+/// Largest message accepted by `RETR` and `TOP`.
+const MAX_MESSAGE: usize = 256 * 1024 * 1024;
 
 /// Anything a POP3 session can run over: TCP, TLS, or an in-memory pipe in tests.
 pub trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -164,7 +168,7 @@ impl PopSession {
 
     /// `CAPA`.
     pub async fn capa(&mut self) -> Result<Capabilities> {
-        let (_, body) = self.exchange_multiline("CAPA", "CAPA").await?;
+        let (_, body) = self.exchange_multiline("CAPA", "CAPA", MAX_CAPA).await?;
         Ok(Capabilities(lines(&body)))
     }
 
@@ -180,20 +184,20 @@ impl PopSession {
 
     /// `LIST`: `(message number, size in octets)` of every message.
     pub async fn list(&mut self) -> Result<Vec<(u32, u64)>> {
-        let (_, body) = self.exchange_multiline("LIST", "LIST").await?;
+        let (_, body) = self.exchange_multiline("LIST", "LIST", MAX_LISTING).await?;
         scan_listing(&body)
     }
 
     /// `UIDL`: `(message number, unique id)` of every message.
     pub async fn uidl(&mut self) -> Result<Vec<(u32, String)>> {
-        let (_, body) = self.exchange_multiline("UIDL", "UIDL").await?;
+        let (_, body) = self.exchange_multiline("UIDL", "UIDL", MAX_LISTING).await?;
         scan_listing(&body)
     }
 
     /// `RETR`: the raw message, dot-unstuffed, each line ending as the server sent it.
     pub async fn retr(&mut self, message: u32) -> Result<Vec<u8>> {
         let (_, body) = self
-            .exchange_multiline("RETR", &format!("RETR {message}"))
+            .exchange_multiline("RETR", &format!("RETR {message}"), MAX_MESSAGE)
             .await?;
         Ok(body)
     }
@@ -201,7 +205,7 @@ impl PopSession {
     /// `TOP`: the headers and the first `lines` body lines of a message.
     pub async fn top(&mut self, message: u32, lines: u32) -> Result<Vec<u8>> {
         let (_, body) = self
-            .exchange_multiline("TOP", &format!("TOP {message} {lines}"))
+            .exchange_multiline("TOP", &format!("TOP {message} {lines}"), MAX_MESSAGE)
             .await?;
         Ok(body)
     }
@@ -233,10 +237,11 @@ impl PopSession {
         &mut self,
         command: &'static str,
         line: &str,
+        limit: usize,
     ) -> Result<(String, Vec<u8>)> {
         self.ensure_usable()?;
         self.broken = true;
-        let result = self.send_and_read_multiline(command, line).await;
+        let result = self.send_and_read_multiline(command, line, limit).await;
         self.track(result)
     }
 
@@ -254,10 +259,11 @@ impl PopSession {
         &mut self,
         command: &'static str,
         line: &str,
+        limit: usize,
     ) -> Result<(String, Vec<u8>)> {
         self.send(line).await?;
         let status = self.read_status(command, false).await?;
-        let body = self.read_multiline().await?;
+        let body = self.read_multiline(limit).await?;
         Ok((status, body))
     }
 
@@ -309,11 +315,11 @@ impl PopSession {
 
     /// Reads a dot-terminated body, undoing the byte stuffing; the terminator is dropped and
     /// every other line keeps its line ending, so a message arrives byte for byte.
-    async fn read_multiline(&mut self) -> Result<Vec<u8>> {
+    async fn read_multiline(&mut self, limit: usize) -> Result<Vec<u8>> {
         let mut body = Vec::new();
         loop {
             let start = body.len();
-            self.read_line(&mut body, MAX_RESPONSE).await?;
+            self.read_line(&mut body, limit).await?;
             let line = &body[start..];
             if line == b".\r\n" || line == b".\n" {
                 body.truncate(start);
