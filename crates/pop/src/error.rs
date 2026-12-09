@@ -76,6 +76,22 @@ impl PopError {
         )
     }
 
+    /// Replaces the server's text, which could echo the password it was just sent.
+    pub(crate) fn withhold_text(self) -> Self {
+        const WITHHELD: &str = "(server text withheld)";
+        match self {
+            Self::AuthenticationFailed(_) => Self::AuthenticationFailed(WITHHELD.to_owned()),
+            Self::MailboxInUse(_) => Self::MailboxInUse(WITHHELD.to_owned()),
+            Self::Temporary(_) => Self::Temporary(WITHHELD.to_owned()),
+            Self::Refused { command, .. } => Self::Refused {
+                command,
+                reason: WITHHELD.to_owned(),
+            },
+            Self::UnexpectedResponse(_) => Self::UnexpectedResponse(WITHHELD.to_owned()),
+            other => other,
+        }
+    }
+
     /// A login refusal without a response code is a refused password, except for the phrases
     /// servers that predate RFC 3206 use for a locked or busy mailbox ("Unable to lock
     /// maildrop", "try again later").

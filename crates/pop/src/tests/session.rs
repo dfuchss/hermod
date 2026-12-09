@@ -337,3 +337,19 @@ async fn codeless_lock_and_retry_phrases_on_pass_are_not_refused_passwords() {
         assert_eq!(matches!(error, PopError::MailboxInUse(_)), in_use, "{text}");
     }
 }
+
+#[tokio::test]
+async fn server_text_echoing_the_password_is_not_copied_into_errors() {
+    for reply in [
+        "-ERR bad password hunter2",
+        "-ERR [SYS/PERM] hunter2",
+        "hunter2 garbage",
+    ] {
+        let mut session = scripted(format!("+OK\r\n{reply}\r\n").as_bytes()).await;
+        let error = session
+            .login(&credentials("hunter2"))
+            .await
+            .expect_err("refused");
+        assert!(!format!("{error} {error:?}").contains("hunter2"), "{reply}");
+    }
+}

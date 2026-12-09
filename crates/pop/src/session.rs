@@ -304,13 +304,21 @@ impl PopSession {
         let line = String::from_utf8_lossy(&raw);
         let line = line.trim_end_matches(['\r', '\n']);
         let (word, text) = line.split_once(' ').unwrap_or((line, ""));
-        if word.eq_ignore_ascii_case("+OK") {
+        let outcome = if word.eq_ignore_ascii_case("+OK") {
             Ok(text.trim().to_owned())
         } else if word.eq_ignore_ascii_case("-ERR") {
             Err(PopError::from_err_line(command, text.trim(), auth))
         } else {
             Err(PopError::UnexpectedResponse(line.to_owned()))
-        }
+        };
+        // The answer to PASS may echo the password.
+        outcome.map_err(|error| {
+            if command == "PASS" {
+                error.withhold_text()
+            } else {
+                error
+            }
+        })
     }
 
     /// Reads a dot-terminated body, undoing the byte stuffing; the terminator is dropped and
