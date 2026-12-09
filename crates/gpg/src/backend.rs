@@ -30,6 +30,9 @@ pub struct DetachedSignature {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncryptRequest {
     pub recipients: Vec<Fingerprint>,
+    /// Recipients whose key IDs are left out of the message (`--hidden-recipient`, key ID 0),
+    /// for Bcc: other recipients cannot see who they are, only that someone else can read it.
+    pub hidden_recipients: Vec<Fingerprint>,
     /// The sender's own key, so the sent copy stays readable.
     pub encrypt_to_self: Fingerprint,
     /// Also sign with this key (sign+encrypt).

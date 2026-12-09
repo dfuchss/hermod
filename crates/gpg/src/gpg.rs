@@ -293,7 +293,7 @@ impl CryptoBackend for GpgBackend {
     }
 
     async fn encrypt(&self, data: &[u8], request: &EncryptRequest) -> Result<Vec<u8>, GpgError> {
-        if request.recipients.is_empty() {
+        if request.recipients.is_empty() && request.hidden_recipients.is_empty() {
             return Err(GpgError::NoRecipients);
         }
         // The fingerprints were vetted by `resolve_recipients` (usable, encryption-capable,
@@ -308,6 +308,9 @@ impl CryptoBackend for GpgBackend {
         ]);
         for recipient in request.recipients.iter().chain([&request.encrypt_to_self]) {
             encrypt.extend(arguments(&["--recipient", recipient.as_str()]));
+        }
+        for recipient in &request.hidden_recipients {
+            encrypt.extend(arguments(&["--hidden-recipient", recipient.as_str()]));
         }
         if let Some(signer) = &request.signer {
             encrypt.extend(arguments(&["--sign", "--local-user", signer.as_str()]));

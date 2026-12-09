@@ -125,6 +125,7 @@ fn encrypt_request(
 ) -> EncryptRequest {
     EncryptRequest {
         recipients: vec![recipient.clone()],
+        hidden_recipients: Vec::new(),
         encrypt_to_self: own.clone(),
         signer: signer.cloned(),
         prompt: PassphrasePrompt::Never,
@@ -481,4 +482,50 @@ async fn an_export_for_an_address_keeps_only_its_user_ids() {
         .map(|user_id| user_id.email.as_str())
         .collect();
     assert_eq!(emails, [BOB]);
+}
+
+#[tokio::test]
+async fn hidden_recipients_get_no_key_id_but_can_decrypt() {
+    let Some(home) = TestHome::new() else { return };
+    let alice = home.generate_key(ALICE, "");
+    let bob = home.generate_key(BOB, "");
+    let carol = home.generate_key("carol@example.org", "");
+    let backend = home.backend();
+    let mut request = encrypt_request(&bob, &alice, None);
+    request.hidden_recipients = vec![carol.clone()];
+    let ciphertext = backend.encrypt(MESSAGE, &request).await.unwrap();
+
+    let decrypted = backend
+        .decrypt(&ciphertext, PassphrasePrompt::Never)
+        .await
+        .unwrap();
+    assert_eq!(decrypted.plaintext, MESSAGE);
+    // Bob and Alice are named by their key IDs, Carol (Bcc) only by the wildcard key ID.
+    assert_eq!(decrypted.encrypted_to.len(), 3);
+    assert!(
+        decrypted
+            .encrypted_to
+            .contains(&"0000000000000000".to_owned())
+    );
+    let carol_listing =
+        String::from_utf8(home.gpg(&["--with-colons", "--list-keys", carol.as_str()])).unwrap();
+    for subkey_id in carol_listing
+        .lines()
+        .filter(|line| line.starts_with("sub:"))
+        .filter_map(|line| line.split(':').nth(4))
+    {
+        assert!(
+            !decrypted.encrypted_to.iter().any(|id| id == subkey_id),
+            "Carol's key ID leaked"
+        );
+    }
+
+    // Carol can still decrypt: only her secret key is left in the keyring.
+    home.gpg(&["--yes", "--delete-secret-keys", alice.as_str()]);
+    home.gpg(&["--yes", "--delete-secret-keys", bob.as_str()]);
+    let for_carol = backend
+        .decrypt(&ciphertext, PassphrasePrompt::Never)
+        .await
+        .unwrap();
+    assert_eq!(for_carol.plaintext, MESSAGE);
 }
