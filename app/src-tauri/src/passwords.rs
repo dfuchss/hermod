@@ -30,9 +30,12 @@ impl SessionPasswords {
 
     /// Keeps `password` for this session.
     pub(crate) fn remember(&self, account: AccountId, password: String) {
+        // Held throughout (like in `rejected`), so a refusal of the old password cannot fall
+        // between clearing the refusal and storing the new one.
+        let mut typed = lock(&self.typed);
         lock(&self.missing).remove(&account);
         lock(&self.rejected).remove(&account);
-        lock(&self.typed).insert(account, password);
+        typed.insert(account, password);
     }
 
     /// Records that the account waits for the user; tells the UI once (not on every retry).
@@ -74,9 +77,18 @@ impl PasswordSource for SessionPasswords {
         })
     }
 
-    fn rejected(&self, account: &AccountId) {
-        lock(&self.typed).remove(account);
+    fn rejected(&self, account: &AccountId, password: &str) {
+        let mut typed = lock(&self.typed);
+        // Typed anew while the refused login was under way: the new one is tried next.
+        if typed
+            .get(account)
+            .is_some_and(|current| current != password)
+        {
+            return;
+        }
+        typed.remove(account);
         lock(&self.rejected).insert(account.clone());
+        drop(typed);
         self.ask_for(account);
     }
 }
@@ -139,7 +151,7 @@ mod tests {
         });
         assert_eq!(passwords.password(&account).unwrap(), "stale");
 
-        passwords.rejected(&account);
+        passwords.rejected(&account, "stale");
 
         // Neither the keyring's password nor any other is handed out: no login is tried.
         assert!(passwords.password(&account).is_err());
@@ -150,5 +162,23 @@ mod tests {
         passwords.remember(account.clone(), "fresh".to_owned());
         assert_eq!(passwords.password(&account).unwrap(), "fresh");
         assert_eq!(passwords.missing(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn refusal_of_an_older_password_keeps_the_one_typed_since() {
+        use_mock_keyring();
+        let account = AccountId::new("retyped").unwrap();
+        let passwords = SessionPasswords::new(|_| {});
+        passwords.remember(account.clone(), "old".to_owned());
+        assert_eq!(passwords.password(&account).unwrap(), "old");
+
+        // The login with "old" is refused only after the user typed "new".
+        passwords.remember(account.clone(), "new".to_owned());
+        passwords.rejected(&account, "old");
+
+        assert_eq!(passwords.password(&account).unwrap(), "new");
+        assert_eq!(passwords.missing(), Vec::<String>::new());
+        passwords.rejected(&account, "new");
+        assert!(passwords.password(&account).is_err());
     }
 }

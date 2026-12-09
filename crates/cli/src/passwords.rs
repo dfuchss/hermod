@@ -43,11 +43,15 @@ impl PasswordSource for KeyringOrPrompt {
         Ok(password)
     }
 
-    fn rejected(&self, account: &AccountId) {
-        self.known
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(account);
+    fn rejected(&self, account: &AccountId, password: &str) {
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        if known
+            .get(account)
+            .is_some_and(|current| current != password)
+        {
+            return;
+        }
+        known.remove(account);
         self.refused
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

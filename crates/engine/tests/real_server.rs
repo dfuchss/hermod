@@ -26,7 +26,7 @@ impl PasswordSource for EnvironmentPassword {
         Ok(required("HERMOD_IT_IMAP_PASSWORD"))
     }
 
-    fn rejected(&self, _account: &AccountId) {}
+    fn rejected(&self, _account: &AccountId, _password: &str) {}
 }
 
 fn account() -> AccountConfig {

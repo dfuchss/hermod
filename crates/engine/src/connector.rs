@@ -29,9 +29,10 @@ pub trait Connector: Send + Sync + 'static {
 pub trait PasswordSource: Send + Sync + 'static {
     fn password(&self, account: &AccountId) -> Result<String, Error>;
 
-    /// The server refused the password [`Self::password`] gave: it must not be tried again
-    /// (repeated failed logins can lock the account) until the user provides a new one.
-    fn rejected(&self, account: &AccountId);
+    /// The server refused `password`, which [`Self::password`] gave: it must not be tried again
+    /// (repeated failed logins can lock the account) until the user provides a new one. A
+    /// source that has another password by now (typed while the login was under way) keeps it.
+    fn rejected(&self, account: &AccountId, password: &str);
 }
 
 /// Connects to real servers over TLS (with the IMAP crate's connect timeout).
@@ -69,7 +70,7 @@ impl Connector for TlsConnector {
         };
         match hermod_imap::connect(&account.imap.address(), &credentials).await {
             Err(error @ hermod_imap::ImapError::Login(_)) => {
-                self.passwords.rejected(&account.id);
+                self.passwords.rejected(&account.id, &credentials.password);
                 Err(error.into())
             }
             result => Ok(result?),
@@ -96,7 +97,7 @@ impl Connector for TlsConnector {
         .map_err(|error| {
             // The mail waits (a transient failure) until a new password is typed.
             if error.refused_credentials() {
-                self.passwords.rejected(&account.id);
+                self.passwords.rejected(&account.id, &credentials.password);
             }
             Error::Smtp {
                 reason: error.to_string(),
