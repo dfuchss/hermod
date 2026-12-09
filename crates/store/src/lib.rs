@@ -34,6 +34,9 @@ pub enum Error {
     },
     #[error("schema migration failed: {0}")]
     Migration(#[from] rusqlite_migration::Error),
+    /// Another process (a second app window, the CLI) has the store open.
+    #[error("the mail store in {0} is in use by another Hermod process; close it first")]
+    InUse(PathBuf),
     #[error("invalid blob hash {0:?}")]
     InvalidBlobHash(String),
     /// The blob is gone or damaged (it is not synced to disk); fetch the message again.
@@ -141,6 +144,30 @@ pub struct MessageState {
 pub struct Store {
     connection: Connection,
     blobs: BlobStore,
+    /// Held while the store is open: one process at a time works on it (two would replay the
+    /// same queued changes twice).
+    _lock: std::fs::File,
+}
+
+/// Takes the exclusive lock on `data_dir` (std's advisory file lock: flock on Unix,
+/// `LockFileEx` on Windows; released by the OS when the process ends, even on a crash).
+fn lock_data_dir(data_dir: &Path) -> Result<std::fs::File, Error> {
+    let io_error = |source| Error::Io {
+        path: data_dir.to_owned(),
+        source,
+    };
+    std::fs::create_dir_all(data_dir).map_err(io_error)?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data_dir.join("hermod.lock"))
+        .map_err(io_error)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(std::fs::TryLockError::WouldBlock) => Err(Error::InUse(data_dir.to_owned())),
+        Err(std::fs::TryLockError::Error(source)) => Err(io_error(source)),
+    }
 }
 
 const SUMMARY_COLUMNS: &str = "id, uid, flags, internal_date, size, subject, from_header, \
@@ -149,6 +176,7 @@ const SUMMARY_COLUMNS: &str = "id, uid, flags, internal_date, size, subject, fro
 impl Store {
     /// Opens the store in `data_dir` (created if missing) and migrates its schema.
     pub fn open(data_dir: &Path) -> Result<Self, Error> {
+        let lock = lock_data_dir(data_dir)?;
         let blobs = BlobStore::open(data_dir.join("blobs"))?;
         let mut connection = Connection::open(data_dir.join("index.sqlite"))?;
         connection.busy_timeout(Duration::from_secs(5))?;
@@ -157,7 +185,11 @@ impl Store {
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
         migrations::migrations().to_latest(&mut connection)?;
-        Ok(Self { connection, blobs })
+        Ok(Self {
+            connection,
+            blobs,
+            _lock: lock,
+        })
     }
 
     pub fn upsert_account(&self, account: &AccountId) -> Result<(), Error> {

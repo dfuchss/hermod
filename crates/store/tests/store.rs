@@ -509,3 +509,18 @@ fn ids_are_never_reused() {
     store.remove_operation(queued).unwrap();
     assert!(store.enqueue_operation(&account, "flags", "{}").unwrap() > queued);
 }
+
+#[test]
+fn a_second_process_cannot_open_the_store() {
+    let data_dir = TempDir::new().expect("temp dir");
+    let store = Store::open(data_dir.path()).expect("open");
+
+    // flock is per open file, so a second open in this process stands in for another process.
+    assert!(matches!(
+        Store::open(data_dir.path()),
+        Err(hermod_store::Error::InUse(path)) if path == data_dir.path()
+    ));
+
+    drop(store);
+    assert!(Store::open(data_dir.path()).is_ok());
+}
