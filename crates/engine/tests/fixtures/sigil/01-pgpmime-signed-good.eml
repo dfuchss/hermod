@@ -1,0 +1,31 @@
+From: Sigil Test Sender <sigil-test-sender@example.invalid>
+To: Interop Owner <owner@example.invalid>
+Subject: [Sigil test] PGP/MIME signed (good)
+Date: Thu, 10 Dec 2026 00:50:35 +0100
+Message-ID: <4F1B0C99-AEDA-4FF8-ABD5-212454FE8F1C@sigil.example.invalid>
+MIME-Version: 1.0
+Content-Type: multipart/signed; micalg=pgp-sha256; protocol="application/pgp-signature"; boundary="sigil-signed"
+
+This is an OpenPGP/MIME signed message (RFC 4880 and 3156)
+--sigil-signed
+Content-Type: text/plain; charset=us-ascii
+Content-Transfer-Encoding: 7bit
+
+This message is signed with PGP/MIME by the Sigil throwaway test key.
+Expected: a valid signature (after importing sigil-test-sender.asc), shown as unverified key.
+
+--sigil-signed
+Content-Type: application/pgp-signature; name="signature.asc"
+Content-Description: OpenPGP digital signature
+Content-Disposition: attachment; filename="signature.asc"
+
+-----BEGIN PGP SIGNATURE-----
+
+iJEEABYIADkWIQQBt3rHUGg2nSro/dVQs2yCUQKm5QUCaxnpSxsUgAAAAAAEAA5t
+YW51MiwyLjUrMS4xMiwwLDMACgkQULNsglECpuVnkwD+P5mchBmOSq4elkaLOETb
+ZeDslex7GEFdMc1+LCjDf8wA/jGueMTY6s0wX6Ve/9yEAgpbhgES5+re/9p2h00J
+9AEK
+=Fci0
+-----END PGP SIGNATURE-----
+
+--sigil-signed--

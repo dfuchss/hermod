@@ -1,0 +1,33 @@
+From: Sigil Test Sender <sigil-test-sender@example.invalid>
+To: Interop Owner <owner@example.invalid>
+Subject: [Sigil test] PGP/MIME encrypted, tampered ciphertext
+Date: Thu, 10 Dec 2026 00:50:35 +0100
+Message-ID: <CAD30B2B-0134-456A-A0CA-6BAC653E2304@sigil.example.invalid>
+MIME-Version: 1.0
+Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="sigil-encrypted"
+
+This is an OpenPGP/MIME encrypted message (RFC 4880 and 3156)
+--sigil-encrypted
+Content-Type: application/pgp-encrypted
+Content-Description: PGP/MIME version identification
+
+Version: 1
+
+--sigil-encrypted
+Content-Type: application/octet-stream; name="encrypted.asc"
+Content-Description: OpenPGP encrypted message
+Content-Disposition: inline; filename="encrypted.asc"
+
+-----BEGIN PGP MESSAGE-----
+
+hF4DfPDb6naRac4SAQdAXqwyuQO2qmCEigKBqtaUYjj11KJ/AHratMGPk2MwlUcw
+UTRYZeRYle5/eLfaHFqGv6r3n/ZliY6E1m7j1at93P8rdA9ivtEE1dJOph/P0zlE
+1MASAQkCEJkyd4f9IjWxAoArfYRS3oFa+ylr6sKY+32umAziT6BHhQzt5mI27EuM
+nhKswOkKG7E07+1Uwjsz+SRzodINjEQdWfP/a6ZKUfqzzp8ZNwe7Br32AEsiJYRh
+9xkHusn5h6isOhJx1gd4omkiIhP4qAiAVQgz/nT1IKWVA4fFBT59Gek7Ne0ofpe5
+0GYamAS7KRZEm+tFlrY4hs6Ye1hPkp+LQPwXo8zWE5UzkiGknVoyIx3hRr85+aJl
+Kx/69U3lVaRH8v1ZtFOtHWi4tT7n
+=XMaz
+-----END PGP MESSAGE-----
+
+--sigil-encrypted--

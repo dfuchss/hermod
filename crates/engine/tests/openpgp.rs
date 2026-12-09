@@ -581,3 +581,73 @@ async fn a_message_without_integrity_protection_shows_no_plaintext() {
     assert_eq!(shown.attachments.len(), 0);
     setup.engine.shutdown().await;
 }
+
+/// Sigil's throwaway sender key (`tests/fixtures/sigil`).
+const SIGIL_SENDER: &str = "01B77AC75068369D2AE8FDD550B36C825102A6E5";
+
+/// The mails Sigil's `make-test-mails.sh` writes (gpg CLI output wrapped by hand, as
+/// Enigmail-era clients do), made with throwaway keys: the owner's secret key is a fixture too.
+#[tokio::test]
+async fn sigil_test_mails_get_the_expected_verdicts() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sigil");
+    let fixture = |name: &str| std::fs::read(fixtures.join(name)).expect("fixture");
+    setup
+        .home
+        .gpg(&["--import"], &fixture("sigil-test-sender.asc"));
+    // Alice verified the sender (her key is the only secret key until the owner's comes in).
+    setup.home.gpg(&["--quick-lsign-key", SIGIL_SENDER], b"");
+    setup.home.gpg(&["--import"], &fixture("owner-secret.asc"));
+
+    let good = setup.receive(&fixture("01-pgpmime-signed-good.eml")).await;
+    let signature = good.security.signature.expect("signature");
+    assert_eq!(signature.level, SignatureLevel::Verified, "{signature:?}");
+    assert_eq!(signature.fingerprint.as_deref(), Some(SIGIL_SENDER));
+
+    let tampered = setup
+        .receive(&fixture("02-pgpmime-signed-tampered.eml"))
+        .await;
+    let level = tampered.security.signature.map(|signature| signature.level);
+    assert_eq!(level, Some(SignatureLevel::Invalid));
+
+    let unknown = setup
+        .receive(&fixture("03-pgpmime-signed-unknown-key.eml"))
+        .await;
+    let level = unknown.security.signature.map(|signature| signature.level);
+    assert_eq!(level, Some(SignatureLevel::Warning));
+
+    // Inline PGP is never checked or decrypted; inline encryption is pointed out.
+    let clearsigned = setup.receive(&fixture("04-inline-clearsigned.eml")).await;
+    assert_eq!(clearsigned.security.signature, None);
+    assert_eq!(clearsigned.security.encryption, EncryptionSummary::None);
+    let inline = setup.receive(&fixture("06-inline-encrypted.eml")).await;
+    assert_eq!(inline.security.encryption, EncryptionSummary::NotAutomatic);
+    assert!(!inline.body_text.contains("inline PGP encrypted to you"));
+
+    // RFC 3156 6.2: signed and encrypted in one OpenPGP message; the HTML stays sanitised.
+    let both = setup
+        .receive(&fixture("05-pgpmime-encrypted-signed.eml"))
+        .await;
+    assert_eq!(both.security.encryption, EncryptionSummary::Decrypted);
+    let level = both.security.signature.map(|signature| signature.level);
+    assert_eq!(level, Some(SignatureLevel::Verified));
+    assert!(both.body_text.contains("PGP/MIME encrypted to you"));
+    let html = both.sanitized_html.expect("decrypted HTML");
+    assert!(
+        !html.contains("https://example.org/sigil-efail-check.png"),
+        "{html}"
+    );
+
+    let broken = setup
+        .receive(&fixture("07-pgpmime-encrypted-tampered.eml"))
+        .await;
+    assert!(matches!(
+        broken.security.encryption,
+        EncryptionSummary::Locked { .. }
+    ));
+    assert!(!broken.body_text.contains("If you can read this"));
+    assert_eq!(broken.body_text, "");
+    setup.engine.shutdown().await;
+}

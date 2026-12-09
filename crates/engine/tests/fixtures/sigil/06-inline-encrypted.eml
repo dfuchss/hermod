@@ -1,0 +1,19 @@
+From: Sigil Test Sender <sigil-test-sender@example.invalid>
+To: Interop Owner <owner@example.invalid>
+Subject: [Sigil test] Inline encrypted
+Date: Thu, 10 Dec 2026 00:50:35 +0100
+Message-ID: <2EEA94BF-57D7-4F85-BE3E-6A64AD179673@sigil.example.invalid>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=us-ascii
+Content-Transfer-Encoding: 7bit
+
+-----BEGIN PGP MESSAGE-----
+
+hF4DfPDb6naRac4SAQdAPQEadzjWG/0olPQxstAvGjgoGF1DBoNm7CgQHoy63mYw
+0np+pp1JNjXlYqquqZnFmDrkJJ8lH77ItIMKWCRFleuRp31Y81AhNDjFi68MjgO0
+1KUBCQIQRWoRS9+YWaCxjUVbqK7yCq6UYRILggrfjhjyTU5Uu6ZIWKN6N34pJWe8
+G1G9JUOeHewEe33z6vQIWb/JMedWJDJ41FPMJheoCddo6920yJqKsImmMSuK4DGz
+tpSBB2fupR6sgHdkMruxJhN3qHbcDW5700FQyGhfX7uofFxdwlVaZBIRHvUIFStf
+1ryLw2UW7JQPxwUVd9MiZgJ7cDPsKeM=
+=RU5W
+-----END PGP MESSAGE-----

@@ -1,0 +1,31 @@
+From: Unknown Signer <unknown-signer@example.invalid>
+To: Interop Owner <owner@example.invalid>
+Subject: [Sigil test] PGP/MIME signed by an unknown key
+Date: Thu, 10 Dec 2026 00:50:35 +0100
+Message-ID: <CC00D076-1B09-4308-B16E-3C750B04A4A1@sigil.example.invalid>
+MIME-Version: 1.0
+Content-Type: multipart/signed; micalg=pgp-sha256; protocol="application/pgp-signature"; boundary="sigil-signed"
+
+This is an OpenPGP/MIME signed message (RFC 4880 and 3156)
+--sigil-signed
+Content-Type: text/plain; charset=us-ascii
+Content-Transfer-Encoding: 7bit
+
+This message is signed by a throwaway key whose public key is never published.
+Expected: signature by an unknown key (NO_PUBKEY).
+
+--sigil-signed
+Content-Type: application/pgp-signature; name="signature.asc"
+Content-Description: OpenPGP digital signature
+Content-Disposition: attachment; filename="signature.asc"
+
+-----BEGIN PGP SIGNATURE-----
+
+iJEEABYIADkWIQTeHQJD1P3OVIKavlIOx6AQjEWUPwUCaxnpSxsUgAAAAAAEAA5t
+YW51MiwyLjUrMS4xMiwwLDMACgkQDsegEIxFlD+YbwD8Cqxz85mnMXoWOpy/VH5W
+XWQ8aOC3O0Wv3qH0f9DFA1kA/3p+qdZu2NJOzFAKKCnUKo8oOe0sQGHRTmWBky7X
+PMIP
+=hw7y
+-----END PGP SIGNATURE-----
+
+--sigil-signed--

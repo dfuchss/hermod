@@ -1,0 +1,41 @@
+From: Sigil Test Sender <sigil-test-sender@example.invalid>
+To: Interop Owner <owner@example.invalid>
+Subject: [Sigil test] PGP/MIME encrypted and signed
+Date: Thu, 10 Dec 2026 00:50:35 +0100
+Message-ID: <AEA139FB-5927-4008-A1B7-7132731E1FC5@sigil.example.invalid>
+MIME-Version: 1.0
+Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="sigil-encrypted"
+
+This is an OpenPGP/MIME encrypted message (RFC 4880 and 3156)
+--sigil-encrypted
+Content-Type: application/pgp-encrypted
+Content-Description: PGP/MIME version identification
+
+Version: 1
+
+--sigil-encrypted
+Content-Type: application/octet-stream; name="encrypted.asc"
+Content-Description: OpenPGP encrypted message
+Content-Disposition: inline; filename="encrypted.asc"
+
+-----BEGIN PGP MESSAGE-----
+
+hF4DfPDb6naRac4SAQdAw1/Ezn0olRpplFoxoMVbAEFJGNYCXXYmwxUF6KCt/kww
+RZ12dlz4dL9ztfvb+7bC8altQJ2xhKEEAjg7zo6FOMQLKXhxXKj9uuJLjPqHLv1z
+1OkBCQIQawfbY2D/i9V29FzCJxlAOYdg/3adDMc2gTv1Vk+7cZ9vZDuKOjeOao1+
+RlETH7wgUIz1XFNzJI3MULMGX4QhEdPDBMUhknJjGyQc0B3h4kQWhVZjY173ktNR
+8skgSwfzuPgENNpdIIni49vozT4M1Dgp3pKlOIb9xHLLYNMyqkCRmnmRiyRJxsPe
+cgLbQJ2QGiE2ki/BE6KKDQdzcGLG0scPbdR6+2KkL27ZkRex/to17bVJal27Y1O9
+ROh21xRal2nwu4rYquIiqmx3oeRS68jwmhujbaY33kDDPSYvPlkEwBwwPpk2hBU9
+B3xlTE2Q8+F+kXvjXtAGjBky8P04STufTNVNCOaI413MX45jvibyNi5vaHf0gVSm
+AvT08yTtEDyYMHk/hOCXiAwjupc1Dx8PXRJFG4cKyums+njY0NdCcDAZugh7Yq7S
+d8AzTP/dxfUXrKNcYzO3d9ULn+cerkjJzDbvr3xWx0L0LJ4BtMaGszIlq7tauP40
+edPu1znclm9OMha7QjiN615bzRE4iH0Da2tiemgE74a+Af+zpjIduclOUzrh7KpA
+xGyyXtiqi2sBeKrOs3r4ND+z8/KqcOX+tFwBbXYJvtACHHxKic78yKPlQgSEhnmW
+cTS/29MUD9hrghqpZwz2f8L7ymXxPHUMhFbKSqz2ia4skmExiH8MsFn/6ZXVtsQD
+xYahjkl+nZ91aM60gOFdjxzoa8UIqDRsFyIP7K5kY6zXwlNfL28EBJnB/bbcAIK3
+kP/w2V+zWZ5K8V3/Kbvwuizf/TrSMO8CyBncZVixInOV2cUQ
+=nCLS
+-----END PGP MESSAGE-----
+
+--sigil-encrypted--

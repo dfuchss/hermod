@@ -1,0 +1,22 @@
+From: Sigil Test Sender <sigil-test-sender@example.invalid>
+To: Interop Owner <owner@example.invalid>
+Subject: [Sigil test] Inline clearsigned
+Date: Thu, 10 Dec 2026 00:50:35 +0100
+Message-ID: <8D7ADF3E-F00A-43CF-B873-E6012AEF54DF@sigil.example.invalid>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=us-ascii
+Content-Transfer-Encoding: 7bit
+
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+This message is clearsigned inline by the Sigil throwaway test key.
+Expected: a valid signature (after importing sigil-test-sender.asc).
+-----BEGIN PGP SIGNATURE-----
+
+iJEEARYIADkWIQQBt3rHUGg2nSro/dVQs2yCUQKm5QUCaxnpSxsUgAAAAAAEAA5t
+YW51MiwyLjUrMS4xMiwwLDMACgkQULNsglECpuUoWwEA/TCOpBtEVdJfnUKH9b+D
+SPeFgjoIkss+PRC/kHB9KqwA/R7DO/aAAFop9bF+lY+YoUILy0V6njtlBtWSODTS
+dcQL
+=Bg3z
+-----END PGP SIGNATURE-----
