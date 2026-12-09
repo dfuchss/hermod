@@ -72,6 +72,13 @@ pub(crate) enum Operation {
         target: MessageTarget,
         destination: String,
     },
+    /// A move by COPY whose copy is done (`new_uid` with UIDPLUS): deleting the original is
+    /// left, so a retry never copies twice.
+    CopiedMove {
+        target: MessageTarget,
+        destination: String,
+        new_uid: Option<Uid>,
+    },
     /// Delete without a Trash mailbox: `\Deleted`, then expunge.
     Delete {
         target: MessageTarget,
@@ -93,7 +100,7 @@ impl Operation {
     fn kind(&self) -> &'static str {
         match self {
             Self::Flags { .. } => "flags",
-            Self::Move { .. } => "move",
+            Self::Move { .. } | Self::CopiedMove { .. } => "move",
             Self::Delete { .. } => "delete",
             Self::Send { .. } => "send",
             Self::AppendToSent { .. } => "append-to-sent",

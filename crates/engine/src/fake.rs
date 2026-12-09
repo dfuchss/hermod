@@ -53,6 +53,8 @@ struct ServerState {
     reachable: Reachable,
     reject_mail: bool,
     refuse_flag_changes: bool,
+    /// The connection breaks right after the next COPY succeeded.
+    break_after_copy: bool,
     /// What SELECT reports as PERMANENTFLAGS; None sends none (all flags are kept).
     permanent_flags: Option<Flags>,
     sent_mail: Vec<OutgoingMail>,
@@ -138,6 +140,7 @@ impl FakeServer {
                 reachable: Reachable::Both,
                 reject_mail: false,
                 refuse_flag_changes: false,
+                break_after_copy: false,
                 permanent_flags: None,
                 sent_mail: Vec::new(),
             })),
@@ -186,6 +189,12 @@ impl FakeServer {
     /// Announces PERMANENTFLAGS on SELECT, e.g. without `\\*` so keywords are not kept.
     pub fn set_permanent_flags(&self, flags: &[&str]) {
         self.state().permanent_flags = Some(flags.iter().copied().collect());
+    }
+
+    /// Takes the server offline right after the next COPY, before the client can delete the
+    /// original.
+    pub fn break_after_next_copy(&self) {
+        self.state().break_after_copy = true;
     }
 
     /// Lets every STORE fail with `NO`, as for a read-only mailbox.
@@ -587,7 +596,12 @@ impl ImapSession for FakeSession {
                 .map(|message| (message.raw.clone(), message.flags.clone()))
                 .ok_or_else(|| command_failed("COPY", "no such message"))
         })?;
-        self.add_to(target, copy.0, copy.1)
+        let new_uid = self.add_to(target, copy.0, copy.1)?;
+        let mut state = self.server.state();
+        if std::mem::take(&mut state.break_after_copy) {
+            state.reachable = Reachable::Neither;
+        }
+        Ok(new_uid)
     }
 
     async fn move_message(&mut self, uid: Uid, target: &str) -> Result<Option<Uid>, ImapError> {

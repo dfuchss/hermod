@@ -71,8 +71,9 @@ pub(crate) async fn replay_queue<C: Connector>(
         let Some((operation, queued)) = next else {
             return Ok(());
         };
+        let merges_changes = matches!(operation, Ok(Operation::Flags { .. }));
         let result = match operation {
-            Ok(operation) => replay(session, context, &operation).await,
+            Ok(operation) => replay(session, context, queued.id, &operation).await,
             Err(error) => Err(error),
         };
         match result {
@@ -84,7 +85,14 @@ pub(crate) async fn replay_queue<C: Connector>(
                 });
                 give_up(context, &queued).await?;
             }
-            Ok(()) => finish(context, queued.id, queued.payload).await?,
+            Ok(()) if merges_changes => finish(context, queued.id, queued.payload).await?,
+            Ok(()) => {
+                let id = queued.id;
+                context
+                    .store
+                    .run(move |store| store.remove_operation(id))
+                    .await?;
+            }
         }
     }
 }
@@ -92,6 +100,7 @@ pub(crate) async fn replay_queue<C: Connector>(
 async fn replay<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
+    id: i64,
     operation: &Operation,
 ) -> Result<(), Error> {
     match operation {
@@ -108,8 +117,14 @@ async fn replay<C: Connector>(
             destination,
         } => {
             let target = current_target(context, target).await;
-            replay_move(session, context, &target, destination).await
+            replay_move(session, context, id, &target, destination).await
         }
+        // Where it was copied from, not where the store may already list it.
+        Operation::CopiedMove {
+            target,
+            destination,
+            new_uid,
+        } => finish_copied_move(session, context, target, destination, *new_uid).await,
         Operation::Delete { target } => {
             let target = current_target(context, target).await;
             replay_delete(session, context, &target).await
@@ -143,7 +158,7 @@ async fn current_target<C: Connector>(
     }
 }
 
-/// Removes a replayed change, unless a local change merged into it meanwhile: then it is
+/// Removes a replayed flag change, unless a local change merged into it meanwhile: then it is
 /// replayed again (its payload no longer matches), now from the modseq just recorded.
 async fn finish<C: Connector>(
     context: &ActorContext<C>,
@@ -178,7 +193,7 @@ async fn give_up<C: Connector>(
         .run(move |store| {
             // The row may be gone already; then there is nothing to show.
             match operation {
-                Some(Operation::Move { target, .. }) => {
+                Some(Operation::Move { target, .. } | Operation::CopiedMove { target, .. }) => {
                     let _ = store.set_pending_mailbox(target.message, None);
                 }
                 Some(Operation::Delete { target }) => {
@@ -335,19 +350,57 @@ async fn record_flags<C: Connector>(
 async fn replay_move<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
+    id: i64,
     target: &MessageTarget,
     destination: &str,
 ) -> Result<(), Error> {
     if select_existing(session, context, target).await?.is_none() {
         return Ok(());
     }
-    let capabilities = session.capabilities().clone();
-    let (new_uid, expunged) = if capabilities.supports_move() {
-        (session.move_message(target.uid, destination).await?, true)
-    } else {
-        let new_uid = session.copy_message(target.uid, destination).await?;
-        (new_uid, mark_deleted(session, target.uid).await?)
+    if session.capabilities().supports_move() {
+        let new_uid = session.move_message(target.uid, destination).await?;
+        return record_move(context, target, destination, new_uid, true).await;
+    }
+    let new_uid = session.copy_message(target.uid, destination).await?;
+    // Recorded before the original is deleted, so a retry (e.g. after the connection broke)
+    // does not copy it a second time.
+    let copied = Operation::CopiedMove {
+        target: target.clone(),
+        destination: destination.to_owned(),
+        new_uid,
     };
+    context
+        .store
+        .try_run(move |store| copied.replace(store, id))
+        .await?;
+    finish_copied_move(session, context, target, destination, new_uid).await
+}
+
+/// The second half of a move by COPY: deletes the original in the source (if still there).
+async fn finish_copied_move<C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+    target: &MessageTarget,
+    destination: &str,
+    new_uid: Option<Uid>,
+) -> Result<(), Error> {
+    session.select(&target.mailbox).await?;
+    let expunged = if current_flags(session, target.uid).await?.is_some() {
+        mark_deleted(session, target.uid).await?
+    } else {
+        true
+    };
+    record_move(context, target, destination, new_uid, expunged).await
+}
+
+/// Updates the store after the server moved the message (`expunged`: gone from the source).
+async fn record_move<C: Connector>(
+    context: &ActorContext<C>,
+    target: &MessageTarget,
+    destination: &str,
+    new_uid: Option<Uid>,
+    expunged: bool,
+) -> Result<(), Error> {
     let account = context.account.id.clone();
     let message = target.message;
     let destination = destination.to_owned();

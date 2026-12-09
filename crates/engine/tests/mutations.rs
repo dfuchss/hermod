@@ -323,6 +323,30 @@ async fn move_without_move_copies_deletes_and_expunges_with_uidplus() {
 }
 
 #[tokio::test]
+async fn move_by_copy_is_not_copied_again_after_a_broken_connection() {
+    for capabilities in [PLAIN_UIDPLUS, PLAIN] {
+        let setup = Setup::new(capabilities, &["one"], &[("Archive", None)]).await;
+        let message = setup.inbox_message("one").await;
+        setup.server.break_after_next_copy();
+
+        setup.engine.move_message(message, "Archive").await.unwrap();
+        // The replay the move started, or this sync, copies and then loses the connection.
+        let _ = setup.engine.sync(&account_id()).await;
+        assert_eq!(setup.server.uids("Archive"), [Uid(1)], "{capabilities:?}");
+        assert_eq!(setup.pending().await, 1);
+
+        setup.server.set_offline(false);
+        setup.sync().await;
+        setup.sync().await;
+        assert_eq!(setup.server.uids("Archive"), [Uid(1)], "{capabilities:?}");
+        assert_eq!(listed(&setup, "Archive").await, ["one"], "{capabilities:?}");
+        assert_eq!(listed(&setup, "INBOX").await, Vec::<String>::new());
+        assert_eq!(setup.pending().await, 0);
+        setup.engine.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn move_without_uidplus_expunges_nothing() {
     let setup = Setup::new(PLAIN, &["one", "theirs"], &[("Archive", None)]).await;
     // Another client's deleted message must survive.
