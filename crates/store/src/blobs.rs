@@ -22,7 +22,7 @@ impl BlobStore {
     /// Windows too). Not synced to disk: every blob so far is server mail that can be fetched
     /// again, and a per-file sync limits inserts to a few hundred messages per second. After a
     /// power loss a blob may be truncated; [`BlobStore::read`] detects that by its hash.
-    /// Local-only data (drafts, POP3 mail deleted on the server) will need a synced write.
+    /// Local-only data (POP3 mail, local Sent copies) goes through [`BlobStore::write_durable`].
     pub(crate) fn write(&self, bytes: &[u8]) -> Result<String, Error> {
         let hash = blake3::hash(bytes).to_hex().to_string();
         let (_, path) = self.locate(&hash)?;
@@ -38,6 +38,39 @@ impl BlobStore {
         let hash = blake3::hash(bytes).to_hex().to_string();
         self.write_file(&hash, bytes)?;
         Ok(hash)
+    }
+
+    /// Like [`BlobStore::write`], but the blob is on disk when this returns (file and directory
+    /// synced): for mail that may exist nowhere else, such as POP3 mail about to be deleted on
+    /// the server. An existing blob is checked against its hash and synced, or rewritten.
+    pub(crate) fn write_durable(&self, bytes: &[u8]) -> Result<String, Error> {
+        let hash = blake3::hash(bytes).to_hex().to_string();
+        let (shard_dir, path) = self.locate(&hash)?;
+        if self.read(&hash).is_ok() {
+            fs::File::open(&path)
+                .and_then(|file| file.sync_all())
+                .map_err(io_error(&path))?;
+        } else {
+            self.write_file_synced(&hash, bytes)?;
+        }
+        sync_directory(&shard_dir)?;
+        Ok(hash)
+    }
+
+    /// Writes and syncs a blob before it is renamed into place.
+    fn write_file_synced(&self, hash: &str, bytes: &[u8]) -> Result<(), Error> {
+        let (shard_dir, path) = self.locate(hash)?;
+        fs::create_dir_all(&shard_dir).map_err(io_error(&shard_dir))?;
+        let mut temp_file =
+            tempfile::NamedTempFile::new_in(&shard_dir).map_err(io_error(&shard_dir))?;
+        temp_file
+            .write_all(bytes)
+            .and_then(|()| temp_file.as_file().sync_all())
+            .map_err(io_error(temp_file.path()))?;
+        temp_file
+            .persist(&path)
+            .map_err(|persist_error| io_error(&path)(persist_error.error))?;
+        Ok(())
     }
 
     fn write_file(&self, hash: &str, bytes: &[u8]) -> Result<(), Error> {
@@ -69,6 +102,15 @@ impl BlobStore {
             return Err(Error::MissingBlob(hash.to_owned()));
         }
         Ok(bytes)
+    }
+
+    /// Deletes one blob; a missing one is fine.
+    pub(crate) fn remove(&self, hash: &str) -> Result<(), Error> {
+        let (_, path) = self.locate(hash)?;
+        match fs::remove_file(&path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(io_error(&path)(error)),
+            _ => Ok(()),
+        }
     }
 
     /// Deletes every file under the root that is not a referenced blob (also crash leftovers of
@@ -103,6 +145,18 @@ impl BlobStore {
         let path = shard_dir.join(rest);
         Ok((shard_dir, path))
     }
+}
+
+/// Makes a rename in `directory` durable. Windows has no directory handles to sync; NTFS
+/// journals the rename itself.
+fn sync_directory(directory: &Path) -> Result<(), Error> {
+    #[cfg(unix)]
+    fs::File::open(directory)
+        .and_then(|handle| handle.sync_all())
+        .map_err(io_error(directory))?;
+    #[cfg(not(unix))]
+    let _ = directory;
+    Ok(())
 }
 
 fn io_error(path: &Path) -> impl FnOnce(io::Error) -> Error {

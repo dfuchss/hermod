@@ -10,6 +10,7 @@
 //! the store does not parse MIME. Callers must never pass decrypted plaintext of encrypted mail.
 
 mod blobs;
+mod local;
 mod migrations;
 mod pins;
 mod queue;
@@ -17,6 +18,7 @@ mod search;
 
 use blobs::BlobStore;
 use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
+pub use local::{PopOrigin, PopRecord};
 pub use queue::QueuedOperation;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use std::collections::{HashMap, HashSet};
@@ -659,7 +661,7 @@ impl Store {
 }
 
 /// Inserts the row and its search entry unless the UID is already stored; returns the row id.
-fn insert_message_row(
+pub(crate) fn insert_message_row(
     transaction: &Transaction<'_>,
     mailbox: MailboxId,
     message: &NewMessage<'_>,

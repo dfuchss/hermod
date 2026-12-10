@@ -83,3 +83,19 @@ CREATE TABLE recipient_keys (
     fingerprint TEXT NOT NULL,
     pinned_at INTEGER NOT NULL DEFAULT (unixepoch())
 ) STRICT;
+
+-- POP3: every message Hermod stored from a POP3 server, by the server's unique id (UIDL). The
+-- row is written in the same transaction as the message and outlives it, so no UIDL is ever
+-- downloaded twice, and a message is only deleted on the server once it is stored here.
+CREATE TABLE pop_messages (
+    account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    uidl TEXT NOT NULL,
+    -- The stored message; NULL once it was deleted here for good.
+    message_id INTEGER REFERENCES messages (id) ON DELETE SET NULL,
+    -- Unix seconds of the download, for "delete from the server after N days".
+    downloaded_at INTEGER NOT NULL,
+    PRIMARY KEY (account_id, uidl)
+) STRICT;
+
+-- For ON DELETE SET NULL above: deleting a message must not scan the whole table.
+CREATE INDEX pop_messages_by_message ON pop_messages (message_id);
