@@ -21,6 +21,11 @@ use crate::verdict::SignatureVerdict;
 /// How long one gpg call may take; key lookups on the network included.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long a gpg call may take while the user may be asked for a passphrase: pinentry waits for
+/// a person, who may have to look the passphrase up, so the short limit would fail the send or
+/// the decryption under their hands. Still bounded, so an abandoned prompt ends.
+pub const PROMPT_TIMEOUT: Duration = Duration::from_mins(15);
+
 /// Every key fetched from the network keeps only its self-signatures (no certificate flooding)
 /// and loses unusable parts.
 const IMPORT_OPTIONS: &str = "import-clean,self-sigs-only";
@@ -149,7 +154,11 @@ async fn run_gpg(
         all_arguments.extend(["--pinentry-mode", "error"].map(OsString::from));
     }
     all_arguments.extend(arguments);
-    runner.run(all_arguments, stdin).await
+    let limit = match prompt {
+        PassphrasePrompt::Allow => runner.timeout().max(PROMPT_TIMEOUT),
+        PassphrasePrompt::Never => runner.timeout(),
+    };
+    runner.run_within(all_arguments, stdin, limit).await
 }
 
 fn arguments(texts: &[&str]) -> Vec<OsString> {

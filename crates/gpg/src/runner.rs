@@ -90,6 +90,11 @@ impl ProcessRunner {
         self.homedir.as_deref()
     }
 
+    /// How long one run may take.
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
     /// The same program with another home directory.
     #[must_use]
     pub fn with_homedir(&self, homedir: &Path) -> Self {
@@ -106,6 +111,17 @@ impl ProcessRunner {
         &self,
         arguments: impl IntoIterator<Item = Argument>,
         stdin: &[u8],
+    ) -> Result<RunOutput, GpgError> {
+        self.run_within(arguments, stdin, self.timeout).await
+    }
+
+    /// [`Self::run`] with `limit` instead of the runner's timeout, for runs that wait for the
+    /// user (a passphrase typed into pinentry).
+    pub async fn run_within<Argument: AsRef<OsStr>>(
+        &self,
+        arguments: impl IntoIterator<Item = Argument>,
+        stdin: &[u8],
+        limit: Duration,
     ) -> Result<RunOutput, GpgError> {
         let log_directory = tempfile::Builder::new()
             .prefix("hermod-gpg")
@@ -139,7 +155,7 @@ impl ProcessRunner {
                 .map_err(|error| GpgError::Launch(error.to_string()))?;
             Ok::<_, GpgError>((exit, stdout, status_bytes))
         };
-        let (exit, stdout, status_bytes) = tokio::time::timeout(self.timeout, communicate)
+        let (exit, stdout, status_bytes) = tokio::time::timeout(limit, communicate)
             .await
             .map_err(|_| GpgError::TimedOut)??;
         Ok(RunOutput {

@@ -21,7 +21,7 @@ pub use backend::{
 };
 pub use discovery::{DiscoveryEnvironment, Platform, SystemEnvironment, candidate_paths, find_gpg};
 pub use error::{GpgError, InvalidKey};
-pub use gpg::{DEFAULT_TIMEOUT, GpgBackend};
+pub use gpg::{DEFAULT_TIMEOUT, GpgBackend, PROMPT_TIMEOUT};
 pub use keys::{Fingerprint, Key, Subkey, UserId, Validity, email_of_user_id, parse_key_listing};
 pub use resolution::{
     RecipientKey, RecipientRequest, RecipientResolution, Resolution, resolve, usable_keys,
