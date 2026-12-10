@@ -56,8 +56,19 @@ impl<C: Connector> Engine<C> {
     pub fn config(&self) -> Config {
         let user = self.user_snapshot();
         let preferences = user.preferences;
+        let accounts = self.account_configs();
+        // An identity whose account is gone is no one's: it is not written back.
+        let identities = user
+            .identities
+            .into_iter()
+            .filter(|identity| {
+                accounts
+                    .iter()
+                    .any(|account| account.id == identity.account)
+            })
+            .collect();
         Config {
-            accounts: self.account_configs(),
+            accounts,
             dav: self
                 .dav_accounts
                 .read()
@@ -68,7 +79,7 @@ impl<C: Connector> Engine<C> {
             reading: preferences.reading,
             appearance: preferences.appearance,
             compose: preferences.compose,
-            identities: user.identities,
+            identities,
         }
     }
 
@@ -208,6 +219,9 @@ impl<C: Connector> Engine<C> {
             }
             return Err(error);
         }
+        // Its identities go with it: an account added later under the same id must not send
+        // from them.
+        self.forget_identities(id);
         let result = self.delete_account_data(id).await;
         self.resume_actor(id);
         result

@@ -166,3 +166,44 @@ async fn the_signature_goes_above_the_quote_when_set() {
     assert!(sent.last().expect("sent").raw.contains("<me@example.org>"));
     setup.engine.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_removed_account_takes_its_identities_along() {
+    keyring_core::set_default_store(keyring_core::mock::Store::new().expect("mock keyring"));
+    let setup = Setup::new().await;
+    setup
+        .engine
+        .remove_account(&account_id())
+        .await
+        .expect("removed");
+    assert_eq!(setup.engine.config().identities, []);
+
+    // An account added again under the same id sends from its own sender only.
+    setup.engine.add_account(account()).await.expect("added");
+    let identities = setup.engine.identities(&account_id()).expect("identities");
+    let emails: Vec<&str> = identities
+        .iter()
+        .map(|identity| identity.email.as_str())
+        .collect();
+    assert_eq!(emails, ["me@example.org"]);
+    assert_eq!(identities[0].signature, None);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn identities_of_unknown_accounts_are_dropped_when_read() {
+    let directory = TempDir::new().expect("temp dir");
+    let engine = Engine::open(
+        directory.path(),
+        vec![account()],
+        FakeConnector(FakeServer::new(CONDSTORE_MOVE_UIDPLUS)),
+        EngineSettings::default(),
+    )
+    .expect("open engine")
+    .with_identities(vec![IdentityConfig {
+        account: AccountId::new("gone").expect("id"),
+        ..identity("old@example.org", "Old", "Old", true)
+    }]);
+    assert_eq!(engine.config().identities, []);
+    engine.shutdown().await;
+}

@@ -81,11 +81,20 @@ impl UserSettings {
 }
 
 impl<C: Connector> Engine<C> {
-    /// Takes the sender identities of the accounts (`[[identity]]` of the accounts file).
+    /// Takes the sender identities of the accounts (`[[identity]]` of the accounts file);
+    /// entries of accounts the engine does not have are dropped.
     #[must_use]
-    pub fn with_identities(self, identities: Vec<IdentityConfig>) -> Self {
+    pub fn with_identities(self, mut identities: Vec<IdentityConfig>) -> Self {
+        identities.retain(|identity| self.account(&identity.account).is_ok());
         self.user_settings().identities = identities;
         self
+    }
+
+    /// Drops the identities of a removed account.
+    pub(crate) fn forget_identities(&self, account: &AccountId) {
+        self.user_settings()
+            .identities
+            .retain(|identity| &identity.account != account);
     }
 
     fn user_settings(&self) -> std::sync::RwLockWriteGuard<'_, UserSettings> {
