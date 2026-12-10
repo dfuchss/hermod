@@ -1,0 +1,266 @@
+//! The settings screen's commands: the General preferences, an account's form for editing,
+//! its sender identities and security settings, and the pinned recipient keys.
+
+use crate::mail::{CommandResult, account_id};
+use hermod_engine::{ConnectionSecurity, Connector, Engine, Incoming};
+use hermod_protocol::{
+    AccountSecurity, GeneralSettings, Identity, NewAccount, PinnedKey, PopOptions, ProtectionScheme,
+};
+
+fn text<E: std::fmt::Display>(error: E) -> String {
+    error.to_string()
+}
+
+pub(crate) async fn general_settings<C: Connector>(
+    engine: &Engine<C>,
+) -> CommandResult<GeneralSettings> {
+    engine.general_settings().await.map_err(text)
+}
+
+pub(crate) async fn set_general_settings<C: Connector>(
+    engine: &Engine<C>,
+    settings: GeneralSettings,
+) -> CommandResult<()> {
+    engine.set_general_settings(settings).await.map_err(text)
+}
+
+/// The edit form of a mail account as it is configured, with an empty password (sending
+/// it empty keeps the stored one).
+pub(crate) fn account_form<C: Connector>(
+    engine: &Engine<C>,
+    account: &str,
+) -> CommandResult<NewAccount> {
+    let id = account_id(account)?;
+    let config = engine
+        .config()
+        .accounts
+        .into_iter()
+        .find(|known| known.id == id)
+        .ok_or_else(|| format!("no account {id}"))?;
+    let starttls = |security: ConnectionSecurity| security == ConnectionSecurity::StartTls;
+    let (host, port, security, username, pop3) = match &config.incoming {
+        Incoming::Imap(server) => (
+            &server.host,
+            server.port,
+            server.security,
+            &server.username,
+            None,
+        ),
+        Incoming::Pop3(server) => (
+            &server.host,
+            server.port,
+            server.security,
+            &server.username,
+            Some(PopOptions {
+                leave_on_server: server.leave_on_server,
+                delete_after_days: server.delete_after_days,
+                delete_when_deleted_locally: server.delete_when_deleted_locally,
+            }),
+        ),
+    };
+    let sender = config.sender.as_ref();
+    Ok(NewAccount {
+        id: id.to_string(),
+        host: host.clone(),
+        port,
+        starttls: starttls(security),
+        pop3,
+        username: username.clone(),
+        password: String::new(),
+        email: sender.map_or_default(|sender| sender.email.clone()),
+        display_name: sender
+            .and_then(|sender| sender.name.clone())
+            .unwrap_or_default(),
+        smtp_host: config
+            .smtp
+            .as_ref()
+            .map_or_default(|smtp| smtp.host.clone()),
+        smtp_port: config.smtp.as_ref().map_or(587, |smtp| smtp.port),
+        smtp_starttls: config
+            .smtp
+            .as_ref()
+            .is_none_or(|smtp| starttls(smtp.security)),
+    })
+}
+
+pub(crate) async fn set_identities<C: Connector>(
+    engine: &Engine<C>,
+    account: &str,
+    identities: Vec<Identity>,
+) -> CommandResult<()> {
+    engine
+        .set_identities(&account_id(account)?, identities)
+        .await
+        .map_err(text)
+}
+
+pub(crate) fn account_security<C: Connector>(
+    engine: &Engine<C>,
+    account: &str,
+) -> CommandResult<AccountSecurity> {
+    engine.account_security(&account_id(account)?).map_err(text)
+}
+
+pub(crate) async fn set_account_security<C: Connector>(
+    engine: &Engine<C>,
+    account: &str,
+    security: AccountSecurity,
+) -> CommandResult<()> {
+    engine
+        .set_account_security(&account_id(account)?, security)
+        .await
+        .map_err(text)
+}
+
+pub(crate) async fn pinned_keys<C: Connector>(engine: &Engine<C>) -> CommandResult<Vec<PinnedKey>> {
+    engine.pinned_keys().await.map_err(text)
+}
+
+pub(crate) async fn forget_pinned_key<C: Connector>(
+    engine: &Engine<C>,
+    scheme: ProtectionScheme,
+    address: &str,
+) -> CommandResult<()> {
+    engine
+        .forget_pinned_key(scheme, address)
+        .await
+        .map_err(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mail::{add_account, remove_account, update_account};
+    use crate::passwords::SessionPasswords;
+    use hermod_engine::fake::{FakeConnector, FakeServer, PLAIN};
+    use hermod_engine::{Config, EngineSettings};
+    use hermod_protocol::{AutocryptChoice, Density, SignaturePosition};
+    use tempfile::TempDir;
+
+    struct Setup {
+        directory: TempDir,
+        engine: Engine<FakeConnector>,
+        passwords: SessionPasswords,
+    }
+
+    impl Setup {
+        async fn with_account() -> Self {
+            crate::passwords::use_mock_keyring();
+            let directory = TempDir::new().expect("temp dir");
+            let engine = Engine::from_config_file(
+                &directory.path().join("data"),
+                &directory.path().join("accounts.toml"),
+                FakeConnector(FakeServer::new(PLAIN)),
+                EngineSettings::default(),
+            )
+            .expect("engine");
+            let passwords = SessionPasswords::new(|_| {});
+            let new = NewAccount {
+                id: "work".to_owned(),
+                host: "imap.example.org".to_owned(),
+                port: 993,
+                starttls: false,
+                pop3: None,
+                username: "me".to_owned(),
+                password: "secret".to_owned(),
+                email: "me@example.org".to_owned(),
+                display_name: "Me".to_owned(),
+                smtp_host: "smtp.example.org".to_owned(),
+                smtp_port: 465,
+                smtp_starttls: false,
+            };
+            add_account(&engine, &passwords, new).await.expect("added");
+            Self {
+                directory,
+                engine,
+                passwords,
+            }
+        }
+
+        fn saved(&self) -> Config {
+            Config::load(&self.directory.path().join("accounts.toml")).expect("config")
+        }
+    }
+
+    #[tokio::test]
+    async fn the_edit_form_round_trips_and_remove_deletes_the_account() {
+        let setup = Setup::with_account().await;
+        let mut form = account_form(&setup.engine, "work").unwrap();
+        assert_eq!(form.password, "");
+        assert_eq!(
+            (form.host.as_str(), form.port, form.smtp_port),
+            ("imap.example.org", 993, 465)
+        );
+        form.display_name = "Ada".to_owned();
+        update_account(&setup.engine, &setup.passwords, form)
+            .await
+            .unwrap();
+        assert_eq!(
+            account_form(&setup.engine, "work").unwrap().display_name,
+            "Ada"
+        );
+        let saved = setup.saved();
+        assert_eq!(
+            saved.accounts[0].sender.as_ref().unwrap().name.as_deref(),
+            Some("Ada")
+        );
+
+        remove_account(&setup.engine, &setup.passwords, "work")
+            .await
+            .unwrap();
+        assert_eq!(setup.saved().accounts.len(), 0);
+        assert!(account_form(&setup.engine, "work").is_err());
+    }
+
+    #[tokio::test]
+    async fn settings_identities_and_security_are_saved() {
+        let setup = Setup::with_account().await;
+        let general = GeneralSettings {
+            undo_seconds: 0,
+            mark_read_seconds: 3,
+            density: Density::Compact,
+            signature_position: SignaturePosition::AboveQuote,
+            html_by_default: true,
+            ..GeneralSettings::default()
+        };
+        set_general_settings(&setup.engine, general).await.unwrap();
+        assert_eq!(general_settings(&setup.engine).await.unwrap(), general);
+        let saved = setup.saved();
+        assert_eq!(saved.reading.mark_read_seconds, 3);
+        assert_eq!(saved.undo.seconds, 0);
+
+        let identities = vec![
+            Identity {
+                name: Some("Me".to_owned()),
+                email: "me@example.org".to_owned(),
+                signature: Some("Me".to_owned()),
+                default: false,
+            },
+            Identity {
+                name: None,
+                email: "sales@example.org".to_owned(),
+                signature: None,
+                default: true,
+            },
+        ];
+        set_identities(&setup.engine, "work", identities.clone())
+            .await
+            .unwrap();
+        assert_eq!(setup.saved().identities.len(), 2);
+        let listed = &setup.engine.accounts()[0].identities;
+        assert_eq!(listed, &identities);
+
+        let security = AccountSecurity {
+            scheme: ProtectionScheme::Smime,
+            autocrypt: AutocryptChoice::Mutual,
+            check_dkim: false,
+            ..account_security(&setup.engine, "work").unwrap()
+        };
+        set_account_security(&setup.engine, "work", security)
+            .await
+            .unwrap();
+        assert_eq!(account_security(&setup.engine, "work").unwrap(), security);
+        assert!(setup.saved().accounts[0].smime.preferred);
+        setup.engine.shutdown().await;
+    }
+}

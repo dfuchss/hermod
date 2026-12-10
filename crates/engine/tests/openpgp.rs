@@ -1337,3 +1337,43 @@ async fn a_reply_to_encrypted_mail_is_saved_sealed_even_unencrypted() {
     );
     setup.engine.shutdown().await;
 }
+
+#[tokio::test]
+async fn an_identity_signature_is_inside_the_encrypted_part() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup.home.generate(&format!("Bob <{BOB}>"));
+    let identity = hermod_protocol::Identity {
+        name: Some("Alice".to_owned()),
+        email: ME.to_owned(),
+        signature: Some("SIGNATURE-MARKER Alice".to_owned()),
+        default: true,
+    };
+    setup
+        .engine
+        .set_identities(&account_id(), vec![identity])
+        .await
+        .expect("identities");
+    let question = format!(
+        "From: Bob <{BOB}>\r\nTo: {ME}\r\nSubject: Numbers\r\nMessage-ID: <n@example.org>\r\n\r\n\
+         Please send them.\r\n"
+    );
+    let original = setup.receive(question.as_bytes()).await;
+    let mut reply = setup
+        .engine
+        .reply_draft(MessageId(original.id), hermod_mime::ReplyKind::Reply)
+        .await
+        .expect("reply");
+    assert!(reply.body_markdown.contains("\n-- \nSIGNATURE-MARKER Alice"));
+    reply.body_markdown.insert_str(0, "Here they are.");
+    setup.send(reply, SIGN_AND_ENCRYPT).await.expect("send");
+
+    let sent = setup.last_sent();
+    assert!(sent.contains("multipart/encrypted"), "{sent}");
+    assert!(!sent.contains("SIGNATURE-MARKER"));
+    let shown = setup.receive(sent.as_bytes()).await;
+    assert_eq!(shown.security.encryption, EncryptionSummary::Decrypted);
+    assert!(shown.body_text.contains("SIGNATURE-MARKER"), "{}", shown.body_text);
+    setup.engine.shutdown().await;
+}

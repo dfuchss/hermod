@@ -126,6 +126,9 @@ pub enum Error {
     /// A folder cannot be created, renamed or deleted, and why.
     #[error("{0}")]
     Folder(String),
+    /// Settings the engine cannot take, and why.
+    #[error("{0}")]
+    InvalidSettings(String),
 }
 
 impl Error {

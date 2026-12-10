@@ -14,8 +14,6 @@ use std::sync::PoisonError;
 /// The accounts file of an engine.
 pub(crate) struct ConfigFile {
     path: PathBuf,
-    /// Not the engine's business, kept as read so a save does not lose it.
-    preferences: Preferences,
     /// Saves one at a time, so an older snapshot never overwrites a newer one.
     saving: tokio::sync::Mutex<()>,
 }
@@ -34,28 +32,30 @@ impl<C: Connector> Engine<C> {
         let preferences = config.preferences();
         Ok(Self::open(data_dir, config.accounts, connector, settings)?
             .with_dav_accounts(config.dav)?
+            .with_identities(config.identities)
             .keeping_config_file(config_file.to_owned(), preferences))
     }
 
     /// Keeps `path` in step with the accounts from now on (see [`Self::from_config_file`]);
     /// for engines opened with accounts from elsewhere (the demo). `preferences` are written
-    /// along unchanged.
+    /// along, as the settings screen changes them.
     #[must_use]
     pub fn keeping_config_file(mut self, path: PathBuf, preferences: Preferences) -> Self {
         self.config_file = Some(ConfigFile {
             path,
-            preferences,
             saving: tokio::sync::Mutex::new(()),
         });
+        self.user
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .preferences = preferences;
         self
     }
 
     /// The configuration as the engine has it now.
     pub fn config(&self) -> Config {
-        let preferences = self
-            .config_file
-            .as_ref()
-            .map_or_else(Preferences::default, |file| file.preferences);
+        let user = self.user_snapshot();
+        let preferences = user.preferences;
         Config {
             accounts: self.account_configs(),
             dav: self
@@ -65,6 +65,10 @@ impl<C: Connector> Engine<C> {
                 .clone(),
             notifications: preferences.notifications,
             undo: preferences.undo,
+            reading: preferences.reading,
+            appearance: preferences.appearance,
+            compose: preferences.compose,
+            identities: user.identities,
         }
     }
 

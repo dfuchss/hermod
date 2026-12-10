@@ -1,0 +1,478 @@
+//! The settings the app changes: the preferences (`[reading]`, `[appearance]`, `[compose]`,
+//! `[undo]`, `[notifications]` and the default HTML choice), the sender identities of each
+//! account (`[[identity]]`, with their signatures) and an account's security settings. All are
+//! saved to the accounts file at once.
+
+use crate::config::{AccountConfig, AutocryptMode, Preferences, Undo};
+use crate::connector::Connector;
+use crate::engine::Engine;
+use crate::error::Error;
+use hermod_core::AccountId;
+use hermod_mime::{Draft, Mailbox};
+use hermod_protocol::{
+    AccountSecurity, AutocryptChoice, Density, GeneralSettings, Identity, PinnedKey,
+    ProtectionScheme, RevocationChoice, SignaturePosition,
+};
+use hermod_store::HtmlScope;
+use serde::{Deserialize, Serialize};
+use std::sync::PoisonError;
+use std::time::Duration;
+
+/// The `[reading]` table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reading {
+    /// Seconds an opened message stays unread (0: read when opened).
+    #[serde(default)]
+    pub mark_read_seconds: u32,
+}
+
+/// The `[appearance]` table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Appearance {
+    #[serde(default)]
+    pub density: Density,
+}
+
+/// The `[compose]` table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComposeSettings {
+    #[serde(default)]
+    pub signature_position: SignaturePosition,
+}
+
+/// An `[[identity]]`: a sender address of `account`. Once an account has any, they are its
+/// identities (its `sender` no longer counts as one); without, the sender is its only one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentityConfig {
+    pub account: AccountId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub email: String,
+    /// Markdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
+}
+
+/// What the app may change while the engine runs.
+#[derive(Debug, Clone)]
+pub(crate) struct UserSettings {
+    pub preferences: Preferences,
+    pub identities: Vec<IdentityConfig>,
+    /// How long changes wait (for [`Engine::hold_until`]); from the engine settings until
+    /// the preferences change it.
+    pub undo_window: Duration,
+}
+
+impl UserSettings {
+    pub(crate) fn new(undo_window: Duration) -> Self {
+        Self {
+            preferences: Preferences {
+                undo: Undo {
+                    seconds: undo_window.as_secs(),
+                },
+                ..Preferences::default()
+            },
+            identities: Vec::new(),
+            undo_window,
+        }
+    }
+}
+
+impl<C: Connector> Engine<C> {
+    /// Takes the sender identities of the accounts (`[[identity]]` of the accounts file).
+    #[must_use]
+    pub fn with_identities(self, identities: Vec<IdentityConfig>) -> Self {
+        self.user_settings().identities = identities;
+        self
+    }
+
+    fn user_settings(&self) -> std::sync::RwLockWriteGuard<'_, UserSettings> {
+        self.user.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn user_snapshot(&self) -> UserSettings {
+        self.user
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The preferences as they are now.
+    pub fn preferences(&self) -> Preferences {
+        self.user_snapshot().preferences
+    }
+
+    /// How long changes made now wait before they reach the server.
+    pub(crate) fn undo_window(&self) -> Duration {
+        self.user_snapshot().undo_window
+    }
+
+    /// The General settings.
+    pub async fn general_settings(&self) -> Result<GeneralSettings, Error> {
+        let preferences = self.preferences();
+        let html = self
+            .store
+            .run(|store| store.html_preference(&HtmlScope::All))
+            .await?;
+        Ok(GeneralSettings {
+            undo_seconds: preferences.undo.seconds,
+            notifications: preferences.notifications.enabled,
+            html_by_default: html == Some(true),
+            mark_read_seconds: preferences.reading.mark_read_seconds,
+            density: preferences.appearance.density,
+            signature_position: preferences.compose.signature_position,
+        })
+    }
+
+    /// Changes the General settings and saves them; the undo window applies to changes made
+    /// from now on.
+    pub async fn set_general_settings(&self, general: GeneralSettings) -> Result<(), Error> {
+        let show = general.html_by_default.then_some(true);
+        self.store
+            .run(move |store| store.set_html_preference(&HtmlScope::All, show))
+            .await?;
+        let old = {
+            let mut user = self.user_settings();
+            let old = user.clone();
+            let preferences = &mut user.preferences;
+            preferences.undo.seconds = general.undo_seconds;
+            preferences.notifications.enabled = general.notifications;
+            preferences.reading.mark_read_seconds = general.mark_read_seconds;
+            preferences.appearance.density = general.density;
+            preferences.compose.signature_position = general.signature_position;
+            user.undo_window = Duration::from_secs(general.undo_seconds);
+            old
+        };
+        self.save_or_restore(old).await
+    }
+
+    /// Saves the accounts file; if that fails, the settings are `old` again.
+    async fn save_or_restore(&self, old: UserSettings) -> Result<(), Error> {
+        let saved = self.save_config().await;
+        if saved.is_err() {
+            *self.user_settings() = old;
+        }
+        saved
+    }
+
+    /// The sender identities of the account: its `[[identity]]` entries, or its sender. One
+    /// is the default (the first unless one says so).
+    pub fn identities(&self, account: &AccountId) -> Result<Vec<Identity>, Error> {
+        let config = self.account(account)?;
+        Ok(account_identities(
+            &config,
+            &self.user_snapshot().identities,
+        ))
+    }
+
+    /// Replaces the account's identities. Each needs an address; at most one is the default.
+    pub async fn set_identities(
+        &self,
+        account: &AccountId,
+        identities: Vec<Identity>,
+    ) -> Result<(), Error> {
+        self.account(account)?;
+        let entries = identity_entries(account, identities)?;
+        let old = {
+            let mut user = self.user_settings();
+            let old = user.clone();
+            user.identities
+                .retain(|identity| &identity.account != account);
+            user.identities.extend(entries);
+            old
+        };
+        self.save_or_restore(old).await
+    }
+
+    /// The identity mail of `account` is sent from: the one with the address `from`, else the
+    /// default; None for an account without any.
+    pub(crate) fn sending_identity(
+        &self,
+        account: &AccountConfig,
+        from: Option<&str>,
+    ) -> Option<Identity> {
+        let identities = account_identities(account, &self.user_snapshot().identities);
+        pick_identity(&identities, from.into_iter())
+    }
+
+    /// Makes `draft`, an answer to (or forward of) `raw`, come from the identity the mail was
+    /// sent to (else the default), with that identity's signature where the settings put it.
+    pub(crate) fn answer_from_identity(
+        &self,
+        account: &AccountConfig,
+        raw: &[u8],
+        draft: &mut Draft,
+    ) {
+        let user = self.user_snapshot();
+        let identities = account_identities(account, &user.identities);
+        let recipients = hermod_mime::recipient_addresses(raw);
+        let Some(identity) = pick_identity(&identities, recipients.iter().map(String::as_str))
+        else {
+            return;
+        };
+        if let Some(signature) = identity.signature.as_deref() {
+            draft.body_markdown = with_signature(
+                &draft.body_markdown,
+                signature,
+                user.preferences.compose.signature_position,
+            );
+        }
+        draft.from = Some(Mailbox {
+            name: identity.name,
+            email: identity.email,
+        });
+    }
+
+    /// The account's own addresses with those of its identities, for leaving them out of a
+    /// reply to all.
+    pub(crate) fn identity_addresses(&self, account: &AccountConfig) -> Vec<String> {
+        account_identities(account, &self.user_snapshot().identities)
+            .into_iter()
+            .map(|identity| identity.email)
+            .collect()
+    }
+
+    /// The security settings of the account.
+    pub fn account_security(&self, account: &AccountId) -> Result<AccountSecurity, Error> {
+        let config = self.account(account)?;
+        Ok(AccountSecurity {
+            scheme: if config.smime.preferred {
+                ProtectionScheme::Smime
+            } else {
+                ProtectionScheme::OpenPgp
+            },
+            sign_by_default: config.openpgp.sign_by_default,
+            encrypt_by_default: config.openpgp.encrypt_by_default,
+            autocrypt: match config.openpgp.autocrypt {
+                AutocryptMode::Off => AutocryptChoice::Off,
+                AutocryptMode::On => AutocryptChoice::On,
+                AutocryptMode::Mutual => AutocryptChoice::Mutual,
+            },
+            check_dkim: config.authentication.check_dkim,
+            revocation: match config.smime.revocation {
+                hermod_gpg::RevocationChecks::Offline => RevocationChoice::Offline,
+                hermod_gpg::RevocationChecks::Online => RevocationChoice::Online,
+            },
+        })
+    }
+
+    /// Changes the security settings of the account (its actor restarts with them).
+    pub async fn set_account_security(
+        &self,
+        account: &AccountId,
+        security: AccountSecurity,
+    ) -> Result<(), Error> {
+        let mut config = self.account(account)?;
+        config.smime.preferred = security.scheme == ProtectionScheme::Smime;
+        for (sign, encrypt) in [
+            (
+                &mut config.openpgp.sign_by_default,
+                &mut config.openpgp.encrypt_by_default,
+            ),
+            (
+                &mut config.smime.sign_by_default,
+                &mut config.smime.encrypt_by_default,
+            ),
+        ] {
+            *sign = security.sign_by_default;
+            *encrypt = security.encrypt_by_default;
+        }
+        config.openpgp.autocrypt = match security.autocrypt {
+            AutocryptChoice::Off => AutocryptMode::Off,
+            AutocryptChoice::On => AutocryptMode::On,
+            AutocryptChoice::Mutual => AutocryptMode::Mutual,
+        };
+        config.authentication.check_dkim = security.check_dkim;
+        config.smime.revocation = match security.revocation {
+            RevocationChoice::Offline => hermod_gpg::RevocationChecks::Offline,
+            RevocationChoice::Online => hermod_gpg::RevocationChecks::Online,
+        };
+        self.update_account(config).await
+    }
+
+    /// Every pinned recipient key.
+    pub async fn pinned_keys(&self) -> Result<Vec<PinnedKey>, Error> {
+        self.store.run(|store| store.pinned_keys()).await
+    }
+
+    /// Forgets the pinned key of `address` in `scheme`: the key used next is trusted and
+    /// pinned without a warning, so only for a key change the user checked.
+    pub async fn forget_pinned_key(
+        &self,
+        scheme: ProtectionScheme,
+        address: &str,
+    ) -> Result<(), Error> {
+        let address = address.to_owned();
+        self.store
+            .run(move |store| store.forget_pin(scheme, &address))
+            .await
+    }
+}
+
+/// The identities of `account` (see [`Engine::identities`]).
+fn account_identities(account: &AccountConfig, entries: &[IdentityConfig]) -> Vec<Identity> {
+    let mut identities: Vec<Identity> = entries
+        .iter()
+        .filter(|entry| entry.account == account.id)
+        .map(|entry| Identity {
+            name: entry.name.clone(),
+            email: entry.email.clone(),
+            signature: entry.signature.clone(),
+            default: entry.default,
+        })
+        .collect();
+    if identities.is_empty()
+        && let Some(sender) = &account.sender
+    {
+        identities.push(Identity {
+            name: sender.name.clone(),
+            email: sender.email.clone(),
+            signature: None,
+            default: true,
+        });
+    }
+    if !identities.iter().any(|identity| identity.default)
+        && let Some(first) = identities.first_mut()
+    {
+        first.default = true;
+    }
+    identities
+}
+
+/// The checked `[[identity]]` entries of `account` for `identities`.
+fn identity_entries(
+    account: &AccountId,
+    identities: Vec<Identity>,
+) -> Result<Vec<IdentityConfig>, Error> {
+    if identities
+        .iter()
+        .filter(|identity| identity.default)
+        .count()
+        > 1
+    {
+        return Err(Error::InvalidSettings(
+            "only one address can be the default".to_owned(),
+        ));
+    }
+    identities
+        .into_iter()
+        .map(|identity| {
+            let email = identity.email.trim().to_owned();
+            let parsed = hermod_mime::parse_mailboxes(&email);
+            if parsed.len() != 1 || parsed[0].email != email {
+                return Err(Error::InvalidSettings(format!(
+                    "“{email}” is not an email address"
+                )));
+            }
+            let text = |value: Option<String>| {
+                value
+                    .map(|value| value.trim_end().to_owned())
+                    .filter(|value| !value.trim().is_empty())
+            };
+            Ok(IdentityConfig {
+                account: account.clone(),
+                name: text(identity.name).map(|name| name.trim().to_owned()),
+                email,
+                signature: text(identity.signature),
+                default: identity.default,
+            })
+        })
+        .collect()
+}
+
+/// The identity whose address is one of `addresses` (case-insensitive), else the default.
+fn pick_identity<'a>(
+    identities: &[Identity],
+    mut addresses: impl Iterator<Item = &'a str>,
+) -> Option<Identity> {
+    let addresses: Vec<String> = addresses
+        .by_ref()
+        .map(|address| address.trim().to_lowercase())
+        .collect();
+    identities
+        .iter()
+        .find(|identity| addresses.contains(&identity.email.trim().to_lowercase()))
+        .or_else(|| identities.iter().find(|identity| identity.default))
+        .cloned()
+}
+
+/// `body` with `signature` under the `-- ` delimiter: at the end (below the quote), or at the
+/// top above the quoted mail, where the answer is written. An empty body (new mail) gets it
+/// after two empty lines for the text.
+pub fn with_signature(body: &str, signature: &str, position: SignaturePosition) -> String {
+    let block = format!("-- \n{}", signature.trim_end());
+    let quote = body.trim_start_matches(['\n', '\r']);
+    if quote.trim().is_empty() {
+        return format!("\n\n{block}\n");
+    }
+    match position {
+        SignaturePosition::BelowQuote => format!("{}\n\n{block}\n", body.trim_end()),
+        SignaturePosition::AboveQuote => format!("\n\n{block}\n\n{quote}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity(email: &str, signature: Option<&str>, default: bool) -> Identity {
+        Identity {
+            name: None,
+            email: email.to_owned(),
+            signature: signature.map(str::to_owned),
+            default,
+        }
+    }
+
+    #[test]
+    fn a_reply_comes_from_the_address_the_mail_was_sent_to() {
+        let identities = [
+            identity("me@example.org", None, true),
+            identity("Sales@Example.org", Some("Sales team"), false),
+        ];
+        let to_sales = ["bob@example.org", "sales@example.org"];
+        let picked = pick_identity(&identities, to_sales.into_iter()).unwrap();
+        assert_eq!(picked.email, "Sales@Example.org");
+        let to_list = ["list@example.org"];
+        let picked = pick_identity(&identities, to_list.into_iter()).unwrap();
+        assert_eq!(picked.email, "me@example.org");
+        assert_eq!(pick_identity(&[], to_list.into_iter()), None);
+    }
+
+    #[test]
+    fn signatures_go_below_or_above_the_quote() {
+        let reply = "\n\nOn Monday, Bob wrote:\n> hello\n";
+        assert_eq!(
+            with_signature(reply, "Ada\n", SignaturePosition::BelowQuote),
+            "\n\nOn Monday, Bob wrote:\n> hello\n\n-- \nAda\n"
+        );
+        assert_eq!(
+            with_signature(reply, "Ada", SignaturePosition::AboveQuote),
+            "\n\n-- \nAda\n\nOn Monday, Bob wrote:\n> hello\n"
+        );
+        assert_eq!(
+            with_signature("", "Ada", SignaturePosition::AboveQuote),
+            "\n\n-- \nAda\n"
+        );
+    }
+
+    #[test]
+    fn identity_entries_are_checked() {
+        let account = AccountId::new("work").unwrap();
+        let two_defaults = vec![
+            identity("a@example.org", None, true),
+            identity("b@example.org", None, true),
+        ];
+        assert!(identity_entries(&account, two_defaults).is_err());
+        assert!(identity_entries(&account, vec![identity("nobody", None, false)]).is_err());
+        let entries = identity_entries(
+            &account,
+            vec![identity(" a@example.org ", Some("  \n"), false)],
+        )
+        .unwrap();
+        assert_eq!(entries[0].email, "a@example.org");
+        assert_eq!(entries[0].signature, None);
+    }
+}

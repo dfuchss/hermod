@@ -7,16 +7,17 @@
 )]
 
 use crate::mail::{self, CommandResult, Page, account_id};
+use crate::settings;
 use crate::state::AppState;
 use crate::triage;
 use hermod_engine::{CalendarId, MessageId};
 use hermod_protocol::{
-    AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery, AppInfo,
-    AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, DavAccountSummary,
-    DisplayMessage, FailedMail, FoundKey, HtmlPreference, HtmlScope, Invitation,
-    InvitationResponse, MailboxSummary, MessageAuthentication, MessageSummary, NewAccount,
-    NewDavAccount, ProtectionScheme, RecipientKeyStatus, RecipientSuggestion, ReplyKind,
-    SchemeChoice, SearchPage, SearchRequest, SenderCrypto,
+    AccountSecurity, AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery,
+    AppInfo, AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, DavAccountSummary,
+    DisplayMessage, FailedMail, FoundKey, GeneralSettings, HtmlPreference, HtmlScope, Identity,
+    Invitation, InvitationResponse, MailboxSummary, MessageAuthentication, MessageSummary,
+    NewAccount, NewDavAccount, PinnedKey, ProtectionScheme, RecipientKeyStatus,
+    RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage, SearchRequest, SenderCrypto,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -360,7 +361,7 @@ pub(crate) async fn undo_send(
 /// How long changes and sent mail can be undone, in seconds (0: not at all).
 #[tauri::command]
 pub(crate) fn undo_seconds(state: State<'_, AppState>) -> u64 {
-    state.undo_window.as_secs()
+    state.engine.preferences().undo.seconds
 }
 
 /// Every message id of a mailbox, to select them all.
@@ -680,4 +681,73 @@ fn sync_later(app: AppHandle, account: String) {
             let _ = engine.sync(&id).await;
         }
     });
+}
+
+/// The General preferences.
+#[tauri::command]
+pub(crate) async fn general_settings(state: State<'_, AppState>) -> CommandResult<GeneralSettings> {
+    settings::general_settings(&state.engine).await
+}
+
+/// Changes and saves the General preferences.
+#[tauri::command]
+pub(crate) async fn set_general_settings(
+    state: State<'_, AppState>,
+    settings: GeneralSettings,
+) -> CommandResult<()> {
+    settings::set_general_settings(&state.engine, settings).await
+}
+
+/// The edit form of a mail account (without its password).
+#[tauri::command]
+pub(crate) fn account_form(
+    state: State<'_, AppState>,
+    account: String,
+) -> CommandResult<NewAccount> {
+    settings::account_form(&state.engine, &account)
+}
+
+/// Replaces the sender identities of an account.
+#[tauri::command]
+pub(crate) async fn set_identities(
+    state: State<'_, AppState>,
+    account: String,
+    identities: Vec<Identity>,
+) -> CommandResult<()> {
+    settings::set_identities(&state.engine, &account, identities).await
+}
+
+/// The security settings of an account.
+#[tauri::command]
+pub(crate) fn account_security(
+    state: State<'_, AppState>,
+    account: String,
+) -> CommandResult<AccountSecurity> {
+    settings::account_security(&state.engine, &account)
+}
+
+/// Changes the security settings of an account.
+#[tauri::command]
+pub(crate) async fn set_account_security(
+    state: State<'_, AppState>,
+    account: String,
+    security: AccountSecurity,
+) -> CommandResult<()> {
+    settings::set_account_security(&state.engine, &account, security).await
+}
+
+/// Every pinned recipient key.
+#[tauri::command]
+pub(crate) async fn pinned_keys(state: State<'_, AppState>) -> CommandResult<Vec<PinnedKey>> {
+    settings::pinned_keys(&state.engine).await
+}
+
+/// Forgets a pinned recipient key.
+#[tauri::command]
+pub(crate) async fn forget_pinned_key(
+    state: State<'_, AppState>,
+    scheme: ProtectionScheme,
+    address: String,
+) -> CommandResult<()> {
+    settings::forget_pinned_key(&state.engine, scheme, &address).await
 }

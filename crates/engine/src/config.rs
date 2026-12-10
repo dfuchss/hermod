@@ -342,14 +342,26 @@ pub struct Config {
     pub notifications: Notifications,
     #[serde(default)]
     pub undo: Undo,
+    #[serde(default)]
+    pub reading: crate::settings::Reading,
+    #[serde(default)]
+    pub appearance: crate::settings::Appearance,
+    #[serde(default)]
+    pub compose: crate::settings::ComposeSettings,
+    /// Sender identities of the accounts (`[[identity]]`).
+    #[serde(default, rename = "identity", skip_serializing_if = "Vec::is_empty")]
+    pub identities: Vec<crate::settings::IdentityConfig>,
 }
 
-/// The settings of the accounts file that are not accounts: the engine writes them back as
-/// they were read.
+/// The settings of the accounts file that are neither accounts nor identities; the settings
+/// screen changes them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Preferences {
     pub notifications: Notifications,
     pub undo: Undo,
+    pub reading: crate::settings::Reading,
+    pub appearance: crate::settings::Appearance,
+    pub compose: crate::settings::ComposeSettings,
 }
 
 /// The `[undo]` table: how long moves, deletes and sent mail wait before they reach the server,
@@ -406,6 +418,9 @@ impl Config {
         Preferences {
             notifications: self.notifications,
             undo: self.undo,
+            reading: self.reading,
+            appearance: self.appearance,
+            compose: self.compose,
         }
     }
 

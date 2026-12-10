@@ -25,6 +25,7 @@ pub(crate) fn account_summary(account: &AccountConfig) -> AccountSummary {
             .filter(|name| !name.trim().is_empty()),
         pop3: account.pop3().is_some(),
         insecure_local_test: account.insecure_local_test(),
+        identities: Vec::new(),
     }
 }
 

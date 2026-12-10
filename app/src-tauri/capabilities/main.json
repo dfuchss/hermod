@@ -73,6 +73,14 @@
     "allow-discard-draft",
     "allow-list-drafts",
     "allow-update-account",
+    "allow-general-settings",
+    "allow-set-general-settings",
+    "allow-account-form",
+    "allow-set-identities",
+    "allow-account-security",
+    "allow-set-account-security",
+    "allow-pinned-keys",
+    "allow-forget-pinned-key",
     "allow-remove-account",
     "allow-update-dav-account"
   ]

@@ -10,6 +10,7 @@ mod dav;
 mod mail;
 mod reader;
 mod search;
+mod settings;
 
 pub use authentication::{
     DkimOutcome, DkimSignatureResult, DmarcOutcome, DmarcPolicy, DmarcSummary, DomainCheck,
@@ -47,6 +48,10 @@ pub use reader::{
 };
 pub use search::{
     ParsedQuery, SearchDate, SearchFilter, SearchPage, SearchRequest, SearchScope, SearchSort,
+};
+pub use settings::{
+    AccountSecurity, AutocryptChoice, Density, GeneralSettings, Identity, PinnedKey,
+    RevocationChoice, SignaturePosition,
 };
 
 /// Names of the events the backend sends to the UI.

@@ -114,6 +114,8 @@ pub struct Engine<C: Connector> {
     pub(crate) local_moves: std::sync::Mutex<crate::triage::LocalMoves>,
     /// Remote images fetched this session (memory only).
     pub(crate) remote_cache: crate::remote_images::ImageCache,
+    /// Preferences and identities, as the settings screen changes them.
+    pub(crate) user: RwLock<crate::settings::UserSettings>,
 }
 
 impl<C: Connector> Engine<C> {
@@ -145,6 +147,7 @@ impl<C: Connector> Engine<C> {
             paused: std::sync::Mutex::default(),
             local_moves: std::sync::Mutex::default(),
             remote_cache: crate::remote_images::ImageCache::default(),
+            user: RwLock::new(crate::settings::UserSettings::new(settings.undo_window)),
         })
     }
 
@@ -180,11 +183,15 @@ impl<C: Connector> Engine<C> {
     }
 
     pub fn accounts(&self) -> Vec<AccountSummary> {
-        self.accounts
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.account_configs()
             .iter()
-            .map(dto::account_summary)
+            .map(|account| {
+                let mut summary = dto::account_summary(account);
+                if account.smtp.is_some() {
+                    summary.identities = self.identities(&account.id).unwrap_or_default();
+                }
+                summary
+            })
             .collect()
     }
 
@@ -446,10 +453,10 @@ impl<C: Connector> Engine<C> {
             .run(move |store| store.message_location(message))
             .await?;
         let account = self.account(&location.account)?;
-        let own_addresses: Vec<String> = account
-            .sender
-            .iter()
-            .map(|sender| sender.email.clone())
+        let own_addresses: Vec<String> = self
+            .identity_addresses(&account)
+            .into_iter()
+            .chain(account.sender.iter().map(|sender| sender.email.clone()))
             .chain(std::iter::once(account.username().to_owned()))
             .collect();
         let mut draft = hermod_mime::reply_draft(&raw, kind, &own_addresses);
@@ -466,6 +473,7 @@ impl<C: Connector> Engine<C> {
         if let Some(subject) = self.encrypted_subject(&raw, &account).await {
             draft.subject = hermod_mime::reply_subject(kind, &subject);
         }
+        self.answer_from_identity(&account, &raw, &mut draft);
         Ok(draft)
     }
 
@@ -643,10 +651,11 @@ impl<C: Connector> Engine<C> {
 
     /// When changes made now are due: after the undo window.
     pub(crate) fn hold_until(&self) -> i64 {
-        if self.settings.undo_window.is_zero() {
+        let undo_window = self.undo_window();
+        if undo_window.is_zero() {
             return 0;
         }
-        let window = i64::try_from(self.settings.undo_window.as_millis()).unwrap_or(i64::MAX);
+        let window = i64::try_from(undo_window.as_millis()).unwrap_or(i64::MAX);
         now_millis().saturating_add(window)
     }
 
@@ -686,12 +695,15 @@ impl<C: Connector> Engine<C> {
         replaces_failed: Option<i64>,
     ) -> Result<ActionId, Error> {
         let config = self.account(account)?;
-        let (Some(sender), Some(_)) = (&config.sender, &config.smtp) else {
+        // From the identity the draft names (an answer from an alias), else the default.
+        let chosen = draft.from.as_ref().map(|from| from.email.as_str());
+        let (Some(identity), Some(_)) = (self.sending_identity(&config, chosen), &config.smtp)
+        else {
             return Err(Error::NotSendingAccount(account.to_string()));
         };
         draft.from = Some(Mailbox {
-            name: sender.name.clone(),
-            email: sender.email.clone(),
+            name: identity.name,
+            email: identity.email,
         });
         // Checked before anything is signed, so gpg is not asked in vain; every copy carries
         // its Message-ID and Date.

@@ -1,0 +1,120 @@
+//! The settings screen: preferences of the whole app, sender identities per account and the
+//! security settings of an account.
+
+use crate::ProtectionScheme;
+use serde::{Deserialize, Serialize};
+
+/// How tall the rows of the message list are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Density {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+/// Where a reply's signature goes: under the quoted mail or above it (under the answer).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SignaturePosition {
+    #[default]
+    BelowQuote,
+    AboveQuote,
+}
+
+/// The preferences of the General section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeneralSettings {
+    /// How long moves, deletes and sent mail can be undone; 0: not at all.
+    pub undo_seconds: u64,
+    /// Desktop notifications of new mail.
+    pub notifications: bool,
+    /// Mail with an HTML part opens as HTML (unless a sender's own choice says otherwise).
+    pub html_by_default: bool,
+    /// How long an opened message stays unread; 0: read when opened.
+    pub mark_read_seconds: u32,
+    pub density: Density,
+    pub signature_position: SignaturePosition,
+}
+
+impl Default for GeneralSettings {
+    fn default() -> Self {
+        Self {
+            undo_seconds: 10,
+            notifications: true,
+            html_by_default: false,
+            mark_read_seconds: 0,
+            density: Density::default(),
+            signature_position: SignaturePosition::default(),
+        }
+    }
+}
+
+/// A sender address of an account, with its name and signature.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Identity {
+    pub name: Option<String>,
+    pub email: String,
+    /// Markdown, inserted under `-- ` into new mail, replies and forwards from this address.
+    pub signature: Option<String>,
+    /// New mail is from this address.
+    pub default: bool,
+}
+
+impl Identity {
+    /// `Name <email>`, or the bare address.
+    pub fn label(&self) -> String {
+        match self
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            Some(name) => format!("{name} <{}>", self.email),
+            None => self.email.clone(),
+        }
+    }
+}
+
+/// Whether an account takes part in Autocrypt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AutocryptChoice {
+    Off,
+    #[default]
+    On,
+    /// Also asks others to encrypt by default.
+    Mutual,
+}
+
+/// Whether S/MIME certificates are checked for revocation online.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RevocationChoice {
+    #[default]
+    Offline,
+    Online,
+}
+
+/// The security settings of a mail account.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSecurity {
+    /// The scheme new mail is protected with when the recipients do not decide it.
+    pub scheme: ProtectionScheme,
+    pub sign_by_default: bool,
+    pub encrypt_by_default: bool,
+    pub autocrypt: AutocryptChoice,
+    pub check_dkim: bool,
+    pub revocation: RevocationChoice,
+}
+
+/// A recipient key pinned on first use (or confirmed): a different key for the address is
+/// flagged instead of used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedKey {
+    pub address: String,
+    pub scheme: ProtectionScheme,
+    pub fingerprint: String,
+    /// Unix seconds.
+    pub pinned_at: i64,
+}

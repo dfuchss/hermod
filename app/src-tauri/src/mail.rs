@@ -7,7 +7,7 @@ use hermod_engine::{
     Incoming, MailboxId, MessageId, PassphrasePrompt, PopServer, Protection, SendOptions, Sender,
     SmtpServer, secrets,
 };
-use hermod_mime::{Draft, OutgoingAttachment, format_mailboxes, parse_mailboxes};
+use hermod_mime::{Draft, Mailbox, OutgoingAttachment, format_mailboxes, parse_mailboxes};
 use hermod_protocol::{
     AddedAccount, AutocryptAdvice, ComposeDraft, DisplayMessage, DraftAttachment, DraftOrigin,
     EncryptionSummary, FailedMail, FoundKey, MailboxSummary, MessageAuthentication, MessageSummary,
@@ -267,6 +267,8 @@ pub(crate) async fn reply_draft<C: Connector>(
         .map_err(|error| error.to_string())?;
     Ok(ComposeDraft {
         account: shown.account,
+        // The identity the mail was sent to.
+        from: draft.from.map(|from| from.email),
         to: format_mailboxes(&draft.to),
         cc: format_mailboxes(&draft.cc),
         bcc: String::new(),
@@ -349,6 +351,7 @@ pub(crate) fn compose_draft_of(failed: FailedDraft, replaces_failed: Option<i64>
     } = failed;
     ComposeDraft {
         account: account.to_string(),
+        from: draft.from.as_ref().map(|from| from.email.clone()),
         to: format_mailboxes(&draft.to),
         cc: format_mailboxes(&draft.cc),
         bcc: format_mailboxes(&draft.bcc),
@@ -428,7 +431,7 @@ pub(crate) fn send_options(compose: &ComposeDraft) -> SendOptions {
 
 pub(crate) fn draft_of(compose: ComposeDraft) -> Draft {
     Draft {
-        from: None,
+        from: compose.from.map(|email| Mailbox { name: None, email }),
         to: parse_mailboxes(&compose.to),
         cc: parse_mailboxes(&compose.cc),
         bcc: parse_mailboxes(&compose.bcc),

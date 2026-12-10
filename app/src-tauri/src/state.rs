@@ -23,10 +23,6 @@ struct Backends {
 pub(crate) struct AppState {
     pub engine: Engine<AppConnector>,
     pub passwords: Arc<SessionPasswords>,
-    /// Show desktop notifications for new mail (`[notifications]` in the accounts file).
-    pub notifications: bool,
-    /// How long changes and sent mail can be undone (`[undo]` in the accounts file).
-    pub undo_window: std::time::Duration,
 }
 
 impl AppState {
@@ -89,7 +85,6 @@ impl AppState {
         passwords: Arc<SessionPasswords>,
         crypto: Backends,
     ) -> Result<Self, hermod_engine::Error> {
-        let notifications = config.notifications.enabled;
         let preferences = config.preferences();
         let settings = EngineSettings {
             undo_window: preferences.undo.window(),
@@ -97,6 +92,7 @@ impl AppState {
         };
         let mut engine = Engine::open(&paths.data_dir, config.accounts, connector, settings)?
             .with_dav_accounts(config.dav)?
+            .with_identities(config.identities)
             .keeping_config_file(paths.config_file, preferences);
         if let Some(backend) = crypto.openpgp {
             engine = engine.with_crypto(backend);
@@ -109,12 +105,7 @@ impl AppState {
         if let Ok(authenticator) = hermod_engine::MailAuthenticator::system() {
             engine = engine.with_authentication(authenticator);
         }
-        Ok(Self {
-            engine,
-            passwords,
-            notifications,
-            undo_window: preferences.undo.window(),
-        })
+        Ok(Self { engine, passwords })
     }
 }
 

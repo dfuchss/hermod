@@ -1,0 +1,168 @@
+//! Sender identities against the fake server: a reply comes from the address the mail was
+//! sent to, with that identity's signature where the settings put it, and is sent from it.
+
+use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakeConnector, FakeServer};
+use hermod_engine::{
+    AccountConfig, AccountId, ConnectionSecurity, Engine, EngineSettings, IdentityConfig,
+    ImapServer, Incoming, MessageId, SendOptions, Sender, SmtpServer,
+};
+use hermod_imap::SpecialUse;
+use hermod_mime::ReplyKind;
+use hermod_protocol::{GeneralSettings, SignaturePosition};
+use tempfile::TempDir;
+
+fn account_id() -> AccountId {
+    AccountId::new("work").expect("valid account id")
+}
+
+fn account() -> AccountConfig {
+    AccountConfig {
+        id: account_id(),
+        incoming: Incoming::Imap(ImapServer {
+            host: "imap.example.org".to_owned(),
+            port: 993,
+            security: ConnectionSecurity::Tls,
+            username: "me@example.org".to_owned(),
+        }),
+        openpgp: hermod_engine::OpenPgpSettings::default(),
+        smime: hermod_engine::SmimeSettings::default(),
+        authentication: hermod_engine::AuthenticationSettings::default(),
+        smtp: Some(SmtpServer {
+            host: "smtp.example.org".to_owned(),
+            port: 587,
+            security: ConnectionSecurity::StartTls,
+            username: "me@example.org".to_owned(),
+        }),
+        sender: Some(Sender {
+            name: Some("Me".to_owned()),
+            email: "me@example.org".to_owned(),
+        }),
+    }
+}
+
+fn identity(email: &str, name: &str, signature: &str, default: bool) -> IdentityConfig {
+    IdentityConfig {
+        account: account_id(),
+        name: Some(name.to_owned()),
+        email: email.to_owned(),
+        signature: Some(signature.to_owned()),
+        default,
+    }
+}
+
+struct Setup {
+    _directory: TempDir,
+    server: FakeServer,
+    engine: Engine<FakeConnector>,
+}
+
+impl Setup {
+    async fn new() -> Self {
+        let directory = TempDir::new().expect("temp dir");
+        let server = FakeServer::new(CONDSTORE_MOVE_UIDPLUS);
+        server.add_special_mailbox("Sent", SpecialUse::Sent);
+        server.deliver(
+            "INBOX",
+            b"From: Bob <bob@example.org>\r\nTo: Sales <SALES@example.org>\r\n\
+              Subject: Offer\r\nMessage-ID: <offer@example.org>\r\n\r\nYour price?\r\n",
+        );
+        let engine = Engine::open(
+            directory.path(),
+            vec![account()],
+            FakeConnector(server.clone()),
+            EngineSettings::default(),
+        )
+        .expect("open engine")
+        .with_identities(vec![
+            identity("me@example.org", "Me", "Me, personally", true),
+            identity("sales@example.org", "Sales team", "The sales team", false),
+        ]);
+        engine.sync(&account_id()).await.expect("first sync");
+        Self {
+            _directory: directory,
+            server,
+            engine,
+        }
+    }
+
+    async fn offer(&self) -> MessageId {
+        let listed = self
+            .engine
+            .messages_named(&account_id(), "INBOX", 0, 10)
+            .await
+            .expect("messages");
+        MessageId(listed.first().expect("the offer").id)
+    }
+}
+
+#[tokio::test]
+async fn a_reply_comes_from_the_address_the_mail_was_sent_to() {
+    let setup = Setup::new().await;
+    let offer = setup.offer().await;
+    let reply = setup
+        .engine
+        .reply_draft(offer, ReplyKind::Reply)
+        .await
+        .expect("reply");
+    let from = reply.from.clone().expect("from");
+    assert_eq!(from.email, "sales@example.org");
+    // Below the quote by default.
+    assert!(
+        reply.body_markdown.ends_with("\n-- \nThe sales team\n"),
+        "{}",
+        reply.body_markdown
+    );
+
+    setup
+        .engine
+        .send(&account_id(), reply, SendOptions::default())
+        .await
+        .expect("send");
+    setup.engine.sync(&account_id()).await.expect("sync");
+    let sent = setup.server.sent_mail();
+    let raw = &sent.last().expect("sent").raw;
+    assert!(
+        raw.contains("From: \"Sales team\" <sales@example.org>")
+            || raw.contains("From: Sales team <sales@example.org>"),
+        "{raw}"
+    );
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_signature_goes_above_the_quote_when_set() {
+    let setup = Setup::new().await;
+    let general = GeneralSettings {
+        signature_position: SignaturePosition::AboveQuote,
+        ..setup.engine.general_settings().await.expect("settings")
+    };
+    setup
+        .engine
+        .set_general_settings(general)
+        .await
+        .expect("saved");
+    let reply = setup
+        .engine
+        .reply_draft(setup.offer().await, ReplyKind::Reply)
+        .await
+        .expect("reply");
+    let signature = reply
+        .body_markdown
+        .find("-- \nThe sales team")
+        .expect("signed");
+    let quote = reply.body_markdown.find("> Your price?").expect("quoted");
+    assert!(signature < quote, "{}", reply.body_markdown);
+
+    // Mail to an address that is no identity comes from the default.
+    let mut draft = reply;
+    draft.from = None;
+    setup
+        .engine
+        .send(&account_id(), draft, SendOptions::default())
+        .await
+        .expect("send");
+    setup.engine.sync(&account_id()).await.expect("sync");
+    let sent = setup.server.sent_mail();
+    assert!(sent.last().expect("sent").raw.contains("<me@example.org>"));
+    setup.engine.shutdown().await;
+}

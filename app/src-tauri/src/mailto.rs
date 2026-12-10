@@ -168,6 +168,7 @@ mod tests {
             sender_name: None,
             pop3: false,
             insecure_local_test: false,
+            identities: Vec::new(),
         }
     }
 

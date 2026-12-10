@@ -27,6 +27,10 @@ pub struct AccountSummary {
     /// local test servers): the UI marks the account as an insecure local test connection.
     #[serde(default)]
     pub insecure_local_test: bool,
+    /// The addresses it sends from (the default first is not implied: see
+    /// [`crate::Identity::default`]); empty if it cannot send.
+    #[serde(default)]
+    pub identities: Vec<crate::Identity>,
 }
 
 /// What happens to the mail on a POP3 server (see the engine's `PopServer`).
@@ -208,6 +212,9 @@ pub struct DraftAttachment {
 pub struct ComposeDraft {
     /// The sending account.
     pub account: String,
+    /// The identity ([`crate::Identity::email`]) it is from; None: the account's default.
+    #[serde(default)]
+    pub from: Option<String>,
     pub to: String,
     pub cc: String,
     pub bcc: String,

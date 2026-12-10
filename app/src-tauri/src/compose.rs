@@ -401,6 +401,7 @@ fn compose_draft(saved: SavedDraft) -> ComposeDraft {
     } = options;
     ComposeDraft {
         account: account.to_string(),
+        from: draft.from.as_ref().map(|from| from.email.clone()),
         to: format_mailboxes(&draft.to),
         cc: format_mailboxes(&draft.cc),
         bcc: format_mailboxes(&draft.bcc),

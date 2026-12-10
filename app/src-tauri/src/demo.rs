@@ -12,7 +12,8 @@
 //!   `locked` (decrypted on request; the passphrase is `hermod-demo`), or the encrypted draft
 //!   `compose-encrypted` and its `key-changed` dialog, the agenda `calendar` (or its `week`),
 //!   or the `invitation` card, `bulk` (three messages selected), `undo` (the first message
-//!   archived, with its Undo toast) or `shortcuts` (the shortcut overlay). Signed and encrypted
+//!   archived, with its Undo toast), `shortcuts` (the shortcut overlay),
+//!   `settings` (the settings view) or `search` (a search with filter chips). Signed and encrypted
 //!   demo mail is made
 //!   with real gpg in a throwaway home (see `demo_pgp`).
 //! - `HERMOD_DEMO_THEME`: `light` (default) or `dark`.

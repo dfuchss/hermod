@@ -289,8 +289,11 @@ fn filter(token: &Token) -> Option<SearchFilter> {
     }
     let words = || value.split_whitespace().collect::<Vec<_>>().join(" ");
     let flag = |expected: &[&str]| {
-        (!token.quoted && expected.iter().any(|known| value.eq_ignore_ascii_case(known)))
-            .then_some(())
+        (!token.quoted
+            && expected
+                .iter()
+                .any(|known| value.eq_ignore_ascii_case(known)))
+        .then_some(())
     };
     match key.as_str() {
         "from" => Some(SearchFilter::From(words())),
@@ -372,7 +375,17 @@ mod tests {
         assert_eq!(parsed.filters, [SearchFilter::From("a".to_owned())]);
         assert_eq!(
             parsed.terms,
-            ["NEAR(a", "b)", "OR", "body:x", "{subject}:y", "*", "^c", "OR", "b"]
+            [
+                "NEAR(a",
+                "b)",
+                "OR",
+                "body:x",
+                "{subject}:y",
+                "*",
+                "^c",
+                "OR",
+                "b"
+            ]
         );
     }
 
@@ -382,7 +395,10 @@ mod tests {
         let typed = parsed.to_query();
         assert_eq!(typed, "from:\"Ada L\" is:unread \"two words\" plain");
         assert_eq!(ParsedQuery::parse(&typed), parsed);
-        assert_eq!(parsed.without_filter(0).to_query(), "is:unread \"two words\" plain");
+        assert_eq!(
+            parsed.without_filter(0).to_query(),
+            "is:unread \"two words\" plain"
+        );
         assert_eq!(parsed.without_filter(9), parsed);
     }
 

@@ -153,7 +153,7 @@ async fn collect_burst(
 fn show(app: &AppHandle, burst: &[NewMailItem]) {
     let enabled = app
         .try_state::<AppState>()
-        .is_some_and(|state| state.notifications);
+        .is_some_and(|state| state.engine.preferences().notifications.enabled);
     for toast in plan(burst, enabled) {
         // A refused notification (e.g. denied in the system settings) is not worth an error.
         let _ = app

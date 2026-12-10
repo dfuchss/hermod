@@ -19,6 +19,7 @@ mod mailto;
 mod notify;
 mod passwords;
 mod remote_images;
+mod settings;
 mod state;
 mod triage;
 mod window;
@@ -41,6 +42,14 @@ pub fn run() {
             commands::list_accounts,
             commands::add_account,
             commands::update_account,
+            commands::general_settings,
+            commands::set_general_settings,
+            commands::account_form,
+            commands::set_identities,
+            commands::account_security,
+            commands::set_account_security,
+            commands::pinned_keys,
+            commands::forget_pinned_key,
             commands::remove_account,
             commands::list_dav_accounts,
             commands::add_dav_account,
