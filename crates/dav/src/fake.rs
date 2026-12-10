@@ -1,10 +1,11 @@
-//! An in-process CardDAV server for tests (feature `fake`), shaped like Nextcloud: a
-//! `/.well-known/carddav` redirect to `/remote.php/dav/`, the user's principal, an address book
-//! home with address books, `sync-collection` (RFC 6578) with tokens that can be invalidated,
-//! `addressbook-multiget`, and PUT/DELETE with `If-Match` / `If-None-Match` (412 on a
-//! mismatch). It checks HTTP Basic credentials and can drop `sync-collection` support (clients
-//! then compare `ETag`s) or the `ETag` header of PUT answers. Tests change the address books
-//! directly, as another client would.
+//! An in-process CardDAV and CalDAV server for tests (feature `fake`), shaped like Nextcloud:
+//! `/.well-known/carddav` and `/.well-known/caldav` redirects to `/remote.php/dav/`, the user's
+//! principal with an address book home and a calendar home, address books and calendars (with
+//! a color and a `supported-calendar-component-set`), `sync-collection` (RFC 6578) with tokens
+//! that can be invalidated, `addressbook-multiget` and `calendar-multiget`, and PUT/DELETE with
+//! `If-Match` / `If-None-Match` (412 on a mismatch). It checks HTTP Basic credentials and can
+//! drop `sync-collection` support (clients then compare `ETag`s) or the `ETag` header of PUT
+//! answers. Tests change the collections directly, as another client would.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -43,16 +44,18 @@ struct DavState {
     /// Tokens of earlier revisions are refused (invalidated).
     oldest_valid: u64,
     etags: u64,
-    books: BTreeMap<String, Book>,
+    collections: BTreeMap<String, Collection>,
     requests: Vec<String>,
-    /// Items `addressbook-multiget` answers with this status instead of their data, and
-    /// collections whose REPORTs answer it.
+    /// Items a multiget answers with this status instead of their data, and collections whose
+    /// REPORTs answer it.
     refused: BTreeMap<String, StatusCode>,
 }
 
 #[derive(Default)]
-struct Book {
+struct Collection {
     display_name: String,
+    /// A calendar; else an address book.
+    calendar: Option<CalendarProperties>,
     items: BTreeMap<String, Item>,
     /// The revision of the last change (or deletion) of each href.
     changed_at: BTreeMap<String, u64>,
@@ -61,6 +64,12 @@ struct Book {
 struct Item {
     data: String,
     etag: String,
+}
+
+struct CalendarProperties {
+    color: Option<String>,
+    /// The `supported-calendar-component-set`; empty: the property is missing.
+    components: Vec<String>,
 }
 
 impl DavState {
@@ -72,15 +81,19 @@ impl DavState {
         format!("{DAV_ROOT}addressbooks/users/{}/", self.username)
     }
 
+    fn calendar_home(&self) -> String {
+        format!("{DAV_ROOT}calendars/{}/", self.username)
+    }
+
     fn next_etag(&mut self) -> String {
         self.etags += 1;
         format!("\"etag-{}\"", self.etags)
     }
 
-    /// The address book an item href is in, and the item's href.
-    fn book_of(&mut self, href: &str) -> Option<&mut Book> {
-        let (book, _) = href.trim_end_matches('/').rsplit_once('/')?;
-        self.books.get_mut(&format!("{book}/"))
+    /// The collection an item href is in.
+    fn collection_of(&mut self, href: &str) -> Option<&mut Collection> {
+        let (collection, _) = href.trim_end_matches('/').rsplit_once('/')?;
+        self.collections.get_mut(&format!("{collection}/"))
     }
 
     /// Stores `data` at `href`; returns the new `ETag`.
@@ -88,7 +101,7 @@ impl DavState {
         let etag = self.next_etag();
         self.revision += 1;
         let revision = self.revision;
-        let book = self.book_of(href)?;
+        let book = self.collection_of(href)?;
         book.items.insert(
             href.to_owned(),
             Item {
@@ -103,7 +116,7 @@ impl DavState {
     fn remove(&mut self, href: &str) -> bool {
         self.revision += 1;
         let revision = self.revision;
-        let Some(book) = self.book_of(href) else {
+        let Some(book) = self.collection_of(href) else {
             return false;
         };
         let removed = book.items.remove(href).is_some();
@@ -112,20 +125,22 @@ impl DavState {
     }
 
     fn item(&self, href: &str) -> Option<&Item> {
-        self.books.values().find_map(|book| book.items.get(href))
+        self.collections
+            .values()
+            .find_map(|collection| collection.items.get(href))
     }
 }
 
 impl FakeDavServer {
     /// Starts a server on a free port of 127.0.0.1 for the user `username`, with one empty
-    /// address book `contacts` ("Contacts").
+    /// address book `contacts` ("Contacts") and one empty calendar `personal` ("Personal").
     pub async fn start(username: &str, password: &str) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .await
-            .unwrap_or_else(|error| panic!("binding the fake CardDAV server: {error}"));
+            .unwrap_or_else(|error| panic!("binding the fake DAV server: {error}"));
         let address = listener
             .local_addr()
-            .unwrap_or_else(|error| panic!("address of the fake CardDAV server: {error}"));
+            .unwrap_or_else(|error| panic!("address of the fake DAV server: {error}"));
         let server = Self {
             state: Arc::new(Mutex::new(DavState {
                 username: username.to_owned(),
@@ -136,13 +151,14 @@ impl FakeDavServer {
                 revision: 0,
                 oldest_valid: 0,
                 etags: 0,
-                books: BTreeMap::new(),
+                collections: BTreeMap::new(),
                 requests: Vec::new(),
                 refused: BTreeMap::new(),
             })),
             address,
         };
         server.add_address_book("contacts", "Contacts");
+        server.add_calendar("personal", "Personal", Some("#0082C9FF"), &["VEVENT"]);
         tokio::spawn(serve(listener, server.clone()));
         server
     }
@@ -157,56 +173,91 @@ impl FakeDavServer {
         format!("http://{}{DAV_ROOT}", self.address)
     }
 
+    /// The DAV root's calendar URL, as some users enter it.
+    pub fn calendar_home_url(&self) -> String {
+        format!("http://{}{}", self.address, self.state().calendar_home())
+    }
+
     /// Adds an address book; returns its href.
     pub fn add_address_book(&self, name: &str, display_name: &str) -> String {
         let mut state = self.state();
         let href = format!("{}{name}/", state.home());
-        state.books.insert(
+        state.collections.insert(
             href.clone(),
-            Book {
+            Collection {
                 display_name: display_name.to_owned(),
-                ..Book::default()
+                ..Collection::default()
             },
         );
         href
     }
 
-    /// Removes an address book with its items.
-    pub fn remove_address_book(&self, href: &str) {
-        self.state().books.remove(href);
+    /// Adds a calendar for the `components` (e.g. `VEVENT`; none: the property is missing);
+    /// returns its href.
+    pub fn add_calendar(
+        &self,
+        name: &str,
+        display_name: &str,
+        color: Option<&str>,
+        components: &[&str],
+    ) -> String {
+        let mut state = self.state();
+        let href = format!("{}{name}/", state.calendar_home());
+        state.collections.insert(
+            href.clone(),
+            Collection {
+                display_name: display_name.to_owned(),
+                calendar: Some(CalendarProperties {
+                    color: color.map(str::to_owned),
+                    components: components.iter().map(|&name| name.to_owned()).collect(),
+                }),
+                ..Collection::default()
+            },
+        );
+        href
+    }
+
+    /// The href of the calendar `name` (as given to [`Self::add_calendar`]).
+    pub fn calendar(&self, name: &str) -> String {
+        format!("{}{name}/", self.state().calendar_home())
+    }
+
+    /// Removes an address book or calendar with its items.
+    pub fn remove_collection(&self, href: &str) {
+        self.state().collections.remove(href);
     }
 
     /// Creates or replaces an item as another client would; returns its href.
-    pub fn put(&self, book: &str, name: &str, vcard: &str) -> String {
-        let href = format!("{book}{name}");
+    pub fn put(&self, collection: &str, name: &str, data: &str) -> String {
+        let href = format!("{collection}{name}");
         self.state()
-            .write(&href, vcard)
-            .unwrap_or_else(|| panic!("no address book {book}"));
+            .write(&href, data)
+            .unwrap_or_else(|| panic!("no collection {collection}"));
         href
     }
 
     /// Lists an item under `href` in `book` though the href lies outside it, as a hostile or
     /// broken server might (another address book, `..`, another path).
-    pub fn put_foreign(&self, book: &str, href: &str, vcard: &str) {
+    pub fn put_foreign(&self, book: &str, href: &str, data: &str) {
         let mut state = self.state();
         let etag = state.next_etag();
         state.revision += 1;
         let revision = state.revision;
         let book = state
-            .books
+            .collections
             .get_mut(book)
-            .unwrap_or_else(|| panic!("no address book {book}"));
+            .unwrap_or_else(|| panic!("no collection {book}"));
         book.items.insert(
             href.to_owned(),
             Item {
-                data: vcard.to_owned(),
+                data: data.to_owned(),
                 etag,
             },
         );
         book.changed_at.insert(href.to_owned(), revision);
     }
 
-    /// From now on `addressbook-multiget` answers `status` for the item instead of its data.
+    /// From now on a multiget answers `status` for the item instead of its data.
     pub fn refuse_fetch(&self, href: &str, status: StatusCode) {
         self.state().refused.insert(href.to_owned(), status);
     }
@@ -226,20 +277,20 @@ impl FakeDavServer {
         self.state().remove(href);
     }
 
-    /// The stored vCard of an item.
-    pub fn vcard(&self, href: &str) -> Option<String> {
+    /// The stored vCard or iCalendar of an item.
+    pub fn data(&self, href: &str) -> Option<String> {
         self.state().item(href).map(|item| item.data.clone())
     }
 
-    /// The hrefs of an address book's items.
+    /// The hrefs of a collection's items.
     pub fn hrefs(&self, book: &str) -> Vec<String> {
         self.state()
-            .books
+            .collections
             .get(book)
             .map_or_else(Vec::new, |book| book.items.keys().cloned().collect())
     }
 
-    /// Without it, address books announce no `sync-collection` and the report fails.
+    /// Without it, collections announce no `sync-collection` and the report fails.
     pub fn set_sync_collection(&self, supported: bool) {
         self.state().sync_collection = supported;
     }
@@ -327,7 +378,7 @@ impl FakeDavServer {
         call.body = String::from_utf8_lossy(&body.to_bytes()).into_owned();
         let mut state = self.state();
         state.requests.push(describe(&call));
-        if call.path == "/.well-known/carddav" {
+        if call.path == "/.well-known/carddav" || call.path == "/.well-known/caldav" {
             return redirect(DAV_ROOT);
         }
         if !authorized(&state, authorization.as_deref()) {
@@ -382,54 +433,125 @@ fn propfind(state: &DavState, call: &Call) -> Response<Full<Bytes>> {
         );
         return multistatus(&found(&call.path, &property));
     }
-    if call.path == state.principal() && asks("addressbook-home-set") {
-        let property = format!(
-            "<card:addressbook-home-set><d:href>{}</d:href></card:addressbook-home-set>",
-            state.home()
-        );
-        return multistatus(&found(&call.path, &property));
+    if call.path == state.principal() {
+        return principal_properties(state, &call.path, &asks);
     }
-    if call.path == state.home() && call.depth.as_deref() == Some("1") {
-        return multistatus(&home_listing(state));
+    let depth_one = call.depth.as_deref() == Some("1");
+    if depth_one && (call.path == state.home() || call.path == state.calendar_home()) {
+        return multistatus(&home_listing(state, &call.path));
     }
-    match state.books.get(&call.path) {
-        Some(book) if call.depth.as_deref() == Some("1") => {
-            multistatus(&book_listing(&call.path, book))
+    match state.collections.get(&call.path) {
+        Some(collection) if depth_one => multistatus(&collection_listing(&call.path, collection)),
+        Some(collection) if asks("supported-calendar-component-set") => {
+            match &collection.calendar {
+                Some(calendar) => multistatus(&components(&call.path, calendar)),
+                None => status(StatusCode::NOT_FOUND),
+            }
         }
         _ => status(StatusCode::NOT_FOUND),
     }
 }
 
-fn home_listing(state: &DavState) -> String {
+fn principal_properties(
+    state: &DavState,
+    path: &str,
+    asks: &dyn Fn(&str) -> bool,
+) -> Response<Full<Bytes>> {
+    let mut properties = String::new();
+    if asks("addressbook-home-set") {
+        let _ = write!(
+            properties,
+            "<card:addressbook-home-set><d:href>{}</d:href></card:addressbook-home-set>",
+            state.home()
+        );
+    }
+    if asks("calendar-home-set") {
+        let _ = write!(
+            properties,
+            "<cal:calendar-home-set><d:href>{}</d:href></cal:calendar-home-set>",
+            state.calendar_home()
+        );
+    }
+    if properties.is_empty() {
+        return status(StatusCode::NOT_FOUND);
+    }
+    multistatus(&found(path, &properties))
+}
+
+/// The `supported-calendar-component-set` of a calendar; a 404 propstat without one.
+fn components(href: &str, calendar: &CalendarProperties) -> String {
+    if calendar.components.is_empty() {
+        return format!(
+            "<d:response><d:href>{}</d:href><d:propstat><d:prop>\
+             <cal:supported-calendar-component-set/></d:prop>\
+             <d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response>",
+            escape(href)
+        );
+    }
+    let mut set = String::from("<cal:supported-calendar-component-set>");
+    for component in &calendar.components {
+        let _ = write!(set, "<cal:comp name=\"{}\"/>", escape(component));
+    }
+    set.push_str("</cal:supported-calendar-component-set>");
+    found(href, &set)
+}
+
+/// The collections of the address book home or the calendar home.
+fn home_listing(state: &DavState, home: &str) -> String {
     let reports = if state.sync_collection {
         "<d:supported-report-set><d:supported-report><d:report><d:sync-collection/></d:report>\
          </d:supported-report></d:supported-report-set>"
     } else {
         "<d:supported-report-set/>"
     };
-    let mut listing = found(
-        &state.home(),
-        "<d:resourcetype><d:collection/></d:resourcetype>",
-    );
-    for (href, book) in &state.books {
+    let mut listing = found(home, "<d:resourcetype><d:collection/></d:resourcetype>");
+    let inside = state
+        .collections
+        .iter()
+        .filter(|(href, _)| href.starts_with(home));
+    for (href, collection) in inside {
+        let color = collection
+            .calendar
+            .as_ref()
+            .and_then(|calendar| calendar.color.as_deref())
+            .map_or_else(String::new, |color| {
+                format!("<x:calendar-color>{}</x:calendar-color>", escape(color))
+            });
         let properties = format!(
-            "<d:resourcetype><d:collection/><card:addressbook/></d:resourcetype>\
-             <d:displayname>{}</d:displayname>{reports}",
-            escape(&book.display_name)
+            "<d:resourcetype><d:collection/>{}</d:resourcetype>\
+             <d:displayname>{}</d:displayname>{color}{reports}",
+            resource_type(collection),
+            escape(&collection.display_name)
         );
         listing.push_str(&found(href, &properties));
     }
     listing
 }
 
-fn book_listing(href: &str, book: &Book) -> String {
+fn resource_type(collection: &Collection) -> &'static str {
+    if collection.calendar.is_some() {
+        "<cal:calendar/>"
+    } else {
+        "<card:addressbook/>"
+    }
+}
+
+fn collection_listing(href: &str, collection: &Collection) -> String {
     let mut listing = found(
         href,
-        "<d:resourcetype><d:collection/><card:addressbook/></d:resourcetype>",
+        &format!(
+            "<d:resourcetype><d:collection/>{}</d:resourcetype>",
+            resource_type(collection)
+        ),
     );
-    for (item_href, item) in &book.items {
+    let content_type = if collection.calendar.is_some() {
+        "text/calendar; charset=utf-8"
+    } else {
+        "text/vcard; charset=utf-8"
+    };
+    for (item_href, item) in &collection.items {
         let properties = format!(
-            "<d:resourcetype/><d:getcontenttype>text/vcard; charset=utf-8</d:getcontenttype>\
+            "<d:resourcetype/><d:getcontenttype>{content_type}</d:getcontenttype>\
              <d:getetag>{}</d:getetag>",
             escape(&item.etag)
         );
@@ -439,7 +561,7 @@ fn book_listing(href: &str, book: &Book) -> String {
 }
 
 fn report(state: &DavState, call: &Call) -> Response<Full<Bytes>> {
-    let Some(book) = state.books.get(&call.path) else {
+    let Some(book) = state.collections.get(&call.path) else {
         return status(StatusCode::NOT_FOUND);
     };
     if let Some(refused) = state.refused.get(&call.path) {
@@ -447,12 +569,15 @@ fn report(state: &DavState, call: &Call) -> Response<Full<Bytes>> {
     }
     match root_name(&call.body).as_deref() {
         Some("sync-collection") if state.sync_collection => sync_report(state, book, &call.body),
-        Some("addressbook-multiget") => multiget(state, book, &call.body),
+        Some("addressbook-multiget") if book.calendar.is_none() => {
+            multiget(state, book, &call.body)
+        }
+        Some("calendar-multiget") if book.calendar.is_some() => multiget(state, book, &call.body),
         _ => status(StatusCode::NOT_IMPLEMENTED),
     }
 }
 
-fn sync_report(state: &DavState, book: &Book, body: &str) -> Response<Full<Bytes>> {
+fn sync_report(state: &DavState, book: &Collection, body: &str) -> Response<Full<Bytes>> {
     let token = element_texts(body, "sync-token")
         .into_iter()
         .next()
@@ -500,7 +625,7 @@ fn sync_report(state: &DavState, book: &Book, body: &str) -> Response<Full<Bytes
     multistatus(&responses)
 }
 
-fn multiget(state: &DavState, book: &Book, body: &str) -> Response<Full<Bytes>> {
+fn multiget(state: &DavState, book: &Collection, body: &str) -> Response<Full<Bytes>> {
     let mut responses = String::new();
     for href in element_texts(body, "href") {
         if let Some(refused) = state.refused.get(&href) {
@@ -513,8 +638,13 @@ fn multiget(state: &DavState, book: &Book, body: &str) -> Response<Full<Bytes>> 
         }
         match book.items.get(&href) {
             Some(item) => {
+                let data = if book.calendar.is_some() {
+                    "cal:calendar-data"
+                } else {
+                    "card:address-data"
+                };
                 let properties = format!(
-                    "<d:getetag>{}</d:getetag><card:address-data>{}</card:address-data>",
+                    "<d:getetag>{}</d:getetag><{data}>{}</{data}>",
                     escape(&item.etag),
                     escape(&item.data)
                 );
@@ -533,7 +663,7 @@ fn multiget(state: &DavState, book: &Book, body: &str) -> Response<Full<Bytes>> 
 }
 
 fn put(state: &mut DavState, call: &Call) -> Response<Full<Bytes>> {
-    if state.book_of(&call.path).is_none() {
+    if state.collection_of(&call.path).is_none() {
         return status(StatusCode::CONFLICT);
     }
     let current = state.item(&call.path).map(|item| item.etag.clone());
@@ -589,7 +719,8 @@ fn found(href: &str, properties: &str) -> String {
 fn multistatus(responses: &str) -> Response<Full<Bytes>> {
     let body = format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
-         <d:multistatus xmlns:d=\"DAV:\" xmlns:card=\"urn:ietf:params:xml:ns:carddav\">\
+         <d:multistatus xmlns:d=\"DAV:\" xmlns:card=\"urn:ietf:params:xml:ns:carddav\" \
+         xmlns:cal=\"urn:ietf:params:xml:ns:caldav\" xmlns:x=\"http://apple.com/ns/ical/\">\
          {responses}</d:multistatus>"
     );
     xml(StatusCode::MULTI_STATUS, body)

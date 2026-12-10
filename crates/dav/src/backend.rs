@@ -1,41 +1,106 @@
-//! [`CardDavBackend`]: the contacts backend on a CardDAV server, through `libdav`.
+//! [`DavBackend`]: contacts (CardDAV, RFC 6352) or calendars (CalDAV, RFC 4791) on a DAV
+//! server, through `libdav`. Both share discovery, sync, fetching and guarded changes; only the
+//! home set, the collections and the multiget report differ by [`Protocol`].
 //!
 //! Ids are hrefs, versions `ETag`s and tokens RFC 6578 sync tokens; above this crate they are
 //! opaque strings.
 
 use crate::client::{Credentials, DavHttpClient, Transport, checked_url, http_client};
 use crate::error::{from_context_path, from_principal, from_status, from_webdav};
-use hermod_core::contacts::{
-    ChangeSet, Changes, ContactsBackend, ContactsError, ItemVersion, RemoteAddressBook, RemoteItem,
+use hermod_core::collections::{
+    BackendError, ChangeSet, Changes, CollectionBackend, ItemVersion, RemoteItem,
 };
 use http::{StatusCode, Uri};
-use libdav::carddav::{FindAddressBookHomeSet, FindAddressBooks, GetAddressBookResources};
+use libdav::caldav::{FindCalendarHomeSet, GetCalendarResources};
+use libdav::carddav::{FindAddressBookHomeSet, GetAddressBookResources};
 use libdav::dav::{Delete, ListResources, PutResource, SyncCollection, WebDavClient, WebDavError};
 use libdav::sd::DiscoverableService;
-use libdav::{CardDavClient, FetchedResource, names};
+use libdav::{FetchedResource, names};
 use std::collections::HashMap;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::time::Duration;
 
 /// How long one request may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
-/// Items fetched per `addressbook-multiget` report.
+/// Items fetched per multiget report.
 const FETCH_BATCH: usize = 100;
-/// Content type of the vCards Hermod writes.
-const VCARD_TYPE: &str = "text/vcard; charset=utf-8";
 
-/// A CardDAV account (e.g. Nextcloud). Discovery runs on the first
-/// [`ContactsBackend::address_books`]: the URL may be the server (found through
-/// `/.well-known/carddav`), the DAV root, the principal or an address book home.
-pub struct CardDavBackend {
-    client: CardDavClient<DavHttpClient>,
-    /// Plain HTTP (tests) or HTTPS: decides the well-known lookup's scheme.
-    service: DiscoverableService,
-    /// Whether an address book announced `sync-collection` (RFC 6578), by id.
-    sync_support: HashMap<String, bool>,
+/// Which DAV extension a [`DavBackend`] speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    /// Address books of vCards.
+    CardDav,
+    /// Calendars of iCalendar objects.
+    CalDav,
 }
 
-impl CardDavBackend {
+/// A marker type naming the [`Protocol`] of a [`DavBackend`].
+pub trait Kind: Send + Sync + 'static {
+    const PROTOCOL: Protocol;
+}
+
+/// Contacts: [`CardDavBackend`].
+#[derive(Debug)]
+pub enum CardDav {}
+
+/// Calendars: [`CalDavBackend`].
+#[derive(Debug)]
+pub enum CalDav {}
+
+impl Kind for CardDav {
+    const PROTOCOL: Protocol = Protocol::CardDav;
+}
+
+impl Kind for CalDav {
+    const PROTOCOL: Protocol = Protocol::CalDav;
+}
+
+/// The address books of a CardDAV account.
+pub type CardDavBackend = DavBackend<CardDav>;
+/// The calendars of a CalDAV account.
+pub type CalDavBackend = DavBackend<CalDav>;
+
+impl Protocol {
+    fn service(self, tls: bool) -> DiscoverableService {
+        match (self, tls) {
+            (Self::CardDav, true) => DiscoverableService::CardDavs,
+            (Self::CardDav, false) => DiscoverableService::CardDav,
+            (Self::CalDav, true) => DiscoverableService::CalDavs,
+            (Self::CalDav, false) => DiscoverableService::CalDav,
+        }
+    }
+
+    /// The content type of the items Hermod writes.
+    fn content_type(self) -> &'static str {
+        match self {
+            Self::CardDav => "text/vcard; charset=utf-8",
+            Self::CalDav => "text/calendar; charset=utf-8",
+        }
+    }
+
+    /// The file name extension of new items, and the name of one without a usable name.
+    fn item_name(self) -> (&'static str, &'static str) {
+        match self {
+            Self::CardDav => ("vcf", "contact"),
+            Self::CalDav => ("ics", "event"),
+        }
+    }
+}
+
+/// A DAV account (e.g. Nextcloud). Discovery runs on the first listing of collections: the URL
+/// may be the server (found through `/.well-known/carddav` or `/.well-known/caldav`), the DAV
+/// root, the principal or a home set.
+pub struct DavBackend<K: Kind> {
+    pub(crate) client: WebDavClient<DavHttpClient>,
+    /// Plain HTTP (tests) or HTTPS: decides the well-known lookup's scheme.
+    service: DiscoverableService,
+    /// Whether a collection announced `sync-collection` (RFC 6578), by id.
+    pub(crate) sync_support: HashMap<String, bool>,
+    kind: PhantomData<K>,
+}
+
+impl<K: Kind> DavBackend<K> {
     /// A backend for the account at `url`; nothing is sent yet. Fails if `url` is not usable
     /// with `transport` (plain HTTP only to this machine and only with
     /// [`Transport::PlainLoopback`]).
@@ -43,41 +108,27 @@ impl CardDavBackend {
         url: &str,
         credentials: &Credentials,
         transport: Transport,
-    ) -> Result<Self, ContactsError> {
+    ) -> Result<Self, BackendError> {
         let base = checked_url(url, transport)?;
-        let service = if base.scheme_str() == Some("https") {
-            DiscoverableService::CardDavs
-        } else {
-            DiscoverableService::CardDav
-        };
-        let client = CardDavClient::new(WebDavClient::new(
-            base,
-            http_client(credentials, transport)?,
-        ));
+        let service = K::PROTOCOL.service(base.scheme_str() == Some("https"));
+        let client = WebDavClient::new(base, http_client(credentials, transport)?);
         Ok(Self {
             client,
             service,
             sync_support: HashMap::new(),
+            kind: PhantomData,
         })
     }
 
-    /// The address book homes of the user: from the principal (found at the URL, the server
-    /// root, or after following `/.well-known/carddav`); without one, the URL itself.
-    async fn home_sets(&mut self) -> Result<Vec<Uri>, ContactsError> {
+    /// The home sets of the user's collections: from the principal (found at the URL, the
+    /// server root, or after following the well-known URL); without one, the URL itself.
+    pub(crate) async fn home_sets(&mut self) -> Result<Vec<Uri>, BackendError> {
         let mut principal = self.principal().await?;
         if principal.is_none() && self.follow_well_known().await? {
             principal = self.principal().await?;
         }
         let homes = match principal {
-            Some(principal) => {
-                timed(
-                    self.client
-                        .request(FindAddressBookHomeSet::new(principal.path())),
-                )
-                .await?
-                .map_err(from_webdav)?
-                .home_sets
-            }
+            Some(principal) => self.home_sets_of(principal.path()).await?,
             None => Vec::new(),
         };
         if homes.is_empty() {
@@ -86,21 +137,39 @@ impl CardDavBackend {
         Ok(homes)
     }
 
+    async fn home_sets_of(&self, principal: &str) -> Result<Vec<Uri>, BackendError> {
+        let homes = match K::PROTOCOL {
+            Protocol::CardDav => {
+                timed(self.client.request(FindAddressBookHomeSet::new(principal)))
+                    .await?
+                    .map_err(from_webdav)?
+                    .home_sets
+            }
+            Protocol::CalDav => {
+                timed(self.client.request(FindCalendarHomeSet::new(principal)))
+                    .await?
+                    .map_err(from_webdav)?
+                    .home_sets
+            }
+        };
+        Ok(homes)
+    }
+
     /// The current user's principal; None if neither the URL nor the server root names one
     /// (or both refuse the question, as a web server outside the DAV tree does).
-    async fn principal(&self) -> Result<Option<Uri>, ContactsError> {
+    async fn principal(&self) -> Result<Option<Uri>, BackendError> {
         match timed(self.client.find_current_user_principal()).await? {
             Ok(principal) => Ok(principal),
             Err(error) => match from_principal(error) {
-                ContactsError::NotFound | ContactsError::Server(_) => Ok(None),
+                BackendError::NotFound | BackendError::Server(_) => Ok(None),
                 other => Err(other),
             },
         }
     }
 
-    /// Follows the server's `/.well-known/carddav` redirect (RFC 6764); true if it led to
-    /// another URL, which becomes the base URL.
-    async fn follow_well_known(&mut self) -> Result<bool, ContactsError> {
+    /// Follows the server's well-known redirect (RFC 6764); true if it led to another URL,
+    /// which becomes the base URL.
+    async fn follow_well_known(&mut self) -> Result<bool, BackendError> {
         let base = self.client.base_url().clone();
         let Some(host) = base.host() else {
             return Ok(false);
@@ -111,7 +180,7 @@ impl CardDavBackend {
             .map_err(from_context_path)?;
         match found {
             Some(context) if context != base => {
-                self.client.webdav_client.base_url = context;
+                self.client.base_url = context;
                 Ok(true)
             }
             _ => Ok(false),
@@ -121,10 +190,10 @@ impl CardDavBackend {
     /// Changes through `sync-collection`; None if the server does not support it here.
     async fn sync_collection(
         &mut self,
-        book: &str,
+        collection: &str,
         token: Option<&str>,
-    ) -> Result<Option<ChangeSet>, ContactsError> {
-        let mut request = SyncCollection::new(book);
+    ) -> Result<Option<ChangeSet>, BackendError> {
+        let mut request = SyncCollection::new(collection);
         if let Some(token) = token {
             request = request.with_sync_token(token);
         }
@@ -133,16 +202,16 @@ impl CardDavBackend {
             Err(WebDavError::PreconditionFailed(precondition))
                 if *precondition.name() == names::VALID_SYNC_TOKEN =>
             {
-                return Err(ContactsError::InvalidSyncToken);
+                return Err(BackendError::InvalidSyncToken);
             }
             // Without the `valid-sync-token` body, a refusal of a request with a token may still
             // mean the token: starting over without it costs a full listing, never a loop (the
             // caller retries once without a token).
             Err(WebDavError::BadStatusCode(status)) if token.is_some() && token_refused(status) => {
-                return Err(ContactsError::InvalidSyncToken);
+                return Err(BackendError::InvalidSyncToken);
             }
             Err(WebDavError::BadStatusCode(status)) if token.is_none() && unsupported(status) => {
-                self.sync_support.insert(book.to_owned(), false);
+                self.sync_support.insert(collection.to_owned(), false);
                 return Ok(None);
             }
             Err(error) => return Err(from_webdav(error)),
@@ -150,7 +219,7 @@ impl CardDavBackend {
         let listed = response
             .changed
             .into_iter()
-            .filter(|resource| is_member(book, &resource.href))
+            .filter(|resource| is_member(collection, &resource.href))
             .filter_map(|resource| item_version(resource.href, resource.etag))
             .collect();
         let changes = match token {
@@ -159,7 +228,7 @@ impl CardDavBackend {
                 deleted: response
                     .deleted
                     .into_iter()
-                    .filter(|href| is_member(book, href))
+                    .filter(|href| is_member(collection, href))
                     .collect(),
             },
             // The first report lists every member (RFC 6578, 3.4).
@@ -172,15 +241,15 @@ impl CardDavBackend {
     }
 
     /// Every item with its `ETag` (the fallback without `sync-collection`).
-    async fn listing(&self, book: &str) -> Result<ChangeSet, ContactsError> {
-        let resources = timed(self.client.request(ListResources::new(book)))
+    async fn listing(&self, collection: &str) -> Result<ChangeSet, BackendError> {
+        let resources = timed(self.client.request(ListResources::new(collection)))
             .await?
             .map_err(from_webdav)?
             .resources;
         let items = resources
             .into_iter()
             .filter(|resource| {
-                !resource.resource_type.is_collection && is_member(book, &resource.href)
+                !resource.resource_type.is_collection && is_member(collection, &resource.href)
             })
             // Without an ETag there is no version to compare; fetched every time.
             .map(|resource| ItemVersion {
@@ -194,27 +263,53 @@ impl CardDavBackend {
         })
     }
 
+    /// One multiget report for `hrefs` of the collection.
+    async fn multiget(
+        &self,
+        collection: &str,
+        hrefs: &[String],
+    ) -> Result<Vec<FetchedResource>, BackendError> {
+        let resources = match K::PROTOCOL {
+            Protocol::CardDav => {
+                let request = GetAddressBookResources::new(collection).with_hrefs(hrefs);
+                timed(self.client.request(request))
+                    .await?
+                    .map_err(from_webdav)?
+                    .resources
+            }
+            Protocol::CalDav => {
+                let request = GetCalendarResources::new(collection).with_hrefs(hrefs);
+                timed(self.client.request(request))
+                    .await?
+                    .map_err(from_webdav)?
+                    .resources
+            }
+        };
+        Ok(resources)
+    }
+
     /// The item as the server keeps it after a PUT: as sent if the server answered with an
-    /// `ETag` (RFC 6352 forbids that when it changed the data), else fetched again.
+    /// `ETag` (RFC 6352 and RFC 4791 forbid that when it changed the data), else fetched
+    /// again.
     async fn saved(
         &mut self,
-        book: &str,
+        collection: &str,
         href: &str,
         etag: Option<String>,
-        vcard: &str,
-    ) -> Result<RemoteItem, ContactsError> {
+        data: &str,
+    ) -> Result<RemoteItem, BackendError> {
         if let Some(version) = etag {
             return Ok(RemoteItem {
                 id: href.to_owned(),
                 version,
-                vcard: vcard.to_owned(),
+                data: data.to_owned(),
             });
         }
-        self.fetch(book, &[href.to_owned()])
+        self.fetch(collection, &[href.to_owned()])
             .await?
             .into_iter()
             .next()
-            .ok_or(ContactsError::NotFound)
+            .ok_or(BackendError::NotFound)
     }
 }
 
@@ -238,12 +333,12 @@ fn item_version(href: String, etag: Option<String>) -> Option<ItemVersion> {
     })
 }
 
-/// Whether `href` names an item directly inside the address book `book`: the server's
-/// listings must not smuggle in items of other address books or paths (with `..`) that later
-/// changes and deletions would then be sent to.
-fn is_member(book: &str, href: &str) -> bool {
+/// Whether `href` names an item directly inside the collection: the server's listings must not
+/// smuggle in items of other collections or paths (with `..`) that later changes and deletions
+/// would then be sent to.
+pub(crate) fn is_member(collection: &str, href: &str) -> bool {
     let Some(name) = href
-        .strip_prefix(book.trim_end_matches('/'))
+        .strip_prefix(collection.trim_end_matches('/'))
         .and_then(|rest| rest.strip_prefix('/'))
     else {
         return false;
@@ -253,8 +348,8 @@ fn is_member(book: &str, href: &str) -> bool {
 }
 
 /// A name usable in an href: only unreserved characters, so the server reports the item
-/// under exactly this href again.
-fn resource_name(name: &str) -> String {
+/// under exactly this href again; `fallback` if none is left.
+fn resource_name(name: &str, fallback: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|character| {
@@ -268,91 +363,62 @@ fn resource_name(name: &str) -> String {
         .collect();
     let cleaned = cleaned.trim_matches('.');
     if cleaned.is_empty() {
-        "contact".to_owned()
+        fallback.to_owned()
     } else {
         cleaned.to_owned()
     }
 }
 
-/// `future`, failing with [`ContactsError::Unavailable`] after [`REQUEST_TIMEOUT`].
-async fn timed<Output>(future: impl Future<Output = Output>) -> Result<Output, ContactsError> {
+/// `future`, failing with [`BackendError::Unavailable`] after [`REQUEST_TIMEOUT`].
+pub(crate) async fn timed<Output>(
+    future: impl Future<Output = Output>,
+) -> Result<Output, BackendError> {
     tokio::time::timeout(REQUEST_TIMEOUT, future)
         .await
-        .map_err(|_| ContactsError::Unavailable("the server did not answer in time".to_owned()))
+        .map_err(|_| BackendError::Unavailable("the server did not answer in time".to_owned()))
 }
 
 /// The fetched item; None if it is gone. Any other status per item fails the fetch: the
 /// item exists (it was listed), and leaving it out would drop the stored copy.
-fn remote_item(resource: FetchedResource) -> Result<Option<RemoteItem>, ContactsError> {
+fn remote_item(resource: FetchedResource) -> Result<Option<RemoteItem>, BackendError> {
     match resource.content {
         Ok(content) => Ok(Some(RemoteItem {
             id: resource.href,
             version: content.etag,
-            vcard: content.data,
+            data: content.data,
         })),
         Err(StatusCode::NOT_FOUND | StatusCode::GONE) => Ok(None),
         Err(status) => Err(from_status(status)),
     }
 }
 
-impl ContactsBackend for CardDavBackend {
-    async fn address_books(&mut self) -> Result<Vec<RemoteAddressBook>, ContactsError> {
-        let mut books: Vec<RemoteAddressBook> = Vec::new();
-        for home in self.home_sets().await? {
-            let found = timed(self.client.request(FindAddressBooks::new(home.path())))
-                .await?
-                .map_err(from_webdav)?
-                .addressbooks;
-            for collection in found {
-                if books.iter().any(|book| book.id == collection.href) {
-                    continue;
-                }
-                let display_name = collection
-                    .properties
-                    .iter()
-                    .find(|(name, _)| **name == names::DISPLAY_NAME)
-                    .and_then(|(_, value)| value.clone())
-                    .filter(|name| !name.trim().is_empty());
-                self.sync_support
-                    .insert(collection.href.clone(), collection.supports_sync);
-                books.push(RemoteAddressBook {
-                    id: collection.href,
-                    display_name,
-                });
-            }
-        }
-        Ok(books)
-    }
-
+impl<K: Kind> CollectionBackend for DavBackend<K> {
     async fn changes(
         &mut self,
-        book: &str,
+        collection: &str,
         token: Option<&str>,
-    ) -> Result<ChangeSet, ContactsError> {
-        // A token means sync-collection worked before; without one, try it unless the address
-        // book said it has none.
-        if (token.is_some() || self.sync_support.get(book) != Some(&false))
-            && let Some(changes) = self.sync_collection(book, token).await?
+    ) -> Result<ChangeSet, BackendError> {
+        // A token means sync-collection worked before; without one, try it unless the
+        // collection said it has none.
+        if (token.is_some() || self.sync_support.get(collection) != Some(&false))
+            && let Some(changes) = self.sync_collection(collection, token).await?
         {
             return Ok(changes);
         }
-        self.listing(book).await
+        self.listing(collection).await
     }
 
     async fn fetch(
         &mut self,
-        book: &str,
+        collection: &str,
         ids: &[String],
-    ) -> Result<Vec<RemoteItem>, ContactsError> {
+    ) -> Result<Vec<RemoteItem>, BackendError> {
         let mut items = Vec::with_capacity(ids.len());
         for batch in ids.chunks(FETCH_BATCH) {
-            let request = GetAddressBookResources::new(book).with_hrefs(batch);
-            let response = timed(self.client.request(request))
-                .await?
-                .map_err(from_webdav)?;
+            let resources = self.multiget(collection, batch).await?;
             // Only what was asked for: no other items slipped into the answer.
-            let asked = response.resources.into_iter().filter(|resource| {
-                batch.contains(&resource.href) && is_member(book, &resource.href)
+            let asked = resources.into_iter().filter(|resource| {
+                batch.contains(&resource.href) && is_member(collection, &resource.href)
             });
             for resource in asked {
                 items.extend(remote_item(resource)?);
@@ -363,35 +429,40 @@ impl ContactsBackend for CardDavBackend {
 
     async fn create(
         &mut self,
-        book: &str,
+        collection: &str,
         name: &str,
-        vcard: &str,
-    ) -> Result<RemoteItem, ContactsError> {
-        let separator = if book.ends_with('/') { "" } else { "/" };
-        let href = format!("{book}{separator}{}.vcf", resource_name(name));
-        let request = PutResource::new(&href).create(vcard, VCARD_TYPE);
+        data: &str,
+    ) -> Result<RemoteItem, BackendError> {
+        let separator = if collection.ends_with('/') { "" } else { "/" };
+        let (extension, fallback) = K::PROTOCOL.item_name();
+        let href = format!(
+            "{collection}{separator}{}.{extension}",
+            resource_name(name, fallback)
+        );
+        let request = PutResource::new(&href).create(data, K::PROTOCOL.content_type());
         let etag = timed(self.client.request(request))
             .await?
             .map_err(from_webdav)?
             .etag;
-        self.saved(book, &href, etag, vcard).await
+        self.saved(collection, &href, etag, data).await
     }
 
     async fn update(
         &mut self,
-        book: &str,
+        collection: &str,
         item: &ItemVersion,
-        vcard: &str,
-    ) -> Result<RemoteItem, ContactsError> {
-        let request = PutResource::new(&item.id).update(vcard, VCARD_TYPE, &item.version);
+        data: &str,
+    ) -> Result<RemoteItem, BackendError> {
+        let request =
+            PutResource::new(&item.id).update(data, K::PROTOCOL.content_type(), &item.version);
         let etag = timed(self.client.request(request))
             .await?
             .map_err(from_webdav)?
             .etag;
-        self.saved(book, &item.id, etag, vcard).await
+        self.saved(collection, &item.id, etag, data).await
     }
 
-    async fn delete(&mut self, _book: &str, item: &ItemVersion) -> Result<(), ContactsError> {
+    async fn delete(&mut self, _collection: &str, item: &ItemVersion) -> Result<(), BackendError> {
         let request = Delete::new(&item.id).with_etag(&item.version);
         match timed(self.client.request(request)).await? {
             Ok(_) => Ok(()),
@@ -399,6 +470,24 @@ impl ContactsBackend for CardDavBackend {
             Err(error) => Err(from_webdav(error)),
         }
     }
+}
+
+/// The display name a collection listing reported, if it is not blank.
+pub(crate) fn display_name(
+    properties: &[(&'static libdav::PropertyName, Option<String>)],
+) -> Option<String> {
+    property(properties, &names::DISPLAY_NAME).filter(|name| !name.trim().is_empty())
+}
+
+/// The value of a property of a collection listing.
+pub(crate) fn property(
+    properties: &[(&'static libdav::PropertyName, Option<String>)],
+    wanted: &libdav::PropertyName,
+) -> Option<String> {
+    properties
+        .iter()
+        .find(|(name, _)| *name == wanted)
+        .and_then(|(_, value)| value.clone())
 }
 
 #[cfg(test)]
@@ -430,10 +519,10 @@ mod tests {
 
     #[test]
     fn resource_names_keep_only_unreserved_characters() {
-        assert_eq!(resource_name("abc-123_X.y~z"), "abc-123_X.y~z");
-        assert_eq!(resource_name("urn:uuid:a b/c@d"), "urn-uuid-a-b-c-d");
-        assert_eq!(resource_name("../"), "-");
-        assert_eq!(resource_name(""), "contact");
-        assert_eq!(resource_name("..."), "contact");
+        assert_eq!(resource_name("abc-123_X.y~z", "x"), "abc-123_X.y~z");
+        assert_eq!(resource_name("urn:uuid:a b/c@d", "x"), "urn-uuid-a-b-c-d");
+        assert_eq!(resource_name("../", "x"), "-");
+        assert_eq!(resource_name("", "contact"), "contact");
+        assert_eq!(resource_name("...", "event"), "event");
     }
 }

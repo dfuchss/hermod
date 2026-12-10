@@ -86,8 +86,8 @@ pub enum Error {
     UnknownFoundKey(String),
     #[error("a queued change cannot be read: {0}")]
     BadQueueEntry(#[from] serde_json::Error),
-    #[error("contacts: {0}")]
-    Contacts(#[from] hermod_core::contacts::ContactsError),
+    #[error(transparent)]
+    Backend(#[from] hermod_core::collections::BackendError),
     #[error("{0}")]
     InvalidContact(String),
     /// Some address books or calendars failed to sync; the others were synced.
@@ -108,7 +108,7 @@ impl Error {
                     | hermod_imap::ImapError::InvalidMailboxName
             ),
             Self::Pop(error) => error.is_transient(),
-            Self::Contacts(error) => error.is_transient(),
+            Self::Backend(error) => error.is_transient(),
             Self::Smtp { permanent, .. } => !permanent,
             Self::Store(_)
             | Self::StoreTask(_)

@@ -1,5 +1,7 @@
 //! Core types of Hermod: IDs, configuration and errors.
 
+pub mod calendar;
+pub mod collections;
 pub mod contacts;
 mod mail;
 

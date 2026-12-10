@@ -5,9 +5,11 @@ use crate::config::{AccountConfig, ContactsAccountConfig, ContactsServer, Incomi
 use crate::error::Error;
 use crate::operations::OutgoingMail;
 use hermod_core::AccountId;
-use hermod_core::contacts::{
-    ChangeSet, ContactsBackend, ContactsError, ItemVersion, RemoteAddressBook, RemoteItem,
+use hermod_core::calendar::{CalendarBackend, RemoteCalendar};
+use hermod_core::collections::{
+    BackendError, ChangeSet, CollectionBackend, ItemVersion, RemoteItem,
 };
+use hermod_core::contacts::{ContactsBackend, RemoteAddressBook};
 use hermod_dav::{CardDavBackend, Credentials as DavCredentials, Transport};
 use hermod_imap::{Credentials, ImapSession, TlsImapSession};
 use hermod_pop::{PopError, PopSession};
@@ -147,8 +149,8 @@ pub(crate) fn carddav_backend(
     Ok(CardDavBackend::new(&server.url, &credentials, transport)?)
 }
 
-/// A contacts backend that reports a refused password to the password source (so it is not
-/// tried again until the user provides a new one), like a refused IMAP or POP3 login.
+/// A contacts or calendar backend that reports a refused password to the password source (so
+/// it is not tried again until the user provides a new one), like a refused IMAP or POP3 login.
 pub struct CheckedLogin<Backend> {
     backend: Backend,
     passwords: Arc<dyn PasswordSource>,
@@ -171,8 +173,8 @@ impl<Backend> CheckedLogin<Backend> {
         }
     }
 
-    fn judge<Value>(&self, result: Result<Value, ContactsError>) -> Result<Value, ContactsError> {
-        if matches!(result, Err(ContactsError::Unauthorized)) {
+    fn judge<Value>(&self, result: Result<Value, BackendError>) -> Result<Value, BackendError> {
+        if matches!(result, Err(BackendError::Unauthorized)) {
             self.passwords.rejected(&self.account, &self.password);
         }
         result
@@ -180,51 +182,60 @@ impl<Backend> CheckedLogin<Backend> {
 }
 
 impl<Backend: ContactsBackend> ContactsBackend for CheckedLogin<Backend> {
-    async fn address_books(&mut self) -> Result<Vec<RemoteAddressBook>, ContactsError> {
+    async fn address_books(&mut self) -> Result<Vec<RemoteAddressBook>, BackendError> {
         let result = self.backend.address_books().await;
         self.judge(result)
     }
+}
 
+impl<Backend: CalendarBackend> CalendarBackend for CheckedLogin<Backend> {
+    async fn calendars(&mut self) -> Result<Vec<RemoteCalendar>, BackendError> {
+        let result = self.backend.calendars().await;
+        self.judge(result)
+    }
+}
+
+impl<Backend: CollectionBackend> CollectionBackend for CheckedLogin<Backend> {
     async fn changes(
         &mut self,
-        book: &str,
+        collection: &str,
         token: Option<&str>,
-    ) -> Result<ChangeSet, ContactsError> {
-        let result = self.backend.changes(book, token).await;
+    ) -> Result<ChangeSet, BackendError> {
+        let result = self.backend.changes(collection, token).await;
         self.judge(result)
     }
 
     async fn fetch(
         &mut self,
-        book: &str,
+        collection: &str,
         ids: &[String],
-    ) -> Result<Vec<RemoteItem>, ContactsError> {
-        let result = self.backend.fetch(book, ids).await;
+    ) -> Result<Vec<RemoteItem>, BackendError> {
+        let result = self.backend.fetch(collection, ids).await;
         self.judge(result)
     }
 
     async fn create(
         &mut self,
-        book: &str,
+        collection: &str,
         name: &str,
-        vcard: &str,
-    ) -> Result<RemoteItem, ContactsError> {
-        let result = self.backend.create(book, name, vcard).await;
+        data: &str,
+    ) -> Result<RemoteItem, BackendError> {
+        let result = self.backend.create(collection, name, data).await;
         self.judge(result)
     }
 
     async fn update(
         &mut self,
-        book: &str,
+        collection: &str,
         item: &ItemVersion,
-        vcard: &str,
-    ) -> Result<RemoteItem, ContactsError> {
-        let result = self.backend.update(book, item, vcard).await;
+        data: &str,
+    ) -> Result<RemoteItem, BackendError> {
+        let result = self.backend.update(collection, item, data).await;
         self.judge(result)
     }
 
-    async fn delete(&mut self, book: &str, item: &ItemVersion) -> Result<(), ContactsError> {
-        let result = self.backend.delete(book, item).await;
+    async fn delete(&mut self, collection: &str, item: &ItemVersion) -> Result<(), BackendError> {
+        let result = self.backend.delete(collection, item).await;
         self.judge(result)
     }
 }

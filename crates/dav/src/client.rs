@@ -3,7 +3,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use hermod_core::contacts::ContactsError;
+use hermod_core::collections::BackendError;
 use http::header::{AUTHORIZATION, HeaderValue};
 use http::{Request, Response, Uri};
 use http_body_util::Limited;
@@ -61,19 +61,19 @@ pub(crate) type DavHttpClient = BasicAuth<BodyLimit<Client<HttpsConnector<HttpCo
 
 /// Checks that `url` may be used with `transport`: HTTPS, or plain HTTP to this machine only
 /// with [`Transport::PlainLoopback`].
-pub(crate) fn checked_url(url: &str, transport: Transport) -> Result<Uri, ContactsError> {
+pub(crate) fn checked_url(url: &str, transport: Transport) -> Result<Uri, BackendError> {
     let uri: Uri = url
         .trim()
         .parse()
-        .map_err(|_| ContactsError::Configuration(format!("{url:?} is not a valid URL")))?;
+        .map_err(|_| BackendError::Configuration(format!("{url:?} is not a valid URL")))?;
     let host = uri
         .host()
-        .ok_or_else(|| ContactsError::Configuration(format!("{url:?} names no server")))?;
+        .ok_or_else(|| BackendError::Configuration(format!("{url:?} names no server")))?;
     match (uri.scheme_str(), transport) {
         (Some("https"), _) => Ok(uri),
         (Some("http"), Transport::PlainLoopback) if is_loopback(host) => Ok(uri),
-        _ => Err(ContactsError::Configuration(format!(
-            "{url:?} is not an https:// URL; contacts are only synced over TLS"
+        _ => Err(BackendError::Configuration(format!(
+            "{url:?} is not an https:// URL; contacts and calendars are only synced over TLS"
         ))),
     }
 }
@@ -86,9 +86,9 @@ fn is_loopback(host: &str) -> bool {
 pub(crate) fn http_client(
     credentials: &Credentials,
     transport: Transport,
-) -> Result<DavHttpClient, ContactsError> {
+) -> Result<DavHttpClient, BackendError> {
     let tls = ClientConfig::with_platform_verifier()
-        .map_err(|error| ContactsError::Tls(error.to_string()))?;
+        .map_err(|error| BackendError::Tls(error.to_string()))?;
     let mut http = HttpConnector::new();
     http.enforce_http(false);
     http.set_connect_timeout(Some(CONNECT_TIMEOUT));
@@ -117,17 +117,17 @@ pub(crate) struct BasicAuth<S> {
 }
 
 impl<S> BasicAuth<S> {
-    fn new(inner: S, credentials: &Credentials) -> Result<Self, ContactsError> {
+    fn new(inner: S, credentials: &Credentials) -> Result<Self, BackendError> {
         // The first colon ends the user name (RFC 7617): with one in it, the server would
         // check another user with a mangled password.
         if credentials.username.contains(':') {
-            return Err(ContactsError::Configuration(
+            return Err(BackendError::Configuration(
                 "a user name with a colon cannot log in with HTTP Basic authentication".to_owned(),
             ));
         }
         let token = STANDARD.encode(format!("{}:{}", credentials.username, credentials.password));
         let mut header = HeaderValue::from_str(&format!("Basic {token}"))
-            .map_err(|_| ContactsError::Configuration("the user name cannot be sent".to_owned()))?;
+            .map_err(|_| BackendError::Configuration("the user name cannot be sent".to_owned()))?;
         header.set_sensitive(true);
         Ok(Self { inner, header })
     }

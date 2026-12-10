@@ -5,8 +5,8 @@
 
 use hermod_engine::fake::{FakeConnector, FakeDavServer, FakeServer, QRESYNC};
 use hermod_engine::{
-    AccountConfig, AccountId, AddressBookId, CardDavServer, ConnectionSecurity, ContactCounts,
-    ContactsAccountConfig, ContactsError, ContactsServer, Engine, EngineEvent, EngineSettings,
+    AccountConfig, AccountId, AddressBookId, BackendError, CardDavServer, ConnectionSecurity,
+    ContactCounts, ContactsAccountConfig, ContactsServer, Engine, EngineEvent, EngineSettings,
     Error, ImapServer, Incoming, PasswordSource, SuggestionSource,
 };
 use std::sync::{Arc, Mutex};
@@ -293,7 +293,7 @@ async fn an_address_book_deleted_on_the_server_goes_with_its_contacts() {
     );
     setup.sync().await;
     assert_eq!(setup.emails("ann").await, vec!["ann@work.example.invalid"]);
-    setup.dav.remove_address_book(&work);
+    setup.dav.remove_collection(&work);
     setup.sync().await;
     assert_eq!(setup.emails("ann").await, Vec::<String>::new());
 }
@@ -369,7 +369,7 @@ async fn saving_and_deleting_contacts_is_guarded_by_the_stored_version() {
     assert!(
         setup
             .dav
-            .vcard(&href)
+            .data(&href)
             .expect("on the server")
             .contains("FN:Eve")
     );
@@ -389,12 +389,12 @@ async fn saving_and_deleting_contacts_is_guarded_by_the_stored_version() {
         .await
         .unwrap_err();
     assert!(
-        matches!(conflict, Error::Contacts(ContactsError::Conflict)),
+        matches!(conflict, Error::Backend(BackendError::Conflict)),
         "{conflict}"
     );
     assert!(matches!(
         setup.engine.delete_contact(created).await,
-        Err(Error::Contacts(ContactsError::Conflict))
+        Err(Error::Backend(BackendError::Conflict))
     ));
 
     // After a sync the change is based on their version and goes through.
@@ -404,10 +404,10 @@ async fn saving_and_deleting_contacts_is_guarded_by_the_stored_version() {
         .save_contact(book, Some(created), mine)
         .await
         .expect("save");
-    assert!(setup.dav.vcard(&href).expect("kept").contains("Eve (mine)"));
+    assert!(setup.dav.data(&href).expect("kept").contains("Eve (mine)"));
     assert_eq!(setup.emails("eve").await, vec!["eve@mine.example.invalid"]);
     setup.engine.delete_contact(created).await.expect("delete");
-    assert_eq!(setup.dav.vcard(&href), None);
+    assert_eq!(setup.dav.data(&href), None);
     assert_eq!(setup.emails("eve").await, Vec::<String>::new());
 }
 
@@ -437,7 +437,7 @@ async fn a_refused_password_is_reported_and_not_tried_again() {
     let setup = Setup::with_password(Arc::clone(&typed)).await;
     let error = setup.engine.sync_contacts(&cloud()).await.unwrap_err();
     assert!(
-        matches!(error, Error::Contacts(ContactsError::Unauthorized)),
+        matches!(error, Error::Backend(BackendError::Unauthorized)),
         "{error}"
     );
     assert_eq!(*typed.1.lock().expect("lock"), 1);

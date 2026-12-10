@@ -47,7 +47,8 @@ pub use connector::{CheckedLogin, Connector, PasswordSource, PopMaildrop, TlsCon
 pub use crypto::Protection;
 pub use engine::{Engine, EngineSettings, FailedDraft, SendOptions};
 pub use error::Error;
-pub use hermod_core::contacts::{AddressBookId, ContactId, ContactsError};
+pub use hermod_core::collections::BackendError;
+pub use hermod_core::contacts::{AddressBookId, ContactId};
 pub use hermod_core::{AccountId, MessageId};
 pub use hermod_gpg::{GpgBackend, PassphrasePrompt};
 pub use hermod_protocol::{

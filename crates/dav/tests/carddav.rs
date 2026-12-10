@@ -1,7 +1,8 @@
 //! The CardDAV backend through libdav against the in-process fake server: discovery, sync with
 //! and without `sync-collection`, invalid tokens, and changes guarded by `ETag`s.
 
-use hermod_core::contacts::{Changes, ContactsBackend, ContactsError, ItemVersion};
+use hermod_core::collections::{BackendError, Changes, CollectionBackend, ItemVersion};
+use hermod_core::contacts::ContactsBackend;
 use hermod_dav::fake::FakeDavServer;
 use hermod_dav::{CardDavBackend, Credentials, Transport};
 
@@ -63,7 +64,7 @@ async fn a_wrong_password_is_reported_as_such() {
     .expect("backend");
     assert_eq!(
         backend.address_books().await,
-        Err(ContactsError::Unauthorized)
+        Err(BackendError::Unauthorized)
     );
 }
 
@@ -72,7 +73,7 @@ async fn plain_http_is_refused_without_the_loopback_allowance() {
     let server = FakeDavServer::start("ada", "secret").await;
     assert!(matches!(
         CardDavBackend::new(&server.dav_url(), &credentials("secret"), Transport::Tls),
-        Err(ContactsError::Configuration(_))
+        Err(BackendError::Configuration(_))
     ));
 }
 
@@ -129,9 +130,9 @@ async fn sync_collection_lists_everything_first_then_only_changes() {
         .expect("fetch");
     assert_eq!(fetched.len(), 1);
     assert!(
-        fetched[0].vcard.contains("FN:Ann B.\r\n"),
+        fetched[0].data.contains("FN:Ann B.\r\n"),
         "{}",
-        fetched[0].vcard
+        fetched[0].data
     );
     assert_eq!(fetched[0].id, ann);
 }
@@ -150,7 +151,7 @@ async fn an_invalidated_token_is_reported_so_the_caller_starts_over() {
     server.invalidate_sync_tokens();
     assert_eq!(
         backend.changes(&book, Some(&token)).await,
-        Err(ContactsError::InvalidSyncToken)
+        Err(BackendError::InvalidSyncToken)
     );
     assert!(backend.changes(&book, None).await.is_ok());
 }
@@ -170,7 +171,7 @@ async fn a_bare_refusal_of_a_token_is_taken_as_an_invalid_token() {
     server.invalidate_sync_tokens();
     assert_eq!(
         backend.changes(&book, Some(&token)).await,
-        Err(ContactsError::InvalidSyncToken)
+        Err(BackendError::InvalidSyncToken)
     );
     let again = backend.changes(&book, None).await.expect("full sync");
     assert!(matches!(again.changes, Changes::Complete(_)), "{again:?}");
@@ -222,7 +223,7 @@ async fn changes_based_on_an_old_version_are_refused() {
         backend
             .create(&book, "urn:uuid:dee", &vcard("x", "X", "x@example.invalid"))
             .await,
-        Err(ContactsError::Conflict)
+        Err(BackendError::Conflict)
     );
 
     // Someone else changes it: the old version no longer updates or deletes it.
@@ -238,13 +239,13 @@ async fn changes_based_on_an_old_version_are_refused() {
     let mine = vcard("urn:uuid:dee", "Dee (mine)", "dee@example.invalid");
     assert_eq!(
         backend.update(&book, &stale, &mine).await,
-        Err(ContactsError::Conflict)
+        Err(BackendError::Conflict)
     );
     assert_eq!(
         backend.delete(&book, &stale).await,
-        Err(ContactsError::Conflict)
+        Err(BackendError::Conflict)
     );
-    assert!(server.vcard(&created.id).expect("kept").contains("theirs"));
+    assert!(server.data(&created.id).expect("kept").contains("theirs"));
 }
 
 #[tokio::test]
@@ -273,7 +274,7 @@ async fn changes_based_on_the_current_version_go_through() {
         .update(&book, &current, &mine)
         .await
         .expect("update");
-    assert!(updated.vcard.contains("Dee (mine)"));
+    assert!(updated.data.contains("Dee (mine)"));
     assert_ne!(updated.version, current.version);
     let latest = ItemVersion {
         id: updated.id,
@@ -283,7 +284,7 @@ async fn changes_based_on_the_current_version_go_through() {
     assert_eq!(server.hrefs(&book), Vec::<String>::new());
     assert_eq!(
         backend.delete(&book, &latest).await,
-        Err(ContactsError::NotFound)
+        Err(BackendError::NotFound)
     );
 }
 

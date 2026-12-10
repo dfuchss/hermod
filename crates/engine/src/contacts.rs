@@ -14,10 +14,8 @@ use crate::engine::EngineSettings;
 use crate::error::Error;
 use crate::store_handle::StoreHandle;
 use crate::vcard;
-use hermod_core::contacts::{
-    AddressBookId, Changes, ContactId, ContactsBackend, ContactsError, ItemVersion,
-    RemoteAddressBook, RemoteItem,
-};
+use hermod_core::collections::{BackendError, Changes, CollectionBackend, ItemVersion, RemoteItem};
+use hermod_core::contacts::{AddressBookId, ContactId, ContactsBackend, RemoteAddressBook};
 use hermod_protocol::{ContactCounts, EngineEvent};
 use hermod_store::{ContactChanges, NewContact, StoredAddressBook, StoredContact};
 use std::collections::{HashMap, HashSet};
@@ -254,7 +252,7 @@ impl<C: Connector> ContactsActor<C> {
         };
         match backend.delete(&book.remote_id, &item).await {
             // Gone already: deleted here as well.
-            Ok(()) | Err(ContactsError::NotFound) => {}
+            Ok(()) | Err(BackendError::NotFound) => {}
             Err(error) => return Err(error.into()),
         }
         let id = contact.id;
@@ -266,7 +264,7 @@ impl<C: Connector> ContactsActor<C> {
 
     /// After a network or server failure the backend's state is unknown; start afresh.
     fn forget_backend_after<Value>(&mut self, result: &Result<Value, Error>) {
-        if matches!(result, Err(Error::Contacts(error)) if *error != ContactsError::Conflict) {
+        if matches!(result, Err(Error::Backend(error)) if *error != BackendError::Conflict) {
             self.backend = None;
         }
     }
@@ -306,9 +304,9 @@ async fn sync_listed_book<C: Connector>(
 /// the connection, or the store failed; every other collection would fail the same way.
 fn ends_the_sync(error: &Error) -> bool {
     match error {
-        Error::Contacts(error) => matches!(
+        Error::Backend(error) => matches!(
             error,
-            ContactsError::Unauthorized | ContactsError::Tls(_) | ContactsError::Configuration(_)
+            BackendError::Unauthorized | BackendError::Tls(_) | BackendError::Configuration(_)
         ),
         _ => true,
     }
@@ -379,7 +377,7 @@ fn plan(changes: Changes, stored: &HashMap<String, String>) -> Plan {
 }
 
 /// Brings one address book up to date; returns what changed.
-async fn sync_book<B: ContactsBackend>(
+async fn sync_book<B: CollectionBackend>(
     backend: &mut B,
     store: &StoreHandle,
     book: AddressBookId,
@@ -394,7 +392,7 @@ async fn sync_book<B: ContactsBackend>(
         })
         .await?;
     let (set, reset) = match backend.changes(remote, token.as_deref()).await {
-        Err(ContactsError::InvalidSyncToken) if token.is_some() => {
+        Err(BackendError::InvalidSyncToken) if token.is_some() => {
             (backend.changes(remote, None).await?, true)
         }
         other => (other?, false),
@@ -449,7 +447,7 @@ fn stored_changes(
     let upserts: Vec<NewContact> = items
         .into_iter()
         .map(|item| {
-            let fields = vcard::fields(&item.vcard);
+            let fields = vcard::fields(&item.data);
             if fields.is_none() {
                 counts.skipped += 1;
             }
@@ -464,7 +462,7 @@ fn new_contact(item: RemoteItem, fields: Option<hermod_store::ContactFields>) ->
     NewContact {
         remote_id: item.id,
         version: item.version,
-        vcard: item.vcard,
+        vcard: item.data,
         fields: fields.unwrap_or_default(),
     }
 }
