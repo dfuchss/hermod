@@ -88,10 +88,48 @@ pub(crate) fn readable(raw: &str) -> Readable {
             text: "The server's certificate isn't trusted, so Hermod did not connect.".to_owned(),
         };
     }
+    if technical(raw) {
+        return Readable {
+            kind: ErrorKind::Other,
+            text: TECHNICAL_TEXT.to_owned(),
+        };
+    }
     Readable {
         kind: ErrorKind::Other,
         text: sentence(raw),
     }
+}
+
+/// Shown for errors whose text is about Hermod's insides (the full text goes to the log).
+const TECHNICAL_TEXT: &str = "Something went wrong inside Hermod, so that did not work. Try again.";
+
+/// Words of errors from the store, the file system or the IPC layer: not for people.
+const TECHNICAL_HINTS: [&str; 10] = [
+    "sqlite",
+    "sql ",
+    "no such table",
+    "constraint failed",
+    "database",
+    "os error",
+    "io error",
+    "invalid type:",
+    "missing field",
+    "panicked",
+];
+
+/// Whether the error names internals: a store or file-system failure, or a path.
+fn technical(raw: &str) -> bool {
+    let lower = raw.to_lowercase();
+    TECHNICAL_HINTS.iter().any(|hint| lower.contains(hint)) || raw.split_whitespace().any(is_path)
+}
+
+/// `/Users/me/Library/…`, `~/x/y` or `C:\Users\…`.
+fn is_path(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| "\"'`(),:;".contains(c));
+    let rooted = word.starts_with('/')
+        || word.starts_with("~/")
+        || word.get(1..3).is_some_and(|drive| drive == ":\\");
+    rooted && word.get(1..).is_some_and(|rest| rest.contains(['/', '\\']))
 }
 
 /// `account work has no Archive mailbox` → (`work`, `Archive`).
@@ -144,6 +182,25 @@ mod tests {
         assert_eq!(
             readable("TLS: invalid peer certificate: UnknownIssuer").kind,
             ErrorKind::Certificate
+        );
+    }
+
+    #[test]
+    fn internals_never_reach_the_text() {
+        for raw in [
+            "store: sqlite error: UNIQUE constraint failed: messages.id",
+            "could not open /Users/me/Library/Application Support/org.fuchss.hermod/index.sqlite",
+            "failed to write C:\\Users\\me\\AppData\\blob: denied",
+            "invalid args `ids` for command `undo_action`: invalid type: string, expected i64",
+        ] {
+            let shown = readable(raw);
+            assert_eq!(shown.kind, ErrorKind::Other, "{raw}");
+            assert_eq!(shown.text, TECHNICAL_TEXT, "{raw}");
+        }
+        // Readable engine errors keep their words, and slashes in them are not paths.
+        assert_eq!(
+            readable("the mail of work/home could not be read").text,
+            "The mail of work/home could not be read."
         );
     }
 

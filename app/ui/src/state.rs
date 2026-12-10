@@ -252,6 +252,7 @@ impl Ui {
 
     /// Shows an error in readable words; repeats of it merge.
     pub(crate) fn error(self, error: &str) {
+        leptos::logging::warn!("{error}");
         let readable = errors::readable(error);
         let action = match readable.kind {
             ErrorKind::Offline => Some(ToastAction::RetrySync),
