@@ -228,10 +228,17 @@ fn SuggestionRow(
 /// Where the entry being typed starts: after the last comma outside quotes and `<…>`.
 fn entry_start(text: &str) -> usize {
     let mut quoted = false;
+    let mut escaped = false;
     let mut angle = false;
     let mut start = 0;
     for (index, character) in text.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
         match character {
+            // A quoted-pair (`\"`) inside a quoted name ends nothing.
+            '\\' if quoted => escaped = true,
             '"' if !angle => quoted = !quoted,
             '<' if !quoted => angle = true,
             '>' if !quoted => angle = false,
@@ -303,6 +310,20 @@ mod tests {
             complete("gr", &grace),
             "Grace Hopper <grace@example.invalid>, "
         );
+    }
+
+    #[test]
+    fn an_escaped_quote_in_a_name_does_not_hide_the_separator() {
+        let text = "\"O\\\"Brien\" <ob@example.invalid>, gr";
+        assert_eq!(current_entry(text), "gr");
+        let grace = suggestion(Some("Grace Hopper"), "grace@example.invalid");
+        assert_eq!(
+            complete(text, &grace),
+            "\"O\\\"Brien\" <ob@example.invalid>, Grace Hopper <grace@example.invalid>, "
+        );
+        // What `mailbox` writes is read back as one entry.
+        let quoted = mailbox(&suggestion(Some("O\"Brien, Pat"), "pat@example.invalid"));
+        assert_eq!(current_entry(&format!("{quoted}, ")), "");
     }
 
     #[test]
