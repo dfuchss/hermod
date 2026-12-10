@@ -484,7 +484,8 @@ async fn append_sent_copy<C: Connector>(
     let (sent, raw) = context
         .store
         .try_run(move |store| {
-            let sent = sent_mailbox(store, &account)?;
+            let mut sent = sent_mailbox(store, &account)?;
+            sent.name = crate::folders::server_name(store, &account, &sent.name)?;
             Ok((sent, store.outgoing_raw(id)?))
         })
         .await?;

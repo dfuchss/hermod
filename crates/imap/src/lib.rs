@@ -19,7 +19,7 @@ pub use capabilities::{AuthMethod, ChangeDetection, ServerCapabilities};
 pub use commands::is_valid_flag;
 pub use connect::{CONNECT_TIMEOUT, Security, ServerAddress, TlsImapSession, connect};
 pub use error::{ImapError, Result};
-pub use mailbox_name::display_mailbox_name;
+pub use mailbox_name::{display_mailbox_name, encode_mailbox_name};
 pub use session::{AsyncImapSession, Credentials, Greeting, ImapSession, Transport};
 pub use types::{
     FlagAction, FlagFetch, Flags, IdleOutcome, KnownMailboxState, MailboxInfo, MailboxStatus,

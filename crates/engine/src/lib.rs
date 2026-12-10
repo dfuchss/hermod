@@ -39,6 +39,7 @@ mod error;
 pub mod fake;
 #[cfg(feature = "fake")]
 mod fake_pop;
+mod folders;
 mod ical;
 mod imip;
 mod incoming;

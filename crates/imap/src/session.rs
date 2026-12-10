@@ -3,8 +3,8 @@
 use crate::activity::{Activity, Watched, within};
 use crate::capabilities::{AuthMethod, ChangeDetection, ServerCapabilities};
 use crate::commands::{
-    append_command, examine_command, fetch_flags_command, fetch_raw_command, select_command,
-    store_command, transfer_command,
+    append_command, create_command, delete_command, examine_command, fetch_flags_command,
+    fetch_raw_command, rename_command, select_command, store_command, transfer_command,
 };
 use crate::error::{ImapError, Result};
 use crate::responses::{
@@ -99,6 +99,15 @@ pub trait ImapSession: Send {
         flags: &[String],
         message: &[u8],
     ) -> impl Future<Output = Result<Option<Uid>>> + Send;
+
+    /// Creates the mailbox `name` (modified UTF-7, with the server's hierarchy delimiter).
+    fn create_mailbox(&mut self, name: &str) -> impl Future<Output = Result<()>> + Send;
+
+    /// Renames the mailbox `from` to `to`; its inferiors move along (RFC 3501 RENAME).
+    fn rename_mailbox(&mut self, from: &str, to: &str) -> impl Future<Output = Result<()>> + Send;
+
+    /// Deletes the mailbox `name` with the messages still in it.
+    fn delete_mailbox(&mut self, name: &str) -> impl Future<Output = Result<()>> + Send;
 
     /// Waits (IDLE) until the open mailbox changes or `timeout` passes.
     fn idle(&mut self, timeout: Duration) -> impl Future<Output = Result<IdleOutcome>> + Send;
@@ -345,6 +354,19 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
         };
         let result = appending.await;
         self.forget_after_timeout(result)
+    }
+
+    async fn create_mailbox(&mut self, name: &str) -> Result<()> {
+        self.run_command_with(&create_command(name)?, |_| {}).await
+    }
+
+    async fn rename_mailbox(&mut self, from: &str, to: &str) -> Result<()> {
+        self.run_command_with(&rename_command(from, to)?, |_| {})
+            .await
+    }
+
+    async fn delete_mailbox(&mut self, name: &str) -> Result<()> {
+        self.run_command_with(&delete_command(name)?, |_| {}).await
     }
 
     async fn idle(&mut self, timeout: Duration) -> Result<IdleOutcome> {

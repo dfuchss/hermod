@@ -138,6 +138,18 @@ pub(crate) enum Operation {
         uid: Uid,
         uid_validity: Option<UidValidity>,
     },
+    /// Create the (stored) mailbox on the server, under its server name then.
+    CreateMailbox { mailbox: MailboxId },
+    /// Rename the mailbox (and the ones inside it) from `from` to `to`, server names as they
+    /// were when queued.
+    RenameMailbox {
+        mailbox: MailboxId,
+        from: String,
+        to: String,
+        delimiter: Option<char>,
+    },
+    /// Delete the mailbox on the server, then here (its messages were moved out before).
+    DeleteMailbox { mailbox: MailboxId },
 }
 
 impl Operation {
@@ -148,7 +160,11 @@ impl Operation {
             | Self::Move { target, .. }
             | Self::CopiedMove { target, .. }
             | Self::Delete { target } => Some(target),
-            Self::SaveDraft { .. } | Self::DeleteCopy { .. } => None,
+            Self::SaveDraft { .. }
+            | Self::DeleteCopy { .. }
+            | Self::CreateMailbox { .. }
+            | Self::RenameMailbox { .. }
+            | Self::DeleteMailbox { .. } => None,
         }
     }
 
@@ -160,6 +176,9 @@ impl Operation {
             Self::Delete { .. } => "delete",
             Self::SaveDraft { .. } => SAVE_DRAFT,
             Self::DeleteCopy { .. } => "delete-copy",
+            Self::CreateMailbox { .. } => crate::folders::CREATE_MAILBOX,
+            Self::RenameMailbox { .. } => crate::folders::RENAME_MAILBOX,
+            Self::DeleteMailbox { .. } => crate::folders::DELETE_MAILBOX,
         }
     }
 
@@ -168,6 +187,9 @@ impl Operation {
         match self {
             Self::SaveDraft { draft } => Some(draft_key(*draft)),
             Self::DeleteCopy { .. } => None,
+            Self::CreateMailbox { mailbox }
+            | Self::RenameMailbox { mailbox, .. }
+            | Self::DeleteMailbox { mailbox } => Some(crate::folders::mailbox_key(*mailbox)),
             _ => self
                 .message_target()
                 .map(|target| message_key(target.message)),
@@ -437,6 +459,9 @@ pub(crate) fn revert_locally(store: &Store, operation: &Operation) {
         }
         Operation::Delete { target } => {
             let _ = store.set_hidden(target.message, false);
+        }
+        Operation::CreateMailbox { .. } | Operation::RenameMailbox { .. } => {
+            crate::folders::revert(store, operation);
         }
         _ => {}
     }

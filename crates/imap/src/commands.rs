@@ -96,6 +96,25 @@ pub(crate) fn transfer_command(verb: &str, uids: &UidSet, target: &str) -> Resul
     Ok(format!("UID {verb} {uids} {}", quote_mailbox_name(target)?))
 }
 
+/// `CREATE <mailbox>`.
+pub(crate) fn create_command(mailbox: &str) -> Result<String> {
+    Ok(format!("CREATE {}", quote_mailbox_name(mailbox)?))
+}
+
+/// `RENAME <mailbox> <new name>`.
+pub(crate) fn rename_command(from: &str, to: &str) -> Result<String> {
+    Ok(format!(
+        "RENAME {} {}",
+        quote_mailbox_name(from)?,
+        quote_mailbox_name(to)?
+    ))
+}
+
+/// `DELETE <mailbox>`.
+pub(crate) fn delete_command(mailbox: &str) -> Result<String> {
+    Ok(format!("DELETE {}", quote_mailbox_name(mailbox)?))
+}
+
 /// `APPEND <mailbox> (<flags>) {<length>}`; the message follows as a synchronizing literal.
 pub(crate) fn append_command(mailbox: &str, flags: &[String], length: usize) -> Result<String> {
     Ok(format!(
@@ -223,6 +242,21 @@ mod tests {
             store_command(&several, FlagAction::Remove, &flags[..1], Some(ModSeq(12))).unwrap(),
             "UID STORE 5:6,9 (UNCHANGEDSINCE 12) -FLAGS (\\Seen)"
         );
+    }
+
+    #[test]
+    fn folder_commands_quote_their_names() {
+        assert_eq!(
+            create_command("Projects/Q&AQ-").unwrap(),
+            "CREATE \"Projects/Q&AQ-\""
+        );
+        assert_eq!(
+            rename_command("A \"b\"", "C\\d").unwrap(),
+            "RENAME \"A \\\"b\\\"\" \"C\\\\d\""
+        );
+        assert_eq!(delete_command("Old").unwrap(), "DELETE \"Old\"");
+        assert!(create_command("x\r\nA1 LOGOUT").is_err());
+        assert!(rename_command("a", "b\n").is_err());
     }
 
     #[test]

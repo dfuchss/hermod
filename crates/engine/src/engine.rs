@@ -286,14 +286,10 @@ impl<C: Connector> Engine<C> {
         }
     }
 
-    /// The stored mailboxes of the account.
+    /// The stored mailboxes of the account (without those a queued delete removes).
     pub async fn mailboxes(&self, account: &AccountId) -> Result<Vec<MailboxSummary>, Error> {
         let account = self.account(account)?.id;
-        let stored_account = account.clone();
-        let mailboxes = self
-            .store
-            .run(move |store| store.mailboxes(&stored_account))
-            .await?;
+        let mailboxes = self.visible_mailboxes(&account).await?;
         Ok(mailboxes
             .into_iter()
             .map(|mailbox| dto::mailbox_summary(&account, mailbox))

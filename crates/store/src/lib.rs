@@ -22,6 +22,7 @@ mod autocrypt;
 mod blobs;
 mod calendar;
 mod contacts;
+mod folders;
 mod local;
 mod migrations;
 mod outbox;
@@ -46,8 +47,8 @@ pub use outbox::{
 };
 pub use preferences::HtmlScope;
 pub use queue::{Batch, NewOperation, NextOperation, QueuedOperation};
-pub use search::{SearchCriteria, SearchCursor, SearchHits, SearchOrder, SearchScope};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+pub use search::{SearchCriteria, SearchCursor, SearchHits, SearchOrder, SearchScope};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;

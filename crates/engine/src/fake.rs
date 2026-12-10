@@ -300,6 +300,11 @@ impl FakeServer {
         })
     }
 
+    /// The names of the mailboxes, sorted.
+    pub fn mailbox_names(&self) -> Vec<String> {
+        self.state().mailboxes.keys().cloned().collect()
+    }
+
     /// Deletes the mailbox with all its messages, as `DELETE` on a real server.
     pub fn delete_mailbox(&self, name: &str) {
         self.state().mailboxes.remove(name);
@@ -799,6 +804,54 @@ impl ImapSession for FakeSession {
             flags.iter().map(String::as_str).collect(),
             None,
         )
+    }
+
+    async fn create_mailbox(&mut self, name: &str) -> Result<(), ImapError> {
+        self.check_online()?;
+        let mut state = self.server.state();
+        if state.mailboxes.contains_key(name) {
+            return Err(command_failed("CREATE", "[ALREADYEXISTS] mailbox exists"));
+        }
+        let uid_validity = u32::try_from(state.mailboxes.len()).unwrap_or(u32::MAX) + 1;
+        state
+            .mailboxes
+            .insert(name.to_owned(), FakeMailbox::new(uid_validity));
+        Ok(())
+    }
+
+    /// Renames the mailbox and its inferiors (by the `/` delimiter), keeping UIDVALIDITY.
+    async fn rename_mailbox(&mut self, from: &str, to: &str) -> Result<(), ImapError> {
+        self.check_online()?;
+        let mut state = self.server.state();
+        if !state.mailboxes.contains_key(from) {
+            return Err(command_failed("RENAME", "[NONEXISTENT] no such mailbox"));
+        }
+        if state.mailboxes.contains_key(to) {
+            return Err(command_failed("RENAME", "[ALREADYEXISTS] mailbox exists"));
+        }
+        let inferiors = format!("{from}/");
+        let moved: Vec<String> = state
+            .mailboxes
+            .keys()
+            .filter(|name| *name == from || name.starts_with(&inferiors))
+            .cloned()
+            .collect();
+        for name in moved {
+            if let Some(mailbox) = state.mailboxes.remove(&name) {
+                let renamed = format!("{to}{}", &name[from.len()..]);
+                state.mailboxes.insert(renamed, mailbox);
+            }
+        }
+        Ok(())
+    }
+
+    async fn delete_mailbox(&mut self, name: &str) -> Result<(), ImapError> {
+        self.check_online()?;
+        if self.server.state().mailboxes.remove(name).is_none() {
+            return Err(command_failed("DELETE", "[NONEXISTENT] no such mailbox"));
+        }
+        self.server.changes.notify_one();
+        Ok(())
     }
 
     async fn idle(&mut self, timeout: Duration) -> Result<IdleOutcome, ImapError> {

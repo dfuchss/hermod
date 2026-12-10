@@ -114,6 +114,12 @@ pub enum Error {
     /// Some address books or calendars failed to sync; the others were synced.
     #[error("{names} could not be synced: {first}")]
     CollectionsFailed { names: String, first: String },
+    /// A search request the engine cannot run (a cursor from elsewhere, an unknown scope).
+    #[error("invalid search: {0}")]
+    InvalidSearch(String),
+    /// A folder cannot be created, renamed or deleted, and why.
+    #[error("{0}")]
+    Folder(String),
 }
 
 impl Error {

@@ -1,0 +1,660 @@
+//! Folder management: creating, renaming (also into another parent) and deleting mailboxes.
+//!
+//! The store changes at once, so the sidebar shows the change offline too; for IMAP accounts
+//! the change is queued like any other ([`Operation::CreateMailbox`] and its siblings) and
+//! replayed in order. A rename keeps the mailbox id, so messages and the changes queued for
+//! them stay with it. Until a queued rename reaches the server, its server name is the one
+//! before the rename: [`server_name`] undoes the renames still queued, and every command the
+//! replay sends uses it. A queued delete hides the mailbox at once; its messages are moved to
+//! Trash (or deleted for good without one) first, in the same batch. While folder changes are
+//! queued, the sync removes no mailbox and maps server names to stored ones ([`local_name`]).
+//!
+//! INBOX and mailboxes with a special use (RFC 6154: Sent, Trash, ...) are neither renamed
+//! nor deleted, nor is a mailbox that holds one of them. POP3 accounts have local folders only:
+//! their changes are done at once and never queued.
+
+use crate::actor::ActorContext;
+use crate::connector::Connector;
+use crate::engine::Engine;
+use crate::error::Error;
+use crate::operations::{Operation, Queueing};
+use crate::store_handle::StoreHandle;
+use hermod_core::{AccountId, MailboxId, MessageId};
+use hermod_imap::ImapSession;
+use hermod_store::{Store, StoredMailbox};
+use std::collections::HashSet;
+
+pub(crate) const CREATE_MAILBOX: &str = "create-mailbox";
+pub(crate) const RENAME_MAILBOX: &str = "rename-mailbox";
+pub(crate) const DELETE_MAILBOX: &str = "delete-mailbox";
+const FOLDER_KINDS: [&str; 3] = [CREATE_MAILBOX, RENAME_MAILBOX, DELETE_MAILBOX];
+
+/// The delimiter of local (POP3) folders.
+const LOCAL_DELIMITER: char = '/';
+
+/// Messages a folder delete moves to Trash at most in one go; more is refused (the user
+/// empties the folder first) rather than queueing an unbounded batch.
+const MAX_MESSAGES_TO_MOVE: usize = 100_000;
+
+/// The target of a folder change in the queue.
+pub(crate) fn mailbox_key(mailbox: MailboxId) -> String {
+    format!("mailbox:{}", mailbox.0)
+}
+
+/// A folder change the user asked for.
+#[derive(Debug, Clone)]
+enum Change {
+    Create {
+        parent: Option<MailboxId>,
+        name: String,
+    },
+    Rename {
+        mailbox: MailboxId,
+        parent: Option<MailboxId>,
+        name: String,
+    },
+    Delete {
+        mailbox: MailboxId,
+    },
+}
+
+impl<C: Connector> Engine<C> {
+    /// Creates a folder named `name` (as typed; encoded for the server here) in `parent`, or
+    /// at the top without one. Returns the new mailbox.
+    pub async fn create_mailbox(
+        &self,
+        account: &AccountId,
+        parent: Option<MailboxId>,
+        name: &str,
+    ) -> Result<MailboxId, Error> {
+        let change = Change::Create {
+            parent,
+            name: name.to_owned(),
+        };
+        let created = self.change_folder(account, change).await?;
+        created.ok_or_else(|| Error::Folder("the folder was not created".to_owned()))
+    }
+
+    /// Renames the folder to `name` (as typed) and puts it into `parent` (None: the top);
+    /// folders inside it move along.
+    pub async fn rename_mailbox(
+        &self,
+        mailbox: MailboxId,
+        parent: Option<MailboxId>,
+        name: &str,
+    ) -> Result<(), Error> {
+        let account = self.mailbox_account(mailbox).await?;
+        let change = Change::Rename {
+            mailbox,
+            parent,
+            name: name.to_owned(),
+        };
+        self.change_folder(&account, change).await.map(drop)
+    }
+
+    /// Deletes the folder: its messages go to Trash first (or are deleted for good if the
+    /// account has none), then the folder itself. A folder with folders inside is refused.
+    pub async fn delete_mailbox(&self, mailbox: MailboxId) -> Result<(), Error> {
+        let account = self.mailbox_account(mailbox).await?;
+        self.change_folder(&account, Change::Delete { mailbox })
+            .await
+            .map(drop)
+    }
+
+    async fn mailbox_account(&self, mailbox: MailboxId) -> Result<AccountId, Error> {
+        self.store
+            .run(move |store| store.mailbox(mailbox))
+            .await?
+            .map(|(account, _)| account)
+            .ok_or_else(|| Error::Folder("this folder no longer exists".to_owned()))
+    }
+
+    /// Checks and applies a change in one store task (local folders at once, IMAP folders
+    /// also queued), then asks the account to replay it.
+    async fn change_folder(
+        &self,
+        account: &AccountId,
+        change: Change,
+    ) -> Result<Option<MailboxId>, Error> {
+        let config = self.account(account)?;
+        let local = config.pop3().is_some();
+        let id = config.id.clone();
+        let created = self
+            .store
+            .try_run(move |store| {
+                let folders = Folders::read(store, &id, local)?;
+                folders.apply(store, &change)
+            })
+            .await?;
+        if !local {
+            self.replay_soon(account).await?;
+        }
+        Ok(created)
+    }
+
+    /// The account's mailboxes, without those a queued delete removes.
+    pub(crate) async fn visible_mailboxes(
+        &self,
+        account: &AccountId,
+    ) -> Result<Vec<StoredMailbox>, Error> {
+        let account = account.clone();
+        self.store
+            .try_run(move |store| {
+                let deleted = pending_deletes(store, &account)?;
+                let mut mailboxes = store.mailboxes(&account)?;
+                mailboxes.retain(|mailbox| !deleted.contains(&mailbox.id));
+                Ok(mailboxes)
+            })
+            .await
+    }
+}
+
+/// The mailboxes of an account as a folder change sees them.
+struct Folders {
+    account: AccountId,
+    /// POP3: local folders, nothing is queued.
+    local: bool,
+    mailboxes: Vec<StoredMailbox>,
+    /// Deleted by a queued change: hidden, and no longer changed.
+    deleted: HashSet<MailboxId>,
+    /// The account's hierarchy delimiter, if it has one.
+    delimiter: Option<char>,
+}
+
+impl Folders {
+    fn read(store: &Store, account: &AccountId, local: bool) -> Result<Self, Error> {
+        let mailboxes = store.mailboxes(account)?;
+        let delimiter = if local {
+            Some(LOCAL_DELIMITER)
+        } else {
+            account_delimiter(&mailboxes)
+        };
+        Ok(Self {
+            account: account.clone(),
+            local,
+            deleted: pending_deletes(store, account)?,
+            mailboxes,
+            delimiter,
+        })
+    }
+
+    fn apply(&self, store: &mut Store, change: &Change) -> Result<Option<MailboxId>, Error> {
+        match change {
+            Change::Create { parent, name } => self.create(store, *parent, name).map(Some),
+            Change::Rename {
+                mailbox,
+                parent,
+                name,
+            } => self.rename(store, *mailbox, *parent, name).map(|()| None),
+            Change::Delete { mailbox } => self.delete(store, *mailbox).map(|()| None),
+        }
+    }
+
+    fn create(
+        &self,
+        store: &mut Store,
+        parent: Option<MailboxId>,
+        name: &str,
+    ) -> Result<MailboxId, Error> {
+        let full = self.full_name(parent, name)?;
+        self.check_free(&full)?;
+        store.atomically(|store| {
+            let mailbox = store.create_mailbox(&self.account, &full, self.delimiter)?;
+            if !self.local {
+                let batch = store.new_batch()?;
+                Operation::CreateMailbox { mailbox }.enqueue(store, &self.account, batch, 0)?;
+            }
+            Ok(mailbox)
+        })
+    }
+
+    fn rename(
+        &self,
+        store: &mut Store,
+        mailbox: MailboxId,
+        parent: Option<MailboxId>,
+        name: &str,
+    ) -> Result<(), Error> {
+        let current = self.changeable(mailbox, "renamed")?;
+        if let Some(parent) = parent
+            && (parent == mailbox || self.is_inside(self.find(parent)?, current))
+        {
+            return Err(Error::Folder(
+                "a folder cannot move into itself or a folder inside it".to_owned(),
+            ));
+        }
+        let full = self.full_name(parent, name)?;
+        if full == current.name {
+            return Ok(());
+        }
+        self.check_free(&full)?;
+        store.atomically(|store| {
+            store.rename_mailboxes(&self.account, &current.name, &full, self.delimiter)?;
+            if !self.local {
+                let batch = store.new_batch()?;
+                Operation::RenameMailbox {
+                    mailbox,
+                    from: current.name.clone(),
+                    to: full.clone(),
+                    delimiter: self.delimiter,
+                }
+                .enqueue(store, &self.account, batch, 0)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn delete(&self, store: &mut Store, mailbox: MailboxId) -> Result<(), Error> {
+        let current = self.changeable(mailbox, "deleted")?;
+        if self.inside(current).next().is_some() {
+            return Err(Error::Folder(format!(
+                "“{}” has folders inside; delete or move them first",
+                hermod_imap::display_mailbox_name(&current.name)
+            )));
+        }
+        let messages: Vec<MessageId> = store
+            .list_messages(mailbox, 0, MAX_MESSAGES_TO_MOVE + 1)?
+            .into_iter()
+            .map(|message| message.id)
+            .collect();
+        if messages.len() > MAX_MESSAGES_TO_MOVE {
+            return Err(Error::Folder(
+                "this folder holds too many messages to delete it at once; move some first"
+                    .to_owned(),
+            ));
+        }
+        if self.local {
+            for message in messages {
+                crate::pop::delete_message(store, message)?;
+            }
+            store.remove_mailbox(mailbox)?;
+            return Ok(());
+        }
+        store.atomically(|store| {
+            let batch = store.new_batch()?;
+            let queueing = Queueing {
+                batch,
+                not_before: 0,
+            };
+            for message in messages {
+                crate::operations::delete_message(store, message, queueing)?;
+            }
+            Operation::DeleteMailbox { mailbox }.enqueue(store, &self.account, batch, 0)?;
+            Ok(())
+        })
+    }
+
+    fn find(&self, mailbox: MailboxId) -> Result<&StoredMailbox, Error> {
+        self.mailboxes
+            .iter()
+            .find(|known| known.id == mailbox && !self.deleted.contains(&known.id))
+            .ok_or_else(|| Error::Folder("this folder no longer exists".to_owned()))
+    }
+
+    /// The mailbox, if the user may rename or delete it.
+    fn changeable(&self, mailbox: MailboxId, verb: &str) -> Result<&StoredMailbox, Error> {
+        let current = self.find(mailbox)?;
+        let shown = hermod_imap::display_mailbox_name(&current.name);
+        if current.name.eq_ignore_ascii_case("INBOX") {
+            return Err(Error::Folder(format!("the Inbox cannot be {verb}")));
+        }
+        if current.special_use.is_some() {
+            return Err(Error::Folder(format!(
+                "“{shown}” is the account's {} folder and cannot be {verb}",
+                role_name(current.special_use.as_deref())
+            )));
+        }
+        if self
+            .inside(current)
+            .any(|inner| inner.special_use.is_some())
+        {
+            return Err(Error::Folder(format!(
+                "“{shown}” holds one of the account's special folders and cannot be {verb}"
+            )));
+        }
+        Ok(current)
+    }
+
+    /// The mailboxes inside `outer` (at any depth).
+    fn inside<'a>(&'a self, outer: &'a StoredMailbox) -> impl Iterator<Item = &'a StoredMailbox> {
+        self.mailboxes
+            .iter()
+            .filter(move |inner| !self.deleted.contains(&inner.id) && self.is_inside(inner, outer))
+    }
+
+    fn is_inside(&self, inner: &StoredMailbox, outer: &StoredMailbox) -> bool {
+        let delimiter = outer
+            .delimiter
+            .as_deref()
+            .and_then(|text| text.chars().next())
+            .or(self.delimiter);
+        delimiter.is_some_and(|delimiter| {
+            inner
+                .name
+                .strip_prefix(outer.name.as_str())
+                .is_some_and(|rest| rest.starts_with(delimiter))
+        })
+    }
+
+    /// The server name of `name` (as typed) in `parent`.
+    fn full_name(&self, parent: Option<MailboxId>, name: &str) -> Result<String, Error> {
+        let leaf = valid_leaf(name, self.delimiter)?;
+        let Some(parent) = parent else {
+            if leaf.eq_ignore_ascii_case("INBOX") {
+                return Err(Error::Folder("there is an Inbox already".to_owned()));
+            }
+            return Ok(hermod_imap::encode_mailbox_name(leaf));
+        };
+        let parent = self.find(parent)?;
+        let delimiter = self.delimiter.ok_or_else(|| {
+            Error::Folder("this server keeps no folders inside other folders".to_owned())
+        })?;
+        Ok(format!(
+            "{}{delimiter}{}",
+            parent.name,
+            hermod_imap::encode_mailbox_name(leaf)
+        ))
+    }
+
+    fn check_free(&self, name: &str) -> Result<(), Error> {
+        if self.mailboxes.iter().any(|known| known.name == name) {
+            return Err(Error::Folder(format!(
+                "there is a folder “{}” already",
+                hermod_imap::display_mailbox_name(name)
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// The typed name of one folder level, trimmed; refused if empty, with control characters,
+/// the delimiter or IMAP's LIST wildcards in it.
+fn valid_leaf(name: &str, delimiter: Option<char>) -> Result<&str, Error> {
+    let leaf = name.trim();
+    if leaf.is_empty() {
+        return Err(Error::Folder("give the folder a name".to_owned()));
+    }
+    if leaf.chars().any(char::is_control) || leaf.contains(['%', '*']) {
+        return Err(Error::Folder(
+            "a folder name cannot contain %, * or control characters".to_owned(),
+        ));
+    }
+    if let Some(delimiter) = delimiter
+        && leaf.contains(delimiter)
+    {
+        return Err(Error::Folder(format!(
+            "a folder name cannot contain “{delimiter}”; pick the parent folder instead"
+        )));
+    }
+    Ok(leaf)
+}
+
+fn role_name(special_use: Option<&str>) -> &'static str {
+    match special_use.map(str::to_ascii_lowercase).as_deref() {
+        Some("\\sent") => "Sent",
+        Some("\\drafts") => "Drafts",
+        Some("\\trash") => "Trash",
+        Some("\\junk") => "Junk",
+        Some("\\archive") => "Archive",
+        Some("\\all") => "All Mail",
+        Some("\\flagged") => "Flagged",
+        _ => "special",
+    }
+}
+
+/// The hierarchy delimiter the server uses, as LIST reported it for the account's mailboxes.
+fn account_delimiter(mailboxes: &[StoredMailbox]) -> Option<char> {
+    mailboxes
+        .iter()
+        .find_map(|mailbox| mailbox.delimiter.as_deref()?.chars().next())
+}
+
+/// The mailboxes a queued delete removes.
+fn pending_deletes(store: &Store, account: &AccountId) -> Result<HashSet<MailboxId>, Error> {
+    let mut deleted = HashSet::new();
+    for queued in store.operations_of_kinds(account, &[DELETE_MAILBOX])? {
+        if let Ok(Operation::DeleteMailbox { mailbox }) = Operation::parse(&queued) {
+            deleted.insert(mailbox);
+        }
+    }
+    Ok(deleted)
+}
+
+/// The name the server knows a mailbox by, given its stored `name`: the queued renames that
+/// have not reached the server are undone, newest first.
+pub(crate) fn server_name(
+    store: &Store,
+    account: &AccountId,
+    name: &str,
+) -> Result<String, hermod_store::Error> {
+    let renames = queued_renames(store, account)?;
+    Ok(renames
+        .iter()
+        .rev()
+        .fold(name.to_owned(), |name, rename| rename.undo(&name)))
+}
+
+/// The stored name of the mailbox the server lists as `name`: the queued renames applied,
+/// oldest first. The sync uses it, so a renamed folder keeps its row (and id) while its rename
+/// waits in the queue.
+pub(crate) fn local_name(
+    store: &Store,
+    account: &AccountId,
+    name: &str,
+) -> Result<String, hermod_store::Error> {
+    let renames = queued_renames(store, account)?;
+    Ok(renames
+        .iter()
+        .fold(name.to_owned(), |name, rename| rename.apply(&name)))
+}
+
+/// A queued rename.
+struct Rename {
+    from: String,
+    to: String,
+    delimiter: Option<char>,
+}
+
+impl Rename {
+    fn apply(&self, name: &str) -> String {
+        inner_rest(name, &self.from, self.delimiter)
+            .map_or_else(|| name.to_owned(), |rest| format!("{}{rest}", self.to))
+    }
+
+    fn undo(&self, name: &str) -> String {
+        inner_rest(name, &self.to, self.delimiter)
+            .map_or_else(|| name.to_owned(), |rest| format!("{}{rest}", self.from))
+    }
+}
+
+fn queued_renames(store: &Store, account: &AccountId) -> Result<Vec<Rename>, hermod_store::Error> {
+    Ok(store
+        .operations_of_kinds(account, &[RENAME_MAILBOX])?
+        .iter()
+        .filter_map(|queued| match Operation::parse(queued) {
+            Ok(Operation::RenameMailbox {
+                from,
+                to,
+                delimiter,
+                ..
+            }) => Some(Rename {
+                from,
+                to,
+                delimiter,
+            }),
+            _ => None,
+        })
+        .collect())
+}
+
+/// What follows `outer` in `name` if `name` is `outer` or a mailbox inside it.
+fn inner_rest<'a>(name: &'a str, outer: &str, delimiter: Option<char>) -> Option<&'a str> {
+    let rest = name.strip_prefix(outer)?;
+    (rest.is_empty() || delimiter.is_some_and(|delimiter| rest.starts_with(delimiter)))
+        .then_some(rest)
+}
+
+/// Whether folder changes of the account wait in the queue. They are not on the server yet,
+/// so its mailbox list would undo them (a created folder deleted): meanwhile the sync removes
+/// no mailbox. (A renamed folder is synced under its server name into its row, see
+/// [`local_name`].)
+pub(crate) async fn folder_changes_pending(
+    store: &StoreHandle,
+    account: &AccountId,
+) -> Result<bool, Error> {
+    let account = account.clone();
+    store
+        .run(move |store| {
+            Ok(!store
+                .operations_of_kinds(&account, &FOLDER_KINDS)?
+                .is_empty())
+        })
+        .await
+}
+
+/// Replays a queued create. A folder that exists on the server already counts as created.
+pub(crate) async fn replay_create<C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+    mailbox: MailboxId,
+) -> Result<(), Error> {
+    let Some(name) = crate::replay::mailbox_name(context, mailbox).await? else {
+        return Ok(());
+    };
+    let Err(error) = session.create_mailbox(&name).await else {
+        return Ok(());
+    };
+    let error = Error::from(error);
+    if !error.is_transient() && listed(session, &name).await? {
+        return Ok(());
+    }
+    Err(error)
+}
+
+/// Replays a queued rename (`from` and `to` are the server names when it was queued, which
+/// the earlier replayed changes made true again).
+pub(crate) async fn replay_rename<C: Connector>(
+    session: &mut C::Session,
+    from: &str,
+    to: &str,
+) -> Result<(), Error> {
+    let Err(error) = session.rename_mailbox(from, to).await else {
+        return Ok(());
+    };
+    let error = Error::from(error);
+    // Done already (e.g. the connection broke after the server answered).
+    if !error.is_transient() && listed(session, to).await? && !listed(session, from).await? {
+        return Ok(());
+    }
+    Err(error)
+}
+
+/// Replays a queued delete, then drops the mailbox here. One the server no longer has counts
+/// as deleted.
+pub(crate) async fn replay_delete<C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+    mailbox: MailboxId,
+) -> Result<(), Error> {
+    if let Some(name) = crate::replay::mailbox_name(context, mailbox).await?
+        && let Err(error) = session.delete_mailbox(&name).await
+    {
+        let error = Error::from(error);
+        // Gone on the server already counts as deleted.
+        if error.is_transient() || listed(session, &name).await? {
+            return Err(error);
+        }
+    }
+    context
+        .store
+        .run(move |store| store.remove_mailbox(mailbox))
+        .await
+}
+
+async fn listed(session: &mut impl ImapSession, name: &str) -> Result<bool, Error> {
+    Ok(session
+        .list_mailboxes()
+        .await?
+        .iter()
+        .any(|mailbox| mailbox.name == name))
+}
+
+/// Takes a refused folder change back here: a created folder goes, a renamed one gets its old
+/// name back (a deleted one shows again by itself once its change is dropped).
+pub(crate) fn revert(store: &Store, operation: &Operation) {
+    // Best effort: the row may be gone, or the old name taken meanwhile.
+    match operation {
+        Operation::CreateMailbox { mailbox } => {
+            let _ = store.remove_mailbox(*mailbox);
+        }
+        Operation::RenameMailbox {
+            mailbox,
+            from,
+            to,
+            delimiter,
+        } => {
+            if let Ok(Some((account, current))) = store.mailbox(*mailbox)
+                && let Some(rest) = inner_rest(&current, to, *delimiter)
+            {
+                let outer = &current[..current.len() - rest.len()];
+                let _ = store.rename_mailboxes(&account, outer, from, *delimiter);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaves_are_checked() {
+        assert_eq!(valid_leaf("  Projects ", Some('/')).unwrap(), "Projects");
+        for bad in ["", "  ", "a/b", "a*", "50%", "a\nb"] {
+            assert!(valid_leaf(bad, Some('/')).is_err(), "{bad:?}");
+        }
+        assert_eq!(valid_leaf("a/b", Some('.')).unwrap(), "a/b");
+    }
+
+    #[test]
+    fn queued_renames_map_server_and_stored_names() {
+        let renames = [
+            Rename {
+                from: "A".to_owned(),
+                to: "B".to_owned(),
+                delimiter: Some('/'),
+            },
+            Rename {
+                from: "B/x".to_owned(),
+                to: "C".to_owned(),
+                delimiter: Some('/'),
+            },
+        ];
+        let local = |name: &str| {
+            renames
+                .iter()
+                .fold(name.to_owned(), |name, r| r.apply(&name))
+        };
+        let server = |name: &str| {
+            renames
+                .iter()
+                .rev()
+                .fold(name.to_owned(), |name, r| r.undo(&name))
+        };
+        assert_eq!(local("A/x/y"), "C/y");
+        assert_eq!(server("C/y"), "A/x/y");
+        assert_eq!(local("A"), "B");
+        assert_eq!(server("B"), "A");
+        assert_eq!(local("AB"), "AB");
+        assert_eq!(server("Other"), "Other");
+    }
+
+    #[test]
+    fn inner_names_follow_their_outer_folder() {
+        assert_eq!(inner_rest("A/b/c", "A", Some('/')), Some("/b/c"));
+        assert_eq!(inner_rest("A", "A", Some('/')), Some(""));
+        assert_eq!(inner_rest("AB", "A", Some('/')), None);
+        assert_eq!(inner_rest("A/b", "A", None), None);
+    }
+}

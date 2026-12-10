@@ -535,9 +535,10 @@ pub(crate) async fn replay_save<C: Connector>(
                 Err(hermod_store::Error::UnknownDraft(_)) => return Ok(None),
                 Err(error) => return Err(error.into()),
             };
-            let mailbox = MailboxRole::Drafts
+            let mut mailbox = MailboxRole::Drafts
                 .find(store, &account)?
                 .ok_or_else(|| Error::NoDraftsMailbox(account.to_string()))?;
+            mailbox.name = crate::folders::server_name(store, &account, &mailbox.name)?;
             let uid_validity = store.sync_state(mailbox.id)?.uid_validity;
             Ok(Some((
                 stored.revision,

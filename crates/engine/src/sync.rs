@@ -60,6 +60,10 @@ pub(crate) async fn remove_deleted_mailboxes(
     account: &AccountId,
     listed: &[MailboxInfo],
 ) -> Result<usize, Error> {
+    // Queued folder changes are not on the server yet: its list would undo them.
+    if crate::folders::folder_changes_pending(store, account).await? {
+        return Ok(0);
+    }
     let account = account.clone();
     let listed_names: Vec<String> = listed.iter().map(|mailbox| mailbox.name.clone()).collect();
     store
@@ -177,6 +181,8 @@ async fn open_mailbox(
     let special_use = mailbox.special_use.map(special_use_attribute);
     store
         .run(move |store| {
+            // A rename still queued: the server's old name syncs into the renamed row.
+            let name = crate::folders::local_name(store, &account, &name)?;
             let mailbox_id = store.upsert_mailbox(&account, &name, delimiter)?;
             store.set_special_use(mailbox_id, special_use)?;
             Ok((mailbox_id, store.sync_state(mailbox_id)?))

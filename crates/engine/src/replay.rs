@@ -170,9 +170,11 @@ impl Step {
                 mailbox,
                 uid_validity,
             },
-            Operation::SaveDraft { .. } | Operation::DeleteCopy { .. } => {
-                GroupKey::Single(self.queued.id)
-            }
+            Operation::SaveDraft { .. }
+            | Operation::DeleteCopy { .. }
+            | Operation::CreateMailbox { .. }
+            | Operation::RenameMailbox { .. }
+            | Operation::DeleteMailbox { .. } => GroupKey::Single(self.queued.id),
         }
     }
 
@@ -291,6 +293,15 @@ async fn replay_steps<C: Connector>(
             };
             delete_copy(session, context, copy).await
         }
+        (_, Operation::CreateMailbox { mailbox }) => {
+            crate::folders::replay_create(session, context, *mailbox).await
+        }
+        (_, Operation::RenameMailbox { from, to, .. }) => {
+            crate::folders::replay_rename::<C>(session, from, to).await
+        }
+        (_, Operation::DeleteMailbox { mailbox }) => {
+            crate::folders::replay_delete(session, context, *mailbox).await
+        }
         (GroupKey::Move { copied: true, .. }, _) => {
             finish_copied_move(session, context, steps).await
         }
@@ -298,16 +309,21 @@ async fn replay_steps<C: Connector>(
     }
 }
 
-/// The server name of a mailbox; None if it is no longer stored (deleted on the server).
+/// The server name of a mailbox (its stored name before the renames still queued); None if
+/// it is no longer stored (deleted on the server).
 pub(crate) async fn mailbox_name<C: Connector>(
     context: &ActorContext<C>,
     mailbox: MailboxId,
 ) -> Result<Option<String>, Error> {
-    Ok(context
+    context
         .store
-        .run(move |store| store.mailbox(mailbox))
-        .await?
-        .map(|(_, name)| name))
+        .try_run(move |store| {
+            let Some((account, name)) = store.mailbox(mailbox)? else {
+                return Ok(None);
+            };
+            Ok(Some(crate::folders::server_name(store, &account, &name)?))
+        })
+        .await
 }
 
 /// Selects the steps' mailbox and keeps those whose message is still there; the others are

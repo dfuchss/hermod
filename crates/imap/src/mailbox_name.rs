@@ -10,6 +10,13 @@ pub fn display_mailbox_name(name: &str) -> String {
         .unwrap_or_else(|_| name.to_owned())
 }
 
+/// A mailbox name typed by the user (one level, or a full path with the server's delimiter
+/// already in it) in modified UTF-7, as the server expects it, e.g. `Entwürfe` becomes
+/// `Entw&APw-rfe` and `Tom & Jerry` becomes `Tom &- Jerry`.
+pub fn encode_mailbox_name(name: &str) -> String {
+    encodify::utf7::IMAP.encode(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -24,6 +31,14 @@ mod tests {
         );
         assert_eq!(display_mailbox_name("Tom &- Jerry"), "Tom & Jerry");
         assert_eq!(display_mailbox_name("INBOX"), "INBOX");
+    }
+
+    #[test]
+    fn typed_names_are_encoded_for_the_server() {
+        assert_eq!(encode_mailbox_name("Entwürfe"), "Entw&APw-rfe");
+        assert_eq!(encode_mailbox_name("Tom & Jerry"), "Tom &- Jerry");
+        assert_eq!(encode_mailbox_name("Projects/2026"), "Projects/2026");
+        assert_eq!(display_mailbox_name(&encode_mailbox_name("台北")), "台北");
     }
 
     #[test]
