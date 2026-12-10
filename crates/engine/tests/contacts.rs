@@ -529,7 +529,7 @@ async fn the_editor_changes_its_fields_and_keeps_the_rest_of_the_vcard() {
         "X-SOCIALPROFILE;TYPE=mastodon:https://social.example.invalid/@grace",
         "CATEGORIES:Navy,Computing",
         "N:Hopper;Grace;Brewster;Rear Admiral;",
-        "TEL;TYPE=CELL:+1 555 0100",
+        "TEL;TYPE=cell:+1 555 0100",
         "grace@navy.example.invalid",
         "grace@home.example.invalid",
         "ORG:US Navy",
