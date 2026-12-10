@@ -68,7 +68,8 @@ pub(crate) fn apply_to_store_outcome(outcome: &mut StoreOutcome, response: &Resp
     }
 }
 
-/// The UIDs of a `[MODIFIED <set>]` response code at the start of `text`.
+/// The UIDs of a `[MODIFIED <set>]` response code at the start of `text` (at most
+/// [`MAX_EXPANDED`]: a STORE names far fewer, so a larger set is a broken server's).
 fn modified_uids(text: &str) -> Vec<Uid> {
     let Some(rest) = text
         .get(..10)
@@ -88,15 +89,27 @@ fn modified_uids(text: &str) -> Vec<Uid> {
             Some((start.min(end)..=start.max(end)).map(Uid))
         })
         .flatten()
+        .take(MAX_EXPANDED)
         .collect()
 }
 
+/// The most UIDs a set in a response code is expanded to; Hermod's commands name at most a few
+/// hundred messages.
+const MAX_EXPANDED: usize = 100_000;
+
 /// Where copied or moved messages went (UIDPLUS `COPYUID`, in the tagged OK of COPY or an
 /// untagged OK before the expunges of MOVE): (source UID, target UID) in the server's order.
+/// Sets of different sizes pair nothing: a wrong pairing would give stored messages the UIDs
+/// of others, while no pairing only makes the target download them.
 pub(crate) fn copied_uids(response: &Response<'_>) -> Vec<(Uid, Uid)> {
     match response_code(response) {
         Some(ResponseCode::CopyUid(_, sources, targets)) => {
-            expand(sources).into_iter().zip(expand(targets)).collect()
+            match (expand(sources), expand(targets)) {
+                (Some(sources), Some(targets)) if sources.len() == targets.len() => {
+                    sources.into_iter().zip(targets).collect()
+                }
+                _ => Vec::new(),
+            }
         }
         _ => Vec::new(),
     }
@@ -127,16 +140,30 @@ fn response_code<'response>(
     }
 }
 
-/// Every UID of a UIDPLUS set, in its order.
-fn expand(members: &[UidSetMember]) -> Vec<Uid> {
-    members
+/// Every UID of a UIDPLUS set, in its order; None if there are more than [`MAX_EXPANDED`].
+fn expand(members: &[UidSetMember]) -> Option<Vec<Uid>> {
+    let count: u64 = members
         .iter()
-        .flat_map(|member| match member {
-            UidSetMember::Uid(uid) => *uid..=*uid,
-            UidSetMember::UidRange(range) => range.clone(),
+        .map(|member| match member {
+            UidSetMember::Uid(_) => 1,
+            UidSetMember::UidRange(range) => {
+                u64::from(range.end().saturating_sub(*range.start())) + 1
+            }
         })
-        .map(Uid)
-        .collect()
+        .sum();
+    if count > MAX_EXPANDED as u64 {
+        return None;
+    }
+    Some(
+        members
+            .iter()
+            .flat_map(|member| match member {
+                UidSetMember::Uid(uid) => *uid..=*uid,
+                UidSetMember::UidRange(range) => range.clone(),
+            })
+            .map(Uid)
+            .collect(),
+    )
 }
 
 fn first_uid(members: &[UidSetMember]) -> Option<Uid> {
@@ -362,6 +389,11 @@ mod tests {
         let appended = parse(b"A4 OK [APPENDUID 38505 3955] APPEND completed\r\n");
         assert_eq!(appended_uid(&appended), Some(Uid(3955)));
         assert_eq!(copied_uids(&appended), []);
+        // A broken server: sets of different sizes, or absurdly large ones, pair nothing.
+        let uneven = parse(b"A6 OK [COPYUID 38505 304,319 3956:3958] Done\r\n");
+        assert_eq!(copied_uids(&uneven), []);
+        let huge = parse(b"A7 OK [COPYUID 38505 1:4294967295 1:4294967295] Done\r\n");
+        assert_eq!(copied_uids(&huge), []);
         assert_eq!(appended_uid(&parse(b"A5 OK done\r\n")), None);
     }
 
@@ -380,6 +412,12 @@ mod tests {
             &parse(b"A7 OK [MODIFIED 9,12:13] Conditional STORE failed\r\n"),
         );
         assert_eq!(outcome.modified, [Uid(9), Uid(12), Uid(13)]);
+        let mut huge = StoreOutcome::default();
+        apply_to_store_outcome(
+            &mut huge,
+            &parse(b"A8 OK [MODIFIED 1:4294967295] Conditional STORE failed\r\n"),
+        );
+        assert_eq!(huge.modified.len(), MAX_EXPANDED);
     }
 
     #[test]
