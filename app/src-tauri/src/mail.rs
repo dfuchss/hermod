@@ -120,9 +120,11 @@ fn addresses_of(address_lists: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The encryption key (or certificate) in `scheme` of every address in the address lists.
+/// The encryption key (or certificate) in `scheme` of every address in the address lists, for
+/// a message from `account`.
 pub(crate) async fn recipient_keys<C: Connector>(
     engine: &Engine<C>,
+    account: &str,
     scheme: ProtectionScheme,
     address_lists: &[String],
 ) -> CommandResult<Vec<RecipientKeyStatus>> {
@@ -131,7 +133,7 @@ pub(crate) async fn recipient_keys<C: Connector>(
         return Ok(Vec::new());
     }
     engine
-        .recipient_keys(scheme, &addresses)
+        .recipient_keys(&account_id(account)?, scheme, &addresses)
         .await
         .map_err(|error| error.to_string())
 }

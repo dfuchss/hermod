@@ -313,7 +313,7 @@ async fn signed_and_encrypted_mail_round_trips_and_its_plaintext_stays_off_disk(
     // Bob's key is pinned now that it was used.
     let keys = setup
         .engine
-        .recipient_keys(ProtectionScheme::OpenPgp, &[BOB.to_owned()])
+        .recipient_keys(&account_id(), ProtectionScheme::OpenPgp, &[BOB.to_owned()])
         .await
         .expect("keys");
     assert!(matches!(keys[0].state, RecipientKeyState::Ready { .. }));
@@ -432,7 +432,7 @@ async fn only_a_key_located_for_the_address_can_be_imported() {
     }
     let keys = setup
         .engine
-        .recipient_keys(ProtectionScheme::OpenPgp, &[BOB.to_owned()])
+        .recipient_keys(&account_id(), ProtectionScheme::OpenPgp, &[BOB.to_owned()])
         .await;
     assert_eq!(keys.expect("keys")[0].state, RecipientKeyState::Missing);
     setup.engine.shutdown().await;
@@ -463,7 +463,7 @@ async fn a_changed_recipient_key_blocks_sending_until_confirmed() {
     assert_eq!(setup.server.sent_mail().len(), 0);
     let keys = setup
         .engine
-        .recipient_keys(ProtectionScheme::OpenPgp, &[BOB.to_owned()])
+        .recipient_keys(&account_id(), ProtectionScheme::OpenPgp, &[BOB.to_owned()])
         .await
         .expect("keys");
     let RecipientKeyState::Changed {
@@ -511,7 +511,11 @@ async fn ambiguous_recipient_keys_block_sending_until_one_is_chosen() {
     );
     let keys = setup
         .engine
-        .recipient_keys(ProtectionScheme::OpenPgp, &[CAROL.to_owned()])
+        .recipient_keys(
+            &account_id(),
+            ProtectionScheme::OpenPgp,
+            &[CAROL.to_owned()],
+        )
         .await
         .expect("keys");
     let RecipientKeyState::Ambiguous { candidates } = &keys[0].state else {

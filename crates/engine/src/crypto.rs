@@ -160,15 +160,18 @@ impl<C: Connector> Engine<C> {
     }
 
     /// The encryption key situation of each address (each once, in the given order) for
-    /// `scheme`.
+    /// `scheme` in a message from `account` (whose Autocrypt setting decides whether
+    /// Autocrypt keys count).
     pub async fn recipient_keys(
         &self,
+        account: &hermod_core::AccountId,
         scheme: ProtectionScheme,
         addresses: &[String],
     ) -> Result<Vec<RecipientKeyStatus>, Error> {
+        let autocrypt = self.account(account)?.openpgp.autocrypt.enabled();
         let backend = self.scheme_backend(scheme, None)?;
         let requests = self.recipient_requests(scheme, addresses).await?;
-        let resolved = self.resolve_keys(&backend, &requests).await?;
+        let resolved = self.resolve_keys(&backend, &requests, autocrypt).await?;
         Ok(requests
             .into_iter()
             .zip(resolved)
@@ -246,12 +249,14 @@ impl<C: Connector> Engine<C> {
         account: &hermod_core::AccountId,
         addresses: &[String],
     ) -> Result<SchemeChoice, Error> {
-        let default = default_scheme(&self.account(account)?);
+        let config = self.account(account)?;
+        let default = default_scheme(&config);
+        let autocrypt = config.openpgp.autocrypt.enabled();
         let openpgp = self
-            .addresses_with_key(ProtectionScheme::OpenPgp, addresses)
+            .addresses_with_key(ProtectionScheme::OpenPgp, addresses, autocrypt)
             .await?;
         let smime = self
-            .addresses_with_key(ProtectionScheme::Smime, addresses)
+            .addresses_with_key(ProtectionScheme::Smime, addresses, autocrypt)
             .await?;
         let only = |have: &HashSet<String>, other: &HashSet<String>| -> Vec<String> {
             let mut only: Vec<String> = have.difference(other).cloned().collect();
@@ -280,18 +285,19 @@ impl<C: Connector> Engine<C> {
         })
     }
 
-    /// The addresses (lowercase) that have a usable key or certificate in `scheme`; none
-    /// without the scheme's backend.
+    /// The addresses (lowercase) that have a usable key or certificate in `scheme` (Autocrypt
+    /// keys only with `autocrypt`); none without the scheme's backend.
     async fn addresses_with_key(
         &self,
         scheme: ProtectionScheme,
         addresses: &[String],
+        autocrypt: bool,
     ) -> Result<HashSet<String>, Error> {
         let Ok(backend) = self.scheme_backend(scheme, None) else {
             return Ok(HashSet::new());
         };
         let requests = self.recipient_requests(scheme, addresses).await?;
-        let resolved = self.resolve_keys(&backend, &requests).await?;
+        let resolved = self.resolve_keys(&backend, &requests, autocrypt).await?;
         Ok(requests
             .into_iter()
             .zip(resolved)

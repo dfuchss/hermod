@@ -252,7 +252,11 @@ impl Setup {
 
     async fn state_of(&self, address: &str) -> RecipientKeyState {
         self.engine
-            .recipient_keys(ProtectionScheme::OpenPgp, &[address.to_owned()])
+            .recipient_keys(
+                &account_id(),
+                ProtectionScheme::OpenPgp,
+                &[address.to_owned()],
+            )
             .await
             .expect("recipient keys")
             .remove(0)
@@ -344,6 +348,30 @@ async fn an_autocrypt_key_encrypts_unverified_and_stays_out_of_the_keyring() {
         .gpg(&["--decrypt"], &sent.as_bytes()[start..end + 25]);
     assert!(String::from_utf8_lossy(&plaintext).contains("AUTOCRYPT-BODY-MARKER"));
     assert!(!setup.in_keyring(&bob.fingerprint).await);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_account_with_autocrypt_off_does_not_use_autocrypt_keys() {
+    let Some(setup) = Setup::new(AutocryptMode::Off).await else {
+        return;
+    };
+    let bob = Peer::new("Bob", BOB).expect("gpg");
+    setup
+        .receive(&mail(BOB, Some(&bob.header(true).await), now() - 100))
+        .await;
+    assert_eq!(setup.state_of(BOB).await, RecipientKeyState::Missing);
+    let advice = setup
+        .engine
+        .autocrypt_advice(&account_id(), &[BOB.to_owned()])
+        .await
+        .expect("advice");
+    assert_eq!(advice.recommendation, AutocryptRecommendation::Disable);
+    let refused = setup.send(&[BOB], SIGN_AND_ENCRYPT).await;
+    assert!(
+        matches!(refused, Err(Error::RecipientKeys(_))),
+        "{refused:?}"
+    );
     setup.engine.shutdown().await;
 }
 

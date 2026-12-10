@@ -245,19 +245,25 @@ pub(crate) async fn sender_crypto(
 
 #[derive(Serialize)]
 struct RecipientKeysArguments<'a> {
+    account: &'a str,
     scheme: ProtectionScheme,
     addresses: &'a [String],
 }
 
 /// The encryption key or certificate in `scheme` of every recipient in the address lists
-/// (To, Cc, Bcc as typed).
+/// (To, Cc, Bcc as typed) of a message from `account`.
 pub(crate) async fn recipient_keys(
+    account: &str,
     scheme: ProtectionScheme,
     addresses: &[String],
 ) -> Result<Vec<RecipientKeyStatus>, String> {
     call(
         "recipient_keys",
-        RecipientKeysArguments { scheme, addresses },
+        RecipientKeysArguments {
+            account,
+            scheme,
+            addresses,
+        },
     )
     .await
 }

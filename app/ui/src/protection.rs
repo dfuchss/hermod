@@ -148,18 +148,24 @@ impl Protection {
         });
     }
 
-    /// Looks up the recipients' keys whenever encryption is on and the addresses changed.
-    pub(crate) fn watch_keys(self, address_lists: impl Fn() -> Vec<String> + 'static) {
+    /// Looks up the recipients' keys whenever encryption is on and the account or the
+    /// addresses changed.
+    pub(crate) fn watch_keys(
+        self,
+        account: impl Fn() -> String + 'static,
+        address_lists: impl Fn() -> Vec<String> + 'static,
+    ) {
         Effect::new(move |_| {
             self.revision.track();
             let scheme = self.scheme.get();
             if !self.encrypt.get() {
                 return;
             }
+            let account = account();
             let lists = address_lists();
             self.keys.set(None);
             leptos::task::spawn_local(async move {
-                let keys = api::recipient_keys(scheme, &lists)
+                let keys = api::recipient_keys(&account, scheme, &lists)
                     .await
                     .unwrap_or_default();
                 // A lookup for the scheme the user just left is not shown.

@@ -227,7 +227,11 @@ impl Setup {
     async fn state_of(&self, address: &str) -> RecipientKeyState {
         let keys = self
             .engine
-            .recipient_keys(ProtectionScheme::Smime, &[address.to_owned()])
+            .recipient_keys(
+                &account_id(),
+                ProtectionScheme::Smime,
+                &[address.to_owned()],
+            )
             .await
             .expect("recipient keys");
         keys[0].state.clone()

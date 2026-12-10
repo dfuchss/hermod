@@ -101,7 +101,7 @@ impl<C: Connector> Engine<C> {
             Fingerprint::parse(&self.own_key(config, protection.scheme).await?.fingerprint)?;
         let keys = if protection.encrypt {
             Some(
-                self.encryption_keys(&backend, draft, own_key.clone())
+                self.encryption_keys(&backend, draft, own_key.clone(), config)
                     .await?,
             )
         } else {
@@ -224,6 +224,7 @@ impl<C: Connector> Engine<C> {
         backend: &SchemeBackend,
         draft: &Draft,
         own_key: Fingerprint,
+        config: &AccountConfig,
     ) -> Result<EncryptionKeys, Error> {
         let visible: Vec<String> = draft
             .to
@@ -239,7 +240,9 @@ impl<C: Connector> Engine<C> {
             .collect();
         let all: Vec<String> = visible.iter().chain(&hidden).cloned().collect();
         let requests = self.recipient_requests(backend.scheme(), &all).await?;
-        let resolved = self.resolve_keys(backend, &requests).await?;
+        let resolved = self
+            .resolve_keys(backend, &requests, config.openpgp.autocrypt.enabled())
+            .await?;
         let mut keys = EncryptionKeys {
             own: own_key,
             visible: Vec::new(),

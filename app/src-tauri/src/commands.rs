@@ -302,14 +302,15 @@ pub(crate) async fn sender_crypto(
 }
 
 /// The encryption key or certificate in `scheme` of every recipient in the address lists
-/// (To, Cc, Bcc as typed).
+/// (To, Cc, Bcc as typed) of a message from `account`.
 #[tauri::command]
 pub(crate) async fn recipient_keys(
     state: State<'_, AppState>,
+    account: String,
     scheme: ProtectionScheme,
     addresses: Vec<String>,
 ) -> CommandResult<Vec<RecipientKeyStatus>> {
-    mail::recipient_keys(&state.engine, scheme, &addresses).await
+    mail::recipient_keys(&state.engine, &account, scheme, &addresses).await
 }
 
 /// What Autocrypt suggests for a message from `account` to the address lists (a suggestion

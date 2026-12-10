@@ -134,13 +134,15 @@ pub(crate) fn combined(
 }
 
 impl<C: Connector> Engine<C> {
-    /// The keys for `requests` in `backend`'s scheme; for `OpenPGP`, an address without a
-    /// usable keyring key gets its Autocrypt (or gossiped) key, checked against its pin like
-    /// any other and never verified.
+    /// The keys for `requests` in `backend`'s scheme; for `OpenPGP` and with `autocrypt` (the
+    /// sending account takes part in Autocrypt), an address without a usable keyring key gets
+    /// its Autocrypt (or gossiped) key, checked against its pin like any other and never
+    /// verified.
     pub(crate) async fn resolve_keys(
         &self,
         backend: &SchemeBackend,
         requests: &[RecipientRequest],
+        autocrypt: bool,
     ) -> Result<Vec<ResolvedKey>, Error> {
         let resolutions = backend.resolve_recipients(requests).await?;
         let mut resolved = Vec::with_capacity(resolutions.len());
@@ -154,7 +156,7 @@ impl<C: Connector> Engine<C> {
                 resolved.push(from_keyring);
                 continue;
             };
-            if from_keyring.resolution != Resolution::NoKey {
+            if !autocrypt || from_keyring.resolution != Resolution::NoKey {
                 resolved.push(from_keyring);
                 continue;
             }
@@ -251,10 +253,14 @@ impl<C: Connector> Engine<C> {
         let Ok(backend) = self.scheme_backend(ProtectionScheme::OpenPgp, Some(&config)) else {
             return Ok(AutocryptAdvice::default());
         };
+        // An account that does not take part in Autocrypt gets no suggestions.
+        if !config.openpgp.autocrypt.enabled() {
+            return Ok(AutocryptAdvice::default());
+        }
         let requests = self
             .recipient_requests(ProtectionScheme::OpenPgp, addresses)
             .await?;
-        let resolved = self.resolve_keys(&backend, &requests).await?;
+        let resolved = self.resolve_keys(&backend, &requests, true).await?;
         let mut each = Vec::with_capacity(requests.len());
         for (request, key) in requests.into_iter().zip(resolved) {
             let address = hermod_mime::canonical_address(&request.address);

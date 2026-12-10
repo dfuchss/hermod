@@ -54,7 +54,7 @@ fn ComposeForm(draft: ComposeDraft) -> impl IntoView {
     });
     let address_lists = move || vec![to.get_untracked(), cc.get_untracked(), bcc.get_untracked()];
     protection.watch_scheme(move || account.get(), address_lists);
-    protection.watch_keys(address_lists);
+    protection.watch_keys(move || account.get(), address_lists);
     protection.watch_autocrypt(move || account.get(), address_lists);
     let has_bcc = Signal::derive(move || !bcc.get().trim().is_empty());
     let addresses_changed = Callback::new(move |()| protection.refresh_keys());
