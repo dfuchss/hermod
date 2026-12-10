@@ -10,6 +10,7 @@ mod address;
 mod body;
 mod compose;
 mod encrypted;
+mod imip;
 mod nesting;
 mod pgp;
 mod reply;
@@ -21,6 +22,7 @@ pub use compose::{
     ComposeError, ComposedMessage, Draft, Mailbox, OutgoingAttachment, body_part, compose,
     compose_with_body,
 };
+pub use imip::{CalendarPart, calendar_parts, compose_with_calendar};
 pub use mail_builder;
 pub use mail_parser;
 pub use pgp::{

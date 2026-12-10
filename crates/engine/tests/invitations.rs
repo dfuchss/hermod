@@ -1,0 +1,460 @@
+//! Invitations in mail (iMIP) against the fake IMAP/SMTP and DAV servers: reading a REQUEST
+//! with conflicts, accepting it (the copy PUT into the calendar, the REPLY queued in the
+//! outbox), a conflict when the server's copy changed, a CANCEL applied (and refused from
+//! someone else), an attendee's REPLY applied to the user's own event, and a sender that is not
+//! the organizer.
+
+use chrono::Datelike;
+use hermod_engine::fake::{FakeConnector, FakeDavServer, FakeServer, QRESYNC};
+use hermod_engine::{
+    AccountConfig, AccountId, BackendError, CancelAction, ConnectionSecurity, DavAccountConfig,
+    Engine, EngineSettings, Error, ImapServer, Incoming, Invitation, InvitationMethod,
+    InvitationResponse, MessageId, Participation, PasswordSource, Sender, SmtpServer,
+};
+use hermod_imap::SpecialUse;
+use std::sync::Arc;
+use tempfile::TempDir;
+
+fn work() -> AccountId {
+    AccountId::new("work").expect("account id")
+}
+
+fn cloud() -> AccountId {
+    AccountId::new("cloud").expect("account id")
+}
+
+struct Password;
+
+impl PasswordSource for Password {
+    fn password(&self, _account: &AccountId) -> Result<String, Error> {
+        Ok("secret".to_owned())
+    }
+
+    fn rejected(&self, _account: &AccountId, _password: &str) {}
+}
+
+fn mail_account() -> AccountConfig {
+    AccountConfig {
+        id: work(),
+        incoming: Incoming::Imap(ImapServer {
+            host: "imap.example.invalid".to_owned(),
+            port: 993,
+            security: ConnectionSecurity::Tls,
+            username: "ada".to_owned(),
+        }),
+        smtp: Some(SmtpServer {
+            host: "smtp.example.invalid".to_owned(),
+            port: 587,
+            security: ConnectionSecurity::StartTls,
+            username: "ada".to_owned(),
+        }),
+        sender: Some(Sender {
+            name: Some("Ada Lovelace".to_owned()),
+            email: "ada@example.invalid".to_owned(),
+        }),
+        openpgp: hermod_engine::OpenPgpSettings::default(),
+    }
+}
+
+/// `YYYYMMDD` of 10 March next year (inside the expansion window).
+fn day() -> String {
+    format!("{}0310", chrono::Utc::now().year() + 1)
+}
+
+/// An event by Olga with Ada and Bob invited (`method` None: as stored in a calendar).
+fn event(method: Option<&str>, sequence: u32, organizer: &str, extra: &str) -> String {
+    let day = day();
+    let method = method.map_or_else(String::new, |method| format!("METHOD:{method}\r\n"));
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Org//EN\r\n{method}BEGIN:VEVENT\r\n\
+         UID:planning-1\r\nSEQUENCE:{sequence}\r\nDTSTAMP:20260101T000000Z\r\n\
+         DTSTART:{day}T100000Z\r\nDTEND:{day}T110000Z\r\nSUMMARY:Planning\r\n\
+         LOCATION:Room 1\r\nORGANIZER;CN=Olga:mailto:{organizer}\r\n\
+         ATTENDEE;CN=Ada;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:ada@example.invalid\r\n\
+         ATTENDEE;CN=Bob;PARTSTAT=NEEDS-ACTION:mailto:bob@example.invalid\r\n\
+         {extra}END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+}
+
+/// A message from `from` carrying `calendar` (iMIP: text and `text/calendar`).
+fn imip_mail(from: &str, subject: &str, method: &str, calendar: &str) -> Vec<u8> {
+    format!(
+        "From: {from}\r\nTo: ada@example.invalid\r\nSubject: {subject}\r\n\
+         Message-ID: <{subject}@example.invalid>\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/alternative; boundary=\"b\"\r\n\r\n\
+         --b\r\nContent-Type: text/plain\r\n\r\n{subject}\r\n\
+         --b\r\nContent-Type: text/calendar; method={method}; charset=utf-8\r\n\r\n\
+         {calendar}--b--\r\n"
+    )
+    .into_bytes()
+}
+
+struct Setup {
+    _directory: TempDir,
+    mail: FakeServer,
+    dav: FakeDavServer,
+    calendar: String,
+    engine: Engine<FakeConnector>,
+}
+
+impl Setup {
+    async fn new() -> Self {
+        let directory = TempDir::new().expect("temp dir");
+        let dav = FakeDavServer::start("ada", "secret").await;
+        let calendar = dav.calendar("personal");
+        let mail = FakeServer::new(QRESYNC);
+        mail.add_special_mailbox("Sent", SpecialUse::Sent);
+        mail.set_dav_passwords(Arc::new(Password));
+        let account = DavAccountConfig {
+            id: cloud(),
+            url: dav.url(),
+            username: "ada".to_owned(),
+            contacts: false,
+            calendars: true,
+        };
+        let engine = Engine::open(
+            directory.path(),
+            vec![mail_account()],
+            FakeConnector(mail.clone()),
+            EngineSettings::default(),
+        )
+        .expect("open engine")
+        .with_dav_accounts(vec![account])
+        .expect("DAV accounts");
+        Self {
+            _directory: directory,
+            mail,
+            dav,
+            calendar,
+            engine,
+        }
+    }
+
+    /// Delivers the message, syncs mail and calendars; returns the stored message.
+    async fn receive(&self, raw: &[u8], subject: &str) -> MessageId {
+        self.mail.deliver("INBOX", raw);
+        self.sync().await;
+        let messages = self
+            .engine
+            .messages(&work(), "INBOX", 0, 100)
+            .await
+            .expect("messages");
+        messages
+            .into_iter()
+            .find(|message| message.subject.as_deref() == Some(subject))
+            .map(|message| MessageId(message.id))
+            .expect("message delivered")
+    }
+
+    async fn receive_imip(
+        &self,
+        from: &str,
+        subject: &str,
+        method: &str,
+        calendar: &str,
+    ) -> MessageId {
+        self.receive(&imip_mail(from, subject, method, calendar), subject)
+            .await
+    }
+
+    async fn invitation(&self, message: MessageId) -> Invitation {
+        self.engine
+            .invitation(message, 0)
+            .await
+            .expect("read")
+            .expect("an invitation")
+    }
+
+    async fn sync(&self) {
+        self.engine.sync(&work()).await.expect("mail sync");
+        self.engine.sync_dav(&cloud()).await.expect("DAV sync");
+    }
+
+    /// The objects in the calendar on the server.
+    fn objects(&self) -> Vec<String> {
+        self.dav
+            .hrefs(&self.calendar)
+            .iter()
+            .filter_map(|href| self.dav.data(href))
+            .collect()
+    }
+}
+
+/// Ada's copy is in the calendar: no METHOD, her answer, the client schedules, Bob still there.
+fn assert_copy(objects: &[String]) {
+    let copy = objects
+        .iter()
+        .find(|object| object.contains("planning-1"))
+        .expect("my copy in the calendar");
+    assert!(!copy.contains("METHOD"), "{copy}");
+    assert!(copy.contains("PARTSTAT=ACCEPTED"), "{copy}");
+    assert!(copy.contains("SCHEDULE-AGENT=CLIENT"), "{copy}");
+    assert!(
+        copy.contains("bob@example.invalid"),
+        "the other attendees stay"
+    );
+}
+
+/// One reply was sent to Olga: METHOD:REPLY with UID and SEQUENCE kept and only Ada as attendee.
+fn assert_reply(sent: &[hermod_engine::OutgoingMail]) {
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].recipients, ["olga@example.invalid"]);
+    assert_eq!(sent[0].envelope_from, "ada@example.invalid");
+    assert!(
+        sent[0].raw.contains("Subject: Accepted: Planning"),
+        "{}",
+        sent[0].raw
+    );
+    let parts = hermod_mime::calendar_parts(sent[0].raw.as_bytes());
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].method.as_deref(), Some("REPLY"));
+    let reply = &parts[0].text;
+    assert!(reply.contains("METHOD:REPLY"), "{reply}");
+    assert!(reply.contains("UID:planning-1"), "{reply}");
+    assert!(reply.contains("SEQUENCE:3"), "{reply}");
+    assert!(reply.contains("PARTSTAT=ACCEPTED"), "{reply}");
+    assert!(!reply.contains("bob@"), "only my attendee: {reply}");
+    assert_eq!(reply.matches("ATTENDEE").count(), 1, "{reply}");
+}
+
+#[tokio::test]
+async fn accepting_an_invitation_puts_my_copy_and_mails_the_reply_to_the_organizer() {
+    let setup = Setup::new().await;
+    let day = day();
+    // Another event at the same time.
+    setup.dav.put(
+        &setup.calendar,
+        "dentist.ics",
+        &format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:dentist\r\n\
+             DTSTART:{day}T103000Z\r\nDTEND:{day}T113000Z\r\nSUMMARY:Dentist\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n"
+        ),
+    );
+    let message = setup
+        .receive_imip(
+            "Olga <olga@example.invalid>",
+            "Invitation: Planning",
+            "REQUEST",
+            &event(Some("REQUEST"), 3, "olga@example.invalid", ""),
+        )
+        .await;
+
+    let invitation = setup
+        .engine
+        .invitation(message, 3_600)
+        .await
+        .expect("read")
+        .expect("an invitation");
+    assert_eq!(invitation.method, InvitationMethod::Request);
+    assert_eq!(invitation.summary.as_deref(), Some("Planning"));
+    assert_eq!(invitation.location.as_deref(), Some("Room 1"));
+    assert_eq!(invitation.sequence, 3);
+    assert!(!invitation.sender_mismatch);
+    assert_eq!(
+        invitation.me.map(|me| me.email).as_deref(),
+        Some("ada@example.invalid")
+    );
+    assert_eq!(
+        invitation.my_participation,
+        Some(Participation::NeedsAction)
+    );
+    assert_eq!(invitation.stored, None);
+    let conflicts: Vec<_> = invitation
+        .conflicts
+        .iter()
+        .filter_map(|item| item.summary.as_deref())
+        .collect();
+    assert_eq!(conflicts, vec!["Dentist"]);
+    // Reading changes nothing.
+    assert_eq!(setup.objects().len(), 1);
+
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None)
+        .await
+        .expect("accept");
+    assert_copy(&setup.objects());
+
+    setup.engine.sync(&work()).await.expect("send");
+    assert_reply(&setup.mail.sent_mail());
+
+    let again = setup.invitation(message).await;
+    let stored = again.stored.expect("stored now");
+    assert_eq!(stored.participation, Some(Participation::Accepted));
+    assert_eq!(stored.calendar_name, "Personal");
+    assert!(!again.outdated);
+}
+
+#[tokio::test]
+async fn an_answer_is_refused_when_the_servers_copy_changed_and_nothing_is_mailed() {
+    let setup = Setup::new().await;
+    let message = setup
+        .receive_imip(
+            "olga@example.invalid",
+            "Invitation",
+            "REQUEST",
+            &event(Some("REQUEST"), 0, "olga@example.invalid", ""),
+        )
+        .await;
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Tentative, None)
+        .await
+        .expect("tentative");
+    setup.engine.sync(&work()).await.expect("send");
+    assert_eq!(setup.mail.sent_mail().len(), 1);
+
+    // Another client changes the copy: the stored version is outdated.
+    let href = setup.dav.hrefs(&setup.calendar)[0].clone();
+    let theirs = setup.dav.data(&href).expect("copy");
+    setup
+        .dav
+        .put_foreign(&setup.calendar, &href, &theirs.replace("Room 1", "Room 2"));
+    let refused = setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Decline, None)
+        .await;
+    assert!(
+        matches!(refused, Err(Error::Backend(BackendError::Conflict))),
+        "{refused:?}"
+    );
+    setup.engine.sync(&work()).await.expect("sync");
+    assert_eq!(
+        setup.mail.sent_mail().len(),
+        1,
+        "no reply for a failed answer"
+    );
+}
+
+#[tokio::test]
+async fn a_cancellation_from_the_organizer_is_applied_and_one_from_anyone_else_is_refused() {
+    let setup = Setup::new().await;
+    setup.dav.put(
+        &setup.calendar,
+        "planning.ics",
+        &event(None, 1, "olga@example.invalid", ""),
+    );
+    let forged = setup
+        .receive_imip(
+            "mallory@example.invalid",
+            "Forged",
+            "CANCEL",
+            &event(Some("CANCEL"), 2, "mallory@example.invalid", ""),
+        )
+        .await;
+    let invitation = setup.invitation(forged).await;
+    assert_eq!(invitation.method, InvitationMethod::Cancel);
+    let refused = setup
+        .engine
+        .apply_cancellation(forged, CancelAction::Remove)
+        .await;
+    assert!(matches!(refused, Err(Error::Invitation(_))), "{refused:?}");
+    assert_eq!(setup.objects().len(), 1);
+
+    let cancel = setup
+        .receive_imip(
+            "Olga <olga@example.invalid>",
+            "Cancelled: Planning",
+            "CANCEL",
+            &event(
+                Some("CANCEL"),
+                2,
+                "olga@example.invalid",
+                "STATUS:CANCELLED\r\n",
+            ),
+        )
+        .await;
+    let invitation = setup.invitation(cancel).await;
+    assert!(!invitation.sender_mismatch);
+    assert!(invitation.stored.is_some_and(|stored| !stored.cancelled));
+    setup
+        .engine
+        .apply_cancellation(cancel, CancelAction::MarkCancelled)
+        .await
+        .expect("mark");
+    assert!(setup.objects()[0].contains("STATUS:CANCELLED"));
+    setup
+        .engine
+        .apply_cancellation(cancel, CancelAction::Remove)
+        .await
+        .expect("remove");
+    assert_eq!(setup.objects(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn an_attendees_reply_updates_my_own_event() {
+    let setup = Setup::new().await;
+    // Ada organizes; Bob is invited.
+    let mine = event(None, 0, "ada@example.invalid", "");
+    let href = setup.dav.put(&setup.calendar, "mine.ics", &mine);
+    let day = day();
+    let reply = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Bob//EN\r\nMETHOD:REPLY\r\n\
+         BEGIN:VEVENT\r\nUID:planning-1\r\nSEQUENCE:0\r\nDTSTAMP:20260102T000000Z\r\n\
+         DTSTART:{day}T100000Z\r\nORGANIZER:mailto:ada@example.invalid\r\n\
+         ATTENDEE;CN=Bob;PARTSTAT=DECLINED:mailto:bob@example.invalid\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+    let message = setup
+        .receive_imip(
+            "Bob <bob@example.invalid>",
+            "Declined: Planning",
+            "REPLY",
+            &reply,
+        )
+        .await;
+    let invitation = setup.invitation(message).await;
+    assert_eq!(invitation.method, InvitationMethod::Reply);
+    assert_eq!(
+        invitation.replier.map(|person| person.email).as_deref(),
+        Some("bob@example.invalid")
+    );
+    assert_eq!(invitation.reply, Some(Participation::Declined));
+    assert!(!invitation.sender_mismatch);
+    assert_eq!(
+        invitation.stored.and_then(|stored| stored.participation),
+        Some(Participation::NeedsAction)
+    );
+
+    setup.engine.apply_reply(message).await.expect("apply");
+    let updated = setup.dav.data(&href).expect("updated");
+    assert!(
+        updated.contains("PARTSTAT=DECLINED"),
+        "Bob's answer is written: {updated}"
+    );
+    assert!(
+        updated.contains("ATTENDEE;CN=Ada;PARTSTAT=NEEDS-ACTION"),
+        "{updated}"
+    );
+}
+
+#[tokio::test]
+async fn an_invitation_in_someone_elses_name_is_flagged_and_strangers_cannot_answer() {
+    let setup = Setup::new().await;
+    let message = setup
+        .receive_imip(
+            "mallory@example.invalid",
+            "Spoofed",
+            "REQUEST",
+            &event(Some("REQUEST"), 0, "olga@example.invalid", "")
+                .replace("ada@example.invalid", "eve@example.invalid"),
+        )
+        .await;
+    let invitation = setup.invitation(message).await;
+    assert!(invitation.sender_mismatch);
+    assert_eq!(invitation.me, None);
+    let refused = setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None)
+        .await;
+    assert!(matches!(refused, Err(Error::Invitation(_))), "{refused:?}");
+    assert_eq!(setup.objects(), Vec::<String>::new());
+    let plain = setup
+        .receive(
+            b"From: a@example.invalid\r\nSubject: Plain\r\n\r\nNo invitation.\r\n",
+            "Plain",
+        )
+        .await;
+    assert_eq!(setup.engine.invitation(plain, 0).await.expect("read"), None);
+}

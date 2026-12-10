@@ -307,6 +307,21 @@ impl<C: Connector> Engine<C> {
         Ok(hermod_mime::reply_draft(&raw, kind, &own_addresses))
     }
 
+    /// The account's own email addresses, lowercase: its sender and a login that is one.
+    pub(crate) fn own_addresses(account: &AccountConfig) -> Vec<String> {
+        let mut addresses: Vec<String> = account
+            .sender
+            .iter()
+            .map(|sender| sender.email.trim().to_ascii_lowercase())
+            .chain(std::iter::once(
+                account.username().trim().to_ascii_lowercase(),
+            ))
+            .filter(|address| address.contains('@'))
+            .collect();
+        addresses.dedup();
+        addresses
+    }
+
     /// Sets (`set`) or clears a flag such as `\Seen` at once in the store; the server follows
     /// when the account is online (an IMAP account; POP3 mail is local).
     pub async fn set_flag(&self, message: MessageId, flag: &str, set: bool) -> Result<(), Error> {
@@ -409,6 +424,18 @@ impl<C: Connector> Engine<C> {
                 .await?;
             composed = hermod_mime::compose_with_body(&draft, &body)?;
         }
+        self.enqueue(account, composed, options.original, replaces_failed)
+            .await
+    }
+
+    /// Queues a composed message of the account in the outbox (see [`Self::send`]).
+    pub(crate) async fn enqueue(
+        &self,
+        account: &AccountId,
+        composed: hermod_mime::ComposedMessage,
+        original: Option<(MessageId, hermod_mime::ReplyKind)>,
+        replaces_failed: Option<i64>,
+    ) -> Result<(), Error> {
         // An address the SMTP server could never take is refused here, before it is queued.
         hermod_smtp::envelope(&composed.envelope_from, &composed.recipients)
             .map_err(|error| Error::InvalidAddress(error.to_string()))?;
@@ -416,7 +443,7 @@ impl<C: Connector> Engine<C> {
             reason: "the composed message is not 7-bit".to_owned(),
             permanent: true,
         })?;
-        let original = match options.original {
+        let original = match original {
             Some((message, kind)) => Some(OriginalMark::new(
                 message,
                 kind,
@@ -604,7 +631,7 @@ impl<C: Connector> Engine<C> {
         }
     }
 
-    async fn raw_message(&self, message: MessageId) -> Result<Vec<u8>, Error> {
+    pub(crate) async fn raw_message(&self, message: MessageId) -> Result<Vec<u8>, Error> {
         match self
             .store
             .run(move |store| store.raw_message(message))

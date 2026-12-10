@@ -36,6 +36,8 @@ pub mod fake;
 #[cfg(feature = "fake")]
 mod fake_pop;
 mod ical;
+mod imip;
+mod invitations;
 mod located;
 mod operations;
 mod pop;
@@ -60,9 +62,11 @@ pub use hermod_core::contacts::{AddressBookId, ContactId};
 pub use hermod_core::{AccountId, MessageId};
 pub use hermod_gpg::{GpgBackend, PassphrasePrompt};
 pub use hermod_protocol::{
-    AccountSummary, AddressBookSummary, AgendaItem, AgendaQuery, CalendarSummary,
-    DavAccountSummary, DisplayMessage, EngineEvent, EventStatus, FailedMail, ItemCounts,
-    MailboxSummary, MessageSummary, RecipientSuggestion, SuggestionSource, SyncCounts,
+    AccountSummary, AddressBookSummary, AgendaItem, AgendaQuery, CalendarSummary, CancelAction,
+    DavAccountSummary, DisplayMessage, EngineEvent, EventStatus, EventTime, FailedMail, Invitation,
+    InvitationMethod, InvitationResponse, ItemCounts, MailboxSummary, MessageSummary,
+    Participation, Person, RecipientSuggestion, Recurrence, StoredCopy, SuggestionSource,
+    SyncCounts,
 };
 pub use hermod_store::{StoredContact, StoredEvent};
 pub use operations::OutgoingMail;

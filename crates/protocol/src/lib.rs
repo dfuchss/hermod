@@ -8,7 +8,10 @@ mod crypto;
 mod dav;
 mod mail;
 
-pub use calendar::{AgendaItem, AgendaQuery, CalendarSummary, EventStatus};
+pub use calendar::{
+    AgendaItem, AgendaQuery, CalendarSummary, CancelAction, EventStatus, EventTime, Invitation,
+    InvitationMethod, InvitationResponse, Participation, Person, Recurrence, StoredCopy,
+};
 pub use contacts::{AddressBookSummary, RecipientSuggestion, SuggestionSource};
 pub use crypto::{
     EncryptionSummary, FoundKey, MessageSecurity, RecipientKey, RecipientKeyState,

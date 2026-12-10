@@ -168,7 +168,7 @@ fn has_controls(text: &str) -> bool {
 }
 
 /// A `text/*` part in UTF-8.
-fn text_part<'x>(
+pub(crate) fn text_part<'x>(
     content_type: &'x str,
     text: Cow<'x, str>,
     encoding: TextEncoding,
@@ -188,7 +188,7 @@ fn text_part<'x>(
 
 /// `text` with LF line endings only: CRLF and a bare CR (old Mac files, pasted text) both
 /// become one LF, which is written as CRLF.
-fn unix_line_endings(text: &str) -> Cow<'_, str> {
+pub(crate) fn unix_line_endings(text: &str) -> Cow<'_, str> {
     if text.contains('\r') {
         text.replace("\r\n", "\n").replace('\r', "\n").into()
     } else {
@@ -226,7 +226,7 @@ fn attachment_type(mime_type: &str) -> String {
 
 /// A multipart part whose boundary is chosen now, not when it is written, so every write of it
 /// gives the same bytes.
-fn multipart<'x>(content_type: &'x str, parts: Vec<MimePart<'x>>) -> MimePart<'x> {
+pub(crate) fn multipart<'x>(content_type: &'x str, parts: Vec<MimePart<'x>>) -> MimePart<'x> {
     MimePart::new(
         ContentType::new(content_type).attribute("boundary", make_boundary("_")),
         parts,

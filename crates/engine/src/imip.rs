@@ -1,0 +1,549 @@
+//! iMIP (RFC 6047) and iTIP (RFC 5546) on calendar objects, without I/O: reading what an
+//! invitation, cancellation or reply says, and writing the user's copy of an invited event and
+//! the reply to its organizer. "Me" is an attendee whose address is one of the account's.
+
+use crate::ical;
+use calcard::common::PartialDateTime;
+use calcard::icalendar::{
+    ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarEntry, ICalendarMethod,
+    ICalendarParameter, ICalendarParameterName, ICalendarParameterValue,
+    ICalendarParticipationStatus, ICalendarProperty, ICalendarScheduleAgentValue, ICalendarStatus,
+    ICalendarValue,
+};
+use hermod_protocol::{
+    EventTime, InvitationMethod, InvitationResponse, Participation, Person, Recurrence,
+};
+
+/// A calendar object from a message, with its iTIP method.
+#[derive(Debug, Clone)]
+pub(crate) struct Scheduling {
+    pub(crate) method: InvitationMethod,
+    pub(crate) calendar: ICalendar,
+}
+
+/// The first calendar part of the message that is an invitation, cancellation or reply.
+pub(crate) fn scheduling(raw: &[u8]) -> Option<Scheduling> {
+    hermod_mime::calendar_parts(raw)
+        .into_iter()
+        .find_map(|part| {
+            let calendar = ICalendar::parse(&part.text).ok()?;
+            // METHOD in the object is authoritative; the part's parameter must agree (RFC 6047).
+            let method =
+                method_of(&calendar).or_else(|| part.method.as_deref().and_then(method_named))?;
+            let master = master(&calendar)?;
+            ical::text(master, &ICalendarProperty::Uid)?;
+            Some(Scheduling { method, calendar })
+        })
+}
+
+fn method_of(calendar: &ICalendar) -> Option<InvitationMethod> {
+    let root = calendar.components.first()?;
+    let value = root.property(&ICalendarProperty::Method)?.values.first()?;
+    method_named(value.as_text()?)
+}
+
+fn method_named(name: &str) -> Option<InvitationMethod> {
+    match name.trim().to_ascii_uppercase().as_str() {
+        "REQUEST" => Some(InvitationMethod::Request),
+        "CANCEL" => Some(InvitationMethod::Cancel),
+        "REPLY" => Some(InvitationMethod::Reply),
+        _ => None,
+    }
+}
+
+fn events(calendar: &ICalendar) -> impl Iterator<Item = &ICalendarComponent> {
+    calendar
+        .components
+        .iter()
+        .filter(|component| component.component_type == ICalendarComponentType::VEvent)
+}
+
+/// The event that describes the whole object: the one without RECURRENCE-ID, else the first.
+pub(crate) fn master(calendar: &ICalendar) -> Option<&ICalendarComponent> {
+    events(calendar)
+        .find(|event| !event.has_property(&ICalendarProperty::RecurrenceId))
+        .or_else(|| events(calendar).next())
+}
+
+pub(crate) fn uid(calendar: &ICalendar) -> Option<String> {
+    master(calendar).and_then(|event| ical::text(event, &ICalendarProperty::Uid))
+}
+
+/// SEQUENCE of the master event; 0 if missing.
+pub(crate) fn sequence(calendar: &ICalendar) -> i64 {
+    master(calendar)
+        .and_then(|event| event.property(&ICalendarProperty::Sequence))
+        .and_then(|entry| entry.values.first())
+        .and_then(ICalendarValue::as_integer)
+        .unwrap_or_default()
+}
+
+pub(crate) fn recurrence(calendar: &ICalendar) -> Recurrence {
+    match master(calendar) {
+        Some(event) if event.has_property(&ICalendarProperty::RecurrenceId) => {
+            Recurrence::Occurrence
+        }
+        Some(event)
+            if event.has_property(&ICalendarProperty::Rrule)
+                || event.has_property(&ICalendarProperty::Rdate) =>
+        {
+            Recurrence::Series
+        }
+        _ => Recurrence::Single,
+    }
+}
+
+/// Whether the master event is cancelled (STATUS).
+pub(crate) fn is_cancelled(calendar: &ICalendar) -> bool {
+    master(calendar)
+        .and_then(|event| ical::text(event, &ICalendarProperty::Status))
+        .is_some_and(|status| status.eq_ignore_ascii_case("CANCELLED"))
+}
+
+/// When the event takes place: its first occurrence (from the earliest date on).
+pub(crate) fn time(text: &str) -> Option<EventTime> {
+    let read = ical::read(text, (i64::MIN / 4, i64::MAX / 4));
+    read.occurrences.first().map(|occurrence| EventTime {
+        start: occurrence.start,
+        end: occurrence.end,
+        floating: occurrence.floating,
+        all_day: occurrence.all_day,
+    })
+}
+
+/// The address of an ORGANIZER or ATTENDEE, lowercase; None if it is no email address.
+fn address(entry: &ICalendarEntry) -> Option<String> {
+    let address = entry.calendar_address()?.trim();
+    address.contains('@').then(|| address.to_ascii_lowercase())
+}
+
+pub(crate) fn person(entry: &ICalendarEntry) -> Option<Person> {
+    let name = entry
+        .parameter(&ICalendarParameterName::Cn)
+        .and_then(ICalendarParameterValue::as_text)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    Some(Person {
+        name,
+        email: address(entry)?,
+    })
+}
+
+pub(crate) fn organizer(calendar: &ICalendar) -> Option<Person> {
+    master(calendar)?
+        .property(&ICalendarProperty::Organizer)
+        .and_then(person)
+}
+
+/// PARTSTAT of an attendee; NEEDS-ACTION if missing (the default).
+pub(crate) fn participation(entry: &ICalendarEntry) -> Participation {
+    match entry.parameter(&ICalendarParameterName::Partstat) {
+        Some(ICalendarParameterValue::Partstat(status)) => match status {
+            ICalendarParticipationStatus::Accepted => Participation::Accepted,
+            ICalendarParticipationStatus::Tentative => Participation::Tentative,
+            ICalendarParticipationStatus::Declined => Participation::Declined,
+            ICalendarParticipationStatus::Delegated => Participation::Delegated,
+            _ => Participation::NeedsAction,
+        },
+        _ => Participation::NeedsAction,
+    }
+}
+
+/// The master event's attendee with one of `addresses` (lowercase).
+pub(crate) fn attendee<'calendar>(
+    calendar: &'calendar ICalendar,
+    addresses: &[String],
+) -> Option<&'calendar ICalendarEntry> {
+    master(calendar)?
+        .properties(&ICalendarProperty::Attendee)
+        .find(|entry| address(entry).is_some_and(|address| addresses.contains(&address)))
+}
+
+/// The first attendee of the master event (a reply names only the one answering).
+pub(crate) fn first_attendee(calendar: &ICalendar) -> Option<&ICalendarEntry> {
+    master(calendar)?
+        .properties(&ICalendarProperty::Attendee)
+        .next()
+}
+
+fn status_of(response: InvitationResponse) -> ICalendarParticipationStatus {
+    match response {
+        InvitationResponse::Accept => ICalendarParticipationStatus::Accepted,
+        InvitationResponse::Tentative => ICalendarParticipationStatus::Tentative,
+        InvitationResponse::Decline => ICalendarParticipationStatus::Declined,
+    }
+}
+
+fn partstat_of(participation: Participation) -> ICalendarParticipationStatus {
+    match participation {
+        Participation::NeedsAction => ICalendarParticipationStatus::NeedsAction,
+        Participation::Accepted => ICalendarParticipationStatus::Accepted,
+        Participation::Tentative => ICalendarParticipationStatus::Tentative,
+        Participation::Declined => ICalendarParticipationStatus::Declined,
+        Participation::Delegated => ICalendarParticipationStatus::Delegated,
+    }
+}
+
+fn set_parameter(entry: &mut ICalendarEntry, parameter: ICalendarParameter) {
+    entry.params.retain(|known| known.name != parameter.name);
+    entry.params.push(parameter);
+}
+
+fn set_property(
+    component: &mut ICalendarComponent,
+    name: ICalendarProperty,
+    value: ICalendarValue,
+) {
+    component.entries.retain(|entry| entry.name != name);
+    component
+        .entries
+        .push(ICalendarEntry::new(name).with_value(value));
+}
+
+/// Sets the PARTSTAT of the attendee `who` (lowercase) in every event where it is listed;
+/// returns whether it was found. `rsvp_answered` drops the RSVP request.
+fn set_partstat(
+    calendar: &mut ICalendar,
+    who: &str,
+    status: &ICalendarParticipationStatus,
+    only: Option<&ICalendarValue>,
+) -> bool {
+    let mut found = false;
+    for event in calendar
+        .components
+        .iter_mut()
+        .filter(|component| component.component_type == ICalendarComponentType::VEvent)
+        .filter(|event| only.is_none_or(|wanted| recurrence_id(event) == Some(wanted)))
+    {
+        for entry in event
+            .entries
+            .iter_mut()
+            .filter(|entry| entry.name == ICalendarProperty::Attendee)
+            .filter(|entry| address(entry).as_deref() == Some(who))
+        {
+            set_parameter(
+                entry,
+                ICalendarParameter::new(ICalendarParameterName::Partstat, status.clone()),
+            );
+            entry
+                .params
+                .retain(|parameter| parameter.name != ICalendarParameterName::Rsvp);
+            found = true;
+        }
+    }
+    found
+}
+
+fn recurrence_id(event: &ICalendarComponent) -> Option<&ICalendarValue> {
+    event
+        .property(&ICalendarProperty::RecurrenceId)
+        .and_then(|entry| entry.values.first())
+}
+
+/// The RECURRENCE-ID of the master event of a reply or cancellation of one occurrence.
+pub(crate) fn occurrence_id(calendar: &ICalendar) -> Option<ICalendarValue> {
+    master(calendar).and_then(recurrence_id).cloned()
+}
+
+/// The user's copy of an invited event for their calendar: `base` (the invitation, or the
+/// stored copy if that is as new) without METHOD (RFC 4791, 4.1), the user's PARTSTAT set,
+/// and SCHEDULE-AGENT=CLIENT on the organizer, so the server does not send a reply of its own
+/// (RFC 6638, 7.1): Hermod sends it by mail.
+pub(crate) fn calendar_copy(
+    base: &ICalendar,
+    me: &str,
+    response: InvitationResponse,
+) -> Option<String> {
+    let mut copy = base.clone();
+    if let Some(root) = copy.components.first_mut() {
+        root.entries
+            .retain(|entry| entry.name != ICalendarProperty::Method);
+    }
+    if !set_partstat(&mut copy, me, &status_of(response), None) {
+        return None;
+    }
+    for event in copy
+        .components
+        .iter_mut()
+        .filter(|component| component.component_type == ICalendarComponentType::VEvent)
+    {
+        for organizer in event
+            .entries
+            .iter_mut()
+            .filter(|entry| entry.name == ICalendarProperty::Organizer)
+        {
+            set_parameter(
+                organizer,
+                ICalendarParameter::new(
+                    ICalendarParameterName::ScheduleAgent,
+                    ICalendarScheduleAgentValue::Client,
+                ),
+            );
+        }
+    }
+    Some(copy.to_string())
+}
+
+/// Properties a REPLY keeps of each event (RFC 5546, 3.2.3); ATTENDEE only the user's.
+const REPLY_PROPERTIES: [ICalendarProperty; 9] = [
+    ICalendarProperty::Uid,
+    ICalendarProperty::Sequence,
+    ICalendarProperty::RecurrenceId,
+    ICalendarProperty::Dtstart,
+    ICalendarProperty::Dtend,
+    ICalendarProperty::Duration,
+    ICalendarProperty::Rrule,
+    ICalendarProperty::Summary,
+    ICalendarProperty::Organizer,
+];
+
+/// The reply to the invitation (METHOD:REPLY): each event with its UID, SEQUENCE and
+/// RECURRENCE-ID kept, the user as the only attendee with the answer as PARTSTAT, and a new
+/// DTSTAMP (`now`, UTC seconds). Alarms and everything else are left out.
+pub(crate) fn reply(
+    invitation: &ICalendar,
+    me: &str,
+    response: InvitationResponse,
+    now: i64,
+) -> Option<String> {
+    let mut reply = invitation.clone();
+    let dropped: Vec<u32> = reply
+        .components
+        .iter()
+        .enumerate()
+        .filter(|(_, component)| {
+            !matches!(
+                component.component_type,
+                ICalendarComponentType::VCalendar
+                    | ICalendarComponentType::VEvent
+                    | ICalendarComponentType::VTimezone
+                    | ICalendarComponentType::Standard
+                    | ICalendarComponentType::Daylight
+            )
+        })
+        .filter_map(|(index, _)| u32::try_from(index).ok())
+        .collect();
+    reply.remove_component_ids(&dropped);
+    if !set_partstat(&mut reply, me, &status_of(response), None) {
+        return None;
+    }
+    for component in &mut reply.components {
+        match component.component_type {
+            ICalendarComponentType::VCalendar => {
+                set_property(
+                    component,
+                    ICalendarProperty::Method,
+                    ICalendarValue::Method(ICalendarMethod::Reply),
+                );
+                set_property(
+                    component,
+                    ICalendarProperty::Prodid,
+                    ICalendarValue::Text("-//Hermod//Hermod Mail//EN".to_owned()),
+                );
+            }
+            ICalendarComponentType::VEvent => {
+                component.entries.retain(|entry| {
+                    REPLY_PROPERTIES.contains(&entry.name)
+                        || (entry.name == ICalendarProperty::Attendee
+                            && address(entry).as_deref() == Some(me))
+                });
+                set_property(
+                    component,
+                    ICalendarProperty::Dtstamp,
+                    ICalendarValue::PartialDateTime(Box::new(PartialDateTime::from_utc_timestamp(
+                        now,
+                    ))),
+                );
+            }
+            _ => {}
+        }
+    }
+    Some(reply.to_string())
+}
+
+/// The stored copy with every event marked cancelled (STATUS:CANCELLED).
+pub(crate) fn mark_cancelled(stored: &ICalendar) -> String {
+    let mut copy = stored.clone();
+    for event in copy
+        .components
+        .iter_mut()
+        .filter(|component| component.component_type == ICalendarComponentType::VEvent)
+    {
+        set_property(
+            event,
+            ICalendarProperty::Status,
+            ICalendarValue::Status(ICalendarStatus::Cancelled),
+        );
+    }
+    copy.to_string()
+}
+
+/// The organizer's stored event with the attendee's answer from a reply: in the events of the
+/// occurrence the reply is about (`occurrence`), else in the master event. None if the
+/// attendee is not listed there.
+pub(crate) fn apply_answer(
+    stored: &ICalendar,
+    who: &str,
+    answer: Participation,
+    occurrence: Option<&ICalendarValue>,
+) -> Option<String> {
+    let mut copy = stored.clone();
+    let found = match occurrence {
+        Some(occurrence) => set_partstat(&mut copy, who, &partstat_of(answer), Some(occurrence)),
+        None => set_partstat_in_master(&mut copy, who, &partstat_of(answer)),
+    };
+    found.then(|| copy.to_string())
+}
+
+fn set_partstat_in_master(
+    calendar: &mut ICalendar,
+    who: &str,
+    status: &ICalendarParticipationStatus,
+) -> bool {
+    let Some(index) = calendar.components.iter().position(|component| {
+        component.component_type == ICalendarComponentType::VEvent
+            && !component.has_property(&ICalendarProperty::RecurrenceId)
+    }) else {
+        return false;
+    };
+    let mut master_only = ICalendar {
+        components: vec![calendar.components[index].clone()],
+    };
+    let found = set_partstat(&mut master_only, who, status, None);
+    if let Some(updated) = master_only.components.pop() {
+        calendar.components[index] = updated;
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INVITATION: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Org//EN\r\n\
+        METHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:meeting-1\r\nSEQUENCE:2\r\n\
+        DTSTAMP:20260101T000000Z\r\nDTSTART:20270310T100000Z\r\nDTEND:20270310T110000Z\r\n\
+        SUMMARY:Planning\r\nLOCATION:Room 1\r\nDESCRIPTION:Agenda\r\n\
+        ORGANIZER;CN=Olga Organizer:mailto:olga@example.invalid\r\n\
+        ATTENDEE;CN=Ada;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:Ada@Example.invalid\r\n\
+        ATTENDEE;CN=Bob;PARTSTAT=ACCEPTED:mailto:bob@example.invalid\r\n\
+        BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n\
+        END:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    fn invitation() -> ICalendar {
+        ICalendar::parse(INVITATION).expect("invitation")
+    }
+
+    fn me() -> Vec<String> {
+        vec!["ada@example.invalid".to_owned()]
+    }
+
+    #[test]
+    fn an_invitation_is_read() {
+        let calendar = invitation();
+        assert_eq!(method_of(&calendar), Some(InvitationMethod::Request));
+        assert_eq!(uid(&calendar).as_deref(), Some("meeting-1"));
+        assert_eq!(sequence(&calendar), 2);
+        assert_eq!(recurrence(&calendar), Recurrence::Single);
+        assert_eq!(
+            organizer(&calendar),
+            Some(Person {
+                name: Some("Olga Organizer".to_owned()),
+                email: "olga@example.invalid".to_owned()
+            })
+        );
+        let mine = attendee(&calendar, &me()).expect("invited");
+        assert_eq!(participation(mine), Participation::NeedsAction);
+        assert_eq!(
+            attendee(&calendar, &["eve@example.invalid".to_owned()]),
+            None
+        );
+        let time = time(INVITATION).expect("time");
+        assert_eq!(time.end - time.start, 3_600);
+    }
+
+    #[test]
+    fn the_reply_names_only_me_with_the_answer_and_keeps_uid_and_sequence() {
+        let reply = reply(
+            &invitation(),
+            "ada@example.invalid",
+            InvitationResponse::Accept,
+            1_800_000_000,
+        )
+        .expect("reply");
+        let parsed = ICalendar::parse(&reply).expect("reply parses");
+        assert_eq!(method_of(&parsed), Some(InvitationMethod::Reply));
+        assert_eq!(uid(&parsed).as_deref(), Some("meeting-1"));
+        assert_eq!(sequence(&parsed), 2);
+        let attendees: Vec<_> = master(&parsed)
+            .expect("event")
+            .properties(&ICalendarProperty::Attendee)
+            .collect();
+        assert_eq!(attendees.len(), 1);
+        assert_eq!(participation(attendees[0]), Participation::Accepted);
+        assert!(!attendees[0].has_parameter(&ICalendarParameterName::Rsvp));
+        assert!(!reply.contains("VALARM"));
+        assert!(!reply.contains("DESCRIPTION"));
+        assert!(!reply.contains("bob@"));
+        assert!(reply.contains("DTSTAMP:20270115T080000Z"));
+        assert!(reply.contains("ORGANIZER"));
+    }
+
+    #[test]
+    fn my_copy_has_no_method_my_answer_and_the_client_schedules() {
+        let copy = calendar_copy(
+            &invitation(),
+            "ada@example.invalid",
+            InvitationResponse::Tentative,
+        )
+        .expect("copy");
+        let parsed = ICalendar::parse(&copy).expect("copy parses");
+        assert_eq!(method_of(&parsed), None);
+        let mine = attendee(&parsed, &me()).expect("me");
+        assert_eq!(participation(mine), Participation::Tentative);
+        // The others stay as they are, and so does the alarm.
+        let bob = attendee(&parsed, &["bob@example.invalid".to_owned()]).expect("bob");
+        assert_eq!(participation(bob), Participation::Accepted);
+        assert!(copy.contains("VALARM"));
+        assert!(copy.contains("SCHEDULE-AGENT=CLIENT"));
+        assert_eq!(
+            calendar_copy(
+                &invitation(),
+                "eve@example.invalid",
+                InvitationResponse::Accept
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_reply_updates_the_attendee_in_the_organizers_copy() {
+        let updated = apply_answer(
+            &invitation(),
+            "bob@example.invalid",
+            Participation::Declined,
+            None,
+        )
+        .expect("updated");
+        let parsed = ICalendar::parse(&updated).expect("parses");
+        let bob = attendee(&parsed, &["bob@example.invalid".to_owned()]).expect("bob");
+        assert_eq!(participation(bob), Participation::Declined);
+        assert_eq!(
+            apply_answer(
+                &invitation(),
+                "eve@example.invalid",
+                Participation::Accepted,
+                None
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_cancelled_copy_is_marked() {
+        let cancelled = mark_cancelled(&invitation());
+        assert!(is_cancelled(&ICalendar::parse(&cancelled).expect("parses")));
+        assert!(!is_cancelled(&invitation()));
+    }
+}

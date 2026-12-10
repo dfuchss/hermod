@@ -92,6 +92,9 @@ pub enum Error {
     InvalidContact(String),
     #[error("{0}")]
     InvalidEvent(String),
+    /// An invitation cannot be answered or applied, and why.
+    #[error("{0}")]
+    Invitation(String),
 
     /// Some address books or calendars failed to sync; the others were synced.
     #[error("{names} could not be synced: {first}")]
