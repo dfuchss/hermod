@@ -1,6 +1,7 @@
 //! The selection of the message list, by message id (indices shift when mail leaves the
 //! list): one message, or several with Cmd/Ctrl-click, Shift-click ranges, Shift+J/K and
-//! select all. `focus` is the row the keyboard is on; `anchor` where a Shift range starts.
+//! select all; Escape clears it. `focus` is the row the keyboard is on; `anchor` where a Shift
+//! range starts.
 //! Pure logic over the list's order, so it is tested without a browser.
 
 use std::collections::HashSet;
@@ -105,6 +106,13 @@ impl Selection {
         }
     }
 
+    /// Escape: nothing stays selected, but the keyboard keeps its row, so j/k go on from
+    /// there.
+    pub(crate) fn clear(&mut self) {
+        self.selected.clear();
+        self.anchor = self.focus;
+    }
+
     /// Drops the ids no longer in the list (after it loaded again).
     pub(crate) fn keep_listed(&mut self, order: &[i64]) {
         let listed: HashSet<i64> = order.iter().copied().collect();
@@ -197,6 +205,16 @@ mod tests {
         let mut selection = Selection::single(12);
         selection.toggle(99);
         assert_eq!(selection.in_order(&ORDER), [12]);
+    }
+
+    #[test]
+    fn clearing_keeps_the_keyboard_row() {
+        let mut selection = Selection::single(11);
+        selection.extend_to(&ORDER, 13);
+        selection.clear();
+        assert_eq!(selection.len(), 0);
+        assert_eq!(selection.focus(), Some(13));
+        assert_eq!(selection.step(&ORDER, 1, false), Some(14));
     }
 
     #[test]

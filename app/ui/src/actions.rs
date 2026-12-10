@@ -265,10 +265,9 @@ pub(crate) fn BulkBar() -> impl IntoView {
                 <button
                     class="icon-button"
                     aria-label="Clear the selection"
-                    data-tooltip="Keep one  Esc"
+                    data-tooltip="Clear the selection  Esc"
                     on:click=move |_| {
-                        let focus = ui.selection().with_untracked(crate::selection::Selection::focus);
-                        ui.selection().set(focus.map_or_else(Default::default, crate::selection::Selection::single));
+                        crate::message_list::clear_selection(ui);
                     }
                 >
                     <Icon icon=icondata::LuX />
@@ -342,7 +341,7 @@ pub(crate) fn BulkSummary() -> impl IntoView {
                     <Icon icon=icondata::LuTrash2 />"Delete"
                 </button>
             </div>
-            <p class="bulk-hint"><kbd>"Esc"</kbd>" keeps one · "<kbd>"⇧J"</kbd><kbd>"⇧K"</kbd>" extend"</p>
+            <p class="bulk-hint"><kbd>"Esc"</kbd>" clears · "<kbd>"⇧J"</kbd><kbd>"⇧K"</kbd>" extend"</p>
         </div>
     }
 }

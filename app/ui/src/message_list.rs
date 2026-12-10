@@ -3,7 +3,7 @@
 //! summaries a page at a time, so 10k messages scroll as fast as 10. Each row shows the sender
 //! and date over the subject, with an unread dot, flag and reply marks, and quick actions on
 //! hover. Click selects, Cmd/Ctrl-click toggles, Shift-click selects a range; j/k or the arrow
-//! keys move (with Shift they extend the selection), Cmd/Ctrl-A selects all, Escape keeps one.
+//! keys move (with Shift they extend the selection), Cmd/Ctrl-A selects all, Escape clears it.
 
 use crate::api;
 use crate::format;
@@ -296,7 +296,7 @@ fn step_selection(ui: Ui, container: NodeRef<html::Div>, step: isize, extend: bo
 }
 
 /// j/k and the arrow keys (outside the reader, where they scroll) move the selection; with
-/// Shift they extend it. Escape keeps one of several selected.
+/// Shift they extend it. Escape clears the selection.
 fn navigate_with_keys(ui: Ui, container: NodeRef<html::Div>) {
     let listener = window_event_listener(leptos::ev::keydown, move |event| {
         if !keys::is_plain_shortcut(&event) {
@@ -304,7 +304,7 @@ fn navigate_with_keys(ui: Ui, container: NodeRef<html::Div>) {
         }
         let step = match event.key().as_str() {
             "Escape" => {
-                if keep_focused(ui) {
+                if clear_selection(ui) {
                     event.prevent_default();
                 }
                 return;
@@ -321,17 +321,15 @@ fn navigate_with_keys(ui: Ui, container: NodeRef<html::Div>) {
     on_cleanup(move || listener.remove());
 }
 
-/// Escape: of several selected messages, keeps the focused one; true if there were several.
-fn keep_focused(ui: Ui) -> bool {
+/// Escape: clears the selection (the keyboard keeps its row); true if anything was selected.
+pub(crate) fn clear_selection(ui: Ui) -> bool {
     if ui
         .selection()
-        .with_untracked(|selection| selection.len() < 2)
+        .with_untracked(|selection| selection.len() == 0)
     {
         return false;
     }
-    let focus = ui.selection().with_untracked(Selection::focus);
-    ui.selection()
-        .set(focus.map_or_else(Selection::default, Selection::single));
+    ui.selection().update(Selection::clear);
     true
 }
 
@@ -398,7 +396,7 @@ fn ListEmptyState(source: Memo<Option<ListSource>>, loaded: RwSignal<bool>) -> i
 
 /// A row: sender and date over the subject, the markers, and quick actions on hover.
 #[component]
-fn Row(index: usize, id: i64, count: Memo<usize>) -> impl IntoView {
+fn Row(index: usize, id: i64) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let now = format::now_seconds();
     let row = Memo::new(move |_| {
@@ -437,7 +435,6 @@ fn Row(index: usize, id: i64, count: Memo<usize>) -> impl IntoView {
             data-id=id
             style=top
             aria-rowindex=index + 1
-            aria-setsize=move || count.get()
             aria-selected=move || selected.get().to_string()
             tabindex=move || if focused.get() { "0" } else { "-1" }
             on:click=move |event| click_row(ui, id, &event)
@@ -584,7 +581,7 @@ pub(crate) fn MessageList() -> impl IntoView {
                 <For
                     each=move || visible.get()
                     key=|row| *row
-                    children=move |(index, id)| view! { <Row index id count /> }
+                    children=move |(index, id)| view! { <Row index id /> }
                 />
             </div>
             <ListEmptyState source loaded=loading.loaded />

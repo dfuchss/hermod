@@ -68,7 +68,7 @@ const NAVIGATION: [Shortcut; 5] = [
     Shortcut {
         keys: &["Escape"],
         shown: &["Esc"],
-        description: "Keep one of several selected",
+        description: "Clear the selection",
         command: Command::List,
     },
 ];
