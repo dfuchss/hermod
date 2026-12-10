@@ -220,12 +220,14 @@ mod tests {
 
     #[test]
     fn deeply_nested_parts_neither_crash_nor_hide_the_budget() {
+        use std::fmt::Write as _;
         let depth = 5000;
         let mut raw = String::from("From: a@example.org\r\n");
         for level in 0..depth {
-            raw.push_str(&format!(
+            let _ = write!(
+                raw,
                 "Content-Type: multipart/related; boundary=b{level}\r\n\r\n--b{level}\r\n"
-            ));
+            );
         }
         raw.push_str("Content-Type: text/html\r\n\r\n<img src=\"cid:a@x\">\r\n");
         let shown = crate::display(raw.as_bytes());

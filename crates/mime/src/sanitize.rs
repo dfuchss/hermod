@@ -116,7 +116,7 @@ mod tests {
             r#"<link rel="stylesheet" href="https://evil.example/s.css">"#,
             r#"<video poster="https://evil.example/p.gif"></video>"#,
             r#"<a href="https://a.example/" ping="https://evil.example/">x</a>"#,
-            r#"<style>@import url(https://evil.example/s.css)</style>"#,
+            "<style>@import url(https://evil.example/s.css)</style>",
         ] {
             let cleaned = clean(hostile);
             for marker in [
