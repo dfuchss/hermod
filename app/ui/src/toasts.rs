@@ -75,7 +75,7 @@ pub(crate) struct Toast {
     group: Option<ErrorKind>,
 }
 
-/// At most this many toasts show; older confirmations make room first.
+/// At most this many toasts show; older confirmations make room first, then older errors.
 const MAX_TOASTS: usize = 4;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -116,8 +116,9 @@ impl ToastStack {
             group: toast.group,
         });
         while self.toasts.len() > MAX_TOASTS {
-            let oldest = self
-                .toasts()
+            // Never the new one: a stack full of errors must not swallow an Undo.
+            let older = &self.toasts[..self.toasts.len() - 1];
+            let oldest = older
                 .iter()
                 .position(|shown| shown.kind != NoticeKind::Error)
                 .unwrap_or(0);
@@ -247,5 +248,22 @@ mod tests {
             .map(|toast| toast.text.as_str())
             .collect();
         assert_eq!(texts, ["Kept.", "two", "three", "four"]);
+    }
+
+    #[test]
+    fn a_stack_full_of_errors_still_shows_a_new_undo() {
+        let mut stack = ToastStack::default();
+        for text in ["a", "b", "c", "d"] {
+            stack.push(error(text));
+        }
+        let undo = ToastAction::Undo {
+            action: 1,
+            ids: vec![1],
+        };
+        let archived = stack.push(NewToast::new(NoticeKind::Success, "Archived").with_action(undo));
+        let ids: Vec<u64> = stack.toasts().iter().map(|toast| toast.id).collect();
+        assert_eq!(ids.len(), MAX_TOASTS);
+        assert!(ids.contains(&archived));
+        assert_eq!(stack.toasts()[0].text, "b", "the oldest error made room");
     }
 }
