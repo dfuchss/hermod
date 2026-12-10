@@ -88,8 +88,9 @@ pub fn forward_decrypted(raw: &[u8], content: &[u8]) -> Draft {
 /// The draft a composed outgoing message was built from, to edit it again (e.g. after the SMTP
 /// server refused it) or a saved draft: recipients (Bcc from a `Bcc` header and the envelope
 /// `recipients` not in To or Cc),
-/// subject, the Markdown source (the `text/plain` part), the HTML choice, attachments and the
-/// thread headers. Garbage in gives an empty draft out.
+/// subject, the Markdown source (the `text/plain` part), the HTML choice, attachments, the
+/// thread headers and the sender (so the identity it is from is kept). Garbage in gives an
+/// empty draft out.
 pub fn draft_of_sent(raw: &[u8], recipients: &[String]) -> Draft {
     let Some(message) = parse(raw) else {
         return Draft::default();
@@ -131,7 +132,7 @@ pub fn draft_of_sent(raw: &[u8], recipients: &[String]) -> Draft {
         })
         .collect();
     Draft {
-        from: None,
+        from: mailboxes(message.from()).into_iter().next(),
         to,
         cc,
         bcc,

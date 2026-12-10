@@ -150,13 +150,7 @@ fn sent_message_gives_back_its_draft() {
 
     let draft = hermod_mime::draft_of_sent(&message.bytes, &message.recipients);
 
-    assert_eq!(
-        draft,
-        Draft {
-            from: None,
-            ..original
-        }
-    );
+    assert_eq!(draft, original);
 }
 
 #[test]
@@ -419,13 +413,7 @@ fn drafts_need_no_recipients_and_read_back() {
         "{}",
         text(&raw)
     );
-    assert_eq!(
-        hermod_mime::draft_of_sent(&raw, &[]),
-        Draft {
-            from: None,
-            ..unfinished
-        }
-    );
+    assert_eq!(hermod_mime::draft_of_sent(&raw, &[]), unfinished);
 
     let with_bcc = Draft {
         bcc: vec![mailbox(None, "carol@example.org")],
@@ -473,7 +461,7 @@ fn a_saved_draft_reads_back_with_every_field() {
 
     assert_eq!(
         hermod_mime::draft_of_sent(&raw, &["dave@example.net".to_owned()]),
-        Draft { from: None, ..full }
+        full
     );
 }
 

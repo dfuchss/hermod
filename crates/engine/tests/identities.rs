@@ -207,3 +207,57 @@ async fn identities_of_unknown_accounts_are_dropped_when_read() {
     assert_eq!(engine.config().identities, []);
     engine.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_saved_draft_keeps_the_identity_it_is_from() {
+    let setup = Setup::new().await;
+    let draft = hermod_mime::Draft {
+        from: Some(hermod_mime::Mailbox {
+            name: None,
+            email: "Sales@example.org".to_owned(),
+        }),
+        subject: "Quote".to_owned(),
+        body_markdown: "Hello".to_owned(),
+        ..hermod_mime::Draft::default()
+    };
+    let id = setup
+        .engine
+        .save_draft(&account_id(), None, draft, SendOptions::default())
+        .await
+        .expect("saved");
+    let saved = setup.engine.draft(id).await.expect("draft");
+    let from = saved.draft.from.expect("from");
+    assert_eq!(from.email, "sales@example.org");
+    assert_eq!(from.name.as_deref(), Some("Sales team"));
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn saving_and_resuming_a_draft_does_not_add_the_signature_again() {
+    let setup = Setup::new().await;
+    let body = "Hello\n\n-- \nSales team\n";
+    let draft = hermod_mime::Draft {
+        from: Some(hermod_mime::Mailbox {
+            name: None,
+            email: "sales@example.org".to_owned(),
+        }),
+        subject: "Quote".to_owned(),
+        body_markdown: body.to_owned(),
+        ..hermod_mime::Draft::default()
+    };
+    let id = setup
+        .engine
+        .save_draft(&account_id(), None, draft, SendOptions::default())
+        .await
+        .expect("saved");
+    let first = setup.engine.draft(id).await.expect("draft");
+    let id = setup
+        .engine
+        .save_draft(&account_id(), Some(id), first.draft, SendOptions::default())
+        .await
+        .expect("saved again");
+    let second = setup.engine.draft(id).await.expect("draft");
+    assert_eq!(second.draft.body_markdown.matches("Sales team").count(), 1);
+    assert_eq!(second.draft.from.expect("from").email, "sales@example.org");
+    setup.engine.shutdown().await;
+}

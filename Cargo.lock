@@ -2682,9 +2682,9 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "toml",
- "uuid",
  "tower-service",
  "url",
+ "uuid",
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
 ]

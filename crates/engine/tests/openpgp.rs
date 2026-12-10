@@ -1000,7 +1000,10 @@ async fn a_saved_draft_opens_again_with_every_field() {
     assert_eq!(
         saved.draft,
         Draft {
-            from: None,
+            from: Some(Mailbox {
+                name: Some("Alice".to_owned()),
+                email: ME.to_owned(),
+            }),
             ..draft
         }
     );
@@ -1109,7 +1112,10 @@ async fn an_encrypted_draft_is_kept_only_as_ciphertext_and_opens_decrypted() {
     assert_eq!(
         opened.draft,
         Draft {
-            from: None,
+            from: Some(Mailbox {
+                name: Some("Alice".to_owned()),
+                email: ME.to_owned(),
+            }),
             ..sealed
         }
     );

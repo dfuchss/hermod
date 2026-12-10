@@ -90,7 +90,18 @@ impl<C: Connector> Engine<C> {
     ) -> Result<i64, Error> {
         let config = self.account(account)?;
         let sender = sender_mailbox(&config)?;
-        draft.from = Some(sender.clone());
+        // The identity the draft is from (one of the account's, else its default) is kept.
+        let chosen = draft.from.as_ref().map(|from| from.email.clone());
+        draft.from = Some(
+            self.sending_identity(&config, chosen.as_deref())
+                .map_or_else(
+                    || sender.clone(),
+                    |identity| Mailbox {
+                        name: identity.name,
+                        email: identity.email,
+                    },
+                ),
+        );
         let message_id = match id {
             Some(id) => self.draft_fields(id).await?.message_id,
             None => new_message_id(&sender.email),
