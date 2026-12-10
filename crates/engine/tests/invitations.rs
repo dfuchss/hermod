@@ -528,3 +528,30 @@ async fn an_invitation_from_someone_else_cannot_take_over_an_event_by_its_uid() 
     setup.engine.sync(&work()).await.expect("sync");
     assert!(setup.mail.sent_mail().is_empty(), "no reply was queued");
 }
+
+#[tokio::test]
+async fn the_organizer_is_recognized_whatever_the_case_name_or_sent_by() {
+    let setup = Setup::new().await;
+    let href = setup.dav.put(
+        &setup.calendar,
+        "planning.ics",
+        &event(None, 1, "olga@example.invalid", ""),
+    );
+    let update = event(Some("REQUEST"), 2, "Olga@Example.INVALID", "").replace(
+        "ORGANIZER;CN=Olga:mailto:",
+        "ORGANIZER;SENT-BY=\"mailto:assistant@example.invalid\":MAILTO:",
+    );
+    let message = setup
+        .receive_imip("assistant@example.invalid", "Update", "REQUEST", &update)
+        .await;
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None)
+        .await
+        .expect("an update from the organizer");
+    let kept = setup.dav.data(&href).expect("still there");
+    assert!(
+        kept.contains("SEQUENCE:2") && kept.contains("PARTSTAT=ACCEPTED"),
+        "{kept}"
+    );
+}
