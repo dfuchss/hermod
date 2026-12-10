@@ -395,11 +395,20 @@ impl<K: Kind> DavBackend<K> {
         match request.parse_response(&head, &body) {
             Ok(response) => Ok(response.etag),
             Err(error) => match from_status(head.status) {
-                BackendError::Server(_) => Err(from_webdav(WebDavError::<Infallible>::from(error))),
+                BackendError::Server(_) if !is_sabre_exception(&error) => {
+                    Err(from_webdav(WebDavError::<Infallible>::from(error)))
+                }
                 by_status => Err(by_status),
             },
         }
     }
+}
+
+/// Whether a PUT was refused with sabre/dav's `exception` element where a DAV precondition
+/// belongs: it names no precondition, so the status says more.
+fn is_sabre_exception(error: &PutResourceParseError) -> bool {
+    matches!(error, PutResourceParseError::PreconditionFailed(precondition)
+        if precondition.name().namespace() == "http://sabredav.org/ns")
 }
 
 /// `future`, failing with [`BackendError::Unavailable`] after [`REQUEST_TIMEOUT`].
@@ -520,6 +529,26 @@ pub(crate) fn property(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_sabre_exceptions_give_way_to_the_status() {
+        let refused = |namespace: &str, name: &str| {
+            PutResourceParseError::PreconditionFailed(libdav::Precondition::from(
+                libdav::PropertyName::from_owned(namespace.to_owned(), name.to_owned()),
+            ))
+        };
+        assert!(is_sabre_exception(&refused(
+            "http://sabredav.org/ns",
+            "exception"
+        )));
+        assert!(!is_sabre_exception(&refused(
+            "urn:ietf:params:xml:ns:carddav",
+            "no-uid-conflict"
+        )));
+        assert!(!is_sabre_exception(&PutResourceParseError::BadStatusCode(
+            StatusCode::FORBIDDEN
+        )));
+    }
 
     #[test]
     fn only_items_directly_inside_the_address_book_are_members() {

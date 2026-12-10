@@ -716,9 +716,7 @@ fn precondition_failed() -> Response<Full<Bytes>> {
         <s:exception>Sabre\\DAV\\Exception\\PreconditionFailed</s:exception>\
         <s:message>An If-Match header was specified, but none of the specified ETags matched.\
         </s:message><s:header>If-Match</s:header></d:error>";
-    let mut response = Response::new(Full::new(Bytes::from(body)));
-    *response.status_mut() = StatusCode::PRECONDITION_FAILED;
-    response
+    xml(StatusCode::PRECONDITION_FAILED, body.to_owned())
 }
 
 fn found(href: &str, properties: &str) -> String {
@@ -739,11 +737,15 @@ fn multistatus(responses: &str) -> Response<Full<Bytes>> {
     xml(StatusCode::MULTI_STATUS, body)
 }
 
+/// A 403 for an invalid sync token as Nextcloud (sabre/dav) sends it: the `valid-sync-token`
+/// precondition comes after sabre's `exception` and `message` elements.
 fn invalid_sync_token() -> Response<Full<Bytes>> {
     xml(
         StatusCode::FORBIDDEN,
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
-         <d:error xmlns:d=\"DAV:\"><d:valid-sync-token/></d:error>"
+         <d:error xmlns:d=\"DAV:\" xmlns:s=\"http://sabredav.org/ns\">\
+         <s:exception>Sabre\\DAV\\Exception\\InvalidSyncToken</s:exception>\
+         <s:message>Invalid or unknown sync token</s:message><d:valid-sync-token/></d:error>"
             .to_owned(),
     )
 }
