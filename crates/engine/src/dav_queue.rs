@@ -507,6 +507,7 @@ pub(crate) fn conflicts(store: &Store, account: &AccountId) -> Result<Vec<DavCon
                 },
                 title: payload.title,
                 deletion: matches!(change, Change::Delete(_)),
+                keeps_their_changes: matches!(item, Item::Contact(_)) && payload.base.is_some(),
                 problem,
             })
         })

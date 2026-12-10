@@ -96,6 +96,10 @@ pub struct DavConflict {
     /// The user deleted it (else changed or created it).
     pub deletion: bool,
     pub problem: DavProblem,
+    /// Keeping the user's version also keeps the server's changes to what the user did not
+    /// edit (a contact whose base version is known); else it replaces theirs as a whole.
+    #[serde(default)]
+    pub keeps_their_changes: bool,
 }
 
 /// How the user settles a [`DavConflict`].

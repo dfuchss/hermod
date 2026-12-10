@@ -41,8 +41,13 @@ fn explanation(conflict: &DavConflict) -> String {
             format!("You deleted this {what}, but it was changed on the server meanwhile.")
         }
         (DavProblem::ChangedThere, false) => match conflict.kind {
-            DavItemKind::Contact => "This contact was changed on the server after you edited it. \
+            DavItemKind::Contact if conflict.keeps_their_changes => {
+                "This contact was changed on the server after you edited it. \
                  Keep mine saves the fields you edited and keeps their other changes."
+                    .to_owned()
+            }
+            DavItemKind::Contact => "This contact was changed on the server after you edited it. \
+                 Keep mine saves your whole contact over theirs: their changes are lost."
                 .to_owned(),
             DavItemKind::Event => "This event was changed on the server after you edited it. \
                  Keep mine saves your whole event over theirs: their changes are lost."
@@ -120,6 +125,7 @@ mod tests {
             title: "Eve".to_owned(),
             deletion,
             problem,
+            keeps_their_changes: true,
         }
     }
 
@@ -133,6 +139,12 @@ mod tests {
             ..conflict(DavProblem::ChangedThere, false)
         };
         assert!(explanation(&event).contains("their changes are lost"));
+        let unbased = DavConflict {
+            keeps_their_changes: false,
+            ..changed.clone()
+        };
+        assert!(!explanation(&unbased).contains("keeps their other changes"));
+        assert!(explanation(&unbased).contains("their changes are lost"));
         assert_eq!(choices(&changed), ("Keep mine", "Keep theirs"));
         let refused = conflict(DavProblem::Refused("read-only".to_owned()), false);
         assert!(explanation(&refused).ends_with("read-only"));
