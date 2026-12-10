@@ -20,6 +20,9 @@ pub(crate) struct Protection {
     pub encrypt: RwSignal<bool>,
     /// The sending account's key; `None` while loading.
     pub sender: RwSignal<Option<SenderCrypto>>,
+    /// Counts the key checks started, so a check that is overtaken (the account was switched
+    /// meanwhile) is ignored when it finishes.
+    sender_requests: RwSignal<u32>,
     /// The recipients' keys; `None` while loading.
     pub keys: RwSignal<Option<Vec<RecipientKeyStatus>>>,
     /// Bumped to look the recipients' keys up again.
@@ -34,6 +37,7 @@ impl Protection {
             sign: RwSignal::new(sign),
             encrypt: RwSignal::new(encrypt),
             sender: RwSignal::new(None),
+            sender_requests: RwSignal::new(0),
             keys: RwSignal::new(None),
             revision: RwSignal::new(0),
             reviewing: RwSignal::new(None),
@@ -50,6 +54,9 @@ impl Protection {
     /// encrypted mail) goes out in clear unless the user turns encryption off.
     pub(crate) fn load_sender(self, account: String, apply_defaults: bool) {
         self.sender.set(None);
+        self.sender_requests
+            .update(|count| *count = count.wrapping_add(1));
+        let request = self.sender_requests.get_untracked();
         leptos::task::spawn_local(async move {
             let crypto = api::sender_crypto(&account)
                 .await
@@ -57,6 +64,9 @@ impl Protection {
                     problem: Some(error),
                     ..SenderCrypto::default()
                 });
+            if !is_latest_request(request, self.sender_requests.get_untracked()) {
+                return;
+            }
             let wanted = (self.sign.get_untracked(), self.encrypt.get_untracked());
             let (sign, encrypt) = toggles_once_loaded(wanted, &crypto, apply_defaults);
             self.sign.set(sign);
@@ -99,6 +109,12 @@ impl Protection {
         self.sender
             .with(|sender| sender.as_ref().and_then(|sender| sender.problem.clone()))
     }
+}
+
+/// Whether the check numbered `request` is still the newest one; an older one belongs to an
+/// account that is no longer selected and must not show its result.
+fn is_latest_request(request: u32, latest: u32) -> bool {
+    request == latest
 }
 
 /// The Sign and Encrypt toggles once the account's key state is known: what was asked for
@@ -629,6 +645,12 @@ mod tests {
         assert!(block((false, true), None, Some(&[])).is_some());
         // Only the user turning both off lets the message go.
         assert_eq!(block((false, false), Some(&broken()), None), None);
+    }
+
+    #[test]
+    fn only_the_newest_key_check_counts() {
+        assert!(is_latest_request(3, 3));
+        assert!(!is_latest_request(2, 3));
     }
 
     #[test]
