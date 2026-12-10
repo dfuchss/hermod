@@ -18,6 +18,9 @@ pub struct DurableBlob(pub(crate) String);
 pub enum OutboxState {
     /// To submit by SMTP once its hold passed.
     Queued,
+    /// Handed to the SMTP server ([`Store::claim_due_outgoing`]) and not yet recorded as sent.
+    /// Found so after a crash, it may have gone out: it is parked, never sent again unasked.
+    Sending,
     /// Submitted; its copy for the Sent mailbox is still due.
     Sent,
     /// Refused for good by the SMTP server: parked until the user retries or discards it.
@@ -28,6 +31,7 @@ impl OutboxState {
     fn as_str(self) -> &'static str {
         match self {
             Self::Queued => "queued",
+            Self::Sending => "sending",
             Self::Sent => "sent",
             Self::Failed => "failed",
         }
@@ -35,6 +39,7 @@ impl OutboxState {
 
     fn parse(text: &str) -> Self {
         match text {
+            "sending" => Self::Sending,
             "sent" => Self::Sent,
             "failed" => Self::Failed,
             _ => Self::Queued,
@@ -207,6 +212,38 @@ impl Store {
             ))?
             .query_row(params![account.to_string(), now], outgoing_from_row)
             .optional()?)
+    }
+
+    /// Takes the oldest queued mail of the account whose hold passed at `now` (Unix
+    /// milliseconds) for sending: it is "sending" (durably) when this returns, so it can no
+    /// longer be taken back ([`Store::take_held_outgoing`]), and a crash before it is recorded
+    /// as sent leaves it "sending" ([`Store::park_interrupted_sends`]) instead of queued.
+    pub fn claim_due_outgoing(
+        &self,
+        account: &AccountId,
+        now: i64,
+    ) -> Result<Option<OutgoingEntry>, Error> {
+        self.durably(|store| {
+            let Some(mut entry) = store.due_outgoing(account, now)? else {
+                return Ok(None);
+            };
+            store.set_outgoing_state(entry.id, OutboxState::Queued, OutboxState::Sending, None)?;
+            entry.state = OutboxState::Sending;
+            Ok(Some(entry))
+        })
+    }
+
+    /// Parks the account's mail that was being sent when Hermod stopped (still "sending") as
+    /// failed with `error`: it may have gone out, so only the user may send it again. Call it
+    /// only while nothing of the account is being sent. Returns how many were parked.
+    pub fn park_interrupted_sends(&self, account: &AccountId, error: &str) -> Result<usize, Error> {
+        self.durably(|store| {
+            Ok(store.connection.execute(
+                "UPDATE outbox SET state = 'failed', error = ?2
+                 WHERE account_id = ?1 AND state = 'sending'",
+                params![account.to_string(), error],
+            )?)
+        })
     }
 
     /// When the next held mail of the account becomes due (Unix milliseconds), if any is held.
@@ -482,6 +519,37 @@ mod tests {
         assert!(!store.remove_outgoing(id, OutboxState::Queued).unwrap());
         assert!(store.remove_outgoing(id, OutboxState::Failed).unwrap());
         assert_eq!(store.gc_blobs().unwrap(), 1);
+    }
+
+    #[test]
+    fn claimed_mail_cannot_be_taken_back_and_is_parked_after_a_crash() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let account = AccountId::new("work").unwrap();
+        let (batch, id) = {
+            let store = Store::open(directory.path()).unwrap();
+            store.upsert_account(&account).unwrap();
+            let (batch, id) = queue(&store, &account, b"mail", 1_000);
+            assert_eq!(store.claim_due_outgoing(&account, 999).unwrap(), None);
+            let claimed = store.claim_due_outgoing(&account, 1_000).unwrap().unwrap();
+            assert_eq!((claimed.id, claimed.state), (id, OutboxState::Sending));
+            assert_eq!(store.claim_due_outgoing(&account, 1_000).unwrap(), None);
+            // An undo that read the clock before the claim is still refused.
+            assert_eq!(store.take_held_outgoing(batch, 999).unwrap(), None);
+            (batch, id)
+        };
+        // "Crashed" while sending: reopened, the mail is parked, not queued again.
+        let store = Store::open(directory.path()).unwrap();
+        assert_eq!(store.due_outgoing(&account, 2_000).unwrap(), None);
+        assert_eq!(
+            store
+                .park_interrupted_sends(&account, "maybe sent")
+                .unwrap(),
+            1
+        );
+        let parked = store.outgoing(id).unwrap();
+        assert_eq!(parked.state, OutboxState::Failed);
+        assert_eq!(parked.error.as_deref(), Some("maybe sent"));
+        assert_eq!(store.take_held_outgoing(batch, 0).unwrap(), None);
     }
 
     #[test]

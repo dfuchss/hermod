@@ -106,8 +106,10 @@ CREATE INDEX operations_next ON operations (account_id, id);
 CREATE INDEX operations_by_batch ON operations (batch, kind, id);
 CREATE INDEX operations_by_target ON operations (target, id) WHERE target IS NOT NULL;
 
--- Outgoing mail: queued (to submit by SMTP once not_before passed), sent (its copy for Sent is
--- still due) or failed (refused for good: parked until the user retries or discards it). The
+-- Outgoing mail: queued (to submit by SMTP once not_before passed), sending (handed to SMTP
+-- and not yet recorded as sent: after a crash it may or may not have gone out, so it is parked
+-- as failed rather than sent again), sent (its copy for Sent is still due) or failed (refused
+-- for good: parked until the user retries or discards it). The
 -- bytes are a blob written durably, and every change here is committed durably: mail may exist
 -- nowhere else. The copies of one message (S/MIME Bcc) share batch and Message-ID.
 CREATE TABLE outbox (
@@ -117,7 +119,7 @@ CREATE TABLE outbox (
     blob_hash TEXT NOT NULL,
     -- SMTP envelope and what follows the sending, as the engine wrote it.
     envelope TEXT NOT NULL CHECK (json_valid(envelope)),
-    state TEXT NOT NULL CHECK (state IN ('queued', 'sent', 'failed')),
+    state TEXT NOT NULL CHECK (state IN ('queued', 'sending', 'sent', 'failed')),
     -- Why the server refused it (state failed).
     error TEXT,
     -- Unix milliseconds before which it is not sent (undo send); 0: at once.

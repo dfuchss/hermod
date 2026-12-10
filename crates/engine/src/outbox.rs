@@ -2,9 +2,12 @@
 //! parked as failed mail when the SMTP server refuses it for good.
 //!
 //! Every step is committed durably, and the bytes are a durable blob: once [`Engine::send`]
-//! returns, a crash or power loss cannot lose the mail, and once the SMTP server accepted it,
-//! it cannot be sent twice (the step to "sent" and the mark of its original are one durable
-//! transaction). Queued mail may be held for an undo window ([`Engine::undo_send`]).
+//! returns, a crash or power loss cannot lose the mail. It is never sent twice unasked: it is
+//! "sending" (durably) before it goes to the SMTP server, and the step to "sent" and the mark of
+//! its original are one durable transaction after the server took it; mail a crash left
+//! "sending" may have gone out, so it is parked as failed mail for the user to retry or
+//! discard. Queued mail may be held for an undo window ([`Engine::undo_send`]) until it is
+//! "sending".
 
 use crate::actor::ActorContext;
 use crate::connector::Connector;
@@ -272,14 +275,32 @@ pub(crate) async fn send_outbox<C: Connector>(context: &ActorContext<C>) -> Resu
     result
 }
 
-/// Submits the due queued mail, oldest first; stops at the first transient failure.
+/// Why mail found "sending" is parked: Hermod stopped between handing it to the SMTP server and
+/// recording that the server took it.
+pub(crate) const INTERRUPTED_SEND: &str = "Hermod stopped while sending this message, so it may \
+     have been sent already; send it again only if the recipients did not get it";
+
+/// Submits the due queued mail, oldest first; stops at the first transient failure. Mail left
+/// "sending" by a crash is parked first: only the user may send it again.
 async fn send_queued_mail<C: Connector>(context: &ActorContext<C>) -> Result<(), Error> {
+    let account = context.account.id.clone();
+    // Only this task sends for the account, one mail at a time: nothing is in flight now.
+    let interrupted = context
+        .store
+        .run(move |store| store.park_interrupted_sends(&account, INTERRUPTED_SEND))
+        .await?;
+    if interrupted > 0 {
+        context.emit(EngineEvent::SendFailed {
+            account: context.account.id.to_string(),
+            error: INTERRUPTED_SEND.to_owned(),
+        });
+    }
     loop {
         let account = context.account.id.clone();
         let Some((entry, raw)) = context
             .store
             .run(move |store| {
-                let Some(entry) = store.due_outgoing(&account, now_millis())? else {
+                let Some(entry) = store.claim_due_outgoing(&account, now_millis())? else {
                     return Ok(None);
                 };
                 let raw = store.outgoing_raw(entry.id);
@@ -295,7 +316,21 @@ async fn send_queued_mail<C: Connector>(context: &ActorContext<C>) -> Result<(),
             Err(error) => Err(Error::Store(error)),
         };
         match result {
-            Err(error) if error.is_transient() && !is_damaged(&error) => return Err(error),
+            Err(error) if error.is_transient() && !is_damaged(&error) => {
+                // Not taken by the server: queued again for the next try.
+                context
+                    .store
+                    .run(move |store| {
+                        store.set_outgoing_state(
+                            id,
+                            OutboxState::Sending,
+                            OutboxState::Queued,
+                            None,
+                        )
+                    })
+                    .await?;
+                return Err(error);
+            }
             Err(error) => park(context, id, &error).await?,
             Ok(()) => {}
         }
@@ -328,9 +363,9 @@ async fn send<C: Connector>(
         .try_run(move |store| {
             store.durably(|store| {
                 if mail.skip_sent_copy {
-                    store.remove_outgoing(id, OutboxState::Queued)?;
+                    store.remove_outgoing(id, OutboxState::Sending)?;
                 } else {
-                    store.set_outgoing_state(id, OutboxState::Queued, OutboxState::Sent, None)?;
+                    store.set_outgoing_state(id, OutboxState::Sending, OutboxState::Sent, None)?;
                 }
                 original.map_or(Ok(()), |original| original.apply(store))
             })
@@ -356,7 +391,7 @@ async fn park<C: Connector>(
             store.durably(|store| {
                 store.set_outgoing_state(
                     id,
-                    OutboxState::Queued,
+                    OutboxState::Sending,
                     OutboxState::Failed,
                     Some(&stored),
                 )

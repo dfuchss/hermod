@@ -399,6 +399,49 @@ async fn mail_sent_before_a_restart_gets_its_sent_copy_without_being_sent_again(
 }
 
 #[tokio::test]
+async fn mail_a_crash_left_sending_is_parked_and_not_sent_again() {
+    let setup = Setup::new(PLAIN_UIDPLUS, &[], Duration::ZERO).await;
+    setup.server.set_offline(true);
+    setup
+        .engine
+        .send(&account_id(), draft("in flight"), SendOptions::default())
+        .await
+        .unwrap();
+    setup.engine.shutdown().await;
+    drop(setup.engine);
+    // The state a crash right after the SMTP server took the mail leaves behind.
+    let index = rusqlite::Connection::open(setup.directory.path().join("index.sqlite")).unwrap();
+    let claimed = index
+        .execute("UPDATE outbox SET state = 'sending'", [])
+        .unwrap();
+    assert_eq!(claimed, 1);
+    drop(index);
+
+    setup.server.set_offline(false);
+    let engine = open(
+        setup.directory.path(),
+        &setup.server,
+        EngineSettings::default(),
+    );
+    engine.sync(&account_id()).await.unwrap();
+    engine.sync(&account_id()).await.unwrap();
+    assert_eq!(
+        setup.server.sent_mail().len(),
+        0,
+        "never sent again unasked"
+    );
+    let failed = engine.failed_mail().await.unwrap();
+    assert_eq!(failed.len(), 1);
+    assert!(failed[0].error.contains("may have been sent"), "{failed:?}");
+
+    // The user decides: retried, it goes out once.
+    engine.retry_failed_mail(failed[0].id).await.unwrap();
+    engine.sync(&account_id()).await.unwrap();
+    assert_eq!(setup.server.sent_mail().len(), 1);
+    engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn draft_saves_coalesce_into_one_server_copy() {
     let setup = Setup::new(PLAIN_UIDPLUS, &[], Duration::ZERO).await;
     setup.server.set_offline(true);
