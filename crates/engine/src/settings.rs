@@ -542,12 +542,25 @@ mod tests {
             pick_identity_for(&identities, raw).unwrap().email,
             "work@example.org"
         );
-        // Only the topmost delivery header counts.
+        // Only the topmost delivery header counts, whatever its name; the default is a third
+        // identity, so neither header wins by being the fallback.
+        let identities = [
+            identity("private@example.org", None, false),
+            identity("work@example.org", None, false),
+            identity("me@example.org", None, true),
+        ];
         let raw = b"From: Eve <eve@example.net>\r\nTo: list@example.net\r\n\
-                    Delivered-To: work@example.org\r\nDelivered-To: private@example.org\r\n\r\nHi\r\n";
+                    X-Original-To: work+news@example.org\r\n\
+                    Delivered-To: private@example.org\r\n\r\nHi\r\n";
         assert_eq!(
             pick_identity_for(&identities, raw).unwrap().email,
             "work@example.org"
+        );
+        // A tagged visible address beats an exact delivery header.
+        let raw = b"To: private+shop@example.org\r\nDelivered-To: work@example.org\r\n\r\nHi\r\n";
+        assert_eq!(
+            pick_identity_for(&identities, raw).unwrap().email,
+            "private@example.org"
         );
         // Visible addresses go in their own order, not the identities'.
         let raw = b"To: work@example.org, private@example.org\r\n\r\nHi\r\n";
