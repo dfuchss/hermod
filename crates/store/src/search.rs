@@ -241,7 +241,9 @@ impl Store {
             conditions(criteria, &mut parameters)
         );
         if let Some(text) = text {
-            sql.push_str(" AND id IN (SELECT rowid FROM message_search WHERE message_search MATCH ?)");
+            sql.push_str(
+                " AND id IN (SELECT rowid FROM message_search WHERE message_search MATCH ?)",
+            );
             parameters.push(Value::Text(text));
         }
         if let Some(SearchCursor::Date { date, id }) = cursor {

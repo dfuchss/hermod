@@ -1365,7 +1365,11 @@ async fn an_identity_signature_is_inside_the_encrypted_part() {
         .reply_draft(MessageId(original.id), hermod_mime::ReplyKind::Reply)
         .await
         .expect("reply");
-    assert!(reply.body_markdown.contains("\n-- \nSIGNATURE-MARKER Alice"));
+    assert!(
+        reply
+            .body_markdown
+            .contains("\n-- \nSIGNATURE-MARKER Alice")
+    );
     reply.body_markdown.insert_str(0, "Here they are.");
     setup.send(reply, SIGN_AND_ENCRYPT).await.expect("send");
 
@@ -1374,6 +1378,10 @@ async fn an_identity_signature_is_inside_the_encrypted_part() {
     assert!(!sent.contains("SIGNATURE-MARKER"));
     let shown = setup.receive(sent.as_bytes()).await;
     assert_eq!(shown.security.encryption, EncryptionSummary::Decrypted);
-    assert!(shown.body_text.contains("SIGNATURE-MARKER"), "{}", shown.body_text);
+    assert!(
+        shown.body_text.contains("SIGNATURE-MARKER"),
+        "{}",
+        shown.body_text
+    );
     setup.engine.shutdown().await;
 }

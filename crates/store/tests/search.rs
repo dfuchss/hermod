@@ -23,11 +23,15 @@ fn fixture() -> Fixture {
     let home = AccountId::new("home").expect("id");
     store.upsert_account(&work).expect("account");
     store.upsert_account(&home).expect("account");
-    let inbox = store.upsert_mailbox(&work, "INBOX", Some('/')).expect("inbox");
+    let inbox = store
+        .upsert_mailbox(&work, "INBOX", Some('/'))
+        .expect("inbox");
     let archive = store
         .upsert_mailbox(&work, "Archive", Some('/'))
         .expect("archive");
-    let home_inbox = store.upsert_mailbox(&home, "INBOX", Some('/')).expect("inbox");
+    let home_inbox = store
+        .upsert_mailbox(&home, "INBOX", Some('/'))
+        .expect("inbox");
     Fixture {
         _data_dir: data_dir,
         store,
