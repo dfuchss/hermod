@@ -1252,6 +1252,52 @@ async fn a_draft_from_another_client_is_taken_over() {
     setup.engine.shutdown().await;
 }
 
+/// An encrypted draft another client left in Drafts (like Thunderbird's, whose encrypted part
+/// is only the body, the recipients and subject staying outside) opens decrypted with its
+/// outer fields.
+#[tokio::test]
+async fn an_encrypted_draft_from_another_client_opens_with_its_fields() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup
+        .server
+        .add_special_mailbox("Drafts", SpecialUse::Drafts);
+    let inner = b"Content-Type: text/plain; charset=utf-8\r\n\r\nHalf written, encrypted\r\n";
+    let armored = setup.home.gpg(
+        &[
+            "--armor",
+            "--trust-model",
+            "always",
+            "--encrypt",
+            "--recipient",
+            ME,
+        ],
+        inner,
+    );
+    let mut raw = b"From: alice@example.org\r\nTo: Bob <bob@example.org>\r\n\
+        Subject: From the other client\r\nMessage-ID: <other@example.org>\r\n\
+        MIME-Version: 1.0\r\nContent-Type: multipart/encrypted; \
+        protocol=\"application/pgp-encrypted\"; boundary=\"b\"\r\n\r\n--b\r\n\
+        Content-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n\r\n--b\r\n\
+        Content-Type: application/octet-stream\r\n\r\n"
+        .to_vec();
+    raw.extend_from_slice(&armored);
+    raw.extend_from_slice(b"\r\n--b--\r\n");
+    setup.server.deliver("Drafts", &raw);
+    setup.engine.sync(&account_id()).await.expect("sync");
+    let listed = setup.engine.drafts(&account_id()).await.expect("list");
+    let message = MessageId(listed[0].message.expect("server copy"));
+
+    let id = setup.engine.adopt_draft(message).await.expect("adopt");
+    let opened = setup.engine.draft(id).await.expect("decrypts");
+    assert_eq!(opened.draft.body_markdown, "Half written, encrypted\n");
+    assert_eq!(opened.draft.subject, "From the other client");
+    assert_eq!(opened.draft.to[0].email, BOB);
+    assert!(opened.options.protection.encrypt);
+    setup.engine.shutdown().await;
+}
+
 /// A reply to encrypted mail quotes its plaintext: its draft is sealed even when the user
 /// turned encryption off, and opening it says what it answers.
 #[tokio::test]

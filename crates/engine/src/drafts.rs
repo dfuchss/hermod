@@ -260,13 +260,14 @@ impl<C: Connector> Engine<C> {
             .run(move |store| Ok((store.draft(id)?, store.draft_raw(id)?)))
             .await?;
         let fields: DraftFields = serde_json::from_str(&stored.fields)?;
-        let raw = if fields.sealed() {
-            let config = self.account(&stored.account)?;
-            self.unseal(&config, &raw).await?
-        } else {
-            raw
-        };
-        Ok(saved_draft(stored, &fields, &raw))
+        if !fields.sealed() {
+            return Ok(saved_draft(stored, &fields, &raw));
+        }
+        let config = self.account(&stored.account)?;
+        let content = self.unseal(&config, &raw).await?;
+        let mut saved = saved_draft(stored, &fields, &content);
+        fill_from_outside(&mut saved.draft, &raw);
+        Ok(saved)
     }
 
     /// The content of a sealed draft (or of an encrypted copy on the server).
@@ -428,6 +429,27 @@ fn saved_draft(stored: StoredDraft, fields: &DraftFields, raw: &[u8]) -> SavedDr
         },
         saved_at: stored.updated_at,
         original_encrypted: fields.original_encrypted,
+    }
+}
+
+/// Fields an encrypted draft of another client keeps outside its encrypted part (Thunderbird
+/// encrypts only the body): taken from the outer header where the inside has none. Hermod's
+/// own sealed drafts have none outside, and an obscured subject is no subject.
+fn fill_from_outside(draft: &mut Draft, sealed: &[u8]) {
+    let outside = hermod_mime::draft_of_sent(sealed, &[]);
+    if draft.to.is_empty() && draft.cc.is_empty() {
+        draft.to = outside.to;
+        draft.cc = outside.cc;
+    }
+    if draft.bcc.is_empty() {
+        draft.bcc = outside.bcc;
+    }
+    if draft.subject.is_empty() && outside.subject != OBSCURED_SUBJECT {
+        draft.subject = outside.subject;
+    }
+    if draft.in_reply_to.is_none() && draft.references.is_empty() {
+        draft.in_reply_to = outside.in_reply_to;
+        draft.references = outside.references;
     }
 }
 
