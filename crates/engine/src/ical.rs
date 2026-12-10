@@ -688,6 +688,142 @@ mod tests {
         );
     }
 
+    fn weekly_new_york(start: &str, until: &str) -> Vec<i64> {
+        starts(&read(
+            &calendar(&format!(
+                "BEGIN:VEVENT\r\nUID:ny\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART;TZID=America/New_York:{start}\r\nDURATION:PT1H\r\n\
+                 RRULE:FREQ=WEEKLY;UNTIL={until}\r\nEND:VEVENT\r\n"
+            )),
+            window(),
+        ))
+    }
+
+    #[test]
+    fn until_in_utc_ends_a_series_west_of_utc_across_both_changes() {
+        // 09:00 EST is 14:00 UTC; from 8 March (spring) and 1 November (fall) on it is EDT
+        // (13:00 UTC) and EST again.
+        let spring = vec![
+            utc("2026-03-01 14:00"),
+            utc("2026-03-08 13:00"),
+            utc("2026-03-15 13:00"),
+        ];
+        assert_eq!(
+            weekly_new_york("20260301T090000", "20260315T130000Z"),
+            spring
+        );
+        assert_eq!(
+            weekly_new_york("20260301T090000", "20260315T125959Z"),
+            spring[..2]
+        );
+        let fall = vec![
+            utc("2026-10-25 13:00"),
+            utc("2026-11-01 14:00"),
+            utc("2026-11-08 14:00"),
+        ];
+        assert_eq!(weekly_new_york("20261025T090000", "20261108T140000Z"), fall);
+        assert_eq!(
+            weekly_new_york("20261025T090000", "20261108T135959Z"),
+            fall[..2]
+        );
+    }
+
+    #[test]
+    fn a_series_in_utc_takes_exceptions_and_overrides_in_utc_or_in_a_zone() {
+        // Daily at 12:00 UTC (13:00 in Berlin): the second instance excluded, the third moved
+        // to 15:00 UTC, both named in UTC or in Berlin time.
+        for (exdate, recurrence_id, start) in [
+            (
+                "EXDATE:20260311T120000Z",
+                "RECURRENCE-ID:20260312T120000Z",
+                "DTSTART:20260312T150000Z",
+            ),
+            (
+                "EXDATE;TZID=Europe/Berlin:20260311T130000",
+                "RECURRENCE-ID;TZID=Europe/Berlin:20260312T130000",
+                "DTSTART;TZID=Europe/Berlin:20260312T160000",
+            ),
+        ] {
+            let object = read(
+                &calendar(&format!(
+                    "BEGIN:VEVENT\r\nUID:utc\r\nDTSTAMP:20260101T000000Z\r\n\
+                     DTSTART:20260310T120000Z\r\nDURATION:PT1H\r\n\
+                     RRULE:FREQ=DAILY;COUNT=4\r\n{exdate}\r\nSUMMARY:Sync\r\nEND:VEVENT\r\n\
+                     BEGIN:VEVENT\r\nUID:utc\r\nDTSTAMP:20260101T000000Z\r\n\
+                     {recurrence_id}\r\n{start}\r\nDURATION:PT1H\r\n\
+                     SUMMARY:Sync (moved)\r\nEND:VEVENT\r\n"
+                )),
+                window(),
+            );
+            let seen: Vec<(i64, Option<&str>)> = object
+                .occurrences
+                .iter()
+                .map(|occurrence| (occurrence.start, occurrence.summary.as_deref()))
+                .collect();
+            assert_eq!(
+                seen,
+                vec![
+                    (utc("2026-03-10 12:00"), Some("Sync")),
+                    (utc("2026-03-12 15:00"), Some("Sync (moved)")),
+                    (utc("2026-03-13 12:00"), Some("Sync")),
+                ],
+                "{exdate}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_all_day_event_without_end_lasts_one_day() {
+        let object = read(
+            &calendar(
+                "BEGIN:VEVENT\r\nUID:day\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART;VALUE=DATE:20260501\r\nRRULE:FREQ=WEEKLY;COUNT=2\r\nEND:VEVENT\r\n",
+            ),
+            window(),
+        );
+        let spans: Vec<(i64, i64)> = object
+            .occurrences
+            .iter()
+            .map(|occurrence| (occurrence.start, occurrence.end))
+            .collect();
+        assert_eq!(
+            spans,
+            vec![
+                (utc("2026-05-01 00:00"), utc("2026-05-02 00:00")),
+                (utc("2026-05-08 00:00"), utc("2026-05-09 00:00"))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_single_event_west_of_utc_at_a_time_that_exists_twice_or_not_at_all_is_kept() {
+        // 02:30 does not exist in New York on 8 March 2026 (it is 03:30 EDT, 07:30 UTC);
+        // 01:30 exists twice on 1 November 2026 (the earlier, EDT, is 05:30 UTC).
+        let object = read(
+            &calendar(
+                "BEGIN:VEVENT\r\nUID:never\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART;TZID=America/New_York:20260308T023000\r\nDURATION:PT30M\r\n\
+                 END:VEVENT\r\n\
+                 BEGIN:VEVENT\r\nUID:twice\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART;TZID=America/New_York:20261101T013000\r\n\
+                 DTEND;TZID=America/New_York:20261101T020000\r\nEND:VEVENT\r\n",
+            ),
+            window(),
+        );
+        let spans: Vec<(i64, i64)> = object
+            .occurrences
+            .iter()
+            .map(|occurrence| (occurrence.start, occurrence.end))
+            .collect();
+        assert_eq!(
+            spans,
+            vec![
+                (utc("2026-03-08 07:30"), utc("2026-03-08 08:00")),
+                (utc("2026-11-01 05:30"), utc("2026-11-01 07:00"))
+            ]
+        );
+    }
+
     #[test]
     fn calendar_colors_are_plain_rgb() {
         assert_eq!(
