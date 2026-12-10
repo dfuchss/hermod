@@ -146,3 +146,56 @@ CREATE VIRTUAL TABLE contact_search USING fts5 (
 CREATE TRIGGER contact_emails_leave_search AFTER DELETE ON contact_emails BEGIN
     DELETE FROM contact_search WHERE rowid = old.id;
 END;
+
+-- Calendars of DAV accounts. Ids, versions and sync tokens come from the calendar backend and
+-- are opaque here.
+CREATE TABLE calendars (
+    id INTEGER PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    remote_id TEXT NOT NULL,
+    display_name TEXT,
+    -- `#rrggbb` (checked before it is stored, as it ends up in the UI's styles); NULL: none.
+    color TEXT CHECK (color IS NULL OR (length(color) = 7 AND color GLOB '#[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]')),
+    -- Where the next sync continues; NULL lists everything again.
+    sync_token TEXT,
+    UNIQUE (account_id, remote_id)
+) STRICT;
+
+-- Calendar objects: one event with its overrides, as the server has it. AUTOINCREMENT: a stale
+-- id of the UI never hits another event.
+CREATE TABLE events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    calendar_id INTEGER NOT NULL REFERENCES calendars (id) ON DELETE CASCADE,
+    remote_id TEXT NOT NULL,
+    version TEXT NOT NULL,
+    -- The iCalendar text as the server has it.
+    ical TEXT NOT NULL,
+    -- The event's UID; NULL if the object could not be read.
+    uid TEXT,
+    -- The time range (UTC seconds) the occurrences below were expanded for.
+    window_start INTEGER NOT NULL,
+    window_end INTEGER NOT NULL,
+    UNIQUE (calendar_id, remote_id)
+) STRICT;
+
+CREATE INDEX events_by_uid ON events (uid);
+
+-- The occurrences of each event inside its expansion window, for the agenda: recurrences
+-- expanded, exceptions removed, overrides applied. start/end are seconds: UTC instants, or
+-- (floating = 1) the wall-clock time of floating times and all-day dates read as if it were
+-- UTC, so they stay at the same local time in every time zone.
+CREATE TABLE occurrences (
+    id INTEGER PRIMARY KEY,
+    event_id INTEGER NOT NULL REFERENCES events (id) ON DELETE CASCADE,
+    start INTEGER NOT NULL,
+    end INTEGER NOT NULL,
+    floating INTEGER NOT NULL,
+    all_day INTEGER NOT NULL,
+    summary TEXT,
+    location TEXT,
+    -- STATUS of the occurrence, e.g. CANCELLED or TENTATIVE; NULL if not given.
+    status TEXT
+) STRICT;
+
+CREATE INDEX occurrences_by_event ON occurrences (event_id);
+CREATE INDEX occurrences_by_end ON occurrences (floating, end);

@@ -10,6 +10,7 @@
 //! the store does not parse MIME. Callers must never pass decrypted plaintext of encrypted mail.
 
 mod blobs;
+mod calendar;
 mod contacts;
 mod local;
 mod migrations;
@@ -18,6 +19,9 @@ mod queue;
 mod search;
 
 use blobs::BlobStore;
+pub use calendar::{
+    AgendaEntry, AgendaRange, EventChanges, NewEvent, Occurrence, StoredCalendar, StoredEvent,
+};
 pub use contacts::{
     ContactChanges, ContactFields, ContactMatch, NewContact, StoredAddressBook, StoredContact,
 };
@@ -61,6 +65,10 @@ pub enum Error {
     UnknownAddressBook(hermod_core::contacts::AddressBookId),
     #[error("unknown contact {0:?}")]
     UnknownContact(hermod_core::contacts::ContactId),
+    #[error("unknown calendar {0:?}")]
+    UnknownCalendar(hermod_core::calendar::CalendarId),
+    #[error("unknown event {0:?}")]
+    UnknownEvent(hermod_core::calendar::EventId),
 }
 
 /// Envelope fields of a message, as the caller parsed them from the headers.
