@@ -54,9 +54,12 @@ enum Placement {
 
 impl Registry {
     fn place(&mut self, open: ComposeOpen) -> Placement {
-        if let ComposeOpen::Saved(id) = open
-            && let Some(label) = self.window_of(id)
-        {
+        let open_already = match &open {
+            ComposeOpen::Saved(id) => self.window_of(*id),
+            ComposeOpen::OnServer(message) => self.window_taking_over(*message),
+            ComposeOpen::New(_) => None,
+        };
+        if let Some(label) = open_already {
             return Placement::Open(label);
         }
         self.next += 1;
@@ -74,6 +77,14 @@ impl Registry {
                 ComposeOpen::New(fields) => fields.draft == Some(draft),
                 ComposeOpen::OnServer(_) => false,
             })
+            .map(|(label, _)| label.clone())
+    }
+
+    /// The window that takes over server copy `message` (and has not saved it yet).
+    fn window_taking_over(&self, message: i64) -> Option<String> {
+        self.opening
+            .iter()
+            .find(|(_, open)| **open == ComposeOpen::OnServer(message))
             .map(|(label, _)| label.clone())
     }
 
@@ -405,6 +416,29 @@ mod tests {
         assert_eq!(
             registry.place(ComposeOpen::Saved(7)),
             Placement::New("compose-4".to_owned())
+        );
+    }
+
+    /// A copy on the server is taken over in one window: opening it again while that window
+    /// starts brings it forward.
+    #[test]
+    fn a_server_draft_opens_in_one_window_only() {
+        let mut registry = Registry::default();
+        let Placement::New(label) = registry.place(ComposeOpen::OnServer(5)) else {
+            panic!("a new window");
+        };
+        assert_eq!(
+            registry.place(ComposeOpen::OnServer(5)),
+            Placement::Open(label.clone())
+        );
+        assert!(matches!(
+            registry.place(ComposeOpen::OnServer(6)),
+            Placement::New(_)
+        ));
+        registry.saved(&label, 12);
+        assert_eq!(
+            registry.place(ComposeOpen::Saved(12)),
+            Placement::Open(label)
         );
     }
 
