@@ -77,6 +77,9 @@ blake3 = "1"
 tempfile = "3"
 percent-encoding = "2"
 url = "2"
+# IDNA (UTS 46) domain names, to compare addresses with international domains (Servo's, also
+# used by url and mail-auth).
+idna = "1"
 winreg = "0.56"
 rusqlite_migration = "2.9"
 encodify = "1"

@@ -171,7 +171,7 @@ impl<C: Connector> Engine<C> {
         gpg: &GpgBackend,
         request: &RecipientRequest,
     ) -> Result<Option<ResolvedKey>, Error> {
-        let address = request.address.clone();
+        let address = hermod_mime::canonical_address(&request.address);
         let Some(peer) = self
             .store
             .run(move |store| store.autocrypt_peer(&address))
@@ -257,7 +257,7 @@ impl<C: Connector> Engine<C> {
         let resolved = self.resolve_keys(&backend, &requests).await?;
         let mut each = Vec::with_capacity(requests.len());
         for (request, key) in requests.into_iter().zip(resolved) {
-            let address = request.address.clone();
+            let address = hermod_mime::canonical_address(&request.address);
             let peer = self
                 .store
                 .run(move |store| store.autocrypt_peer(&address))

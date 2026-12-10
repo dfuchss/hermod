@@ -2766,6 +2766,7 @@ dependencies = [
  "base64 0.23.1",
  "hermod-protocol",
  "html2text",
+ "idna",
  "mail-builder 2.0.1",
  "mail-parser 1.0.4",
  "mime",

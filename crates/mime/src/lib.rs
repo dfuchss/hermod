@@ -26,7 +26,7 @@ use mail_parser::{Message, MessageParser, MessagePart};
 pub use auth_results::{AuthResults, parse_auth_results, topmost_authentication_results};
 pub use autocrypt::{
     AutocryptHeader, AutocryptSighting, autocrypt_gossip, autocrypt_header_value,
-    autocrypt_sighting, parse_autocrypt_header,
+    autocrypt_sighting, canonical_address, parse_autocrypt_header,
 };
 pub use compose::{
     ComposeError, ComposedMessage, Draft, Mailbox, MessageIdentity, OuterHeaders,

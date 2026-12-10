@@ -11,7 +11,7 @@ use mail_parser::Message;
 /// One valid `Autocrypt` (or `Autocrypt-Gossip`) header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutocryptHeader {
-    /// The `addr` attribute, lowercase.
+    /// The `addr` attribute ([`canonical_address`]).
     pub address: String,
     /// `prefer-encrypt=mutual`.
     pub mutual: bool,
@@ -22,7 +22,7 @@ pub struct AutocryptHeader {
 /// What a message says about its sender for the Autocrypt peer state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutocryptSighting {
-    /// The single `From` address, lowercase.
+    /// The single `From` address ([`canonical_address`]).
     pub sender: String,
     /// The message's `Date`, Unix seconds.
     pub date: Option<i64>,
@@ -46,19 +46,35 @@ pub fn parse_autocrypt_header(value: &str) -> Option<AutocryptHeader> {
         }
         let (name, value) = attribute.split_once('=')?;
         match name.trim() {
-            "addr" if address.is_none() => address = Some(value.trim().to_ascii_lowercase()),
+            "addr" if address.is_none() => address = Some(value.to_owned()),
             "prefer-encrypt" => mutual = value.trim() == "mutual",
             "keydata" if keydata.is_none() => keydata = Some(decode_keydata(value)?),
             name if name.starts_with('_') => {}
             _ => return None,
         }
     }
-    let address = address.filter(|address| is_address(address))?;
+    let address = address
+        .map(|address| canonical_address(&address))
+        .filter(|address| is_address(address))?;
     Some(AutocryptHeader {
         address,
         mutual,
         keydata: keydata?,
     })
+}
+
+/// `address` as Autocrypt compares and keeps it: trimmed, lowercase, its domain as IDNA
+/// A-labels (`bücher.example` is `xn--bcher-kva.example`), so `From` and `addr` match however
+/// either spells it.
+pub fn canonical_address(address: &str) -> String {
+    let address = address.trim();
+    match address.rsplit_once('@') {
+        Some((local, domain)) => {
+            let domain = idna::domain_to_ascii(domain).unwrap_or_else(|_| domain.to_lowercase());
+            format!("{}@{domain}", local.to_lowercase())
+        }
+        None => address.to_lowercase(),
+    }
 }
 
 fn decode_keydata(value: &str) -> Option<Vec<u8>> {
@@ -88,7 +104,7 @@ pub fn autocrypt_sighting(raw: &[u8]) -> Option<AutocryptSighting> {
     let [sender] = senders.as_slice() else {
         return None;
     };
-    let sender = sender.to_ascii_lowercase();
+    let sender = canonical_address(sender);
     if sender.is_empty() || is_bulk(&message) {
         return None;
     }
@@ -118,7 +134,7 @@ pub fn autocrypt_gossip(payload: &[u8], recipients: &[String]) -> Vec<AutocryptH
     {
         let recipient = recipients
             .iter()
-            .any(|recipient| recipient.eq_ignore_ascii_case(&header.address));
+            .any(|recipient| canonical_address(recipient) == header.address);
         if recipient && !found.iter().any(|known| known.address == header.address) {
             found.push(header);
         }
@@ -240,6 +256,28 @@ mod tests {
             "Autocrypt: addr=bob@example.org; keydata={KEY}\r\nAutocrypt: addr=bob@example.org; keydata={KEY}\r\n"
         ));
         assert_eq!(autocrypt_sighting(&two).expect("sighting").header, None);
+    }
+
+    #[test]
+    fn addresses_match_whatever_their_case_and_domain_spelling() {
+        let raw = format!(
+            "From: Bob <Bob@B\u{fc}cher.Example>\r\nTo: a@example.org\r\nAutocrypt: addr=bob@xn--bcher-kva.example; keydata={KEY}\r\n\r\nbody\r\n"
+        );
+        let sighting = autocrypt_sighting(raw.as_bytes()).expect("sighting");
+        assert_eq!(sighting.sender, "bob@xn--bcher-kva.example");
+        assert!(sighting.header.is_some(), "{sighting:?}");
+        let unicode =
+            parse_autocrypt_header(&format!("addr=BOB@B\u{fc}cher.example; keydata={KEY}"))
+                .expect("valid");
+        assert_eq!(unicode.address, "bob@xn--bcher-kva.example");
+        let payload = format!(
+            "Autocrypt-Gossip: addr=carol@xn--bcher-kva.example; keydata={KEY}\r\n\r\nhi\r\n"
+        );
+        let gossip = autocrypt_gossip(
+            payload.as_bytes(),
+            &["Carol@b\u{fc}cher.example".to_owned()],
+        );
+        assert_eq!(gossip.len(), 1);
     }
 
     #[test]

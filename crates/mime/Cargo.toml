@@ -11,6 +11,7 @@ description.workspace = true
 [dependencies]
 base64.workspace = true
 hermod-protocol.workspace = true
+idna.workspace = true
 mail-parser.workspace = true
 html2text.workspace = true
 ammonia.workspace = true
