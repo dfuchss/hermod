@@ -45,14 +45,18 @@ pub(crate) struct ResolvedKey {
 #[derive(Debug, Default)]
 pub(crate) struct ParsedKeys(HashMap<Vec<u8>, Vec<Key>>);
 
-/// Updates the sender's peer state for a stored message; `fallback_date` (when it arrived)
-/// stands in for a missing `Date`, and a date in the future counts as now.
+/// Updates the sender's peer state for a stored message that arrived at `arrived`. Its
+/// effective date is its `Date`, but never later than its arrival (nor now): a `Date` in the
+/// future, by a skewed clock or on purpose, would otherwise make the message newer than
+/// everything that arrives until then (Level 1 clamps to "now", which for mail first synced
+/// long after it arrived is the sync time, and lets an old message replace a newer key).
 pub(crate) fn record_sighting(
     store: &Store,
     sighting: &AutocryptSighting,
-    fallback_date: i64,
+    arrived: i64,
 ) -> Result<(), hermod_store::Error> {
-    let date = effective_date(sighting.date.unwrap_or(fallback_date));
+    let arrived = effective_date(arrived);
+    let date = sighting.date.map_or(arrived, |date| date.min(arrived));
     let key = sighting.header.as_ref().map(|header| AutocryptKey {
         keydata: &header.keydata,
         prefer_encrypt_mutual: header.mutual,

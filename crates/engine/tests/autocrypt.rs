@@ -401,6 +401,33 @@ async fn older_headers_change_nothing_and_a_new_key_for_a_pinned_address_is_a_ke
     setup.engine.shutdown().await;
 }
 
+#[tokio::test]
+async fn an_old_message_dated_in_the_future_does_not_replace_a_newer_key() {
+    let Some(setup) = Setup::new(AutocryptMode::On).await else {
+        return;
+    };
+    let bob = Peer::new("Bob", BOB).expect("gpg");
+    let eve = Peer::new("Bob", BOB).expect("gpg");
+    setup
+        .receive(&mail(BOB, Some(&bob.header(false).await), now() - 100))
+        .await;
+    // Arrived long ago, first synced now, dated ten years ahead: it counts as of its arrival.
+    let forged = mail(
+        BOB,
+        Some(&eve.header(false).await),
+        now() + 10 * 365 * 86_400,
+    );
+    setup
+        .server
+        .deliver_received("INBOX", forged.as_bytes(), Some(now() - 5000));
+    setup.engine.sync(&account_id()).await.expect("sync");
+    let RecipientKeyState::Ready { key } = setup.state_of(BOB).await else {
+        panic!("no key for Bob");
+    };
+    assert_eq!(key.fingerprint, bob.fingerprint);
+    setup.engine.shutdown().await;
+}
+
 /// An `OpenPGP` message from Bob to Alice, Carol and Dave whose encrypted payload gossips
 /// Carol's and Dave's keys; signed by Bob if `signed`.
 async fn gossip_mail(setup: &Setup, bob: &Peer, gossip: &[&Peer], signed: bool) -> String {
