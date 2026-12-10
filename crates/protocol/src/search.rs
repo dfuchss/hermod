@@ -27,7 +27,8 @@ pub enum SearchSort {
     /// Newest first (by arrival).
     #[default]
     Date,
-    /// Best matches of the free text first; without free text, newest first.
+    /// Best matches of the free text first, as one page (ranks shift whenever mail comes or
+    /// goes, so they cannot be paged); without free text, newest first.
     Relevance,
 }
 

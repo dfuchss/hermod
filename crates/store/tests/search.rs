@@ -276,7 +276,7 @@ fn scopes_follow_accounts_and_pending_moves() {
 }
 
 #[test]
-fn keyset_pages_cover_every_hit_once_in_both_orders() {
+fn keyset_pages_cover_every_hit_once_by_date() {
     let Fixture {
         mut store, inbox, ..
     } = fixture();
@@ -292,33 +292,30 @@ fn keyset_pages_cover_every_hit_once_in_both_orders() {
         };
         inserted.push(insert(&mut store, inbox, &mail));
     }
-    for order in [SearchOrder::Date, SearchOrder::Relevance] {
-        let criteria = SearchCriteria {
-            terms: words(&["report"]),
-            order,
-            ..SearchCriteria::default()
-        };
-        let all = store
-            .search_messages(&criteria, None, 100)
-            .expect("all")
-            .messages;
-        let mut paged = Vec::new();
-        let mut cursor: Option<SearchCursor> = None;
-        loop {
-            let page = store
-                .search_messages(&criteria, cursor.as_ref(), 7)
-                .expect("page");
-            assert!(page.messages.len() <= 7);
-            paged.extend(page.messages);
-            // The cursor survives the trip through the UI as text.
-            match page.next {
-                Some(next) => cursor = SearchCursor::decode(&next.encode()),
-                None => break,
-            }
+    let criteria = SearchCriteria {
+        terms: words(&["report"]),
+        ..SearchCriteria::default()
+    };
+    let all = store
+        .search_messages(&criteria, None, 100)
+        .expect("all")
+        .messages;
+    let mut paged = Vec::new();
+    let mut cursor: Option<SearchCursor> = None;
+    loop {
+        let page = store
+            .search_messages(&criteria, cursor.as_ref(), 7)
+            .expect("page");
+        assert!(page.messages.len() <= 7);
+        paged.extend(page.messages);
+        // The cursor survives the trip through the UI as text.
+        match page.next {
+            Some(next) => cursor = SearchCursor::decode(&next.encode()),
+            None => break,
         }
-        assert_eq!(paged, all, "{order:?}");
-        assert_eq!(paged.len(), inserted.len());
     }
+    assert_eq!(paged, all);
+    assert_eq!(paged.len(), inserted.len());
     // Mail arriving meanwhile does not shift a later page.
     let criteria = SearchCriteria {
         terms: words(&["report"]),
@@ -504,4 +501,44 @@ fn filtered_pages_in_10k_messages_are_fast() {
             "{criteria:?} took {elapsed:?}"
         );
     }
+}
+
+/// bm25 ranks depend on the whole index: a message arriving anywhere changes every rank, so a
+/// rank cursor would skip or repeat hits. The best matches therefore come as one page.
+#[test]
+fn best_matches_come_as_one_page() {
+    let Fixture {
+        mut store, inbox, ..
+    } = fixture();
+    for uid in 1..=12 {
+        let body = format!(
+            "{} filler",
+            "report ".repeat(usize::try_from(uid).expect("small"))
+        );
+        let mail = Mail {
+            uid,
+            body: &body,
+            ..Mail::default()
+        };
+        insert(&mut store, inbox, &mail);
+    }
+    let criteria = SearchCriteria {
+        terms: words(&["report"]),
+        order: SearchOrder::Relevance,
+        ..SearchCriteria::default()
+    };
+    let best = store.search_messages(&criteria, None, 5).expect("best");
+    assert_eq!(best.messages.len(), 5);
+    assert_eq!(best.next, None);
+    let all = store.search_messages(&criteria, None, 100).expect("all");
+    assert_eq!(all.messages[..5], best.messages[..]);
+    // A cursor from elsewhere finds nothing further.
+    let cursor = SearchCursor {
+        date: i64::MAX,
+        id: i64::MAX,
+    };
+    let further = store
+        .search_messages(&criteria, Some(&cursor), 5)
+        .expect("further");
+    assert_eq!(further.messages, []);
 }

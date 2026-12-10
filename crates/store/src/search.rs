@@ -5,9 +5,11 @@
 //! and special characters in the input are taken literally. The index holds what the sync
 //! passed (never decrypted plaintext), so encrypted mail is found by its outer headers only.
 //!
-//! Pages are keyset pages: the cursor is the sort key of the last hit (arrival time or rank,
-//! then the id), so a deep page costs as much as the first and does not shift when mail
-//! arrives meanwhile.
+//! Date order pages by keyset: the cursor is the sort key of the last hit (arrival time, then
+//! the id), so a deep page costs as much as the first and does not shift when mail arrives
+//! meanwhile. Relevance order has no further pages: bm25 depends on the whole index (document
+//! count, average length), so every new or removed message changes every rank, and a rank
+//! cursor would skip or repeat hits. Its one page holds the best matches.
 
 use crate::{Error, MessageSummary, SUMMARY_COLUMNS, Store, summary_from_row};
 use hermod_core::{AccountId, MailboxId, MessageId};
@@ -29,7 +31,7 @@ pub enum SearchOrder {
     /// Newest arrival first.
     #[default]
     Date,
-    /// Best FTS5 rank first (bm25); without words to rank by, newest first.
+    /// Best FTS5 rank first (bm25), one page only; without words to rank by, newest first.
     Relevance,
 }
 
@@ -55,38 +57,29 @@ pub struct SearchCriteria {
     pub order: SearchOrder,
 }
 
-/// Where the next page starts: the sort key of the last hit.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum SearchCursor {
-    Date { date: i64, id: i64 },
-    Rank { rank: f64, id: i64 },
+/// Where the next page of a date-ordered search starts: the sort key of the last hit (arrival
+/// time, then the id for hits that arrived in the same second).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchCursor {
+    pub date: i64,
+    pub id: i64,
 }
 
 impl SearchCursor {
-    /// A text form to hand to the UI and back (the rank by its exact bits).
+    /// A text form to hand to the UI and back.
     pub fn encode(&self) -> String {
-        match self {
-            Self::Date { date, id } => format!("d.{date}.{id}"),
-            Self::Rank { rank, id } => format!("r.{:x}.{id}", rank.to_bits()),
-        }
+        format!("d.{}.{}", self.date, self.id)
     }
 
     /// Reads [`Self::encode`]; None for anything else.
     pub fn decode(text: &str) -> Option<Self> {
         let mut parts = text.splitn(3, '.');
-        let (kind, key, id) = (parts.next()?, parts.next()?, parts.next()?);
-        let id = id.parse().ok()?;
-        match kind {
-            "d" => Some(Self::Date {
-                date: key.parse().ok()?,
-                id,
-            }),
-            "r" => Some(Self::Rank {
-                rank: f64::from_bits(u64::from_str_radix(key, 16).ok()?),
-                id,
-            }),
-            _ => None,
-        }
+        let (kind, date, id) = (parts.next()?, parts.next()?, parts.next()?);
+        (kind == "d").then_some(())?;
+        Some(Self {
+            date: date.parse().ok()?,
+            id: id.parse().ok()?,
+        })
     }
 }
 
@@ -223,7 +216,12 @@ impl Store {
             });
         }
         match (text, criteria.order) {
-            (Some(text), SearchOrder::Relevance) => self.by_rank(criteria, &text, cursor, limit),
+            // The best matches came on the first page; there is no next one (see the module).
+            (Some(_), SearchOrder::Relevance) if cursor.is_some() => Ok(SearchHits {
+                messages: Vec::new(),
+                next: None,
+            }),
+            (Some(text), SearchOrder::Relevance) => self.by_rank(criteria, &text, limit),
             (text, _) => self.by_date(criteria, text, cursor, limit),
         }
     }
@@ -246,14 +244,14 @@ impl Store {
             );
             parameters.push(Value::Text(text));
         }
-        if let Some(SearchCursor::Date { date, id }) = cursor {
+        if let Some(SearchCursor { date, id }) = cursor {
             sql.push_str(" AND (internal_date, id) < (?, ?)");
             parameters.extend([Value::Integer(*date), Value::Integer(*id)]);
         }
         sql.push_str(" ORDER BY internal_date DESC, id DESC LIMIT ?");
         parameters.push(Value::Integer(page_size(limit)));
         let mut messages = self.query_summaries(&sql, parameters, |_| Ok(()))?;
-        let next = cut_page(&mut messages, limit).map(|(last, ())| SearchCursor::Date {
+        let next = cut_page(&mut messages, limit).map(|(last, ())| SearchCursor {
             date: last.internal_date,
             id: last.id.0,
         });
@@ -263,35 +261,27 @@ impl Store {
         })
     }
 
+    /// The `limit` best matches, as one page.
     fn by_rank(
         &self,
         criteria: &SearchCriteria,
         text: &str,
-        cursor: Option<&SearchCursor>,
         limit: usize,
     ) -> Result<SearchHits, Error> {
         let mut parameters = vec![Value::Text(text.to_owned())];
         let mut sql = format!(
-            "SELECT {SUMMARY_COLUMNS}, score FROM messages
+            "SELECT {SUMMARY_COLUMNS} FROM messages
              JOIN (SELECT rowid AS hit, rank AS score FROM message_search
                    WHERE message_search MATCH ?) ON hit = messages.id
              WHERE {}",
             conditions(criteria, &mut parameters)
         );
-        if let Some(SearchCursor::Rank { rank, id }) = cursor {
-            sql.push_str(" AND (score, id) > (?, ?)");
-            parameters.extend([Value::Real(*rank), Value::Integer(*id)]);
-        }
         sql.push_str(" ORDER BY score, id LIMIT ?");
-        parameters.push(Value::Integer(page_size(limit)));
-        let mut messages = self.query_summaries(&sql, parameters, |row| row.get::<_, f64>(14))?;
-        let next = cut_page(&mut messages, limit).map(|(last, rank)| SearchCursor::Rank {
-            rank,
-            id: last.id.0,
-        });
+        parameters.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+        let messages = self.query_summaries(&sql, parameters, |_| Ok(()))?;
         Ok(SearchHits {
-            messages: messages.into_iter().map(|(summary, _)| summary).collect(),
-            next,
+            messages: messages.into_iter().map(|(summary, ())| summary).collect(),
+            next: None,
         })
     }
 
@@ -368,16 +358,9 @@ mod tests {
 
     #[test]
     fn cursors_round_trip_exactly() {
-        for cursor in [
-            SearchCursor::Date { date: -5, id: 9 },
-            SearchCursor::Rank {
-                rank: -1.234_567_890_123,
-                id: 77,
-            },
-        ] {
-            assert_eq!(SearchCursor::decode(&cursor.encode()), Some(cursor));
-        }
-        for broken in ["", "d.1", "x.1.2", "d.a.2", "r.zz.1"] {
+        let cursor = SearchCursor { date: -5, id: 9 };
+        assert_eq!(SearchCursor::decode(&cursor.encode()), Some(cursor));
+        for broken in ["", "d.1", "x.1.2", "d.a.2", "r.3ff0000000000000.1"] {
             assert_eq!(SearchCursor::decode(broken), None);
         }
     }

@@ -11,7 +11,9 @@ use crate::keys;
 use crate::selection::Selection;
 use crate::state::{ListData, ListSource, SearchSpec, Ui};
 use crate::triage::{self, Triage};
-use hermod_protocol::{MessageSummary, OBSCURED_SUBJECT, SearchPage, SearchRequest, SearchScope};
+use hermod_protocol::{
+    MessageSummary, OBSCURED_SUBJECT, SearchPage, SearchRequest, SearchScope, SearchSort,
+};
 use leptos::html;
 use leptos::prelude::*;
 use leptos_icons::Icon;
@@ -132,7 +134,12 @@ impl Loading {
                 None => Ok(Vec::new()),
                 Some(ListSource::Mailbox(mailbox)) => api::list_message_ids(mailbox.id).await,
                 Some(ListSource::Search(search)) => {
-                    let limit = shown.clamp(PAGE_ROWS, SEARCH_RELOAD_LIMIT);
+                    // Best matches come as one page: as many as the engine gives.
+                    let limit = if search.sort == SearchSort::Relevance {
+                        SEARCH_RELOAD_LIMIT
+                    } else {
+                        shown.clamp(PAGE_ROWS, SEARCH_RELOAD_LIMIT)
+                    };
                     api::search(&request(&search, None, limit))
                         .await
                         .map(|page| self.take_hits(ui, page))
