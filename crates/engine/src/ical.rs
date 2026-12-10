@@ -269,7 +269,7 @@ pub(crate) fn is_recurring(component: &ICalendarComponent) -> bool {
 
 /// A RECURRENCE-ID for the instance of the master that starts at `nominal` (its wall clock):
 /// a date, a UTC time, or a local time with DTSTART's TZID, like DTSTART.
-fn recurrence_id_for(
+pub(crate) fn recurrence_id_for(
     master: &ICalendarComponent,
     nominal: NaiveDateTime,
 ) -> Option<ICalendarEntry> {

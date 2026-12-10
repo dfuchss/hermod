@@ -8,7 +8,7 @@
 //! One occurrence of a series is changed through an override (a VEVENT with its RECURRENCE-ID)
 //! and deleted through an EXDATE on the series (RFC 5545, 3.8.5.1).
 
-use crate::ical::{Instance, in_zone, is_recurring};
+use crate::ical::{Instance, in_zone, is_recurring, recurrence_id_for};
 use calcard::common::PartialDateTime;
 use calcard::common::timezone::Tz;
 use calcard::icalendar::{
@@ -79,8 +79,143 @@ pub(crate) fn edit_series(text: &str, draft: &EventDraft, now: i64) -> Result<St
     let index = master_index(&calendar).ok_or("the event has no series to change")?;
     let before = draft_of(&calendar, index, draft.calendar).ok_or("the event cannot be read")?;
     let index = apply(&mut calendar, index, &before, draft, Times::IfChanged)?;
+    follow_series_start(&mut calendar, index, &before, draft, now)?;
     stamp(&mut calendar.components[index], now, true);
     Ok(finish(calendar))
+}
+
+/// After the series' start moved (or changed between all-day and timed, or to another zone):
+/// its EXDATEs and the RECURRENCE-IDs of its overrides name occurrences by the old start, so
+/// they move by the same amount and are written like the new DTSTART (RFC 5545, 3.8.4.4 and
+/// 3.8.5.1); a deleted occurrence stays deleted and a changed one stays changed. An override
+/// at its occurrence's original time moves along; one the user moved keeps its time.
+fn follow_series_start(
+    calendar: &mut ICalendar,
+    master: usize,
+    before: &EventDraft,
+    after: &EventDraft,
+    now: i64,
+) -> Result<(), String> {
+    let unmoved = (before.all_day, &before.start, &before.time_zone)
+        == (after.all_day, &after.start, &after.time_zone);
+    if unmoved || !is_recurring(&calendar.components[master]) {
+        return Ok(());
+    }
+    let (old_start, _) = span(before).ok_or("the event cannot be read")?;
+    let (new_start, new_end) = span(after).ok_or("the start or end is no valid date or time")?;
+    let shift = Shift {
+        zone: zone(before)?,
+        by: new_start - old_start,
+        master: calendar.components[master].clone(),
+    };
+    let exdates: Vec<usize> = positions(&calendar.components[master], &ICalendarProperty::Exdate);
+    for position in exdates {
+        let entry = &calendar.components[master].entries[position];
+        if let Some(moved) = shift.entry(entry, &ICalendarProperty::Exdate) {
+            calendar.components[master].entries[position] = moved;
+        }
+    }
+    let overrides: Vec<usize> = (0..calendar.components.len())
+        .filter(|&index| {
+            let component = &calendar.components[index];
+            component.component_type == ICalendarComponentType::VEvent
+                && component.has_property(&ICalendarProperty::RecurrenceId)
+        })
+        .collect();
+    for index in overrides {
+        let own = draft_of(calendar, index, after.calendar)
+            .and_then(|draft| span(&draft))
+            .map(|(start, end)| end - start);
+        let length = match own {
+            Some(own) if before.all_day == after.all_day => own,
+            _ => new_end - new_start,
+        };
+        shift.move_override(&mut calendar.components[index], after, length)?;
+        stamp(&mut calendar.components[index], now, true);
+    }
+    Ok(())
+}
+
+/// How the occurrences of a series moved: by `by` on the wall clock of the old `zone`; the
+/// `master` with its new DTSTART.
+struct Shift {
+    zone: Option<Tz>,
+    by: TimeDelta,
+    master: ICalendarComponent,
+}
+
+impl Shift {
+    /// The occurrence time `value` (named by the old start) moved, as the series' wall clock.
+    fn moved(&self, value: &ICalendarValue) -> Option<NaiveDateTime> {
+        Some(local(value.as_partial_date_time()?, self.zone)? + self.by)
+    }
+
+    /// A RECURRENCE-ID or EXDATE (`property`) with every time moved and written like the
+    /// new DTSTART; None if a value is no time.
+    fn entry(
+        &self,
+        entry: &ICalendarEntry,
+        property: &ICalendarProperty,
+    ) -> Option<ICalendarEntry> {
+        let mut moved: Option<ICalendarEntry> = None;
+        for value in &entry.values {
+            let id = recurrence_id_for(&self.master, self.moved(value)?)?;
+            match &mut moved {
+                Some(known) => known.values.extend(id.values),
+                None => {
+                    moved = Some(ICalendarEntry {
+                        name: property.clone(),
+                        ..id
+                    });
+                }
+            }
+        }
+        moved
+    }
+
+    /// Renames the override after its moved occurrence; if it was at that occurrence's time,
+    /// it moves along (keeping `length`, its own if the kind of time stayed).
+    fn move_override(
+        &self,
+        event: &mut ICalendarComponent,
+        after: &EventDraft,
+        length: TimeDelta,
+    ) -> Result<(), String> {
+        let Some(old) = event.property(&ICalendarProperty::RecurrenceId).cloned() else {
+            return Ok(());
+        };
+        let Some(renamed) = self.entry(&old, &ICalendarProperty::RecurrenceId) else {
+            return Ok(());
+        };
+        let original = old.values.first().and_then(|value| self.moved(value));
+        let at_original = event
+            .property(&ICalendarProperty::Dtstart)
+            .and_then(|entry| entry.values.first())
+            .and_then(|value| self.moved(value))
+            .is_some_and(|start| Some(start) == original);
+        replace(event, renamed);
+        let Some(start) = original.filter(|_| at_original) else {
+            return Ok(());
+        };
+        let (start_text, end_text) = format_span(after.all_day, start, start + length);
+        let draft = EventDraft {
+            start: start_text,
+            end: end_text,
+            ..after.clone()
+        };
+        write_times(event, &draft)
+    }
+}
+
+/// The positions of `property` among the entries of `component`.
+fn positions(component: &ICalendarComponent, property: &ICalendarProperty) -> Vec<usize> {
+    component
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| &entry.name == property)
+        .map(|(index, _)| index)
+        .collect()
 }
 
 /// The object with one occurrence changed to `draft`: its override changed, or a new one
@@ -939,6 +1074,106 @@ mod tests {
         assert!(
             gone.contains("SEQUENCE:2") || gone.contains("SEQUENCE:1"),
             "{gone}"
+        );
+    }
+
+    /// A daily series at 18:00 in Berlin (2 to 6 March): the 3rd changed (`moved_to`: its new
+    /// start and end, else only its title), the 4th deleted.
+    fn series_with_exceptions(moved_to: Option<(&str, &str)>) -> String {
+        let mut series = draft("2026-03-02T18:00", "2026-03-02T19:00");
+        series.reminder_minutes = None;
+        series.repeat = Some(Repeat {
+            frequency: Frequency::Daily,
+            interval: 1,
+            weekdays: Vec::new(),
+            end: RepeatEnd::Count(5),
+        });
+        let text = new_event(&series, NOW).expect("new");
+        let third = instance_at(&text, utc_of("2026-03-03 17:00"), false).expect("third");
+        let mut changed = super::draft(&text, 1, Some(&third)).expect("draft");
+        changed.summary = "Rowing (changed)".to_owned();
+        if let Some((start, end)) = moved_to {
+            (changed.start, changed.end) = (start.to_owned(), end.to_owned());
+        }
+        let text = edit_occurrence(&text, &third, &changed, NOW).expect("override");
+        let fourth = instance_at(&text, utc_of("2026-03-04 17:00"), false).expect("fourth");
+        delete_occurrence(&text, &fourth, NOW).expect("exdate")
+    }
+
+    fn occurrences(text: &str) -> Vec<(i64, Option<String>)> {
+        read(text, window())
+            .occurrences
+            .into_iter()
+            .map(|occurrence| (occurrence.start, occurrence.summary))
+            .collect()
+    }
+
+    #[test]
+    fn moving_the_series_moves_its_exceptions_along() {
+        let text = series_with_exceptions(None);
+        let mut moved = super::draft(&text, 1, None).expect("series");
+        (moved.start, moved.end) = ("2026-03-02T20:00".to_owned(), "2026-03-02T21:00".to_owned());
+        let edited = edit_series(&text, &moved, NOW + 60).expect("moved");
+        for expected in [
+            "EXDATE;TZID=Europe/Berlin:20260304T200000",
+            "RECURRENCE-ID;TZID=Europe/Berlin:20260303T200000",
+            "DTSTART;TZID=Europe/Berlin:20260303T200000",
+        ] {
+            assert!(edited.contains(expected), "{expected} missing:\n{edited}");
+        }
+        let seen = occurrences(&edited);
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert!(seen.contains(&(
+            utc_of("2026-03-03 19:00"),
+            Some("Rowing (changed)".to_owned())
+        )));
+        assert!(
+            !seen
+                .iter()
+                .any(|(start, _)| *start == utc_of("2026-03-04 19:00"))
+        );
+
+        // To all-day: the exceptions become dates.
+        let mut all_day = super::draft(&edited, 1, None).expect("series");
+        all_day.all_day = true;
+        all_day.time_zone = None;
+        (all_day.start, all_day.end) = ("2026-03-02".to_owned(), "2026-03-02".to_owned());
+        let edited = edit_series(&edited, &all_day, NOW + 120).expect("all-day");
+        for expected in [
+            "EXDATE;VALUE=DATE:20260304",
+            "RECURRENCE-ID;VALUE=DATE:20260303",
+            "DTSTART;VALUE=DATE:20260303",
+        ] {
+            assert!(edited.contains(expected), "{expected} missing:\n{edited}");
+        }
+        let seen = occurrences(&edited);
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert!(seen.contains(&(
+            utc_of("2026-03-03 00:00"),
+            Some("Rowing (changed)".to_owned())
+        )));
+    }
+
+    #[test]
+    fn an_occurrence_the_user_moved_keeps_its_time_when_the_series_moves() {
+        let text = series_with_exceptions(Some(("2026-03-03T21:00", "2026-03-03T22:00")));
+        let mut moved = super::draft(&text, 1, None).expect("series");
+        (moved.start, moved.end) = ("2026-03-02T19:00".to_owned(), "2026-03-02T20:00".to_owned());
+        let edited = edit_series(&text, &moved, NOW + 60).expect("moved");
+        assert!(
+            edited.contains("RECURRENCE-ID;TZID=Europe/Berlin:20260303T190000"),
+            "{edited}"
+        );
+        let seen = occurrences(&edited);
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert!(seen.contains(&(
+            utc_of("2026-03-03 20:00"),
+            Some("Rowing (changed)".to_owned())
+        )));
+        assert!(
+            !seen
+                .iter()
+                .any(|(start, _)| *start == utc_of("2026-03-03 18:00"))
         );
     }
 
