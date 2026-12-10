@@ -46,6 +46,9 @@ pub enum Error {
     MailboxRenumbered(String),
     #[error("the sync task of account {0} stopped")]
     ActorStopped(String),
+    /// A sync failed that several callers waited for; the first got the error itself.
+    #[error("{0}")]
+    SyncFailed(String),
     #[error("a store task failed: {0}")]
     StoreTask(String),
     #[error("sending failed: {reason}")]

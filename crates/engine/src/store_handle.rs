@@ -1,10 +1,16 @@
-//! Shared access to the synchronous store from async code.
+//! Shared access to the synchronous store from async code: one writing connection behind a
+//! mutex for every change, and a few read-only connections for what the user waits for
+//! (lists, the open message, search, counts), so those never queue behind a sync batch.
 
 use crate::config::AccountConfig;
 use crate::error::Error;
 use hermod_store::Store;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, TryLockError};
+
+/// Read-only connections beside the writer: a list, the open message and a search at once.
+const READERS: usize = 3;
 
 /// Records the account in the store; a POP3 account gets its local mailboxes.
 pub(crate) fn register_account(
@@ -18,21 +24,48 @@ pub(crate) fn register_account(
     Ok(())
 }
 
-/// The store behind a mutex; every call runs on tokio's blocking pool.
+/// The store's writer behind a mutex and its readers; every call runs on tokio's blocking
+/// pool.
 #[derive(Clone)]
-pub(crate) struct StoreHandle(Arc<Mutex<Store>>);
+pub(crate) struct StoreHandle {
+    writer: Arc<Mutex<Store>>,
+    readers: Arc<[Mutex<Store>]>,
+    /// Where the next read looks for a free reader first.
+    next_reader: Arc<AtomicUsize>,
+}
 
 impl StoreHandle {
     /// Opens the store and registers the accounts in it.
     pub(crate) fn open(data_dir: &Path, accounts: &[AccountConfig]) -> Result<Self, Error> {
         let store = Store::open(data_dir)?;
-        // The routine collection only checks candidates; this also finds blobs a crash
-        // orphaned between their write and their row.
-        store.sweep_blobs()?;
         for account in accounts {
             register_account(&store, account)?;
         }
-        Ok(Self(Arc::new(Mutex::new(store))))
+        let readers = (0..READERS)
+            .map(|_| store.reader().map(Mutex::new))
+            .collect::<Result<Vec<_>, _>>()?;
+        let handle = Self {
+            writer: Arc::new(Mutex::new(store)),
+            readers: readers.into(),
+            next_reader: Arc::new(AtomicUsize::new(0)),
+        };
+        handle.sweep_blobs_in_background();
+        Ok(handle)
+    }
+
+    /// Deletes every blob nothing references, also those a crash orphaned between their write
+    /// and their row (the routine collection after a sync only checks candidates). It reads the
+    /// whole blob directory, so it runs on a thread of its own instead of delaying startup;
+    /// writes wait for it, reads do not. A failure leaves the blobs for the next start.
+    fn sweep_blobs_in_background(&self) {
+        let writer = Arc::clone(&self.writer);
+        let _ = std::thread::Builder::new()
+            .name("hermod-blob-sweep".to_owned())
+            .spawn(move || {
+                if let Ok(store) = writer.lock() {
+                    let _ = store.sweep_blobs();
+                }
+            });
     }
 
     /// Registers an account added while running.
@@ -48,7 +81,7 @@ impl StoreHandle {
         task: impl FnOnce(&mut Store) -> Result<Output, hermod_store::Error>,
     ) -> Result<Output, Error> {
         let mut guard = self
-            .0
+            .writer
             .lock()
             .map_err(|_| Error::StoreTask("an earlier store task panicked".to_owned()))?;
         Ok(task(&mut guard)?)
@@ -66,7 +99,7 @@ impl StoreHandle {
         &self,
         task: impl FnOnce(&mut Store) -> Result<Output, Error> + Send + 'static,
     ) -> Result<Output, Error> {
-        let store = Arc::clone(&self.0);
+        let store = Arc::clone(&self.writer);
         tokio::task::spawn_blocking(move || {
             let mut guard = store
                 .lock()
@@ -75,5 +108,88 @@ impl StoreHandle {
         })
         .await
         .map_err(|error| Error::StoreTask(error.to_string()))?
+    }
+
+    /// Runs a read-only `task` on a free reader (waiting for one if all are busy), never
+    /// behind the writer. It sees what was committed before it starts.
+    pub(crate) async fn read<Output: Send + 'static>(
+        &self,
+        task: impl FnOnce(&Store) -> Result<Output, hermod_store::Error> + Send + 'static,
+    ) -> Result<Output, Error> {
+        self.try_read(move |store| Ok(task(store)?)).await
+    }
+
+    /// Like [`StoreHandle::read`] for tasks that fail with engine errors.
+    pub(crate) async fn try_read<Output: Send + 'static>(
+        &self,
+        task: impl FnOnce(&Store) -> Result<Output, Error> + Send + 'static,
+    ) -> Result<Output, Error> {
+        let readers = Arc::clone(&self.readers);
+        let first = self.next_reader.fetch_add(1, Ordering::Relaxed);
+        tokio::task::spawn_blocking(move || {
+            let count = readers.len();
+            let free =
+                (0..count).find_map(
+                    |offset| match readers[(first + offset) % count].try_lock() {
+                        Ok(guard) => Some(Ok(guard)),
+                        Err(TryLockError::WouldBlock) => None,
+                        Err(TryLockError::Poisoned(_)) => Some(Err(poisoned())),
+                    },
+                );
+            let guard = match free {
+                Some(guard) => guard?,
+                None => readers[first % count].lock().map_err(|_| poisoned())?,
+            };
+            task(&guard)
+        })
+        .await
+        .map_err(|error| Error::StoreTask(error.to_string()))?
+    }
+}
+
+fn poisoned() -> Error {
+    Error::StoreTask("an earlier store task panicked".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reads_do_not_wait_for_the_writer() {
+        let data_dir = tempfile::TempDir::new().unwrap();
+        let store = StoreHandle::open(data_dir.path(), &[]).unwrap();
+        let account = hermod_core::AccountId::new("private").unwrap();
+        let stored = account.clone();
+        store
+            .run(move |store| store.upsert_account(&stored))
+            .await
+            .unwrap();
+        // A long write, as a sync batch holding the writer.
+        let (started, holding) = tokio::sync::oneshot::channel();
+        let writer = store.clone();
+        let long_write = tokio::spawn(async move {
+            writer
+                .run(move |_| {
+                    let _ = started.send(());
+                    std::thread::sleep(Duration::from_secs(2));
+                    Ok(())
+                })
+                .await
+        });
+        holding.await.unwrap();
+        let reading = Instant::now();
+        let mailboxes = store
+            .read(move |store| store.mailboxes(&account))
+            .await
+            .unwrap();
+        assert_eq!(mailboxes.len(), 0);
+        assert!(
+            reading.elapsed() < Duration::from_secs(1),
+            "the read waited {:?}",
+            reading.elapsed()
+        );
+        long_write.await.unwrap().unwrap();
     }
 }

@@ -26,7 +26,7 @@ pub use hermod_dav::fake::FakeDavServer;
 use hermod_dav::{CalDavBackend, CardDavBackend, Transport};
 use hermod_imap::{
     ChangeDetection, FlagAction, FlagFetch, Flags, IdleOutcome, ImapError, ImapSession,
-    KnownMailboxState, MailboxInfo, MailboxStatus, MessageFlags, ModSeq, RawMessage,
+    KnownMailboxState, MailboxInfo, MailboxStatus, MessageFlags, MessageSize, ModSeq, RawMessage,
     ServerCapabilities, SpecialUse, StoreOutcome, Uid, UidSet, UidValidity,
 };
 use std::collections::BTreeMap;
@@ -58,6 +58,10 @@ struct ServerState {
     capabilities: ServerCapabilities,
     mailboxes: BTreeMap<String, FakeMailbox>,
     downloaded_messages: usize,
+    /// The UIDs of each `UID FETCH` of full messages, in order.
+    raw_fetches: Vec<Vec<Uid>>,
+    /// How long each `UID FETCH` of full messages takes (a slow server).
+    fetch_delay: Duration,
     full_flag_listings: usize,
     store_commands: usize,
     /// UID MOVE and UID COPY commands.
@@ -159,6 +163,8 @@ impl FakeServer {
                 capabilities: ServerCapabilities::new(capabilities),
                 mailboxes: BTreeMap::new(),
                 downloaded_messages: 0,
+                raw_fetches: Vec::new(),
+                fetch_delay: Duration::ZERO,
                 full_flag_listings: 0,
                 store_commands: 0,
                 transfer_commands: 0,
@@ -369,6 +375,16 @@ impl FakeServer {
     /// How many full messages sessions have downloaded so far.
     pub fn downloaded_messages(&self) -> usize {
         self.state().downloaded_messages
+    }
+
+    /// The UIDs each download of full messages asked for, in order.
+    pub fn raw_fetches(&self) -> Vec<Vec<Uid>> {
+        self.state().raw_fetches.clone()
+    }
+
+    /// Makes every download of full messages take `delay`, as a slow server or connection.
+    pub fn set_fetch_delay(&self, delay: Duration) {
+        self.state().fetch_delay = delay;
     }
 
     /// How many flag fetches asked for every message (no `CHANGEDSINCE`).
@@ -638,7 +654,25 @@ impl ImapSession for FakeSession {
         })
     }
 
+    async fn fetch_sizes(&mut self, uids: &UidSet) -> Result<Vec<MessageSize>, ImapError> {
+        self.selected(|mailbox| {
+            mailbox
+                .messages
+                .iter()
+                .filter(|(uid, _)| uids.contains(**uid))
+                .map(|(uid, message)| MessageSize {
+                    uid: *uid,
+                    size: u32::try_from(message.raw.len()).unwrap_or(u32::MAX),
+                })
+                .collect()
+        })
+    }
+
     async fn fetch_raw(&mut self, uids: &UidSet) -> Result<Vec<RawMessage>, ImapError> {
+        let delay = self.server.state().fetch_delay;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
         let messages = self.selected(|mailbox| {
             mailbox
                 .messages
@@ -651,7 +685,12 @@ impl ImapSession for FakeSession {
                 })
                 .collect::<Vec<_>>()
         })?;
-        self.server.state().downloaded_messages += messages.len();
+        let mut state = self.server.state();
+        state.downloaded_messages += messages.len();
+        state
+            .raw_fetches
+            .push(messages.iter().map(|message| message.uid).collect());
+        drop(state);
         Ok(messages)
     }
 

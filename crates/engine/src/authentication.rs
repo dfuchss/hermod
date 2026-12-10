@@ -314,7 +314,7 @@ impl<C: Connector> Engine<C> {
     async fn stored_check(&self, message: MessageId) -> Result<Option<DomainCheck>, Error> {
         let stored = self
             .store
-            .run(move |store| store.message_authentication(message))
+            .read(move |store| store.message_authentication(message))
             .await?;
         Ok(stored.and_then(|json| serde_json::from_str(&json).ok()))
     }

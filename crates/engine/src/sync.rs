@@ -9,18 +9,24 @@ use crate::changes::MailboxChanges;
 use crate::error::Error;
 use crate::news;
 use crate::store_handle::StoreHandle;
-use hermod_core::{AccountId, Flags, MailboxId, MessageId, Uid};
+use hermod_core::{AccountId, Flags, MailboxId, MessageId, Uid, UidValidity};
 use hermod_imap::{
-    ChangeDetection, ImapSession, KnownMailboxState, MailboxInfo, MailboxStatus, RawMessage,
-    SpecialUse, UidSet,
+    ChangeDetection, ImapSession, KnownMailboxState, MailboxInfo, MailboxStatus, MessageSize,
+    RawMessage, SpecialUse, UidSet,
 };
 use hermod_protocol::{NewMailItem, SyncCounts};
 use hermod_store::{Envelope, MessageLocation, NewMessage, SyncState};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Messages per `UID FETCH` of full bodies.
-const DOWNLOAD_BATCH_SIZE: usize = 50;
+/// The most message bytes (by `RFC822.SIZE`) per `UID FETCH` of full bodies: one batch is one
+/// step of the sync, so commands of the user wait at most for one batch. A larger message
+/// goes alone.
+pub(crate) const BATCH_BYTES: u64 = 8 * 1024 * 1024;
+/// The most messages per batch, however small they are.
+pub(crate) const BATCH_MESSAGES: usize = 200;
+/// The size assumed for a message the server reported none for.
+const UNKNOWN_SIZE: u64 = 64 * 1024;
 
 /// The selectable mailboxes of the account.
 pub(crate) async fn selectable_mailboxes(
@@ -85,13 +91,52 @@ pub(crate) struct Synced {
     pub news: Vec<NewMailItem>,
 }
 
-/// Brings the stored copy of one mailbox up to the server's state.
-pub(crate) async fn sync_mailbox(
+/// A mailbox sync in progress: changes and removals are applied, the new messages are
+/// downloaded one batch per [`download_batch`], newest first, and [`finish_mailbox`] records
+/// the server state once all are stored (so a sync cut short starts over where it stopped).
+pub(crate) struct MailboxSync {
+    name: String,
+    target: Target,
+    uid_validity: UidValidity,
+    synced_state: SyncState,
+    reset: bool,
+    first_sync: bool,
+    previous_sync: Option<i64>,
+    counts: SyncCounts,
+    /// The flags of the new messages by UID.
+    new: BTreeMap<Uid, Flags>,
+    /// The batches still to download, newest first.
+    batches: VecDeque<Vec<Uid>>,
+    news: Vec<NewMailItem>,
+    /// The session had other work since the mailbox was opened: open it again first.
+    reopen: bool,
+}
+
+impl MailboxSync {
+    /// Every new message is stored.
+    pub(crate) fn is_downloaded(&self) -> bool {
+        self.batches.is_empty()
+    }
+
+    /// The session was used for something else (a replay, a re-fetch): the next batch opens
+    /// the mailbox again.
+    pub(crate) fn session_used_elsewhere(&mut self) {
+        self.reopen = true;
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// Opens a mailbox, applies what changed and vanished on the server, and plans the download
+/// of its new messages (see [`MailboxSync`]).
+pub(crate) async fn begin_mailbox(
     session: &mut impl ImapSession,
     store: &StoreHandle,
     account: &AccountId,
     mailbox: &MailboxInfo,
-) -> Result<Synced, Error> {
+) -> Result<MailboxSync, Error> {
     let (mailbox_id, mut state) = open_mailbox(store, account, mailbox).await?;
     let known_state = known_state(session.change_detection(), &state);
     let status = session.examine(&mailbox.name, known_state).await?;
@@ -111,27 +156,139 @@ pub(crate) async fn sync_mailbox(
         .run(move |store| store.message_flags(mailbox_id))
         .await?;
     let changes = detect_changes(session, &status, &state, &local).await?;
-    let first_sync = state.uid_validity.is_none();
     let target = Target {
         id: mailbox_id,
         // Mail the server filed as spam does not change anyone's Autocrypt state.
         autocrypt: mailbox.special_use != Some(SpecialUse::Junk),
     };
-    let mut news = apply_changes(session, store, target, &changes, state.last_synced_at).await?;
-    if !news::announces(&mailbox.name, first_sync, reset) {
-        news.clear();
+    apply_changes(store, target, &changes).await?;
+    let batches = plan_downloads(session, &changes.new).await?;
+    Ok(MailboxSync {
+        name: mailbox.name.clone(),
+        target,
+        uid_validity,
+        synced_state: SyncState {
+            uid_validity: Some(uid_validity),
+            highest_modseq: status.highest_modseq,
+            uid_next: status.uid_next,
+            last_synced_at: None,
+        },
+        reset,
+        first_sync: state.uid_validity.is_none(),
+        previous_sync: state.last_synced_at,
+        counts: changes.counts(reset),
+        new: changes.new,
+        batches,
+        news: Vec::new(),
+        reopen: false,
+    })
+}
+
+/// The batches to download `new` in, newest (highest UID) first, each within
+/// [`BATCH_BYTES`] and [`BATCH_MESSAGES`] by the sizes the server reports.
+async fn plan_downloads(
+    session: &mut impl ImapSession,
+    new: &BTreeMap<Uid, Flags>,
+) -> Result<VecDeque<Vec<Uid>>, Error> {
+    let uids: Vec<Uid> = new.keys().copied().collect();
+    let Some(set) = UidSet::from_uids(&uids) else {
+        return Ok(VecDeque::new());
+    };
+    let reported: HashMap<Uid, u64> = session
+        .fetch_sizes(&set)
+        .await?
+        .into_iter()
+        .map(|MessageSize { uid, size }| (uid, u64::from(size)))
+        .collect();
+    let sizes = uids
+        .iter()
+        .map(|uid| (*uid, reported.get(uid).copied().unwrap_or(UNKNOWN_SIZE)));
+    Ok(batches_newest_first(sizes, BATCH_BYTES, BATCH_MESSAGES))
+}
+
+/// Groups messages (UID and size) into batches of at most `max_bytes` (a larger message
+/// alone) and `max_messages`, newest (highest UID) first.
+pub(crate) fn batches_newest_first(
+    sizes: impl IntoIterator<Item = (Uid, u64)>,
+    max_bytes: u64,
+    max_messages: usize,
+) -> VecDeque<Vec<Uid>> {
+    let mut sizes: Vec<(Uid, u64)> = sizes.into_iter().collect();
+    sizes.sort_unstable_by_key(|(uid, _)| std::cmp::Reverse(*uid));
+    let mut batches = VecDeque::new();
+    let mut batch = Vec::new();
+    let mut bytes = 0_u64;
+    for (uid, size) in sizes {
+        let full = batch.len() >= max_messages.max(1) || bytes.saturating_add(size) > max_bytes;
+        if !batch.is_empty() && full {
+            batches.push_back(std::mem::take(&mut batch));
+            bytes = 0;
+        }
+        batch.push(uid);
+        bytes = bytes.saturating_add(size);
     }
+    if !batch.is_empty() {
+        batches.push_back(batch);
+    }
+    batches
+}
+
+/// Downloads, indexes and stores the next batch of new messages (see [`MailboxSync`]).
+/// Parsing runs on the blocking pool, so it never holds up the runtime.
+pub(crate) async fn download_batch(
+    session: &mut impl ImapSession,
+    store: &StoreHandle,
+    sync: &mut MailboxSync,
+) -> Result<(), Error> {
+    if std::mem::take(&mut sync.reopen) {
+        let status = session.examine(&sync.name, None).await?;
+        if status.uid_validity != Some(sync.uid_validity) {
+            return Err(Error::MailboxRenumbered(sync.name.clone()));
+        }
+    }
+    let Some(batch) = sync.batches.pop_front() else {
+        return Ok(());
+    };
+    let Some(set) = UidSet::from_uids(&batch) else {
+        return Ok(());
+    };
+    let fetched = session.fetch_raw(&set).await?;
+    let flags: BTreeMap<Uid, Flags> = batch
+        .iter()
+        .filter_map(|uid| Some((*uid, sync.new.get(uid)?.clone())))
+        .collect();
+    let prepared = tokio::task::spawn_blocking(move || {
+        fetched
+            .into_iter()
+            .map(|raw| PreparedMessage::new(raw, &flags))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|error| Error::StoreTask(error.to_string()))?;
+    let news = store_prepared(store, sync.target, prepared, sync.previous_sync).await?;
+    sync.news.extend(news);
+    Ok(())
+}
+
+/// Records the server state the mailbox is now in step with; what the sync changed.
+pub(crate) async fn finish_mailbox(
+    store: &StoreHandle,
+    sync: MailboxSync,
+) -> Result<Synced, Error> {
+    let mailbox_id = sync.target.id;
     let synced_state = SyncState {
-        uid_validity: Some(uid_validity),
-        highest_modseq: status.highest_modseq,
-        uid_next: status.uid_next,
         last_synced_at: Some(unix_now()),
+        ..sync.synced_state
     };
     store
         .run(move |store| store.record_sync_state(mailbox_id, &synced_state))
         .await?;
+    let mut news = sync.news;
+    if !news::announces(&sync.name, sync.first_sync, sync.reset) {
+        news.clear();
+    }
     Ok(Synced {
-        counts: changes.counts(reset),
+        counts: sync.counts,
         news,
     })
 }
@@ -269,13 +426,12 @@ struct Target {
     autocrypt: bool,
 }
 
+/// Removes the vanished messages and stores the changed flags.
 async fn apply_changes(
-    session: &mut impl ImapSession,
     store: &StoreHandle,
     target: Target,
     changes: &MailboxChanges,
-    previous_sync: Option<i64>,
-) -> Result<Vec<NewMailItem>, Error> {
+) -> Result<(), Error> {
     let mailbox_id = target.id;
     let removed = changes.removed.clone();
     let flag_updates = changes.flag_updates.clone();
@@ -287,56 +443,43 @@ async fn apply_changes(
             }
             Ok(())
         })
-        .await?;
-    download_new(session, store, target, &changes.new, previous_sync).await
+        .await
 }
 
-/// Fetches the new messages in batches, indexes and stores each batch; returns the unread ones
-/// that arrived since the previous sync (see [`news::arrived_since`]).
-async fn download_new(
-    session: &mut impl ImapSession,
+/// Stores a downloaded batch; returns the unread messages that arrived since the previous
+/// sync (see [`news::arrived_since`]).
+async fn store_prepared(
     store: &StoreHandle,
     target: Target,
-    new: &BTreeMap<Uid, Flags>,
+    prepared: Vec<PreparedMessage>,
     previous_sync: Option<i64>,
 ) -> Result<Vec<NewMailItem>, Error> {
     let Target {
         id: mailbox_id,
         autocrypt,
     } = target;
-    let mut unread = Vec::new();
-    let uids: Vec<Uid> = new.keys().copied().collect();
-    for batch in UidSet::batches(&uids, DOWNLOAD_BATCH_SIZE) {
-        let fetched = session.fetch_raw(&batch).await?;
-        let prepared: Vec<PreparedMessage> = fetched
-            .into_iter()
-            .map(|raw| PreparedMessage::new(raw, new))
-            .collect();
-        let stored = store
-            .run(move |store| {
-                let messages: Vec<NewMessage<'_>> = prepared
-                    .iter()
-                    .map(PreparedMessage::as_new_message)
-                    .collect();
-                let ids = store.insert_messages(mailbox_id, &messages)?;
-                if autocrypt {
-                    for message in &prepared {
-                        message.record_sighting(store)?;
-                    }
+    store
+        .run(move |store| {
+            let messages: Vec<NewMessage<'_>> = prepared
+                .iter()
+                .map(PreparedMessage::as_new_message)
+                .collect();
+            let ids = store.insert_messages(mailbox_id, &messages)?;
+            if autocrypt {
+                for message in &prepared {
+                    message.record_sighting(store)?;
                 }
-                Ok(ids
-                    .into_iter()
-                    .zip(&prepared)
-                    .filter(|(_, message)| {
-                        news::arrived_since(message.raw.internal_date, previous_sync)
-                    })
-                    .filter_map(|(id, message)| news::item(id, &message.flags, &message.envelope))
-                    .collect::<Vec<_>>())
-            })
-            .await?;
-        unread.extend(stored);
-    }
-    Ok(unread)
+            }
+            Ok(ids
+                .into_iter()
+                .zip(&prepared)
+                .filter(|(_, message)| {
+                    news::arrived_since(message.raw.internal_date, previous_sync)
+                })
+                .filter_map(|(id, message)| news::item(id, &message.flags, &message.envelope))
+                .collect::<Vec<_>>())
+        })
+        .await
 }
 
 /// A fetched message with its parsed index fields, ready for the store.
@@ -407,4 +550,39 @@ pub(crate) fn unix_now() -> i64 {
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn uids(batch: &[Uid]) -> Vec<u32> {
+        batch.iter().map(|uid| uid.0).collect()
+    }
+
+    #[test]
+    fn batches_are_bounded_by_bytes_and_count_newest_first() {
+        let sizes = [(1, 3), (2, 3), (3, 3), (4, 3), (5, 3)].map(|(uid, size)| (Uid(uid), size));
+        let batches: Vec<Vec<u32>> = batches_newest_first(sizes, 8, 10)
+            .iter()
+            .map(|batch| uids(batch))
+            .collect();
+        assert_eq!(batches, [vec![5, 4], vec![3, 2], vec![1]]);
+        let by_count: Vec<Vec<u32>> = batches_newest_first(sizes, 100, 2)
+            .iter()
+            .map(|batch| uids(batch))
+            .collect();
+        assert_eq!(by_count, [vec![5, 4], vec![3, 2], vec![1]]);
+    }
+
+    #[test]
+    fn a_message_larger_than_a_batch_goes_alone() {
+        let sizes = [(1, 2), (2, 50), (3, 2), (4, 2)].map(|(uid, size)| (Uid(uid), size));
+        let batches: Vec<Vec<u32>> = batches_newest_first(sizes, 8, 10)
+            .iter()
+            .map(|batch| uids(batch))
+            .collect();
+        assert_eq!(batches, [vec![4, 3], vec![2], vec![1]]);
+        assert!(batches_newest_first([], 8, 10).is_empty());
+    }
 }

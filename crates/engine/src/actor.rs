@@ -1,6 +1,9 @@
 //! The per-account actor: one tokio task owning the account's worker connection.
 //!
-//! It runs syncs and re-fetches on request. Once told to watch, it also polls every mailbox
+//! It runs syncs and re-fetches on request. A sync is a [`SyncJob`] done one step at a time
+//! (the start, each mailbox's changes, each download batch): commands that arrive meanwhile
+//! (a replay of the user's changes, a re-fetch of the open message) run between two steps,
+//! so even an initial sync of a large account never holds them up for more than one step. Once told to watch, it also polls every mailbox
 //! on an interval and runs a second task that keeps an IDLE connection on INBOX and asks the
 //! actor to sync INBOX whenever the server reports a change. A POP3 account has no worker
 //! connection and no IDLE: each sync is one POP3 session ([`crate::pop`]), and watching only
@@ -17,9 +20,11 @@ use crate::replay;
 use crate::store_handle::StoreHandle;
 use crate::sync;
 use hermod_core::MessageId;
+use hermod_imap::MailboxInfo;
 use hermod_imap::{IdleOutcome, ImapSession};
 use hermod_protocol::{ConnectionState, EngineEvent};
 use hermod_store::MessageLocation;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -160,6 +165,8 @@ pub(crate) fn spawn<C: Connector>(context: ActorContext<C>) -> ActorHandle {
         wake_at: None,
         idle_task: None,
         commands: commands.downgrade(),
+        job: None,
+        next_job: None,
     };
     ActorHandle {
         commands,
@@ -179,6 +186,49 @@ struct AccountActor<C: Connector> {
     idle_task: Option<JoinHandle<()>>,
     /// Handed to the IDLE task; weak, so the actor ends when the engine drops its handle.
     commands: mpsc::WeakSender<Command>,
+    /// The sync in progress, advanced one step whenever no command waits.
+    job: Option<SyncJob>,
+    /// A sync asked for while one was running: it starts when that one ends.
+    next_job: Option<SyncJob>,
+}
+
+/// A sync of the account (or of its INBOX only), and who waits for its outcome.
+struct SyncJob {
+    inbox_only: bool,
+    replies: Vec<oneshot::Sender<Result<(), Error>>>,
+    stage: Stage,
+    /// Something left the store: unreferenced blobs are collected at the end.
+    storage_shrunk: bool,
+}
+
+impl SyncJob {
+    fn new(inbox_only: bool) -> Self {
+        Self {
+            inbox_only,
+            replies: Vec::new(),
+            stage: Stage::Start,
+            storage_shrunk: false,
+        }
+    }
+
+    /// Takes in a later request: a full sync covers an INBOX-only one.
+    fn merge(&mut self, inbox_only: bool, reply: Option<oneshot::Sender<Result<(), Error>>>) {
+        self.inbox_only &= inbox_only;
+        self.replies.extend(reply);
+    }
+}
+
+/// Where a [`SyncJob`] stands.
+enum Stage {
+    /// Send the outbox, replay the queue, list the mailboxes.
+    Start,
+    /// Open the next mailbox (INBOX first).
+    Next(VecDeque<MailboxInfo>),
+    /// Download the next batch of the open mailbox.
+    Download {
+        current: Box<sync::MailboxSync>,
+        rest: VecDeque<MailboxInfo>,
+    },
 }
 
 impl<C: Connector> AccountActor<C> {
@@ -186,19 +236,26 @@ impl<C: Connector> AccountActor<C> {
         let mut poll = tokio::time::interval(self.context.settings.poll_interval);
         poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
+            // Commands first; a sync step only when none waits.
             tokio::select! {
+                biased;
                 command = commands.recv() => match command {
-                    Some(command) => self.handle(command).await,
+                    Some(command) => {
+                        self.handle(command).await;
+                        self.session_used_elsewhere();
+                    }
                     None => break,
                 },
-                _ = poll.tick(), if self.watching => {
-                    // Failures are reported as events; the next tick retries.
-                    let _ = self.sync(false).await;
-                }
                 () = sleep_until(self.wake_at), if self.wake_at.is_some() => {
                     self.wake_at = None;
                     self.replay().await;
+                    self.session_used_elsewhere();
                 }
+                _ = poll.tick(), if self.watching && self.job.is_none() => {
+                    // Failures are reported as events; the next tick retries.
+                    self.request_sync(false, None);
+                }
+                () = std::future::ready(()), if self.job.is_some() => self.step().await,
             }
         }
         if let Some(idle_task) = self.idle_task.take() {
@@ -215,11 +272,9 @@ impl<C: Connector> AccountActor<C> {
             Command::Sync { reply } => {
                 // Asked for by the user: the IDLE connection tries again now, too.
                 self.context.retry_now.notify_waiters();
-                let _ = reply.send(self.sync(false).await);
+                self.request_sync(false, Some(reply));
             }
-            Command::SyncInbox => {
-                let _ = self.sync(true).await;
-            }
+            Command::SyncInbox => self.request_sync(true, None),
             Command::Replay => self.replay().await,
             Command::Watch => self.start_watching(),
             Command::Refetch {
@@ -241,13 +296,123 @@ impl<C: Connector> AccountActor<C> {
         }
     }
 
-    /// Syncs every mailbox (or INBOX only) and reports progress as events.
-    async fn sync(&mut self, inbox_only: bool) -> Result<(), Error> {
+    /// Starts a sync of every mailbox (or INBOX only), or, while one runs, one after it.
+    /// `reply` gets the outcome.
+    fn request_sync(
+        &mut self,
+        inbox_only: bool,
+        reply: Option<oneshot::Sender<Result<(), Error>>>,
+    ) {
+        if self.job.is_none() {
+            let mut job = SyncJob::new(inbox_only);
+            job.merge(inbox_only, reply);
+            self.context.emit(EngineEvent::SyncStarted {
+                account: self.context.account_name(),
+            });
+            self.job = Some(job);
+        } else {
+            self.next_job
+                .get_or_insert_with(|| SyncJob::new(inbox_only))
+                .merge(inbox_only, reply);
+        }
+    }
+
+    /// A command used the worker connection: the mailbox being downloaded is opened again.
+    fn session_used_elsewhere(&mut self) {
+        if let Some(SyncJob {
+            stage: Stage::Download { current, .. },
+            ..
+        }) = &mut self.job
+        {
+            current.session_used_elsewhere();
+        }
+    }
+
+    /// Advances the running sync by one step; ends it when done or failed.
+    async fn step(&mut self) {
+        let Some(mut job) = self.job.take() else {
+            return;
+        };
+        match self.advance(&mut job).await {
+            Ok(true) => self.job = Some(job),
+            Ok(false) => self.end_sync(job, Ok(())).await,
+            Err(error) => self.end_sync(job, Err(error)).await,
+        }
+    }
+
+    /// One step of `job`; false once it is done.
+    async fn advance(&mut self, job: &mut SyncJob) -> Result<bool, Error> {
+        let context = &self.context;
+        match std::mem::replace(&mut job.stage, Stage::Start) {
+            Stage::Start => {
+                // A transient SMTP failure leaves the mail queued for the next try; IMAP goes on.
+                let _ = outbox::send_outbox(context).await;
+                if context.account.pop3().is_some() {
+                    let synced = pop::poll(context).await?;
+                    context.announce("INBOX", synced);
+                    return Ok(false);
+                }
+                job.stage = Stage::Next(self.start_imap_sync(job).await?);
+                Ok(true)
+            }
+            Stage::Next(mut rest) => {
+                let Some(mailbox) = rest.pop_front() else {
+                    if job.storage_shrunk {
+                        sync::collect_unreferenced_blobs(&context.store).await?;
+                    }
+                    return Ok(false);
+                };
+                let session = ensure_session(&mut self.session, context).await?;
+                let current =
+                    sync::begin_mailbox(session, &context.store, &context.account.id, &mailbox)
+                        .await?;
+                job.stage = Stage::Download {
+                    current: Box::new(current),
+                    rest,
+                };
+                Ok(true)
+            }
+            Stage::Download { mut current, rest } => {
+                if current.is_downloaded() {
+                    let name = current.name().to_owned();
+                    let synced = sync::finish_mailbox(&context.store, *current).await?;
+                    job.storage_shrunk |= synced.counts.removed > 0 || synced.counts.reset;
+                    context.announce(&name, synced);
+                    job.stage = Stage::Next(rest);
+                } else {
+                    let session = ensure_session(&mut self.session, context).await?;
+                    sync::download_batch(session, &context.store, &mut current).await?;
+                    job.stage = Stage::Download { current, rest };
+                }
+                Ok(true)
+            }
+        }
+    }
+
+    /// Replays the queued local changes and appends Sent copies, then lists the mailboxes to
+    /// sync (INBOX first, so new mail shows up early). A full sync also forgets mailboxes
+    /// deleted on the server.
+    async fn start_imap_sync(&mut self, job: &mut SyncJob) -> Result<VecDeque<MailboxInfo>, Error> {
+        let context = &self.context;
+        let session = ensure_session(&mut self.session, context).await?;
+        replay::replay_queue(session, context).await?;
+        outbox::append_sent_copies(session, context).await?;
+        let listed = sync::selectable_mailboxes(session).await?;
+        if !job.inbox_only {
+            let removed =
+                sync::remove_deleted_mailboxes(&context.store, &context.account.id, &listed)
+                    .await?;
+            job.storage_shrunk = removed > 0;
+        }
+        let is_inbox = |mailbox: &MailboxInfo| mailbox.name.eq_ignore_ascii_case("INBOX");
+        let (inbox, others): (Vec<_>, Vec<_>) = listed.into_iter().partition(is_inbox);
+        let others = if job.inbox_only { Vec::new() } else { others };
+        Ok(inbox.into_iter().chain(others).collect())
+    }
+
+    /// Reports the outcome of `job` to its waiters and starts the sync asked for meanwhile.
+    async fn end_sync(&mut self, job: SyncJob, result: Result<(), Error>) {
         let account = self.context.account_name();
-        self.context.emit(EngineEvent::SyncStarted {
-            account: account.clone(),
-        });
-        let result = self.sync_mailboxes(inbox_only).await;
         self.schedule_wakeup().await;
         self.context.emit(match &result {
             Ok(()) => EngineEvent::SyncFinished { account },
@@ -257,46 +422,24 @@ impl<C: Connector> AccountActor<C> {
             },
         });
         self.forget_broken_session(&result);
-        result
-    }
-
-    /// Sends the outbox (SMTP needs no IMAP connection) and replays the queued local changes
-    /// first. A full sync (not `inbox_only`) also forgets
-    /// mailboxes deleted on the server and, if anything left the store, deletes the blobs
-    /// nobody references any more.
-    async fn sync_mailboxes(&mut self, inbox_only: bool) -> Result<(), Error> {
-        let context = &self.context;
-        // A transient SMTP failure leaves the mail queued for the next try; IMAP goes on.
-        let _ = outbox::send_outbox(context).await;
-        if context.account.pop3().is_some() {
-            let synced = pop::poll(context).await?;
-            context.announce("INBOX", synced);
-            return Ok(());
+        let failure = result.as_ref().err().map(ToString::to_string);
+        let mut replies = job.replies.into_iter();
+        if let Some(first) = replies.next() {
+            let _ = first.send(result);
         }
-        let session = ensure_session(&mut self.session, context).await?;
-        replay::replay_queue(session, context).await?;
-        outbox::append_sent_copies(session, context).await?;
-        let listed = sync::selectable_mailboxes(session).await?;
-        let mut storage_shrunk = false;
-        if !inbox_only {
-            let removed =
-                sync::remove_deleted_mailboxes(&context.store, &context.account.id, &listed)
-                    .await?;
-            storage_shrunk = removed > 0;
+        for reply in replies {
+            let _ = reply.send(
+                failure
+                    .clone()
+                    .map_or(Ok(()), |error| Err(Error::SyncFailed(error))),
+            );
         }
-        for mailbox in listed {
-            if inbox_only && !mailbox.name.eq_ignore_ascii_case("INBOX") {
-                continue;
-            }
-            let synced =
-                sync::sync_mailbox(session, &context.store, &context.account.id, &mailbox).await?;
-            storage_shrunk |= synced.counts.removed > 0 || synced.counts.reset;
-            context.announce(&mailbox.name, synced);
+        if let Some(next) = self.next_job.take() {
+            self.context.emit(EngineEvent::SyncStarted {
+                account: self.context.account_name(),
+            });
+            self.job = Some(next);
         }
-        if storage_shrunk {
-            sync::collect_unreferenced_blobs(&context.store).await?;
-        }
-        Ok(())
     }
 
     /// Sends the outbox if SMTP is reachable, then replays the queue if IMAP is connected or

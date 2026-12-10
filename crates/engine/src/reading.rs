@@ -91,7 +91,7 @@ impl<C: Connector> Engine<C> {
             stored_scope(sender, HtmlScope::All),
         ];
         self.store
-            .run(move |store| {
+            .read(move |store| {
                 let [sender, domain, all] = scopes.map(|scope| match scope {
                     Some(scope) => store.html_preference(&scope),
                     None => Ok(None),

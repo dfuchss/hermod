@@ -139,7 +139,7 @@ impl<C: Connector> Engine<C> {
     ) -> Result<Vec<StoredMailbox>, Error> {
         let account = account.clone();
         self.store
-            .try_run(move |store| {
+            .try_read(move |store| {
                 let deleted = pending_deletes(store, &account)?;
                 let mut mailboxes = store.mailboxes(&account)?;
                 mailboxes.retain(|mailbox| !deleted.contains(&mailbox.id));

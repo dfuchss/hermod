@@ -305,7 +305,7 @@ impl<C: Connector> Engine<C> {
     ) -> Result<Vec<MessageSummary>, Error> {
         let messages = self
             .store
-            .run(move |store| store.list_messages(mailbox, offset, limit))
+            .read(move |store| store.list_messages(mailbox, offset, limit))
             .await?;
         Ok(messages.into_iter().map(dto::message_summary).collect())
     }
@@ -341,7 +341,7 @@ impl<C: Connector> Engine<C> {
         let query = query.to_owned();
         let messages = self
             .store
-            .run(move |store| {
+            .read(move |store| {
                 store
                     .search(&query, limit)?
                     .into_iter()
@@ -370,7 +370,7 @@ impl<C: Connector> Engine<C> {
         let raw = self.raw_message(message).await?;
         let state = self
             .store
-            .run(move |store| {
+            .read(move |store| {
                 let mut state = store.message_state(message)?;
                 // Shown where a pending move lists it.
                 if let Some(pending) = state.pending_mailbox {
@@ -777,7 +777,7 @@ impl<C: Connector> Engine<C> {
     pub(crate) async fn raw_message(&self, message: MessageId) -> Result<Vec<u8>, Error> {
         match self
             .store
-            .run(move |store| store.raw_message(message))
+            .read(move |store| store.raw_message(message))
             .await
         {
             Err(Error::Store(hermod_store::Error::MissingBlob(_))) => self.refetch(message).await,

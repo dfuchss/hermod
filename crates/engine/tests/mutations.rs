@@ -616,12 +616,15 @@ async fn refused_flag_change_restores_the_server_flags() {
         setup.server.refuse_flag_changes(true);
         let mut events = setup.engine.subscribe();
 
+        // Offline, the change waits: the reader shows it at once.
+        setup.server.set_imap_offline(true);
         setup
             .engine
             .set_flag(message, "\\Flagged", true)
             .await
             .unwrap();
         assert_eq!(setup.local_flags(message).await, ["\\Flagged"]);
+        setup.server.set_imap_offline(false);
         setup.sync().await;
 
         assert_eq!(setup.server.flags("INBOX", Uid(1)), Some(Vec::new()));
