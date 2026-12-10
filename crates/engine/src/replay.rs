@@ -744,6 +744,10 @@ pub(crate) async fn delete_copy<C: Connector>(
             .run(move |store| {
                 if let Some(message) = store.message_id_of(copy.mailbox, copy.uid)? {
                     store.remove_message(message)?;
+                    // An old state of a draft (plaintext of one now sealed, say) leaves no
+                    // trace: its blob goes, and the WAL that still holds its row is emptied.
+                    store.gc_blobs()?;
+                    store.scrub_wal()?;
                 }
                 Ok(())
             })

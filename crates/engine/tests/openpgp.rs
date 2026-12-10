@@ -1118,6 +1118,64 @@ async fn an_encrypted_draft_is_kept_only_as_ciphertext_and_opens_decrypted() {
     setup.engine.shutdown().await;
 }
 
+/// A plaintext state that reached the server and was synced back (indexed for search) leaves
+/// nothing on disk once the draft is sealed: neither in the database file, its WAL or freed
+/// pages, nor in the search index, nor in the blobs.
+#[tokio::test]
+async fn a_synced_plaintext_state_leaves_no_trace_once_the_draft_is_sealed() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup
+        .server
+        .add_special_mailbox("Drafts", SpecialUse::Drafts);
+    setup.engine.sync(&account_id()).await.expect("sync");
+    let early = "EARLYPLAINTEXTWORD";
+    let early_subject = "EARLYSUBJECTWORD";
+    let mut first = draft(&[CAROL], &[], early);
+    first.subject = early_subject.to_owned();
+    let id = setup
+        .engine
+        .save_draft(&account_id(), None, first, SendOptions::default())
+        .await
+        .expect("plain save");
+    setup.engine.sync(&account_id()).await.expect("append");
+    setup
+        .engine
+        .sync(&account_id())
+        .await
+        .expect("fetch the copy");
+    let copies = setup
+        .engine
+        .messages_named(&account_id(), "Drafts", 0, 10)
+        .await
+        .expect("list");
+    assert_eq!(
+        copies[0].subject.as_deref(),
+        Some(early_subject),
+        "the plaintext copy was synced back"
+    );
+    let options = SendOptions {
+        protection: SIGN_AND_ENCRYPT,
+        draft: Some(id),
+        ..SendOptions::default()
+    };
+    setup
+        .engine
+        .save_draft(
+            &account_id(),
+            Some(id),
+            draft(&[BOB], &[], "later\n"),
+            options,
+        )
+        .await
+        .expect("encrypted save");
+    setup.engine.sync(&account_id()).await.expect("replace");
+    setup.engine.sync(&account_id()).await.expect("sync");
+    assert_only_ciphertext(&setup, &[early, early_subject, CAROL]);
+    setup.engine.shutdown().await;
+}
+
 /// Without an own key, a draft that will be encrypted is not saved at all (never as
 /// plaintext).
 #[tokio::test]

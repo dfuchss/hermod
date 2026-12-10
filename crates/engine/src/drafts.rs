@@ -203,9 +203,11 @@ impl<C: Connector> Engine<C> {
                     }
                     Ok::<_, Error>(saved.id)
                 })?;
-                // A plaintext state saved before encryption was chosen goes at once.
+                // A plaintext state saved before encryption was chosen goes at once, from the blobs
+                // and from the WAL (the database overwrites what it deletes).
                 if sealed {
                     store.gc_blobs()?;
+                    store.scrub_wal()?;
                 }
                 Ok::<_, Error>(saved)
             })

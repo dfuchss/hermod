@@ -243,12 +243,31 @@ impl Store {
             .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
+        // Deleted rows are overwritten, not left in free space: a plaintext draft replaced by
+        // its sealed state must not stay readable in the file.
+        connection.pragma_update(None, "secure_delete", true)?;
         migrations::migrate(&mut connection, data_dir)?;
+        // Likewise the search index: a deleted message's words leave it at once (FTS5 keeps
+        // them in its segments until a merge otherwise).
+        connection.execute(
+            "INSERT INTO message_search (message_search, rank) VALUES ('secure-delete', 1)",
+            [],
+        )?;
         Ok(Self {
             connection,
             blobs,
             _lock: lock,
         })
+    }
+
+    /// Copies the WAL into the database and empties it, so the old page images it keeps
+    /// (rows deleted since, such as a plaintext draft) are gone; deleted content in the
+    /// database itself is overwritten ([`Self::open`] turns `secure_delete` on).
+    pub fn scrub_wal(&self) -> Result<(), Error> {
+        // A reader that holds the WAL leaves it as it is; the next scrub empties it.
+        self.connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(())
     }
 
     /// A hash of the store's schema and its version (see [`Error::SchemaMismatch`]).
