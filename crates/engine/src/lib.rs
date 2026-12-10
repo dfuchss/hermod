@@ -39,6 +39,7 @@ mod ical;
 mod imip;
 mod invitations;
 mod located;
+mod news;
 mod operations;
 mod pop;
 mod replay;
@@ -50,7 +51,7 @@ mod vcard;
 
 pub use config::{
     AccountConfig, Config, ConnectionSecurity, DavAccountConfig, ImapServer, Incoming,
-    OpenPgpSettings, Paths, PopServer, Sender, SmtpServer,
+    Notifications, OpenPgpSettings, Paths, PopServer, Sender, SmtpServer,
 };
 pub use connector::{CheckedLogin, Connector, PasswordSource, PopMaildrop, TlsConnector};
 pub use crypto::Protection;

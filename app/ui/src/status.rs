@@ -100,6 +100,7 @@ pub(crate) fn apply(status: &mut SyncStatus, event: &EngineEvent) {
         | EngineEvent::OperationFailed { .. }
         | EngineEvent::DownloadFailed { .. }
         | EngineEvent::MessageSent { .. }
+        | EngineEvent::NewMail { .. }
         | EngineEvent::SendFailed { .. } => {}
     }
 }

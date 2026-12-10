@@ -7,13 +7,14 @@
 
 use crate::changes::MailboxChanges;
 use crate::error::Error;
+use crate::news;
 use crate::store_handle::StoreHandle;
 use hermod_core::{AccountId, Flags, MailboxId, MessageId, Uid};
 use hermod_imap::{
     ChangeDetection, ImapSession, KnownMailboxState, MailboxInfo, MailboxStatus, RawMessage,
     SpecialUse, UidSet,
 };
-use hermod_protocol::SyncCounts;
+use hermod_protocol::{NewMailItem, SyncCounts};
 use hermod_store::{Envelope, MessageLocation, NewMessage, SyncState};
 use std::collections::{BTreeMap, HashMap};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -50,13 +51,20 @@ pub(crate) async fn collect_unreferenced_blobs(store: &StoreHandle) -> Result<()
     Ok(())
 }
 
+/// What a mailbox sync changed, and which of the new mail is news.
+pub(crate) struct Synced {
+    pub counts: SyncCounts,
+    /// New unread mail worth a notification (see [`news::announces`]).
+    pub news: Vec<NewMailItem>,
+}
+
 /// Brings the stored copy of one mailbox up to the server's state.
 pub(crate) async fn sync_mailbox(
     session: &mut impl ImapSession,
     store: &StoreHandle,
     account: &AccountId,
     mailbox: &MailboxInfo,
-) -> Result<SyncCounts, Error> {
+) -> Result<Synced, Error> {
     let (mailbox_id, mut state) = open_mailbox(store, account, mailbox).await?;
     let known_state = known_state(session.change_detection(), &state);
     let status = session.examine(&mailbox.name, known_state).await?;
@@ -76,7 +84,11 @@ pub(crate) async fn sync_mailbox(
         .run(move |store| store.message_flags(mailbox_id))
         .await?;
     let changes = detect_changes(session, &status, &state, &local).await?;
-    apply_changes(session, store, mailbox_id, &changes).await?;
+    let first_sync = state.uid_validity.is_none();
+    let mut news = apply_changes(session, store, mailbox_id, &changes).await?;
+    if !news::announces(&mailbox.name, first_sync, reset) {
+        news.clear();
+    }
     let synced_state = SyncState {
         uid_validity: Some(uid_validity),
         highest_modseq: status.highest_modseq,
@@ -86,7 +98,10 @@ pub(crate) async fn sync_mailbox(
     store
         .run(move |store| store.record_sync_state(mailbox_id, &synced_state))
         .await?;
-    Ok(changes.counts(reset))
+    Ok(Synced {
+        counts: changes.counts(reset),
+        news,
+    })
 }
 
 /// Downloads one stored message again (its blob is missing or damaged) and stores it.
@@ -217,7 +232,7 @@ async fn apply_changes(
     store: &StoreHandle,
     mailbox_id: MailboxId,
     changes: &MailboxChanges,
-) -> Result<(), Error> {
+) -> Result<Vec<NewMailItem>, Error> {
     let removed = changes.removed.clone();
     let flag_updates = changes.flag_updates.clone();
     store
@@ -232,13 +247,14 @@ async fn apply_changes(
     download_new(session, store, mailbox_id, &changes.new).await
 }
 
-/// Fetches the new messages in batches, indexes and stores each batch.
+/// Fetches the new messages in batches, indexes and stores each batch; returns the unread ones.
 async fn download_new(
     session: &mut impl ImapSession,
     store: &StoreHandle,
     mailbox_id: MailboxId,
     new: &BTreeMap<Uid, Flags>,
-) -> Result<(), Error> {
+) -> Result<Vec<NewMailItem>, Error> {
+    let mut unread = Vec::new();
     let uids: Vec<Uid> = new.keys().copied().collect();
     for batch in UidSet::batches(&uids, DOWNLOAD_BATCH_SIZE) {
         let fetched = session.fetch_raw(&batch).await?;
@@ -246,17 +262,23 @@ async fn download_new(
             .into_iter()
             .map(|raw| PreparedMessage::new(raw, new))
             .collect();
-        store
+        let stored = store
             .run(move |store| {
                 let messages: Vec<NewMessage<'_>> = prepared
                     .iter()
                     .map(PreparedMessage::as_new_message)
                     .collect();
-                store.insert_messages(mailbox_id, &messages)
+                let ids = store.insert_messages(mailbox_id, &messages)?;
+                Ok(ids
+                    .into_iter()
+                    .zip(&prepared)
+                    .filter_map(|(id, message)| news::item(id, &message.flags, &message.envelope))
+                    .collect::<Vec<_>>())
             })
             .await?;
+        unread.extend(stored);
     }
-    Ok(())
+    Ok(unread)
 }
 
 /// A fetched message with its parsed index fields, ready for the store.

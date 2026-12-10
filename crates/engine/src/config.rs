@@ -213,6 +213,28 @@ pub struct Config {
     pub accounts: Vec<AccountConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dav: Vec<DavAccountConfig>,
+    #[serde(default)]
+    pub notifications: Notifications,
+}
+
+/// The `[notifications]` table: desktop notifications of new mail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notifications {
+    /// Show a notification for new mail in an INBOX (default: yes).
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Self {
+            enabled: enabled_by_default(),
+        }
+    }
+}
+
+fn enabled_by_default() -> bool {
+    true
 }
 
 impl Config {
@@ -378,6 +400,15 @@ mod tests {
         assert!(text.contains("[account.imap]"), "{text}");
         assert_eq!(Config::load(&path).unwrap(), config);
         assert_eq!(config.accounts[1].host(), "pop.example.org");
+    }
+
+    #[test]
+    fn notifications_are_on_unless_switched_off() {
+        assert!(Config::default().notifications.enabled);
+        let config: Config = toml::from_str("[notifications]\nenabled = false\n").unwrap();
+        assert!(!config.notifications.enabled);
+        let text = toml::to_string(&config).unwrap();
+        assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);
     }
 
     #[test]

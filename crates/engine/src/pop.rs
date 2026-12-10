@@ -14,12 +14,13 @@ use crate::actor::ActorContext;
 use crate::config::PopServer;
 use crate::connector::{Connector, PopMaildrop};
 use crate::error::Error;
+use crate::news;
 use crate::operations::{MailboxRole, Operation, mailbox_named};
-use crate::sync::unix_now;
+use crate::sync::{Synced, unix_now};
 use hermod_core::{AccountId, Flags, MailboxId, MessageId, Uid};
 use hermod_pop::PopError;
-use hermod_protocol::{EngineEvent, SyncCounts};
-use hermod_store::{Envelope, NewMessage, PopOrigin, PopRecord, Store};
+use hermod_protocol::{EngineEvent, NewMailItem, SyncCounts};
+use hermod_store::{Envelope, NewMessage, PopOrigin, PopRecord, Store, SyncState};
 use std::collections::{HashMap, HashSet};
 
 /// The local mailboxes of a POP3 account: name and special use.
@@ -53,7 +54,7 @@ pub(crate) fn create_local_mailboxes(
 }
 
 /// Downloads new mail into the local Inbox and deletes on the server what the options say.
-pub(crate) async fn poll<C: Connector>(context: &ActorContext<C>) -> Result<SyncCounts, Error> {
+pub(crate) async fn poll<C: Connector>(context: &ActorContext<C>) -> Result<Synced, Error> {
     let account = context.account.id.clone();
     let server = context
         .account
@@ -76,14 +77,35 @@ pub(crate) async fn poll<C: Connector>(context: &ActorContext<C>) -> Result<Sync
             })
         })
         .await?;
+    let inbox = destinations.inbox;
+    // The first poll of an account downloads its whole maildrop: no news.
+    let first_poll = context
+        .store
+        .run(move |store| store.sync_state(inbox))
+        .await?
+        .last_synced_at
+        .is_none();
     let mut session = context.connector.connect_pop(&context.account).await?;
     // On an error the session is dropped without QUIT: nothing is deleted on the server.
-    let (counts, deleted) =
+    let (counts, news, deleted) =
         download_and_clean(&mut session, context, &server, destinations).await?;
     session.quit().await?;
     // Gone from the server: should it hand out one of these UIDLs again, that is new mail.
     forget(context, deleted).await?;
-    Ok(counts)
+    let polled = SyncState {
+        last_synced_at: Some(unix_now()),
+        ..SyncState::default()
+    };
+    context
+        .store
+        .run(move |store| store.record_sync_state(inbox, &polled))
+        .await?;
+    let news = if news::announces("INBOX", first_poll, false) {
+        news
+    } else {
+        Vec::new()
+    };
+    Ok(Synced { counts, news })
 }
 
 /// Downloads the messages the store has not seen, then marks the deletions; returns the
@@ -93,7 +115,7 @@ async fn download_and_clean<C: Connector>(
     context: &ActorContext<C>,
     server: &PopServer,
     destinations: Destinations,
-) -> Result<(SyncCounts, Vec<String>), Error> {
+) -> Result<(SyncCounts, Vec<NewMailItem>, Vec<String>), Error> {
     let listing = session.uidl().await.map_err(uidl_error)?;
     let records = pop_records(context).await?;
     // Records of mail the server no longer has only block a reused UIDL (whose message would
@@ -106,14 +128,17 @@ async fn download_and_clean<C: Connector>(
         .collect();
     forget(context, gone).await?;
     let mut counts = SyncCounts::default();
+    let mut news = Vec::new();
     for (number, uidl) in &listing {
         if records.contains_key(uidl) {
             continue;
         }
         match session.retr(*number).await {
             Ok(raw) => {
-                if store_download(context, destinations.inbox, uidl, raw).await? {
+                if let Some(stored) = store_download(context, destinations.inbox, uidl, raw).await?
+                {
                     counts.new_messages += 1;
+                    news.push(stored);
                 }
             }
             // This message only (e.g. too broken for the server to send); the next poll tries
@@ -126,7 +151,7 @@ async fn download_and_clean<C: Connector>(
         }
     }
     let deleted = mark_deletions(session, context, server, destinations, &listing).await?;
-    Ok((counts, deleted))
+    Ok((counts, news, deleted))
 }
 
 /// Marks (`DELE`) the stored messages the options delete on the server; returns their UIDLs.
@@ -203,13 +228,14 @@ fn deletable(server: &PopServer, record: &PopRecord, trash: MailboxId, now: i64)
     (server.delete_when_deleted_locally && deleted_here) || expired
 }
 
-/// Stores a downloaded message in the Inbox with its UIDL; false if the UIDL was known.
+/// Stores a downloaded message in the Inbox with its UIDL; None if the UIDL was known, else
+/// the message's announcement (a download is always unread).
 async fn store_download<C: Connector>(
     context: &ActorContext<C>,
     inbox: MailboxId,
     uidl: &str,
     raw: Vec<u8>,
-) -> Result<bool, Error> {
+) -> Result<Option<NewMailItem>, Error> {
     let account = context.account.id.clone();
     let uidl = uidl.to_owned();
     context
@@ -223,7 +249,7 @@ async fn store_download<C: Connector>(
             };
             let stored =
                 store.insert_pop_message(&account, inbox, origin, &message.as_new_message())?;
-            Ok(stored.is_some())
+            Ok(stored.and_then(|id| news::item(id, &message.flags, &message.envelope)))
         })
         .await
 }

@@ -215,6 +215,20 @@ pub struct ComposeDraft {
     pub encrypt: bool,
 }
 
+/// A request to write a message with some fields filled in, e.g. from a `mailto:` link. Address
+/// fields are lists as typed, like those of [`ComposeDraft`]; the sending account is chosen by
+/// the UI.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComposeRequest {
+    pub to: String,
+    pub cc: String,
+    pub bcc: String,
+    pub subject: String,
+    pub body: String,
+    /// Message-ID answered, without angle brackets.
+    pub in_reply_to: Option<String>,
+}
+
 /// The message a reply or forward is based on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftOrigin {
@@ -232,6 +246,16 @@ pub struct SyncCounts {
     pub reset: bool,
 }
 
+/// One message of an [`EngineEvent::NewMail`]: what a notification may show. Never body text,
+/// and never anything decrypted: only the headers the index holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewMailItem {
+    /// [`MessageSummary::id`] of the message.
+    pub id: i64,
+    pub from: String,
+    pub subject: String,
+}
+
 /// Progress of the sync engine, broadcast to the UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -243,6 +267,14 @@ pub enum EngineEvent {
         account: String,
         mailbox: String,
         counts: SyncCounts,
+    },
+    /// Unread mail arrived in an INBOX since the last sync: by IDLE, polling or a POP3 poll.
+    /// Never sent for the first sync of a mailbox, a re-download after UIDVALIDITY changed,
+    /// other mailboxes (so not for sent mail or drafts) or messages already read.
+    NewMail {
+        account: String,
+        mailbox: String,
+        messages: Vec<NewMailItem>,
     },
     SyncFinished {
         account: String,

@@ -20,15 +20,17 @@ pub use crypto::{
 pub use dav::{AddedDavAccount, DavAccountSummary, ItemCounts, NewDavAccount};
 
 pub use mail::{
-    AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, DisplayMessage, DraftAttachment,
-    DraftOrigin, EngineEvent, FailedMail, MailboxSummary, MessageSummary, NewAccount, PopOptions,
-    ReplyKind, SyncCounts,
+    AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, ComposeRequest, DisplayMessage,
+    DraftAttachment, DraftOrigin, EngineEvent, FailedMail, MailboxSummary, MessageSummary,
+    NewAccount, NewMailItem, PopOptions, ReplyKind, SyncCounts,
 };
 
 /// Names of the events the backend sends to the UI.
 pub mod event {
     /// The backend finished starting up.
     pub const APP_READY: &str = "app-ready";
+    /// A `mailto:` link was opened: the UI fetches the queued requests (`take_compose_requests`).
+    pub const COMPOSE_REQUEST: &str = "compose-request";
     /// An [`EngineEvent`](crate::EngineEvent) of the sync engine.
     pub const ENGINE: &str = "engine";
     /// An account needs its password (payload: the account id): the keyring has none.

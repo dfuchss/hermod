@@ -77,6 +77,23 @@ impl<C: Connector> ActorContext<C> {
         let _ = self.events.send(event);
     }
 
+    /// Reports a mailbox sync: `MailboxSynced`, then `NewMail` if there is news.
+    fn announce(&self, mailbox: &str, synced: sync::Synced) {
+        let account = self.account_name();
+        self.emit(EngineEvent::MailboxSynced {
+            account: account.clone(),
+            mailbox: mailbox.to_owned(),
+            counts: synced.counts,
+        });
+        if !synced.news.is_empty() {
+            self.emit(EngineEvent::NewMail {
+                account,
+                mailbox: mailbox.to_owned(),
+                messages: synced.news,
+            });
+        }
+    }
+
     fn account_name(&self) -> String {
         self.account.id.to_string()
     }
@@ -190,12 +207,8 @@ impl<C: Connector> AccountActor<C> {
         // A transient SMTP failure leaves the mail queued for the next try; IMAP goes on.
         let _ = replay::send_outbox(context).await;
         if context.account.pop3().is_some() {
-            let counts = pop::poll(context).await?;
-            context.emit(EngineEvent::MailboxSynced {
-                account: context.account_name(),
-                mailbox: "INBOX".to_owned(),
-                counts,
-            });
+            let synced = pop::poll(context).await?;
+            context.announce("INBOX", synced);
             return Ok(());
         }
         let session = ensure_session(&mut self.session, context).await?;
@@ -212,14 +225,10 @@ impl<C: Connector> AccountActor<C> {
             if inbox_only && !mailbox.name.eq_ignore_ascii_case("INBOX") {
                 continue;
             }
-            let counts =
+            let synced =
                 sync::sync_mailbox(session, &context.store, &context.account.id, &mailbox).await?;
-            storage_shrunk |= counts.removed > 0 || counts.reset;
-            context.emit(EngineEvent::MailboxSynced {
-                account: context.account_name(),
-                mailbox: mailbox.name,
-                counts,
-            });
+            storage_shrunk |= synced.counts.removed > 0 || synced.counts.reset;
+            context.announce(&mailbox.name, synced);
         }
         if storage_shrunk {
             sync::collect_unreferenced_blobs(&context.store).await?;
