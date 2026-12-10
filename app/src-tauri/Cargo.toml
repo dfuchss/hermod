@@ -36,6 +36,9 @@ serde_json.workspace = true
 hermod-mime.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+xattr.workspace = true
+
 [dev-dependencies]
 hermod-engine = { workspace = true, features = ["fake"] }
 hermod-imap.workspace = true

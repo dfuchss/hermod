@@ -173,7 +173,11 @@ async fn save_as(app: &AppHandle, attachment: &Attachment) -> CommandResult<bool
     let path = local_path(path)?;
     let data = attachment.data.clone();
     blocking(move || {
-        std::fs::write(&path, data).map_err(|error| cannot_write(&path, &error))?;
+        let mut file = std::fs::File::create(&path).map_err(|error| cannot_write(&path, &error))?;
+        // A file system without extended attributes still takes the file.
+        #[cfg(target_os = "macos")]
+        let _ = quarantine(&file);
+        std::io::Write::write_all(&mut file, &data).map_err(|error| cannot_write(&path, &error))?;
         Ok(true)
     })
     .await
@@ -237,9 +241,10 @@ fn write_private(folder: &Path, name: &str, data: &[u8]) -> CommandResult<PathBu
         NEXT.fetch_add(1, Ordering::Relaxed)
     );
     let own = folder.join(unique);
-    // A leftover of an earlier run with the same number goes first.
+    // A leftover of an earlier run with the same number goes first; then the folder is made
+    // anew, never taken over (not even as a link to another folder).
     let _ = std::fs::remove_dir_all(&own);
-    private_folder(&own)?;
+    new_private_folder(&own)?;
     let path = own.join(name);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -248,8 +253,44 @@ fn write_private(folder: &Path, name: &str, data: &[u8]) -> CommandResult<PathBu
     let mut file = options
         .open(&path)
         .map_err(|error| cannot_write(&path, &error))?;
+    #[cfg(target_os = "macos")]
+    quarantine(&file).map_err(|error| cannot_write(&path, &error))?;
     std::io::Write::write_all(&mut file, data).map_err(|error| cannot_write(&path, &error))?;
     Ok(path)
+}
+
+/// Marks `file` as downloaded from the internet: macOS' quarantine attribute, so Gatekeeper
+/// checks what comes of it (an app unpacked from a saved archive, say) and Office opens it in
+/// protected view. Elsewhere there is no such mark.
+#[cfg(target_os = "macos")]
+fn quarantine(file: &std::fs::File) -> std::io::Result<()> {
+    use xattr::FileExt;
+    file.set_xattr(
+        "com.apple.quarantine",
+        quarantine_value(std::time::SystemTime::now()).as_bytes(),
+    )
+}
+
+/// The value of the quarantine attribute for a file Hermod got at `now`: the flags mail apps
+/// and browsers use (quarantined, from a download), the time in hexadecimal seconds and Hermod
+/// as the agent.
+#[cfg(any(test, target_os = "macos"))]
+fn quarantine_value(now: std::time::SystemTime) -> String {
+    let seconds = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    format!("0081;{seconds:08x};Hermod;")
+}
+
+/// Makes the folder `path`, readable by the user only; an error if anything is there already
+/// (a link to another folder above all).
+fn new_private_folder(path: &Path) -> CommandResult<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(path)
+        .map_err(|error| cannot_write(path, &error))
 }
 
 fn private_folder(path: &Path) -> CommandResult<()> {
@@ -287,6 +328,9 @@ fn write_new(folder: &Path, name: &str, data: &[u8]) -> CommandResult<PathBuf> {
             .open(&path)
         {
             Ok(mut file) => {
+                // A file system without extended attributes still takes the file.
+                #[cfg(target_os = "macos")]
+                let _ = quarantine(&file);
                 std::io::Write::write_all(&mut file, data)
                     .map_err(|error| cannot_write(&path, &error))?;
                 return Ok(path);
@@ -567,6 +611,12 @@ mod tests {
             assert_eq!(mode(&opened), 0o700);
         }
 
+        #[cfg(target_os = "macos")]
+        {
+            let mark = xattr::get(&first, "com.apple.quarantine").unwrap().unwrap();
+            assert!(mark.starts_with(b"0081;"), "{mark:?}");
+        }
+
         let saved = folder.path().join("saved");
         std::fs::create_dir(&saved).unwrap();
         let names: Vec<PathBuf> = (0..3)
@@ -577,5 +627,32 @@ mod tests {
             .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         assert_eq!(file_names, ["plan.pdf", "plan (2).pdf", "plan (3).pdf"]);
+        #[cfg(target_os = "macos")]
+        assert!(
+            xattr::get(&names[0], "com.apple.quarantine")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn the_quarantine_mark_names_hermod_and_the_time() {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(0x6578_9abc);
+        assert_eq!(quarantine_value(at), "0081;65789abc;Hermod;");
+    }
+
+    /// An opened file's folder is made anew: a link planted in its place is not followed.
+    #[cfg(unix)]
+    #[test]
+    fn a_planted_link_is_not_taken_as_the_folder() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let elsewhere = folder.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let planted = folder.path().join("own");
+        std::os::unix::fs::symlink(&elsewhere, &planted).unwrap();
+        assert!(new_private_folder(&planted).is_err());
+        let made = folder.path().join("made");
+        new_private_folder(&made).unwrap();
+        assert!(std::fs::metadata(&made).unwrap().is_dir());
     }
 }

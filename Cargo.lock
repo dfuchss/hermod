@@ -2596,6 +2596,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "xattr",
 ]
 
 [[package]]
