@@ -1,6 +1,7 @@
 //! Contacts accounts, their address books and recipient suggestions.
 
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// A configured contacts account (e.g. a Nextcloud `CardDAV` server).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,8 +21,8 @@ pub struct AddressBookSummary {
     pub contact_count: u64,
 }
 
-/// The add-contacts-account form of the UI.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The add-contacts-account form of the UI. `Debug` leaves the password out.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewContactsAccount {
     /// Short name of the account, e.g. `cloud`.
     pub id: String,
@@ -30,6 +31,18 @@ pub struct NewContactsAccount {
     pub username: String,
     /// For Nextcloud an app password.
     pub password: String,
+}
+
+impl fmt::Debug for NewContactsAccount {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("NewContactsAccount")
+            .field("id", &self.id)
+            .field("url", &self.url)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .finish()
+    }
 }
 
 /// Result of adding a contacts account.
@@ -68,4 +81,18 @@ pub struct RecipientSuggestion {
     pub name: Option<String>,
     pub email: String,
     pub source: SuggestionSource,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_password_of_the_form_is_not_printed() {
+        let form = NewContactsAccount {
+            password: "hunter2".to_owned(),
+            ..NewContactsAccount::default()
+        };
+        assert!(!format!("{form:?}").contains("hunter2"));
+    }
 }

@@ -39,8 +39,8 @@ impl Default for PopOptions {
     }
 }
 
-/// The add-account form of the UI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The add-account form of the UI. `Debug` leaves the password out.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewAccount {
     /// Short name of the account, e.g. `work`.
     pub id: String,
@@ -64,6 +64,26 @@ pub struct NewAccount {
     pub smtp_port: u16,
     /// STARTTLS (port 587) instead of TLS from the first byte (port 465).
     pub smtp_starttls: bool,
+}
+
+impl std::fmt::Debug for NewAccount {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("NewAccount")
+            .field("id", &self.id)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("starttls", &self.starttls)
+            .field("pop3", &self.pop3)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("email", &self.email)
+            .field("display_name", &self.display_name)
+            .field("smtp_host", &self.smtp_host)
+            .field("smtp_port", &self.smtp_port)
+            .field("smtp_starttls", &self.smtp_starttls)
+            .finish()
+    }
 }
 
 /// Result of adding an account.
