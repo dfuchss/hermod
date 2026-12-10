@@ -135,7 +135,7 @@ fn build(app: &AppHandle, label: &str) -> Result<(), Box<dyn std::error::Error>>
             let windows = handle.state::<ComposeWindows>();
             if windows.with(|registry| registry.close_via_page(&label)) {
                 api.prevent_close();
-                let _ = handle.emit_to(label.as_str(), event::COMPOSE_CLOSE, ());
+                let _ = handle.emit_to(label.as_str(), event::COMPOSE_CLOSE, label.as_str());
             }
         }
         WindowEvent::Destroyed => {

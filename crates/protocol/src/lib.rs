@@ -40,7 +40,8 @@ pub mod event {
     /// The backend finished starting up.
     pub const APP_READY: &str = "app-ready";
     /// To one compose window: the user closes it; the page saves the draft, then closes it
-    /// (`close_compose`).
+    /// (`close_compose`). The payload is the window's label: a page listening to any target
+    /// hears the event sent to every other window too, and must ignore those.
     pub const COMPOSE_CLOSE: &str = "compose-close";
     /// A draft was saved, discarded or taken over: the Drafts list loads again.
     pub const DRAFTS_CHANGED: &str = "drafts-changed";
