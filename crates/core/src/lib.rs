@@ -7,6 +7,11 @@ mod mail;
 #[cfg(feature = "test-roots")]
 pub mod test_roots;
 
+// The extra roots are for tests only: a build with optimizations and without debug assertions
+// (a release build) must never carry them, whatever pulled the feature in.
+#[cfg(all(feature = "test-roots", not(debug_assertions)))]
+compile_error!("the test-only feature `test-roots` must not be enabled in a release build");
+
 pub use mail::{Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
 
 use serde::{Deserialize, Serialize};

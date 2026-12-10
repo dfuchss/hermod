@@ -5,6 +5,13 @@
 //! The certificate check itself stays on: the server's certificate must still chain to a
 //! trusted root and name the host. Roots are only added by code in the same process, never
 //! from the environment or a file, and builds without the feature have none of this.
+//!
+//! Cargo unifies features over every package of one build, so `cargo build --workspace
+//! --all-features` (or anything selecting `hermod-testkit/it`) compiles this into the app and
+//! the CLI of that build too. Hence the guards: a release build with the feature does not
+//! compile (see `lib.rs`), `scripts/check.sh` asserts that neither `hermod` nor `hermod-cli`
+//! pulls it in on its own, and only `hermod-testkit` calls [`trust`]; with no roots added,
+//! [`client_config`] is exactly the platform verifier's.
 
 use rustls_platform_verifier::Verifier;
 use std::sync::{Arc, Mutex, PoisonError};

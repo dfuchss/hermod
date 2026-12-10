@@ -11,6 +11,19 @@ step() { printf '\n==> %s\n' "$*"; }
 step "rustfmt"
 cargo fmt --all --check
 
+# The test-only extra TLS roots (hermod-core feature `test-roots`, which the TLS crates' own
+# `test-roots` features turn on) must never reach the app or the CLI, not even through a
+# dev-dependency. Inverted on hermod-core, as the plain tree omits repeated feature nodes.
+# Offline: only the lock file is read.
+step "test-roots stays out of the app and the CLI"
+for package in hermod hermod-cli; do
+    tree=$(cargo tree --offline --target all -e features -i hermod-core -p "$package")
+    if grep -F 'test-roots' <<<"$tree"; then
+        echo "$package pulls in the test-only feature test-roots (see above)" >&2
+        exit 1
+    fi
+done
+
 # The app embeds app/ui/dist, so the UI is built before the app is compiled.
 step "trunk build"
 (cd app/ui && trunk build)
