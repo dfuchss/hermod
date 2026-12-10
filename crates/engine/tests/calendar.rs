@@ -359,3 +359,80 @@ async fn events_are_saved_and_deleted_only_while_the_server_has_the_stored_versi
     assert!(setup.dav.data(&stored.remote_id).is_some());
     assert_eq!(stored.uid.as_deref(), Some("new"));
 }
+
+/// The engine on `directory` with the DAV account's switches as given.
+fn open_with(
+    directory: &std::path::Path,
+    dav: &FakeDavServer,
+    contacts: bool,
+    calendars: bool,
+) -> Engine<FakeConnector> {
+    let mail = FakeServer::new(QRESYNC);
+    mail.set_dav_passwords(Arc::new(Password));
+    Engine::open(
+        directory,
+        Vec::new(),
+        FakeConnector(mail),
+        EngineSettings::default(),
+    )
+    .expect("open engine")
+    .with_dav_accounts(vec![DavAccountConfig {
+        id: cloud(),
+        url: dav.url(),
+        username: "ada".to_owned(),
+        contacts,
+        calendars,
+    }])
+    .expect("DAV accounts")
+}
+
+#[tokio::test]
+async fn switching_calendars_or_contacts_off_removes_what_they_stored() {
+    let directory = TempDir::new().expect("temp dir");
+    let dav = FakeDavServer::start("ada", "secret").await;
+    dav.put(
+        &dav.calendar("personal"),
+        "dentist.ics",
+        &single("dentist", "Dentist", 4, 20),
+    );
+    dav.put(
+        "/remote.php/dav/addressbooks/users/ada/contacts/",
+        "ann.vcf",
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ann\r\nFN:Ann Arbor\r\n\
+         EMAIL:ann@example.invalid\r\nEND:VCARD\r\n",
+    );
+    let suggested = async |engine: &Engine<FakeConnector>| {
+        engine
+            .search_contacts("arb", 20)
+            .await
+            .expect("search")
+            .len()
+    };
+    let (start, end) = (utc(3, 1, 0, 0), utc(5, 1, 0, 0));
+    let query = AgendaQuery {
+        start,
+        end,
+        local_start: start,
+        local_end: end,
+    };
+
+    let engine = open_with(directory.path(), &dav, true, true);
+    engine.sync_dav(&cloud()).await.expect("sync");
+    assert_eq!(engine.agenda(query).await.expect("agenda").len(), 1);
+    assert_eq!(suggested(&engine).await, 1);
+    engine.shutdown().await;
+    drop(engine);
+
+    let engine = open_with(directory.path(), &dav, true, false);
+    assert_eq!(engine.agenda(query).await.expect("agenda"), Vec::new());
+    assert_eq!(engine.calendars().await.expect("calendars"), Vec::new());
+    assert_eq!(suggested(&engine).await, 1, "the contacts stay");
+    engine.shutdown().await;
+    drop(engine);
+
+    let engine = open_with(directory.path(), &dav, false, false);
+    assert_eq!(suggested(&engine).await, 0);
+    let accounts = engine.dav_accounts().await.expect("accounts");
+    assert!(accounts[0].address_books.is_empty() && accounts[0].calendars.is_empty());
+    engine.shutdown().await;
+}

@@ -8,12 +8,13 @@ use crate::engine::Engine;
 use crate::error::Error;
 use hermod_core::AccountId;
 use hermod_protocol::{AddressBookSummary, DavAccountSummary};
-use hermod_store::StoredAddressBook;
+use hermod_store::{Store, StoredAddressBook};
 use std::sync::{Arc, PoisonError};
 use tokio::sync::{mpsc, oneshot};
 
 impl<C: Connector> Engine<C> {
-    /// Adds the DAV accounts of the accounts file; call once after [`Engine::open`].
+    /// Adds the DAV accounts of the accounts file; call once after [`Engine::open`]. The
+    /// address books or calendars of an account whose switch is off are removed from the store.
     pub fn with_dav_accounts(self, accounts: Vec<DavAccountConfig>) -> Result<Self, Error> {
         for account in accounts {
             // Ids are unique among mail and DAV accounts (one keyring entry each), also in a
@@ -21,8 +22,7 @@ impl<C: Connector> Engine<C> {
             if self.account(&account.id).is_ok() || self.dav_account(&account.id).is_ok() {
                 return Err(Error::DuplicateAccount(account.id.to_string()));
             }
-            self.store
-                .run_now(|store| store.upsert_account(&account.id))?;
+            self.store.run_now(|store| register(store, &account))?;
             self.dav_accounts
                 .write()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -36,9 +36,9 @@ impl<C: Connector> Engine<C> {
         if self.account(&account.id).is_ok() || self.dav_account(&account.id).is_ok() {
             return Err(Error::DuplicateAccount(account.id.to_string()));
         }
-        let id = account.id.clone();
+        let registered = account.clone();
         self.store
-            .run(move |store| store.upsert_account(&id))
+            .run(move |store| register(store, &registered))
             .await?;
         let mut accounts = self
             .dav_accounts
@@ -145,6 +145,19 @@ impl<C: Connector> Engine<C> {
         });
         Ok(actor.commands.clone())
     }
+}
+
+/// Stores the DAV account and removes what it no longer syncs: its address books with their
+/// contacts if contacts are switched off, its calendars with their events if calendars are.
+fn register(store: &mut Store, account: &DavAccountConfig) -> Result<(), hermod_store::Error> {
+    store.upsert_account(&account.id)?;
+    if !account.contacts {
+        store.remove_address_books_except(&account.id, &[])?;
+    }
+    if !account.calendars {
+        store.remove_calendars_except(&account.id, &[])?;
+    }
+    Ok(())
 }
 
 fn address_book_summary(book: StoredAddressBook) -> AddressBookSummary {
