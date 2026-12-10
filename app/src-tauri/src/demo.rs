@@ -11,7 +11,9 @@
 //!   server refused), the `OpenPGP` states `signed`, `unverified`, `tampered`, `encrypted`,
 //!   `locked` (decrypted on request; the passphrase is `hermod-demo`), or the encrypted draft
 //!   `compose-encrypted` and its `key-changed` dialog, the agenda `calendar` (or its `week`),
-//!   or the `invitation` card. Signed and encrypted demo mail is made
+//!   or the `invitation` card, `bulk` (three messages selected), `undo` (the first message
+//!   archived, with its Undo toast) or `shortcuts` (the shortcut overlay). Signed and encrypted
+//!   demo mail is made
 //!   with real gpg in a throwaway home (see `demo_pgp`).
 //! - `HERMOD_DEMO_THEME`: `light` (default) or `dark`.
 //! - `HERMOD_DEMO_WINDOW_POSITION`: `x,y` of the window (logical pixels); its size is

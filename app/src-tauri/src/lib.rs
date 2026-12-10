@@ -18,6 +18,7 @@ mod mailto;
 mod notify;
 mod passwords;
 mod state;
+mod triage;
 mod window;
 
 use state::AppState;
@@ -55,9 +56,16 @@ pub fn run() {
             commands::check_message_authentication,
             commands::decrypt_message,
             commands::search,
-            commands::set_flag,
-            commands::move_message,
-            commands::delete_message,
+            commands::set_flags,
+            commands::move_messages,
+            commands::delete_messages,
+            commands::archive_messages,
+            commands::junk_messages,
+            commands::undo_action,
+            commands::undo_send,
+            commands::undo_seconds,
+            commands::list_message_ids,
+            commands::pending_changes,
             commands::reply_draft,
             commands::send_message,
             commands::failed_mail,

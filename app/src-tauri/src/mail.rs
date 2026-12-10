@@ -201,37 +201,6 @@ pub(crate) async fn import_recipient_key<C: Connector>(
         .map_err(|error| error.to_string())
 }
 
-/// Sets (`set`) or clears a flag such as `\\Seen`; the server follows when online.
-pub(crate) async fn set_flag<C: Connector>(
-    engine: &Engine<C>,
-    id: i64,
-    flag: &str,
-    set: bool,
-) -> CommandResult<()> {
-    engine
-        .set_flag(MessageId(id), flag, set)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-pub(crate) async fn move_message<C: Connector>(
-    engine: &Engine<C>,
-    id: i64,
-    mailbox: i64,
-) -> CommandResult<()> {
-    engine
-        .move_message(MessageId(id), MailboxId(mailbox))
-        .await
-        .map_err(|error| error.to_string())
-}
-
-pub(crate) async fn delete_message<C: Connector>(engine: &Engine<C>, id: i64) -> CommandResult<()> {
-    engine
-        .delete_message(MessageId(id))
-        .await
-        .map_err(|error| error.to_string())
-}
-
 /// The compose window's fields for answering or forwarding the message. It starts signed and
 /// encrypted as the account does by default, and encrypted in any case if the message was.
 pub(crate) async fn reply_draft<C: Connector>(
@@ -322,15 +291,22 @@ pub(crate) async fn failed_mail_draft<C: Connector>(
     engine: &Engine<C>,
     id: i64,
 ) -> CommandResult<ComposeDraft> {
+    let draft = engine
+        .failed_mail_draft(id)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(compose_draft_of(draft, Some(id)))
+}
+
+/// The compose window's fields of mail taken back from the outbox; `replaces_failed` names
+/// the refused mail it is an edit of.
+pub(crate) fn compose_draft_of(failed: FailedDraft, replaces_failed: Option<i64>) -> ComposeDraft {
     let FailedDraft {
         account,
         draft,
         options,
-    } = engine
-        .failed_mail_draft(id)
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(ComposeDraft {
+    } = failed;
+    ComposeDraft {
         account: account.to_string(),
         to: format_mailboxes(&draft.to),
         cc: format_mailboxes(&draft.cc),
@@ -357,11 +333,11 @@ pub(crate) async fn failed_mail_draft<C: Connector>(
                 hermod_mime::ReplyKind::Forward => ReplyKind::Forward,
             },
         }),
-        replaces_failed: Some(id),
+        replaces_failed,
         scheme: options.protection.scheme,
         sign: options.protection.sign,
         encrypt: options.protection.encrypt,
-    })
+    }
 }
 
 fn mime_reply_kind(kind: ReplyKind) -> hermod_mime::ReplyKind {
@@ -372,12 +348,12 @@ fn mime_reply_kind(kind: ReplyKind) -> hermod_mime::ReplyKind {
     }
 }
 
-/// Queues the message for sending (it goes out at once when online); a reply or forward marks
-/// its original once sent.
+/// Queues the message for sending (it goes out at once when online, after the undo window); a
+/// reply or forward marks its original once sent. Returns the action for `undo_send`.
 pub(crate) async fn send<C: Connector>(
     engine: &Engine<C>,
     compose: ComposeDraft,
-) -> CommandResult<()> {
+) -> CommandResult<i64> {
     let account = account_id(&compose.account)?;
     let original = compose
         .original
@@ -399,7 +375,8 @@ pub(crate) async fn send<C: Connector>(
         }
         None => engine.send(&account, draft_of(compose), options).await,
     };
-    sent.map(drop).map_err(|error| error.to_string())
+    sent.map(|action| action.0)
+        .map_err(|error| error.to_string())
 }
 
 fn draft_of(compose: ComposeDraft) -> Draft {
@@ -684,7 +661,10 @@ mod tests {
             .into_iter()
             .map(|mailbox| mailbox.name)
             .collect();
-        assert_eq!(names, ["Archive", "Drafts", "INBOX", "Sent", "Trash"]);
+        assert_eq!(
+            names,
+            ["Archive", "Drafts", "INBOX", "Junk", "Sent", "Trash"]
+        );
     }
 
     /// The stored id of the work account's INBOX.
@@ -856,7 +836,9 @@ mod tests {
             .unwrap()[0]
             .id;
 
-        set_flag(&setup.engine, id, "\\Seen", true).await.unwrap();
+        crate::triage::set_flags(&setup.engine, &[id], "\\Seen", true)
+            .await
+            .unwrap();
         assert_eq!(message(&setup.engine, id).await.unwrap().flags, ["\\Seen"]);
 
         let mut draft = reply_draft(&setup.engine, id, ReplyKind::Reply)
@@ -878,7 +860,9 @@ mod tests {
             ["\\Answered", "\\Seen"]
         );
 
-        delete_message(&setup.engine, id).await.unwrap();
+        crate::triage::delete_messages(&setup.engine, &[id])
+            .await
+            .unwrap();
         assert_eq!(
             messages(&setup.engine, work_inbox(&setup.engine).await, page)
                 .await

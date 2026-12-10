@@ -542,7 +542,7 @@ async fn local_archive_junk_and_delete_can_be_undone_in_the_window() {
     assert_eq!(subjects(&engine, "Archive").await, ["archive"]);
     assert_eq!(subjects(&engine, "Junk").await, ["junk"]);
     assert_eq!(subjects(&engine, "Trash").await, ["trash"]);
-    assert!(subjects(&engine, "INBOX").await.is_empty());
+    assert_eq!(subjects(&engine, "INBOX").await, Vec::<String>::new());
 
     for action in [archived, junked, trashed] {
         engine.undo(action).await.unwrap();

@@ -8,6 +8,7 @@
 
 use crate::mail::{self, CommandResult, Page, account_id};
 use crate::state::AppState;
+use crate::triage;
 use hermod_engine::{CalendarId, MessageId};
 use hermod_protocol::{
     AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery, AppInfo,
@@ -233,43 +234,113 @@ pub(crate) async fn decrypt_message(
     mail::decrypt_message(&state.engine, id).await
 }
 
-/// Sets (`set`) or clears a flag such as `\\Seen` at once; the server follows when online.
+/// Sets (`set`) or clears a flag such as `\\Seen` on the messages at once; the server
+/// follows when online. Returns the action (a flag change is undone by setting it back).
 #[tauri::command]
-pub(crate) async fn set_flag(
+pub(crate) async fn set_flags(
     app: AppHandle,
     state: State<'_, AppState>,
-    id: i64,
+    ids: Vec<i64>,
     flag: String,
     set: bool,
-) -> CommandResult<()> {
-    let result = mail::set_flag(&state.engine, id, &flag, set).await;
+) -> CommandResult<i64> {
+    let result = triage::set_flags(&state.engine, &ids, &flag, set).await;
     crate::badge::refresh_later(&app);
     result
 }
 
-/// Moves a message to another mailbox (server name) of its account.
+/// Moves messages to another mailbox of their account as one action, held for the undo window.
 #[tauri::command]
-pub(crate) async fn move_message(
+pub(crate) async fn move_messages(
     app: AppHandle,
     state: State<'_, AppState>,
-    id: i64,
+    ids: Vec<i64>,
     mailbox: i64,
-) -> CommandResult<()> {
-    let result = mail::move_message(&state.engine, id, mailbox).await;
+) -> CommandResult<i64> {
+    let result = triage::move_messages(&state.engine, &ids, mailbox).await;
     crate::badge::refresh_later(&app);
     result
 }
 
-/// Moves a message to Trash (or deletes it there for good).
+/// Moves messages to Trash (or deletes those in there for good) as one action, held for the
+/// undo window.
 #[tauri::command]
-pub(crate) async fn delete_message(
+pub(crate) async fn delete_messages(
     app: AppHandle,
     state: State<'_, AppState>,
-    id: i64,
-) -> CommandResult<()> {
-    let result = mail::delete_message(&state.engine, id).await;
+    ids: Vec<i64>,
+) -> CommandResult<i64> {
+    let result = triage::delete_messages(&state.engine, &ids).await;
     crate::badge::refresh_later(&app);
     result
+}
+
+/// Moves messages to the Archive mailbox of their account as one action.
+#[tauri::command]
+pub(crate) async fn archive_messages(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<i64>,
+) -> CommandResult<i64> {
+    let result = triage::archive_messages(&state.engine, &ids).await;
+    crate::badge::refresh_later(&app);
+    result
+}
+
+/// Moves messages to the Junk mailbox of their account as one action.
+#[tauri::command]
+pub(crate) async fn junk_messages(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<i64>,
+) -> CommandResult<i64> {
+    let result = triage::junk_messages(&state.engine, &ids).await;
+    crate::badge::refresh_later(&app);
+    result
+}
+
+/// Takes back a move, delete, archive or junk action while the undo window holds it.
+#[tauri::command]
+pub(crate) async fn undo_action(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    action: i64,
+) -> CommandResult<()> {
+    let result = triage::undo(&state.engine, action).await;
+    crate::badge::refresh_later(&app);
+    result
+}
+
+/// Takes sent mail back while the undo window holds it; returns it as the compose fields.
+#[tauri::command]
+pub(crate) async fn undo_send(
+    state: State<'_, AppState>,
+    action: i64,
+) -> CommandResult<ComposeDraft> {
+    triage::undo_send(&state.engine, action).await
+}
+
+/// How long changes and sent mail can be undone, in seconds (0: not at all).
+#[tauri::command]
+pub(crate) fn undo_seconds(state: State<'_, AppState>) -> u64 {
+    state.undo_window.as_secs()
+}
+
+/// Every message id of a mailbox, to select them all.
+#[tauri::command]
+pub(crate) async fn list_message_ids(
+    state: State<'_, AppState>,
+    mailbox: i64,
+) -> CommandResult<Vec<i64>> {
+    triage::message_ids(&state.engine, mailbox).await
+}
+
+/// Local changes and outgoing mail waiting for the server, by account.
+#[tauri::command]
+pub(crate) async fn pending_changes(
+    state: State<'_, AppState>,
+) -> CommandResult<std::collections::BTreeMap<String, usize>> {
+    triage::pending_changes(&state.engine).await
 }
 
 /// The compose window's fields for a reply, reply to all or forward.
@@ -282,12 +353,13 @@ pub(crate) async fn reply_draft(
     mail::reply_draft(&state.engine, id, kind).await
 }
 
-/// Queues a message for sending; it goes out at once when online, later otherwise.
+/// Queues a message for sending; it goes out when online, after the undo window. Returns the
+/// action for `undo_send`.
 #[tauri::command]
 pub(crate) async fn send_message(
     state: State<'_, AppState>,
     draft: ComposeDraft,
-) -> CommandResult<()> {
+) -> CommandResult<i64> {
     mail::send(&state.engine, draft).await
 }
 
