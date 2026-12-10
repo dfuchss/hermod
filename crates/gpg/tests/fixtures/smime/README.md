@@ -22,8 +22,8 @@ read fingerprints from the files, never hard-code them).
 | `openssl-enveloped.eml` | `enveloped-data` (AES-256-CBC) for the owner, made by OpenSSL |
 | `openssl-authenveloped.eml` | `authEnveloped-data` (AES-256-GCM) for the owner, made by OpenSSL |
 
-`generate-crl.sh` makes a second, separate test PKI for revocation checks (rerunning it
-replaces only these files):
+`generate-second.sh` makes a second, separate test PKI for revocation checks and for
+certificates with their address in the subject only (rerunning it replaces only these files):
 
 | File | What it is |
 |---|---|
@@ -31,6 +31,8 @@ replaces only these files):
 | `crl-alice.pem` | alice@example.invalid, issued by the CRL CA, with the CRL distribution point `http://crl.example.invalid/hermod-test.crl` (never fetched: the tests load the CRLs into dirmngr's cache and turn its HTTP and LDAP off) |
 | `crl-good.der`, `crl-revoked.der` | the CA's CRL without revocations, and one that revokes `crl-alice.pem`; both valid until 2056 |
 | `crl-alice.txt`, `crl-alice.p7s` | a MIME entity and its detached DER signature by `crl-alice.pem` |
+| `cn-only.pem`, `cn-only.eml` | a certificate with `CN=alice@example.invalid` and no subjectAltName, and mail from alice signed with it (no address: a CN is a name) |
+| `dn-email.pem`, `dn-email.eml` | a certificate with `emailAddress=alice@example.invalid` in the subject and no subjectAltName, and mail from alice signed with it (an address, RFC 8550) |
 
 All certificates but `expired.pem` are valid from 2026-01-01 to 2056-01-01. The private keys of
-the CAs and of every certificate except the owner's exist only while `generate.sh` (or `generate-crl.sh`) runs.
+the CAs and of every certificate except the owner's exist only while `generate.sh` (or `generate-second.sh`) runs.

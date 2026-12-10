@@ -589,6 +589,50 @@ async fn a_certificate_of_an_untrusted_ca_is_no_recipient() {
     assert_eq!(setup.state_of(ALICE).await, RecipientKeyState::Missing);
 }
 
+impl Home {
+    /// Trusts the second test CA (of the certificates with an address in the subject only).
+    async fn trust_second_ca(&self) {
+        let root = self.import("crl-root.pem").await;
+        let trustlist =
+            std::fs::read_to_string(self.path().join("trustlist.txt")).expect("trustlist");
+        std::fs::write(
+            self.path().join("trustlist.txt"),
+            format!("{trustlist}{root} S\n"),
+        )
+        .expect("trustlist");
+    }
+}
+
+#[tokio::test]
+async fn an_address_in_the_common_name_is_not_the_signers_address() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup.home.trust_second_ca().await;
+    let verdict = |shown: DisplayMessage| shown.security.signature.expect("signature");
+
+    let common_name = verdict(setup.receive(&fixture("cn-only.eml")).await);
+    assert_eq!(
+        common_name.level,
+        SignatureLevel::Warning,
+        "{}",
+        common_name.reason
+    );
+    assert!(
+        common_name.reason.contains("sender"),
+        "{}",
+        common_name.reason
+    );
+    // RFC 8550: the emailAddress attribute of the subject is an address of the certificate.
+    let email_attribute = verdict(setup.receive(&fixture("dn-email.eml")).await);
+    assert_eq!(
+        email_attribute.level,
+        SignatureLevel::Verified,
+        "{}",
+        email_attribute.reason
+    );
+}
+
 /// A gpg home with one `OpenPGP` key for `address` (no passphrase); stopped on drop.
 struct GpgHome {
     gpg: PathBuf,
