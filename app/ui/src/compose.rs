@@ -773,6 +773,19 @@ fn DiscardConfirmation(
     }
 }
 
+/// What sending an answer or forward of encrypted mail unencrypted reveals: its quoted text
+/// and subject, and the attachments the draft carries (a forward's are the original's).
+pub(crate) fn unencrypted_answer_warning(has_attachments: bool) -> &'static str {
+    if has_attachments {
+        "The message you answer or forward was encrypted. Sent without encryption, its quoted \
+         text, subject and attachments travel readable for anyone on the way. The draft stays \
+         encrypted."
+    } else {
+        "The message you answer or forward was encrypted. Sent without encryption, its quoted \
+         text and subject travel readable for anyone on the way. The draft stays encrypted."
+    }
+}
+
 /// A reply to encrypted mail quotes its plaintext: sending it unencrypted reveals it.
 #[component]
 fn UnencryptedAnswerWarning(form: Form) -> impl IntoView {
@@ -782,9 +795,9 @@ fn UnencryptedAnswerWarning(form: Form) -> impl IntoView {
             <div class="compose-banner warning" role="alert">
                 <Icon icon=icondata::LuLockOpen />
                 <span class="compose-banner-text">
-                    "The message you answer was encrypted. Sent without encryption, its quoted "
-                    "text and subject travel readable for anyone on the way. The draft stays "
-                    "encrypted."
+                    {move || unencrypted_answer_warning(
+                        form.attachments.with(|attached| !attached.is_empty()),
+                    )}
                 </span>
                 <button
                     type="button"
@@ -964,6 +977,13 @@ mod tests {
     }
 
     /// Discard asks before anything typed or saved is lost; an empty new message just goes.
+    #[test]
+    fn the_unencrypted_answer_warning_names_the_attachments_it_carries() {
+        assert!(unencrypted_answer_warning(true).contains("attachments"));
+        assert!(!unencrypted_answer_warning(false).contains("attachments"));
+        assert!(unencrypted_answer_warning(false).contains("quoted text and subject"));
+    }
+
     #[test]
     fn discard_asks_when_something_would_be_lost() {
         assert!(discard_asks(Some(4), false));
