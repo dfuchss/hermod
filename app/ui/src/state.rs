@@ -260,8 +260,11 @@ impl Ui {
     }
 
     /// Reloads what is visible after engine events were lost: accounts, failed mail, calendars
-    /// and the mailboxes, and the open mailbox's message list.
+    /// and the mailboxes, and the open mailbox's message list. A running sync's status line is
+    /// dropped, as its end may have been lost. [`Self::load_mailboxes`] checks the open mailbox
+    /// after loading, so an account switch meanwhile is kept.
     pub(crate) async fn resync(self) {
+        self.sync.update(status::forget_running);
         self.load_accounts().await;
         if let Some(open) = self.mailbox.get_untracked() {
             self.load_mailboxes(&open.account, true).await;

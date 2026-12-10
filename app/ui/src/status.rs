@@ -105,6 +105,12 @@ pub(crate) fn apply(status: &mut SyncStatus, event: &EngineEvent) {
     }
 }
 
+/// Forgets the running syncs after engine events were lost: their tally is incomplete and the
+/// event ending them may be among the lost ones. The next event of the account shows it again.
+pub(crate) fn forget_running(status: &mut SyncStatus) {
+    status.retain(|_, account| !matches!(account, AccountStatus::Syncing(_)));
+}
+
 fn describe_tally(changes: Tally) -> String {
     let parts: Vec<String> = [
         (changes.new_messages, "new"),
@@ -211,5 +217,19 @@ mod tests {
             text(&status),
             ["home: connection refused", "work: syncing… (1 new)"]
         );
+    }
+
+    #[test]
+    fn lost_events_forget_the_running_syncs() {
+        let mut status = SyncStatus::new();
+        apply(&mut status, &synced(1, 0));
+        apply(
+            &mut status,
+            &EngineEvent::SyncFinished {
+                account: "home".to_owned(),
+            },
+        );
+        forget_running(&mut status);
+        assert_eq!(text(&status), ["home: synced (no changes)"]);
     }
 }
