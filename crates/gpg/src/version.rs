@@ -1,24 +1,61 @@
 //! The minimum `GnuPG` version Hermod works with: 2.4 (current Debian stable). Older versions
 //! are refused with a clear error instead of being worked around option by option.
 
+use std::io::Read;
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::GpgError;
 
 /// The oldest `GnuPG` Hermod accepts, as (major, minor).
 const MINIMUM: (u32, u32) = (2, 4);
 const MINIMUM_TEXT: &str = "2.4";
+/// How long `--version` may take, and how much of its output is read.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_VERSION_BYTES: u64 = 64 * 1024;
 
 /// Asks `program` (gpg, gpgsm) for its version once and refuses anything older than 2.4 (or
 /// an answer without a version).
 pub(crate) fn require_supported_version(program: &Path) -> Result<(), GpgError> {
-    let output = std::process::Command::new(program)
+    check_version(&version_output(program, VERSION_TIMEOUT)?)
+}
+
+/// What `program --version` prints (at most [`MAX_VERSION_BYTES`]); the program is killed if it
+/// takes longer than `limit`.
+fn version_output(program: &Path, limit: Duration) -> Result<String, GpgError> {
+    let mut child = Command::new(program)
         .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .map_err(|error| GpgError::Launch(format!("{}: {error}", program.display())))?;
-    check_version(&String::from_utf8_lossy(&output.stdout))
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| GpgError::Launch("missing pipe".to_owned()))?;
+    let reader = std::thread::spawn(move || {
+        let mut output = Vec::new();
+        let _ = stdout.take(MAX_VERSION_BYTES).read_to_end(&mut output);
+        output
+    });
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(GpgError::TimedOut);
+            }
+        }
+    }
+    let output = reader
+        .join()
+        .map_err(|_| GpgError::Launch("reading the version failed".to_owned()))?;
+    Ok(String::from_utf8_lossy(&output).into_owned())
 }
 
 fn check_version(output: &str) -> Result<(), GpgError> {
@@ -67,6 +104,26 @@ mod tests {
         assert_eq!(parse_version("gpgsm (GnuPG) 2.5"), Some((2, 5, 0)));
         assert_eq!(parse_version(""), None);
         assert_eq!(parse_version("no version here"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_hangs_on_version_times_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::TempDir::new().unwrap();
+        let program = directory.path().join("gpgsm");
+        std::fs::write(&program, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let started = Instant::now();
+        assert_eq!(
+            version_output(&program, Duration::from_millis(200)),
+            Err(GpgError::TimedOut)
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        std::fs::write(&program, "#!/bin/sh\necho 'gpgsm (GnuPG) 2.4.7'\n").unwrap();
+        let output = version_output(&program, VERSION_TIMEOUT).unwrap();
+        assert!(check_version(&output).is_ok());
     }
 
     #[test]
