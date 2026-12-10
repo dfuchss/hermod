@@ -82,10 +82,13 @@ impl UserSettings {
 
 impl<C: Connector> Engine<C> {
     /// Takes the sender identities of the accounts (`[[identity]]` of the accounts file);
-    /// entries of accounts the engine does not have are dropped.
+    /// entries of accounts the engine does not have, or with a name or address that is unfit
+    /// for a header (edited by hand), are dropped.
     #[must_use]
     pub fn with_identities(self, mut identities: Vec<IdentityConfig>) -> Self {
-        identities.retain(|identity| self.account(&identity.account).is_ok());
+        identities.retain(|identity| {
+            self.account(&identity.account).is_ok() && check_header_fields(identity).is_ok()
+        });
         self.user_settings().identities = identities;
         self
     }
@@ -368,27 +371,49 @@ fn identity_entries(
     identities
         .into_iter()
         .map(|identity| {
-            let email = identity.email.trim().to_owned();
-            let parsed = hermod_mime::parse_mailboxes(&email);
-            if parsed.len() != 1 || parsed[0].email != email {
-                return Err(Error::InvalidSettings(format!(
-                    "“{email}” is not an email address"
-                )));
-            }
             let text = |value: Option<String>| {
                 value
                     .map(|value| value.trim_end().to_owned())
                     .filter(|value| !value.trim().is_empty())
             };
-            Ok(IdentityConfig {
+            let entry = IdentityConfig {
                 account: account.clone(),
                 name: text(identity.name).map(|name| name.trim().to_owned()),
-                email,
+                email: identity.email.trim().to_owned(),
                 signature: text(identity.signature),
                 default: identity.default,
-            })
+            };
+            check_header_fields(&entry)?;
+            Ok(entry)
         })
         .collect()
+}
+
+/// Fails unless the name and address can go into a From header as they are: the address is
+/// one plain address, and neither holds a line break or another control character (which could
+/// add header fields).
+fn check_header_fields(identity: &IdentityConfig) -> Result<(), Error> {
+    let email = &identity.email;
+    let parsed = hermod_mime::parse_mailboxes(email);
+    if email.chars().any(|c| c.is_control() || c.is_whitespace())
+        || parsed.len() != 1
+        || &parsed[0].email != email
+    {
+        return Err(Error::InvalidSettings(format!(
+            "“{}” is not an email address",
+            email.escape_debug()
+        )));
+    }
+    if identity
+        .name
+        .as_deref()
+        .is_some_and(|name| name.chars().any(char::is_control))
+    {
+        return Err(Error::InvalidSettings(
+            "a name cannot contain line breaks or control characters".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// The identity whose address is one of `addresses` (case-insensitive), else the default.
@@ -483,5 +508,29 @@ mod tests {
         .unwrap();
         assert_eq!(entries[0].email, "a@example.org");
         assert_eq!(entries[0].signature, None);
+    }
+
+    #[test]
+    fn names_and_addresses_cannot_add_header_fields() {
+        let account = AccountId::new("work").unwrap();
+        let named = |name: &str| Identity {
+            name: Some(name.to_owned()),
+            ..identity("a@example.org", None, false)
+        };
+        for bad in [
+            named("Eve\r\nBcc: victim@example.org"),
+            named("Eve\nX-Evil: 1"),
+            named("Eve\0"),
+            identity("a@example.org\r\nBcc: victim@example.org", None, false),
+            identity("a@example.org, b@example.org", None, false),
+            identity("Eve <a@example.org>", None, false),
+            identity("a@exam\u{7}ple.org", None, false),
+        ] {
+            assert!(
+                identity_entries(&account, vec![bad.clone()]).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert!(identity_entries(&account, vec![named("Ada \"The Countess\" L.")]).is_ok());
     }
 }
