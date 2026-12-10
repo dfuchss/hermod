@@ -26,6 +26,7 @@ mod local;
 mod migrations;
 mod outbox;
 mod pins;
+mod preferences;
 mod queue;
 mod search;
 
@@ -42,6 +43,7 @@ pub use local::{PopOrigin, PopRecord};
 pub use outbox::{
     DurableBlob, NewOutgoing, OutboxState, OutgoingEntry, ServerCopy, StoredDraft, TakenOutgoing,
 };
+pub use preferences::HtmlScope;
 pub use queue::{Batch, NewOperation, NextOperation, QueuedOperation};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::{HashMap, HashSet};

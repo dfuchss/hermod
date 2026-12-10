@@ -341,3 +341,10 @@ CREATE TRIGGER messages_leave_authentication AFTER DELETE ON messages
 WHEN NOT EXISTS (SELECT 1 FROM messages WHERE blob_hash = old.blob_hash) BEGIN
     DELETE FROM message_authentication WHERE blob_hash = old.blob_hash;
 END;
+
+-- Whether the reader opens a sender's mail as (sanitised) HTML instead of text: per address
+-- (lowercase), per domain ('@' and the lowercase domain) or for all mail ('*').
+CREATE TABLE html_preferences (
+    sender TEXT PRIMARY KEY NOT NULL,
+    show_html INTEGER NOT NULL CHECK (show_html IN (0, 1))
+) STRICT, WITHOUT ROWID;
