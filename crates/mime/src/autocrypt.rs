@@ -54,7 +54,7 @@ pub fn parse_autocrypt_header(value: &str) -> Option<AutocryptHeader> {
         }
     }
     let address = address
-        .map(|address| canonical_address(&address))
+        .and_then(|address| canonical_address(&address))
         .filter(|address| is_address(address))?;
     Some(AutocryptHeader {
         address,
@@ -65,16 +65,12 @@ pub fn parse_autocrypt_header(value: &str) -> Option<AutocryptHeader> {
 
 /// `address` as Autocrypt compares and keeps it: trimmed, lowercase, its domain as IDNA
 /// A-labels (`bücher.example` is `xn--bcher-kva.example`), so `From` and `addr` match however
-/// either spells it.
-pub fn canonical_address(address: &str) -> String {
-    let address = address.trim();
-    match address.rsplit_once('@') {
-        Some((local, domain)) => {
-            let domain = idna::domain_to_ascii(domain).unwrap_or_else(|_| domain.to_lowercase());
-            format!("{}@{domain}", local.to_lowercase())
-        }
-        None => address.to_lowercase(),
-    }
+/// either spells it. `None` without a domain or with one that is no valid IDN: such an address
+/// matches nothing, not even itself.
+pub fn canonical_address(address: &str) -> Option<String> {
+    let (local, domain) = address.trim().rsplit_once('@')?;
+    let domain = idna::domain_to_ascii(domain).ok()?;
+    Some(format!("{}@{domain}", local.to_lowercase()))
 }
 
 fn decode_keydata(value: &str) -> Option<Vec<u8>> {
@@ -104,7 +100,7 @@ pub fn autocrypt_sighting(raw: &[u8]) -> Option<AutocryptSighting> {
     let [sender] = senders.as_slice() else {
         return None;
     };
-    let sender = canonical_address(sender);
+    let sender = canonical_address(sender)?;
     if sender.is_empty() || is_bulk(&message) {
         return None;
     }
@@ -134,7 +130,7 @@ pub fn autocrypt_gossip(payload: &[u8], recipients: &[String]) -> Vec<AutocryptH
     {
         let recipient = recipients
             .iter()
-            .any(|recipient| canonical_address(recipient) == header.address);
+            .any(|recipient| canonical_address(recipient).as_ref() == Some(&header.address));
         if recipient && !found.iter().any(|known| known.address == header.address) {
             found.push(header);
         }
@@ -278,6 +274,24 @@ mod tests {
             &["Carol@b\u{fc}cher.example".to_owned()],
         );
         assert_eq!(gossip.len(), 1);
+    }
+
+    #[test]
+    fn a_malformed_domain_matches_nothing() {
+        // Bad punycode: no canonical form, so not even the same spelling matches.
+        assert_eq!(canonical_address("bob@xn--a.example"), None);
+        let raw = format!(
+            "From: <bob@xn--a.example>\r\nAutocrypt: addr=bob@xn--a.example; keydata={KEY}\r\n\r\nbody\r\n"
+        );
+        assert_eq!(autocrypt_sighting(raw.as_bytes()), None);
+        assert_eq!(
+            parse_autocrypt_header(&format!("addr=bob@xn--a.example; keydata={KEY}")),
+            None
+        );
+        let payload =
+            format!("Autocrypt-Gossip: addr=carol@xn--a.example; keydata={KEY}\r\n\r\nhi\r\n");
+        let gossip = autocrypt_gossip(payload.as_bytes(), &["carol@xn--a.example".to_owned()]);
+        assert_eq!(gossip, []);
     }
 
     #[test]

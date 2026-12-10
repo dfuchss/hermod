@@ -173,7 +173,9 @@ impl<C: Connector> Engine<C> {
         gpg: &GpgBackend,
         request: &RecipientRequest,
     ) -> Result<Option<ResolvedKey>, Error> {
-        let address = hermod_mime::canonical_address(&request.address);
+        let Some(address) = hermod_mime::canonical_address(&request.address) else {
+            return Ok(None);
+        };
         let Some(peer) = self
             .store
             .run(move |store| store.autocrypt_peer(&address))
@@ -263,11 +265,14 @@ impl<C: Connector> Engine<C> {
         let resolved = self.resolve_keys(&backend, &requests, true).await?;
         let mut each = Vec::with_capacity(requests.len());
         for (request, key) in requests.into_iter().zip(resolved) {
-            let address = hermod_mime::canonical_address(&request.address);
-            let peer = self
-                .store
-                .run(move |store| store.autocrypt_peer(&address))
-                .await?;
+            let peer = match hermod_mime::canonical_address(&request.address) {
+                Some(address) => {
+                    self.store
+                        .run(move |store| store.autocrypt_peer(&address))
+                        .await?
+                }
+                None => None,
+            };
             let recommendation = if key.resolution == Resolution::NoKey {
                 AutocryptRecommendation::Disable
             } else {
