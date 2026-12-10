@@ -56,6 +56,15 @@ pub(crate) fn dav_accounts(
                 book.contact_count
             )?;
         }
+        for calendar in &account.calendars {
+            writeln!(
+                out,
+                "  {:>6}  {} ({} events, calendar)",
+                calendar.id,
+                one_line(&calendar.name),
+                calendar.event_count
+            )?;
+        }
     }
     Ok(())
 }
@@ -236,7 +245,7 @@ fn dav_event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> {
 
 /// `text` with every control character (C0, DEL, C1) replaced by U+FFFD, line breaks and tabs
 /// included: for one-line fields such as a subject.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     replace_controls(text, &[])
 }
 

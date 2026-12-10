@@ -330,3 +330,131 @@ async fn a_dav_account_needs_an_https_url() {
     let error = setup.run(&["dav", "sync"]).await.unwrap_err().to_string();
     assert!(error.contains("https://"), "{error}");
 }
+
+/// Gives the last mail account a sender and an SMTP server (the CLI's `account add` does not).
+fn make_sending(setup: &Setup) {
+    let path = setup.directory.path().join("accounts.toml");
+    let mut config = std::fs::read_to_string(&path).expect("accounts file");
+    config.push_str(
+        "\n[account.sender]\nemail = \"me@example.org\"\n\n[account.smtp]\n\
+         host = \"smtp.example.org\"\nport = 587\nsecurity = \"starttls\"\nusername = \"me\"\n",
+    );
+    std::fs::write(&path, config).expect("write accounts file");
+}
+
+/// An invitation for 10 March next year, 10:00 UTC, from Olga to me.
+fn invitation_mail(year: &str) -> Vec<u8> {
+    format!(
+        "From: Olga <olga@example.org>\r\nTo: me@example.org\r\nSubject: Invitation: Planning\r\n\
+         MIME-Version: 1.0\r\nContent-Type: text/calendar; method=REQUEST; charset=utf-8\r\n\r\n\
+         BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Org//EN\r\nMETHOD:REQUEST\r\n\
+         BEGIN:VEVENT\r\nUID:planning-cli\r\nSEQUENCE:1\r\nDTSTAMP:20260101T000000Z\r\n\
+         DTSTART:{year}0310T100000Z\r\nDTEND:{year}0310T110000Z\r\nSUMMARY:Planning\r\n\
+         ORGANIZER;CN=Olga:mailto:olga@example.org\r\n\
+         ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:me@example.org\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    .into_bytes()
+}
+
+/// A sending mail account with an invitation in INBOX and a DAV account whose calendar has an
+/// event the same morning; both synced. Returns the DAV server and the year of the events.
+async fn with_calendar_and_invitation(setup: &Setup) -> (FakeDavServer, String) {
+    add_account(setup).await;
+    make_sending(setup);
+    let dav = FakeDavServer::start("ada", "secret").await;
+    let url = dav.url();
+    setup
+        .run(&[
+            "dav",
+            "add",
+            "cloud",
+            "--url",
+            &url,
+            "--username",
+            "ada",
+            "--no-contacts",
+        ])
+        .await
+        .expect("dav add");
+    let this_year: i32 = jiff::Timestamp::now()
+        .strftime("%Y")
+        .to_string()
+        .parse()
+        .expect("year");
+    // Next year: inside the expansion window whenever the test runs.
+    let year = (this_year + 1).to_string();
+    dav.put(
+        &dav.calendar("personal"),
+        "gym.ics",
+        &format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:gym\r\n\
+             DTSTART:{year}0310T073000Z\r\nDTEND:{year}0310T083000Z\r\nSUMMARY:Gym\r\n\
+             LOCATION:Hall\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        ),
+    );
+    setup.server.deliver("INBOX", &invitation_mail(&year));
+    setup.run(&["sync"]).await.expect("mail sync");
+    let synced = setup.run(&["dav", "sync"]).await.expect("dav sync");
+    assert!(
+        synced.contains("cloud: Personal: 1 new or changed"),
+        "{synced}"
+    );
+    let listed = setup.run(&["calendar", "list"]).await.expect("list");
+    assert!(listed.contains("Personal (cloud, 1 events)"), "{listed}");
+
+    (dav, year)
+}
+
+#[tokio::test]
+async fn the_agenda_is_listed_and_an_invitation_in_mail_is_answered() {
+    use_mock_keyring();
+    let setup = Setup::new();
+    let (_dav, year) = with_calendar_and_invitation(&setup).await;
+    let day = format!("{year}-03-10");
+    let agenda = setup
+        .run(&["calendar", "agenda", "--from", &day, "--days", "1"])
+        .await
+        .expect("agenda");
+    assert!(
+        agenda.contains("07:30-08:30  Gym @ Hall (Personal)"),
+        "{agenda}"
+    );
+
+    let inbox = setup.run(&["list", "INBOX"]).await.expect("list");
+    let id = first_id(&inbox);
+    let shown = setup
+        .run(&["calendar", "invitation", &id])
+        .await
+        .expect("invitation");
+    assert!(shown.contains("Invitation: Planning"), "{shown}");
+    assert!(
+        shown.contains("Organizer: Olga <olga@example.org>"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("You: me@example.org (not answered)"),
+        "{shown}"
+    );
+    assert!(shown.contains("Not in your calendars."), "{shown}");
+    assert!(!shown.contains("Warning"), "{shown}");
+
+    let answered = setup
+        .run(&["calendar", "respond", &id, "accept"])
+        .await
+        .expect("respond");
+    assert!(answered.contains("Answered"), "{answered}");
+    setup.run(&["sync"]).await.expect("send");
+    let sent = setup.server.sent_mail();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].recipients, ["olga@example.org"]);
+    assert!(sent[0].raw.contains("METHOD:REPLY"), "{}", sent[0].raw);
+    let agenda = setup
+        .run(&["calendar", "agenda", "--from", &day, "--days", "1"])
+        .await
+        .expect("agenda");
+    assert!(
+        agenda.contains("10:00-11:00  Planning (Personal)"),
+        "{agenda}"
+    );
+}

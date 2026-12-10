@@ -1,11 +1,13 @@
 //! `hermod-cli`: the sync engine on the command line, for trying and debugging it without the
 //! app. Commands write to the [`Console`], so tests can run them against the fake server.
 
+mod calendar;
 mod contacts;
 mod dav;
 mod output;
 mod passwords;
 
+pub use calendar::{Answer, CalendarCommand, Cancellation};
 pub use contacts::ContactsCommand;
 pub use dav::{DavCommand, NewDavAccount};
 pub use passwords::KeyringOrPrompt;
@@ -46,6 +48,9 @@ pub enum Command {
     /// Search the synced contacts; recipient suggestions
     #[command(subcommand)]
     Contacts(ContactsCommand),
+    /// Calendars: the agenda and invitations in stored mail
+    #[command(subcommand)]
+    Calendar(CalendarCommand),
     /// Sync every mailbox once
     Sync {
         /// Only this account
@@ -231,6 +236,7 @@ async fn run_engine_command<C: Connector>(
         }
         Command::Dav(command) => dav::run(engine, config, command, out).await,
         Command::Contacts(command) => contacts::run(engine, command, out).await,
+        Command::Calendar(command) => calendar::run(engine, command, out).await,
         Command::List {
             mailbox,
             account,
