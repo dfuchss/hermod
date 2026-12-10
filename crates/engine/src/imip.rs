@@ -26,14 +26,38 @@ pub(crate) fn scheduling(raw: &[u8]) -> Option<Scheduling> {
     hermod_mime::calendar_parts(raw)
         .into_iter()
         .find_map(|part| {
-            let calendar = ICalendar::parse(&part.text).ok()?;
+            let mut calendar = ICalendar::parse(&part.text).ok()?;
             // METHOD in the object is authoritative; the part's parameter must agree (RFC 6047).
-            let method =
-                method_of(&calendar).or_else(|| part.method.as_deref().and_then(method_named))?;
-            let master = master(&calendar)?;
-            ical::text(master, &ICalendarProperty::Uid)?;
+            let named = part.method.as_deref().and_then(method_named);
+            let method = match (method_of(&calendar), named) {
+                (Some(method), Some(named)) if method != named => return None,
+                (method, named) => method.or(named)?,
+            };
+            let uid = uid(&calendar)?;
+            keep_only(&mut calendar, &uid);
             Some(Scheduling { method, calendar })
         })
+}
+
+/// Drops the components about other UIDs: one scheduling object is about one event (RFC 5546,
+/// 1.4), and the others must not slip into the user's copy or the reply.
+fn keep_only(calendar: &mut ICalendar, uid: &str) {
+    let others: Vec<u32> = calendar
+        .components
+        .iter()
+        .enumerate()
+        .filter(|(_, component)| {
+            matches!(
+                component.component_type,
+                ICalendarComponentType::VEvent
+                    | ICalendarComponentType::VTodo
+                    | ICalendarComponentType::VJournal
+                    | ICalendarComponentType::VFreebusy
+            ) && component.uid().map(str::trim) != Some(uid)
+        })
+        .filter_map(|(index, _)| u32::try_from(index).ok())
+        .collect();
+    calendar.remove_component_ids(&others);
 }
 
 fn method_of(calendar: &ICalendar) -> Option<InvitationMethod> {
@@ -538,6 +562,51 @@ mod tests {
             ),
             None
         );
+    }
+
+    fn mail(part_method: &str, calendar: &str) -> Vec<u8> {
+        format!(
+            "From: olga@example.invalid\r\nSubject: Invitation\r\nMIME-Version: 1.0\r\n\
+             Content-Type: text/calendar; method={part_method}; charset=utf-8\r\n\r\n{calendar}"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn events_about_other_uids_are_dropped_from_the_invitation() {
+        let smuggled = INVITATION.replace(
+            "END:VCALENDAR",
+            "BEGIN:VEVENT\r\nUID:someone-elses\r\nDTSTAMP:20260101T000000Z\r\n\
+             DTSTART:20270311T100000Z\r\nSUMMARY:Smuggled\r\n\
+             ATTENDEE:mailto:ada@example.invalid\r\nEND:VEVENT\r\nEND:VCALENDAR",
+        );
+        let found = scheduling(&mail("REQUEST", &smuggled)).expect("an invitation");
+        assert_eq!(uid(&found.calendar).as_deref(), Some("meeting-1"));
+        let copy = calendar_copy(
+            &found.calendar,
+            "ada@example.invalid",
+            InvitationResponse::Accept,
+        )
+        .expect("copy");
+        assert!(
+            !copy.contains("someone-elses") && copy.contains("VALARM"),
+            "{copy}"
+        );
+        let reply = reply(
+            &found.calendar,
+            "ada@example.invalid",
+            InvitationResponse::Accept,
+            0,
+        )
+        .expect("reply");
+        assert!(!reply.contains("Smuggled"), "{reply}");
+    }
+
+    #[test]
+    fn a_part_whose_method_contradicts_the_object_is_ignored() {
+        assert!(scheduling(&mail("CANCEL", INVITATION)).is_none());
+        let found = scheduling(&mail("request", INVITATION)).expect("an invitation");
+        assert_eq!(found.method, InvitationMethod::Request);
     }
 
     #[test]
