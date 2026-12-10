@@ -9,8 +9,8 @@ use std::process::{Command, Stdio};
 use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakeConnector, FakeServer};
 use hermod_engine::{
     AccountConfig, AccountId, ConnectionSecurity, Engine, EngineSettings, Error, GpgBackend,
-    ImapServer, MessageId, OpenPgpSettings, PassphrasePrompt, Protection, SendOptions, Sender,
-    SmtpServer,
+    ImapServer, Incoming, MessageId, OpenPgpSettings, PassphrasePrompt, Protection, SendOptions,
+    Sender, SmtpServer,
 };
 use hermod_imap::SpecialUse;
 use hermod_mime::{Draft, Mailbox};
@@ -167,12 +167,12 @@ fn account_id() -> AccountId {
 fn account() -> AccountConfig {
     AccountConfig {
         id: account_id(),
-        imap: ImapServer {
+        incoming: Incoming::Imap(ImapServer {
             host: "imap.example.org".to_owned(),
             port: 993,
             security: ConnectionSecurity::Tls,
             username: ME.to_owned(),
-        },
+        }),
         smtp: Some(SmtpServer {
             host: "smtp.example.org".to_owned(),
             port: 587,

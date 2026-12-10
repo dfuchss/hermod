@@ -4,16 +4,22 @@
 //! the terminal (escape sequences rewrite the title, set the clipboard via OSC 52, fake
 //! output). [`one_line`] and [`multi_line`] replace them.
 
-use hermod_engine::{Config, DisplayMessage, EngineEvent, MessageSummary};
+use hermod_engine::{Config, DisplayMessage, EngineEvent, Incoming, MessageSummary};
 use std::io::{self, Write};
 
 pub(crate) fn accounts(out: &mut dyn Write, config: &Config) -> Result<(), crate::CliError> {
     for account in &config.accounts {
-        let imap = &account.imap;
+        let (protocol, port, security) = match &account.incoming {
+            Incoming::Imap(server) => ("IMAP", server.port, server.security),
+            Incoming::Pop3(server) => ("POP3", server.port, server.security),
+        };
         writeln!(
             out,
-            "{}\t{}@{}:{} ({:?})",
-            account.id, imap.username, imap.host, imap.port, imap.security
+            "{}\t{}@{}:{} ({protocol}, {security:?})",
+            account.id,
+            account.username(),
+            account.host(),
+            port
         )?;
     }
     Ok(())
@@ -112,6 +118,11 @@ pub(crate) fn event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> 
                 one_line(error)
             )
         }
+        EngineEvent::DownloadFailed { account, error } => writeln!(
+            out,
+            "{account}: a message could not be downloaded (tried again next time): {}",
+            one_line(error)
+        ),
         EngineEvent::MessageSent { account } => writeln!(out, "{account}: message sent"),
         EngineEvent::SendFailed { account, error } => writeln!(
             out,

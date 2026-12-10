@@ -2,12 +2,15 @@
 //!
 //! It runs syncs and re-fetches on request. Once told to watch, it also polls every mailbox
 //! on an interval and runs a second task that keeps an IDLE connection on INBOX and asks the
-//! actor to sync INBOX whenever the server reports a change.
+//! actor to sync INBOX whenever the server reports a change. A POP3 account has no worker
+//! connection and no IDLE: each sync is one POP3 session ([`crate::pop`]), and watching only
+//! polls.
 
 use crate::config::AccountConfig;
 use crate::connector::Connector;
 use crate::engine::EngineSettings;
 use crate::error::Error;
+use crate::pop;
 use crate::replay;
 use crate::store_handle::StoreHandle;
 use crate::sync;
@@ -84,6 +87,7 @@ pub(crate) fn spawn<C: Connector>(context: ActorContext<C>) -> ActorHandle {
     let actor = AccountActor {
         context,
         session: None,
+        watching: false,
         idle_task: None,
         commands: commands.downgrade(),
     };
@@ -97,7 +101,9 @@ struct AccountActor<C: Connector> {
     context: ActorContext<C>,
     /// The worker connection, opened on first use and dropped after an IMAP error.
     session: Option<C::Session>,
-    /// Set once watching.
+    /// Polling on the interval (set by [`Command::Watch`]).
+    watching: bool,
+    /// Set once watching an IMAP account.
     idle_task: Option<JoinHandle<()>>,
     /// Handed to the IDLE task; weak, so the actor ends when the engine drops its handle.
     commands: mpsc::WeakSender<Command>,
@@ -113,7 +119,7 @@ impl<C: Connector> AccountActor<C> {
                     Some(command) => self.handle(command).await,
                     None => break,
                 },
-                _ = poll.tick(), if self.idle_task.is_some() => {
+                _ = poll.tick(), if self.watching => {
                     // Failures are reported as events; the next tick retries.
                     let _ = self.sync(false).await;
                 }
@@ -150,7 +156,8 @@ impl<C: Connector> AccountActor<C> {
     }
 
     fn start_watching(&mut self) {
-        if self.idle_task.is_none() {
+        self.watching = true;
+        if self.idle_task.is_none() && self.context.account.pop3().is_none() {
             let task = watch_inbox(self.context.clone(), self.commands.clone());
             self.idle_task = Some(tokio::spawn(task));
         }
@@ -182,6 +189,15 @@ impl<C: Connector> AccountActor<C> {
         let context = &self.context;
         // A transient SMTP failure leaves the mail queued for the next try; IMAP goes on.
         let _ = replay::send_outbox(context).await;
+        if context.account.pop3().is_some() {
+            let counts = pop::poll(context).await?;
+            context.emit(EngineEvent::MailboxSynced {
+                account: context.account_name(),
+                mailbox: "INBOX".to_owned(),
+                counts,
+            });
+            return Ok(());
+        }
         let session = ensure_session(&mut self.session, context).await?;
         replay::replay_queue(session, context).await?;
         let listed = sync::selectable_mailboxes(session).await?;
@@ -217,6 +233,10 @@ impl<C: Connector> AccountActor<C> {
     async fn replay(&mut self) {
         let context = &self.context;
         let _ = replay::send_outbox(context).await;
+        if context.account.pop3().is_some() {
+            // Changes of local mail are done already; there is nothing to replay.
+            return;
+        }
         let result = match ensure_session(&mut self.session, context).await {
             Ok(session) => replay::replay_queue(session, context).await,
             Err(error) => Err(error),
@@ -230,6 +250,11 @@ impl<C: Connector> AccountActor<C> {
         location: MessageLocation,
     ) -> Result<Vec<u8>, Error> {
         let context = &self.context;
+        if context.account.pop3().is_some() {
+            // Stored durably; a damaged copy cannot be fetched again (the server may have
+            // deleted it, and its POP3 number is not stable).
+            return Err(Error::LocalMessageDamaged(message));
+        }
         let result = match ensure_session(&mut self.session, context).await {
             Ok(session) => sync::refetch_message(session, &context.store, message, location).await,
             Err(error) => Err(error),

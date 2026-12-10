@@ -264,6 +264,13 @@ impl Ui {
                 );
                 Some((account, true))
             }
+            EngineEvent::DownloadFailed { account, error } => {
+                self.notify(
+                    NoticeKind::Error,
+                    format!("{account}: a message could not be downloaded: {error}"),
+                );
+                None
+            }
             EngineEvent::SendFailed { account, error } => {
                 self.notify(
                     NoticeKind::Error,

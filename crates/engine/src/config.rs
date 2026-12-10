@@ -44,7 +44,53 @@ impl ImapServer {
     }
 }
 
-/// The SMTP submission server of an account. It logs in with the account's (IMAP) password.
+/// The POP3 server of an account and what happens to the mail on it. Mail is downloaded into
+/// the account's local Inbox; it is only ever deleted on the server once it is stored here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PopServer {
+    pub host: String,
+    pub port: u16,
+    pub security: ConnectionSecurity,
+    pub username: String,
+    /// Keep downloaded mail on the server; off deletes it right after it is stored here.
+    #[serde(default = "leave_on_server_default")]
+    pub leave_on_server: bool,
+    /// With `leave_on_server`: delete mail from the server this many days after it was
+    /// downloaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_after_days: Option<u32>,
+    /// With `leave_on_server`: delete mail from the server once it is deleted here (moved to
+    /// Trash or deleted for good).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delete_when_deleted_locally: bool,
+}
+
+fn leave_on_server_default() -> bool {
+    true
+}
+
+impl PopServer {
+    pub fn security(&self) -> hermod_pop::Security {
+        match self.security {
+            ConnectionSecurity::Tls => hermod_pop::Security::Tls,
+            ConnectionSecurity::StartTls => hermod_pop::Security::StartTls,
+        }
+    }
+}
+
+/// Where an account's mail comes from: `[account.imap]` or `[account.pop3]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Incoming {
+    /// Mailboxes on an IMAP server, kept in sync.
+    #[serde(rename = "imap")]
+    Imap(ImapServer),
+    /// Mail downloaded from a POP3 server into local mailboxes.
+    #[serde(rename = "pop3")]
+    Pop3(PopServer),
+}
+
+/// The SMTP submission server of an account. It logs in with the account's (IMAP or POP3)
+/// password.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SmtpServer {
     pub host: String,
@@ -100,13 +146,40 @@ impl OpenPgpSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountConfig {
     pub id: AccountId,
-    pub imap: ImapServer,
+    #[serde(flatten)]
+    pub incoming: Incoming,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smtp: Option<SmtpServer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender: Option<Sender>,
     #[serde(default, skip_serializing_if = "OpenPgpSettings::is_default")]
     pub openpgp: OpenPgpSettings,
+}
+
+impl AccountConfig {
+    /// The POP3 server, if the account is a POP3 account (its mailboxes are all local).
+    pub fn pop3(&self) -> Option<&PopServer> {
+        match &self.incoming {
+            Incoming::Pop3(server) => Some(server),
+            Incoming::Imap(_) => None,
+        }
+    }
+
+    /// The user name on the incoming server.
+    pub fn username(&self) -> &str {
+        match &self.incoming {
+            Incoming::Imap(server) => &server.username,
+            Incoming::Pop3(server) => &server.username,
+        }
+    }
+
+    /// The incoming server's host.
+    pub fn host(&self) -> &str {
+        match &self.incoming {
+            Incoming::Imap(server) => &server.host,
+            Incoming::Pop3(server) => &server.host,
+        }
+    }
 }
 
 /// Contents of the accounts file: `[[account]]` tables.
@@ -185,12 +258,12 @@ mod tests {
     fn account(id: &str) -> AccountConfig {
         AccountConfig {
             id: AccountId::new(id).unwrap(),
-            imap: ImapServer {
+            incoming: Incoming::Imap(ImapServer {
                 host: "imap.example.org".to_owned(),
                 port: 993,
                 security: ConnectionSecurity::Tls,
                 username: "me@example.org".to_owned(),
-            },
+            }),
             openpgp: OpenPgpSettings::default(),
             smtp: None,
             sender: None,
@@ -236,6 +309,44 @@ mod tests {
         assert!(text.contains(r#"security = "tls""#), "{text}");
         assert!(!text.contains("password"));
         assert_eq!(Config::load(&path).unwrap(), config);
+    }
+
+    #[test]
+    fn pop3_accounts_round_trip_with_their_options() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("accounts.toml");
+        let mut pop = account("home");
+        pop.incoming = Incoming::Pop3(PopServer {
+            host: "pop.example.org".to_owned(),
+            port: 995,
+            security: ConnectionSecurity::Tls,
+            username: "me".to_owned(),
+            leave_on_server: true,
+            delete_after_days: Some(14),
+            delete_when_deleted_locally: true,
+        });
+        let config = Config {
+            accounts: vec![account("work"), pop],
+        };
+        config.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[account.pop3]"), "{text}");
+        assert!(text.contains("[account.imap]"), "{text}");
+        assert_eq!(Config::load(&path).unwrap(), config);
+        assert_eq!(config.accounts[1].host(), "pop.example.org");
+    }
+
+    #[test]
+    fn pop3_leaves_mail_on_the_server_unless_told_otherwise() {
+        let config: Config = toml::from_str(
+            "[[account]]\nid = \"home\"\n[account.pop3]\nhost = \"pop.example.org\"\n\
+             port = 995\nsecurity = \"tls\"\nusername = \"me\"\n",
+        )
+        .unwrap();
+        let server = config.accounts[0].pop3().unwrap();
+        assert!(server.leave_on_server);
+        assert_eq!(server.delete_after_days, None);
+        assert!(!server.delete_when_deleted_locally);
     }
 
     #[test]

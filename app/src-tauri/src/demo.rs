@@ -15,10 +15,10 @@
 //!   1280×800.
 
 use crate::demo_pgp::DemoGpg;
-use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakeServer, FakeSession};
+use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakePopSession, FakeServer, FakeSession};
 use hermod_engine::{
-    AccountConfig, AccountId, ConnectionSecurity, Connector, Error, ImapServer, OutgoingMail,
-    Paths, Sender, SmtpServer,
+    AccountConfig, AccountId, ConnectionSecurity, Connector, Error, ImapServer, Incoming,
+    OutgoingMail, Paths, Sender, SmtpServer,
 };
 use hermod_imap::SpecialUse;
 use mail_builder::MessageBuilder;
@@ -67,9 +67,14 @@ impl DemoConnector {
 )]
 impl Connector for DemoConnector {
     type Session = FakeSession;
+    type Pop = FakePopSession;
 
     async fn connect(&self, account: &AccountConfig) -> Result<FakeSession, Error> {
         Ok(self.server(account).session())
+    }
+
+    async fn connect_pop(&self, account: &AccountConfig) -> Result<FakePopSession, Error> {
+        self.server(account).pop().connect(account).await
     }
 
     async fn send_mail(&self, _account: &AccountConfig, _mail: &OutgoingMail) -> Result<(), Error> {
@@ -162,12 +167,12 @@ fn unix_now() -> i64 {
 fn demo_accounts() -> Vec<AccountConfig> {
     let account = |id: &str, host: &str, name: &str, email: &str| AccountConfig {
         id: AccountId::new(id).unwrap_or_else(|_| unreachable!("demo ids are not empty")),
-        imap: ImapServer {
+        incoming: Incoming::Imap(ImapServer {
             host: format!("imap.{host}"),
             port: 993,
             security: ConnectionSecurity::Tls,
             username: email.to_owned(),
-        },
+        }),
         openpgp: hermod_engine::OpenPgpSettings::default(),
         smtp: Some(SmtpServer {
             host: format!("smtp.{host}"),

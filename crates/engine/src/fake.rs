@@ -7,6 +7,7 @@
 //! follow the capabilities too: UID MOVE needs `MOVE`, UID EXPUNGE and the new UIDs of COPY
 //! and APPEND need `UIDPLUS`, `UNCHANGEDSINCE` fails on messages changed after it, STOREs
 //! can be refused. SMTP submissions are recorded; the server can go offline (connecting and sending fail).
+//! A POP3 maildrop ([`FakeServer::pop`], see [`FakePopServer`]) serves POP3 accounts.
 #![allow(
     clippy::unused_async_trait_impl,
     reason = "the fake answers from memory, but implements the async session trait"
@@ -15,6 +16,7 @@
 use crate::config::AccountConfig;
 use crate::connector::Connector;
 use crate::error::Error;
+pub use crate::fake_pop::{FakePopServer, FakePopSession, Stall};
 use crate::operations::OutgoingMail;
 use hermod_imap::{
     ChangeDetection, FlagAction, FlagFetch, Flags, IdleOutcome, ImapError, ImapSession,
@@ -42,6 +44,7 @@ pub const PLAIN_UIDPLUS: &[&str] = &["IMAP4rev1", "IDLE", "UIDPLUS"];
 pub struct FakeServer {
     state: Arc<Mutex<ServerState>>,
     changes: Arc<Notify>,
+    pop: FakePopServer,
 }
 
 struct ServerState {
@@ -145,9 +148,15 @@ impl FakeServer {
                 sent_mail: Vec::new(),
             })),
             changes: Arc::new(Notify::new()),
+            pop: FakePopServer::default(),
         };
         server.add_mailbox("INBOX");
         server
+    }
+
+    /// The POP3 maildrop that POP3 accounts download from.
+    pub fn pop(&self) -> FakePopServer {
+        self.pop.clone()
     }
 
     pub fn add_mailbox(&self, name: &str) {
@@ -328,12 +337,17 @@ pub struct FakeConnector(pub FakeServer);
 
 impl Connector for FakeConnector {
     type Session = FakeSession;
+    type Pop = FakePopSession;
 
     async fn connect(&self, _account: &AccountConfig) -> Result<FakeSession, Error> {
         if !self.0.state().imap_reachable() {
             return Err(Error::Imap(ImapError::ConnectionClosed));
         }
         Ok(self.0.session())
+    }
+
+    async fn connect_pop(&self, account: &AccountConfig) -> Result<FakePopSession, Error> {
+        self.0.pop.connect(account).await
     }
 
     async fn send_mail(&self, _account: &AccountConfig, mail: &OutgoingMail) -> Result<(), Error> {

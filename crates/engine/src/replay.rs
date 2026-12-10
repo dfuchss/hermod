@@ -558,12 +558,20 @@ async fn send<C: Connector>(
     original: Option<OriginalMark>,
 ) -> Result<(), Error> {
     context.connector.send_mail(&context.account, mail).await?;
-    let next = Operation::AppendToSent { mail: mail.clone() };
+    let mail = mail.clone();
+    let local = context.account.pop3().is_some();
+    let account = context.account.id.clone();
     context
         .store
         .try_run(move |store| {
-            next.replace(store, id)?;
-            original.map_or(Ok(()), |original| original.apply(store))
+            if local {
+                // A POP3 account keeps its Sent mail here; there is no server to append to.
+                crate::pop::keep_sent_copy(store, &account, mail.raw.as_bytes())?;
+                store.remove_operation(id)?;
+            } else {
+                Operation::AppendToSent { mail }.replace(store, id)?;
+            }
+            original.map_or(Ok(()), |original| original.apply(store, local))
         })
         .await?;
     context.emit(EngineEvent::MessageSent {

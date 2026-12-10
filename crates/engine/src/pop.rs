@@ -1,0 +1,350 @@
+//! POP3 accounts: mail is downloaded into local mailboxes, which live only on this machine.
+//!
+//! A poll lists the maildrop with `UIDL` and downloads every message whose unique id the store
+//! has not seen; each one is stored durably together with its UIDL in one transaction, so a
+//! UIDL is never downloaded twice. Only then, and only for messages stored that way, deletes
+//! are marked (`DELE`) as the account's options say; `QUIT` commits them. A poll that fails
+//! midway drops the connection without `QUIT`, which deletes nothing on the server (RFC 1939),
+//! so neither a crash nor a broken connection can lose mail.
+//!
+//! Changes to local mail (flags, moves, deletes) are done in the store at once; nothing is
+//! queued for the server.
+
+use crate::actor::ActorContext;
+use crate::config::PopServer;
+use crate::connector::{Connector, PopMaildrop};
+use crate::error::Error;
+use crate::operations::{MailboxRole, mailbox_named};
+use crate::sync::unix_now;
+use hermod_core::{AccountId, Flags, MailboxId, MessageId, Uid};
+use hermod_pop::PopError;
+use hermod_protocol::{EngineEvent, SyncCounts};
+use hermod_store::{Envelope, NewMessage, PopOrigin, PopRecord, Store};
+use std::collections::HashMap;
+
+/// The local mailboxes of a POP3 account: name and special use.
+const LOCAL_MAILBOXES: [(&str, Option<&str>); 5] = [
+    ("INBOX", None),
+    ("Sent", Some("\\Sent")),
+    ("Drafts", Some("\\Drafts")),
+    ("Trash", Some("\\Trash")),
+    ("Archive", Some("\\Archive")),
+];
+
+const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
+
+/// The local mailboxes a poll needs.
+#[derive(Debug, Clone, Copy)]
+struct Destinations {
+    inbox: MailboxId,
+    trash: MailboxId,
+}
+
+/// Creates the local mailboxes of a POP3 account (once; later calls change nothing).
+pub(crate) fn create_local_mailboxes(
+    store: &Store,
+    account: &AccountId,
+) -> Result<(), hermod_store::Error> {
+    for (name, special_use) in LOCAL_MAILBOXES {
+        let mailbox = store.upsert_mailbox(account, name, None)?;
+        store.set_special_use(mailbox, special_use)?;
+    }
+    Ok(())
+}
+
+/// Downloads new mail into the local Inbox and deletes on the server what the options say.
+pub(crate) async fn poll<C: Connector>(context: &ActorContext<C>) -> Result<SyncCounts, Error> {
+    let account = context.account.id.clone();
+    let server = context
+        .account
+        .pop3()
+        .cloned()
+        .ok_or_else(|| Error::NotPopAccount(account.to_string()))?;
+    let destinations = context
+        .store
+        .try_run(move |store| {
+            create_local_mailboxes(store, &account)?;
+            let find = |name: &str| {
+                mailbox_named(store, &account, name)?.ok_or_else(|| Error::UnknownMailbox {
+                    account: account.to_string(),
+                    mailbox: name.to_owned(),
+                })
+            };
+            Ok(Destinations {
+                inbox: find("INBOX")?,
+                trash: find("Trash")?,
+            })
+        })
+        .await?;
+    let mut session = context.connector.connect_pop(&context.account).await?;
+    // On an error the session is dropped without QUIT: nothing is deleted on the server.
+    let counts = download_and_clean(&mut session, context, &server, destinations).await?;
+    session.quit().await?;
+    Ok(counts)
+}
+
+/// Downloads the messages the store has not seen, then marks the deletions.
+async fn download_and_clean<C: Connector>(
+    session: &mut C::Pop,
+    context: &ActorContext<C>,
+    server: &PopServer,
+    destinations: Destinations,
+) -> Result<SyncCounts, Error> {
+    let listing = session.uidl().await.map_err(uidl_error)?;
+    let mut records = pop_records(context).await?;
+    let mut counts = SyncCounts::default();
+    for (number, uidl) in &listing {
+        if records.contains_key(uidl) {
+            continue;
+        }
+        match session.retr(*number).await {
+            Ok(raw) => {
+                if store_download(context, destinations.inbox, uidl, raw).await? {
+                    counts.new_messages += 1;
+                }
+            }
+            // This message only (e.g. too broken for the server to send); the next poll tries
+            // it again, the others go on.
+            Err(error @ PopError::Refused { .. }) => context.emit(EngineEvent::DownloadFailed {
+                account: context.account.id.to_string(),
+                error: Error::from(error).to_string(),
+            }),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    records = pop_records(context).await?;
+    let now = unix_now();
+    for (number, uidl) in &listing {
+        let doomed = records
+            .get(uidl)
+            .is_some_and(|record| deletable(server, record, destinations.trash, now));
+        if doomed {
+            session.dele(*number).await?;
+        }
+    }
+    Ok(counts)
+}
+
+/// A server without `UIDL` cannot be told which mail Hermod already has.
+fn uidl_error(error: PopError) -> Error {
+    match error {
+        PopError::Refused {
+            command: "UIDL", ..
+        } => Error::PopWithoutUidl,
+        other => other.into(),
+    }
+}
+
+/// What the store recorded of the account's downloads, by UIDL.
+async fn pop_records<C: Connector>(
+    context: &ActorContext<C>,
+) -> Result<HashMap<String, PopRecord>, Error> {
+    let account = context.account.id.clone();
+    let records = context
+        .store
+        .run(move |store| store.pop_records(&account))
+        .await?;
+    Ok(records
+        .into_iter()
+        .map(|record| (record.uidl.clone(), record))
+        .collect())
+}
+
+/// Whether a stored message is to be deleted on the server. Only messages with a record are
+/// ever considered, and a record is only written together with the stored message.
+fn deletable(server: &PopServer, record: &PopRecord, trash: MailboxId, now: i64) -> bool {
+    if !server.leave_on_server {
+        return true;
+    }
+    let deleted_here = record.mailbox.is_none_or(|mailbox| mailbox == trash);
+    let expired = server
+        .delete_after_days
+        .is_some_and(|days| now - record.downloaded_at >= i64::from(days) * SECONDS_PER_DAY);
+    (server.delete_when_deleted_locally && deleted_here) || expired
+}
+
+/// Stores a downloaded message in the Inbox with its UIDL; false if the UIDL was known.
+async fn store_download<C: Connector>(
+    context: &ActorContext<C>,
+    inbox: MailboxId,
+    uidl: &str,
+    raw: Vec<u8>,
+) -> Result<bool, Error> {
+    let account = context.account.id.clone();
+    let uidl = uidl.to_owned();
+    context
+        .store
+        .run(move |store| {
+            let downloaded_at = unix_now();
+            let message = LocalMessage::new(raw, Flags::default(), downloaded_at);
+            let origin = PopOrigin {
+                uidl: &uidl,
+                downloaded_at,
+            };
+            let stored =
+                store.insert_pop_message(&account, inbox, origin, &message.as_new_message())?;
+            Ok(stored.is_some())
+        })
+        .await
+}
+
+/// A message for a local mailbox with its index fields.
+pub(crate) struct LocalMessage {
+    raw: Vec<u8>,
+    flags: Flags,
+    envelope: Envelope,
+    body_text: String,
+    has_attachments: bool,
+    received_at: i64,
+}
+
+impl LocalMessage {
+    /// Indexes `raw` like synced IMAP mail (never decrypted text).
+    pub(crate) fn new(raw: Vec<u8>, flags: Flags, received_at: i64) -> Self {
+        let fields = hermod_mime::index_fields(&raw);
+        let envelope = fields.envelope;
+        Self {
+            envelope: Envelope {
+                subject: envelope.subject,
+                from: envelope.from,
+                to: envelope.to,
+                cc: envelope.cc,
+                date: envelope.date,
+                message_id: envelope.message_id,
+                in_reply_to: envelope.in_reply_to,
+                references: envelope.references,
+            },
+            body_text: fields.body_text,
+            has_attachments: fields.has_attachments,
+            raw,
+            flags,
+            received_at,
+        }
+    }
+
+    /// The message for the store; listed by its `Date`, else when it arrived here.
+    pub(crate) fn as_new_message(&self) -> NewMessage<'_> {
+        NewMessage {
+            uid: Uid(0),
+            flags: self.flags.clone(),
+            internal_date: self.envelope.date.unwrap_or(self.received_at),
+            envelope: self.envelope.clone(),
+            raw: &self.raw,
+            body_text: &self.body_text,
+            has_attachments: self.has_attachments,
+        }
+    }
+}
+
+// -- local changes of POP3 mail: in the store only --
+
+/// Sets or clears a flag of local mail.
+pub(crate) fn set_flag(
+    store: &Store,
+    message: MessageId,
+    flag: &str,
+    set: bool,
+) -> Result<(), Error> {
+    let state = store.message_state(message)?;
+    let mut flags = state.flags;
+    flags.set(flag, set);
+    store.update_flags(state.location.mailbox, state.location.uid, &flags)?;
+    Ok(())
+}
+
+/// Moves local mail to another local mailbox (server name) of its account.
+pub(crate) fn move_message(
+    store: &mut Store,
+    message: MessageId,
+    destination: &str,
+) -> Result<(), Error> {
+    let location = store.message_location(message)?;
+    let Some(target) = mailbox_named(store, &location.account, destination)? else {
+        return Err(Error::UnknownMailbox {
+            account: location.account.to_string(),
+            mailbox: destination.to_owned(),
+        });
+    };
+    if target != location.mailbox {
+        store.move_local_message(message, target)?;
+    }
+    Ok(())
+}
+
+/// Moves local mail to Trash; deletes it for good (bytes included) if it is in there.
+pub(crate) fn delete_message(store: &mut Store, message: MessageId) -> Result<(), Error> {
+    let location = store.message_location(message)?;
+    match MailboxRole::Trash.find(store, &location.account)? {
+        Some(trash) if trash.id != location.mailbox => {
+            store.move_local_message(message, trash.id)?;
+        }
+        _ => store.purge_message(message)?,
+    }
+    Ok(())
+}
+
+/// Keeps sent mail in the local Sent mailbox, read.
+pub(crate) fn keep_sent_copy(
+    store: &mut Store,
+    account: &AccountId,
+    raw: &[u8],
+) -> Result<(), Error> {
+    let sent = MailboxRole::Sent
+        .find(store, account)?
+        .ok_or_else(|| Error::NoSentMailbox(account.to_string()))?;
+    let message = LocalMessage::new(raw.to_vec(), ["\\Seen"].into_iter().collect(), unix_now());
+    store.insert_local_message(sent.id, &message.as_new_message())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ConnectionSecurity;
+
+    fn server(leave_on_server: bool, days: Option<u32>, when_deleted: bool) -> PopServer {
+        PopServer {
+            host: "pop.example.org".to_owned(),
+            port: 995,
+            security: ConnectionSecurity::Tls,
+            username: "me".to_owned(),
+            leave_on_server,
+            delete_after_days: days,
+            delete_when_deleted_locally: when_deleted,
+        }
+    }
+
+    fn record(downloaded_at: i64, mailbox: Option<i64>) -> PopRecord {
+        PopRecord {
+            uidl: "a".to_owned(),
+            message: mailbox.map(MessageId),
+            downloaded_at,
+            mailbox: mailbox.map(MailboxId),
+        }
+    }
+
+    #[test]
+    fn deletion_follows_the_options() {
+        let (inbox, trash) = (Some(1), MailboxId(2));
+        let now = 100 * SECONDS_PER_DAY;
+        let fresh = record(now - 1, inbox);
+        let old = record(now - 3 * SECONDS_PER_DAY, inbox);
+        let trashed = record(now, Some(2));
+        let purged = record(now, None);
+
+        assert!(deletable(&server(false, None, false), &fresh, trash, now));
+        let keep = server(true, None, false);
+        assert!(
+            ![&fresh, &old, &trashed, &purged]
+                .iter()
+                .any(|record| deletable(&keep, record, trash, now))
+        );
+        let after_days = server(true, Some(3), false);
+        assert!(deletable(&after_days, &old, trash, now));
+        assert!(!deletable(&after_days, &fresh, trash, now));
+        let when_deleted = server(true, None, true);
+        assert!(deletable(&when_deleted, &trashed, trash, now));
+        assert!(deletable(&when_deleted, &purged, trash, now));
+        assert!(!deletable(&when_deleted, &old, trash, now));
+    }
+}

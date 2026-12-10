@@ -3,7 +3,7 @@
 use hermod_engine::fake::{CONDSTORE, FakeConnector, FakeServer, PLAIN, QRESYNC};
 use hermod_engine::{
     AccountConfig, AccountId, ConnectionSecurity, Engine, EngineEvent, EngineSettings, Error,
-    ImapServer, MessageId, SyncCounts,
+    ImapServer, Incoming, MessageId, SyncCounts,
 };
 use hermod_imap::Uid;
 use std::path::Path;
@@ -20,12 +20,12 @@ fn account_id() -> AccountId {
 fn account() -> AccountConfig {
     AccountConfig {
         id: account_id(),
-        imap: ImapServer {
+        incoming: Incoming::Imap(ImapServer {
             host: "imap.example.org".to_owned(),
             port: 993,
             security: ConnectionSecurity::Tls,
             username: "me@example.org".to_owned(),
-        },
+        }),
         openpgp: hermod_engine::OpenPgpSettings::default(),
         smtp: None,
         sender: None,

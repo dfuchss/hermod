@@ -6,6 +6,15 @@ use hermod_store::Store;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+/// Records the account in the store; a POP3 account gets its local mailboxes.
+fn register_account(store: &Store, account: &AccountConfig) -> Result<(), hermod_store::Error> {
+    store.upsert_account(&account.id)?;
+    if account.pop3().is_some() {
+        crate::pop::create_local_mailboxes(store, &account.id)?;
+    }
+    Ok(())
+}
+
 /// The store behind a mutex; every call runs on tokio's blocking pool.
 #[derive(Clone)]
 pub(crate) struct StoreHandle(Arc<Mutex<Store>>);
@@ -15,9 +24,16 @@ impl StoreHandle {
     pub(crate) fn open(data_dir: &Path, accounts: &[AccountConfig]) -> Result<Self, Error> {
         let store = Store::open(data_dir)?;
         for account in accounts {
-            store.upsert_account(&account.id)?;
+            register_account(&store, account)?;
         }
         Ok(Self(Arc::new(Mutex::new(store))))
+    }
+
+    /// Registers an account added while running.
+    pub(crate) async fn add_account(&self, account: &AccountConfig) -> Result<(), Error> {
+        let account = account.clone();
+        self.run(move |store| register_account(store, &account))
+            .await
     }
 
     pub(crate) async fn run<Output: Send + 'static>(

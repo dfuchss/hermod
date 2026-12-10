@@ -6,10 +6,10 @@ mod passwords;
 
 pub use passwords::KeyringOrPrompt;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use hermod_engine::{
     AccountConfig, AccountId, Config, ConnectionSecurity, Connector, Engine, EngineSettings,
-    ImapServer, MessageId, Paths, secrets,
+    ImapServer, Incoming, MessageId, Paths, PopServer, secrets,
 };
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -42,7 +42,8 @@ pub enum Command {
         #[arg(long)]
         account: Option<String>,
     },
-    /// Keep syncing (IDLE on INBOX, polling for the rest) and print events until Ctrl-C
+    /// Keep syncing (IDLE on INBOX, polling for the rest; POP3 accounts poll) and print events
+    /// until Ctrl-C
     Watch {
         /// Only this account
         #[arg(long)]
@@ -70,23 +71,82 @@ pub enum Command {
 
 #[derive(Debug, Subcommand)]
 pub enum AccountCommand {
-    /// Add an IMAP account; asks for the password and stores it in the OS keyring
-    Add {
-        /// Short name of the account, e.g. work
-        id: String,
-        #[arg(long)]
-        host: String,
-        #[arg(long)]
-        username: String,
-        /// Port [default: 993, or 143 with --starttls]
-        #[arg(long)]
-        port: Option<u16>,
-        /// Use STARTTLS instead of implicit TLS
-        #[arg(long)]
-        starttls: bool,
-    },
+    /// Add an IMAP (or with --pop3 a POP3) account; asks for the password and stores it in the
+    /// OS keyring
+    Add(NewAccount),
     /// List the configured accounts
     List,
+}
+
+/// The arguments of `account add`.
+#[derive(Debug, Args)]
+pub struct NewAccount {
+    /// Short name of the account, e.g. work
+    id: String,
+    #[arg(long)]
+    host: String,
+    #[arg(long)]
+    username: String,
+    /// Port [default: IMAP 993 (143 with --starttls), POP3 995 (110 with --starttls)]
+    #[arg(long)]
+    port: Option<u16>,
+    /// Use STARTTLS instead of implicit TLS
+    #[arg(long)]
+    starttls: bool,
+    /// A POP3 server: mail is downloaded into local mailboxes and left on the server
+    #[arg(long)]
+    pop3: bool,
+    #[command(flatten)]
+    delete: PopDeletion,
+}
+
+/// When mail is deleted on a POP3 server.
+#[derive(Debug, Args)]
+struct PopDeletion {
+    /// POP3: delete mail from the server as soon as it is stored here
+    #[arg(long = "delete-from-server", requires = "pop3", conflicts_with_all = ["after_days", "when_deleted_locally"])]
+    at_once: bool,
+    /// POP3: delete mail from the server this many days after it was downloaded
+    #[arg(long = "delete-after-days", requires = "pop3", value_name = "DAYS")]
+    after_days: Option<u32>,
+    /// POP3: delete mail from the server once it is deleted here
+    #[arg(long = "delete-when-deleted-locally", requires = "pop3")]
+    when_deleted_locally: bool,
+}
+
+impl NewAccount {
+    /// The incoming server the arguments describe.
+    fn incoming(self) -> Incoming {
+        let security = if self.starttls {
+            ConnectionSecurity::StartTls
+        } else {
+            ConnectionSecurity::Tls
+        };
+        let default_port = match (self.pop3, self.starttls) {
+            (false, false) => 993,
+            (false, true) => 143,
+            (true, false) => 995,
+            (true, true) => 110,
+        };
+        let port = self.port.unwrap_or(default_port);
+        if !self.pop3 {
+            return Incoming::Imap(ImapServer {
+                host: self.host,
+                port,
+                security,
+                username: self.username,
+            });
+        }
+        Incoming::Pop3(PopServer {
+            host: self.host,
+            port,
+            security,
+            username: self.username,
+            leave_on_server: !self.delete.at_once,
+            delete_after_days: self.delete.after_days,
+            delete_when_deleted_locally: self.delete.when_deleted_locally,
+        })
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -114,25 +174,9 @@ pub async fn run<C: Connector>(
     let paths = resolve_paths(&cli)?;
     let config = Config::load(&paths.config_file)?;
     match cli.command {
-        Command::Account(AccountCommand::Add {
-            id,
-            host,
-            username,
-            port,
-            starttls,
-        }) => {
-            let security = if starttls {
-                ConnectionSecurity::StartTls
-            } else {
-                ConnectionSecurity::Tls
-            };
-            let imap = ImapServer {
-                host,
-                port: port.unwrap_or(if starttls { 143 } else { 993 }),
-                security,
-                username,
-            };
-            add_account(&paths, config, &id, imap, console)
+        Command::Account(AccountCommand::Add(new)) => {
+            let id = new.id.clone();
+            add_account(&paths, config, &id, new.incoming(), console)
         }
         Command::Account(AccountCommand::List) => output::accounts(console.out, &config),
         command => {
@@ -195,19 +239,20 @@ fn add_account(
     paths: &Paths,
     mut config: Config,
     id: &str,
-    imap: ImapServer,
+    incoming: Incoming,
     console: &mut Console<'_>,
 ) -> Result<(), CliError> {
     let id = AccountId::new(id).map_err(|error| CliError::Usage(error.to_string()))?;
-    let prompt = format!("Password for {}@{}: ", imap.username, imap.host);
     // Sending needs `smtp` and `sender` in the accounts file (or the app's account form).
-    config.add_account(AccountConfig {
+    let account = AccountConfig {
         id: id.clone(),
-        imap,
+        incoming,
         openpgp: hermod_engine::OpenPgpSettings::default(),
         smtp: None,
         sender: None,
-    })?;
+    };
+    let prompt = format!("Password for {}@{}: ", account.username(), account.host());
+    config.add_account(account)?;
     let password = (console.prompt_password)(&prompt)?;
     match secrets::save_password(&id, &password) {
         Ok(()) => writeln!(console.out, "Password stored in the OS keyring.")?,

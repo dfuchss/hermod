@@ -10,7 +10,7 @@
 
 use hermod_engine::{
     AccountConfig, AccountId, ConnectionSecurity, Engine, EngineEvent, EngineSettings, Error,
-    ImapServer, MessageId, PasswordSource, Sender, SmtpServer, TlsConnector,
+    ImapServer, Incoming, MessageId, PasswordSource, Sender, SmtpServer, TlsConnector,
 };
 use std::env;
 use std::sync::Arc;
@@ -34,7 +34,7 @@ fn account() -> AccountConfig {
     let default_port = if starttls { 143 } else { 993 };
     AccountConfig {
         id: AccountId::new("it").expect("valid account id"),
-        imap: ImapServer {
+        incoming: Incoming::Imap(ImapServer {
             host: required("HERMOD_IT_IMAP_HOST"),
             port: env::var("HERMOD_IT_IMAP_PORT")
                 .map_or(default_port, |port| port.parse().expect("numeric port")),
@@ -44,7 +44,7 @@ fn account() -> AccountConfig {
                 ConnectionSecurity::Tls
             },
             username: required("HERMOD_IT_IMAP_USER"),
-        },
+        }),
         openpgp: hermod_engine::OpenPgpSettings::default(),
         smtp: env::var("HERMOD_IT_SMTP_HOST").ok().map(|host| SmtpServer {
             host,

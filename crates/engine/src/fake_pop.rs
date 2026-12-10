@@ -1,0 +1,263 @@
+//! An in-memory POP3 server for tests (feature `fake`), reached through
+//! [`crate::fake::FakeConnector::connect_pop`] as [`crate::fake::FakeServer::pop`].
+//!
+//! It behaves like RFC 1939 asks: a session numbers the maildrop as it was at login, `DELE`
+//! only marks, and only `QUIT` deletes the marked messages; a session dropped without `QUIT`
+//! deletes nothing. Tests can deliver and remove mail between sessions, check a password
+//! through a [`PasswordSource`] (as the real connector does), report the mailbox in use, drop
+//! `UIDL` support, refuse to send one message, and stall a session at a chosen command to
+//! simulate a crash there.
+#![allow(
+    clippy::unused_async_trait_impl,
+    reason = "the fake answers from memory, but implements the async session trait"
+)]
+
+use crate::config::AccountConfig;
+use crate::connector::{PasswordSource, PopMaildrop, judge_pop_login, password_of};
+use crate::error::Error;
+use hermod_pop::PopError;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tokio::sync::Notify;
+
+/// Where a session stops answering, for good.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stall {
+    /// At `RETR` of this message number.
+    Retr(u32),
+    /// At `QUIT`, after the `DELE`s.
+    Quit,
+}
+
+/// A mutable in-memory POP3 server; clones share the same state.
+#[derive(Clone, Default)]
+pub struct FakePopServer {
+    state: Arc<Mutex<PopState>>,
+    stalled: Arc<Notify>,
+}
+
+#[derive(Default)]
+struct PopState {
+    /// Unique id and bytes of each message, in maildrop order.
+    maildrop: Vec<(String, Vec<u8>)>,
+    delivered: u32,
+    without_uidl: bool,
+    offline: bool,
+    in_use: bool,
+    password: Option<(String, Arc<dyn PasswordSource>)>,
+    logins: usize,
+    retrieved: usize,
+    stall: Option<Stall>,
+    refused: Option<String>,
+}
+
+impl FakePopServer {
+    /// Adds a message at the end of the maildrop; returns its unique id.
+    pub fn deliver(&self, raw: &[u8]) -> String {
+        let mut state = self.state();
+        state.delivered += 1;
+        let uidl = format!("uidl-{}", state.delivered);
+        state.maildrop.push((uidl.clone(), raw.to_vec()));
+        uidl
+    }
+
+    /// Removes a message as another client (or the provider) would.
+    pub fn remove(&self, uidl: &str) {
+        self.state().maildrop.retain(|(id, _)| id != uidl);
+    }
+
+    /// The unique ids in the maildrop, in order.
+    pub fn uidls(&self) -> Vec<String> {
+        self.state()
+            .maildrop
+            .iter()
+            .map(|(uidl, _)| uidl.clone())
+            .collect()
+    }
+
+    /// Answers `UIDL` with `-ERR`, like a server without the command.
+    pub fn drop_uidl_support(&self) {
+        self.state().without_uidl = true;
+    }
+
+    /// Unreachable: connecting fails like a network error.
+    pub fn set_offline(&self, offline: bool) {
+        self.state().offline = offline;
+    }
+
+    /// Refuses logins with `-ERR [IN-USE]` (another session holds the lock).
+    pub fn set_in_use(&self, in_use: bool) {
+        self.state().in_use = in_use;
+    }
+
+    /// Accepts only `password`, asked from `source` like the real connector does; a refused
+    /// one is reported to `source`.
+    pub fn require_password(&self, password: &str, source: Arc<dyn PasswordSource>) {
+        self.state().password = Some((password.to_owned(), source));
+    }
+
+    /// How many logins were tried (with a password from the source).
+    pub fn logins(&self) -> usize {
+        self.state().logins
+    }
+
+    /// How many `RETR`s were answered.
+    pub fn retrieved(&self) -> usize {
+        self.state().retrieved
+    }
+
+    /// The next session stops answering at `stall`; see [`Self::wait_until_stalled`].
+    pub fn stall_at(&self, stall: Stall) {
+        self.state().stall = Some(stall);
+    }
+
+    /// Returns once a session stalled.
+    pub async fn wait_until_stalled(&self) {
+        self.stalled.notified().await;
+    }
+
+    /// Answers `RETR` of this message with `-ERR`.
+    pub fn refuse_to_send(&self, uidl: &str) {
+        self.state().refused = Some(uidl.to_owned());
+    }
+
+    /// A logged-in session, as the connector of `account` would open it.
+    pub async fn connect(&self, account: &AccountConfig) -> Result<FakePopSession, Error> {
+        let (offline, in_use, password) = {
+            let state = self.state();
+            (state.offline, state.in_use, state.password.clone())
+        };
+        if offline {
+            let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+            return Err(PopError::Io(refused).into());
+        }
+        let login = |accepted: bool| {
+            self.state().logins += 1;
+            if !accepted {
+                Err(PopError::AuthenticationFailed(
+                    "[AUTH] wrong password".to_owned(),
+                ))
+            } else if in_use {
+                Err(PopError::MailboxInUse("[IN-USE] locked".to_owned()))
+            } else {
+                Ok(self.session())
+            }
+        };
+        match password {
+            None => Ok(login(true)?),
+            Some((expected, source)) => {
+                let typed = password_of(&source, account).await?;
+                judge_pop_login(source.as_ref(), account, &typed, login(typed == expected))
+            }
+        }
+    }
+
+    fn session(&self) -> FakePopSession {
+        let listing = self
+            .state()
+            .maildrop
+            .iter()
+            .zip(1..)
+            .map(|((uidl, _), number)| (number, uidl.clone()))
+            .collect();
+        FakePopSession {
+            server: self.clone(),
+            listing,
+            marked: BTreeSet::new(),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, PopState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Stops for good if the session is to stall at `here`.
+    async fn stall_if(&self, here: Stall) {
+        let stall = {
+            let mut state = self.state();
+            let stall = state.stall == Some(here);
+            if stall {
+                state.stall = None;
+            }
+            stall
+        };
+        if stall {
+            self.stalled.notify_one();
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// One session on a [`FakePopServer`].
+pub struct FakePopSession {
+    server: FakePopServer,
+    /// Number and unique id of each message at login.
+    listing: Vec<(u32, String)>,
+    /// Marked by `DELE`.
+    marked: BTreeSet<u32>,
+}
+
+impl FakePopSession {
+    fn uidl_of(&self, number: u32) -> Result<String, PopError> {
+        self.listing
+            .iter()
+            .find(|(listed, _)| *listed == number)
+            .map(|(_, uidl)| uidl.clone())
+            .ok_or_else(|| PopError::Refused {
+                command: "RETR",
+                reason: "no such message".to_owned(),
+            })
+    }
+}
+
+impl PopMaildrop for FakePopSession {
+    async fn uidl(&mut self) -> Result<Vec<(u32, String)>, PopError> {
+        if self.server.state().without_uidl {
+            return Err(PopError::Refused {
+                command: "UIDL",
+                reason: "unknown command".to_owned(),
+            });
+        }
+        Ok(self.listing.clone())
+    }
+
+    async fn retr(&mut self, message: u32) -> Result<Vec<u8>, PopError> {
+        self.server.stall_if(Stall::Retr(message)).await;
+        let uidl = self.uidl_of(message)?;
+        let mut state = self.server.state();
+        if state.refused.as_ref() == Some(&uidl) {
+            return Err(PopError::Refused {
+                command: "RETR",
+                reason: "cannot read this message".to_owned(),
+            });
+        }
+        let raw = state
+            .maildrop
+            .iter()
+            .find(|(id, _)| *id == uidl)
+            .map(|(_, raw)| raw.clone())
+            .ok_or(PopError::ConnectionClosed)?;
+        state.retrieved += 1;
+        Ok(raw)
+    }
+
+    async fn dele(&mut self, message: u32) -> Result<(), PopError> {
+        self.uidl_of(message)?;
+        self.marked.insert(message);
+        Ok(())
+    }
+
+    async fn quit(self) -> Result<(), PopError> {
+        self.server.stall_if(Stall::Quit).await;
+        let doomed: Vec<String> = self
+            .marked
+            .iter()
+            .filter_map(|number| self.uidl_of(*number).ok())
+            .collect();
+        self.server
+            .state()
+            .maildrop
+            .retain(|(uidl, _)| !doomed.contains(uidl));
+        Ok(())
+    }
+}

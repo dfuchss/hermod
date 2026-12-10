@@ -1,21 +1,64 @@
-//! The engine's way to the network: IMAP sessions and SMTP submission for an account.
+//! The engine's way to the network: IMAP and POP3 sessions and SMTP submission for an account.
 
-use crate::config::AccountConfig;
+use crate::config::{AccountConfig, Incoming};
 use crate::error::Error;
 use crate::operations::OutgoingMail;
 use hermod_core::AccountId;
 use hermod_imap::{Credentials, ImapSession, TlsImapSession};
+use hermod_pop::{PopError, PopSession};
 use std::future::Future;
 use std::sync::Arc;
 
-/// Opens logged-in IMAP sessions; the engine's only way to the network.
+/// What the engine needs of a logged-in POP3 session (RFC 1939 numbers messages from 1 in
+/// the order of the maildrop when the session started).
+pub trait PopMaildrop: Send {
+    /// `UIDL`: message number and unique id of every message.
+    fn uidl(&mut self) -> impl Future<Output = Result<Vec<(u32, String)>, PopError>> + Send;
+
+    /// `RETR`: the raw message.
+    fn retr(&mut self, message: u32) -> impl Future<Output = Result<Vec<u8>, PopError>> + Send;
+
+    /// `DELE`: marks a message for deletion; only [`PopMaildrop::quit`] deletes it.
+    fn dele(&mut self, message: u32) -> impl Future<Output = Result<(), PopError>> + Send;
+
+    /// `QUIT`: ends the session and commits the deletions. A session dropped without it
+    /// deletes nothing.
+    fn quit(self) -> impl Future<Output = Result<(), PopError>> + Send;
+}
+
+impl PopMaildrop for PopSession {
+    async fn uidl(&mut self) -> Result<Vec<(u32, String)>, PopError> {
+        PopSession::uidl(self).await
+    }
+
+    async fn retr(&mut self, message: u32) -> Result<Vec<u8>, PopError> {
+        PopSession::retr(self, message).await
+    }
+
+    async fn dele(&mut self, message: u32) -> Result<(), PopError> {
+        PopSession::dele(self, message).await
+    }
+
+    async fn quit(self) -> Result<(), PopError> {
+        PopSession::quit(self).await
+    }
+}
+
+/// Opens logged-in IMAP and POP3 sessions; the engine's only way to the network.
 pub trait Connector: Send + Sync + 'static {
     type Session: ImapSession + 'static;
+    type Pop: PopMaildrop + 'static;
 
     fn connect(
         &self,
         account: &AccountConfig,
     ) -> impl Future<Output = Result<Self::Session, Error>> + Send;
+
+    /// A logged-in session on the account's POP3 server.
+    fn connect_pop(
+        &self,
+        account: &AccountConfig,
+    ) -> impl Future<Output = Result<Self::Pop, Error>> + Send;
 
     /// Submits `mail` through the account's SMTP server, its bytes unchanged.
     fn send_mail(
@@ -49,32 +92,89 @@ impl TlsConnector {
 impl TlsConnector {
     /// The account's password; the source may block (keyring, prompt).
     async fn password(&self, account: &AccountConfig) -> Result<String, Error> {
-        let passwords = Arc::clone(&self.passwords);
-        let account_id = account.id.clone();
-        tokio::task::spawn_blocking(move || passwords.password(&account_id))
-            .await
-            .map_err(|error| Error::Password {
-                account: account.id.to_string(),
-                reason: error.to_string(),
-            })?
+        password_of(&self.passwords, account).await
+    }
+}
+
+/// The account's password from `passwords`, which may block (keyring, prompt).
+pub(crate) async fn password_of(
+    passwords: &Arc<dyn PasswordSource>,
+    account: &AccountConfig,
+) -> Result<String, Error> {
+    let passwords = Arc::clone(passwords);
+    let account_id = account.id.clone();
+    tokio::task::spawn_blocking(move || passwords.password(&account_id))
+        .await
+        .map_err(|error| Error::Password {
+            account: account.id.to_string(),
+            reason: error.to_string(),
+        })?
+}
+
+/// The outcome of a POP3 login with `password`: a refused password is reported to
+/// `passwords`, so it is not tried again until a new one is typed. A busy mailbox
+/// (`[IN-USE]`) or a temporary failure leaves the password alone; the next poll retries.
+pub(crate) fn judge_pop_login<Session>(
+    passwords: &dyn PasswordSource,
+    account: &AccountConfig,
+    password: &str,
+    login: Result<Session, PopError>,
+) -> Result<Session, Error> {
+    match login {
+        Err(error) if error.is_authentication_failure() => {
+            passwords.rejected(&account.id, password);
+            Err(error.into())
+        }
+        result => Ok(result?),
     }
 }
 
 impl Connector for TlsConnector {
     type Session = TlsImapSession;
+    type Pop = PopSession;
 
     async fn connect(&self, account: &AccountConfig) -> Result<TlsImapSession, Error> {
+        let Incoming::Imap(imap) = &account.incoming else {
+            return Err(Error::NotImapAccount(account.id.to_string()));
+        };
         let credentials = Credentials {
-            username: account.imap.username.clone(),
+            username: imap.username.clone(),
             password: self.password(account).await?,
         };
-        match hermod_imap::connect(&account.imap.address(), &credentials).await {
+        match hermod_imap::connect(&imap.address(), &credentials).await {
             Err(error @ hermod_imap::ImapError::Login(_)) => {
                 self.passwords.rejected(&account.id, &credentials.password);
                 Err(error.into())
             }
             result => Ok(result?),
         }
+    }
+
+    async fn connect_pop(&self, account: &AccountConfig) -> Result<PopSession, Error> {
+        let server = account
+            .pop3()
+            .ok_or_else(|| Error::NotPopAccount(account.id.to_string()))?;
+        let credentials = hermod_pop::Credentials {
+            username: server.username.clone(),
+            password: self.password(account).await?,
+        };
+        let login = async {
+            let mut session = PopSession::connect(
+                &server.host,
+                server.port,
+                server.security(),
+                hermod_pop::DEFAULT_INACTIVITY_TIMEOUT,
+            )
+            .await?;
+            session.login(&credentials).await?;
+            Ok(session)
+        };
+        judge_pop_login(
+            self.passwords.as_ref(),
+            account,
+            &credentials.password,
+            login.await,
+        )
     }
 
     async fn send_mail(&self, account: &AccountConfig, mail: &OutgoingMail) -> Result<(), Error> {

@@ -1,0 +1,559 @@
+//! POP3 accounts against the fake maildrop: downloads into the local Inbox without duplicates,
+//! deletes on the server only what the options say and only once it is stored, survives
+//! crashes and broken connections without losing mail, and keeps local changes local.
+
+use hermod_engine::fake::{FakeConnector, FakePopServer, FakeServer, PLAIN, Stall};
+use hermod_engine::{
+    AccountConfig, AccountId, ConnectionSecurity, Engine, EngineSettings, Error, Incoming,
+    MessageId, PasswordSource, PopServer, SendOptions, Sender, SmtpServer,
+};
+use hermod_mime::{Draft, Mailbox};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use tempfile::TempDir;
+
+fn account_id() -> AccountId {
+    AccountId::new("home").expect("valid account id")
+}
+
+/// Leaves mail on the server and deletes nothing, unless `options` changes that.
+fn account(options: impl FnOnce(&mut PopServer)) -> AccountConfig {
+    let mut server = PopServer {
+        host: "pop.example.org".to_owned(),
+        port: 995,
+        security: ConnectionSecurity::Tls,
+        username: "me".to_owned(),
+        leave_on_server: true,
+        delete_after_days: None,
+        delete_when_deleted_locally: false,
+    };
+    options(&mut server);
+    AccountConfig {
+        id: account_id(),
+        incoming: Incoming::Pop3(server),
+        smtp: Some(SmtpServer {
+            host: "smtp.example.org".to_owned(),
+            port: 587,
+            security: ConnectionSecurity::StartTls,
+            username: "me".to_owned(),
+        }),
+        sender: Some(Sender {
+            name: Some("Me".to_owned()),
+            email: "me@example.org".to_owned(),
+        }),
+        openpgp: hermod_engine::OpenPgpSettings::default(),
+    }
+}
+
+fn mail(subject: &str) -> Vec<u8> {
+    format!(
+        "From: Alice <alice@example.org>\r\nTo: me@example.org\r\nSubject: {subject}\r\n\
+         Date: Tue, 1 Dec 2026 10:00:00 +0000\r\nMessage-ID: <{subject}@example.org>\r\n\r\n\
+         all about {subject}\r\n"
+    )
+    .into_bytes()
+}
+
+fn open(server: &FakeServer, directory: &Path, config: AccountConfig) -> Engine<FakeConnector> {
+    Engine::open(
+        directory,
+        vec![config],
+        FakeConnector(server.clone()),
+        EngineSettings::default(),
+    )
+    .expect("open engine")
+}
+
+async fn subjects(engine: &Engine<FakeConnector>, mailbox: &str) -> Vec<String> {
+    let mut subjects: Vec<String> = engine
+        .messages(&account_id(), mailbox, 0, 100)
+        .await
+        .expect("list messages")
+        .into_iter()
+        .filter_map(|message| message.subject)
+        .collect();
+    subjects.sort();
+    subjects
+}
+
+async fn message(engine: &Engine<FakeConnector>, mailbox: &str, subject: &str) -> MessageId {
+    let found = engine
+        .messages(&account_id(), mailbox, 0, 100)
+        .await
+        .expect("list messages")
+        .into_iter()
+        .find(|message| message.subject.as_deref() == Some(subject))
+        .unwrap_or_else(|| panic!("{subject} in {mailbox}"));
+    MessageId(found.id)
+}
+
+/// Delivers a message per subject; returns their unique ids.
+fn deliver(pop: &FakePopServer, subjects: &[&str]) -> Vec<String> {
+    subjects
+        .iter()
+        .map(|subject| pop.deliver(&mail(subject)))
+        .collect()
+}
+
+/// A POP3 account with its engine on the fake server.
+struct Setup {
+    directory: TempDir,
+    server: FakeServer,
+    pop: FakePopServer,
+    engine: Engine<FakeConnector>,
+}
+
+impl Setup {
+    fn new(options: impl FnOnce(&mut PopServer)) -> Self {
+        let directory = TempDir::new().expect("temp dir");
+        let server = FakeServer::new(PLAIN);
+        let pop = server.pop();
+        let engine = open(&server, directory.path(), account(options));
+        Self {
+            directory,
+            server,
+            pop,
+            engine,
+        }
+    }
+
+    async fn sync(&self) {
+        self.engine.sync(&account_id()).await.expect("sync");
+    }
+
+    async fn inbox(&self) -> Vec<String> {
+        subjects(&self.engine, "INBOX").await
+    }
+}
+
+#[tokio::test]
+async fn local_mailboxes_exist_before_the_first_poll() {
+    let setup = Setup::new(|_| {});
+    let mut names: Vec<(String, Option<String>)> = setup
+        .engine
+        .mailboxes(&account_id())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|mailbox| (mailbox.name, mailbox.special_use))
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            ("Archive".to_owned(), Some("\\Archive".to_owned())),
+            ("Drafts".to_owned(), Some("\\Drafts".to_owned())),
+            ("INBOX".to_owned(), None),
+            ("Sent".to_owned(), Some("\\Sent".to_owned())),
+            ("Trash".to_owned(), Some("\\Trash".to_owned())),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn repeated_polls_download_each_message_once_and_leave_it_on_the_server() {
+    let setup = Setup::new(|_| {});
+    let uidls = deliver(&setup.pop, &["one", "two"]);
+    setup.sync().await;
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["one", "two"]);
+    assert_eq!(setup.pop.retrieved(), 2);
+
+    deliver(&setup.pop, &["three"]);
+    setup.sync().await;
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["one", "three", "two"]);
+    assert_eq!(setup.pop.retrieved(), 3);
+    assert_eq!(setup.pop.uidls().len(), 3, "left on the server");
+    assert!(setup.pop.uidls().starts_with(&uidls));
+
+    // Indexed and readable like IMAP mail.
+    let found = setup.engine.search("three", 10).await.unwrap();
+    assert_eq!(found.len(), 1);
+    let shown = setup.engine.message(MessageId(found[0].id)).await.unwrap();
+    assert_eq!(shown.body_text.trim(), "all about three");
+    assert_eq!(shown.mailbox, "INBOX");
+}
+
+#[tokio::test]
+async fn restart_downloads_nothing_again() {
+    let directory = TempDir::new().unwrap();
+    let server = FakeServer::new(PLAIN);
+    deliver(&server.pop(), &["one", "two"]);
+    let engine = open(&server, directory.path(), account(|_| {}));
+    engine.sync(&account_id()).await.unwrap();
+    engine.shutdown().await;
+    drop(engine);
+
+    let engine = open(&server, directory.path(), account(|_| {}));
+    engine.sync(&account_id()).await.unwrap();
+    assert_eq!(subjects(&engine, "INBOX").await, ["one", "two"]);
+    assert_eq!(server.pop().retrieved(), 2);
+}
+
+#[tokio::test]
+async fn without_leave_on_server_stored_mail_is_deleted_there() {
+    let setup = Setup::new(|server| server.leave_on_server = false);
+    deliver(&setup.pop, &["one", "two"]);
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["one", "two"]);
+    assert_eq!(setup.pop.uidls(), Vec::<String>::new());
+
+    deliver(&setup.pop, &["three"]);
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["one", "three", "two"]);
+    assert_eq!(setup.pop.uidls(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn mail_is_deleted_on_the_server_only_after_the_set_days() {
+    let setup = Setup::new(|server| server.delete_after_days = Some(7));
+    let uidls = deliver(&setup.pop, &["old", "new"]);
+    setup.sync().await;
+    assert_eq!(setup.pop.uidls(), uidls, "too young to go");
+
+    // "old" was downloaded eight days ago.
+    let index = rusqlite::Connection::open(setup.directory.path().join("index.sqlite")).unwrap();
+    index
+        .execute(
+            "UPDATE pop_messages SET downloaded_at = downloaded_at - 8 * 86400 WHERE uidl = ?1",
+            [&uidls[0]],
+        )
+        .unwrap();
+    // Not yet downloaded mail is never deleted, however old.
+    let unseen = deliver(&setup.pop, &["unseen"]);
+    setup.pop.refuse_to_send(&unseen[0]);
+    setup.sync().await;
+    assert_eq!(setup.pop.uidls(), [uidls[1].clone(), unseen[0].clone()]);
+    assert_eq!(setup.inbox().await, ["new", "old"]);
+}
+
+/// A process that dies while it waits for `stall`: the runtime and everything on it is gone.
+fn crash_while_polling(
+    server: &FakeServer,
+    directory: &Path,
+    config: &AccountConfig,
+    stall: Stall,
+) {
+    server.pop().stall_at(stall);
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let engine = Arc::new(open(server, directory, config.clone()));
+        let polling = Arc::clone(&engine);
+        tokio::spawn(async move { polling.sync(&account_id()).await });
+        server.pop().wait_until_stalled().await;
+    });
+    drop(runtime);
+}
+
+#[test]
+fn a_crash_between_download_and_store_loses_nothing() {
+    let directory = TempDir::new().unwrap();
+    let server = FakeServer::new(PLAIN);
+    let config = account(|server| server.leave_on_server = false);
+    let uidls = deliver(&server.pop(), &["one", "two", "three"]);
+    // Dies while the second message is on its way: the first is stored, nothing deleted.
+    crash_while_polling(&server, directory.path(), &config, Stall::Retr(2));
+    assert_eq!(server.pop().uidls(), uidls);
+    assert_eq!(server.pop().retrieved(), 1);
+
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let engine = open(&server, directory.path(), config);
+        engine.sync(&account_id()).await.unwrap();
+        assert_eq!(
+            subjects(&engine, "INBOX").await,
+            ["one", "three", "two"],
+            "each message once"
+        );
+    });
+    assert_eq!(
+        server.pop().retrieved(),
+        3,
+        "the stored one is not fetched again"
+    );
+    assert_eq!(server.pop().uidls(), Vec::<String>::new());
+}
+
+#[test]
+fn a_crash_before_quit_deletes_nothing_and_downloads_nothing_twice() {
+    let directory = TempDir::new().unwrap();
+    let server = FakeServer::new(PLAIN);
+    let config = account(|server| server.leave_on_server = false);
+    let uidls = deliver(&server.pop(), &["one", "two"]);
+    // Everything stored and marked for deletion, but the session never ends with QUIT.
+    crash_while_polling(&server, directory.path(), &config, Stall::Quit);
+    assert_eq!(server.pop().uidls(), uidls);
+
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let engine = open(&server, directory.path(), config);
+        engine.sync(&account_id()).await.unwrap();
+        assert_eq!(subjects(&engine, "INBOX").await, ["one", "two"]);
+    });
+    assert_eq!(server.pop().retrieved(), 2);
+    assert_eq!(server.pop().uidls(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn an_unreachable_server_fails_the_poll_and_the_next_one_catches_up() {
+    let setup = Setup::new(|server| server.leave_on_server = false);
+    deliver(&setup.pop, &["one"]);
+    setup.pop.set_offline(true);
+    let error = setup.engine.sync(&account_id()).await.unwrap_err();
+    assert!(matches!(error, Error::Pop(_)), "{error}");
+    setup.pop.set_offline(false);
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["one"]);
+}
+
+/// Hands out what the user typed; a refused password is gone until typed anew (like the app).
+#[derive(Default)]
+struct Typed {
+    password: Mutex<Option<String>>,
+    refusals: Mutex<usize>,
+}
+
+impl Typed {
+    fn set(&self, password: &str) {
+        *self.password.lock().expect("lock") = Some(password.to_owned());
+    }
+}
+
+impl PasswordSource for Typed {
+    fn password(&self, account: &AccountId) -> Result<String, Error> {
+        self.password
+            .lock()
+            .expect("lock")
+            .clone()
+            .ok_or(Error::Password {
+                account: account.to_string(),
+                reason: "the server refused it; type it again".to_owned(),
+            })
+    }
+
+    fn rejected(&self, _account: &AccountId, password: &str) {
+        let mut current = self.password.lock().expect("lock");
+        if current.as_deref() == Some(password) {
+            *current = None;
+        }
+        *self.refusals.lock().expect("lock") += 1;
+    }
+}
+
+#[tokio::test]
+async fn a_refused_password_is_not_tried_again_until_typed_anew() {
+    let setup = Setup::new(|_| {});
+    deliver(&setup.pop, &["one"]);
+    let typed = Arc::new(Typed::default());
+    typed.set("wrong");
+    setup.pop.require_password("right", Arc::clone(&typed) as _);
+
+    let error = setup.engine.sync(&account_id()).await.unwrap_err();
+    assert!(matches!(error, Error::Pop(ref pop) if pop.is_authentication_failure()));
+    assert_eq!(*typed.refusals.lock().unwrap(), 1);
+    // Later polls do not log in at all.
+    for _ in 0..3 {
+        assert!(matches!(
+            setup.engine.sync(&account_id()).await,
+            Err(Error::Password { .. })
+        ));
+    }
+    assert_eq!(setup.pop.logins(), 1);
+
+    typed.set("right");
+    setup.sync().await;
+    assert_eq!(setup.pop.logins(), 2);
+    assert_eq!(setup.inbox().await, ["one"]);
+}
+
+#[tokio::test]
+async fn a_mailbox_in_use_keeps_the_password_and_is_retried() {
+    let setup = Setup::new(|_| {});
+    deliver(&setup.pop, &["one"]);
+    let typed = Arc::new(Typed::default());
+    typed.set("right");
+    setup.pop.require_password("right", Arc::clone(&typed) as _);
+    setup.pop.set_in_use(true);
+
+    let error = setup.engine.sync(&account_id()).await.unwrap_err();
+    assert!(
+        matches!(error, Error::Pop(ref pop) if pop.is_transient()),
+        "{error}"
+    );
+    assert_eq!(*typed.refusals.lock().unwrap(), 0);
+
+    setup.pop.set_in_use(false);
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["one"]);
+}
+
+#[tokio::test]
+async fn a_server_without_uidl_is_refused_with_a_clear_error() {
+    let setup = Setup::new(|server| server.leave_on_server = false);
+    let uidls = deliver(&setup.pop, &["one"]);
+    setup.pop.drop_uidl_support();
+    let error = setup.engine.sync(&account_id()).await.unwrap_err();
+    assert!(matches!(error, Error::PopWithoutUidl));
+    assert!(error.to_string().contains("UIDL"), "{error}");
+    assert_eq!(setup.inbox().await, Vec::<String>::new());
+    assert_eq!(setup.pop.uidls(), uidls);
+}
+
+#[tokio::test]
+async fn mail_that_vanished_from_the_server_stays_here_and_is_not_fetched_again() {
+    let setup = Setup::new(|server| server.delete_when_deleted_locally = true);
+    let uidls = deliver(&setup.pop, &["one", "two"]);
+    setup.sync().await;
+    // Another client deleted "one"; message numbers shift.
+    setup.pop.remove(&uidls[0]);
+    deliver(&setup.pop, &["three"]);
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["one", "three", "two"]);
+    assert_eq!(setup.pop.retrieved(), 3);
+
+    // Deleting it here now touches nothing else on the server.
+    let one = message(&setup.engine, "INBOX", "one").await;
+    setup.engine.delete_message(one).await.unwrap();
+    setup.sync().await;
+    assert_eq!(setup.pop.uidls().len(), 2);
+}
+
+#[tokio::test]
+async fn a_message_the_server_will_not_send_does_not_block_the_others() {
+    let setup = Setup::new(|_| {});
+    let uidls = deliver(&setup.pop, &["broken", "fine"]);
+    setup.pop.refuse_to_send(&uidls[0]);
+    let mut events = setup.engine.subscribe();
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["fine"]);
+    let mut failures = 0;
+    while let Ok(event) = events.try_recv() {
+        if matches!(event, hermod_engine::EngineEvent::DownloadFailed { .. }) {
+            failures += 1;
+        }
+    }
+    assert_eq!(failures, 1);
+}
+
+#[tokio::test]
+async fn local_changes_stay_local() {
+    let setup = Setup::new(|_| {});
+    let uidls = deliver(&setup.pop, &["flag", "archive", "trash", "purge"]);
+    setup.sync().await;
+    let engine = &setup.engine;
+
+    let flagged = message(engine, "INBOX", "flag").await;
+    engine.set_flag(flagged, "\\Seen", true).await.unwrap();
+    let archived = message(engine, "INBOX", "archive").await;
+    engine.move_message(archived, "Archive").await.unwrap();
+    let trashed = message(engine, "INBOX", "trash").await;
+    engine.delete_message(trashed).await.unwrap();
+    let purged = message(engine, "INBOX", "purge").await;
+    engine.delete_message(purged).await.unwrap();
+    engine.delete_message(purged).await.unwrap();
+
+    assert_eq!(engine.pending_operations(&account_id()).await.unwrap(), 0);
+    assert_eq!(engine.message(flagged).await.unwrap().flags, ["\\Seen"]);
+    assert_eq!(subjects(engine, "INBOX").await, ["flag"]);
+    assert_eq!(subjects(engine, "Archive").await, ["archive"]);
+    assert_eq!(subjects(engine, "Trash").await, ["trash"]);
+    assert_eq!(engine.search("purge", 10).await.unwrap().len(), 0);
+
+    setup.sync().await;
+    assert_eq!(setup.pop.uidls(), uidls, "the server is untouched");
+    assert_eq!(
+        setup.pop.retrieved(),
+        4,
+        "deleted mail is not fetched again"
+    );
+    assert_eq!(subjects(engine, "INBOX").await, ["flag"]);
+}
+
+#[tokio::test]
+async fn deleting_here_deletes_on_the_server_when_asked() {
+    let setup = Setup::new(|server| server.delete_when_deleted_locally = true);
+    let uidls = deliver(&setup.pop, &["keep", "archive", "trash", "purge"]);
+    setup.sync().await;
+    let engine = &setup.engine;
+    let archived = message(engine, "INBOX", "archive").await;
+    engine.move_message(archived, "Archive").await.unwrap();
+    let trashed = message(engine, "INBOX", "trash").await;
+    engine.delete_message(trashed).await.unwrap();
+    let purged = message(engine, "INBOX", "purge").await;
+    engine.delete_message(purged).await.unwrap();
+    engine.delete_message(purged).await.unwrap();
+
+    setup.sync().await;
+    assert_eq!(setup.pop.uidls(), [uidls[0].clone(), uidls[1].clone()]);
+    assert_eq!(subjects(engine, "Trash").await, ["trash"]);
+}
+
+#[tokio::test]
+async fn sent_mail_is_kept_in_the_local_sent_mailbox() {
+    let setup = Setup::new(|_| {});
+    deliver(&setup.pop, &["question"]);
+    setup.sync().await;
+    let question = message(&setup.engine, "INBOX", "question").await;
+    let draft = Draft {
+        to: vec![Mailbox {
+            name: None,
+            email: "alice@example.org".to_owned(),
+        }],
+        subject: "Re: question".to_owned(),
+        body_markdown: "the answer".to_owned(),
+        ..Draft::default()
+    };
+    let options = SendOptions {
+        original: Some((question, hermod_mime::ReplyKind::Reply)),
+        ..SendOptions::default()
+    };
+    setup
+        .engine
+        .send(&account_id(), draft, options)
+        .await
+        .unwrap();
+    setup.sync().await;
+
+    assert_eq!(setup.server.sent_mail().len(), 1);
+    assert_eq!(subjects(&setup.engine, "Sent").await, ["Re: question"]);
+    let sent = message(&setup.engine, "Sent", "Re: question").await;
+    assert_eq!(setup.engine.message(sent).await.unwrap().flags, ["\\Seen"]);
+    assert_eq!(
+        setup.engine.message(question).await.unwrap().flags,
+        ["\\Answered"]
+    );
+    assert_eq!(
+        setup
+            .engine
+            .pending_operations(&account_id())
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn watching_polls_on_the_interval() {
+    tokio::time::pause();
+    let directory = TempDir::new().unwrap();
+    let server = FakeServer::new(PLAIN);
+    let engine = Engine::open(
+        directory.path(),
+        vec![account(|_| {})],
+        FakeConnector(server.clone()),
+        EngineSettings::default(),
+    )
+    .unwrap();
+    let mut events = engine.subscribe();
+    engine.watch(&account_id()).await.unwrap();
+    deliver(&server.pop(), &["later"]);
+    let interval = EngineSettings::default().poll_interval;
+    for _ in 0..2 {
+        tokio::time::sleep(interval).await;
+    }
+    while let Ok(event) = events.recv().await {
+        if matches!(event, hermod_engine::EngineEvent::SyncFinished { .. }) {
+            break;
+        }
+    }
+    assert_eq!(subjects(&engine, "INBOX").await, ["later"]);
+}

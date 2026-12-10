@@ -4,7 +4,8 @@
 use crate::passwords::SessionPasswords;
 use hermod_engine::{
     AccountConfig, AccountId, Config, ConnectionSecurity, Connector, Engine, FailedDraft,
-    ImapServer, MessageId, PassphrasePrompt, Protection, SendOptions, Sender, SmtpServer, secrets,
+    ImapServer, Incoming, MessageId, PassphrasePrompt, Protection, SendOptions, Sender, SmtpServer,
+    secrets,
 };
 use hermod_mime::{Draft, OutgoingAttachment, format_mailboxes, parse_mailboxes};
 use hermod_protocol::{
@@ -401,14 +402,15 @@ fn account_config(new: &NewAccount) -> CommandResult<AccountConfig> {
     if host.is_empty() || username.is_empty() {
         return Err("server and user name are required".to_owned());
     }
+    let incoming = Incoming::Imap(ImapServer {
+        host: host.to_owned(),
+        port: new.port,
+        security: security(new.starttls),
+        username: username.to_owned(),
+    });
     Ok(AccountConfig {
         id: account_id(new.id.trim())?,
-        imap: ImapServer {
-            host: host.to_owned(),
-            port: new.port,
-            security: security(new.starttls),
-            username: username.to_owned(),
-        },
+        incoming,
         openpgp: hermod_engine::OpenPgpSettings::default(),
         smtp: non_empty(&new.smtp_host).map(|smtp_host| SmtpServer {
             host: smtp_host,
@@ -514,8 +516,13 @@ mod tests {
         assert_eq!(added.keyring_error, None);
         let saved = Config::load(&setup.config_file()).unwrap();
         assert_eq!(
-            saved.accounts[0].imap.security,
-            ConnectionSecurity::StartTls
+            saved.accounts[0].incoming,
+            Incoming::Imap(ImapServer {
+                host: "imap.example.org".to_owned(),
+                port: 143,
+                security: ConnectionSecurity::StartTls,
+                username: "me".to_owned(),
+            })
         );
         let work = account_id("work").unwrap();
         assert_eq!(

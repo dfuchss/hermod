@@ -5,8 +5,11 @@
 //! keeps an IDLE connection on INBOX and polls every mailbox on an interval. Progress goes out
 //! as [`EngineEvent`]s on a broadcast channel.
 //!
-//! IMAP connections come from a [`Connector`]: [`TlsConnector`] for real servers, the fake in
-//! [`fake`] (feature `fake`) for tests.
+//! POP3 accounts download into local mailboxes instead (see `pop.rs`): no IDLE, polling only,
+//! and changes of their mail never go to a server.
+//!
+//! IMAP and POP3 connections come from a [`Connector`]: [`TlsConnector`] for real servers,
+//! the fakes in [`fake`] (feature `fake`) for tests.
 
 mod actor;
 mod changes;
@@ -18,8 +21,11 @@ mod engine;
 mod error;
 #[cfg(feature = "fake")]
 pub mod fake;
+#[cfg(feature = "fake")]
+mod fake_pop;
 mod located;
 mod operations;
+mod pop;
 mod replay;
 pub mod secrets;
 mod security;
@@ -27,10 +33,10 @@ mod store_handle;
 mod sync;
 
 pub use config::{
-    AccountConfig, Config, ConnectionSecurity, ImapServer, OpenPgpSettings, Paths, Sender,
-    SmtpServer,
+    AccountConfig, Config, ConnectionSecurity, ImapServer, Incoming, OpenPgpSettings, Paths,
+    PopServer, Sender, SmtpServer,
 };
-pub use connector::{Connector, PasswordSource, TlsConnector};
+pub use connector::{Connector, PasswordSource, PopMaildrop, TlsConnector};
 pub use crypto::Protection;
 pub use engine::{Engine, EngineSettings, FailedDraft, SendOptions};
 pub use error::Error;

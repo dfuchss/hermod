@@ -13,6 +13,9 @@ pub struct AccountSummary {
     pub host: String,
     /// The sender address; None if the account cannot send (no SMTP server or address).
     pub sender: Option<String>,
+    /// Mail comes by POP3 into mailboxes that live only on this machine.
+    #[serde(default)]
+    pub pop3: bool,
 }
 
 /// The add-account form of the UI.
@@ -211,6 +214,12 @@ pub enum EngineEvent {
     /// The server refused a queued local change; it was dropped (a moved or deleted message
     /// shows again).
     OperationFailed {
+        account: String,
+        error: String,
+    },
+    /// The POP3 server refused to send one message; the others were downloaded, the next poll
+    /// tries it again.
+    DownloadFailed {
         account: String,
         error: String,
     },

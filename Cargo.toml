@@ -47,6 +47,7 @@ hermod-mime = { path = "crates/mime" }
 hermod-smtp = { path = "crates/smtp" }
 hermod-engine = { path = "crates/engine" }
 hermod-gpg = { path = "crates/gpg" }
+hermod-pop = { path = "crates/pop" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_with = { version = "3", features = ["base64"] }

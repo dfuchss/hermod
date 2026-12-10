@@ -44,10 +44,15 @@ impl OriginalMark {
         }
     }
 
-    /// Sets the flag locally and queues it like a change by the user; nothing if the original
-    /// is gone meanwhile.
-    pub(crate) fn apply(&self, store: &mut Store) -> Result<(), Error> {
-        match change_flag(store, self.message, &self.flag, true) {
+    /// Sets the flag locally and queues it like a change by the user (only sets it on `local`
+    /// mail of a POP3 account); nothing if the original is gone meanwhile.
+    pub(crate) fn apply(&self, store: &mut Store, local: bool) -> Result<(), Error> {
+        let result = if local {
+            crate::pop::set_flag(store, self.message, &self.flag, true)
+        } else {
+            change_flag(store, self.message, &self.flag, true).map(drop)
+        };
+        match result {
             Err(Error::Store(hermod_store::Error::UnknownMessage(_))) => Ok(()),
             other => other.map(drop),
         }

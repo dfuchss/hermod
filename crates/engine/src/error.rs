@@ -9,6 +9,19 @@ use std::path::PathBuf;
 pub enum Error {
     #[error(transparent)]
     Imap(#[from] ImapError),
+    #[error("POP3: {0}")]
+    Pop(#[from] hermod_pop::PopError),
+    #[error(
+        "the POP3 server does not list unique message ids (UIDL), so Hermod cannot tell which \
+         mail it already has; use IMAP or another server"
+    )]
+    PopWithoutUidl,
+    #[error("account {0} is not an IMAP account")]
+    NotImapAccount(String),
+    #[error("account {0} is not a POP3 account")]
+    NotPopAccount(String),
+    #[error("the stored copy of message {0} is damaged, and it is kept on no server")]
+    LocalMessageDamaged(MessageId),
     #[error(transparent)]
     Store(#[from] hermod_store::Error),
     #[error("keyring: {0}")]
@@ -87,6 +100,7 @@ impl Error {
                     | hermod_imap::ImapError::InvalidFlag(_)
                     | hermod_imap::ImapError::InvalidMailboxName
             ),
+            Self::Pop(error) => error.is_transient(),
             Self::Smtp { permanent, .. } => !permanent,
             Self::Store(_)
             | Self::StoreTask(_)

@@ -142,9 +142,18 @@ async fn survive_uidvalidity_reset(setup: &Setup) {
     assert_eq!(found.lines().count(), 1, "{found}");
 }
 
+/// Installs keyring-core's mock store once: tests run in parallel and must neither replace
+/// each other's store nor reach the real keyring.
+fn use_mock_keyring() {
+    static MOCK: std::sync::Once = std::sync::Once::new();
+    MOCK.call_once(|| {
+        keyring_core::set_default_store(keyring_core::mock::Store::new().expect("mock keyring"));
+    });
+}
+
 #[tokio::test]
 async fn add_sync_read_offline_search_and_reset() {
-    keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
+    use_mock_keyring();
     let setup = Setup::new();
     add_account(&setup).await;
     sync_and_read_offline(&setup).await;
@@ -158,4 +167,59 @@ async fn commands_without_accounts_explain_what_to_do() {
     assert!(error.contains("account add"), "{error}");
     let error = setup.run(&["list", "INBOX"]).await.unwrap_err().to_string();
     assert!(error.contains("account add"), "{error}");
+}
+
+#[tokio::test]
+async fn pop3_account_downloads_into_its_local_inbox() {
+    use_mock_keyring();
+    let setup = Setup::new();
+    let added = setup
+        .run(&[
+            "account",
+            "add",
+            "home",
+            "--pop3",
+            "--host",
+            "pop.example.org",
+            "--username",
+            "me",
+            "--delete-after-days",
+            "30",
+        ])
+        .await
+        .expect("account add");
+    assert!(added.contains("Added account home."), "{added}");
+    let accounts = setup.run(&["account", "list"]).await.expect("account list");
+    assert!(
+        accounts.contains("home\tme@pop.example.org:995 (POP3, Tls)"),
+        "{accounts}"
+    );
+    let config = std::fs::read_to_string(setup.directory.path().join("accounts.toml")).unwrap();
+    assert!(config.contains("[account.pop3]"), "{config}");
+    assert!(config.contains("delete_after_days = 30"), "{config}");
+
+    setup.server.pop().deliver(&mail("Postcard", "greetings"));
+    let synced = setup.run(&["sync"]).await.expect("sync");
+    assert!(synced.contains("home: INBOX: 1 new"), "{synced}");
+    let synced = setup.run(&["sync"]).await.expect("sync");
+    assert!(synced.contains("home: INBOX: 0 new"), "{synced}");
+    let listed = setup.run(&["list", "INBOX"]).await.expect("list");
+    assert!(listed.contains("Postcard"), "{listed}");
+    assert_eq!(setup.server.pop().uidls().len(), 1, "left on the server");
+}
+
+#[tokio::test]
+async fn pop3_options_need_pop3() {
+    let parsed = Cli::try_parse_from([
+        "hermod-cli",
+        "account",
+        "add",
+        "work",
+        "--host",
+        "imap.example.org",
+        "--username",
+        "me",
+        "--delete-from-server",
+    ]);
+    assert!(parsed.is_err());
 }

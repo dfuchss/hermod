@@ -11,13 +11,14 @@ use hermod_store::{MessageState, StoredMailbox};
 pub(crate) fn account_summary(account: &AccountConfig) -> AccountSummary {
     AccountSummary {
         id: account.id.to_string(),
-        username: account.imap.username.clone(),
-        host: account.imap.host.clone(),
+        username: account.username().to_owned(),
+        host: account.host().to_owned(),
         sender: account
             .sender
             .as_ref()
             .filter(|_| account.smtp.is_some())
             .map(|sender| sender.email.clone()),
+        pop3: account.pop3().is_some(),
     }
 }
 

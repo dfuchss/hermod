@@ -124,10 +124,7 @@ impl<C: Connector> Engine<C> {
         if self.account(&account.id).is_ok() {
             return Err(Error::DuplicateAccount(account.id.to_string()));
         }
-        let id = account.id.clone();
-        self.store
-            .run(move |store| store.upsert_account(&id))
-            .await?;
+        self.store.add_account(&account).await?;
         let mut accounts = self
             .accounts
             .write()
@@ -288,18 +285,24 @@ impl<C: Connector> Engine<C> {
             .sender
             .iter()
             .map(|sender| sender.email.clone())
-            .chain(std::iter::once(account.imap.username.clone()))
+            .chain(std::iter::once(account.username().to_owned()))
             .collect();
         Ok(hermod_mime::reply_draft(&raw, kind, &own_addresses))
     }
 
     /// Sets (`set`) or clears a flag such as `\Seen` at once in the store; the server follows
-    /// when the account is online.
+    /// when the account is online (an IMAP account; POP3 mail is local).
     pub async fn set_flag(&self, message: MessageId, flag: &str, set: bool) -> Result<(), Error> {
         if !hermod_imap::is_valid_flag(flag) {
             return Err(Error::InvalidFlag(flag.to_owned()));
         }
         let flag = flag.to_owned();
+        if self.is_local(message).await? {
+            return self
+                .store
+                .try_run(move |store| crate::pop::set_flag(store, message, &flag, set))
+                .await;
+        }
         let account = self
             .store
             .try_run(move |store| operations::change_flag(store, message, &flag, set))
@@ -311,6 +314,12 @@ impl<C: Connector> Engine<C> {
     /// target at once, and stays there once the server did the move.
     pub async fn move_message(&self, message: MessageId, destination: &str) -> Result<(), Error> {
         let destination = destination.to_owned();
+        if self.is_local(message).await? {
+            return self
+                .store
+                .try_run(move |store| crate::pop::move_message(store, message, &destination))
+                .await;
+        }
         let account = self
             .store
             .try_run(move |store| operations::move_message(store, message, &destination))
@@ -320,6 +329,12 @@ impl<C: Connector> Engine<C> {
 
     /// Moves the message to Trash; deletes it for good if there is no Trash or it is in there.
     pub async fn delete_message(&self, message: MessageId) -> Result<(), Error> {
+        if self.is_local(message).await? {
+            return self
+                .store
+                .try_run(move |store| crate::pop::delete_message(store, message))
+                .await;
+        }
         let account = self
             .store
             .try_run(move |store| operations::delete_message(store, message))
@@ -546,6 +561,15 @@ impl<C: Connector> Engine<C> {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Whether the message is local mail of a POP3 account, which no server hears of.
+    async fn is_local(&self, message: MessageId) -> Result<bool, Error> {
+        let location = self
+            .store
+            .run(move |store| store.message_location(message))
+            .await?;
+        Ok(self.account(&location.account)?.pop3().is_some())
     }
 
     async fn raw_message(&self, message: MessageId) -> Result<Vec<u8>, Error> {
