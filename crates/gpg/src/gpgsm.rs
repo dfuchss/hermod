@@ -36,8 +36,12 @@ const PASSPHRASE_TEXTS: [&str; 4] = [
 /// Log text of an `AuthEnvelopedData` message whose authentication tag does not match.
 const NOT_AUTHENTIC_TEXT: &str = "data is not authentic";
 
-/// Log texts saying that a certificate's revocation status was not checked.
-const REVOCATION_UNCHECKED_TEXTS: [&str; 3] = ["not checked", "CRL not available", "No CRL known"];
+/// The line of gpgsm's audit log that sums up the revocation checks of a signer's chain; only
+/// `Good` means a CRL (or OCSP) check was made and passed. gpgsm skips certificates without a
+/// CRL distribution point silently (`n/a`), so a valid chain alone proves nothing.
+const AUDIT_REVOCATION_LINE: &str = "CRL/OCSP check of certificates:";
+/// How much of the audit log is read.
+const MAX_AUDIT_BYTES: u64 = 1024 * 1024;
 
 /// Whether gpgsm checks certificates for revocation (CRLs through dirmngr).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -129,12 +133,12 @@ impl GpgsmBackend {
         data: &[u8],
     ) -> Result<(Vec<u8>, Vec<SignatureVerdict>), GpgError> {
         let verify = arguments(&["--verify", "--output", "-", "--", "-"]);
-        let output = self.run(verify, data, PassphrasePrompt::Never).await?;
+        let (output, revocation_checked) = self.run_verify(verify, data).await?;
         let verdicts = signature_verdicts(&output.status);
         if verdicts.is_empty() {
             return Err(failure(&output, GpgError::NoSignature));
         }
-        let verdicts = self.with_certificates(verdicts, &output).await?;
+        let verdicts = self.with_certificates(verdicts, revocation_checked).await?;
         Ok((output.stdout, verdicts))
     }
 
@@ -190,17 +194,42 @@ impl GpgsmBackend {
         self.runner.run_within(all_arguments, stdin, limit).await
     }
 
+    /// Runs a verification; with revocation checks on, gpgsm writes an audit log, which tells
+    /// whether the signers' certificates were really checked for revocation.
+    async fn run_verify(
+        &self,
+        verify: Vec<OsString>,
+        data: &[u8],
+    ) -> Result<(RunOutput, bool), GpgError> {
+        if self.revocation == RevocationChecks::Offline {
+            let output = self.run(verify, data, PassphrasePrompt::Never).await?;
+            return Ok((output, false));
+        }
+        let directory = tempfile::Builder::new()
+            .prefix("hermod-gpgsm")
+            .tempdir()
+            .map_err(|error| GpgError::Launch(error.to_string()))?;
+        let audit_log = directory.path().join("audit.txt");
+        let mut all_arguments = vec![OsString::from("--audit-log"), audit_log.clone().into()];
+        all_arguments.extend(verify);
+        let output = self
+            .run(all_arguments, data, PassphrasePrompt::Never)
+            .await?;
+        let mut audit = Vec::new();
+        if let Ok(file) = std::fs::File::open(&audit_log) {
+            use std::io::Read;
+            let _ = file.take(MAX_AUDIT_BYTES).read_to_end(&mut audit);
+        }
+        Ok((output, revocation_checked(&String::from_utf8_lossy(&audit))))
+    }
+
     /// Adds to each verdict what the signer's certificate says: its addresses (verified only
     /// when gpgsm validated the chain), its issuer, and whether revocation was checked.
     async fn with_certificates(
         &self,
         mut verdicts: Vec<SignatureVerdict>,
-        output: &RunOutput,
+        revocation_checked: bool,
     ) -> Result<Vec<SignatureVerdict>, GpgError> {
-        let revocation_checked = self.revocation == RevocationChecks::Online
-            && !REVOCATION_UNCHECKED_TEXTS
-                .iter()
-                .any(|text| output.log.contains(text));
         for verdict in &mut verdicts {
             let fingerprint = verdict
                 .signer_fingerprint
@@ -275,6 +304,18 @@ fn apply_certificate(verdict: &mut SignatureVerdict, certificate: Key, chain_val
         .collect();
     verdict.issuer = certificate.issuer;
     verdict.primary_fingerprint = Some(certificate.fingerprint);
+}
+
+/// Whether gpgsm's audit log says that every signer's chain passed a CRL or OCSP check. The
+/// log quotes certificate names unescaped, so a hostile name can add lines, but never remove
+/// gpgsm's own: every summary line must say `Good`.
+fn revocation_checked(audit: &str) -> bool {
+    let mut results = audit
+        .lines()
+        .filter_map(|line| line.split_once(AUDIT_REVOCATION_LINE))
+        .map(|(_, result)| result.trim())
+        .peekable();
+    results.peek().is_some() && results.all(|result| result == "Good")
 }
 
 /// The RFC 8551 `micalg` name for a hash algorithm ID (the same IDs as `OpenPGP`'s).
@@ -423,12 +464,12 @@ impl CryptoBackend for GpgsmBackend {
             signature_file.path().as_os_str().to_owned(),
             OsString::from("-"),
         ]);
-        let output = self.run(verify, data, PassphrasePrompt::Never).await?;
+        let (output, revocation_checked) = self.run_verify(verify, data).await?;
         let verdicts = signature_verdicts(&output.status);
         if verdicts.is_empty() {
             return Err(failure(&output, GpgError::NoSignature));
         }
-        self.with_certificates(verdicts, &output).await
+        self.with_certificates(verdicts, revocation_checked).await
     }
 
     /// One certificate per address among those whose chain gpgsm validates; certificates of
@@ -481,6 +522,20 @@ mod tests {
         assert_eq!(smime_micalg(8), Some("sha-256"));
         assert_eq!(smime_micalg(10), Some("sha-512"));
         assert_eq!(smime_micalg(1), None);
+    }
+
+    #[test]
+    fn only_a_good_audit_summary_counts_as_a_revocation_check() {
+        let line =
+            |result: &str| format!("*     CRL/OCSP check of certificates:         {result}\n");
+        assert!(revocation_checked(&line("Good")));
+        assert!(!revocation_checked(""));
+        assert!(!revocation_checked(&line("n/a")));
+        assert!(!revocation_checked(&line("Not enabled")));
+        assert!(!revocation_checked(&line("Bad")));
+        // A certificate name cannot vouch for a check gpgsm did not make.
+        let injected = format!("{}{}", line("n/a"), line("Good"));
+        assert!(!revocation_checked(&injected));
     }
 
     #[test]

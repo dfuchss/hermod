@@ -223,7 +223,7 @@ fn CertificateFacts(certificate: CertificateStatus) -> impl IntoView {
     let revocation = if certificate.revocation_checked {
         "Checked against the CA's revocation list"
     } else {
-        "Not checked (offline; turn on in the account's S/MIME settings)"
+        "Not checked (off unless turned on in the account's S/MIME settings, or no CRL to check)"
     };
     view! {
         {certificate.issuer.map(|issuer| view! { <dt>"Issuer"</dt><dd>{issuer}</dd> })}

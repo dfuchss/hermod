@@ -9,7 +9,8 @@ use std::process::Command;
 
 use hermod_gpg::{
     CryptoBackend, EncryptRequest, Fingerprint, GpgError, GpgsmBackend, PassphrasePrompt,
-    RecipientRequest, Resolution, SignatureStatus, SystemEnvironment, TrustLevel, find_gpgsm,
+    RecipientRequest, Resolution, RevocationChecks, SignatureStatus, SystemEnvironment, TrustLevel,
+    find_gpgsm,
 };
 
 const OWNER: &str = "owner@example.invalid";
@@ -292,6 +293,130 @@ async fn verifies_opaque_signed_data() {
     assert_eq!(verdicts[0].status, SignatureStatus::Good);
     assert_eq!(verdicts[0].trust, Some(TrustLevel::Fully));
     assert_eq!(verdicts[0].signer_user_ids[0].email, ALICE);
+}
+
+/// The fixtures' path, for gpgsm and dirmngr to read.
+fn fixture_path(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/smime")
+        .join(name)
+}
+
+impl Home {
+    /// Trusts the CRL test CA and lets dirmngr run without any network: it only knows the
+    /// CRLs loaded into its cache.
+    async fn with_crl_ca(self) -> Self {
+        let root = self.backend().import(&fixture("crl-root.pem")).await;
+        let root = root.expect("CRL root").fingerprints[0].clone();
+        let trustlist =
+            std::fs::read_to_string(self.path().join("trustlist.txt")).expect("trustlist");
+        std::fs::write(
+            self.path().join("trustlist.txt"),
+            format!("{trustlist}{root} S\n"),
+        )
+        .expect("trustlist");
+        std::fs::write(
+            self.path().join("dirmngr.conf"),
+            "disable-http\ndisable-ldap\n",
+        )
+        .expect("dirmngr.conf");
+        self.import("crl-alice.pem").await;
+        self
+    }
+
+    fn load_crl(&self, name: &str) {
+        let status = Command::new(&self.gpgsm)
+            .arg("--homedir")
+            .arg(self.path())
+            .args(["--batch", "--call-dirmngr", "loadcrl"])
+            .arg(fixture_path(name))
+            .status()
+            .expect("gpgsm runs");
+        assert!(status.success(), "loading {name}");
+    }
+
+    fn dirmngr_socket(&self) -> PathBuf {
+        let output = Command::new(self.gpgsm.with_file_name("gpgconf"))
+            .arg("--homedir")
+            .arg(self.path())
+            .args(["--list-dirs", "dirmngr-socket"])
+            .output()
+            .expect("gpgconf runs");
+        PathBuf::from(String::from_utf8_lossy(&output.stdout).trim())
+    }
+}
+
+#[tokio::test]
+async fn online_checks_say_checked_only_after_a_crl_check() {
+    let Some(home) = Home::new().await else {
+        return;
+    };
+    let home = home.with_crl_ca().await;
+    let online = home
+        .backend()
+        .with_revocation_checks(RevocationChecks::Online);
+    let verify = |name: &str| {
+        let (data, signature) = (fixture(name), fixture("crl-alice.p7s"));
+        let online = online.clone();
+        async move {
+            let verdicts = online
+                .verify_detached(&data, &signature)
+                .await
+                .expect("verify");
+            verdicts[0].clone()
+        }
+    };
+    home.load_crl("crl-good.der");
+    let good = verify("crl-alice.txt").await;
+    assert_eq!(good.status, SignatureStatus::Good);
+    assert_eq!(good.trust, Some(TrustLevel::Fully));
+    assert!(good.revocation_checked);
+
+    // Alice's other certificate names no CRL: gpgsm skips the check without saying so.
+    let (content, verdicts) = online
+        .verify_opaque(&body_of("opaque-signed.eml"))
+        .await
+        .expect("opaque");
+    assert!(String::from_utf8_lossy(&content).contains("opaque-signed"));
+    assert_eq!(verdicts[0].trust, Some(TrustLevel::Fully));
+    assert!(!verdicts[0].revocation_checked);
+
+    home.load_crl("crl-revoked.der");
+    let revoked = verify("crl-alice.txt").await;
+    assert_ne!(revoked.trust, Some(TrustLevel::Fully));
+    assert_eq!(revoked.trust_error, Some(94));
+    assert!(!revoked.revocation_checked);
+}
+
+#[tokio::test]
+async fn offline_checks_never_start_dirmngr() {
+    let Some(home) = Home::new().await else {
+        return;
+    };
+    let home = home.with_crl_ca().await;
+    let owner = home.import_owner().await;
+    let backend = home.backend();
+    let verdicts = backend
+        .verify_detached(&fixture("crl-alice.txt"), &fixture("crl-alice.p7s"))
+        .await
+        .expect("verify");
+    assert_eq!(verdicts[0].trust, Some(TrustLevel::Fully));
+    assert!(!verdicts[0].revocation_checked);
+    let alice = Fingerprint::parse(&verdicts[0].primary_fingerprint.clone().expect("signer"))
+        .expect("fingerprint");
+    let request = EncryptRequest {
+        recipients: vec![alice],
+        hidden_recipients: Vec::new(),
+        encrypt_to_self: owner,
+        signer: None,
+        prompt: PassphrasePrompt::Never,
+    };
+    backend.encrypt(MESSAGE, &request).await.expect("encrypt");
+    backend.list_keys(false).await.expect("list");
+    assert!(
+        !home.dirmngr_socket().exists(),
+        "dirmngr was started offline"
+    );
 }
 
 /// The base64 body of a single-part fixture mail, decoded.
