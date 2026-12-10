@@ -133,11 +133,22 @@ fn sanitizer_removes_active_and_remote_content() {
     let raw = format!("Subject: x\r\nContent-Type: text/html\r\n\r\n{html}");
     let cleaned = display(raw.as_bytes()).sanitized_html.expect("html");
     for forbidden in [
-        "script", "alert", "onload", "onclick", "<img", "url(", "https://", "<style",
+        "script",
+        "alert",
+        "onload",
+        "onclick",
+        "url(",
+        "src=",
+        "evil.example",
+        "tracker.example",
+        "<style",
     ] {
         assert!(!cleaned.contains(forbidden), "{forbidden} in {cleaned}");
     }
     assert!(cleaned.contains("Hi"));
+    // The link stays for the app to route through its confirmation; the remote image loses its
+    // address.
+    assert!(cleaned.contains("<a href=\"https://example.com/x\""));
     assert!(cleaned.contains("link text"));
 }
 
