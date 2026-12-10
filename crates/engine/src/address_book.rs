@@ -26,17 +26,19 @@ impl<C: Connector> Engine<C> {
         self,
         accounts: Vec<ContactsAccountConfig>,
     ) -> Result<Self, Error> {
-        for account in &accounts {
-            if self.account(&account.id).is_ok() {
+        for account in accounts {
+            // Ids are unique among mail and contacts accounts (one keyring entry each), also
+            // in a hand-edited accounts file.
+            if self.account(&account.id).is_ok() || self.contacts_account(&account.id).is_ok() {
                 return Err(Error::DuplicateAccount(account.id.to_string()));
             }
             self.store
                 .run_now(|store| store.upsert_account(&account.id))?;
+            self.contacts_accounts
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(account);
         }
-        self.contacts_accounts
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend(accounts);
         Ok(self)
     }
 

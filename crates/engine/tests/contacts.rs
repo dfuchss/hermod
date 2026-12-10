@@ -425,3 +425,31 @@ async fn suggestions_come_from_contacts_first_then_from_stored_mail() {
     assert_eq!(alan.len(), 1);
     assert_eq!(alan[0].email, "alan@example.invalid");
 }
+
+#[tokio::test]
+async fn contacts_account_ids_must_be_unique_in_the_accounts_file() {
+    let directory = TempDir::new().expect("temp dir");
+    let account = |url: &str| ContactsAccountConfig {
+        id: cloud(),
+        server: ContactsServer::CardDav(CardDavServer {
+            url: url.to_owned(),
+            username: "ada".to_owned(),
+        }),
+    };
+    let opened = Engine::open(
+        directory.path(),
+        Vec::new(),
+        FakeConnector(FakeServer::new(QRESYNC)),
+        EngineSettings::default(),
+    )
+    .expect("open engine")
+    .with_contacts_accounts(vec![
+        account("https://one.example.invalid/"),
+        account("https://two.example.invalid/"),
+    ]);
+    assert!(
+        matches!(opened, Err(Error::DuplicateAccount(ref id)) if id == "cloud"),
+        "{:?}",
+        opened.err()
+    );
+}
