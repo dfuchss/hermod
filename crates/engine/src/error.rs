@@ -108,6 +108,9 @@ pub enum Error {
     /// An invitation cannot be answered or applied, and why.
     #[error("{0}")]
     Invitation(String),
+    /// A change to a contact or event cannot be made or settled, and why.
+    #[error("{0}")]
+    DavChange(String),
     /// Encrypted mail that is not decrypted (yet), and why.
     #[error("the message is still encrypted: {0}")]
     StillEncrypted(String),

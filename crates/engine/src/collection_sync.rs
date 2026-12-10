@@ -17,11 +17,9 @@ const FETCH_BATCH: usize = 100;
 
 /// Where the items of one collection are stored.
 pub(crate) trait Collection: Clone + Send + 'static {
-    /// The stored sync token and the stored version of each item, by remote id.
-    fn sync_state(
-        &self,
-        store: &Store,
-    ) -> Result<(Option<String>, HashMap<String, String>), hermod_store::Error>;
+    /// The stored sync token, the stored version of each item by remote id, and the remote ids
+    /// of items with waiting changes (left alone: neither fetched nor removed).
+    fn sync_state(&self, store: &Store) -> Result<SyncState, Error>;
 
     /// Stores the fetched items and drops the removed ones (remote ids) in one transaction;
     /// returns how many items were unreadable (stored all the same, so they are not fetched
@@ -38,6 +36,13 @@ pub(crate) trait Collection: Clone + Send + 'static {
     -> Result<(), hermod_store::Error>;
 }
 
+/// What a sync starts from.
+pub(crate) struct SyncState {
+    pub(crate) token: Option<String>,
+    pub(crate) stored: HashMap<String, String>,
+    pub(crate) dirty: HashSet<String>,
+}
+
 /// Brings one collection up to date; returns what changed.
 pub(crate) async fn sync_collection<B: CollectionBackend, K: Collection>(
     backend: &mut B,
@@ -46,14 +51,21 @@ pub(crate) async fn sync_collection<B: CollectionBackend, K: Collection>(
     remote: &str,
 ) -> Result<ItemCounts, Error> {
     let state = collection.clone();
-    let (token, stored) = store.run(move |store| state.sync_state(store)).await?;
+    let SyncState {
+        token,
+        stored,
+        dirty,
+    } = store.try_run(move |store| state.sync_state(store)).await?;
     let (set, reset) = match backend.changes(remote, token.as_deref()).await {
         Err(BackendError::InvalidSyncToken) if token.is_some() => {
             (backend.changes(remote, None).await?, true)
         }
         other => (other?, false),
     };
-    let plan = plan(set.changes, &stored);
+    let mut plan = plan(set.changes, &stored);
+    // The user's waiting change wins until the replay settles it (see `dav_queue.rs`).
+    plan.fetch.retain(|id| !dirty.contains(id));
+    plan.removals.retain(|id| !dirty.contains(id));
     let mut counts = ItemCounts {
         reset,
         ..ItemCounts::default()

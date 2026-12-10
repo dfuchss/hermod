@@ -1,18 +1,52 @@
-//! The engine façade for contacts: saving and deleting contacts (on the server, guarded by the
-//! stored version), and the recipient suggestions of the compose window.
+//! The engine façade for contacts: the contacts list and search, the editor's fields, saving
+//! and deleting contacts (here at once, on the server through the account's op queue, guarded
+//! by the stored version), and the recipient suggestions of the compose window.
 
 use crate::connector::Connector;
-use crate::dav_actor::DavCommand;
+use crate::dav_queue::{self, Deletion, Item};
 use crate::engine::Engine;
 use crate::error::Error;
+use crate::vcard;
+use hermod_core::AccountId;
 use hermod_core::contacts::{AddressBookId, ContactId};
-use hermod_protocol::{RecipientSuggestion, SuggestionSource};
-use hermod_store::StoredContact;
+use hermod_protocol::{
+    ContactCard, ContactDetails, ContactListEntry, RecipientSuggestion, SuggestionSource,
+};
+use hermod_store::{ContactEntry, NewContact, Store, StoredAddressBook, StoredContact};
 use std::collections::HashSet;
-use tokio::sync::oneshot;
 
 /// Stored mail looked at for suggestions: the newest matching messages.
 const MAIL_SUGGESTION_MESSAGES: usize = 200;
+/// Addresses the contacts search looks at.
+const MAX_FOUND_CONTACTS: usize = 500;
+
+/// The address book of a DAV account, if the server lets the user change it.
+fn writable_book(
+    store: &Store,
+    book: AddressBookId,
+    accounts: &[AccountId],
+) -> Result<StoredAddressBook, Error> {
+    let book = store.address_book(book)?;
+    if !accounts.contains(&book.account) {
+        return Err(Error::UnknownAccount(book.account.to_string()));
+    }
+    if book.read_only {
+        return Err(Error::DavChange(format!(
+            "The address book “{}” is read-only on the server, so its contacts cannot be changed.",
+            book.display_name.as_deref().unwrap_or(&book.remote_id)
+        )));
+    }
+    Ok(book)
+}
+
+fn list_entry(entry: ContactEntry) -> ContactListEntry {
+    ContactListEntry {
+        id: entry.id.0,
+        address_book: entry.address_book.0,
+        name: entry.display_name,
+        email: entry.email,
+    }
+}
 
 impl<C: Connector> Engine<C> {
     /// The stored contact.
@@ -21,64 +55,180 @@ impl<C: Connector> Engine<C> {
     }
 
     /// Creates a contact from `vcard` in the address book (`contact` None; the vCard needs a
-    /// UID) or replaces the stored contact, on the server first. The server's copy must still
-    /// be the stored version, else this fails with a conflict (sync, then try again).
+    /// UID) or replaces the stored contact: here at once, on the server when the account's
+    /// waiting changes are replayed (guarded by the stored version; see `dav_queue.rs`).
     pub async fn save_contact(
         &self,
         book: AddressBookId,
         contact: Option<ContactId>,
         vcard: String,
     ) -> Result<ContactId, Error> {
-        let (book, contact) = self
-            .store
-            .run(move |store| {
-                let stored = contact.map(|id| store.contact(id)).transpose()?;
-                Ok((store.address_book(book)?, stored))
-            })
-            .await?;
-        if contact
-            .as_ref()
-            .is_some_and(|contact| contact.address_book != book.id)
-        {
+        let fields = vcard::fields(&vcard)
+            .ok_or_else(|| Error::InvalidContact("the contact is no valid vCard".to_owned()))?;
+        if contact.is_none() && vcard::uid(&vcard).is_none() {
             return Err(Error::InvalidContact(
-                "the contact is in another address book".to_owned(),
+                "a new contact needs a UID in its vCard".to_owned(),
             ));
         }
-        let account = book.account.clone();
-        let (reply, response) = oneshot::channel();
-        let command = DavCommand::SaveContact {
-            book,
-            contact,
-            vcard,
-            reply,
-        };
-        self.send_dav_command(&account, command).await?;
-        response
-            .await
-            .map_err(|_| Error::ActorStopped(account.to_string()))?
-    }
-
-    /// Deletes the contact on the server (if it is still the stored version, else this fails
-    /// with a conflict) and here.
-    pub async fn delete_contact(&self, contact: ContactId) -> Result<(), Error> {
-        let (book, contact) = self
+        let accounts = self.dav_account_ids();
+        let (account, id) = self
             .store
-            .run(move |store| {
-                let contact = store.contact(contact)?;
-                Ok((store.address_book(contact.address_book)?, contact))
+            .try_run(move |store| {
+                let book = writable_book(store, book, &accounts)?;
+                let title = fields
+                    .display_name
+                    .clone()
+                    .unwrap_or_else(|| "Contact".to_owned());
+                store.atomically(|store| {
+                    let id = if let Some(id) = contact {
+                        let stored = store.contact(id)?;
+                        if stored.address_book != book.id {
+                            return Err(Error::InvalidContact(
+                                "the contact is in another address book".to_owned(),
+                            ));
+                        }
+                        let changed = NewContact {
+                            remote_id: stored.remote_id,
+                            version: stored.version,
+                            vcard,
+                            fields,
+                        };
+                        store.update_contact(id, &changed)?;
+                        id
+                    } else {
+                        let new = NewContact {
+                            remote_id: dav_queue::pending_id(store)?,
+                            version: String::new(),
+                            vcard,
+                            fields,
+                        };
+                        store.insert_contact(book.id, &new)?
+                    };
+                    dav_queue::queue_save(store, &book.account, Item::Contact(id), &title)?;
+                    Ok((book.account.clone(), id))
+                })
             })
             .await?;
-        let account = book.account.clone();
-        let (reply, response) = oneshot::channel();
-        let command = DavCommand::DeleteContact {
-            book,
-            contact,
-            reply,
-        };
-        self.send_dav_command(&account, command).await?;
-        response
+        self.nudge_dav(&account).await;
+        Ok(id)
+    }
+
+    /// Deletes the contact here at once and on the server when the account's waiting changes
+    /// are replayed (if the server still has the stored version; else the user chooses).
+    pub async fn delete_contact(&self, contact: ContactId) -> Result<(), Error> {
+        let accounts = self.dav_account_ids();
+        let account = self
+            .store
+            .try_run(move |store| {
+                let stored = store.contact(contact)?;
+                let book = writable_book(store, stored.address_book, &accounts)?;
+                let deletion = Deletion {
+                    account: &book.account,
+                    item: Item::Contact(contact),
+                    collection: book.id.0,
+                    remote_id: &stored.remote_id,
+                    version: &stored.version,
+                    title: stored.display_name.as_deref().unwrap_or("Contact"),
+                };
+                dav_queue::queue_delete(store, &deletion)?;
+                Ok(book.account)
+            })
+            .await?;
+        self.nudge_dav(&account).await;
+        Ok(())
+    }
+
+    /// The contacts of every address book of the DAV accounts, by address book and name.
+    pub async fn contact_list(&self) -> Result<Vec<ContactListEntry>, Error> {
+        let accounts = self.dav_account_ids();
+        self.store
+            .run(move |store| {
+                let mut entries = Vec::new();
+                for account in &accounts {
+                    for book in store.address_books(account)? {
+                        entries.extend(store.contact_entries(book.id)?.into_iter().map(list_entry));
+                    }
+                }
+                Ok(entries)
+            })
             .await
-            .map_err(|_| Error::ActorStopped(account.to_string()))?
+    }
+
+    /// The contacts whose name or address has words starting with the words of `query` (the
+    /// address search of the recipient suggestions, and the names of contacts without one).
+    pub async fn find_contacts(&self, query: &str) -> Result<Vec<ContactListEntry>, Error> {
+        let words = query_words(query);
+        if words.is_empty() {
+            return self.contact_list().await;
+        }
+        let owned = query.to_owned();
+        let found: HashSet<i64> = self
+            .store
+            .run(move |store| store.search_contacts(&owned, MAX_FOUND_CONTACTS))
+            .await?
+            .into_iter()
+            .map(|found| found.contact.0)
+            .collect();
+        let mut entries = self.contact_list().await?;
+        entries.retain(|entry| {
+            found.contains(&entry.id)
+                || matches_words(
+                    &words,
+                    entry.name.as_deref(),
+                    entry.email.as_deref().unwrap_or_default(),
+                )
+        });
+        Ok(entries)
+    }
+
+    /// The contact with the fields the editor shows.
+    pub async fn contact_details(&self, contact: ContactId) -> Result<ContactDetails, Error> {
+        let (stored, book, pending) = self
+            .store
+            .try_run(move |store| {
+                let stored = store.contact(contact)?;
+                let book = store.address_book(stored.address_book)?;
+                let pending = dav_queue::is_pending(store, Item::Contact(contact))?;
+                Ok((stored, book, pending))
+            })
+            .await?;
+        let (card, photo) = vcard::card(&stored.vcard)
+            .ok_or_else(|| Error::InvalidContact("the contact is no readable vCard".to_owned()))?;
+        Ok(ContactDetails {
+            id: stored.id.0,
+            address_book: book.id.0,
+            address_book_name: book.display_name.unwrap_or(book.remote_id),
+            read_only: book.read_only,
+            card,
+            photo,
+            pending,
+        })
+    }
+
+    /// Creates a contact with the editor's fields in the address book.
+    pub async fn create_contact(
+        &self,
+        book: AddressBookId,
+        card: &ContactCard,
+    ) -> Result<ContactId, Error> {
+        let text = vcard::new_card(card).map_err(Error::InvalidContact)?;
+        self.save_contact(book, None, text).await
+    }
+
+    /// Writes the editor's fields into the stored contact; everything else in its vCard stays.
+    pub async fn update_contact(
+        &self,
+        contact: ContactId,
+        card: &ContactCard,
+    ) -> Result<(), Error> {
+        let stored = self.contact(contact).await?;
+        let text = vcard::edit_card(&stored.vcard, card).map_err(Error::InvalidContact)?;
+        if text == stored.vcard {
+            return Ok(());
+        }
+        self.save_contact(stored.address_book, Some(contact), text)
+            .await
+            .map(drop)
     }
 
     /// Contacts whose name or address has words starting with the words of `query`.

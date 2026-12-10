@@ -222,7 +222,9 @@ pub(crate) fn event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> 
         | EngineEvent::CalendarSynced { .. }
         | EngineEvent::DavSyncFinished { .. }
         | EngineEvent::DavSyncFailed { .. }
-        | EngineEvent::CollectionSyncFailed { .. } => dav_event(out, event),
+        | EngineEvent::CollectionSyncFailed { .. }
+        | EngineEvent::DavChangesSaved { .. }
+        | EngineEvent::DavConflict { .. } => dav_event(out, event),
     }
 }
 
@@ -264,6 +266,14 @@ fn dav_event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> {
             "{account}: {} failed (tried again next time): {}",
             one_line(collection),
             one_line(error)
+        ),
+        EngineEvent::DavChangesSaved { account, saved } => {
+            writeln!(out, "{account}: {saved} changes saved on the server")
+        }
+        EngineEvent::DavConflict { account, title } => writeln!(
+            out,
+            "{account}: {} was not saved: changed or refused on the server; choose which version to keep",
+            one_line(title)
         ),
         _ => Ok(()),
     }

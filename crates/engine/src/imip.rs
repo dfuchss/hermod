@@ -279,12 +279,32 @@ pub(crate) fn calendar_copy(
     me: &str,
     response: InvitationResponse,
 ) -> Option<String> {
+    copy_answering(base, me, response, None)
+}
+
+/// Like [`calendar_copy`], with the answer only in the override for the occurrence
+/// `occurrence` (a RECURRENCE-ID value); the rest of the series keeps the user's answer.
+pub(crate) fn occurrence_copy(
+    base: &ICalendar,
+    me: &str,
+    response: InvitationResponse,
+    occurrence: &ICalendarValue,
+) -> Option<String> {
+    copy_answering(base, me, response, Some(occurrence))
+}
+
+fn copy_answering(
+    base: &ICalendar,
+    me: &str,
+    response: InvitationResponse,
+    only: Option<&ICalendarValue>,
+) -> Option<String> {
     let mut copy = base.clone();
     if let Some(root) = copy.components.first_mut() {
         root.entries
             .retain(|entry| entry.name != ICalendarProperty::Method);
     }
-    if !set_partstat(&mut copy, me, &status_of(response), None) {
+    if !set_partstat(&mut copy, me, &status_of(response), only) {
         return None;
     }
     for event in copy

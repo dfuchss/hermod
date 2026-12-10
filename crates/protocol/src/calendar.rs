@@ -12,6 +12,8 @@ pub struct CalendarSummary {
     /// `#rrggbb`, checked.
     pub color: Option<String>,
     pub event_count: u64,
+    /// The server lets the user read but not change it.
+    pub read_only: bool,
 }
 
 /// The time range of an agenda: `start..end` as UTC seconds, and the same range as wall-clock
@@ -166,4 +168,97 @@ pub struct Invitation {
     pub outdated: bool,
     /// Other events at the same time.
     pub conflicts: Vec<AgendaItem>,
+}
+
+/// How often a repeating event repeats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Frequency {
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+/// When a repeating event stops.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", tag = "kind", content = "value")]
+pub enum RepeatEnd {
+    #[default]
+    Never,
+    /// After this local day (`YYYY-MM-DD`), inclusive.
+    Until(String),
+    /// After this many occurrences.
+    Count(u32),
+}
+
+/// The recurrence rule the editor offers (RRULE); other rules are shown but kept as they are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Repeat {
+    pub frequency: Frequency,
+    /// Every `interval` days, weeks, months or years (at least 1).
+    pub interval: u32,
+    /// Weekly: the days, 0 = Monday … 6 = Sunday; empty: the start's weekday.
+    pub weekdays: Vec<u8>,
+    pub end: RepeatEnd,
+}
+
+/// The fields of an event the app edits; everything else in the iCalendar object is kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventDraft {
+    pub calendar: i64,
+    pub summary: String,
+    pub location: String,
+    pub description: String,
+    pub all_day: bool,
+    /// Wall-clock `YYYY-MM-DDTHH:MM` in `time_zone`, or for all-day events the first day
+    /// `YYYY-MM-DD`.
+    pub start: String,
+    /// Wall-clock end, or for all-day events the last day (inclusive).
+    pub end: String,
+    /// IANA name of the zone of a timed event (stored as TZID); None: floating time.
+    pub time_zone: Option<String>,
+    /// None: it does not repeat.
+    pub repeat: Option<Repeat>,
+    /// The series repeats by a rule the editor cannot show (kept unless `repeat` is set).
+    pub custom_repeat: bool,
+    /// A display alarm this many minutes before the start; None: no alarm (other alarms are
+    /// kept).
+    pub reminder_minutes: Option<u32>,
+}
+
+/// One occurrence of an event, as the agenda lists it (`AgendaItem::start` and `floating`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OccurrenceRef {
+    pub start: i64,
+    pub floating: bool,
+}
+
+/// An attendee of an event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attendee {
+    pub person: Person,
+    pub participation: Participation,
+}
+
+/// A stored event (or one occurrence of it) with what the editor needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventDetails {
+    pub event: i64,
+    pub calendar_name: String,
+    /// The fields of the series, or of the occurrence asked for.
+    pub draft: EventDraft,
+    /// The event repeats.
+    pub recurring: bool,
+    /// The occurrence asked for is changed from the series (it has an override).
+    pub changed_occurrence: bool,
+    pub organizer: Option<Person>,
+    pub attendees: Vec<Attendee>,
+    /// The user's PARTSTAT, if they are an attendee and someone else organizes it.
+    pub my_participation: Option<Participation>,
+    /// Why the user cannot change it (a read-only calendar, someone else's invitation, or
+    /// attendees Hermod cannot notify yet); None: they can.
+    pub locked: Option<String>,
+    /// A change waits to be saved on the server (offline, or a conflict to resolve).
+    pub pending: bool,
 }

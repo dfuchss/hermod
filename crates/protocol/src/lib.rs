@@ -16,17 +16,24 @@ pub use authentication::{
     DomainVerification, MessageAuthentication, ServerAuthentication,
 };
 pub use calendar::{
-    AgendaItem, AgendaQuery, CalendarSummary, CancelAction, EventStatus, EventTime, Invitation,
-    InvitationMethod, InvitationResponse, Participation, Person, Recurrence, StoredCopy,
+    AgendaItem, AgendaQuery, Attendee, CalendarSummary, CancelAction, EventDetails, EventDraft,
+    EventStatus, EventTime, Frequency, Invitation, InvitationMethod, InvitationResponse,
+    OccurrenceRef, Participation, Person, Recurrence, Repeat, RepeatEnd, StoredCopy,
 };
-pub use contacts::{AddressBookSummary, RecipientSuggestion, SuggestionSource};
+pub use contacts::{
+    AddressBookSummary, ContactCard, ContactDetails, ContactListEntry, LabeledValue, PostalAddress,
+    RecipientSuggestion, SuggestionSource,
+};
 pub use crypto::{
     AutocryptAdvice, AutocryptRecommendation, CertificateChain, CertificateStatus,
     EncryptionSummary, FoundKey, FromMismatch, HeaderProtectionSummary, KeySource, MessageSecurity,
     ProtectionScheme, RecipientKey, RecipientKeyState, RecipientKeyStatus, SchemeChoice,
     SenderCrypto, SignatureLevel, SignatureSummary,
 };
-pub use dav::{AddedDavAccount, DavAccountSummary, ItemCounts, NewDavAccount};
+pub use dav::{
+    AddedDavAccount, ConflictChoice, DavAccountSummary, DavConflict, DavItemKind, DavProblem,
+    ItemCounts, NewDavAccount,
+};
 
 pub use mail::{
     AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, ComposeOpen, ComposeRequest,

@@ -1,14 +1,18 @@
 //! The engine façade for calendars: the synced calendars, the agenda, and saving or deleting
-//! events (on the server, guarded by the stored version).
+//! events (here at once, on the server through the account's op queue, guarded by the stored
+//! version).
 
+use crate::calendar::now;
 use crate::connector::Connector;
-use crate::dav_actor::DavCommand;
+use crate::dav_queue::{self, Deletion, Item};
 use crate::engine::Engine;
 use crate::error::Error;
+use crate::{ical, imip};
+use calcard::icalendar::{ICalendar, ICalendarProperty};
+use hermod_core::AccountId;
 use hermod_core::calendar::{CalendarId, EventId};
 use hermod_protocol::{AgendaItem, AgendaQuery, CalendarSummary, EventStatus};
-use hermod_store::{AgendaEntry, AgendaRange, StoredCalendar, StoredEvent};
-use tokio::sync::oneshot;
+use hermod_store::{AgendaEntry, AgendaRange, NewEvent, Store, StoredCalendar, StoredEvent};
 
 /// Occurrences one agenda query returns at most.
 const AGENDA_LIMIT: usize = 5_000;
@@ -46,66 +50,125 @@ impl<C: Connector> Engine<C> {
         self.store.run(move |store| store.event(event)).await
     }
 
-    /// Creates an event from the iCalendar object `ical` in the calendar (`event` None) or
-    /// replaces the stored event, on the server first. The server's copy must still be the
-    /// stored version, else this fails with a conflict (sync, then try again).
+    /// Creates an event from the iCalendar object `ical` in the calendar (`event` None; it
+    /// needs a UID) or replaces the stored event: here at once, on the server when the
+    /// account's waiting changes are replayed (guarded by the stored version; see
+    /// `dav_queue.rs`).
     pub async fn save_event(
         &self,
         calendar: CalendarId,
         event: Option<EventId>,
         ical: String,
     ) -> Result<EventId, Error> {
-        let (calendar, event) = self
-            .store
-            .run(move |store| {
-                let stored = event.map(|id| store.event(id)).transpose()?;
-                Ok((store.calendar(calendar)?, stored))
-            })
-            .await?;
-        if event
-            .as_ref()
-            .is_some_and(|event| event.calendar != calendar.id)
-        {
+        let window = ical::window_around(now());
+        let read = ical::read(&ical, window);
+        if read.unreadable || read.uid.is_none() {
             return Err(Error::InvalidEvent(
-                "the event is in another calendar".to_owned(),
+                "the event is no valid iCalendar object with a UID".to_owned(),
             ));
         }
-        let account = calendar.account.clone();
-        let (reply, response) = oneshot::channel();
-        let command = DavCommand::SaveEvent {
-            calendar,
-            event,
-            ical,
-            reply,
-        };
-        self.send_dav_command(&account, command).await?;
-        response
-            .await
-            .map_err(|_| Error::ActorStopped(account.to_string()))?
-    }
-
-    /// Deletes the event on the server (if it is still the stored version, else this fails
-    /// with a conflict) and here.
-    pub async fn delete_event(&self, event: EventId) -> Result<(), Error> {
-        let (calendar, event) = self
+        let accounts = self.dav_account_ids();
+        let title = summary_of(&ical);
+        let (account, id) = self
             .store
-            .run(move |store| {
-                let event = store.event(event)?;
-                Ok((store.calendar(event.calendar)?, event))
+            .try_run(move |store| {
+                let calendar = writable_calendar(store, calendar, &accounts)?;
+                store.atomically(|store| {
+                    let (remote_id, version, existing) = match event {
+                        Some(id) => {
+                            let stored = store.event(id)?;
+                            if stored.calendar != calendar.id {
+                                return Err(Error::InvalidEvent(
+                                    "the event is in another calendar".to_owned(),
+                                ));
+                            }
+                            (stored.remote_id, stored.version, Some(id))
+                        }
+                        None => (dav_queue::pending_id(store)?, String::new(), None),
+                    };
+                    let new = NewEvent {
+                        remote_id,
+                        version,
+                        ical,
+                        uid: read.uid,
+                        window,
+                        occurrences: read.occurrences,
+                    };
+                    let id = match existing {
+                        Some(id) => {
+                            store.update_event(id, &new)?;
+                            id
+                        }
+                        None => store.insert_event(calendar.id, &new)?,
+                    };
+                    dav_queue::queue_save(store, &calendar.account, Item::Event(id), &title)?;
+                    Ok((calendar.account.clone(), id))
+                })
             })
             .await?;
-        let account = calendar.account.clone();
-        let (reply, response) = oneshot::channel();
-        let command = DavCommand::DeleteEvent {
-            calendar,
-            event,
-            reply,
-        };
-        self.send_dav_command(&account, command).await?;
-        response
-            .await
-            .map_err(|_| Error::ActorStopped(account.to_string()))?
+        self.nudge_dav(&account).await;
+        Ok(id)
     }
+
+    /// Deletes the event here at once and on the server when the account's waiting changes
+    /// are replayed (if the server still has the stored version; else the user chooses).
+    pub async fn delete_event(&self, event: EventId) -> Result<(), Error> {
+        let accounts = self.dav_account_ids();
+        let account = self
+            .store
+            .try_run(move |store| {
+                let stored = store.event(event)?;
+                let calendar = writable_calendar(store, stored.calendar, &accounts)?;
+                let title = summary_of(&stored.ical);
+                let deletion = Deletion {
+                    account: &calendar.account,
+                    item: Item::Event(event),
+                    collection: calendar.id.0,
+                    remote_id: &stored.remote_id,
+                    version: &stored.version,
+                    title: &title,
+                };
+                dav_queue::queue_delete(store, &deletion)?;
+                Ok(calendar.account)
+            })
+            .await?;
+        self.nudge_dav(&account).await;
+        Ok(())
+    }
+}
+
+/// The calendar of a DAV account, if the server lets the user change it.
+pub(crate) fn writable_calendar(
+    store: &Store,
+    calendar: CalendarId,
+    accounts: &[AccountId],
+) -> Result<StoredCalendar, Error> {
+    let calendar = store.calendar(calendar)?;
+    if !accounts.contains(&calendar.account) {
+        return Err(Error::UnknownAccount(calendar.account.to_string()));
+    }
+    if calendar.read_only {
+        return Err(Error::DavChange(format!(
+            "The calendar “{}” is read-only on the server, so its events cannot be changed.",
+            calendar
+                .display_name
+                .as_deref()
+                .unwrap_or(&calendar.remote_id)
+        )));
+    }
+    Ok(calendar)
+}
+
+/// The event's title for the list of waiting changes.
+pub(crate) fn summary_of(text: &str) -> String {
+    ICalendar::parse(text)
+        .ok()
+        .and_then(|calendar| {
+            let event = imip::master(&calendar)?;
+            ical::text(event, &ICalendarProperty::Summary)
+        })
+        .filter(|summary| !summary.trim().is_empty())
+        .unwrap_or_else(|| "Event".to_owned())
 }
 
 pub(crate) fn calendar_summary(calendar: StoredCalendar) -> CalendarSummary {
@@ -115,6 +178,7 @@ pub(crate) fn calendar_summary(calendar: StoredCalendar) -> CalendarSummary {
         name: calendar.display_name.unwrap_or(calendar.remote_id),
         color: calendar.color,
         event_count: calendar.event_count,
+        read_only: calendar.read_only,
     }
 }
 

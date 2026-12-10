@@ -1,9 +1,17 @@
 //! What Hermod reads from a vCard (RFC 6350, also 3.0 and 2.1) with `calcard`: the name to
-//! show, the email addresses and the UID.
+//! show, the email addresses and the UID; and the fields the contact editor shows
+//! ([`ContactCard`]), written back into the parsed vCard so that only what the user changed is
+//! touched: every other property (and the parameters of changed ones) stays as it was.
 
 use crate::address_book::is_single_address;
-use calcard::vcard::{VCard, VCardEntry, VCardProperty, VCardValue};
+use calcard::common::{Data, PartialDateTime};
+use calcard::vcard::{
+    VCard, VCardEntry, VCardParameter, VCardParameterName, VCardParameterValue, VCardProperty,
+    VCardType, VCardValue,
+};
+use hermod_protocol::{ContactCard, LabeledValue, PostalAddress};
 use hermod_store::ContactFields;
+use std::fmt::Write as _;
 
 /// The searchable fields of the vCard; None if `text` is no vCard.
 pub(crate) fn fields(text: &str) -> Option<ContactFields> {
@@ -70,6 +78,442 @@ fn first_text(entry: &VCardEntry) -> Option<&str> {
     entry.values.first().and_then(VCardValue::as_text)
 }
 
+/// The editable fields of the vCard and its inline photo (a `data:` URL); None if `text` is
+/// no vCard.
+pub(crate) fn card(text: &str) -> Option<(ContactCard, Option<String>)> {
+    let card = VCard::parse(text).ok()?;
+    Some((card_of(&card), photo(&card)))
+}
+
+fn card_of(card: &VCard) -> ContactCard {
+    let name = card.property(&VCardProperty::N);
+    let part = |index: usize| {
+        name.and_then(|entry| entry.values.get(index))
+            .map_or_else(String::new, value_text)
+    };
+    let labeled = |property: VCardProperty| -> Vec<LabeledValue> {
+        card.properties(&property)
+            .map(|entry| LabeledValue {
+                label: label(entry),
+                value: entry
+                    .values
+                    .first()
+                    .map_or_else(String::new, value_text)
+                    .trim_start_matches("mailto:")
+                    .trim_start_matches("tel:")
+                    .to_owned(),
+            })
+            .collect()
+    };
+    ContactCard {
+        formatted_name: first_value(card, &VCardProperty::Fn),
+        given_name: part(1),
+        family_name: part(0),
+        organization: first_value(card, &VCardProperty::Org),
+        emails: labeled(VCardProperty::Email),
+        phones: labeled(VCardProperty::Tel),
+        addresses: card
+            .properties(&VCardProperty::Adr)
+            .map(address_of)
+            .collect(),
+        birthday: card
+            .property(&VCardProperty::Bday)
+            .and_then(|entry| entry.values.first())
+            .and_then(birthday_of),
+        note: first_value(card, &VCardProperty::Note),
+    }
+}
+
+fn first_value(card: &VCard, property: &VCardProperty) -> String {
+    card.property(property)
+        .and_then(|entry| entry.values.first())
+        .map_or_else(String::new, value_text)
+}
+
+/// ADR: post office box; extended address; street; locality; region; postal code; country.
+fn address_of(entry: &VCardEntry) -> PostalAddress {
+    let parts: Vec<String> = match entry.values.as_slice() {
+        [VCardValue::Component(parts)] => parts.clone(),
+        values => values
+            .iter()
+            .map(|value| value.as_text().unwrap_or_default().to_owned())
+            .collect(),
+    };
+    let part = |index: usize| parts.get(index).cloned().unwrap_or_default();
+    PostalAddress {
+        label: label(entry),
+        street: part(2),
+        locality: part(3),
+        region: part(4),
+        postal_code: part(5),
+        country: part(6),
+    }
+}
+
+fn birthday_of(value: &VCardValue) -> Option<String> {
+    match value {
+        VCardValue::PartialDateTime(date) => {
+            let (month, day) = (date.month?, date.day?);
+            Some(date.year.map_or_else(
+                || format!("--{month:02}-{day:02}"),
+                |year| format!("{year:04}-{month:02}-{day:02}"),
+            ))
+        }
+        other => other
+            .as_text()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned),
+    }
+}
+
+/// The first TYPE that says what kind of address or number it is (not `pref` or `internet`).
+fn label(entry: &VCardEntry) -> Option<String> {
+    entry
+        .parameters(&VCardParameterName::Type)
+        .find_map(|value| match value {
+            VCardParameterValue::Type(kind) => type_label(kind).map(str::to_owned),
+            VCardParameterValue::Text(text) => {
+                let text = text.trim().to_ascii_lowercase();
+                (!matches!(text.as_str(), "" | "pref" | "internet" | "x400")).then_some(text)
+            }
+            _ => None,
+        })
+}
+
+fn type_label(kind: &VCardType) -> Option<&'static str> {
+    Some(match kind {
+        VCardType::Home => "home",
+        VCardType::Work => "work",
+        VCardType::Cell => "cell",
+        VCardType::Fax => "fax",
+        VCardType::Pager => "pager",
+        VCardType::Voice => "voice",
+        VCardType::Text => "text",
+        VCardType::Video => "video",
+        _ => return None,
+    })
+}
+
+fn type_of(label: &str) -> VCardParameterValue {
+    match label.trim().to_ascii_lowercase().as_str() {
+        "home" => VCardParameterValue::Type(VCardType::Home),
+        "work" => VCardParameterValue::Type(VCardType::Work),
+        "cell" | "mobile" => VCardParameterValue::Type(VCardType::Cell),
+        "fax" => VCardParameterValue::Type(VCardType::Fax),
+        "pager" => VCardParameterValue::Type(VCardType::Pager),
+        "voice" => VCardParameterValue::Type(VCardType::Voice),
+        other => VCardParameterValue::Text(other.to_owned()),
+    }
+}
+
+/// An inline photo as a `data:` URL; a photo given as a link is never fetched.
+fn photo(card: &VCard) -> Option<String> {
+    let entry = card.property(&VCardProperty::Photo)?;
+    match entry.values.first()? {
+        VCardValue::Binary(Data { content_type, data }) => {
+            let kind = content_type.as_deref().unwrap_or("image/jpeg");
+            image_type(kind).then(|| data_url(kind, data))
+        }
+        other => {
+            let text = other.as_text()?.trim();
+            let kind = text.strip_prefix("data:")?.split([';', ',']).next()?;
+            image_type(kind).then(|| text.to_owned())
+        }
+    }
+}
+
+/// Only raster images the reader can show inline (no SVG, which may carry scripts).
+fn image_type(kind: &str) -> bool {
+    matches!(
+        kind.to_ascii_lowercase().as_str(),
+        "image/jpeg" | "image/png" | "image/gif" | "image/webp"
+    )
+}
+
+fn data_url(kind: &str, data: &[u8]) -> String {
+    use base64::Engine as _;
+    format!(
+        "data:{};base64,{}",
+        kind.to_ascii_lowercase(),
+        base64::engine::general_purpose::STANDARD.encode(data)
+    )
+}
+
+/// A new vCard (3.0, the version every server and client reads) with a random UID and the
+/// fields of `card`.
+pub(crate) fn new_card(card: &ContactCard) -> Result<String, String> {
+    let uid = format!("urn:uuid:{}", uuid::Uuid::new_v4());
+    let mut text =
+        String::from("BEGIN:VCARD\r\nVERSION:3.0\r\nPRODID:-//Hermod//Hermod Mail//EN\r\n");
+    let _ = write!(text, "UID:{uid}\r\nEND:VCARD\r\n");
+    edit_card(&text, card)
+}
+
+/// `text` with the fields of `card` written into it: a field the user did not change keeps its
+/// property as it was, and every property the editor does not show stays.
+pub(crate) fn edit_card(text: &str, card: &ContactCard) -> Result<String, String> {
+    let mut parsed = VCard::parse(text).map_err(|_| "the contact is no valid vCard".to_owned())?;
+    let before = card_of(&parsed);
+    let mut card = card.clone();
+    card.formatted_name = shown_name(&card);
+    if card.formatted_name.is_empty() {
+        return Err("a contact needs a name, an organization or an email address".to_owned());
+    }
+    if card.formatted_name != before.formatted_name {
+        set_single(
+            &mut parsed,
+            VCardProperty::Fn,
+            Some(text_value(&card.formatted_name)),
+        );
+    }
+    if (&card.given_name, &card.family_name) != (&before.given_name, &before.family_name) {
+        set_name(&mut parsed, &card.given_name, &card.family_name);
+    }
+    if card.organization != before.organization {
+        let value = (!card.organization.trim().is_empty())
+            .then(|| VCardValue::Component(vec![card.organization.trim().to_owned()]));
+        set_single(&mut parsed, VCardProperty::Org, value);
+    }
+    set_labeled(
+        &mut parsed,
+        &VCardProperty::Email,
+        &before.emails,
+        &card.emails,
+    );
+    set_labeled(
+        &mut parsed,
+        &VCardProperty::Tel,
+        &before.phones,
+        &card.phones,
+    );
+    set_addresses(&mut parsed, &before.addresses, &card.addresses);
+    if card.birthday != before.birthday {
+        let value = match card.birthday.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(text) => Some(
+                birthday_value(text)
+                    .ok_or_else(|| format!("{text:?} is no birthday (YYYY-MM-DD)"))?,
+            ),
+        };
+        set_single(&mut parsed, VCardProperty::Bday, value);
+    }
+    if card.note != before.note {
+        let value = (!card.note.trim().is_empty()).then(|| text_value(card.note.trim()));
+        set_single(&mut parsed, VCardProperty::Note, value);
+    }
+    Ok(parsed.to_string())
+}
+
+/// FN as given; else the given and family names, the organization or the first address.
+fn shown_name(card: &ContactCard) -> String {
+    let given = [card.given_name.trim(), card.family_name.trim()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    [
+        card.formatted_name.trim().to_owned(),
+        given,
+        card.organization.trim().to_owned(),
+        card.emails
+            .first()
+            .map_or_else(String::new, |email| email.value.trim().to_owned()),
+    ]
+    .into_iter()
+    .find(|name| !name.is_empty())
+    .unwrap_or_default()
+}
+
+fn text_value(text: &str) -> VCardValue {
+    VCardValue::Text(text.to_owned())
+}
+
+/// The BDAY value of `YYYY-MM-DD` or `--MM-DD`. A birthday without a year is written as
+/// `--MMDD` (RFC 6350, 4.3.1): calcard writes `--MM-DD`, which it then reads as a month only.
+fn birthday_value(text: &str) -> Option<VCardValue> {
+    let (year, rest) = if let Some(rest) = text.strip_prefix("--") {
+        (None, rest)
+    } else {
+        let (year, rest) = text.split_once('-')?;
+        (Some(year.parse::<u16>().ok()?), rest)
+    };
+    let (month, day) = rest.split_once('-')?;
+    let (month, day) = (month.parse::<u8>().ok()?, day.parse::<u8>().ok()?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    Some(match year {
+        None => VCardValue::Text(format!("--{month:02}{day:02}")),
+        Some(year) => VCardValue::PartialDateTime(PartialDateTime {
+            year: Some(year),
+            month: Some(month),
+            day: Some(day),
+            ..PartialDateTime::default()
+        }),
+    })
+}
+
+/// Sets the value of the first `property` (keeping its parameters), adds it, or (None)
+/// removes every one.
+fn set_single(card: &mut VCard, property: VCardProperty, value: Option<VCardValue>) {
+    let position = card.entries.iter().position(|entry| entry.name == property);
+    match (position, value) {
+        (Some(index), Some(value)) => card.entries[index].values = vec![value],
+        (None, Some(value)) => insert(card, VCardEntry::new(property).with_value(value)),
+        (_, None) => card.entries.retain(|entry| entry.name != property),
+    }
+}
+
+/// Adds an entry before END (calcard keeps END as the last entry of a parsed card).
+fn insert(card: &mut VCard, entry: VCardEntry) {
+    let end = card
+        .entries
+        .iter()
+        .position(|known| known.name == VCardProperty::End)
+        .unwrap_or(card.entries.len());
+    card.entries.insert(end, entry);
+}
+
+/// N with new given and family names; additional names, prefixes and suffixes stay.
+fn set_name(card: &mut VCard, given: &str, family: &str) {
+    let position = card
+        .entries
+        .iter()
+        .position(|entry| entry.name == VCardProperty::N);
+    let mut parts = position
+        .and_then(|index| match card.entries[index].values.as_slice() {
+            [VCardValue::Component(parts)] => Some(parts.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    parts.resize(5.max(parts.len()), String::new());
+    family.trim().clone_into(&mut parts[0]);
+    given.trim().clone_into(&mut parts[1]);
+    let value = VCardValue::Component(parts);
+    match position {
+        Some(index) => card.entries[index].values = vec![value],
+        None => insert(card, VCardEntry::new(VCardProperty::N).with_value(value)),
+    }
+}
+
+/// The emails or phones: an unchanged one keeps its property, a changed one gets the new
+/// value (and, if the label changed, the new TYPE), removed ones go, new ones are added.
+fn set_labeled(
+    card: &mut VCard,
+    property: &VCardProperty,
+    before: &[LabeledValue],
+    after: &[LabeledValue],
+) {
+    let after: Vec<&LabeledValue> = after
+        .iter()
+        .filter(|item| !item.value.trim().is_empty())
+        .collect();
+    let positions: Vec<usize> = positions_of(card, property);
+    for (index, (&position, item)) in positions.iter().zip(&after).enumerate() {
+        if before.get(index) == Some(*item) {
+            continue;
+        }
+        let entry = &mut card.entries[position];
+        entry.values = vec![text_value(item.value.trim())];
+        if before.get(index).map(|old| &old.label) != Some(&item.label) {
+            set_label(entry, item.label.as_deref());
+        }
+    }
+    remove_positions(card, positions.get(after.len()..).unwrap_or_default());
+    for item in after.iter().skip(positions.len()) {
+        let mut entry = VCardEntry::new(property.clone()).with_value(text_value(item.value.trim()));
+        set_label(&mut entry, item.label.as_deref());
+        insert(card, entry);
+    }
+}
+
+fn set_addresses(card: &mut VCard, before: &[PostalAddress], after: &[PostalAddress]) {
+    let empty = |address: &&PostalAddress| {
+        [
+            &address.street,
+            &address.locality,
+            &address.region,
+            &address.postal_code,
+            &address.country,
+        ]
+        .iter()
+        .all(|part| part.trim().is_empty())
+    };
+    let after: Vec<&PostalAddress> = after.iter().filter(|address| !empty(address)).collect();
+    let positions = positions_of(card, &VCardProperty::Adr);
+    for (index, (&position, address)) in positions.iter().zip(&after).enumerate() {
+        if before.get(index) == Some(*address) {
+            continue;
+        }
+        let entry = &mut card.entries[position];
+        let mut parts = match entry.values.as_slice() {
+            [VCardValue::Component(parts)] => parts.clone(),
+            _ => Vec::new(),
+        };
+        parts.resize(7.max(parts.len()), String::new());
+        write_address(&mut parts, address);
+        entry.values = vec![VCardValue::Component(parts)];
+        if before.get(index).map(|old| &old.label) != Some(&address.label) {
+            set_label(entry, address.label.as_deref());
+        }
+    }
+    remove_positions(card, positions.get(after.len()..).unwrap_or_default());
+    for address in after.iter().skip(positions.len()) {
+        let mut parts = vec![String::new(); 7];
+        write_address(&mut parts, address);
+        let mut entry =
+            VCardEntry::new(VCardProperty::Adr).with_value(VCardValue::Component(parts));
+        set_label(&mut entry, address.label.as_deref());
+        insert(card, entry);
+    }
+}
+
+fn write_address(parts: &mut [String], address: &PostalAddress) {
+    for (index, part) in [
+        &address.street,
+        &address.locality,
+        &address.region,
+        &address.postal_code,
+        &address.country,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        part.trim().clone_into(&mut parts[index + 2]);
+    }
+}
+
+fn positions_of(card: &VCard, property: &VCardProperty) -> Vec<usize> {
+    card.entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| &entry.name == property)
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn remove_positions(card: &mut VCard, positions: &[usize]) {
+    for &position in positions.iter().rev() {
+        card.entries.remove(position);
+    }
+}
+
+/// Replaces the kind-of TYPEs of an entry (`pref` and `internet` stay) with `label`.
+fn set_label(entry: &mut VCardEntry, label: Option<&str>) {
+    entry.params.retain(|parameter| {
+        parameter.name != VCardParameterName::Type
+            || matches!(&parameter.value, VCardParameterValue::Text(text)
+                if matches!(text.to_ascii_lowercase().as_str(), "pref" | "internet"))
+    });
+    if let Some(label) = label.map(str::trim).filter(|label| !label.is_empty()) {
+        entry.params.push(VCardParameter::new(
+            VCardParameterName::Type,
+            type_of(label),
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,5 +560,131 @@ mod tests {
         assert_eq!(fields("this is not a vCard"), None);
         assert_eq!(fields(""), None);
         assert_eq!(fields("BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"), None);
+    }
+}
+
+#[cfg(test)]
+mod editing {
+    use super::*;
+
+    const CARD: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:card-1\r\nFN:Ada Lovelace\r\n\
+        N:Lovelace;Ada;Augusta;Countess;\r\nORG:Analytical Engines\r\n\
+        EMAIL;TYPE=INTERNET;TYPE=WORK:ada@example.invalid\r\nEMAIL:countess@example.invalid\r\n\
+        TEL;TYPE=CELL:+44 20 7946 0000\r\n\
+        ADR;TYPE=HOME:;;12 St James's Square;London;;SW1Y 4JH;United Kingdom\r\n\
+        BDAY:1815-12-10\r\nNOTE:Wrote the first program\r\n\
+        X-SOCIALPROFILE;TYPE=mastodon:https://social.example.invalid/@ada\r\n\
+        item1.X-ABLABEL:Poet\r\nCATEGORIES:Friends,Science\r\nEND:VCARD\r\n";
+
+    #[test]
+    fn the_editor_fields_are_read() {
+        let (card, photo) = card(CARD).expect("card");
+        assert_eq!(card.formatted_name, "Ada Lovelace");
+        assert_eq!(
+            (card.given_name.as_str(), card.family_name.as_str()),
+            ("Ada", "Lovelace")
+        );
+        assert_eq!(card.organization, "Analytical Engines");
+        assert_eq!(
+            card.emails,
+            vec![
+                LabeledValue {
+                    label: Some("work".to_owned()),
+                    value: "ada@example.invalid".to_owned()
+                },
+                LabeledValue {
+                    label: None,
+                    value: "countess@example.invalid".to_owned()
+                },
+            ]
+        );
+        assert_eq!(card.phones[0].label.as_deref(), Some("cell"));
+        assert_eq!(card.addresses[0].locality, "London");
+        assert_eq!(card.addresses[0].postal_code, "SW1Y 4JH");
+        assert_eq!(card.birthday.as_deref(), Some("1815-12-10"));
+        assert_eq!(card.note, "Wrote the first program");
+        assert_eq!(photo, None);
+    }
+
+    #[test]
+    fn an_edit_changes_only_what_changed_and_keeps_unknown_properties() {
+        let (mut edited, _) = card(CARD).expect("card");
+        edited.phones[0].value = "+44 20 7946 0001".to_owned();
+        edited.emails.remove(1);
+        edited.emails.push(LabeledValue {
+            label: Some("home".to_owned()),
+            value: "ada@home.example.invalid".to_owned(),
+        });
+        edited.note = String::new();
+        let text = edit_card(CARD, &edited).expect("edited");
+        for kept in [
+            "X-SOCIALPROFILE;TYPE=mastodon:https://social.example.invalid/@ada",
+            "item1.X-ABLABEL:Poet",
+            "CATEGORIES:Friends,Science",
+            "N:Lovelace;Ada;Augusta;Countess;",
+            "UID:card-1",
+            "VERSION:3.0",
+        ] {
+            assert!(text.contains(kept), "{kept} lost:\n{text}");
+        }
+        assert!(!text.contains("NOTE"), "{text}");
+        assert!(!text.contains("countess@"), "{text}");
+        let (read, _) = card(&text).expect("re-read");
+        assert_eq!(read.phones[0].value, "+44 20 7946 0001");
+        assert_eq!(read.phones[0].label.as_deref(), Some("cell"));
+        assert_eq!(read.emails.len(), 2);
+        assert_eq!(read.emails[1].label.as_deref(), Some("home"));
+        assert_eq!(read.birthday.as_deref(), Some("1815-12-10"));
+        // Nothing changed: the same text comes back (as calcard writes it).
+        let unchanged = edit_card(&text, &read).expect("unchanged");
+        assert_eq!(card(&unchanged).map(|(card, _)| card), Some(read));
+    }
+
+    #[test]
+    fn a_new_card_gets_a_uid_and_a_name_from_what_is_there() {
+        let text = new_card(&ContactCard {
+            organization: "Larkspur Ltd".to_owned(),
+            emails: vec![LabeledValue {
+                label: None,
+                value: "info@larkspur.example.invalid".to_owned(),
+            }],
+            birthday: Some("--04-01".to_owned()),
+            ..ContactCard::default()
+        })
+        .expect("new");
+        assert!(uid(&text).is_some_and(|uid| uid.starts_with("urn:uuid:")));
+        let fields = fields(&text).expect("fields");
+        assert_eq!(fields.display_name.as_deref(), Some("Larkspur Ltd"));
+        assert_eq!(
+            card(&text).expect("card").0.birthday.as_deref(),
+            Some("--04-01"),
+            "{text}"
+        );
+        assert!(new_card(&ContactCard::default()).is_err());
+        assert!(
+            new_card(&ContactCard {
+                formatted_name: "X".to_owned(),
+                birthday: Some("tomorrow".to_owned()),
+                ..ContactCard::default()
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn only_inline_raster_photos_are_shown() {
+        let inline = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:A\r\n\
+            PHOTO:data:image/png;base64,iVBORw0KGgo=\r\nEND:VCARD\r\n";
+        assert_eq!(
+            card(inline).and_then(|(_, photo)| photo).as_deref(),
+            Some("data:image/png;base64,iVBORw0KGgo=")
+        );
+        let linked = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:A\r\n\
+            PHOTO:https://tracker.example.invalid/a.png\r\nEND:VCARD\r\n";
+        assert_eq!(card(linked).and_then(|(_, photo)| photo), None);
+        assert_eq!(
+            data_url("image/png", b"abcd"),
+            "data:image/png;base64,YWJjZA=="
+        );
     }
 }

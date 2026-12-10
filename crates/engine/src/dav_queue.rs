@@ -1,0 +1,798 @@
+//! Changes to contacts and events wait in the op queue of their DAV account, so they work
+//! offline: a change is applied to the store at once (the contacts list and the agenda show
+//! it) and queued; the account's DAV actor replays the queue before each sync and when asked,
+//! guarded by the stored version. Ids and versions stay the backend's opaque strings.
+//!
+//! - A save names the stored item (`contact:<id>`, `event:<id>`); the replay sends the item's
+//!   current text, based on the version stored with it. An item made here has a remote id
+//!   starting with [`PENDING`] until the server created it. Several saves of an item before the
+//!   replay are one queued change.
+//! - A deletion removes the item here and keeps its collection, remote id and version in the
+//!   queued change.
+//! - A change the server does not take is parked for the user with the server's copy (a
+//!   conflict: changed or deleted there) or its reason (refused). Nothing is overwritten
+//!   without the user's choice ([`ConflictChoice`]): keeping theirs takes the server's copy,
+//!   keeping mine sends the change again based on the server's current version.
+//! - While a change of an item waits, a sync leaves the item alone (it neither fetches nor
+//!   removes it), so the user's change is never lost to a sync.
+
+use crate::error::Error;
+use crate::ical;
+use crate::vcard;
+use hermod_core::AccountId;
+use hermod_core::calendar::{CalendarId, EventId};
+use hermod_core::collections::{BackendError, CollectionBackend, ItemVersion, RemoteItem};
+use hermod_core::contacts::{AddressBookId, ContactId};
+use hermod_protocol::{ConflictChoice, DavConflict, DavItemKind, DavProblem};
+use hermod_store::{NewContact, NewEvent, NewOperation, QueuedOperation, Store};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+/// The remote id of an item made here that the server has not created yet.
+pub(crate) const PENDING: &str = "pending:";
+
+const CONTACT_SAVE: &str = "contact-save";
+const CONTACT_DELETE: &str = "contact-delete";
+const EVENT_SAVE: &str = "event-save";
+const EVENT_DELETE: &str = "event-delete";
+
+/// A stored contact or event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Item {
+    Contact(ContactId),
+    Event(EventId),
+}
+
+impl Item {
+    fn target(self) -> String {
+        match self {
+            Self::Contact(id) => format!("contact:{}", id.0),
+            Self::Event(id) => format!("event:{}", id.0),
+        }
+    }
+
+    fn save_kind(self) -> &'static str {
+        match self {
+            Self::Contact(_) => CONTACT_SAVE,
+            Self::Event(_) => EVENT_SAVE,
+        }
+    }
+
+    fn delete_kind(self) -> &'static str {
+        match self {
+            Self::Contact(_) => CONTACT_DELETE,
+            Self::Event(_) => EVENT_DELETE,
+        }
+    }
+
+    fn kind(self) -> DavItemKind {
+        match self {
+            Self::Contact(_) => DavItemKind::Contact,
+            Self::Event(_) => DavItemKind::Event,
+        }
+    }
+}
+
+/// What a queued change is, read back from the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Change {
+    Save(Item),
+    Delete(Item),
+}
+
+impl Change {
+    fn of(operation: &QueuedOperation) -> Option<Self> {
+        let (kind, id) = operation.target.as_deref()?.split_once(':')?;
+        let id: i64 = id.parse().ok()?;
+        let item = match kind {
+            "contact" => Item::Contact(ContactId(id)),
+            "event" => Item::Event(EventId(id)),
+            _ => return None,
+        };
+        match operation.kind.as_str() {
+            CONTACT_SAVE | EVENT_SAVE => Some(Self::Save(item)),
+            CONTACT_DELETE | EVENT_DELETE => Some(Self::Delete(item)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn item(self) -> Item {
+        match self {
+            Self::Save(item) | Self::Delete(item) => item,
+        }
+    }
+}
+
+/// A queued change as JSON.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Payload {
+    /// What the user sees in the conflict list (the contact's name, the event's title).
+    pub(crate) title: String,
+    /// A deletion: where the item was on the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) deleted: Option<Deleted>,
+    /// Why the change waits for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) problem: Option<Problem>,
+}
+
+/// A deleted item: its collection (store id) and the server's id and version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Deleted {
+    pub(crate) collection: i64,
+    pub(crate) id: String,
+    pub(crate) version: String,
+}
+
+/// Why a change waits for the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub(crate) enum Problem {
+    /// The server's copy changed since (`theirs`), or is gone (None).
+    Conflict { theirs: Option<Theirs> },
+    /// The server refused the change.
+    Refused { reason: String },
+}
+
+/// The server's copy of an item in a conflict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Theirs {
+    pub(crate) version: String,
+    pub(crate) data: String,
+}
+
+fn payload(operation: &QueuedOperation) -> Result<Payload, Error> {
+    Ok(serde_json::from_str(&operation.payload)?)
+}
+
+fn json(payload: &Payload) -> Result<String, Error> {
+    Ok(serde_json::to_string(payload)?)
+}
+
+/// Queues a save of the stored item (already changed in the store); a queued save of it takes
+/// the new title, and one the server refused is tried again. Call inside a transaction with
+/// the change.
+pub(crate) fn queue_save(
+    store: &Store,
+    account: &AccountId,
+    item: Item,
+    title: &str,
+) -> Result<(), Error> {
+    let target = item.target();
+    if let Some(queued) = store.latest_operation_of(&target, item.save_kind())? {
+        let mut payload = payload(&queued)?;
+        title.clone_into(&mut payload.title);
+        if matches!(payload.problem, Some(Problem::Refused { .. })) {
+            payload.problem = None;
+        }
+        store.replace_operation(queued.id, item.save_kind(), &json(&payload)?)?;
+        return Ok(());
+    }
+    let payload = json(&Payload {
+        title: title.to_owned(),
+        ..Payload::default()
+    })?;
+    enqueue(store, account, item.save_kind(), &target, &payload)
+}
+
+fn enqueue(
+    store: &Store,
+    account: &AccountId,
+    kind: &str,
+    target: &str,
+    payload: &str,
+) -> Result<(), Error> {
+    let batch = store.new_batch()?;
+    let operation = NewOperation {
+        kind,
+        target: Some(target),
+        payload,
+        not_before: 0,
+    };
+    store.enqueue_operation(account, batch, &operation)?;
+    Ok(())
+}
+
+/// The stored item to delete: where it is, as the server knows it.
+pub(crate) struct Deletion<'a> {
+    pub(crate) account: &'a AccountId,
+    pub(crate) item: Item,
+    pub(crate) collection: i64,
+    pub(crate) remote_id: &'a str,
+    pub(crate) version: &'a str,
+    pub(crate) title: &'a str,
+}
+
+/// Removes the item here and queues its deletion on the server (in one transaction): a queued
+/// save of it is dropped, and an item the server never had needs no deletion there.
+pub(crate) fn queue_delete(store: &Store, deletion: &Deletion<'_>) -> Result<(), Error> {
+    store.atomically(|store| {
+        let item = deletion.item;
+        let target = item.target();
+        if let Some(save) = store.latest_operation_of(&target, item.save_kind())? {
+            store.remove_operation(save.id)?;
+        }
+        match item {
+            Item::Contact(id) => store.remove_contact(id)?,
+            Item::Event(id) => store.remove_event(id)?,
+        }
+        if deletion.remote_id.starts_with(PENDING) {
+            return Ok(());
+        }
+        let payload = json(&Payload {
+            title: deletion.title.to_owned(),
+            deleted: Some(Deleted {
+                collection: deletion.collection,
+                id: deletion.remote_id.to_owned(),
+                version: deletion.version.to_owned(),
+            }),
+            problem: None,
+        })?;
+        enqueue(
+            store,
+            deletion.account,
+            item.delete_kind(),
+            &target,
+            &payload,
+        )
+    })
+}
+
+/// A fresh remote id for an item made here (unique: batch ids only grow).
+pub(crate) fn pending_id(store: &Store) -> Result<String, Error> {
+    Ok(format!("{PENDING}{}", store.new_batch()?.0))
+}
+
+/// Whether a change of the item waits (to be sent, or for the user).
+pub(crate) fn is_pending(store: &Store, item: Item) -> Result<bool, Error> {
+    let target = item.target();
+    Ok(store
+        .latest_operation_of(&target, item.save_kind())?
+        .is_some()
+        || store
+            .latest_operation_of(&target, item.delete_kind())?
+            .is_some())
+}
+
+/// A collection whose items a sync brings up to date.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum CollectionRef {
+    Book(AddressBookId),
+    Calendar(CalendarId),
+}
+
+/// The remote ids of the collection's items whose changes wait: a sync must leave them alone.
+pub(crate) fn dirty_remote_ids(
+    store: &Store,
+    account: &AccountId,
+    collection: CollectionRef,
+) -> Result<HashSet<String>, Error> {
+    let mut dirty = HashSet::new();
+    for operation in store.account_operations(account)? {
+        let Some(change) = Change::of(&operation) else {
+            continue;
+        };
+        match (change, collection) {
+            (
+                Change::Delete(_),
+                CollectionRef::Book(AddressBookId(id)) | CollectionRef::Calendar(CalendarId(id)),
+            ) => {
+                if let Some(deleted) = payload(&operation)?
+                    .deleted
+                    .filter(|deleted| deleted.collection == id)
+                {
+                    dirty.insert(deleted.id);
+                }
+            }
+            (Change::Save(Item::Contact(contact)), CollectionRef::Book(book)) => {
+                if let Ok(stored) = store.contact(contact)
+                    && stored.address_book == book
+                {
+                    dirty.insert(stored.remote_id);
+                }
+            }
+            (Change::Save(Item::Event(event)), CollectionRef::Calendar(calendar)) => {
+                if let Ok(stored) = store.event(event)
+                    && stored.calendar == calendar
+                {
+                    dirty.insert(stored.remote_id);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(dirty)
+}
+
+/// A stored item to send, as the replay needs it.
+#[derive(Debug, Clone)]
+pub(crate) struct Sending {
+    pub(crate) collection: String,
+    pub(crate) read_only: bool,
+    pub(crate) remote_id: String,
+    pub(crate) version: String,
+    pub(crate) data: String,
+    /// The name of a new item (its UID).
+    pub(crate) name: String,
+}
+
+/// What the server made of a change.
+#[derive(Debug)]
+pub(crate) enum Pushed {
+    Saved(RemoteItem),
+    Deleted,
+    Problem(Problem),
+}
+
+/// Sends a save; a failure the user must settle comes back as a [`Pushed::Problem`], one that
+/// ends the replay (offline, a refused password) as an error.
+pub(crate) async fn push_save<B: CollectionBackend>(
+    backend: &mut B,
+    sending: &Sending,
+) -> Result<Pushed, Error> {
+    if sending.read_only {
+        return Ok(Pushed::Problem(Problem::Refused {
+            reason: "it is read-only on the server".to_owned(),
+        }));
+    }
+    let creating = sending.remote_id.starts_with(PENDING);
+    let result = if creating {
+        backend
+            .create(&sending.collection, &sending.name, &sending.data)
+            .await
+    } else {
+        let item = ItemVersion {
+            id: sending.remote_id.clone(),
+            version: sending.version.clone(),
+        };
+        backend
+            .update(&sending.collection, &item, &sending.data)
+            .await
+    };
+    match result {
+        Ok(saved) => Ok(Pushed::Saved(saved)),
+        Err(BackendError::Conflict) if creating => Ok(Pushed::Problem(Problem::Refused {
+            reason: "the server has another item with the same UID".to_owned(),
+        })),
+        Err(BackendError::Conflict) => {
+            let theirs = their_copy(backend, &sending.collection, &sending.remote_id).await?;
+            Ok(Pushed::Problem(Problem::Conflict { theirs }))
+        }
+        Err(BackendError::NotFound) if !creating => {
+            Ok(Pushed::Problem(Problem::Conflict { theirs: None }))
+        }
+        Err(error) => settle(error),
+    }
+}
+
+/// Sends a deletion; gone already counts as done.
+pub(crate) async fn push_delete<B: CollectionBackend>(
+    backend: &mut B,
+    collection: &str,
+    deleted: &Deleted,
+) -> Result<Pushed, Error> {
+    let item = ItemVersion {
+        id: deleted.id.clone(),
+        version: deleted.version.clone(),
+    };
+    match backend.delete(collection, &item).await {
+        Ok(()) | Err(BackendError::NotFound) => Ok(Pushed::Deleted),
+        Err(BackendError::Conflict) => match their_copy(backend, collection, &deleted.id).await? {
+            None => Ok(Pushed::Deleted),
+            theirs => Ok(Pushed::Problem(Problem::Conflict { theirs })),
+        },
+        Err(error) => settle(error),
+    }
+}
+
+async fn their_copy<B: CollectionBackend>(
+    backend: &mut B,
+    collection: &str,
+    id: &str,
+) -> Result<Option<Theirs>, Error> {
+    Ok(backend
+        .fetch(collection, &[id.to_owned()])
+        .await?
+        .into_iter()
+        .find(|item| item.id == id)
+        .map(|item| Theirs {
+            version: item.version,
+            data: item.data,
+        }))
+}
+
+/// A refusal of this one change parks it; anything else (offline, a refused login) ends the
+/// replay, and the change is tried again later.
+fn settle(error: BackendError) -> Result<Pushed, Error> {
+    match error {
+        BackendError::Server(_) | BackendError::NotFound | BackendError::Configuration(_) => {
+            Ok(Pushed::Problem(Problem::Refused {
+                reason: error.to_string(),
+            }))
+        }
+        other => Err(other.into()),
+    }
+}
+
+/// Parks the change for the user with `problem`.
+pub(crate) fn park(
+    store: &Store,
+    operation: &QueuedOperation,
+    problem: Problem,
+) -> Result<(), Error> {
+    let mut payload = payload(operation)?;
+    payload.problem = Some(problem);
+    store.replace_operation(operation.id, &operation.kind, &json(&payload)?)?;
+    Ok(())
+}
+
+/// The waiting changes of the account in order, with their payloads.
+pub(crate) fn queued(
+    store: &Store,
+    account: &AccountId,
+) -> Result<Vec<(QueuedOperation, Change, Payload)>, Error> {
+    let mut changes = Vec::new();
+    for operation in store.account_operations(account)? {
+        if let Some(change) = Change::of(&operation) {
+            let payload = payload(&operation)?;
+            changes.push((operation, change, payload));
+        }
+    }
+    Ok(changes)
+}
+
+/// The parked changes of the account, for the user.
+pub(crate) fn conflicts(store: &Store, account: &AccountId) -> Result<Vec<DavConflict>, Error> {
+    Ok(queued(store, account)?
+        .into_iter()
+        .filter_map(|(operation, change, payload)| {
+            let problem = match payload.problem? {
+                Problem::Conflict { theirs: Some(_) } => DavProblem::ChangedThere,
+                Problem::Conflict { theirs: None } => DavProblem::DeletedThere,
+                Problem::Refused { reason } => DavProblem::Refused(reason),
+            };
+            let item = change.item();
+            Some(DavConflict {
+                id: operation.id,
+                account: account.to_string(),
+                kind: item.kind(),
+                item: match (change, item) {
+                    (Change::Delete(_), _) => None,
+                    (Change::Save(_), Item::Contact(id)) => Some(id.0),
+                    (Change::Save(_), Item::Event(id)) => Some(id.0),
+                },
+                title: payload.title,
+                deletion: matches!(change, Change::Delete(_)),
+                problem,
+            })
+        })
+        .collect())
+}
+
+/// What settling a conflict needs from the caller: the item rebuilt from the server's text.
+pub(crate) trait Rebuild {
+    fn contact(&self, remote_id: String, version: String, data: String) -> NewContact;
+    fn event(&self, remote_id: String, version: String, data: String) -> NewEvent;
+}
+
+/// Builds stored items with the engine's readers (vCard fields, expanded occurrences).
+pub(crate) struct Readers {
+    pub(crate) window: (i64, i64),
+}
+
+impl Rebuild for Readers {
+    fn contact(&self, remote_id: String, version: String, data: String) -> NewContact {
+        NewContact {
+            fields: vcard::fields(&data).unwrap_or_default(),
+            remote_id,
+            version,
+            vcard: data,
+        }
+    }
+
+    fn event(&self, remote_id: String, version: String, data: String) -> NewEvent {
+        let read = ical::read(&data, self.window);
+        NewEvent {
+            remote_id,
+            version,
+            uid: read.uid,
+            window: self.window,
+            occurrences: read.occurrences,
+            ical: data,
+        }
+    }
+}
+
+/// Settles the parked change `id` the user's way, in one transaction.
+pub(crate) fn resolve(
+    store: &Store,
+    id: i64,
+    choice: ConflictChoice,
+    rebuild: &impl Rebuild,
+) -> Result<(), Error> {
+    store.atomically(|store| {
+        let operation = store
+            .operation(id)?
+            .ok_or_else(|| Error::DavChange("this change is no longer waiting".to_owned()))?;
+        let change = Change::of(&operation)
+            .ok_or_else(|| Error::DavChange("this change cannot be settled here".to_owned()))?;
+        let mut payload = payload(&operation)?;
+        let problem = payload.problem.take().ok_or_else(|| {
+            Error::DavChange("this change waits for the server, not for you".to_owned())
+        })?;
+        match choice {
+            ConflictChoice::KeepMine => keep_mine(store, &operation, change, payload, problem),
+            ConflictChoice::TakeTheirs => {
+                store.remove_operation(operation.id)?;
+                take_theirs(store, change, &payload, problem, rebuild)
+            }
+        }
+    })
+}
+
+/// Sends the change again, based on the server's current version (or creating the item anew
+/// if it is gone there).
+fn keep_mine(
+    store: &Store,
+    operation: &QueuedOperation,
+    change: Change,
+    mut payload: Payload,
+    problem: Problem,
+) -> Result<(), Error> {
+    let theirs = match problem {
+        Problem::Conflict { theirs } => theirs,
+        Problem::Refused { .. } => {
+            return Ok(store.replace_operation(operation.id, &operation.kind, &json(&payload)?)?);
+        }
+    };
+    match (change, theirs) {
+        (Change::Delete(_), None) => store.remove_operation(operation.id)?,
+        (Change::Delete(_), Some(theirs)) => {
+            if let Some(deleted) = &mut payload.deleted {
+                deleted.version = theirs.version;
+            }
+            store.replace_operation(operation.id, &operation.kind, &json(&payload)?)?;
+        }
+        (Change::Save(item), theirs) => {
+            let (remote_id, version) = match theirs {
+                Some(theirs) => (None, theirs.version),
+                None => (Some(pending_id(store)?), String::new()),
+            };
+            rebase(store, item, remote_id, version)?;
+            store.replace_operation(operation.id, &operation.kind, &json(&payload)?)?;
+        }
+    }
+    Ok(())
+}
+
+/// Bases the stored item on another server version (and remote id), keeping its text.
+fn rebase(
+    store: &Store,
+    item: Item,
+    remote_id: Option<String>,
+    version: String,
+) -> Result<(), Error> {
+    match item {
+        Item::Contact(id) => {
+            let stored = store.contact(id)?;
+            let contact = NewContact {
+                remote_id: remote_id.unwrap_or(stored.remote_id),
+                version,
+                fields: vcard::fields(&stored.vcard).unwrap_or_default(),
+                vcard: stored.vcard,
+            };
+            store.update_contact(id, &contact)?;
+        }
+        Item::Event(id) => {
+            let stored = store.event(id)?;
+            let event = Readers {
+                window: ical::window_around(crate::calendar::now()),
+            }
+            .event(remote_id.unwrap_or(stored.remote_id), version, stored.ical);
+            store.update_event(id, &event)?;
+        }
+    }
+    Ok(())
+}
+
+/// Drops the user's change: the item becomes the server's copy (or goes, if it is gone there).
+fn take_theirs(
+    store: &Store,
+    change: Change,
+    payload: &Payload,
+    problem: Problem,
+    rebuild: &impl Rebuild,
+) -> Result<(), Error> {
+    let theirs = match problem {
+        Problem::Conflict { theirs } => theirs,
+        // The server's copy is not here: the next sync lists the collection in full and
+        // fetches it again.
+        Problem::Refused { .. } => return forget_version(store, change, payload),
+    };
+    match (change, theirs) {
+        (Change::Save(Item::Contact(id)), Some(theirs)) => {
+            let stored = store.contact(id)?;
+            store.update_contact(
+                id,
+                &rebuild.contact(stored.remote_id, theirs.version, theirs.data),
+            )?;
+        }
+        (Change::Save(Item::Event(id)), Some(theirs)) => {
+            let stored = store.event(id)?;
+            store.update_event(
+                id,
+                &rebuild.event(stored.remote_id, theirs.version, theirs.data),
+            )?;
+        }
+        (Change::Save(Item::Contact(id)), None) => store.remove_contact(id)?,
+        (Change::Save(Item::Event(id)), None) => store.remove_event(id)?,
+        (Change::Delete(item), Some(theirs)) => {
+            let deleted = payload
+                .deleted
+                .clone()
+                .ok_or_else(|| Error::DavChange("the deletion names no item".to_owned()))?;
+            match item {
+                Item::Contact(_) => {
+                    store.insert_contact(
+                        AddressBookId(deleted.collection),
+                        &rebuild.contact(deleted.id, theirs.version, theirs.data),
+                    )?;
+                }
+                Item::Event(_) => {
+                    store.insert_event(
+                        CalendarId(deleted.collection),
+                        &rebuild.event(deleted.id, theirs.version, theirs.data),
+                    )?;
+                }
+            }
+        }
+        (Change::Delete(_), None) => {}
+    }
+    Ok(())
+}
+
+/// After a refused change is dropped: the stored item (or the deleted one) is fetched again by
+/// the next sync, which lists its collection in full.
+fn forget_version(store: &Store, change: Change, payload: &Payload) -> Result<(), Error> {
+    match change {
+        Change::Save(Item::Contact(id)) => {
+            let stored = store.contact(id)?;
+            if stored.remote_id.starts_with(PENDING) {
+                return Ok(store.remove_contact(id)?);
+            }
+            store.set_sync_token(stored.address_book, None)?;
+            let contact = NewContact {
+                version: String::new(),
+                fields: vcard::fields(&stored.vcard).unwrap_or_default(),
+                remote_id: stored.remote_id,
+                vcard: stored.vcard,
+            };
+            store.update_contact(id, &contact)?;
+        }
+        Change::Save(Item::Event(id)) => {
+            let stored = store.event(id)?;
+            if stored.remote_id.starts_with(PENDING) {
+                return Ok(store.remove_event(id)?);
+            }
+            store.set_calendar_sync_token(stored.calendar, None)?;
+            let mut event = Readers {
+                window: ical::window_around(crate::calendar::now()),
+            }
+            .event(stored.remote_id, String::new(), stored.ical);
+            event.version = String::new();
+            store.update_event(id, &event)?;
+        }
+        Change::Delete(item) => {
+            if let Some(deleted) = &payload.deleted {
+                match item {
+                    Item::Contact(_) => {
+                        store.set_sync_token(AddressBookId(deleted.collection), None)?
+                    }
+                    Item::Event(_) => {
+                        store.set_calendar_sync_token(CalendarId(deleted.collection), None)?
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// After the server took a save: the stored item is based on the server's copy, and the change
+/// is done; if the user changed the item meanwhile (its text is no longer what was sent), only
+/// its remote id and version follow the server and the change stays queued.
+pub(crate) fn finish_save(
+    store: &Store,
+    operation: &QueuedOperation,
+    item: Item,
+    sent: &str,
+    saved: RemoteItem,
+) -> Result<(), Error> {
+    let readers = Readers {
+        window: ical::window_around(crate::calendar::now()),
+    };
+    store.atomically(|store| {
+        let unchanged = match item {
+            Item::Contact(id) => match store.contact(id) {
+                Ok(stored) if stored.vcard == sent => {
+                    store.update_contact(
+                        id,
+                        &readers.contact(saved.id, saved.version, saved.data),
+                    )?;
+                    true
+                }
+                Ok(stored) => {
+                    store.update_contact(
+                        id,
+                        &readers.contact(saved.id, saved.version, stored.vcard),
+                    )?;
+                    false
+                }
+                Err(_) => true,
+            },
+            Item::Event(id) => match store.event(id) {
+                Ok(stored) if stored.ical == sent => {
+                    store.update_event(id, &readers.event(saved.id, saved.version, saved.data))?;
+                    true
+                }
+                Ok(stored) => {
+                    store.update_event(id, &readers.event(saved.id, saved.version, stored.ical))?;
+                    false
+                }
+                Err(_) => true,
+            },
+        };
+        if unchanged {
+            store.remove_operation(operation.id)?;
+        }
+        Ok(())
+    })
+}
+
+/// The stored item as the replay sends it; None if it is gone (deleted meanwhile).
+pub(crate) fn sending(store: &Store, item: Item) -> Result<Option<Sending>, Error> {
+    match item {
+        Item::Contact(id) => {
+            let Ok(contact) = store.contact(id) else {
+                return Ok(None);
+            };
+            let book = store.address_book(contact.address_book)?;
+            Ok(Some(Sending {
+                collection: book.remote_id,
+                read_only: book.read_only,
+                name: vcard::uid(&contact.vcard).unwrap_or_else(|| "contact".to_owned()),
+                remote_id: contact.remote_id,
+                version: contact.version,
+                data: contact.vcard,
+            }))
+        }
+        Item::Event(id) => {
+            let Ok(event) = store.event(id) else {
+                return Ok(None);
+            };
+            let calendar = store.calendar(event.calendar)?;
+            Ok(Some(Sending {
+                collection: calendar.remote_id,
+                read_only: calendar.read_only,
+                name: event.uid.clone().unwrap_or_else(|| "event".to_owned()),
+                remote_id: event.remote_id,
+                version: event.version,
+                data: event.ical,
+            }))
+        }
+    }
+}
+
+/// The remote id of the collection a deletion is in; None if the collection is gone.
+pub(crate) fn deletion_collection(store: &Store, item: Item, deleted: &Deleted) -> Option<String> {
+    match item {
+        Item::Contact(_) => store
+            .address_book(AddressBookId(deleted.collection))
+            .ok()
+            .map(|book| book.remote_id),
+        Item::Event(_) => store
+            .calendar(CalendarId(deleted.collection))
+            .ok()
+            .map(|calendar| calendar.remote_id),
+    }
+}

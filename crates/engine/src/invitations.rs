@@ -1,15 +1,20 @@
 //! The engine façade for invitations in mail (iMIP): what a message's invitation, cancellation
-//! or reply says, compared with the user's calendars; answering an invitation (the copy in the
-//! calendar first, guarded by its version, then the reply through the outbox); and applying a
+//! or reply says, compared with the user's calendars; answering an invitation (through the
+//! calendar backend: the copy in the calendar, guarded by its version, then the reply as the
+//! backend asks, here through the outbox); and applying a
 //! cancellation or an attendee's reply. Nothing happens without one of these calls: reading a
 //! message never changes a calendar.
 
-use crate::calendar::now;
+use crate::agenda::writable_calendar;
+use crate::calendar::{Respond, now};
 use crate::connector::Connector;
+use crate::dav_actor::DavCommand;
+use crate::dav_queue::{self, Item};
 use crate::engine::Engine;
 use crate::error::Error;
+use crate::event_edit;
 use crate::imip::{self, Scheduling};
-use calcard::icalendar::ICalendar;
+use calcard::icalendar::{ICalendar, ICalendarProperty};
 use hermod_core::calendar::CalendarId;
 use hermod_core::{AccountId, MessageId};
 use hermod_mime::{Draft, Mailbox, ReplyKind};
@@ -18,6 +23,7 @@ use hermod_protocol::{
     InvitationResponse, Participation, Person, Recurrence, StoredCopy,
 };
 use hermod_store::{StoredCalendar, StoredEvent};
+use tokio::sync::oneshot;
 
 /// Other events listed as conflicts at most.
 const MAX_CONFLICTS: usize = 5;
@@ -36,12 +42,20 @@ struct Found {
 }
 
 /// The user's answer to an invitation, to mail to the organizer.
-struct Answer {
-    me: Person,
-    organizer: Person,
-    response: InvitationResponse,
+pub(crate) struct Answer {
+    pub(crate) me: Person,
+    pub(crate) organizer: Person,
+    pub(crate) response: InvitationResponse,
     /// The iCalendar reply.
-    reply: String,
+    pub(crate) reply: String,
+}
+
+/// Where a reply mail goes out from: the account, the message it answers (if any) and the
+/// event's title.
+pub(crate) struct ReplyMail<'a> {
+    pub(crate) account: &'a AccountId,
+    pub(crate) message: Option<MessageId>,
+    pub(crate) summary: &'a str,
 }
 
 /// The copy of the event in the user's calendars.
@@ -94,25 +108,87 @@ impl<C: Connector> Engine<C> {
             })?;
         let organizer = imip::organizer(invitation)
             .ok_or_else(|| refused("the invitation names no organizer to answer"))?;
-        let stored = self.stored(&found.uid).await?;
-        if let Some(stored) = stored {
-            self.update_copy(&found, &stored, &me.email, response)
-                .await?;
-        } else if response != InvitationResponse::Decline {
-            let copy = imip::calendar_copy(invitation, &me.email, response)
-                .ok_or_else(|| refused("you are not among the attendees"))?;
-            let calendar = self.target_calendar(calendar).await?;
-            self.save_event(calendar, None, copy).await?;
-        }
         let reply = imip::reply(invitation, &me.email, response, now())
             .ok_or_else(|| refused("you are not among the attendees"))?;
+        let stored = self.stored(&found.uid).await?;
+        let respond = if let Some(stored) = stored {
+            let copy = updated_copy(&found, &stored, &me.email, response)?;
+            Respond {
+                calendar: stored.calendar,
+                event: Some(stored.event),
+                uid: found.uid.clone(),
+                copy: Some(copy),
+                reply,
+            }
+        } else {
+            let copy = (response != InvitationResponse::Decline)
+                .then(|| imip::calendar_copy(invitation, &me.email, response))
+                .map(|copy| copy.ok_or_else(|| refused("you are not among the attendees")))
+                .transpose()?;
+            let calendar = self.target_calendar(calendar).await?;
+            let calendar = self
+                .store
+                .run(move |store| store.calendar(calendar))
+                .await?;
+            Respond {
+                calendar,
+                event: None,
+                uid: found.uid.clone(),
+                copy,
+                reply,
+            }
+        };
+        let summary = summary_of(invitation);
+        let Some(reply) = self.respond_through_backend(respond).await? else {
+            return Ok(());
+        };
         let answer = Answer {
             me,
             organizer,
             response,
             reply,
         };
-        self.send_reply(&found, &answer).await
+        let mail = ReplyMail {
+            account: &found.account,
+            message: Some(found.message),
+            summary: &summary,
+        };
+        self.send_reply(&mail, &answer).await
+    }
+
+    /// Answers through the calendar backend of the event's account (online: the answer must
+    /// reach the organizer as it is stored); returns the reply still to mail, if any.
+    pub(crate) async fn respond_through_backend(
+        &self,
+        respond: Respond,
+    ) -> Result<Option<String>, Error> {
+        let accounts = self.dav_account_ids();
+        let calendar = respond.calendar.id;
+        let event = respond.event.as_ref().map(|event| event.id);
+        self.store
+            .try_run(move |store| {
+                writable_calendar(store, calendar, &accounts)?;
+                if let Some(event) = event
+                    && dav_queue::is_pending(store, Item::Event(event))?
+                {
+                    return Err(refused(
+                        "a change to this event still waits to be saved on the server; \
+                         answer once it is saved",
+                    ));
+                }
+                Ok(())
+            })
+            .await?;
+        let account = respond.calendar.account.clone();
+        let (reply, response) = oneshot::channel();
+        let command = DavCommand::Respond {
+            respond: Box::new(respond),
+            reply,
+        };
+        self.send_dav_command(&account, command).await?;
+        response
+            .await
+            .map_err(|_| Error::ActorStopped(account.to_string()))?
     }
 
     /// Applies the cancellation in the message to the cancelled event in the user's calendar:
@@ -256,53 +332,6 @@ impl<C: Connector> Engine<C> {
         }))
     }
 
-    /// Updates the stored copy with the user's answer: based on the invitation if it is newer,
-    /// else on the stored copy (which may hold more, e.g. later overrides).
-    async fn update_copy(
-        &self,
-        found: &Found,
-        stored: &Stored,
-        me: &str,
-        response: InvitationResponse,
-    ) -> Result<(), Error> {
-        let invitation = &found.scheduling.calendar;
-        // Only the organizer may change the event: anyone else could take over any event
-        // in the calendar by its UID.
-        let organizer = imip::organizer(invitation).map(|person| person.email);
-        if organizer.is_none()
-            || organizer != imip::organizer(&stored.object).map(|person| person.email)
-        {
-            return Err(refused(
-                "the invitation does not come from the organizer of the event in your calendar",
-            ));
-        }
-        let stored_sequence = imip::sequence(&stored.object);
-        if stored_sequence > imip::sequence(invitation) {
-            return Err(refused(
-                "the event in your calendar is newer than this invitation",
-            ));
-        }
-        if imip::recurrence(invitation) == Recurrence::Occurrence
-            && imip::recurrence(&stored.object) != Recurrence::Occurrence
-        {
-            return Err(refused(
-                "the invitation is about one occurrence of a series in your calendar; Hermod \
-                 cannot change single occurrences yet",
-            ));
-        }
-        let base = if stored_sequence == imip::sequence(invitation) {
-            &stored.object
-        } else {
-            invitation
-        };
-        let copy = imip::calendar_copy(base, me, response)
-            .or_else(|| imip::calendar_copy(invitation, me, response))
-            .ok_or_else(|| refused("you are not among the attendees"))?;
-        self.save_event(stored.calendar.id, Some(stored.event.id), copy)
-            .await
-            .map(|_| ())
-    }
-
     /// `requested`, else the first calendar of the DAV accounts.
     async fn target_calendar(&self, requested: Option<CalendarId>) -> Result<CalendarId, Error> {
         if let Some(calendar) = requested {
@@ -319,17 +348,17 @@ impl<C: Connector> Engine<C> {
             })
     }
 
-    /// Queues the reply mail to the organizer from the account the invitation came to.
-    async fn send_reply(&self, found: &Found, answer: &Answer) -> Result<(), Error> {
-        let config = self.account(&found.account)?;
+    /// Queues the reply mail to the organizer from the account.
+    pub(crate) async fn send_reply(
+        &self,
+        mail: &ReplyMail<'_>,
+        answer: &Answer,
+    ) -> Result<(), Error> {
+        let config = self.account(mail.account)?;
         let (Some(sender), Some(_)) = (&config.sender, &config.smtp) else {
-            return Err(Error::NotSendingAccount(found.account.to_string()));
+            return Err(Error::NotSendingAccount(mail.account.to_string()));
         };
-        let summary = imip::master(&found.scheduling.calendar)
-            .and_then(|event| {
-                crate::ical::text(event, &calcard::icalendar::ICalendarProperty::Summary)
-            })
-            .unwrap_or_else(|| "Invitation".to_owned());
+        let summary = mail.summary;
         let (verb, prefix) = match answer.response {
             InvitationResponse::Accept => ("accepted", "Accepted"),
             InvitationResponse::Tentative => ("tentatively accepted", "Tentative"),
@@ -354,9 +383,9 @@ impl<C: Connector> Engine<C> {
         };
         let composed = hermod_mime::compose_with_calendar(&draft, "REPLY", &answer.reply)?;
         self.enqueue(
-            &found.account,
+            mail.account,
             composed,
-            Some((found.message, ReplyKind::Reply)),
+            mail.message.map(|message| (message, ReplyKind::Reply)),
         )
         .await
     }
@@ -400,8 +429,61 @@ impl<C: Connector> Engine<C> {
     }
 }
 
-fn refused(reason: &str) -> Error {
+pub(crate) fn refused(reason: &str) -> Error {
     Error::Invitation(reason.to_owned())
+}
+
+/// The title of the invitation's event.
+fn summary_of(calendar: &ICalendar) -> String {
+    imip::master(calendar)
+        .and_then(|event| crate::ical::text(event, &ICalendarProperty::Summary))
+        .unwrap_or_else(|| "Invitation".to_owned())
+}
+
+/// The stored copy with the user's answer: based on the invitation if it is newer, else on
+/// the stored copy (which may hold more, e.g. later overrides). An invitation of one
+/// occurrence of a stored series becomes (or replaces) the series' override for it.
+fn updated_copy(
+    found: &Found,
+    stored: &Stored,
+    me: &str,
+    response: InvitationResponse,
+) -> Result<String, Error> {
+    let invitation = &found.scheduling.calendar;
+    // Only the organizer may change the event: anyone else could take over any event in the
+    // calendar by its UID.
+    let organizer = imip::organizer(invitation).map(|person| person.email);
+    if organizer.is_none()
+        || organizer != imip::organizer(&stored.object).map(|person| person.email)
+    {
+        return Err(refused(
+            "the invitation does not come from the organizer of the event in your calendar",
+        ));
+    }
+    let stored_sequence = imip::sequence(&stored.object);
+    if stored_sequence > imip::sequence(invitation) {
+        return Err(refused(
+            "the event in your calendar is newer than this invitation",
+        ));
+    }
+    if imip::recurrence(invitation) == Recurrence::Occurrence
+        && imip::recurrence(&stored.object) != Recurrence::Occurrence
+    {
+        let occurrence = imip::occurrence_id(invitation)
+            .ok_or_else(|| refused("the invitation names no occurrence"))?;
+        let merged = event_edit::merge_override(&stored.object, invitation)
+            .ok_or_else(|| refused("the occurrence cannot be added to the series"))?;
+        return imip::occurrence_copy(&merged, me, response, &occurrence)
+            .ok_or_else(|| refused("you are not among the attendees of this occurrence"));
+    }
+    let base = if stored_sequence == imip::sequence(invitation) {
+        &stored.object
+    } else {
+        invitation
+    };
+    imip::calendar_copy(base, me, response)
+        .or_else(|| imip::calendar_copy(invitation, me, response))
+        .ok_or_else(|| refused("you are not among the attendees"))
 }
 
 /// What the scheduling object says, before it is compared with the calendars.

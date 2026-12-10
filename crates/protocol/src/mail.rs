@@ -429,6 +429,17 @@ pub enum EngineEvent {
         account: String,
         error: String,
     },
+    /// Waiting changes to contacts or events of a DAV account reached the server.
+    DavChangesSaved {
+        account: String,
+        saved: u32,
+    },
+    /// A change to a contact or event was not taken by the server (it changed there, or
+    /// refused it); it waits for the user's choice.
+    DavConflict {
+        account: String,
+        title: String,
+    },
 }
 
 /// Outgoing mail the SMTP server refused; kept until the user retries or discards it.

@@ -1,12 +1,14 @@
 //! The contacts of DAV accounts against the in-process fake DAV server through the real CardDAV
 //! backend: initial and incremental sync, deletions, an invalidated sync token, a server
-//! without `sync-collection`, unreadable vCards, changes guarded by the version, a refused
-//! password, and the recipient suggestions of the compose window.
+//! without `sync-collection`, unreadable vCards, changes queued and guarded by the version
+//! (offline, conflicts and the user's choice, a read-only address book), the editor's fields,
+//! a refused password, and the recipient suggestions of the compose window.
 
 use hermod_engine::fake::{FakeConnector, FakeDavServer, FakeServer, QRESYNC};
 use hermod_engine::{
-    AccountConfig, AccountId, AddressBookId, BackendError, ConnectionSecurity, DavAccountConfig,
-    Engine, EngineEvent, EngineSettings, Error, ImapServer, Incoming, ItemCounts, PasswordSource,
+    AccountConfig, AccountId, AddressBookId, BackendError, ConflictChoice, ConnectionSecurity,
+    ContactCard, ContactId, DavAccountConfig, DavConflict, DavProblem, Engine, EngineEvent,
+    EngineSettings, Error, ImapServer, Incoming, ItemCounts, LabeledValue, PasswordSource,
     SuggestionSource,
 };
 use std::sync::{Arc, Mutex};
@@ -127,6 +129,39 @@ impl Setup {
             .collect();
         emails.sort();
         emails
+    }
+
+    /// Replays the waiting changes (the server must be up).
+    async fn replay(&self) {
+        self.engine.replay_dav(&cloud()).await.expect("replay");
+    }
+
+    /// Puts `card` over the item at `href` (someone else's change).
+    fn put_over(&self, href: &str, card: &str) {
+        self.dav.put(
+            &self.book,
+            href.rsplit('/').next().expect("file name"),
+            card,
+        );
+    }
+
+    async fn conflicts(&self) -> Vec<DavConflict> {
+        self.engine.dav_conflicts().await.expect("conflicts")
+    }
+
+    async fn single_conflict(&self) -> DavConflict {
+        let mut conflicts = self.conflicts().await;
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        conflicts.remove(0)
+    }
+
+    async fn contact_named(&self, name: &str) -> ContactId {
+        let entries = self.engine.contact_list().await.expect("list");
+        let entry = entries
+            .iter()
+            .find(|entry| entry.name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("{name} not in {entries:?}"));
+        ContactId(entry.id)
     }
 
     async fn book_id(&self) -> AddressBookId {
@@ -349,7 +384,7 @@ async fn a_failing_address_book_does_not_stop_the_others() {
 }
 
 #[tokio::test]
-async fn saving_and_deleting_contacts_is_guarded_by_the_stored_version() {
+async fn saving_and_deleting_contacts_is_queued_and_guarded_by_the_stored_version() {
     let setup = Setup::new().await;
     setup.sync().await;
     let book = setup.book_id().await;
@@ -362,7 +397,9 @@ async fn saving_and_deleting_contacts_is_guarded_by_the_stored_version() {
         )
         .await
         .expect("create");
+    // Here at once, on the server after the replay.
     assert_eq!(setup.emails("eve").await, vec!["eve@example.invalid"]);
+    setup.replay().await;
     let href = setup
         .engine
         .contact(created)
@@ -379,39 +416,255 @@ async fn saving_and_deleting_contacts_is_guarded_by_the_stored_version() {
     // The sync sees its own change as nothing new.
     assert_eq!(setup.sync().await, counts(0, 0, 0, false));
 
-    // Someone else changes it: the stored version no longer saves or deletes it.
-    setup.dav.put(
-        &setup.book,
-        href.rsplit('/').next().expect("file name"),
+    // Someone else changes it: the change waits for the user instead of overwriting theirs.
+    setup.put_over(
+        &href,
         &vcard("urn:uuid:eve", "Eve (theirs)", "eve@example.invalid"),
     );
     let mine = vcard("urn:uuid:eve", "Eve (mine)", "eve@mine.example.invalid");
-    let conflict = setup
-        .engine
-        .save_contact(book, Some(created), mine.clone())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(conflict, Error::Backend(BackendError::Conflict)),
-        "{conflict}"
-    );
-    assert!(matches!(
-        setup.engine.delete_contact(created).await,
-        Err(Error::Backend(BackendError::Conflict))
-    ));
-
-    // After a sync the change is based on their version and goes through.
-    setup.sync().await;
     setup
         .engine
         .save_contact(book, Some(created), mine)
         .await
-        .expect("save");
-    assert!(setup.dav.data(&href).expect("kept").contains("Eve (mine)"));
+        .expect("saved here");
+    setup.replay().await;
+    assert!(
+        setup
+            .dav
+            .data(&href)
+            .expect("kept")
+            .contains("Eve (theirs)")
+    );
+    let conflict = setup.single_conflict().await;
+    assert_eq!(conflict.problem, DavProblem::ChangedThere);
+    assert_eq!(conflict.title, "Eve (mine)");
+    assert_eq!(conflict.item, Some(created.0));
+    // A sync leaves the waiting change alone.
+    setup.sync().await;
     assert_eq!(setup.emails("eve").await, vec!["eve@mine.example.invalid"]);
+
+    // Keep mine: saved over their version.
+    setup
+        .engine
+        .resolve_dav_conflict(conflict.id, ConflictChoice::KeepMine)
+        .await
+        .expect("keep mine");
+    setup.replay().await;
+    assert!(setup.dav.data(&href).expect("kept").contains("Eve (mine)"));
+    assert_eq!(setup.conflicts().await, Vec::new());
+}
+
+#[tokio::test]
+async fn a_deletion_of_a_contact_changed_on_the_server_waits_for_the_users_choice() {
+    let setup = Setup::new().await;
+    let href = setup.put(
+        "eve.vcf",
+        &vcard("urn:uuid:eve", "Eve", "eve@example.invalid"),
+    );
+    setup.sync().await;
+    let created = setup.contact_named("Eve").await;
+
+    // They change it and the user deletes it: take theirs brings it back.
+    setup.put_over(
+        &href,
+        &vcard("urn:uuid:eve", "Eve (theirs again)", "eve@example.invalid"),
+    );
     setup.engine.delete_contact(created).await.expect("delete");
-    assert_eq!(setup.dav.data(&href), None);
     assert_eq!(setup.emails("eve").await, Vec::<String>::new());
+    setup.replay().await;
+    let conflict = setup.single_conflict().await;
+    assert!(conflict.deletion);
+    assert_eq!(conflict.item, None);
+    setup
+        .engine
+        .resolve_dav_conflict(conflict.id, ConflictChoice::TakeTheirs)
+        .await
+        .expect("take theirs");
+    assert_eq!(setup.emails("eve").await, vec!["eve@example.invalid"]);
+    assert!(setup.dav.data(&href).is_some());
+
+    // A deletion based on the current version goes through.
+    let restored = setup.contact_named("Eve (theirs again)").await;
+    setup.engine.delete_contact(restored).await.expect("delete");
+    setup.replay().await;
+    assert_eq!(setup.dav.data(&href), None);
+    assert_eq!(setup.conflicts().await, Vec::new());
+}
+
+#[tokio::test]
+async fn the_editor_changes_its_fields_and_keeps_the_rest_of_the_vcard() {
+    let setup = Setup::new().await;
+    let href = setup.put(
+        "grace.vcf",
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:urn:uuid:grace\r\nFN:Grace Hopper\r\n\
+         N:Hopper;Grace;Brewster;Rear Admiral;\r\nEMAIL;TYPE=work:grace@navy.example.invalid\r\n\
+         TEL;TYPE=cell:+1 555 0100\r\nX-SOCIALPROFILE;TYPE=mastodon:https://social.example.invalid/@grace\r\n\
+         CATEGORIES:Navy,Computing\r\nEND:VCARD\r\n",
+    );
+    setup.sync().await;
+    let contact = setup.contact_named("Grace Hopper").await;
+    let details = setup
+        .engine
+        .contact_details(contact)
+        .await
+        .expect("details");
+    assert!(!details.read_only);
+    assert_eq!(details.card.given_name, "Grace");
+    assert_eq!(details.card.emails[0].label.as_deref(), Some("work"));
+    let mut card = details.card;
+    card.emails.push(LabeledValue {
+        label: Some("home".to_owned()),
+        value: "grace@home.example.invalid".to_owned(),
+    });
+    card.organization = "US Navy".to_owned();
+    card.birthday = Some("1906-12-09".to_owned());
+    setup
+        .engine
+        .update_contact(contact, &card)
+        .await
+        .expect("update");
+    setup.replay().await;
+    let saved = setup.dav.data(&href).expect("on the server");
+    for kept in [
+        "X-SOCIALPROFILE;TYPE=mastodon:https://social.example.invalid/@grace",
+        "CATEGORIES:Navy,Computing",
+        "N:Hopper;Grace;Brewster;Rear Admiral;",
+        "TEL;TYPE=CELL:+1 555 0100",
+        "grace@navy.example.invalid",
+        "grace@home.example.invalid",
+        "ORG:US Navy",
+        "BDAY:19061209",
+    ] {
+        assert!(saved.contains(kept), "{kept} missing:\n{saved}");
+    }
+    let again = setup
+        .engine
+        .contact_details(contact)
+        .await
+        .expect("details");
+    assert_eq!(again.card, card);
+    assert!(!again.pending);
+}
+
+#[tokio::test]
+async fn a_contact_made_in_the_editor_is_created_and_found() {
+    let setup = Setup::new().await;
+    setup.sync().await;
+    let created = setup
+        .engine
+        .create_contact(
+            setup.book_id().await,
+            &ContactCard {
+                formatted_name: "Ada Lovelace".to_owned(),
+                emails: vec![LabeledValue {
+                    label: None,
+                    value: "ada@example.invalid".to_owned(),
+                }],
+                ..ContactCard::default()
+            },
+        )
+        .await
+        .expect("create");
+    setup.replay().await;
+    let stored = setup.engine.contact(created).await.expect("stored");
+    let text = setup.dav.data(&stored.remote_id).expect("on the server");
+    assert!(
+        text.contains("FN:Ada Lovelace") && text.contains("UID:"),
+        "{text}"
+    );
+    let listed = setup.engine.find_contacts("lov").await.expect("search");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, created.0);
+}
+
+#[tokio::test]
+async fn a_change_made_offline_is_saved_when_the_server_is_back() {
+    let setup = Setup::new().await;
+    setup.sync().await;
+    let book = setup.book_id().await;
+    setup.dav.set_unavailable(true);
+    let created = setup
+        .engine
+        .save_contact(
+            book,
+            None,
+            vcard("urn:uuid:offline", "Olivia", "olivia@example.invalid"),
+        )
+        .await
+        .expect("saved here while offline");
+    assert!(setup.engine.replay_dav(&cloud()).await.is_err());
+    assert_eq!(setup.emails("olivia").await, vec!["olivia@example.invalid"]);
+    assert!(
+        setup
+            .engine
+            .contact_details(created)
+            .await
+            .expect("details")
+            .pending
+    );
+    assert_eq!(setup.conflicts().await, Vec::new());
+
+    setup.dav.set_unavailable(false);
+    setup.replay().await;
+    let stored = setup.engine.contact(created).await.expect("stored");
+    assert!(
+        setup
+            .dav
+            .data(&stored.remote_id)
+            .expect("on the server")
+            .contains("Olivia")
+    );
+    assert!(
+        !setup
+            .engine
+            .contact_details(created)
+            .await
+            .expect("details")
+            .pending
+    );
+    assert_eq!(
+        setup.engine.pending_dav_changes().await.expect("pending"),
+        Vec::new()
+    );
+}
+
+#[tokio::test]
+async fn a_read_only_address_book_refuses_changes() {
+    let setup = Setup::new().await;
+    setup.put(
+        "ada.vcf",
+        &vcard("urn:uuid:ada", "Ada", "ada@example.invalid"),
+    );
+    setup.dav.set_read_only(&setup.book, true);
+    setup.sync().await;
+    let book = setup.book_id().await;
+    let contact = setup.contact_named("Ada").await;
+    assert!(
+        setup
+            .engine
+            .contact_details(contact)
+            .await
+            .expect("details")
+            .read_only
+    );
+    let refused = setup
+        .engine
+        .save_contact(
+            book,
+            None,
+            vcard("urn:uuid:new", "New", "new@example.invalid"),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&refused, Error::DavChange(reason) if reason.contains("read-only")),
+        "{refused}"
+    );
+    assert!(matches!(
+        setup.engine.delete_contact(contact).await,
+        Err(Error::DavChange(_))
+    ));
+    assert_eq!(setup.emails("ada").await, vec!["ada@example.invalid"]);
 }
 
 #[tokio::test]

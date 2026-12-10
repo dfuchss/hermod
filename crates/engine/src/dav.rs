@@ -4,10 +4,11 @@ use crate::agenda::calendar_summary;
 use crate::config::DavAccountConfig;
 use crate::connector::Connector;
 use crate::dav_actor::{self, DavCommand, DavContext};
+use crate::dav_queue;
 use crate::engine::Engine;
 use crate::error::Error;
 use hermod_core::AccountId;
-use hermod_protocol::{AddressBookSummary, DavAccountSummary};
+use hermod_protocol::{AddressBookSummary, ConflictChoice, DavAccountSummary, DavConflict};
 use hermod_store::{Store, StoredAddressBook};
 use std::sync::{Arc, PoisonError};
 use tokio::sync::{mpsc, oneshot};
@@ -118,6 +119,82 @@ impl<C: Connector> Engine<C> {
         Ok(())
     }
 
+    /// Replays the DAV account's waiting changes to contacts and events now; returns how many
+    /// reached the server. Offline, it fails and the changes keep waiting.
+    pub async fn replay_dav(&self, account: &AccountId) -> Result<u32, Error> {
+        let (reply, response) = oneshot::channel();
+        self.send_dav_command(account, DavCommand::Replay { reply: Some(reply) })
+            .await?;
+        response
+            .await
+            .map_err(|_| Error::ActorStopped(account.to_string()))?
+    }
+
+    /// Asks the DAV account's actor to replay its waiting changes soon (without waiting).
+    pub(crate) async fn nudge_dav(&self, account: &AccountId) {
+        // A paused or stopped actor replays when it starts again.
+        let _ = self
+            .send_dav_command(account, DavCommand::Replay { reply: None })
+            .await;
+    }
+
+    /// The changes to contacts and events the servers did not take, waiting for the user.
+    pub async fn dav_conflicts(&self) -> Result<Vec<DavConflict>, Error> {
+        let accounts = self.dav_account_ids();
+        self.store
+            .try_run(move |store| {
+                let mut conflicts = Vec::new();
+                for account in &accounts {
+                    conflicts.extend(dav_queue::conflicts(store, account)?);
+                }
+                Ok(conflicts)
+            })
+            .await
+    }
+
+    /// Settles a waiting change the user's way (see [`ConflictChoice`]), then replays.
+    pub async fn resolve_dav_conflict(&self, id: i64, choice: ConflictChoice) -> Result<(), Error> {
+        let accounts = self.dav_account_ids();
+        let account = self
+            .store
+            .try_run(move |store| {
+                let account = accounts
+                    .into_iter()
+                    .find(|account| {
+                        dav_queue::conflicts(store, account)
+                            .is_ok_and(|found| found.iter().any(|conflict| conflict.id == id))
+                    })
+                    .ok_or_else(|| {
+                        Error::DavChange("this change is no longer waiting".to_owned())
+                    })?;
+                let readers = dav_queue::Readers {
+                    window: crate::ical::window_around(crate::calendar::now()),
+                };
+                dav_queue::resolve(store, id, choice, &readers)?;
+                Ok(account)
+            })
+            .await?;
+        self.nudge_dav(&account).await;
+        Ok(())
+    }
+
+    /// How many changes to contacts and events wait for the server, by DAV account.
+    pub async fn pending_dav_changes(&self) -> Result<Vec<(AccountId, usize)>, Error> {
+        let accounts = self.dav_account_ids();
+        self.store
+            .run(move |store| {
+                let mut counts = Vec::new();
+                for account in accounts {
+                    let count = store.count_operations(&account)?;
+                    if count > 0 {
+                        counts.push((account, count));
+                    }
+                }
+                Ok(counts)
+            })
+            .await
+    }
+
     /// The ids of the DAV accounts.
     pub fn dav_account_ids(&self) -> Vec<AccountId> {
         self.dav_accounts
@@ -196,5 +273,6 @@ fn address_book_summary(book: StoredAddressBook) -> AddressBookSummary {
         id: book.id.0,
         name: book.display_name.unwrap_or(book.remote_id),
         contact_count: book.contact_count,
+        read_only: book.read_only,
     }
 }

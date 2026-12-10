@@ -1,30 +1,31 @@
 //! Calendars of a DAV account: syncing the calendars that hold events into the store, with the
-//! occurrences of every event expanded for the agenda window (see `ical.rs`), and saving or
-//! deleting events on the server, guarded by the stored version. Objects that are no readable
+//! occurrences of every event expanded for the agenda window (see `ical.rs`; changes made here
+//! are replayed by `dav_replay.rs`), and answering invitations through the backend. Objects that are no readable
 //! iCalendar (or too large to expand) are stored without occurrences and counted as skipped.
 //! Runs in the account's DAV actor, so it never overlaps with the account's other syncs or
 //! changes.
 
-use crate::collection_sync::{Collection, Failures, ends_the_sync, sync_collection};
+use crate::collection_sync::{Collection, Failures, SyncState, ends_the_sync, sync_collection};
 use crate::connector::Connector;
 use crate::dav_actor::DavContext;
+use crate::dav_queue::{self, CollectionRef};
 use crate::error::Error;
 use crate::ical;
-use hermod_core::calendar::{CalendarBackend, CalendarId, EventId, RemoteCalendar};
-use hermod_core::collections::{BackendError, CollectionBackend, ItemVersion, RemoteItem};
+use hermod_core::AccountId;
+use hermod_core::calendar::{CalendarBackend, CalendarId, InvitationAnswer, RemoteCalendar};
+use hermod_core::collections::{CollectionBackend, ItemVersion, RemoteItem};
 use hermod_protocol::{EngineEvent, ItemCounts};
 use hermod_store::{EventChanges, NewEvent, Store, StoredCalendar, StoredEvent};
-use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A calendar backend and the calendars with events it found.
 pub(crate) struct DiscoveredCalendars<Backend> {
-    backend: Backend,
+    pub(crate) backend: Backend,
     calendars: Vec<RemoteCalendar>,
 }
 
 /// The backend in `slot` with its calendars, connecting and discovering first if needed.
-async fn discovered<'slot, C: Connector>(
+pub(crate) async fn discovered<'slot, C: Connector>(
     slot: &'slot mut Option<DiscoveredCalendars<C::Calendars>>,
     context: &DavContext<C>,
 ) -> Result<&'slot mut DiscoveredCalendars<C::Calendars>, Error> {
@@ -128,31 +129,33 @@ async fn sync_listed_calendar<B: CollectionBackend, C: Connector>(
             Ok(id)
         })
         .await?;
-    sync_collection(
-        backend,
-        &context.store,
-        CalendarItems { id, window },
-        &calendar.id,
-    )
-    .await
+    let items = CalendarItems {
+        id,
+        account: context.account.id.clone(),
+        window,
+    };
+    sync_collection(backend, &context.store, items, &calendar.id).await
 }
 
 /// The events of a stored calendar, expanded for `window`.
 #[derive(Clone)]
 struct CalendarItems {
     id: CalendarId,
+    account: AccountId,
     window: (i64, i64),
 }
 
 impl Collection for CalendarItems {
-    fn sync_state(
-        &self,
-        store: &Store,
-    ) -> Result<(Option<String>, HashMap<String, String>), hermod_store::Error> {
-        Ok((
-            store.calendar(self.id)?.sync_token,
-            store.event_versions(self.id)?,
-        ))
+    fn sync_state(&self, store: &Store) -> Result<SyncState, Error> {
+        Ok(SyncState {
+            token: store.calendar(self.id)?.sync_token,
+            stored: store.event_versions(self.id)?,
+            dirty: dav_queue::dirty_remote_ids(
+                store,
+                &self.account,
+                CollectionRef::Calendar(self.id),
+            )?,
+        })
     }
 
     fn store_changes(
@@ -201,65 +204,48 @@ fn new_event(item: RemoteItem, window: (i64, i64)) -> (NewEvent, bool) {
     )
 }
 
-/// Creates (`event` None) or replaces an event on the server, then stores it.
-pub(crate) async fn save<C: Connector>(
-    slot: &mut Option<DiscoveredCalendars<C::Calendars>>,
-    context: &DavContext<C>,
-    calendar: &StoredCalendar,
-    event: Option<&StoredEvent>,
-    text: &str,
-) -> Result<EventId, Error> {
-    let window = ical::window_around(now());
-    let read = ical::read(text, window);
-    let uid = match (&read.uid, read.unreadable) {
-        (Some(uid), false) => uid.clone(),
-        _ => {
-            return Err(Error::InvalidEvent(
-                "the event is no valid iCalendar object with a UID".to_owned(),
-            ));
-        }
-    };
-    let backend = &mut discovered(slot, context).await?.backend;
-    let saved = if let Some(event) = event {
-        let item = ItemVersion {
-            id: event.remote_id.clone(),
-            version: event.version.clone(),
-        };
-        backend.update(&calendar.remote_id, &item, text).await?
-    } else {
-        backend.create(&calendar.remote_id, &uid, text).await?
-    };
-    let changes = EventChanges {
-        upserts: vec![new_event(saved, window).0],
-        removals: Vec::new(),
-    };
-    let id = calendar.id;
-    let ids = context
-        .store
-        .run(move |store| store.apply_event_changes(id, &changes))
-        .await?;
-    ids.into_iter()
-        .next()
-        .ok_or_else(|| Error::StoreTask("the saved event was not stored".to_owned()))
+/// An answer to an invitation for [`respond`]: the stored copy to replace (or None), the
+/// user's copy and the iTIP reply.
+pub(crate) struct Respond {
+    pub(crate) calendar: StoredCalendar,
+    pub(crate) event: Option<StoredEvent>,
+    pub(crate) uid: String,
+    pub(crate) copy: Option<String>,
+    pub(crate) reply: String,
 }
 
-/// Deletes an event on the server, then here.
-pub(crate) async fn delete<C: Connector>(
+/// Answers an invitation through the calendar backend and stores the user's copy as the
+/// backend keeps it; returns the reply the caller still has to mail, if any.
+pub(crate) async fn respond<C: Connector>(
     slot: &mut Option<DiscoveredCalendars<C::Calendars>>,
     context: &DavContext<C>,
-    calendar: &StoredCalendar,
-    event: &StoredEvent,
-) -> Result<(), Error> {
-    let backend = &mut discovered(slot, context).await?.backend;
-    let item = ItemVersion {
+    respond: Respond,
+) -> Result<Option<String>, Error> {
+    let item = respond.event.as_ref().map(|event| ItemVersion {
         id: event.remote_id.clone(),
         version: event.version.clone(),
+    });
+    let answer = InvitationAnswer {
+        collection: &respond.calendar.remote_id,
+        item: item.as_ref(),
+        name: &respond.uid,
+        copy: respond.copy.as_deref(),
+        reply: &respond.reply,
     };
-    match backend.delete(&calendar.remote_id, &item).await {
-        // Gone already: deleted here as well.
-        Ok(()) | Err(BackendError::NotFound) => {}
-        Err(error) => return Err(error.into()),
+    let backend = &mut discovered(slot, context).await?.backend;
+    let responded = backend.respond(&answer).await?;
+    if let Some(saved) = responded.item {
+        let window = ical::window_around(now());
+        let stored = new_event(saved, window).0;
+        let calendar = respond.calendar.id;
+        let existing = respond.event.as_ref().map(|event| event.id);
+        context
+            .store
+            .run(move |store| match existing {
+                Some(id) => store.update_event(id, &stored),
+                None => store.insert_event(calendar, &stored).map(drop),
+            })
+            .await?;
     }
-    let id = event.id;
-    context.store.run(move |store| store.remove_event(id)).await
+    Ok(responded.reply_by_mail)
 }

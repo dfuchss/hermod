@@ -108,6 +108,8 @@ hyper-util = "0.1"
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "tls12"] }
 tower-service = "0.3"
 roxmltree = "0.21"
+# UIDs of new contacts and events (RFC 4122 random UUIDs, as RFC 6350 and RFC 7986 suggest).
+uuid = { version = "1", features = ["v4"] }
 ammonia = "4"
 mime = "0.3"
 proptest = "1"

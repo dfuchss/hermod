@@ -44,6 +44,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net"] }
 tokio-rustls.workspace = true
 toml.workspace = true
+uuid.workspace = true
 tower-service.workspace = true
 url.workspace = true
 

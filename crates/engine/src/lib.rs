@@ -31,10 +31,14 @@ mod contacts;
 mod crypto;
 mod dav;
 mod dav_actor;
+mod dav_queue;
+mod dav_replay;
 mod drafts;
 mod dto;
 mod engine;
 mod error;
+mod event_edit;
+mod events;
 #[cfg(feature = "fake")]
 pub mod fake;
 #[cfg(feature = "fake")]
@@ -80,11 +84,13 @@ pub use hermod_core::contacts::{AddressBookId, ContactId};
 pub use hermod_core::{AccountId, MailboxId, MessageId};
 pub use hermod_gpg::{GpgBackend, GpgsmBackend, PassphrasePrompt, RevocationChecks};
 pub use hermod_protocol::{
-    AccountSummary, AddressBookSummary, AgendaItem, AgendaQuery, CalendarSummary, CancelAction,
-    ConnectionState, DavAccountSummary, DisplayMessage, EngineEvent, EventStatus, EventTime,
-    FailedMail, Invitation, InvitationMethod, InvitationResponse, ItemCounts, MailboxSummary,
-    MessageSummary, Participation, Person, ProtectionScheme, RecipientSuggestion, Recurrence,
-    SchemeChoice, StoredCopy, SuggestionSource, SyncCounts,
+    AccountSummary, AddressBookSummary, AgendaItem, AgendaQuery, Attendee, CalendarSummary,
+    CancelAction, ConflictChoice, ConnectionState, ContactCard, ContactDetails, ContactListEntry,
+    DavAccountSummary, DavConflict, DavItemKind, DavProblem, DisplayMessage, EngineEvent,
+    EventDetails, EventDraft, EventStatus, EventTime, FailedMail, Frequency, Invitation,
+    InvitationMethod, InvitationResponse, ItemCounts, LabeledValue, MailboxSummary, MessageSummary,
+    OccurrenceRef, Participation, Person, PostalAddress, ProtectionScheme, RecipientSuggestion,
+    Recurrence, Repeat, RepeatEnd, SchemeChoice, StoredCopy, SuggestionSource, SyncCounts,
 };
 pub use hermod_store::{StoredContact, StoredEvent};
 pub use operations::OutgoingMail;

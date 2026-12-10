@@ -4,8 +4,8 @@
 use crate::{CliError, output};
 use clap::{Subcommand, ValueEnum};
 use hermod_engine::{
-    AgendaItem, AgendaQuery, CalendarId, CancelAction, Connector, Engine, EventStatus, EventTime,
-    Invitation, InvitationMethod, InvitationResponse, MessageId, Participation, Person,
+    AccountId, AgendaItem, AgendaQuery, CalendarId, CancelAction, Connector, Engine, EventStatus,
+    EventTime, Invitation, InvitationMethod, InvitationResponse, MessageId, Participation, Person,
 };
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -133,10 +133,12 @@ async fn act<C: Connector>(
                 .apply_cancellation(MessageId(message_id), action)
                 .await?;
             writeln!(out, "Cancellation applied.")?;
+            save_changes(engine, out).await?;
         }
         CalendarCommand::ApplyReply { message_id } => {
             engine.apply_reply(MessageId(message_id)).await?;
             writeln!(out, "Reply applied to your event.")?;
+            save_changes(engine, out).await?;
         }
         CalendarCommand::List
         | CalendarCommand::Agenda { .. }
@@ -144,6 +146,26 @@ async fn act<C: Connector>(
     }
     // The answer may have started the account's actor (to send the reply); it ends here.
     engine.shutdown().await;
+    Ok(())
+}
+
+/// Saves the calendar changes on the servers now; offline they wait for the next `sync`.
+async fn save_changes<C: Connector>(
+    engine: &Engine<C>,
+    out: &mut dyn Write,
+) -> Result<(), CliError> {
+    for account in engine.dav_accounts().await? {
+        let Ok(id) = AccountId::new(account.id) else {
+            continue;
+        };
+        if let Err(error) = engine.replay_dav(&id).await {
+            writeln!(
+                out,
+                "{id}: not saved on the server yet ({}); it is with the next `sync`.",
+                output::one_line(&error.to_string())
+            )?;
+        }
+    }
     Ok(())
 }
 

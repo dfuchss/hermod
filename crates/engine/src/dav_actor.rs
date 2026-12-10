@@ -1,20 +1,18 @@
 //! DAV accounts: one actor per account (like the mail actors), so its syncs and changes never
-//! overlap. It syncs the address books and the calendars the account has switched on, and
-//! saves or deletes contacts and events on the server.
+//! overlap. It replays the waiting changes to contacts and events, syncs the address books
+//! and the calendars the account has switched on, and answers invitations.
 
-use crate::calendar::{self, DiscoveredCalendars};
+use crate::calendar::{self, DiscoveredCalendars, Respond};
 use crate::collection_sync::ends_the_sync;
 use crate::config::DavAccountConfig;
 use crate::connector::Connector;
 use crate::contacts::{self, DiscoveredBooks};
+use crate::dav_replay::{self, Backends};
 use crate::engine::EngineSettings;
 use crate::error::Error;
 use crate::store_handle::StoreHandle;
-use hermod_core::calendar::EventId;
 use hermod_core::collections::BackendError;
-use hermod_core::contacts::ContactId;
 use hermod_protocol::EngineEvent;
-use hermod_store::{StoredAddressBook, StoredCalendar, StoredContact, StoredEvent};
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -27,31 +25,16 @@ pub(crate) enum DavCommand {
     },
     /// Sync on the poll interval from now on.
     Watch,
-    /// Create (`contact` None) or update a contact on the server, then store it.
-    SaveContact {
-        book: StoredAddressBook,
-        contact: Option<StoredContact>,
-        vcard: String,
-        reply: oneshot::Sender<Result<ContactId, Error>>,
+    /// Replay the waiting changes to contacts and events; the reply (if asked for) says how
+    /// many reached the server.
+    Replay {
+        reply: Option<oneshot::Sender<Result<u32, Error>>>,
     },
-    /// Delete a contact on the server, then here.
-    DeleteContact {
-        book: StoredAddressBook,
-        contact: StoredContact,
-        reply: oneshot::Sender<Result<(), Error>>,
-    },
-    /// Create (`event` None) or update an event on the server, then store it.
-    SaveEvent {
-        calendar: StoredCalendar,
-        event: Option<StoredEvent>,
-        ical: String,
-        reply: oneshot::Sender<Result<EventId, Error>>,
-    },
-    /// Delete an event on the server, then here.
-    DeleteEvent {
-        calendar: StoredCalendar,
-        event: StoredEvent,
-        reply: oneshot::Sender<Result<(), Error>>,
+    /// Answer an invitation through the calendar backend; the reply is the iTIP reply still
+    /// to mail, if the backend left that to the caller.
+    Respond {
+        respond: Box<Respond>,
+        reply: oneshot::Sender<Result<Option<String>, Error>>,
     },
 }
 
@@ -136,69 +119,35 @@ impl<C: Connector> DavActor<C> {
             DavCommand::Sync { reply } => {
                 let _ = reply.send(self.sync().await);
             }
-            DavCommand::Watch => self.watching = true,
-            DavCommand::SaveContact {
-                book,
-                contact,
-                vcard,
-                reply,
-            } => {
-                let result = contacts::save(
-                    &mut self.contacts,
-                    &self.context,
-                    &book,
-                    contact.as_ref(),
-                    &vcard,
-                )
-                .await;
+            DavCommand::Watch => {
+                self.watching = true;
+                // Changes made offline go out as soon as the account is watched.
+                let _ = self.replay().await;
+            }
+            DavCommand::Replay { reply } => {
+                let result = self.replay().await;
+                if let Some(reply) = reply {
+                    let _ = reply.send(result);
+                }
+            }
+            DavCommand::Respond { respond, reply } => {
+                let result = calendar::respond(&mut self.calendars, &self.context, *respond).await;
                 self.forget_backends_after(&result);
                 let _ = reply.send(result);
             }
-            DavCommand::DeleteContact {
-                book,
-                contact,
-                reply,
-            } => {
-                let result =
-                    contacts::delete(&mut self.contacts, &self.context, &book, &contact).await;
-                self.forget_backends_after(&result);
-                let _ = reply.send(result);
-            }
-            command => self.handle_event_command(command).await,
         }
     }
 
-    async fn handle_event_command(&mut self, command: DavCommand) {
-        match command {
-            DavCommand::SaveEvent {
-                calendar,
-                event,
-                ical,
-                reply,
-            } => {
-                let result = calendar::save(
-                    &mut self.calendars,
-                    &self.context,
-                    &calendar,
-                    event.as_ref(),
-                    &ical,
-                )
-                .await;
-                self.forget_backends_after(&result);
-                let _ = reply.send(result);
-            }
-            DavCommand::DeleteEvent {
-                calendar,
-                event,
-                reply,
-            } => {
-                let result =
-                    calendar::delete(&mut self.calendars, &self.context, &calendar, &event).await;
-                self.forget_backends_after(&result);
-                let _ = reply.send(result);
-            }
-            _ => {}
-        }
+    /// Replays the waiting changes (see `dav_replay.rs`).
+    async fn replay(&mut self) -> Result<u32, Error> {
+        let result = dav_replay::replay(Backends {
+            contacts: &mut self.contacts,
+            calendars: &mut self.calendars,
+            context: &self.context,
+        })
+        .await;
+        self.forget_backends_after(&result);
+        result
     }
 
     /// Syncs what the account has switched on and reports the outcome as events.
@@ -207,6 +156,25 @@ impl<C: Connector> DavActor<C> {
         // Discovery again: collections may have come or gone.
         self.contacts = None;
         self.calendars = None;
+        // Changes made here go first, so the sync brings back what the server made of them;
+        // offline, the sync would fail the same way.
+        let mut result = self.replay().await.map(drop);
+        if result.is_ok() {
+            result = self.sync_collections().await;
+        }
+        self.context.emit(match &result {
+            Ok(()) => EngineEvent::DavSyncFinished { account },
+            Err(error) => EngineEvent::DavSyncFailed {
+                account,
+                error: error.to_string(),
+            },
+        });
+        self.forget_backends_after(&result);
+        result
+    }
+
+    /// Syncs the address books and calendars the account has switched on.
+    async fn sync_collections(&mut self) -> Result<(), Error> {
         let mut result = Ok(());
         if self.context.account.contacts {
             result = contacts::sync_address_books(&mut self.contacts, &self.context).await;
@@ -218,14 +186,6 @@ impl<C: Connector> DavActor<C> {
             // The first failure is reported.
             result = result.and(calendars);
         }
-        self.context.emit(match &result {
-            Ok(()) => EngineEvent::DavSyncFinished { account },
-            Err(error) => EngineEvent::DavSyncFailed {
-                account,
-                error: error.to_string(),
-            },
-        });
-        self.forget_backends_after(&result);
         result
     }
 

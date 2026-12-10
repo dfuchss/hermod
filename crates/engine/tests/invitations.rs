@@ -7,9 +7,10 @@
 use chrono::Datelike;
 use hermod_engine::fake::{FakeConnector, FakeDavServer, FakeServer, QRESYNC};
 use hermod_engine::{
-    AccountConfig, AccountId, BackendError, CancelAction, ConnectionSecurity, DavAccountConfig,
-    Engine, EngineSettings, Error, ImapServer, Incoming, Invitation, InvitationMethod,
-    InvitationResponse, MessageId, Participation, PasswordSource, Sender, SmtpServer,
+    AccountConfig, AccountId, AgendaQuery, BackendError, CancelAction, ConnectionSecurity,
+    DavAccountConfig, Engine, EngineSettings, Error, EventId, ImapServer, Incoming, Invitation,
+    InvitationMethod, InvitationResponse, MessageId, OccurrenceRef, Participation, PasswordSource,
+    Sender, SmtpServer,
 };
 use hermod_imap::SpecialUse;
 use std::sync::Arc;
@@ -171,6 +172,39 @@ impl Setup {
     async fn sync(&self) {
         self.engine.sync(&work()).await.expect("mail sync");
         self.engine.sync_dav(&cloud()).await.expect("DAV sync");
+    }
+
+    /// Replays the waiting calendar changes.
+    async fn replay(&self) {
+        self.engine.replay_dav(&cloud()).await.expect("replay");
+    }
+
+    /// The stored event and the start of its `index`th occurrence (UTC seconds).
+    async fn occurrence(&self, index: usize) -> (EventId, OccurrenceRef) {
+        let start = chrono::NaiveDate::parse_from_str(&day(), "%Y%m%d")
+            .expect("day")
+            .and_hms_opt(0, 0, 0)
+            .expect("midnight")
+            .and_utc()
+            .timestamp();
+        let items = self
+            .engine
+            .agenda(AgendaQuery {
+                start,
+                end: start + 60 * 86_400,
+                local_start: start,
+                local_end: start + 60 * 86_400,
+            })
+            .await
+            .expect("agenda");
+        let item = &items[index];
+        (
+            EventId(item.event),
+            OccurrenceRef {
+                start: item.start,
+                floating: item.floating,
+            },
+        )
     }
 
     /// The objects in the calendar on the server.
@@ -376,12 +410,14 @@ async fn a_cancellation_from_the_organizer_is_applied_and_one_from_anyone_else_i
         .apply_cancellation(cancel, CancelAction::MarkCancelled)
         .await
         .expect("mark");
+    setup.replay().await;
     assert!(setup.objects()[0].contains("STATUS:CANCELLED"));
     setup
         .engine
         .apply_cancellation(cancel, CancelAction::Remove)
         .await
         .expect("remove");
+    setup.replay().await;
     assert_eq!(setup.objects(), Vec::<String>::new());
 }
 
@@ -421,6 +457,7 @@ async fn an_attendees_reply_updates_my_own_event() {
     );
 
     setup.engine.apply_reply(message).await.expect("apply");
+    setup.replay().await;
     let updated = setup.dav.data(&href).expect("updated");
     assert!(
         updated.contains("PARTSTAT=DECLINED"),
@@ -557,4 +594,124 @@ async fn the_organizer_is_recognized_whatever_the_case_name_or_sent_by() {
         kept.contains("SEQUENCE:2") && kept.contains("PARTSTAT=ACCEPTED"),
         "{kept}"
     );
+}
+
+const WEEKLY: &str = "RRULE:FREQ=WEEKLY;COUNT=4\r\n";
+
+#[tokio::test]
+async fn one_occurrence_of_a_recurring_invitation_is_answered_from_the_calendar() {
+    let setup = Setup::new().await;
+    let href = setup.dav.put(
+        &setup.calendar,
+        "planning.ics",
+        &event(None, 1, "olga@example.invalid", WEEKLY),
+    );
+    setup.sync().await;
+    let (event, second) = setup.occurrence(1).await;
+    let details = setup
+        .engine
+        .event_details(event, Some(second))
+        .await
+        .expect("details");
+    assert!(details.recurring);
+    assert_eq!(details.my_participation, Some(Participation::NeedsAction));
+    assert!(details.locked.is_some(), "only Olga changes her event");
+
+    setup
+        .engine
+        .respond_to_event(event, Some(second), InvitationResponse::Decline)
+        .await
+        .expect("decline one");
+    // The copy: an override for that occurrence with the answer; the series still open.
+    let copy = setup.dav.data(&href).expect("copy");
+    assert_eq!(copy.matches("BEGIN:VEVENT").count(), 2, "{copy}");
+    assert!(copy.contains("RECURRENCE-ID:"), "{copy}");
+    assert!(copy.contains("PARTSTAT=DECLINED"), "{copy}");
+    assert!(copy.contains("PARTSTAT=NEEDS-ACTION"), "{copy}");
+
+    // The reply names the occurrence.
+    setup.engine.sync(&work()).await.expect("send");
+    let sent = setup.mail.sent_mail();
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent[0].raw.contains("Subject: Declined: Planning"),
+        "{}",
+        sent[0].raw
+    );
+    let parts = hermod_mime::calendar_parts(sent[0].raw.as_bytes());
+    let reply = &parts[0].text;
+    assert!(reply.contains("RECURRENCE-ID:"), "{reply}");
+    assert_eq!(reply.matches("BEGIN:VEVENT").count(), 1, "{reply}");
+    assert!(!reply.contains("RRULE"), "{reply}");
+    assert!(reply.contains("PARTSTAT=DECLINED"), "{reply}");
+}
+
+#[tokio::test]
+async fn an_invitation_to_one_occurrence_of_a_stored_series_becomes_its_override() {
+    let setup = Setup::new().await;
+    let href = setup.dav.put(
+        &setup.calendar,
+        "planning.ics",
+        &event(None, 1, "olga@example.invalid", WEEKLY),
+    );
+    let day = day();
+    let occurrence = event(
+        Some("REQUEST"),
+        2,
+        "olga@example.invalid",
+        &format!("RECURRENCE-ID:{day}T100000Z\r\n"),
+    )
+    .replace("LOCATION:Room 1", "LOCATION:Room 9");
+    let message = setup
+        .receive_imip(
+            "olga@example.invalid",
+            "Moved: Planning",
+            "REQUEST",
+            &occurrence,
+        )
+        .await;
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None)
+        .await
+        .expect("accept the occurrence");
+    let copy = setup.dav.data(&href).expect("copy");
+    assert_eq!(copy.matches("BEGIN:VEVENT").count(), 2, "{copy}");
+    assert!(
+        copy.contains("RRULE:FREQ=WEEKLY"),
+        "the series stays: {copy}"
+    );
+    assert!(copy.contains("LOCATION:Room 9"), "{copy}");
+    assert!(copy.contains("PARTSTAT=ACCEPTED"), "{copy}");
+}
+
+#[tokio::test]
+async fn my_event_with_attendees_is_locked_until_hermod_can_notify_them() {
+    let setup = Setup::new().await;
+    setup.dav.put(
+        &setup.calendar,
+        "mine.ics",
+        &event(None, 0, "ada@example.invalid", ""),
+    );
+    setup.sync().await;
+    let (event, _) = setup.occurrence(0).await;
+    let details = setup
+        .engine
+        .event_details(event, None)
+        .await
+        .expect("details");
+    assert!(
+        details
+            .locked
+            .as_deref()
+            .is_some_and(|reason| reason.contains("attendees")),
+        "{details:?}"
+    );
+    assert_eq!(details.attendees.len(), 2);
+    let refused = setup
+        .engine
+        .update_event(event, None, &details.draft)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, Error::DavChange(_)), "{refused}");
 }

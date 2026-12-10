@@ -1,13 +1,16 @@
 //! The calendars of DAV accounts against the in-process fake DAV server through the real CalDAV
 //! backend: discovery (colors, task lists left out), recurrences with overrides and exceptions
 //! across daylight saving time, deletions, an invalidated sync token, a server without
-//! `sync-collection`, unreadable objects, and changes guarded by the version.
+//! `sync-collection`, unreadable objects, changes queued and guarded by the version, and the
+//! event editor (zones, all-day events across daylight saving time, SEQUENCE, one occurrence
+//! or the whole series).
 
 use chrono::{Datelike, NaiveDate};
 use hermod_engine::fake::{FakeConnector, FakeDavServer, FakeServer, QRESYNC};
 use hermod_engine::{
-    AccountId, AgendaItem, AgendaQuery, BackendError, CalendarId, DavAccountConfig, Engine,
-    EngineEvent, EngineSettings, Error, EventStatus, ItemCounts, PasswordSource,
+    AccountId, AgendaItem, AgendaQuery, CalendarId, ConflictChoice, DavAccountConfig, DavItemKind,
+    DavProblem, Engine, EngineEvent, EngineSettings, Error, EventDraft, EventId, EventStatus,
+    ItemCounts, OccurrenceRef, PasswordSource,
 };
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -165,6 +168,10 @@ impl Setup {
             .collect()
     }
 
+    async fn replay(&self) {
+        self.engine.replay_dav(&cloud()).await.expect("replay");
+    }
+
     async fn personal(&self) -> CalendarId {
         let calendars = self.engine.calendars().await.expect("calendars");
         let personal = calendars
@@ -304,13 +311,12 @@ async fn unreadable_objects_are_kept_but_not_shown_and_a_gone_calendar_goes() {
 }
 
 #[tokio::test]
-async fn events_are_saved_and_deleted_only_while_the_server_has_the_stored_version() {
+async fn events_are_queued_and_a_conflict_waits_for_the_users_choice() {
     let setup = Setup::new().await;
     let href = setup.put("dentist.ics", &single("dentist", "Dentist", 4, 20));
     setup.sync().await;
     let calendar = setup.personal().await;
-    let event = setup.spring().await[0].event;
-    let event = hermod_engine::EventId(event);
+    let event = EventId(setup.spring().await[0].event);
 
     let saved = setup
         .engine
@@ -322,43 +328,262 @@ async fn events_are_saved_and_deleted_only_while_the_server_has_the_stored_versi
         .await
         .expect("save");
     assert_eq!(saved, event);
+    // In the agenda at once, on the server after the replay.
+    assert_eq!(setup.summaries().await, vec!["Dentist (new time)"]);
+    setup.replay().await;
     assert!(
         setup
             .dav
             .data(&href)
             .is_some_and(|data| data.contains("Dentist (new time)"))
     );
-    assert_eq!(setup.summaries().await, vec!["Dentist (new time)"]);
 
-    // Another client changes it: the stored version is outdated.
+    // Another client changes it: the change waits for the user.
     setup.put("dentist.ics", &single("dentist", "Dentist (theirs)", 4, 25));
-    let conflict = setup
+    setup
         .engine
         .save_event(calendar, Some(event), single("dentist", "Mine", 4, 26))
-        .await;
+        .await
+        .expect("saved here");
+    setup.replay().await;
+    let conflicts = setup.engine.dav_conflicts().await.expect("conflicts");
+    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+    assert_eq!(conflicts[0].problem, DavProblem::ChangedThere);
+    assert_eq!(conflicts[0].kind, DavItemKind::Event);
     assert!(
-        matches!(conflict, Err(Error::Backend(BackendError::Conflict))),
-        "{conflict:?}"
+        setup
+            .dav
+            .data(&href)
+            .is_some_and(|data| data.contains("Dentist (theirs)"))
     );
-    assert!(matches!(
-        setup.engine.delete_event(event).await,
-        Err(Error::Backend(BackendError::Conflict))
-    ));
+    setup
+        .engine
+        .resolve_dav_conflict(conflicts[0].id, ConflictChoice::TakeTheirs)
+        .await
+        .expect("take theirs");
+    assert_eq!(setup.summaries().await, vec!["Dentist (theirs)"]);
+    assert_eq!(
+        setup.engine.dav_conflicts().await.expect("conflicts"),
+        Vec::new()
+    );
 
-    setup.sync().await;
-    let event = hermod_engine::EventId(setup.spring().await[0].event);
     setup.engine.delete_event(event).await.expect("delete");
-    assert_eq!(setup.dav.data(&href), None);
     assert_eq!(setup.summaries().await, Vec::<String>::new());
+    setup.replay().await;
+    assert_eq!(setup.dav.data(&href), None);
 
     let created = setup
         .engine
         .save_event(calendar, None, single("new", "New", 4, 27))
         .await
         .expect("create");
+    setup.replay().await;
     let stored = setup.engine.event(created).await.expect("stored");
     assert!(setup.dav.data(&stored.remote_id).is_some());
     assert_eq!(stored.uid.as_deref(), Some("new"));
+}
+
+fn draft(calendar: CalendarId, summary: &str, start: &str, end: &str) -> EventDraft {
+    EventDraft {
+        calendar: calendar.0,
+        summary: summary.to_owned(),
+        location: String::new(),
+        description: String::new(),
+        all_day: false,
+        start: start.to_owned(),
+        end: end.to_owned(),
+        time_zone: Some("Europe/Berlin".to_owned()),
+        repeat: None,
+        custom_repeat: false,
+        reminder_minutes: Some(10),
+    }
+}
+
+#[tokio::test]
+async fn the_editor_creates_and_changes_events_with_a_zone_and_a_higher_sequence() {
+    let setup = Setup::new().await;
+    setup.sync().await;
+    let calendar = setup.personal().await;
+    let year = year();
+    let mut fields = draft(
+        calendar,
+        "Rowing",
+        &format!("{year}-04-06T18:00"),
+        &format!("{year}-04-06T19:30"),
+    );
+    let event = setup.engine.create_event(&fields).await.expect("create");
+    setup.replay().await;
+    let stored = setup.engine.event(event).await.expect("stored");
+    let text = setup.dav.data(&stored.remote_id).expect("on the server");
+    for expected in [
+        format!("DTSTART;TZID=Europe/Berlin:{year}0406T180000"),
+        "BEGIN:VTIMEZONE".to_owned(),
+        "TRIGGER:-PT10M".to_owned(),
+        "SEQUENCE:0".to_owned(),
+    ] {
+        assert!(text.contains(&expected), "{expected} missing:\n{text}");
+    }
+    // 18:00 in Berlin summer time is 16:00 UTC.
+    assert_eq!(setup.spring().await[0].start, utc(4, 6, 16, 0));
+
+    let details = setup
+        .engine
+        .event_details(event, None)
+        .await
+        .expect("details");
+    assert_eq!(details.draft, fields);
+    assert_eq!(details.locked, None);
+    fields.summary = "Rowing (indoor)".to_owned();
+    fields.location = "Gym".to_owned();
+    setup
+        .engine
+        .update_event(event, None, &fields)
+        .await
+        .expect("update");
+    setup.replay().await;
+    let text = setup.dav.data(&stored.remote_id).expect("on the server");
+    assert!(
+        text.contains("SEQUENCE:1") && text.contains("LOCATION:Gym"),
+        "{text}"
+    );
+    assert_eq!(setup.summaries().await, vec!["Rowing (indoor)"]);
+}
+
+#[tokio::test]
+async fn one_occurrence_or_the_whole_series_is_changed_or_deleted() {
+    let setup = Setup::new().await;
+    let href = setup.put("series.ics", &series());
+    setup.sync().await;
+    let event = EventId(setup.spring().await[0].event);
+    // 31 March, 09:00 in Berlin summer time.
+    let fourth = OccurrenceRef {
+        start: utc(3, 31, 7, 0),
+        floating: false,
+    };
+    let details = setup
+        .engine
+        .event_details(event, Some(fourth))
+        .await
+        .expect("details");
+    assert!(details.recurring && !details.changed_occurrence);
+    let year = year();
+    assert_eq!(details.draft.start, format!("{year}-03-31T09:00"));
+    let moved = EventDraft {
+        summary: "Planning (moved)".to_owned(),
+        start: format!("{year}-03-31T11:00"),
+        end: format!("{year}-03-31T12:00"),
+        ..details.draft
+    };
+    setup
+        .engine
+        .update_event(event, Some(fourth), &moved)
+        .await
+        .expect("one occurrence");
+    setup.replay().await;
+    let text = setup.dav.data(&href).expect("on the server");
+    assert!(
+        text.contains(&format!(
+            "RECURRENCE-ID;TZID=Europe/Berlin:{year}0331T090000"
+        )),
+        "{text}"
+    );
+    let starts: Vec<i64> = setup.spring().await.iter().map(|item| item.start).collect();
+    assert!(starts.contains(&utc(3, 31, 9, 0)) && !starts.contains(&utc(3, 31, 7, 0)));
+
+    // The whole series: a new title everywhere but the overrides, SEQUENCE one higher.
+    let series_fields = setup
+        .engine
+        .event_details(event, None)
+        .await
+        .expect("series")
+        .draft;
+    let renamed = EventDraft {
+        summary: "Weekly planning".to_owned(),
+        ..series_fields
+    };
+    setup
+        .engine
+        .update_event(event, None, &renamed)
+        .await
+        .expect("series");
+    setup.replay().await;
+    let text = setup.dav.data(&href).expect("on the server");
+    assert!(text.contains("SEQUENCE:2"), "{text}");
+    let summaries = setup.summaries().await;
+    assert_eq!(
+        summaries
+            .iter()
+            .filter(|summary| *summary == "Weekly planning")
+            .count(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_changed_occurrence_adds_an_exdate_and_drops_its_override() {
+    let setup = Setup::new().await;
+    let href = setup.put("series.ics", &series());
+    setup.sync().await;
+    let event = EventId(setup.spring().await[0].event);
+    let year = year();
+    // The override moved 17 March from 09:00 to 14:00 Berlin (13:00 UTC).
+    let moved = OccurrenceRef {
+        start: utc(3, 17, 13, 0),
+        floating: false,
+    };
+    setup
+        .engine
+        .delete_event_occurrence(event, moved)
+        .await
+        .expect("delete one");
+    setup.replay().await;
+    let text = setup.dav.data(&href).expect("on the server");
+    assert!(
+        text.contains(&format!("EXDATE;TZID=Europe/Berlin:{year}0317T090000")),
+        "{text}"
+    );
+    assert!(!text.contains("RECURRENCE-ID"), "{text}");
+    assert_eq!(setup.spring().await.len(), 4);
+}
+
+#[tokio::test]
+async fn an_all_day_event_across_the_change_to_summer_time_keeps_whole_days() {
+    let setup = Setup::new().await;
+    setup.sync().await;
+    let calendar = setup.personal().await;
+    let year = year();
+    let holiday = EventDraft {
+        all_day: true,
+        time_zone: None,
+        reminder_minutes: None,
+        ..draft(
+            calendar,
+            "Easter trip",
+            &format!("{year}-03-26"),
+            &format!("{year}-03-29"),
+        )
+    };
+    let event = setup.engine.create_event(&holiday).await.expect("create");
+    setup.replay().await;
+    let stored = setup.engine.event(event).await.expect("stored");
+    let text = setup.dav.data(&stored.remote_id).expect("on the server");
+    assert!(
+        text.contains(&format!("DTSTART;VALUE=DATE:{year}0326")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("DTEND;VALUE=DATE:{year}0330")),
+        "{text}"
+    );
+    let item = &setup.spring().await[0];
+    assert!(item.all_day && item.floating);
+    assert_eq!(item.end - item.start, 4 * 86_400);
+    let details = setup
+        .engine
+        .event_details(event, None)
+        .await
+        .expect("details");
+    assert_eq!(details.draft, holiday);
 }
 
 /// The engine on `directory` with the DAV account's switches as given.

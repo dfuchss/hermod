@@ -63,6 +63,51 @@ pub struct AddedDavAccount {
     pub keyring_error: Option<String>,
 }
 
+/// What a waiting change is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DavItemKind {
+    Contact,
+    Event,
+}
+
+/// Why a change to a contact or event waits for the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", tag = "kind", content = "reason")]
+pub enum DavProblem {
+    /// Someone changed it on the server since the user's change was made.
+    ChangedThere,
+    /// Someone deleted it on the server.
+    DeletedThere,
+    /// The server refused the change.
+    Refused(String),
+}
+
+/// A change to a contact or event the server did not take, waiting for the user's choice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DavConflict {
+    /// Names the change for [`ConflictChoice`].
+    pub id: i64,
+    pub account: String,
+    pub kind: DavItemKind,
+    /// The stored contact or event; None for a deletion.
+    pub item: Option<i64>,
+    pub title: String,
+    /// The user deleted it (else changed or created it).
+    pub deletion: bool,
+    pub problem: DavProblem,
+}
+
+/// How the user settles a [`DavConflict`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConflictChoice {
+    /// Save the user's version over the server's (or try a refused change again).
+    KeepMine,
+    /// Drop the user's change and take the server's version.
+    TakeTheirs,
+}
+
 /// What one sync of an address book or calendar changed in the offline store.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemCounts {

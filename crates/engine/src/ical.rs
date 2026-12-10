@@ -218,6 +218,90 @@ pub(crate) fn uid_of(calendar: &ICalendar) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// One occurrence of a stored object, as editing needs it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Instance {
+    /// The component that describes it: an override (with RECURRENCE-ID) or the master.
+    pub(crate) component: usize,
+    /// The RECURRENCE-ID that names it (RFC 5545, 3.8.4.4), written like the series' DTSTART;
+    /// None for an event that does not repeat.
+    pub(crate) recurrence_id: Option<ICalendarEntry>,
+    /// Its original start as the series' wall clock (UTC for a series in UTC).
+    pub(crate) nominal_start: NaiveDateTime,
+}
+
+/// The occurrence of the object starting at `start` (as stored: UTC seconds, or with
+/// `floating` wall-clock seconds); None if it has none there.
+pub(crate) fn instance_at(text: &str, start: i64, floating: bool) -> Option<Instance> {
+    let original = ICalendar::parse(text).ok()?;
+    let mut calendar = original.clone();
+    prepare(&mut calendar);
+    let zones = calendar.build_tz_resolver();
+    let expansion = calendar.expand_dates(Tz::Floating, ITERATION_LIMIT);
+    expansion.events.iter().find_map(|event| {
+        let index = usize::try_from(event.comp_id).ok()?;
+        let component = calendar.components.get(index)?;
+        let found = (component.component_type == ICalendarComponentType::VEvent)
+            .then(|| occurrence(component, &zones, event))
+            .flatten()?;
+        if found.start != start || found.floating != floating {
+            return None;
+        }
+        let nominal_start = event.start.naive_local();
+        let described = original.components.get(index)?;
+        let recurrence_id = match described.property(&ICalendarProperty::RecurrenceId) {
+            Some(entry) => Some(entry.clone()),
+            None if is_recurring(described) => recurrence_id_for(described, nominal_start),
+            None => None,
+        };
+        Some(Instance {
+            component: index,
+            recurrence_id,
+            nominal_start,
+        })
+    })
+}
+
+pub(crate) fn is_recurring(component: &ICalendarComponent) -> bool {
+    component.has_property(&ICalendarProperty::Rrule)
+        || component.has_property(&ICalendarProperty::Rdate)
+}
+
+/// A RECURRENCE-ID for the instance of the master that starts at `nominal` (its wall clock):
+/// a date, a UTC time, or a local time with DTSTART's TZID, like DTSTART.
+fn recurrence_id_for(
+    master: &ICalendarComponent,
+    nominal: NaiveDateTime,
+) -> Option<ICalendarEntry> {
+    let start = master.property(&ICalendarProperty::Dtstart)?;
+    let value = start.values.first()?.as_partial_date_time()?;
+    let seconds = nominal.and_utc().timestamp();
+    let id = if !value.has_time() {
+        PartialDateTime::from_date_timestamp(seconds)
+    } else if value.has_zone() {
+        PartialDateTime::from_utc_timestamp(seconds)
+    } else {
+        PartialDateTime::from_naive_timestamp(seconds)
+    };
+    Some(
+        ICalendarEntry::new(ICalendarProperty::RecurrenceId)
+            .with_params(
+                start
+                    .params
+                    .iter()
+                    .filter(|parameter| {
+                        matches!(
+                            parameter.name,
+                            ICalendarParameterName::Tzid | ICalendarParameterName::Value
+                        )
+                    })
+                    .cloned()
+                    .collect(),
+            )
+            .with_value(id),
+    )
+}
+
 /// The event occurrences overlapping `window`, by start, and whether there were more than
 /// [`MAX_OCCURRENCES`].
 fn expand(calendar: &ICalendar, window: (i64, i64)) -> (Vec<Occurrence>, bool) {

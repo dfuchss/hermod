@@ -1,22 +1,23 @@
-//! Contacts of a DAV account: syncing its address books into the store, and saving or deleting
-//! contacts on the server, guarded by the stored version. Items that are no readable vCard are
+//! Contacts of a DAV account: syncing its address books into the store (changes made here are
+//! replayed by `dav_replay.rs`). Items that are no readable vCard are
 //! stored without fields (not suggested) and counted as skipped. Runs in the account's DAV
 //! actor (see `dav_actor.rs`), so it never overlaps with the account's other syncs or changes.
 
-use crate::collection_sync::{Collection, Failures, ends_the_sync, sync_collection};
+use crate::collection_sync::{Collection, Failures, SyncState, ends_the_sync, sync_collection};
 use crate::connector::Connector;
 use crate::dav_actor::DavContext;
+use crate::dav_queue::{self, CollectionRef};
 use crate::error::Error;
 use crate::vcard;
-use hermod_core::collections::{BackendError, CollectionBackend, ItemVersion, RemoteItem};
-use hermod_core::contacts::{AddressBookId, ContactId, ContactsBackend, RemoteAddressBook};
+use hermod_core::AccountId;
+use hermod_core::collections::{CollectionBackend, RemoteItem};
+use hermod_core::contacts::{AddressBookId, ContactsBackend, RemoteAddressBook};
 use hermod_protocol::{EngineEvent, ItemCounts};
-use hermod_store::{ContactChanges, NewContact, Store, StoredAddressBook, StoredContact};
-use std::collections::HashMap;
+use hermod_store::{ContactChanges, NewContact, Store};
 
 /// A contacts backend and the address books it found.
 pub(crate) struct DiscoveredBooks<Backend> {
-    backend: Backend,
+    pub(crate) backend: Backend,
     books: Vec<RemoteAddressBook>,
 }
 
@@ -89,22 +90,27 @@ async fn sync_listed_book<B: CollectionBackend, C: Connector>(
             Ok(id)
         })
         .await?;
-    sync_collection(backend, &context.store, AddressBook(id), &book.id).await
+    let book_items = AddressBook {
+        id,
+        account: context.account.id.clone(),
+    };
+    sync_collection(backend, &context.store, book_items, &book.id).await
 }
 
 /// The contacts of a stored address book.
 #[derive(Clone)]
-struct AddressBook(AddressBookId);
+struct AddressBook {
+    id: AddressBookId,
+    account: AccountId,
+}
 
 impl Collection for AddressBook {
-    fn sync_state(
-        &self,
-        store: &Store,
-    ) -> Result<(Option<String>, HashMap<String, String>), hermod_store::Error> {
-        Ok((
-            store.address_book(self.0)?.sync_token,
-            store.contact_versions(self.0)?,
-        ))
+    fn sync_state(&self, store: &Store) -> Result<SyncState, Error> {
+        Ok(SyncState {
+            token: store.address_book(self.id)?.sync_token,
+            stored: store.contact_versions(self.id)?,
+            dirty: dav_queue::dirty_remote_ids(store, &self.account, CollectionRef::Book(self.id))?,
+        })
     }
 
     fn store_changes(
@@ -124,7 +130,7 @@ impl Collection for AddressBook {
                 new_contact(item, fields)
             })
             .collect();
-        store.apply_contact_changes(self.0, &ContactChanges { upserts, removals })?;
+        store.apply_contact_changes(self.id, &ContactChanges { upserts, removals })?;
         Ok(skipped)
     }
 
@@ -133,69 +139,8 @@ impl Collection for AddressBook {
         store: &Store,
         token: Option<&str>,
     ) -> Result<(), hermod_store::Error> {
-        store.set_sync_token(self.0, token)
+        store.set_sync_token(self.id, token)
     }
-}
-
-/// Creates (`contact` None) or replaces a contact on the server, then stores it.
-pub(crate) async fn save<C: Connector>(
-    slot: &mut Option<DiscoveredBooks<C::Contacts>>,
-    context: &DavContext<C>,
-    book: &StoredAddressBook,
-    contact: Option<&StoredContact>,
-    vcard: &str,
-) -> Result<ContactId, Error> {
-    let fields = vcard::fields(vcard)
-        .ok_or_else(|| Error::InvalidContact("the contact is no valid vCard".to_owned()))?;
-    let backend = &mut discovered(slot, context).await?.backend;
-    let saved = if let Some(contact) = contact {
-        let item = ItemVersion {
-            id: contact.remote_id.clone(),
-            version: contact.version.clone(),
-        };
-        backend.update(&book.remote_id, &item, vcard).await?
-    } else {
-        let uid = vcard::uid(vcard).ok_or_else(|| {
-            Error::InvalidContact("a new contact needs a UID in its vCard".to_owned())
-        })?;
-        backend.create(&book.remote_id, &uid, vcard).await?
-    };
-    let changes = ContactChanges {
-        upserts: vec![new_contact(saved, Some(fields))],
-        removals: Vec::new(),
-    };
-    let book = book.id;
-    let ids = context
-        .store
-        .run(move |store| store.apply_contact_changes(book, &changes))
-        .await?;
-    ids.into_iter()
-        .next()
-        .ok_or_else(|| Error::StoreTask("the saved contact was not stored".to_owned()))
-}
-
-/// Deletes a contact on the server, then here.
-pub(crate) async fn delete<C: Connector>(
-    slot: &mut Option<DiscoveredBooks<C::Contacts>>,
-    context: &DavContext<C>,
-    book: &StoredAddressBook,
-    contact: &StoredContact,
-) -> Result<(), Error> {
-    let backend = &mut discovered(slot, context).await?.backend;
-    let item = ItemVersion {
-        id: contact.remote_id.clone(),
-        version: contact.version.clone(),
-    };
-    match backend.delete(&book.remote_id, &item).await {
-        // Gone already: deleted here as well.
-        Ok(()) | Err(BackendError::NotFound) => {}
-        Err(error) => return Err(error.into()),
-    }
-    let id = contact.id;
-    context
-        .store
-        .run(move |store| store.remove_contact(id))
-        .await
 }
 
 fn new_contact(item: RemoteItem, fields: Option<hermod_store::ContactFields>) -> NewContact {
