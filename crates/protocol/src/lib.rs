@@ -2,11 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 
+mod calendar;
 mod contacts;
 mod crypto;
 mod dav;
 mod mail;
 
+pub use calendar::{AgendaItem, AgendaQuery, CalendarSummary, EventStatus};
 pub use contacts::{AddressBookSummary, RecipientSuggestion, SuggestionSource};
 pub use crypto::{
     EncryptionSummary, FoundKey, MessageSecurity, RecipientKey, RecipientKeyState,

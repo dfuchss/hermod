@@ -1,6 +1,6 @@
 //! DAV accounts (e.g. Nextcloud): one login for address books and calendars.
 
-use crate::AddressBookSummary;
+use crate::{AddressBookSummary, CalendarSummary};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -16,6 +16,8 @@ pub struct DavAccountSummary {
     pub sync_calendars: bool,
     /// The synced address books; empty before the first sync.
     pub address_books: Vec<AddressBookSummary>,
+    /// The synced calendars; empty before the first sync.
+    pub calendars: Vec<CalendarSummary>,
 }
 
 /// The add-DAV-account form of the UI. `Debug` leaves the password out.

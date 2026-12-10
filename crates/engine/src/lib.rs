@@ -18,6 +18,8 @@
 
 mod actor;
 mod address_book;
+mod agenda;
+mod calendar;
 mod changes;
 mod collection_sync;
 mod config;
@@ -33,6 +35,7 @@ mod error;
 pub mod fake;
 #[cfg(feature = "fake")]
 mod fake_pop;
+mod ical;
 mod located;
 mod operations;
 mod pop;
@@ -51,13 +54,15 @@ pub use connector::{CheckedLogin, Connector, PasswordSource, PopMaildrop, TlsCon
 pub use crypto::Protection;
 pub use engine::{Engine, EngineSettings, FailedDraft, SendOptions};
 pub use error::Error;
+pub use hermod_core::calendar::{CalendarId, EventId};
 pub use hermod_core::collections::BackendError;
 pub use hermod_core::contacts::{AddressBookId, ContactId};
 pub use hermod_core::{AccountId, MessageId};
 pub use hermod_gpg::{GpgBackend, PassphrasePrompt};
 pub use hermod_protocol::{
-    AccountSummary, AddressBookSummary, DavAccountSummary, DisplayMessage, EngineEvent, FailedMail,
-    ItemCounts, MailboxSummary, MessageSummary, RecipientSuggestion, SuggestionSource, SyncCounts,
+    AccountSummary, AddressBookSummary, AgendaItem, AgendaQuery, CalendarSummary,
+    DavAccountSummary, DisplayMessage, EngineEvent, EventStatus, FailedMail, ItemCounts,
+    MailboxSummary, MessageSummary, RecipientSuggestion, SuggestionSource, SyncCounts,
 };
-pub use hermod_store::StoredContact;
+pub use hermod_store::{StoredContact, StoredEvent};
 pub use operations::OutgoingMail;

@@ -280,7 +280,8 @@ impl Store {
         Ok(())
     }
 
-    /// The occurrences overlapping `range` in every calendar, by start; at most `limit`.
+    /// The occurrences overlapping `range` in every calendar (one without duration counts at
+    /// its start), by start; at most `limit`.
     pub fn agenda(&self, range: AgendaRange, limit: usize) -> Result<Vec<AgendaEntry>, Error> {
         let mut statement = self.connection.prepare_cached(
             "SELECT events.id, calendars.id, calendars.account_id, calendars.display_name,
@@ -288,8 +289,8 @@ impl Store {
              FROM occurrences
              JOIN events ON events.id = occurrences.event_id
              JOIN calendars ON calendars.id = events.calendar_id
-             WHERE (floating = 0 AND end > ?1 AND start < ?2)
-                OR (floating = 1 AND end > ?3 AND start < ?4)
+             WHERE (floating = 0 AND start < ?2 AND (end > ?1 OR (end = start AND start >= ?1)))
+                OR (floating = 1 AND start < ?4 AND (end > ?3 OR (end = start AND start >= ?3)))
              ORDER BY CASE floating WHEN 0 THEN start ELSE start - ?5 END, all_day DESC,
                  summary COLLATE NOCASE
              LIMIT ?6",

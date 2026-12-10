@@ -1,0 +1,471 @@
+//! What Hermod reads from an iCalendar object (RFC 5545) with `calcard`: its UID and the
+//! occurrences of its events in a time window, for the agenda.
+//!
+//! `calcard` expands the recurrences (RRULE, RDATE, EXDATE, overrides by RECURRENCE-ID) and
+//! maps VTIMEZONE definitions to IANA zones by their TZID. Two of its habits are corrected
+//! here:
+//! - it matches an override to its instance only if both have the same SEQUENCE, which
+//!   organizers rarely keep (the override would show next to the instance it replaces), so
+//!   SEQUENCE is dropped before expanding;
+//! - an instance at a local time that does not exist or exists twice (daylight saving time
+//!   changes) comes back as a floating time; it is placed in its zone here, a nonexistent time
+//!   moved forward by the gap (RFC 5545, 3.3.5).
+//!
+//! The expansion is bounded: objects over [`MAX_OBJECT_BYTES`] or with more recurring events
+//! than [`MAX_RECURRING_EVENTS`] are not expanded, the recurrence rules of an object together
+//! yield at most [`ITERATION_LIMIT`] instances (counted from DTSTART), and at most
+//! [`MAX_OCCURRENCES`] occurrences in the window are kept.
+
+use calcard::common::timezone::Tz;
+use calcard::icalendar::dates::{CalendarEvent, TimeOrDelta};
+use calcard::icalendar::timezone::TzResolver;
+use calcard::icalendar::{
+    ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarProperty, ICalendarValue,
+};
+use chrono::{DateTime, LocalResult, NaiveDateTime, TimeDelta, TimeZone};
+use hermod_store::Occurrence;
+
+/// Larger objects are stored, but not expanded.
+pub(crate) const MAX_OBJECT_BYTES: usize = 512 * 1024;
+/// Objects with more events that have a recurrence rule are stored, but not expanded.
+pub(crate) const MAX_RECURRING_EVENTS: usize = 16;
+/// Instances the recurrence rules of one object may yield, from DTSTART on.
+pub(crate) const ITERATION_LIMIT: usize = 50_000;
+/// Occurrences of one object kept in the window.
+pub(crate) const MAX_OCCURRENCES: usize = 3_000;
+
+const DAY: i64 = 86_400;
+
+/// The expansion window around `now` (UTC seconds): a year back, two years ahead.
+pub(crate) fn window_around(now: i64) -> (i64, i64) {
+    (now - 366 * DAY, now + 731 * DAY)
+}
+
+/// The window is expanded anew once its end is this close (the agenda moves with the days).
+pub(crate) const WINDOW_RENEWAL: i64 = 7 * DAY;
+
+/// What was read from one calendar object.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ReadObject {
+    pub(crate) uid: Option<String>,
+    /// By start.
+    pub(crate) occurrences: Vec<Occurrence>,
+    /// No readable iCalendar, or too large or too complex to expand.
+    pub(crate) unreadable: bool,
+    /// More occurrences than [`MAX_OCCURRENCES`]: the first ones are kept.
+    pub(crate) truncated: bool,
+}
+
+/// Reads `text` and expands its events in `window` (UTC seconds, half-open).
+pub(crate) fn read(text: &str, window: (i64, i64)) -> ReadObject {
+    if text.len() > MAX_OBJECT_BYTES {
+        return ReadObject {
+            unreadable: true,
+            ..ReadObject::default()
+        };
+    }
+    let Ok(mut calendar) = ICalendar::parse(text) else {
+        return ReadObject {
+            unreadable: true,
+            ..ReadObject::default()
+        };
+    };
+    let uid = uid_of(&calendar);
+    let recurring = calendar
+        .components
+        .iter()
+        .filter(|component| component.has_property(&ICalendarProperty::Rrule))
+        .count();
+    if recurring > MAX_RECURRING_EVENTS {
+        return ReadObject {
+            uid,
+            unreadable: true,
+            ..ReadObject::default()
+        };
+    }
+    for component in &mut calendar.components {
+        component
+            .entries
+            .retain(|entry| entry.name != ICalendarProperty::Sequence);
+    }
+    let (occurrences, truncated) = expand(&calendar, window);
+    ReadObject {
+        uid,
+        occurrences,
+        unreadable: false,
+        truncated,
+    }
+}
+
+/// The UID of the object's first event (or other component with one).
+pub(crate) fn uid_of(calendar: &ICalendar) -> Option<String> {
+    calendar
+        .components
+        .iter()
+        .filter(|component| component.component_type == ICalendarComponentType::VEvent)
+        .chain(calendar.components.iter())
+        .find_map(ICalendarComponent::uid)
+        .map(str::trim)
+        .filter(|uid| !uid.is_empty())
+        .map(str::to_owned)
+}
+
+/// The event occurrences overlapping `window`, by start, and whether there were more than
+/// [`MAX_OCCURRENCES`].
+fn expand(calendar: &ICalendar, window: (i64, i64)) -> (Vec<Occurrence>, bool) {
+    let zones = calendar.build_tz_resolver();
+    let expansion = calendar.expand_dates(Tz::Floating, ITERATION_LIMIT);
+    // Floating times read as UTC: let them in a day early and late, whatever the zone.
+    let loose = (window.0 - DAY, window.1 + DAY);
+    let mut occurrences: Vec<Occurrence> = expansion
+        .events
+        .iter()
+        .filter_map(|event| {
+            let component = calendar
+                .components
+                .get(usize::try_from(event.comp_id).ok()?)?;
+            (component.component_type == ICalendarComponentType::VEvent)
+                .then(|| occurrence(component, &zones, event))
+                .flatten()
+        })
+        .filter(|occurrence| {
+            let (start, end) = if occurrence.floating { loose } else { window };
+            overlaps(occurrence, start, end)
+        })
+        .collect();
+    occurrences.sort_by_key(|occurrence| (occurrence.start, occurrence.end));
+    occurrences.dedup();
+    let truncated = occurrences.len() > MAX_OCCURRENCES;
+    occurrences.truncate(MAX_OCCURRENCES);
+    (occurrences, truncated)
+}
+
+/// Whether the occurrence overlaps `start..end`; one without duration counts at its start.
+pub(crate) fn overlaps(occurrence: &Occurrence, start: i64, end: i64) -> bool {
+    occurrence.start < end
+        && (occurrence.end > start
+            || (occurrence.end == occurrence.start && occurrence.start >= start))
+}
+
+type Expanded = CalendarEvent<DateTime<Tz>, TimeOrDelta<DateTime<Tz>, TimeDelta>>;
+
+fn occurrence(
+    component: &ICalendarComponent,
+    zones: &TzResolver<&str>,
+    event: &Expanded,
+) -> Option<Occurrence> {
+    let start_entry = component.property(&ICalendarProperty::Dtstart);
+    let all_day = start_entry
+        .and_then(|entry| entry.values.first())
+        .and_then(ICalendarValue::as_partial_date_time)
+        .is_some_and(|date| !date.has_time());
+    let zone = start_entry
+        .and_then(|entry| entry.tz_id())
+        .and_then(|id| zones.resolve(id))
+        .filter(|zone| !zone.is_floating());
+    let start = placed(event.start, zone);
+    let floating = start.timezone().is_floating();
+    let end = match event.end {
+        TimeOrDelta::Time(end) => placed(end, zone),
+        TimeOrDelta::Delta(duration) => start.checked_add_signed(duration)?,
+    };
+    let start = seconds(start, floating, zone);
+    let end = seconds(end, floating, zone).max(start);
+    Some(Occurrence {
+        start,
+        end,
+        floating,
+        all_day,
+        summary: text(component, &ICalendarProperty::Summary),
+        location: text(component, &ICalendarProperty::Location),
+        status: text(component, &ICalendarProperty::Status).map(|status| status.to_uppercase()),
+    })
+}
+
+/// A time `calcard` left floating although its component has a zone (a local time that does
+/// not exist or exists twice there), placed in that zone.
+fn placed(time: DateTime<Tz>, zone: Option<Tz>) -> DateTime<Tz> {
+    match zone {
+        Some(zone) if time.timezone().is_floating() => {
+            in_zone(zone, &time.naive_local()).unwrap_or(time)
+        }
+        _ => time,
+    }
+}
+
+/// The local time in `zone`: the earlier of two, or moved forward by the gap of a time that
+/// does not exist (the gaps of real zones are at most a few hours).
+pub(crate) fn in_zone(zone: Tz, local: &NaiveDateTime) -> Option<DateTime<Tz>> {
+    match zone.from_local_datetime(local) {
+        LocalResult::Single(time) | LocalResult::Ambiguous(time, _) => Some(time),
+        LocalResult::None => (1..=4).find_map(|hours| {
+            let later = *local + TimeDelta::hours(hours);
+            let before = *local - TimeDelta::hours(hours);
+            // The offset before the gap applies: the instant is `local` at that offset.
+            zone.from_local_datetime(&before)
+                .earliest()
+                .and_then(|anchor| {
+                    zone.from_local_datetime(&later).earliest()?;
+                    anchor.checked_add_signed(TimeDelta::hours(hours))
+                })
+        }),
+    }
+}
+
+/// Seconds as stored: the UTC instant, or for floating occurrences the wall-clock time read as
+/// UTC.
+fn seconds(time: DateTime<Tz>, floating: bool, zone: Option<Tz>) -> i64 {
+    if floating {
+        time.naive_local().and_utc().timestamp()
+    } else if time.timezone().is_floating() {
+        // A floating end of a zoned start: at the start's zone, else UTC.
+        zone.and_then(|zone| in_zone(zone, &time.naive_local()))
+            .map_or_else(
+                || time.naive_local().and_utc().timestamp(),
+                |time| time.timestamp(),
+            )
+    } else {
+        time.timestamp()
+    }
+}
+
+/// The first value of the property as text, trimmed; None if missing or empty.
+pub(crate) fn text(component: &ICalendarComponent, property: &ICalendarProperty) -> Option<String> {
+    component
+        .property(property)
+        .and_then(|entry| entry.values.first())
+        .and_then(ICalendarValue::as_text)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+/// A calendar color as stored and shown: `#rrggbb` from `#RRGGBB` or `#RRGGBBAA` (as servers
+/// send it); None for anything else (it ends up in the UI's styles).
+pub(crate) fn calendar_color(color: Option<&str>) -> Option<String> {
+    let hex = color?.trim().strip_prefix('#')?;
+    let valid =
+        (hex.len() == 6 || hex.len() == 8) && hex.bytes().all(|byte| byte.is_ascii_hexdigit());
+    valid.then(|| format!("#{}", hex[..6].to_ascii_lowercase()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 2026-01-01 00:00 UTC.
+    const NEW_YEAR_2026: i64 = 1_767_225_600;
+
+    fn utc(text: &str) -> i64 {
+        NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M")
+            .expect("test date")
+            .and_utc()
+            .timestamp()
+    }
+
+    fn window() -> (i64, i64) {
+        window_around(NEW_YEAR_2026)
+    }
+
+    fn calendar(events: &str) -> String {
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n{BERLIN}{events}END:VCALENDAR\r\n"
+        )
+    }
+
+    const BERLIN: &str = "BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\n\
+        BEGIN:DAYLIGHT\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nTZNAME:CEST\r\n\
+        DTSTART:19700329T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nEND:DAYLIGHT\r\n\
+        BEGIN:STANDARD\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nTZNAME:CET\r\n\
+        DTSTART:19701025T030000\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\n\
+        END:VTIMEZONE\r\n";
+
+    fn starts(object: &ReadObject) -> Vec<i64> {
+        object
+            .occurrences
+            .iter()
+            .map(|occurrence| occurrence.start)
+            .collect()
+    }
+
+    #[test]
+    fn a_weekly_meeting_keeps_its_local_time_across_daylight_saving_time() {
+        let object = read(
+            &calendar(
+                "BEGIN:VEVENT\r\nUID:weekly\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART;TZID=Europe/Berlin:20260319T090000\r\n\
+                 DTEND;TZID=Europe/Berlin:20260319T100000\r\n\
+                 RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Standup\r\nEND:VEVENT\r\n",
+            ),
+            window(),
+        );
+        assert_eq!(object.uid.as_deref(), Some("weekly"));
+        // 09:00 CET is 08:00 UTC; after 29 March 09:00 CEST is 07:00 UTC.
+        assert_eq!(
+            starts(&object),
+            vec![
+                utc("2026-03-19 08:00"),
+                utc("2026-03-26 08:00"),
+                utc("2026-04-02 07:00")
+            ]
+        );
+        let first = &object.occurrences[0];
+        assert_eq!(first.end - first.start, 3_600);
+        assert!(!first.floating && !first.all_day);
+        assert_eq!(first.summary.as_deref(), Some("Standup"));
+    }
+
+    #[test]
+    fn exceptions_and_overrides_with_another_sequence_replace_their_instances() {
+        let object = read(
+            &calendar(
+                "BEGIN:VEVENT\r\nUID:series\r\nSEQUENCE:1\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART;TZID=Europe/Berlin:20260320T090000\r\nDURATION:PT1H\r\n\
+                 RRULE:FREQ=WEEKLY;COUNT=4\r\n\
+                 EXDATE;TZID=Europe/Berlin:20260327T090000\r\nSUMMARY:Review\r\nEND:VEVENT\r\n\
+                 BEGIN:VEVENT\r\nUID:series\r\nSEQUENCE:3\r\nDTSTAMP:20260101T000000Z\r\n\
+                 RECURRENCE-ID;TZID=Europe/Berlin:20260403T090000\r\n\
+                 DTSTART;TZID=Europe/Berlin:20260403T140000\r\n\
+                 DTEND;TZID=Europe/Berlin:20260403T150000\r\n\
+                 SUMMARY:Review (moved)\r\nLOCATION:Room 2\r\nEND:VEVENT\r\n",
+            ),
+            window(),
+        );
+        let seen: Vec<(i64, Option<&str>)> = object
+            .occurrences
+            .iter()
+            .map(|occurrence| (occurrence.start, occurrence.summary.as_deref()))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                (utc("2026-03-20 08:00"), Some("Review")),
+                // 27 March is excluded; 3 April moved to the afternoon (CEST).
+                (utc("2026-04-03 12:00"), Some("Review (moved)")),
+                (utc("2026-04-10 07:00"), Some("Review")),
+            ]
+        );
+        assert_eq!(object.occurrences[1].location.as_deref(), Some("Room 2"));
+    }
+
+    #[test]
+    fn an_instance_in_the_spring_gap_moves_forward_by_the_gap() {
+        // 02:30 does not exist in Berlin on 29 March 2026: it is 03:30 CEST (01:30 UTC).
+        let object = read(
+            &calendar(
+                "BEGIN:VEVENT\r\nUID:gap\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART;TZID=Europe/Berlin:20260328T023000\r\nDURATION:PT30M\r\n\
+                 RRULE:FREQ=DAILY;COUNT=3\r\nEND:VEVENT\r\n",
+            ),
+            window(),
+        );
+        assert_eq!(
+            starts(&object),
+            vec![
+                utc("2026-03-28 01:30"),
+                utc("2026-03-29 01:30"),
+                utc("2026-03-30 00:30")
+            ]
+        );
+        assert!(
+            object
+                .occurrences
+                .iter()
+                .all(|occurrence| !occurrence.floating)
+        );
+    }
+
+    #[test]
+    fn all_day_and_floating_events_keep_their_wall_clock_time() {
+        let object = read(
+            &calendar(
+                "BEGIN:VEVENT\r\nUID:holiday\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART;VALUE=DATE:20260501\r\nDTEND;VALUE=DATE:20260502\r\n\
+                 SUMMARY:Holiday\r\nEND:VEVENT\r\n\
+                 BEGIN:VEVENT\r\nUID:floating\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART:20260502T070000\r\nDTEND:20260502T073000\r\n\
+                 SUMMARY:Run\r\nEND:VEVENT\r\n",
+            ),
+            window(),
+        );
+        let [holiday, run] = object.occurrences.as_slice() else {
+            panic!("two occurrences: {object:?}");
+        };
+        assert!(holiday.all_day && holiday.floating);
+        assert_eq!(
+            (holiday.start, holiday.end),
+            (utc("2026-05-01 00:00"), utc("2026-05-02 00:00"))
+        );
+        assert!(!run.all_day && run.floating);
+        assert_eq!(
+            (run.start, run.end),
+            (utc("2026-05-02 07:00"), utc("2026-05-02 07:30"))
+        );
+    }
+
+    #[test]
+    fn a_hostile_rule_is_bounded() {
+        let started = std::time::Instant::now();
+        let object = read(
+            &calendar(
+                "BEGIN:VEVENT\r\nUID:flood\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART:20260101T000000Z\r\nDURATION:PT1S\r\n\
+                 RRULE:FREQ=SECONDLY\r\nEND:VEVENT\r\n",
+            ),
+            window(),
+        );
+        assert!(object.truncated);
+        assert_eq!(object.occurrences.len(), MAX_OCCURRENCES);
+        let many: Vec<String> = (0..=MAX_RECURRING_EVENTS)
+            .map(|index| {
+                format!(
+                    "BEGIN:VEVENT\r\nUID:many-{index}\r\nDTSTART:20260101T000000Z\r\n\
+                     RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30\r\nEND:VEVENT\r\n"
+                )
+            })
+            .collect();
+        let many = many.concat();
+        assert!(read(&calendar(&many), window()).unreadable);
+        assert!(read(&"X".repeat(MAX_OBJECT_BYTES + 1), window()).unreadable);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn occurrences_outside_the_window_are_left_out() {
+        let object = read(
+            &calendar(
+                "BEGIN:VEVENT\r\nUID:yearly\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART:20000101T120000Z\r\nDURATION:PT1H\r\n\
+                 RRULE:FREQ=YEARLY\r\nEND:VEVENT\r\n",
+            ),
+            window(),
+        );
+        assert_eq!(
+            starts(&object),
+            // A year back and two ahead of 1 January 2026.
+            vec![
+                utc("2025-01-01 12:00"),
+                utc("2026-01-01 12:00"),
+                utc("2027-01-01 12:00"),
+                utc("2028-01-01 12:00")
+            ]
+        );
+    }
+
+    #[test]
+    fn calendar_colors_are_plain_rgb() {
+        assert_eq!(
+            calendar_color(Some("#0082C9FF")).as_deref(),
+            Some("#0082c9")
+        );
+        assert_eq!(calendar_color(Some("#a1b2c3")).as_deref(), Some("#a1b2c3"));
+        assert_eq!(calendar_color(Some("red;}")), None);
+        assert_eq!(calendar_color(Some("#12345")), None);
+        assert_eq!(calendar_color(None), None);
+    }
+
+    #[test]
+    fn garbage_is_unreadable() {
+        assert!(read("not a calendar", window()).unreadable);
+    }
+}

@@ -11,6 +11,8 @@ pub(crate) struct Tally {
     pub removed: u32,
     /// New, changed or removed contacts (DAV accounts).
     pub contacts: u32,
+    /// New, changed or removed events (DAV accounts).
+    pub events: u32,
 }
 
 impl Tally {
@@ -22,6 +24,10 @@ impl Tally {
 
     fn add_contacts(&mut self, counts: ItemCounts) {
         self.contacts += counts.changed + counts.removed;
+    }
+
+    fn add_events(&mut self, counts: ItemCounts) {
+        self.events += counts.changed + counts.removed;
     }
 }
 
@@ -61,6 +67,16 @@ pub(crate) fn apply(status: &mut SyncStatus, event: &EngineEvent) {
                 changes.add_contacts(*counts);
             }
         }
+        EngineEvent::CalendarSynced {
+            account, counts, ..
+        } => {
+            let entry = status
+                .entry(account.clone())
+                .or_insert(AccountStatus::Syncing(Tally::default()));
+            if let AccountStatus::Syncing(changes) = entry {
+                changes.add_events(*counts);
+            }
+        }
         EngineEvent::SyncFinished { account } | EngineEvent::DavSyncFinished { account } => {
             let changes = match status.get(account) {
                 Some(AccountStatus::Syncing(changes)) => *changes,
@@ -94,6 +110,7 @@ fn describe_tally(changes: Tally) -> String {
         (changes.flag_changes, "changed"),
         (changes.removed, "removed"),
         (changes.contacts, "contacts updated"),
+        (changes.events, "events updated"),
     ]
     .into_iter()
     .filter(|(count, _)| *count > 0)

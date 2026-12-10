@@ -205,9 +205,12 @@ impl<K: Kind> DavBackend<K> {
                 return Err(BackendError::InvalidSyncToken);
             }
             // Without the `valid-sync-token` body, a refusal of a request with a token may still
-            // mean the token: starting over without it costs a full listing, never a loop (the
-            // caller retries once without a token).
-            Err(WebDavError::BadStatusCode(status)) if token.is_some() && token_refused(status) => {
+            // mean the token, or the report is gone (a server downgrade): starting over without
+            // the token costs a full listing, never a loop (the caller retries once without a
+            // token, and then falls back to the listing if the report is unsupported).
+            Err(WebDavError::BadStatusCode(status))
+                if token.is_some() && (token_refused(status) || unsupported(status)) =>
+            {
                 return Err(BackendError::InvalidSyncToken);
             }
             Err(WebDavError::BadStatusCode(status)) if token.is_none() && unsupported(status) => {

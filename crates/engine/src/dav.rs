@@ -1,5 +1,6 @@
 //! The engine façade for DAV accounts: adding, listing, syncing and watching them.
 
+use crate::agenda::calendar_summary;
 use crate::config::DavAccountConfig;
 use crate::connector::Connector;
 use crate::dav_actor::{self, DavCommand, DavContext};
@@ -60,9 +61,9 @@ impl<C: Connector> Engine<C> {
         let mut summaries = Vec::with_capacity(accounts.len());
         for account in accounts {
             let id = account.id.clone();
-            let books = self
+            let (books, calendars) = self
                 .store
-                .run(move |store| store.address_books(&id))
+                .run(move |store| Ok((store.address_books(&id)?, store.calendars(&id)?)))
                 .await?;
             summaries.push(DavAccountSummary {
                 id: account.id.to_string(),
@@ -71,6 +72,7 @@ impl<C: Connector> Engine<C> {
                 sync_contacts: account.contacts,
                 sync_calendars: account.calendars,
                 address_books: books.into_iter().map(address_book_summary).collect(),
+                calendars: calendars.into_iter().map(calendar_summary).collect(),
             });
         }
         Ok(summaries)

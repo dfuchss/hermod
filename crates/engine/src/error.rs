@@ -90,6 +90,9 @@ pub enum Error {
     Backend(#[from] hermod_core::collections::BackendError),
     #[error("{0}")]
     InvalidContact(String),
+    #[error("{0}")]
+    InvalidEvent(String),
+
     /// Some address books or calendars failed to sync; the others were synced.
     #[error("{names} could not be synced: {first}")]
     CollectionsFailed { names: String, first: String },

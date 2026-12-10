@@ -284,6 +284,12 @@ pub enum EngineEvent {
         address_book: String,
         counts: crate::ItemCounts,
     },
+    /// A calendar of a DAV account was synced.
+    CalendarSynced {
+        account: String,
+        calendar: String,
+        counts: crate::ItemCounts,
+    },
     /// Every address book and calendar of a DAV account was synced.
     DavSyncFinished {
         account: String,

@@ -184,6 +184,7 @@ pub(crate) fn event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> 
             one_line(error)
         ),
         EngineEvent::ContactsSynced { .. }
+        | EngineEvent::CalendarSynced { .. }
         | EngineEvent::DavSyncFinished { .. }
         | EngineEvent::DavSyncFailed { .. }
         | EngineEvent::CollectionSyncFailed { .. } => dav_event(out, event),
@@ -194,7 +195,12 @@ fn dav_event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> {
     match event {
         EngineEvent::ContactsSynced {
             account,
-            address_book,
+            address_book: collection,
+            counts,
+        }
+        | EngineEvent::CalendarSynced {
+            account,
+            calendar: collection,
             counts,
         } => {
             let reset = if counts.reset {
@@ -205,7 +211,7 @@ fn dav_event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> {
             writeln!(
                 out,
                 "{account}: {}: {} new or changed, {} removed, {} unreadable{reset}",
-                one_line(address_book),
+                one_line(collection),
                 counts.changed,
                 counts.removed,
                 counts.skipped

@@ -17,6 +17,7 @@ it = []
 
 [dependencies]
 calcard.workspace = true
+chrono.workspace = true
 dirs.workspace = true
 hermod-core.workspace = true
 hermod-dav.workspace = true
