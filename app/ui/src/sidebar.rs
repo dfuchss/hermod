@@ -79,7 +79,15 @@ fn Account(account: AccountSummary) -> impl IntoView {
     };
     let expanded = RwSignal::new(true);
     let show_unread = move || !expanded.get() && inbox_unread() > 0;
-    let tooltip = format!("{}@{}", account.username, account.host);
+    let pop3 = account.pop3;
+    let tooltip = if pop3 {
+        format!(
+            "{}@{} (POP3: mail is downloaded; its folders are on this computer only)",
+            account.username, account.host
+        )
+    } else {
+        format!("{}@{}", account.username, account.host)
+    };
     view! {
         <section class="account">
             <button
@@ -90,6 +98,9 @@ fn Account(account: AccountSummary) -> impl IntoView {
             >
                 <Icon icon=icondata::LuChevronDown />
                 <span class="ellipsis">{account.id.clone()}</span>
+                <Show when=move || pop3>
+                    <span class="account-tag">"POP3"</span>
+                </Show>
                 // Collapsed, the account still shows its unread mail.
                 <Show when=show_unread>
                     <span class="pill account-unread">{inbox_unread}</span>

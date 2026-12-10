@@ -1,16 +1,74 @@
-//! The add-account dialog: IMAP server, user name and password, and optionally the sender
-//! address and SMTP server for sending.
+//! The add-account dialog: the IMAP or POP3 server (with what happens to mail on a POP3
+//! server), user name and password, and optionally the sender address and SMTP server for
+//! sending.
 
 use crate::api;
 use crate::dialog::Modal;
 use crate::state::{NoticeKind, Ui};
-use hermod_protocol::NewAccount;
+use hermod_protocol::{NewAccount, PopOptions};
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
-/// Default IMAP ports of the two connection kinds.
-pub(crate) fn default_port(starttls: bool) -> u16 {
-    if starttls { 143 } else { 993 }
+/// Default incoming ports: IMAP 993/143, POP3 995/110 (TLS or STARTTLS).
+pub(crate) fn default_port(pop3: bool, starttls: bool) -> u16 {
+    match (pop3, starttls) {
+        (false, false) => 993,
+        (false, true) => 143,
+        (true, false) => 995,
+        (true, true) => 110,
+    }
+}
+
+/// Days after which POP3 mail is deleted from the server, if the user turns that on.
+const DEFAULT_DELETE_AFTER_DAYS: &str = "14";
+
+/// The POP3 choices of the form.
+#[derive(Clone, Copy)]
+struct PopChoices {
+    pop3: RwSignal<bool>,
+    leave_on_server: RwSignal<bool>,
+    delete_after: RwSignal<bool>,
+    days: RwSignal<String>,
+    delete_when_deleted: RwSignal<bool>,
+}
+
+impl PopChoices {
+    fn new() -> Self {
+        Self {
+            pop3: RwSignal::new(false),
+            leave_on_server: RwSignal::new(true),
+            delete_after: RwSignal::new(false),
+            days: RwSignal::new(DEFAULT_DELETE_AFTER_DAYS.to_owned()),
+            delete_when_deleted: RwSignal::new(false),
+        }
+    }
+
+    /// The options to send; None for an IMAP account.
+    fn options(self) -> Result<Option<PopOptions>, String> {
+        if !self.pop3.get_untracked() {
+            return Ok(None);
+        }
+        let leave_on_server = self.leave_on_server.get_untracked();
+        let delete_after_days = if leave_on_server && self.delete_after.get_untracked() {
+            Some(parse_days(&self.days.get_untracked())?)
+        } else {
+            None
+        };
+        Ok(Some(PopOptions {
+            leave_on_server,
+            delete_after_days,
+            delete_when_deleted_locally: leave_on_server
+                && self.delete_when_deleted.get_untracked(),
+        }))
+    }
+}
+
+fn parse_days(text: &str) -> Result<u32, String> {
+    text.trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|days| (1..=3650).contains(days))
+        .ok_or_else(|| "Days must be a number from 1 to 3650.".to_owned())
 }
 
 /// Default SMTP submission ports of the two connection kinds.
@@ -40,7 +98,8 @@ fn AccountForm() -> impl IntoView {
     let id = RwSignal::new(String::new());
     let host = RwSignal::new(String::new());
     let starttls = RwSignal::new(false);
-    let port = RwSignal::new(default_port(false).to_string());
+    let pop = PopChoices::new();
+    let port = RwSignal::new(default_port(false, false).to_string());
     let username = RwSignal::new(String::new());
     let password = RwSignal::new(String::new());
     let email = RwSignal::new(String::new());
@@ -52,10 +111,12 @@ fn AccountForm() -> impl IntoView {
     let busy = RwSignal::new(false);
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let ports = parse_port(&port.get_untracked())
-            .and_then(|imap| Ok((imap, parse_port(&smtp_port.get_untracked())?)));
-        let (port, smtp_port) = match ports {
-            Ok(ports) => ports,
+        let checked = parse_port(&port.get_untracked()).and_then(|incoming| {
+            let smtp = parse_port(&smtp_port.get_untracked())?;
+            Ok((incoming, smtp, pop.options()?))
+        });
+        let (port, smtp_port, pop3) = match checked {
+            Ok(checked) => checked,
             Err(message) => {
                 error.set(Some(message));
                 return;
@@ -66,6 +127,7 @@ fn AccountForm() -> impl IntoView {
             host: host.get_untracked(),
             port,
             starttls: starttls.get_untracked(),
+            pop3,
             username: username.get_untracked(),
             password: password.get_untracked(),
             email: email.get_untracked(),
@@ -99,7 +161,11 @@ fn AccountForm() -> impl IntoView {
     let on_security = move |event| {
         let uses_starttls = event_target_value(&event) == "starttls";
         starttls.set(uses_starttls);
-        port.set(default_port(uses_starttls).to_string());
+        port.set(default_port(pop.pop3.get_untracked(), uses_starttls).to_string());
+    };
+    let choose_protocol = move |pop3: bool| {
+        pop.pop3.set(pop3);
+        port.set(default_port(pop3, starttls.get_untracked()).to_string());
     };
     let on_smtp_security = move |event| {
         let uses_starttls = event_target_value(&event) == "starttls";
@@ -117,9 +183,17 @@ fn AccountForm() -> impl IntoView {
             </div>
             <label>"Account name" <input required autofocus placeholder="Work" bind:value=id /></label>
             <fieldset class="form-section">
-                <legend>"Incoming mail (IMAP)"</legend>
+                <legend>"Incoming mail"</legend>
+                <ProtocolPicker pop3=pop.pop3 choose=choose_protocol />
                 <div class="row-fields server">
-                    <label>"Server" <input required placeholder="imap.example.org" bind:value=host /></label>
+                    <label>
+                        "Server"
+                        <input
+                            required
+                            placeholder=move || if pop.pop3.get() { "pop.example.org" } else { "imap.example.org" }
+                            bind:value=host
+                        />
+                    </label>
                     <label>
                         "Security"
                         <select on:change=on_security>
@@ -136,6 +210,9 @@ fn AccountForm() -> impl IntoView {
                         <input required type="password" autocomplete="current-password" bind:value=password />
                     </label>
                 </div>
+                <Show when=move || pop.pop3.get()>
+                    <PopOptionsFields pop />
+                </Show>
             </fieldset>
             <fieldset class="form-section">
                 <legend>"Sending (optional)"</legend>
@@ -178,14 +255,103 @@ fn AccountForm() -> impl IntoView {
     }
 }
 
+/// IMAP or POP3, with a line on what the choice means.
+#[component]
+fn ProtocolPicker(pop3: RwSignal<bool>, choose: impl Fn(bool) + Copy + 'static) -> impl IntoView {
+    view! {
+        <div class="protocol-row">
+            <div class="segmented" role="group" aria-label="Incoming mail protocol">
+                <button
+                    type="button"
+                    data-protocol="imap"
+                    aria-pressed=move || (!pop3.get()).to_string()
+                    on:click=move |_| choose(false)
+                >
+                    "IMAP"
+                </button>
+                <button
+                    type="button"
+                    data-protocol="pop3"
+                    aria-pressed=move || pop3.get().to_string()
+                    on:click=move |_| choose(true)
+                >
+                    "POP3"
+                </button>
+            </div>
+            <p class="hint">
+                {move || {
+                    if pop3.get() {
+                        "Mail is downloaded; its folders live on this computer only."
+                    } else {
+                        "Mail stays on the server, in sync on every device."
+                    }
+                }}
+            </p>
+        </div>
+    }
+}
+
+/// What happens to mail on the POP3 server.
+#[component]
+fn PopOptionsFields(pop: PopChoices) -> impl IntoView {
+    let leave = pop.leave_on_server;
+    view! {
+        <div class="pop-options">
+            <label class="check-row">
+                <input type="checkbox" bind:checked=leave />
+                "Leave a copy on the server"
+            </label>
+            <Show
+                when=move || leave.get()
+                fallback=|| {
+                    view! {
+                        <p class="hint pop-note">
+                            <Icon icon=icondata::LuShieldCheck />
+                            "Hermod deletes each message from the server once it is stored safely here."
+                        </p>
+                    }
+                }
+            >
+                <div class="nested">
+                    <label class="check-row">
+                        <input type="checkbox" bind:checked=pop.delete_after />
+                        "Delete from the server after"
+                        <input
+                            class="days"
+                            inputmode="numeric"
+                            aria-label="Days"
+                            disabled=move || !pop.delete_after.get()
+                            bind:value=pop.days
+                        />
+                        "days"
+                    </label>
+                    <label class="check-row">
+                        <input type="checkbox" bind:checked=pop.delete_when_deleted />
+                        "Delete from the server when I delete it here"
+                    </label>
+                </div>
+            </Show>
+        </div>
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn starttls_uses_the_plain_imap_port() {
-        assert_eq!(default_port(false), 993);
-        assert_eq!(default_port(true), 143);
+    fn incoming_ports_follow_protocol_and_security() {
+        assert_eq!(default_port(false, false), 993);
+        assert_eq!(default_port(false, true), 143);
+        assert_eq!(default_port(true, false), 995);
+        assert_eq!(default_port(true, true), 110);
+    }
+
+    #[test]
+    fn days_are_checked() {
+        assert_eq!(parse_days(" 30 "), Ok(30));
+        assert!(parse_days("0").is_err());
+        assert!(parse_days("soon").is_err());
     }
 
     #[test]

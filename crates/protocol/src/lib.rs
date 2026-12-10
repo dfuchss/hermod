@@ -12,8 +12,8 @@ pub use crypto::{
 
 pub use mail::{
     AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, DisplayMessage, DraftAttachment,
-    DraftOrigin, EngineEvent, FailedMail, MailboxSummary, MessageSummary, NewAccount, ReplyKind,
-    SyncCounts,
+    DraftOrigin, EngineEvent, FailedMail, MailboxSummary, MessageSummary, NewAccount, PopOptions,
+    ReplyKind, SyncCounts,
 };
 
 /// Names of the events the backend sends to the UI.

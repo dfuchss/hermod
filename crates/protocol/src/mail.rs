@@ -18,15 +18,40 @@ pub struct AccountSummary {
     pub pop3: bool,
 }
 
+/// What happens to the mail on a POP3 server (see the engine's `PopServer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PopOptions {
+    /// Keep downloaded mail on the server; off deletes it once it is stored here.
+    pub leave_on_server: bool,
+    /// With `leave_on_server`: delete it from the server this many days after the download.
+    pub delete_after_days: Option<u32>,
+    /// With `leave_on_server`: delete it from the server once it is deleted here.
+    pub delete_when_deleted_locally: bool,
+}
+
+impl Default for PopOptions {
+    fn default() -> Self {
+        Self {
+            leave_on_server: true,
+            delete_after_days: None,
+            delete_when_deleted_locally: false,
+        }
+    }
+}
+
 /// The add-account form of the UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewAccount {
     /// Short name of the account, e.g. `work`.
     pub id: String,
+    /// The incoming server: IMAP, or POP3 if `pop3` is set.
     pub host: String,
     pub port: u16,
     /// STARTTLS on a plain connection instead of TLS from the first byte.
     pub starttls: bool,
+    /// A POP3 server with these options instead of an IMAP server.
+    #[serde(default)]
+    pub pop3: Option<PopOptions>,
     pub username: String,
     pub password: String,
     /// Sender address; empty for an account that only reads mail.

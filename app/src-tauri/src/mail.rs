@@ -4,8 +4,8 @@
 use crate::passwords::SessionPasswords;
 use hermod_engine::{
     AccountConfig, AccountId, Config, ConnectionSecurity, Connector, Engine, FailedDraft,
-    ImapServer, Incoming, MessageId, PassphrasePrompt, Protection, SendOptions, Sender, SmtpServer,
-    secrets,
+    ImapServer, Incoming, MessageId, PassphrasePrompt, PopServer, Protection, SendOptions, Sender,
+    SmtpServer, secrets,
 };
 use hermod_mime::{Draft, OutgoingAttachment, format_mailboxes, parse_mailboxes};
 use hermod_protocol::{
@@ -402,12 +402,27 @@ fn account_config(new: &NewAccount) -> CommandResult<AccountConfig> {
     if host.is_empty() || username.is_empty() {
         return Err("server and user name are required".to_owned());
     }
-    let incoming = Incoming::Imap(ImapServer {
-        host: host.to_owned(),
-        port: new.port,
-        security: security(new.starttls),
-        username: username.to_owned(),
-    });
+    let incoming = match new.pop3 {
+        None => Incoming::Imap(ImapServer {
+            host: host.to_owned(),
+            port: new.port,
+            security: security(new.starttls),
+            username: username.to_owned(),
+        }),
+        Some(options) => Incoming::Pop3(PopServer {
+            host: host.to_owned(),
+            port: new.port,
+            security: security(new.starttls),
+            username: username.to_owned(),
+            leave_on_server: options.leave_on_server,
+            // Only with leave on server, and never "after 0 days" (that is: not left on it).
+            delete_after_days: options
+                .delete_after_days
+                .filter(|days| options.leave_on_server && *days > 0),
+            delete_when_deleted_locally: options.leave_on_server
+                && options.delete_when_deleted_locally,
+        }),
+    };
     Ok(AccountConfig {
         id: account_id(new.id.trim())?,
         incoming,
@@ -466,6 +481,7 @@ mod tests {
             smtp_host: "smtp.example.org".to_owned(),
             smtp_port: 587,
             smtp_starttls: true,
+            pop3: None,
         }
     }
 
@@ -503,6 +519,55 @@ mod tests {
         async fn add(&self, new: NewAccount) -> CommandResult<AddedAccount> {
             add_account(&self.engine, &self.config_file(), &self.passwords, new).await
         }
+    }
+
+    #[tokio::test]
+    async fn added_pop3_account_downloads_into_local_mailboxes() {
+        let setup = Setup::new();
+        setup.server.pop().deliver(&mail("postcard"));
+        let new = NewAccount {
+            id: "home".to_owned(),
+            host: "pop.example.org".to_owned(),
+            port: 995,
+            starttls: false,
+            pop3: Some(hermod_protocol::PopOptions {
+                leave_on_server: false,
+                delete_after_days: Some(30),
+                delete_when_deleted_locally: true,
+            }),
+            ..new_account()
+        };
+        let added = setup.add(new).await.unwrap();
+        assert!(added.account.pop3);
+        let saved = Config::load(&setup.config_file()).unwrap();
+        let server = saved.accounts[0].pop3().unwrap();
+        // The deletion options only apply while mail is left on the server.
+        assert!(!server.leave_on_server);
+        assert_eq!(server.delete_after_days, None);
+        assert!(!server.delete_when_deleted_locally);
+
+        let home = account_id("home").unwrap();
+        setup.engine.sync(&home).await.unwrap();
+        let listed = messages(
+            &setup.engine,
+            "home",
+            "INBOX",
+            Page {
+                offset: 0,
+                limit: 5,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(setup.server.pop().uidls().len(), 0);
+        let names: Vec<String> = mailboxes(&setup.engine, "home")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|mailbox| mailbox.name)
+            .collect();
+        assert_eq!(names, ["Archive", "Drafts", "INBOX", "Sent", "Trash"]);
     }
 
     #[tokio::test]
