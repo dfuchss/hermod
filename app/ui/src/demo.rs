@@ -19,39 +19,18 @@ pub(crate) async fn open_view(ui: Ui) {
         return;
     };
     match view.as_str() {
-        "compose" => {
-            wait_for_messages(ui).await;
-            ui.compose_new();
-            ui.compose.update(|draft| {
-                if let Some(draft) = draft {
-                    *draft = ComposeDraft {
-                        to: "Mara Lindqvist <mara@larkspur.example>".to_owned(),
-                        subject: "Re: Atlas: revised floor plan for the north wing".to_owned(),
-                        body_markdown: COMPOSE_TEXT.to_owned(),
-                        ..draft.clone()
-                    };
-                }
-            });
-        }
+        "compose" => compose_reply(ui).await,
         "add-account" => ui.adding_account.set(true),
-        "add-pop3" => {
-            ui.adding_account.set(true);
-            TimeoutFuture::new(300).await;
-            click("button[data-protocol=\"pop3\"]");
-        }
+        "add-pop3" => add_pop3(ui).await,
         "pop3" => open_pop3_inbox(ui).await,
         "signed" | "unverified" | "tampered" | "encrypted" | "locked" => {
             open_subject(ui, security_example(&view)).await;
         }
         "compose-encrypted" | "key-changed" => compose_encrypted(ui, view == "key-changed").await,
         "outbox" => send_refused(ui).await,
-        "html" => {
-            wait_for_messages(ui).await;
-            open_mailbox(ui, "Personal");
-            select_first(ui).await;
-            TimeoutFuture::new(400).await;
-            click("button[data-view=\"html\"]");
-        }
+        "calendar" | "week" => open_calendar(ui, view == "week").await,
+        "invitation" => open_subject(ui, "Invitation: Atlas").await,
+        "html" => open_html(ui).await,
         "inbox" | "reader" => {
             wait_for_messages(ui).await;
             select_first(ui).await;
@@ -141,6 +120,58 @@ async fn open_subject(ui: Ui, subject: &str) {
         ui.message.set(Some(message.id));
         TimeoutFuture::new(600).await;
         click(".security-chip[aria-expanded]");
+    }
+}
+
+/// The add-account dialog set to POP3.
+async fn add_pop3(ui: Ui) {
+    ui.adding_account.set(true);
+    TimeoutFuture::new(300).await;
+    click("button[data-protocol=\"pop3\"]");
+}
+
+/// The first Personal message in its HTML view.
+async fn open_html(ui: Ui) {
+    wait_for_messages(ui).await;
+    open_mailbox(ui, "Personal");
+    select_first(ui).await;
+    TimeoutFuture::new(400).await;
+    click("button[data-view=\"html\"]");
+}
+
+/// Opens the compose window with a reply to Mara.
+async fn compose_reply(ui: Ui) {
+    wait_for_messages(ui).await;
+    ui.compose_new();
+    ui.compose.update(|draft| {
+        if let Some(draft) = draft {
+            *draft = ComposeDraft {
+                to: "Mara Lindqvist <mara@larkspur.example>".to_owned(),
+                subject: "Re: Atlas: revised floor plan for the north wing".to_owned(),
+                body_markdown: COMPOSE_TEXT.to_owned(),
+                ..draft.clone()
+            };
+        }
+    });
+}
+
+/// Opens the agenda once the calendars are synced; with `week`, its week view.
+async fn open_calendar(ui: Ui, week: bool) {
+    wait_for_messages(ui).await;
+    for _ in 0..SYNC_POLLS {
+        if ui
+            .calendars
+            .with_untracked(|calendars| !calendars.is_empty())
+        {
+            break;
+        }
+        TimeoutFuture::new(POLL_MILLISECONDS).await;
+        ui.load_calendars().await;
+    }
+    ui.calendar_open.set(true);
+    if week {
+        TimeoutFuture::new(300).await;
+        press("w");
     }
 }
 

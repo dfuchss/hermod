@@ -10,7 +10,8 @@
 //!   local Inbox), `welcome` (no accounts), `outbox` (a message the SMTP
 //!   server refused), the `OpenPGP` states `signed`, `unverified`, `tampered`, `encrypted`,
 //!   `locked` (decrypted on request; the passphrase is `hermod-demo`), or the encrypted draft
-//!   `compose-encrypted` and its `key-changed` dialog. Signed and encrypted demo mail is made
+//!   `compose-encrypted` and its `key-changed` dialog, the agenda `calendar` (or its `week`),
+//!   or the `invitation` card. Signed and encrypted demo mail is made
 //!   with real gpg in a throwaway home (see `demo_pgp`).
 //! - `HERMOD_DEMO_THEME`: `light` (default) or `dark`.
 //! - `HERMOD_DEMO_WINDOW_POSITION`: `x,y` of the window (logical pixels); its size is
@@ -28,6 +29,7 @@ use hermod_engine::{
 };
 use hermod_imap::SpecialUse;
 use mail_builder::MessageBuilder;
+use mail_builder::headers::content_type::ContentType;
 use mail_builder::mime::MimePart;
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -149,10 +151,10 @@ pub(crate) fn setup() -> Result<DemoSetup, Error> {
     let mut config = Config::default();
     let mut dav_server = None;
     if view() != "welcome" {
-        let dav = crate::demo_dav::start()?;
+        let now = unix_now();
+        let dav = crate::demo_dav::start(now)?;
         config.dav.push(dav.account);
         dav_server = Some(dav.server);
-        let now = unix_now();
         for account in demo_accounts() {
             let server = FakeServer::new(CONDSTORE_MOVE_UIDPLUS);
             if account.pop3().is_some() {
@@ -299,6 +301,8 @@ enum Kind {
     Locked,
     /// Signed by the sender, then encrypted to Robin (RFC 3156, 6.1).
     Encrypted,
+    /// An iMIP invitation (RFC 6047) to Robin, with a `text/calendar` part.
+    Invitation,
 }
 
 const HOUR: i64 = 60;
@@ -382,6 +386,18 @@ fn build(mail: &DemoMail, me: (&str, &str), now: i64, gpg: Option<&DemoGpg>) -> 
             .text_body(mail.body)
             .attachment("application/pdf", "Atlas-floor-plan-rev4.pdf", demo_pdf())
             .attachment("image/png", "site-photo-north.png", demo_png()),
+        (Kind::Invitation, _) => builder.body(MimePart::new(
+            "multipart/alternative",
+            vec![
+                MimePart::new("text/plain", mail.body),
+                MimePart::new(
+                    ContentType::new("text/calendar")
+                        .attribute("method", "REQUEST")
+                        .attribute("charset", "utf-8"),
+                    crate::demo_dav::invitation(now, me.1),
+                ),
+            ],
+        )),
         _ => builder.text_body(mail.body),
     };
     builder.write_to_vec().unwrap_or_default()
@@ -462,8 +478,18 @@ macro_rules! mail {
 
 #[expect(clippy::too_many_lines, reason = "a list of demo messages")]
 fn work_mails() -> Vec<DemoMail> {
-    use Kind::{Encrypted, Locked, Plain, Signed, Tampered, WithAttachments};
+    use Kind::{Encrypted, Invitation, Locked, Plain, Signed, Tampered, WithAttachments};
     vec![
+        mail!(
+            "INBOX",
+            ("Amara Okafor", "amara.okafor@larkspur.example.invalid"),
+            "Invitation: Atlas: client presentation",
+            31,
+            false,
+            false,
+            Invitation,
+            "Hi Robin,\n\nthe client would like to see the revised north wing before the board meets. Could you present the floor plan and the daylight study? Ines joins if she can.\n\nAmara"
+        ),
         mail!(
             "INBOX",
             ("Mara Lindqvist", "mara@larkspur.example"),
@@ -931,4 +957,28 @@ fn club_mails() -> Vec<DemoMail> {
             "Dear members,\n\nthe annual fee for 2027 stays at 180 EUR. Please transfer it by 31 January; the details are on the club website.\n\nThank you,\nMalin, treasurer"
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_demo_invitation_is_an_imip_request_to_robin() {
+        let mails = work_mails();
+        let Some(invitation) = mails.iter().find(|mail| mail.kind == Kind::Invitation) else {
+            panic!("the work mail has an invitation");
+        };
+        let raw = build(
+            invitation,
+            ("Robin Vale", "robin@larkspur.example"),
+            0,
+            None,
+        );
+        let parts = hermod_mime::calendar_parts(&raw);
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].method.as_deref(), Some("REQUEST"));
+        assert!(parts[0].text.contains("mailto:robin@larkspur.example\r\n"));
+        assert!(parts[0].text.contains("DTSTART:19700102T150000\r\n"));
+    }
 }

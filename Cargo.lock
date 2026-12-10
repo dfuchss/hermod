@@ -2267,6 +2267,7 @@ dependencies = [
  "hermod-imap",
  "hermod-mime",
  "hermod-protocol",
+ "jiff 1.1.1",
  "keyring-core",
  "mail-builder 2.0.1",
  "tauri",
