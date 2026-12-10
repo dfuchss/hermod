@@ -219,7 +219,7 @@ impl<C: Connector> Engine<C> {
     ) {
         let user = self.user_snapshot();
         let identities = account_identities(account, &user.identities);
-        let recipients = hermod_mime::recipient_addresses(raw);
+        let recipients = hermod_mime::delivery_addresses(raw);
         let Some(identity) = pick_identity(&identities, recipients.iter().map(String::as_str))
         else {
             return;
@@ -416,20 +416,37 @@ fn check_header_fields(identity: &IdentityConfig) -> Result<(), Error> {
     Ok(())
 }
 
-/// The identity whose address is one of `addresses` (case-insensitive), else the default.
+/// The identity whose address is one of `addresses` (case-insensitive), else the one whose
+/// address is one of them without its `+tag` (`me+shop@example.org` came to `me@example.org`),
+/// else the default.
 fn pick_identity<'a>(
     identities: &[Identity],
-    mut addresses: impl Iterator<Item = &'a str>,
+    addresses: impl Iterator<Item = &'a str>,
 ) -> Option<Identity> {
     let addresses: Vec<String> = addresses
-        .by_ref()
         .map(|address| address.trim().to_lowercase())
         .collect();
-    identities
-        .iter()
-        .find(|identity| addresses.contains(&identity.email.trim().to_lowercase()))
+    let untagged: Vec<String> = addresses.iter().map(|address| untagged(address)).collect();
+    let among = |known: &[String]| {
+        identities
+            .iter()
+            .find(|identity| known.contains(&identity.email.trim().to_lowercase()))
+    };
+    among(&addresses)
+        .or_else(|| among(&untagged))
         .or_else(|| identities.iter().find(|identity| identity.default))
         .cloned()
+}
+
+/// `address` without the `+tag` of its local part.
+fn untagged(address: &str) -> String {
+    match address.rsplit_once('@') {
+        Some((local, domain)) => match local.split_once('+') {
+            Some((base, _)) if !base.is_empty() => format!("{base}@{domain}"),
+            _ => address.to_owned(),
+        },
+        None => address.to_owned(),
+    }
 }
 
 /// `body` with `signature` under the `-- ` delimiter: at the end (below the quote), or at the
@@ -473,6 +490,27 @@ mod tests {
         let picked = pick_identity(&identities, to_list.into_iter()).unwrap();
         assert_eq!(picked.email, "me@example.org");
         assert_eq!(pick_identity(&[], to_list.into_iter()), None);
+    }
+
+    #[test]
+    fn a_reply_finds_the_identity_behind_delivery_headers_and_plus_tags() {
+        let identities = [
+            identity("me@example.org", None, true),
+            identity("sales@example.org", None, false),
+        ];
+        let raw = b"From: Bob <bob@example.org>\r\nTo: list@example.org\r\n\
+                    Delivered-To: <sales@example.org>\r\nSubject: Hi\r\n\r\nHi\r\n";
+        let addresses = hermod_mime::delivery_addresses(raw);
+        let picked = pick_identity(&identities, addresses.iter().map(String::as_str)).unwrap();
+        assert_eq!(picked.email, "sales@example.org");
+        let tagged = ["Sales+Offers@Example.org"];
+        let picked = pick_identity(&identities, tagged.into_iter()).unwrap();
+        assert_eq!(picked.email, "sales@example.org");
+        // An exact match wins over a tag.
+        let both = ["me+sales@example.org", "sales@example.org"];
+        let picked = pick_identity(&identities, both.into_iter()).unwrap();
+        assert_eq!(picked.email, "sales@example.org");
+        assert_eq!(untagged("+x@example.org"), "+x@example.org");
     }
 
     #[test]

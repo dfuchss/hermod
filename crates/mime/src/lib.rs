@@ -170,6 +170,30 @@ pub fn recipient_addresses(raw: &[u8]) -> Vec<String> {
     parse(raw).map_or_else(Vec::new, |message| to_and_cc(&message))
 }
 
+/// The addresses `raw` came to: `To` and `Cc`, then those the receiving servers recorded
+/// (`Delivered-To`, `X-Original-To`, `Envelope-To`), which name an own address that was only
+/// in Bcc or behind a list or forward.
+pub fn delivery_addresses(raw: &[u8]) -> Vec<String> {
+    let Some(message) = parse(raw) else {
+        return Vec::new();
+    };
+    let mut addresses = to_and_cc(&message);
+    let headers = message.headers();
+    for name in ["Delivered-To", "X-Original-To", "Envelope-To"] {
+        for header in headers.all(name) {
+            let value = String::from_utf8_lossy(header.raw_value());
+            addresses.extend(
+                value
+                    .split(',')
+                    .map(|part| part.trim().trim_start_matches('<').trim_end_matches('>'))
+                    .filter(|address| address.contains('@'))
+                    .map(str::to_owned),
+            );
+        }
+    }
+    addresses
+}
+
 fn to_and_cc(message: &Message<'_>) -> Vec<String> {
     let headers = message.headers();
     headers
