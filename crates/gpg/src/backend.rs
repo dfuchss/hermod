@@ -40,6 +40,20 @@ pub struct EncryptRequest {
     pub prompt: PassphrasePrompt,
 }
 
+impl EncryptRequest {
+    /// The recipients named in the message, the sender's own key last; each key once (a
+    /// draft is encrypted to the sender only).
+    pub(crate) fn visible_recipients(&self) -> Vec<&Fingerprint> {
+        let mut keys: Vec<&Fingerprint> = Vec::new();
+        for key in self.recipients.iter().chain([&self.encrypt_to_self]) {
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        keys
+    }
+}
+
 /// A decrypted message. Only returned when decryption verifiably succeeded with integrity
 /// protection.
 #[derive(Debug, Clone, PartialEq, Eq)]

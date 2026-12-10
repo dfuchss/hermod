@@ -318,7 +318,7 @@ impl CryptoBackend for GpgBackend {
             "--output",
             "-",
         ]);
-        for recipient in request.recipients.iter().chain([&request.encrypt_to_self]) {
+        for recipient in request.visible_recipients() {
             encrypt.extend(arguments(&["--recipient", recipient.as_str()]));
         }
         for recipient in &request.hidden_recipients {

@@ -189,6 +189,32 @@ pub fn compose_draft(draft: &Draft, message_id: &str) -> Result<Vec<u8>, Compose
     Ok(bytes)
 }
 
+/// A draft of mail that will be encrypted, as kept on disk and in the Drafts mailbox: the
+/// encrypted `body` (a `multipart/encrypted` or S/MIME entity around the bytes of
+/// [`compose_draft`]) under a header that names only the sender, the date and the stable
+/// `message_id`; the subject is `[...]` as in encrypted mail (RFC 9788), and recipients, Bcc
+/// above all, stay inside.
+pub fn compose_sealed_draft(from: &Mailbox, message_id: &str, body: &[u8]) -> Vec<u8> {
+    let outside = Draft {
+        from: Some(from.clone()),
+        ..Draft::default()
+    };
+    let identity = MessageIdentity {
+        message_id: message_id.to_owned(),
+        date: unix_now(),
+    };
+    let mut bytes = Vec::new();
+    message_headers(
+        &outside,
+        from,
+        &identity,
+        crate::protected::OBSCURED_SUBJECT,
+    )
+    .body(MimePart::raw(body))
+    .serialize(&mut bytes);
+    bytes
+}
+
 /// How the text parts of a body are transfer-encoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TextEncoding {

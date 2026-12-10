@@ -931,3 +931,296 @@ fn outer_header(raw: &str, name: &str, value: &str) -> String {
     let end = start + raw[start..].find("\r\n").expect("line end");
     format!("{}{prefix}{value}{}", &raw[..start], &raw[end..])
 }
+
+/// Delivers a message to INBOX for a reply to point at; returns its id.
+async fn original_message(setup: &Setup) -> MessageId {
+    setup.server.deliver(
+        "INBOX",
+        b"From: Bob <bob@example.org>\r\nTo: alice@example.org\r\nSubject: Plans\r\n\
+          Message-ID: <plans@example.org>\r\n\r\nShall we?\r\n",
+    );
+    setup.engine.sync(&account_id()).await.expect("sync");
+    let listed = setup
+        .engine
+        .messages_named(&account_id(), "INBOX", 0, 10)
+        .await
+        .expect("list");
+    MessageId(listed[0].id)
+}
+
+fn full_draft(subject: &str, body: &str, bcc: &str) -> Draft {
+    Draft {
+        to: vec![Mailbox {
+            name: Some("Bob".to_owned()),
+            email: BOB.to_owned(),
+        }],
+        cc: vec![Mailbox {
+            name: None,
+            email: CAROL.to_owned(),
+        }],
+        bcc: vec![Mailbox {
+            name: None,
+            email: bcc.to_owned(),
+        }],
+        subject: subject.to_owned(),
+        body_markdown: body.to_owned(),
+        html_alternative: true,
+        attachments: vec![hermod_mime::OutgoingAttachment {
+            filename: "plan.pdf".to_owned(),
+            mime_type: "application/pdf".to_owned(),
+            data: b"%PDF-1.7 ATTACHED-BYTES".to_vec(),
+        }],
+        in_reply_to: Some("plans@example.org".to_owned()),
+        references: vec!["plans@example.org".to_owned()],
+        ..Draft::default()
+    }
+}
+
+/// A saved draft opens again with everything: recipients, subject, text, attachments, the
+/// protection choice and the message it answers.
+#[tokio::test]
+async fn a_saved_draft_opens_again_with_every_field() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let original = original_message(&setup).await;
+    let draft = full_draft("Re: Plans", "Yes, *Thursday*.\n", "dave@example.net");
+    let options = SendOptions {
+        original: Some((original, hermod_mime::ReplyKind::Reply)),
+        protection: SIGN,
+        draft: None,
+    };
+    let id = setup
+        .engine
+        .save_draft(&account_id(), None, draft.clone(), options)
+        .await
+        .expect("save");
+
+    let saved = setup.engine.draft(id).await.expect("open draft");
+    assert_eq!(
+        saved.draft,
+        Draft {
+            from: None,
+            ..draft
+        }
+    );
+    assert_eq!(
+        saved.options,
+        SendOptions {
+            draft: Some(id),
+            ..options
+        }
+    );
+    let listed = setup.engine.drafts(&account_id()).await.expect("list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].draft, Some(id));
+    assert_eq!(listed[0].subject.as_deref(), Some("Re: Plans"));
+    assert!(listed[0].has_attachments);
+    setup.engine.shutdown().await;
+}
+
+/// The one copy in Drafts is encrypted, and none of `leaks` is on the server or on disk (the
+/// store, its WAL and the blobs).
+fn assert_only_ciphertext(setup: &Setup, leaks: &[&str]) {
+    let uids = setup.server.uids("Drafts");
+    assert_eq!(uids.len(), 1, "one copy, the latest");
+    let copy = String::from_utf8(setup.server.raw("Drafts", uids[0]).expect("copy")).expect("utf8");
+    assert!(copy.contains("multipart/encrypted"), "{copy}");
+    assert!(copy.contains("Subject: [...]"), "{copy}");
+    for leak in leaks {
+        assert!(!copy.contains(leak), "{leak} on the server");
+        assert!(!setup.on_disk(leak), "{leak} on disk");
+    }
+}
+
+/// Saves a plaintext draft with `early`, then its next state encrypted, with `secret` as text
+/// and `hidden` as Bcc; returns the draft and its last state.
+async fn save_plain_then_sealed(
+    setup: &Setup,
+    early: &str,
+    secret: &str,
+    hidden: &str,
+) -> (i64, Draft) {
+    let options = SendOptions {
+        protection: SIGN_AND_ENCRYPT,
+        ..SendOptions::default()
+    };
+    let plain = SendOptions::default();
+    let id = setup
+        .engine
+        .save_draft(&account_id(), None, draft(&[BOB], &[], early), plain)
+        .await
+        .expect("plain save");
+    let sealed = full_draft("SEALED-SUBJECT", &format!("{secret}\n"), hidden);
+    setup
+        .engine
+        .save_draft(&account_id(), Some(id), sealed.clone(), options)
+        .await
+        .expect("encrypted save");
+    (id, sealed)
+}
+
+/// A draft of mail that will be encrypted is encrypted to the sender before it is stored or
+/// appended: its text, subject, recipients and attachments are neither on disk nor on the
+/// server, and opening it decrypts it.
+#[tokio::test]
+async fn an_encrypted_draft_is_kept_only_as_ciphertext_and_opens_decrypted() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup
+        .server
+        .add_special_mailbox("Drafts", SpecialUse::Drafts);
+    setup.engine.sync(&account_id()).await.expect("sync");
+    let early = "EARLY-PLAINTEXT-STATE";
+    let secret = "SEALED-DRAFT-TEXT";
+    let hidden = "hidden.bcc@example.net";
+    let (id, sealed) = save_plain_then_sealed(&setup, early, secret, hidden).await;
+    // The plaintext state saved before encryption was chosen is gone from the blobs.
+    assert!(!setup.on_disk(early));
+
+    setup
+        .engine
+        .sync(&account_id())
+        .await
+        .expect("replay and sync");
+    assert_only_ciphertext(
+        &setup,
+        &[
+            secret,
+            "SEALED-SUBJECT",
+            hidden,
+            BOB,
+            CAROL,
+            "ATTACHED-BYTES",
+            "plan.pdf",
+        ],
+    );
+    let listed = setup.engine.drafts(&account_id()).await.expect("list");
+    assert_eq!(
+        listed.len(),
+        1,
+        "the synced copy is the saved draft: {listed:?}"
+    );
+    assert_eq!(listed[0].subject, None);
+    assert!(listed[0].encrypted);
+
+    let opened = setup.engine.draft(id).await.expect("decrypts");
+    assert_eq!(
+        opened.draft,
+        Draft {
+            from: None,
+            ..sealed
+        }
+    );
+    assert_eq!(opened.options.protection, SIGN_AND_ENCRYPT);
+    assert!(!setup.home.asked_for_passphrase());
+    setup.engine.shutdown().await;
+}
+
+/// Without an own key, a draft that will be encrypted is not saved at all (never as
+/// plaintext).
+#[tokio::test]
+async fn an_encrypted_draft_without_an_own_key_is_not_saved() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let mut other = account();
+    other.id = AccountId::new("other").expect("id");
+    other.sender = Some(Sender {
+        name: None,
+        email: "nokey@example.org".to_owned(),
+    });
+    setup.engine.add_account(other.clone()).await.expect("add");
+    let secret = "UNSAVED-SECRET-TEXT";
+    let options = SendOptions {
+        protection: SIGN_AND_ENCRYPT,
+        ..SendOptions::default()
+    };
+    let saved = setup
+        .engine
+        .save_draft(&other.id, None, draft(&[BOB], &[], secret), options)
+        .await;
+    assert!(saved.is_err());
+    assert!(!setup.on_disk(secret));
+    setup.engine.shutdown().await;
+}
+
+/// A draft another client left in Drafts shows in the list and is taken over when opened.
+#[tokio::test]
+async fn a_draft_from_another_client_is_taken_over() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup
+        .server
+        .add_special_mailbox("Drafts", SpecialUse::Drafts);
+    setup.server.deliver(
+        "Drafts",
+        b"From: alice@example.org\r\nTo: Bob <bob@example.org>\r\nBcc: carol@example.org\r\n\
+          Subject: From the phone\r\nMessage-ID: <phone@example.org>\r\n\r\nHalf written\r\n",
+    );
+    setup.engine.sync(&account_id()).await.expect("sync");
+    let listed = setup.engine.drafts(&account_id()).await.expect("list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].draft, None);
+    let message = MessageId(listed[0].message.expect("server copy"));
+
+    let id = setup.engine.adopt_draft(message).await.expect("adopt");
+    let listed = setup.engine.drafts(&account_id()).await.expect("list");
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].draft, Some(id));
+    let opened = setup.engine.draft(id).await.expect("open");
+    assert_eq!(opened.draft.subject, "From the phone");
+    assert_eq!(opened.draft.bcc[0].email, CAROL);
+
+    // Saving it again replaces the other client's copy.
+    setup
+        .engine
+        .save_draft(&account_id(), Some(id), opened.draft, opened.options)
+        .await
+        .expect("save");
+    setup.engine.sync(&account_id()).await.expect("sync");
+    assert_eq!(setup.server.uids("Drafts").len(), 1);
+    setup.engine.shutdown().await;
+}
+
+/// A reply to encrypted mail quotes its plaintext: its draft is sealed even when the user
+/// turned encryption off, and opening it says what it answers.
+#[tokio::test]
+async fn a_reply_to_encrypted_mail_is_saved_sealed_even_unencrypted() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup
+        .server
+        .add_special_mailbox("Drafts", SpecialUse::Drafts);
+    setup.home.generate(&format!("Bob <{BOB}>"));
+    setup
+        .send(draft(&[ME], &[], "Encrypted question\n"), SIGN_AND_ENCRYPT)
+        .await
+        .expect("send");
+    let sent = setup.last_sent();
+    let shown = setup.receive(sent.as_bytes()).await;
+    let quoted = "QUOTED-FROM-ENCRYPTED-MAIL";
+    let options = SendOptions {
+        original: Some((MessageId(shown.id), hermod_mime::ReplyKind::Reply)),
+        protection: SIGN,
+        draft: None,
+    };
+    let id = setup
+        .engine
+        .save_draft(&account_id(), None, draft(&[BOB], &[], quoted), options)
+        .await
+        .expect("save");
+    setup.engine.sync(&account_id()).await.expect("sync");
+    assert_only_ciphertext(&setup, &[quoted]);
+    let opened = setup.engine.draft(id).await.expect("open");
+    assert!(opened.draft.body_markdown.contains(quoted));
+    assert!(opened.original_encrypted);
+    assert!(
+        !opened.options.protection.encrypt,
+        "the toggle stays the user's"
+    );
+    setup.engine.shutdown().await;
+}

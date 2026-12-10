@@ -3,33 +3,54 @@
 //! queued, saving again queues nothing, and its replay APPENDs the latest state, then deletes
 //! the copy it replaces. A sent or discarded draft queues the deletion of its last copy.
 //!
-//! Drafts of POP3 accounts, and drafts that will be encrypted, stay on this machine: there is
-//! no server to keep them on, or keeping the plaintext there would defeat the encryption.
+//! A draft of mail that will be encrypted is sealed: encrypted to the sender's own key or
+//! certificate of the chosen scheme (no passphrase needed), wrapped like encrypted mail under
+//! a header that names only the sender ([`hermod_mime::compose_sealed_draft`]). Only the
+//! sealed bytes are stored here and appended to Drafts, like Thunderbird's encrypted drafts;
+//! opening it again decrypts it, which may ask for the passphrase. Drafts of POP3 accounts
+//! stay on this machine: there is no server to keep them on.
 
 use crate::actor::ActorContext;
+use crate::config::AccountConfig;
 use crate::connector::Connector;
 use crate::crypto::Protection;
 use crate::engine::{Engine, SendOptions};
 use crate::error::Error;
 use crate::operations::{MailboxRole, Operation, OriginalMark, SAVE_DRAFT, draft_key};
-use hermod_core::AccountId;
+use hermod_core::{AccountId, MessageId};
+use hermod_gpg::{CryptoBackend, EncryptRequest, Fingerprint, PassphrasePrompt};
 use hermod_imap::ImapSession;
 use hermod_mime::{Draft, Mailbox};
+use hermod_protocol::{DraftSummary, OBSCURED_SUBJECT, ProtectionScheme};
 use hermod_store::{Batch, ServerCopy, Store, StoredDraft};
 use serde::{Deserialize, Serialize};
+
+/// How many server copies the Drafts list looks at.
+const SERVER_DRAFTS: usize = 500;
 
 /// What a saved draft keeps beside its composed bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct DraftFields {
     /// Kept across saves, so every copy on the server is the same message.
     message_id: String,
-    /// Bcc addresses (also written into the copy, which only the user's mailbox sees).
+    /// Bcc addresses (also written into the copy, which only the user's mailbox sees); empty
+    /// for a sealed draft, whose Bcc is inside the encryption only.
     bcc: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     original: Option<OriginalMark>,
-    scheme: hermod_protocol::ProtectionScheme,
+    scheme: ProtectionScheme,
     sign: bool,
     encrypt: bool,
+    /// It answers or forwards encrypted mail: sealed even with encryption off.
+    #[serde(default)]
+    original_encrypted: bool,
+}
+
+impl DraftFields {
+    /// The bytes are encrypted to the sender ([`Engine::save_draft`]).
+    fn sealed(&self) -> bool {
+        self.encrypt || self.original_encrypted
+    }
 }
 
 /// A draft as last saved, to open it again.
@@ -41,11 +62,25 @@ pub struct SavedDraft {
     pub options: SendOptions,
     /// Unix seconds of the last save.
     pub saved_at: i64,
+    /// It answers or forwards encrypted mail (its quote and subject came from the plaintext):
+    /// it is kept sealed whatever the toggle says, and sending it unencrypted deserves a
+    /// warning.
+    pub original_encrypted: bool,
+}
+
+/// A draft to store: its bytes and fields, and for one taken over from the server, the copy
+/// there it already is.
+struct NewState {
+    raw: Vec<u8>,
+    fields: DraftFields,
+    adopted: Option<ServerCopy>,
 }
 
 impl<C: Connector> Engine<C> {
     /// Saves a draft of the account: a new one (`id` None, returns its id) or the next state
-    /// of draft `id`. Durable once this returns; the server's Drafts mailbox follows.
+    /// of draft `id`. Durable once this returns; the server's Drafts mailbox follows. With
+    /// encryption chosen, the draft is sealed (encrypted to the sender's own key) or, if that
+    /// fails, not saved at all: its plaintext never reaches the disk or the server.
     pub async fn save_draft(
         &self,
         account: &AccountId,
@@ -54,13 +89,8 @@ impl<C: Connector> Engine<C> {
         options: SendOptions,
     ) -> Result<i64, Error> {
         let config = self.account(account)?;
-        let Some(sender) = &config.sender else {
-            return Err(Error::NotSendingAccount(account.to_string()));
-        };
-        draft.from = Some(Mailbox {
-            name: sender.name.clone(),
-            email: sender.email.clone(),
-        });
+        let sender = sender_mailbox(&config)?;
+        draft.from = Some(sender.clone());
         let message_id = match id {
             Some(id) => self.draft_fields(id).await?.message_id,
             None => new_message_id(&sender.email),
@@ -74,58 +104,235 @@ impl<C: Connector> Engine<C> {
             scheme: options.protection.scheme,
             sign: options.protection.sign,
             encrypt: options.protection.encrypt,
+            original_encrypted: self
+                .is_encrypted(options.original.map(|(message, _)| message))
+                .await,
         };
-        let raw = hermod_mime::compose_draft(&draft, &fields.message_id)?;
-        let on_server = config.pop3().is_none() && !options.protection.encrypt;
-        let saving_account = account.clone();
+        let state = self.draft_state(&config, &draft, fields).await?;
+        self.store_draft(&config, id, state).await
+    }
+
+    /// The bytes and fields to store for `draft`: sealed if it will be encrypted.
+    async fn draft_state(
+        &self,
+        config: &AccountConfig,
+        draft: &Draft,
+        mut fields: DraftFields,
+    ) -> Result<NewState, Error> {
+        let raw = hermod_mime::compose_draft(draft, &fields.message_id)?;
+        // A reply to encrypted mail quotes its plaintext: sealed even with encryption off.
+        let raw = if fields.sealed() {
+            fields.bcc.clear();
+            self.seal(config, fields.scheme, &fields.message_id, &raw)
+                .await?
+        } else {
+            raw
+        };
+        Ok(NewState {
+            raw,
+            fields,
+            adopted: None,
+        })
+    }
+
+    /// Whether `message` is encrypted mail; unreadable counts as encrypted, to be safe.
+    async fn is_encrypted(&self, message: Option<MessageId>) -> bool {
+        let Some(message) = message else {
+            return false;
+        };
+        match self.raw_message(message).await {
+            Ok(raw) => hermod_mime::security_structure(&raw).wrapped.is_some(),
+            Err(_) => true,
+        }
+    }
+
+    /// `raw` encrypted to the sender's own key or certificate of `scheme`, as a message.
+    async fn seal(
+        &self,
+        config: &AccountConfig,
+        scheme: ProtectionScheme,
+        message_id: &str,
+        raw: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        let sender = sender_mailbox(config)?;
+        let backend = self.scheme_backend(scheme, Some(config))?;
+        let own = Fingerprint::parse(&self.own_key(config, scheme).await?.fingerprint)?;
+        let request = EncryptRequest {
+            recipients: vec![own.clone()],
+            hidden_recipients: Vec::new(),
+            encrypt_to_self: own,
+            signer: None,
+            // Encrypting to a public key needs no passphrase.
+            prompt: PassphrasePrompt::Never,
+        };
+        let ciphertext = backend.encrypt(raw, &request).await?;
+        let body = match scheme {
+            ProtectionScheme::OpenPgp => hermod_mime::encrypted_body(&ciphertext),
+            ProtectionScheme::Smime => hermod_mime::smime_enveloped_body(&ciphertext),
+        };
+        Ok(hermod_mime::compose_sealed_draft(
+            &sender, message_id, &body,
+        ))
+    }
+
+    /// Stores the next state of draft `id` (or a new draft) and queues its copy on the server.
+    async fn store_draft(
+        &self,
+        config: &AccountConfig,
+        id: Option<i64>,
+        state: NewState,
+    ) -> Result<i64, Error> {
+        let on_server = config.pop3().is_none() && state.adopted.is_none();
+        let sealed = state.fields.sealed();
+        let account = config.id.clone();
         let saved = self
             .store
             .try_run(move |store| {
-                let blob = store.write_durable_blob(&raw)?;
-                let fields = serde_json::to_string(&fields)?;
-                store.durably(|store| {
-                    let saved = store.put_draft(&saving_account, id, &blob, &fields)?;
+                let blob = store.write_durable_blob(&state.raw)?;
+                let fields = serde_json::to_string(&state.fields)?;
+                let saved = store.durably(|store| {
+                    let saved = store.put_draft(&account, id, &blob, &fields)?;
+                    if let Some(copy) = state.adopted {
+                        store.record_draft_copy(saved.id, saved.revision, Some(copy))?;
+                    }
                     let queued = store.latest_operation_of(&draft_key(saved.id), SAVE_DRAFT)?;
                     if on_server && queued.is_none() {
                         let batch = store.new_batch()?;
-                        Operation::SaveDraft { draft: saved.id }.enqueue(
-                            store,
-                            &saving_account,
-                            batch,
-                            0,
-                        )?;
+                        Operation::SaveDraft { draft: saved.id }
+                            .enqueue(store, &account, batch, 0)?;
                     }
                     Ok::<_, Error>(saved.id)
-                })
+                })?;
+                // A plaintext state saved before encryption was chosen goes at once.
+                if sealed {
+                    store.gc_blobs()?;
+                }
+                Ok::<_, Error>(saved)
             })
             .await?;
         if on_server {
-            self.replay_soon(account).await?;
+            self.replay_soon(&config.id).await?;
         }
         Ok(saved)
     }
 
-    /// The account's drafts, last saved first.
-    pub async fn drafts(&self, account: &AccountId) -> Result<Vec<SavedDraft>, Error> {
+    /// The Drafts mailbox of the account: its saved drafts, last saved first, then the copies
+    /// on the server that none of them owns (saved by another client). Nothing is decrypted:
+    /// a sealed draft shows no subject or recipients.
+    pub async fn drafts(&self, account: &AccountId) -> Result<Vec<DraftSummary>, Error> {
         let account = account.clone();
         self.store
             .try_run(move |store| {
-                store
-                    .drafts(&account)?
-                    .into_iter()
-                    .map(|stored| saved_draft(store, stored))
-                    .collect()
+                let mut owned = Vec::new();
+                let mut summaries = Vec::new();
+                for stored in store.drafts(&account)? {
+                    let fields: DraftFields = serde_json::from_str(&stored.fields)?;
+                    let raw = store.draft_raw(stored.id)?;
+                    owned.push(fields.message_id.clone());
+                    summaries.push(saved_summary(&stored, &fields, &raw));
+                }
+                if let Some(mailbox) = MailboxRole::Drafts.find(store, &account)? {
+                    let copies = store.list_messages(mailbox.id, 0, SERVER_DRAFTS)?;
+                    summaries.extend(
+                        copies
+                            .into_iter()
+                            .filter(|copy| {
+                                copy.envelope
+                                    .message_id
+                                    .as_ref()
+                                    .is_none_or(|id| !owned.contains(id))
+                            })
+                            .map(|copy| server_summary(&copy)),
+                    );
+                }
+                Ok(summaries)
             })
             .await
     }
 
+    /// The saved draft `id`, decrypted if it is sealed (gpg or gpgsm may ask for the
+    /// passphrase: the user is opening it).
     pub async fn draft(&self, id: i64) -> Result<SavedDraft, Error> {
-        self.store
-            .try_run(move |store| {
-                let stored = store.draft(id)?;
-                saved_draft(store, stored)
-            })
-            .await
+        let (stored, raw) = self
+            .store
+            .run(move |store| Ok((store.draft(id)?, store.draft_raw(id)?)))
+            .await?;
+        let fields: DraftFields = serde_json::from_str(&stored.fields)?;
+        let raw = if fields.sealed() {
+            let config = self.account(&stored.account)?;
+            self.unseal(&config, &raw).await?
+        } else {
+            raw
+        };
+        Ok(saved_draft(stored, &fields, &raw))
+    }
+
+    /// The content of a sealed draft (or of an encrypted copy on the server).
+    async fn unseal(&self, config: &AccountConfig, raw: &[u8]) -> Result<Vec<u8>, Error> {
+        let Some(wrapped) = hermod_mime::security_structure(raw).wrapped else {
+            return Ok(raw.to_vec());
+        };
+        let backend = self.scheme_backend(wrapped.kind.scheme(), Some(config))?;
+        let decrypted = backend
+            .decrypt(&wrapped.data, PassphrasePrompt::Allow)
+            .await?;
+        Ok(decrypted.plaintext)
+    }
+
+    /// Takes over a copy in the Drafts mailbox that no saved draft owns (left there by another
+    /// client) as a saved draft with the same bytes: an encrypted copy counts as sealed. The
+    /// copy stays until the draft is saved again, sent or discarded, which replace or delete
+    /// it. Returns the saved draft.
+    pub async fn adopt_draft(&self, message: MessageId) -> Result<i64, Error> {
+        let raw = self.raw_message(message).await?;
+        let state = self
+            .store
+            .run(move |store| store.message_state(message))
+            .await?;
+        let config = self.account(&state.location.account)?;
+        let account = config.id.clone();
+        let drafts = self
+            .store
+            .try_run(move |store| MailboxRole::Drafts.find(store, &account))
+            .await?;
+        if drafts.is_none_or(|drafts| drafts.id != state.location.mailbox) {
+            return Err(Error::NotADraft(message));
+        }
+        let scheme = hermod_mime::security_structure(&raw)
+            .wrapped
+            .map(|wrapped| wrapped.kind.scheme());
+        let message_id = match hermod_mime::envelope_of(&raw).message_id {
+            Some(message_id) => message_id,
+            None => new_message_id(&sender_mailbox(&config)?.email),
+        };
+        let bcc = match scheme {
+            Some(_) => Vec::new(),
+            None => hermod_mime::draft_of_sent(&raw, &[])
+                .bcc
+                .into_iter()
+                .map(|bcc| bcc.email)
+                .collect(),
+        };
+        let fields = DraftFields {
+            message_id,
+            bcc,
+            original: None,
+            scheme: scheme.unwrap_or_default(),
+            sign: false,
+            encrypt: scheme.is_some(),
+            original_encrypted: false,
+        };
+        let adopted = ServerCopy {
+            mailbox: state.location.mailbox,
+            uid: state.location.uid,
+            uid_validity: state.uid_validity,
+        };
+        let new_state = NewState {
+            raw,
+            fields,
+            adopted: Some(adopted),
+        };
+        self.store_draft(&config, None, new_state).await
     }
 
     /// Deletes a draft here and (once online) its copy on the server.
@@ -150,6 +357,18 @@ impl<C: Connector> Engine<C> {
     }
 }
 
+/// The sender of the account's mail.
+fn sender_mailbox(config: &AccountConfig) -> Result<Mailbox, Error> {
+    let sender = config
+        .sender
+        .as_ref()
+        .ok_or_else(|| Error::NotSendingAccount(config.id.to_string()))?;
+    Ok(Mailbox {
+        name: sender.name.clone(),
+        email: sender.email.clone(),
+    })
+}
+
 /// A Message-ID for a new draft: unique enough by time and process, in the sender's domain.
 fn new_message_id(sender: &str) -> String {
     let domain = sender
@@ -161,17 +380,16 @@ fn new_message_id(sender: &str) -> String {
     format!("draft.{nanos}.{}@{domain}", std::process::id())
 }
 
-fn saved_draft(store: &Store, stored: StoredDraft) -> Result<SavedDraft, Error> {
-    let fields: DraftFields = serde_json::from_str(&stored.fields)?;
-    let raw = store.draft_raw(stored.id)?;
-    let draft = hermod_mime::draft_of_sent(&raw, &fields.bcc);
-    Ok(SavedDraft {
+/// `raw` is the content: decrypted if the draft is sealed.
+fn saved_draft(stored: StoredDraft, fields: &DraftFields, raw: &[u8]) -> SavedDraft {
+    SavedDraft {
         id: stored.id,
         account: stored.account,
-        draft,
+        draft: hermod_mime::draft_of_sent(raw, &fields.bcc),
         options: SendOptions {
             original: fields
                 .original
+                .as_ref()
                 .map(|original| (original.message, original.kind())),
             protection: Protection {
                 scheme: fields.scheme,
@@ -181,7 +399,42 @@ fn saved_draft(store: &Store, stored: StoredDraft) -> Result<SavedDraft, Error> 
             draft: Some(stored.id),
         },
         saved_at: stored.updated_at,
-    })
+        original_encrypted: fields.original_encrypted,
+    }
+}
+
+/// A saved draft in the list; a sealed one is not opened for it.
+fn saved_summary(stored: &StoredDraft, fields: &DraftFields, raw: &[u8]) -> DraftSummary {
+    let mut summary = DraftSummary {
+        draft: Some(stored.id),
+        message: None,
+        subject: None,
+        to: String::new(),
+        date: stored.updated_at,
+        encrypted: fields.sealed(),
+        has_attachments: false,
+    };
+    if !fields.sealed() {
+        let draft = hermod_mime::draft_of_sent(raw, &fields.bcc);
+        summary.subject = Some(draft.subject);
+        summary.to = hermod_mime::format_mailboxes(&draft.to);
+        summary.has_attachments = !draft.attachments.is_empty();
+    }
+    summary
+}
+
+/// A copy in the Drafts mailbox that no saved draft owns.
+fn server_summary(copy: &hermod_store::MessageSummary) -> DraftSummary {
+    let encrypted = copy.envelope.subject.as_deref() == Some(OBSCURED_SUBJECT);
+    DraftSummary {
+        draft: None,
+        message: Some(copy.id.0),
+        subject: copy.envelope.subject.clone().filter(|_| !encrypted),
+        to: copy.envelope.to.clone().unwrap_or_default(),
+        date: copy.envelope.date.unwrap_or(copy.internal_date),
+        encrypted,
+        has_attachments: copy.has_attachments,
+    }
 }
 
 /// Removes a draft that was sent or discarded (inside a transaction): its queued save goes,

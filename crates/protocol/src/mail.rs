@@ -230,6 +230,43 @@ pub struct ComposeDraft {
     pub encrypt: bool,
 }
 
+/// What a compose window opens with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
+pub enum ComposeOpen {
+    /// A new message, reply or forward with these fields.
+    New(Box<ComposeDraft>),
+    /// A draft saved on this computer ([`DraftSummary::draft`]).
+    Saved(i64),
+    /// A draft another client left in the Drafts mailbox ([`DraftSummary::message`]): it is
+    /// taken over as a saved draft.
+    OnServer(i64),
+}
+
+/// The state of a compose window's draft after a save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftSaved {
+    pub draft: i64,
+    /// Unix seconds.
+    pub saved_at: i64,
+}
+
+/// One entry of the Drafts mailbox: a draft saved on this computer (`draft`), or a copy on
+/// the server that no saved draft owns, e.g. one from another client (`message`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftSummary {
+    pub draft: Option<i64>,
+    pub message: Option<i64>,
+    /// None while it is encrypted: shown once it is opened.
+    pub subject: Option<String>,
+    /// The To addresses as typed (`Name <address>, ...`); empty if encrypted or unset.
+    pub to: String,
+    /// When it was last saved, Unix seconds.
+    pub date: i64,
+    pub encrypted: bool,
+    pub has_attachments: bool,
+}
+
 /// A request to write a message with some fields filled in, e.g. from a `mailto:` link. Address
 /// fields are lists as typed, like those of [`ComposeDraft`]; the sending account is chosen by
 /// the UI.

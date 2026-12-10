@@ -34,8 +34,8 @@ pub use autocrypt::{
 };
 pub use compose::{
     ComposeError, ComposedMessage, Draft, Mailbox, MessageIdentity, OuterHeaders,
-    OutgoingAttachment, body_part, compose, compose_copy, compose_draft, compose_with_body,
-    plain_body,
+    OutgoingAttachment, body_part, compose, compose_copy, compose_draft, compose_sealed_draft,
+    compose_with_body, plain_body,
 };
 pub use imip::{CalendarPart, calendar_parts, compose_with_calendar};
 pub use links::route_links;

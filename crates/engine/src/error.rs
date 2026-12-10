@@ -65,6 +65,8 @@ pub enum Error {
     MovedOutOfReach(String),
     #[error("account {0} has no Drafts mailbox to keep drafts in")]
     NoDraftsMailbox(String),
+    #[error("message {0} is not in a Drafts mailbox")]
+    NotADraft(MessageId),
     #[error("too late to undo: the change is already on its way to the server")]
     TooLateToUndo,
     #[error("account {account} has no {role} mailbox")]

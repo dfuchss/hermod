@@ -449,3 +449,51 @@ fn drafts_need_no_recipients_and_read_back() {
         Err(ComposeError::MissingSender)
     ));
 }
+
+/// A saved draft keeps every field, Bcc with names too, without the envelope's help.
+#[test]
+fn a_saved_draft_reads_back_with_every_field() {
+    let full = Draft {
+        to: vec![mailbox(Some("Bob"), "bob@example.com")],
+        cc: vec![mailbox(None, "carol@example.com")],
+        bcc: vec![mailbox(Some("Dave D."), "dave@example.net")],
+        subject: "Grüße".to_owned(),
+        body_markdown: "Hello *Bob*\n".to_owned(),
+        html_alternative: true,
+        attachments: vec![OutgoingAttachment {
+            filename: "plan.pdf".to_owned(),
+            mime_type: "application/pdf".to_owned(),
+            data: vec![1, 2, 3, 0, 255],
+        }],
+        in_reply_to: Some("q@example.org".to_owned()),
+        references: vec!["p@example.org".to_owned(), "q@example.org".to_owned()],
+        ..draft()
+    };
+    let raw = hermod_mime::compose_draft(&full, "d2@example.org").unwrap();
+
+    assert_eq!(
+        hermod_mime::draft_of_sent(&raw, &["dave@example.net".to_owned()]),
+        Draft { from: None, ..full }
+    );
+}
+
+/// The header of a sealed draft names only the sender: recipients and subject stay inside.
+#[test]
+fn a_sealed_draft_shows_nothing_but_its_sender() {
+    let raw = hermod_mime::compose_sealed_draft(
+        &mailbox(Some("Ada Lovelace"), "ada@example.org"),
+        "d3@example.org",
+        b"Content-Type: text/plain\r\n\r\nciphertext\r\n",
+    );
+    let message = text(&raw);
+    assert!(
+        message.contains("Message-ID: <d3@example.org>"),
+        "{message}"
+    );
+    assert!(message.contains("Subject: [...]"), "{message}");
+    assert!(message.contains("ada@example.org"), "{message}");
+    for hidden in ["To:", "Cc:", "Bcc:", "In-Reply-To:", "References:"] {
+        assert!(!message.contains(hidden), "{hidden} in {message}");
+    }
+    assert!(message.ends_with("ciphertext\r\n"), "{message}");
+}

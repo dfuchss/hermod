@@ -440,7 +440,7 @@ impl CryptoBackend for GpgsmBackend {
             return Err(GpgError::NoRecipients);
         }
         let mut encrypt = arguments(&["--encrypt", "--output", "-"]);
-        for recipient in request.recipients.iter().chain([&request.encrypt_to_self]) {
+        for recipient in request.visible_recipients() {
             encrypt.extend(arguments(&["--recipient", recipient.as_str()]));
         }
         // Encrypting needs no passphrase; without pinentry, gpg-agent cannot ask the user to

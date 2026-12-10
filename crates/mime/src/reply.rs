@@ -86,7 +86,8 @@ pub fn forward_decrypted(raw: &[u8], content: &[u8]) -> Draft {
 }
 
 /// The draft a composed outgoing message was built from, to edit it again (e.g. after the SMTP
-/// server refused it): recipients (Bcc from the envelope `recipients` not in To or Cc),
+/// server refused it) or a saved draft: recipients (Bcc from a `Bcc` header and the envelope
+/// `recipients` not in To or Cc),
 /// subject, the Markdown source (the `text/plain` part), the HTML choice, attachments and the
 /// thread headers. Garbage in gives an empty draft out.
 pub fn draft_of_sent(raw: &[u8], recipients: &[String]) -> Draft {
@@ -95,18 +96,21 @@ pub fn draft_of_sent(raw: &[u8], recipients: &[String]) -> Draft {
     };
     let to = mailboxes(message.to());
     let cc = mailboxes(message.cc());
-    let bcc = recipients
-        .iter()
-        .filter(|recipient| {
-            !to.iter()
-                .chain(&cc)
-                .any(|listed| listed.email.eq_ignore_ascii_case(recipient))
-        })
-        .map(|recipient| Mailbox {
-            name: None,
-            email: recipient.clone(),
-        })
-        .collect();
+    // A saved draft writes its Bcc header; a sent copy has only the envelope's recipients.
+    let mut bcc = mailboxes(message.bcc());
+    for recipient in recipients {
+        let listed = to
+            .iter()
+            .chain(&cc)
+            .chain(&bcc)
+            .any(|listed| listed.email.eq_ignore_ascii_case(recipient));
+        if !listed {
+            bcc.push(Mailbox {
+                name: None,
+                email: recipient.clone(),
+            });
+        }
+    }
     let body_markdown = message
         .text_body()
         .next()
