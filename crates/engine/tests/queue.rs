@@ -741,3 +741,61 @@ async fn archive_and_junk_find_localized_and_prefixed_names() {
     assert_eq!(server.uids("INBOX.Junk E-mail").len(), 1);
     engine.shutdown().await;
 }
+
+/// Every message id in INBOX, up to 1000.
+async fn all_in_inbox(engine: &Engine<FakeConnector>) -> Vec<MessageId> {
+    engine
+        .messages_named(&account_id(), "INBOX", 0, 1000)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|message| MessageId(message.id))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_held_bulk_action_of_several_replay_groups_survives_a_restart_and_undoes_whole() {
+    let subjects: Vec<String> = (0..600).map(|n| format!("m{n}")).collect();
+    let subjects: Vec<&str> = subjects.iter().map(String::as_str).collect();
+    let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &subjects, Duration::from_hours(1)).await;
+    let action = setup
+        .engine
+        .archive_messages(&all_in_inbox(&setup.engine).await)
+        .await
+        .unwrap();
+    setup.engine.shutdown().await;
+    drop(setup.engine);
+
+    // After a restart the batch is still held (its hold is stored), so it still undoes whole.
+    let settings = EngineSettings {
+        undo_window: Duration::from_hours(1),
+        ..EngineSettings::default()
+    };
+    let engine = open(setup.directory.path(), &setup.server, settings);
+    assert_eq!(engine.pending_operations(&account_id()).await.unwrap(), 600);
+    engine.undo(action).await.unwrap();
+    assert_eq!(all_in_inbox(&engine).await.len(), 600);
+
+    // Held across a restart and due meanwhile: replayed then, in groups of at most 500.
+    let short = Duration::from_millis(100);
+    engine.shutdown().await;
+    drop(engine);
+    let settings = EngineSettings {
+        undo_window: short,
+        ..EngineSettings::default()
+    };
+    let engine = open(setup.directory.path(), &setup.server, settings);
+    let held = engine
+        .archive_messages(&all_in_inbox(&engine).await)
+        .await
+        .unwrap();
+    engine.shutdown().await;
+    drop(engine);
+    tokio::time::sleep(short * 2).await;
+    let engine = open(setup.directory.path(), &setup.server, settings);
+    engine.sync(&account_id()).await.unwrap();
+    assert_eq!(setup.server.uids("Archive").len(), 600);
+    assert_eq!(engine.pending_operations(&account_id()).await.unwrap(), 0);
+    assert!(matches!(engine.undo(held).await, Err(Error::TooLateToUndo)));
+    engine.shutdown().await;
+}
