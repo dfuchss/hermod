@@ -78,7 +78,8 @@ impl Suggester {
 
     fn key(self, event: &KeyboardEvent) {
         let count = self.suggestions.with_untracked(Vec::len);
-        if count == 0 {
+        // Enter also confirms what an input method composes; that is not a choice here.
+        if count == 0 || event.is_composing() {
             return;
         }
         match event.key().as_str() {
@@ -264,7 +265,19 @@ fn complete(text: &str, chosen: &RecipientSuggestion) -> String {
 
 /// `Name <address>`, the name quoted when it holds characters with a meaning in addresses.
 fn mailbox(suggestion: &RecipientSuggestion) -> String {
-    match suggestion.name.as_deref().map(str::trim) {
+    // Line breaks or other control characters (from a vCard or a header) become spaces.
+    let name = suggestion.name.as_deref().map(|name| {
+        name.chars()
+            .map(|character| {
+                if character.is_control() {
+                    ' '
+                } else {
+                    character
+                }
+            })
+            .collect::<String>()
+    });
+    match name.as_deref().map(str::trim) {
         Some(name) if !name.is_empty() => {
             let special = name
                 .chars()
@@ -324,6 +337,21 @@ mod tests {
         // What `mailbox` writes is read back as one entry.
         let quoted = mailbox(&suggestion(Some("O\"Brien, Pat"), "pat@example.invalid"));
         assert_eq!(current_entry(&format!("{quoted}, ")), "");
+    }
+
+    #[test]
+    fn control_characters_in_names_become_spaces() {
+        assert_eq!(
+            mailbox(&suggestion(
+                Some("Eve\r\nBcc: x@example.invalid"),
+                "eve@example.invalid"
+            )),
+            "\"Eve  Bcc: x@example.invalid\" <eve@example.invalid>"
+        );
+        assert_eq!(
+            mailbox(&suggestion(Some("Ann\tLee"), "ann@example.invalid")),
+            "Ann Lee <ann@example.invalid>"
+        );
     }
 
     #[test]
