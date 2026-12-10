@@ -111,7 +111,8 @@ impl StoreHandle {
     }
 
     /// Runs a read-only `task` on a free reader (waiting for one if all are busy), never
-    /// behind the writer. It sees what was committed before it starts.
+    /// behind the writer. All its queries see one snapshot (one read transaction): what was
+    /// committed before its first query, nothing the writer commits meanwhile.
     pub(crate) async fn read<Output: Send + 'static>(
         &self,
         task: impl FnOnce(&Store) -> Result<Output, hermod_store::Error> + Send + 'static,
@@ -140,7 +141,7 @@ impl StoreHandle {
                 Some(guard) => guard?,
                 None => readers[first % count].lock().map_err(|_| poisoned())?,
             };
-            task(&guard)
+            guard.atomically(task)
         })
         .await
         .map_err(|error| Error::StoreTask(error.to_string()))?
@@ -191,5 +192,48 @@ mod tests {
             reading.elapsed()
         );
         long_write.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_read_sees_one_snapshot_while_the_writer_commits() {
+        let data_dir = tempfile::TempDir::new().unwrap();
+        let store = StoreHandle::open(data_dir.path(), &[]).unwrap();
+        let account = hermod_core::AccountId::new("private").unwrap();
+        let stored = account.clone();
+        store
+            .run(move |store| store.upsert_account(&stored))
+            .await
+            .unwrap();
+        let (first_read, read_once) = std::sync::mpsc::channel();
+        let (committed, wait_for_commit) = std::sync::mpsc::channel::<()>();
+        let reader = store.clone();
+        let read_account = account.clone();
+        let reading = tokio::spawn(async move {
+            reader
+                .read(move |store| {
+                    let before = store.mailboxes(&read_account)?.len();
+                    let _ = first_read.send(());
+                    let _ = wait_for_commit.recv_timeout(Duration::from_secs(5));
+                    Ok((before, store.mailboxes(&read_account)?.len()))
+                })
+                .await
+        });
+        tokio::task::spawn_blocking(move || read_once.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let written = account.clone();
+        store
+            .run(move |store| store.upsert_mailbox(&written, "INBOX", None).map(drop))
+            .await
+            .unwrap();
+        committed.send(()).unwrap();
+        // Both queries of the read see the store as it was when it began.
+        assert_eq!(reading.await.unwrap().unwrap(), (0, 0));
+        let after = store
+            .read(move |store| store.mailboxes(&account))
+            .await
+            .unwrap();
+        assert_eq!(after.len(), 1);
     }
 }
