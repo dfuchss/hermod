@@ -364,7 +364,7 @@ async fn a_folder_with_new_mail_on_the_server_is_not_deleted_and_its_mail_comes_
     // The message moved to Trash for the delete is moved back.
     setup.sync().await;
     assert_eq!(setup.server.uids("Lists").len(), 2);
-    assert!(setup.server.uids("Trash").is_empty());
+    assert_eq!(setup.server.uids("Trash"), []);
     assert_eq!(setup.message("Lists", "keep").await, message);
     setup.message("Lists", "late").await;
     assert_eq!(setup.pending().await, 0);
