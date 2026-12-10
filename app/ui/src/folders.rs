@@ -76,7 +76,7 @@ impl FolderActions {
     }
 
     /// Opens `menu` unless one is open: the backdrop catches every pointer while it is, so a
-    /// second request is the `contextmenu` event the browser fires after the ContextMenu key
+    /// second request is the `contextmenu` event the browser fires after the context menu key
     /// (or Shift+F10) already opened it from the keyboard.
     fn show(self, menu: Menu, opener: Option<HtmlElement>) {
         if self.menu.with_untracked(Option::is_some) {
