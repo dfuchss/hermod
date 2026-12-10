@@ -1,0 +1,58 @@
+[package]
+name = "hermod-testkit"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description.workspace = true
+publish = false
+
+[features]
+# Integration tests against real servers in Docker containers (Dovecot and Postfix through
+# docker-mailserver, Nextcloud, Radicale). Off by default: they need Docker. Run them with
+# scripts/integration.sh, or `cargo test -p hermod-testkit --features it -- --ignored`.
+it = [
+    "dep:testcontainers",
+    "dep:rcgen",
+    "hermod-imap/test-roots",
+    "hermod-pop/test-roots",
+    "hermod-smtp/test-roots",
+    "hermod-core/test-roots",
+    "dep:hermod-core",
+    "dep:hermod-engine",
+    "dep:hermod-gpg",
+    "dep:jiff",
+    "dep:tempfile",
+    "dep:tokio",
+    "dep:tokio-rustls",
+]
+
+[dependencies]
+hermod-core = { workspace = true, optional = true }
+hermod-engine = { workspace = true, optional = true }
+hermod-gpg = { workspace = true, optional = true }
+hermod-imap = { workspace = true, optional = true }
+hermod-pop = { workspace = true, optional = true }
+hermod-smtp = { workspace = true, optional = true }
+jiff = { workspace = true, optional = true }
+rcgen = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+testcontainers = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "sync", "time", "net", "io-util"] }
+tokio-rustls = { workspace = true, optional = true }
+
+[dev-dependencies]
+hermod-core.workspace = true
+hermod-dav.workspace = true
+hermod-engine = { workspace = true, features = ["fake"] }
+hermod-gpg.workspace = true
+hermod-mime.workspace = true
+hermod-protocol.workspace = true
+rusqlite.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true

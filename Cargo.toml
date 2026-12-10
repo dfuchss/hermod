@@ -12,6 +12,7 @@ members = [
     "crates/engine",
     "crates/gpg",
     "crates/cli",
+    "crates/testkit",
     "app/src-tauri",
     "app/ui",
 ]
@@ -28,6 +29,7 @@ default-members = [
     "crates/engine",
     "crates/gpg",
     "crates/cli",
+    "crates/testkit",
     "app/src-tauri",
 ]
 
@@ -95,6 +97,10 @@ roxmltree = "0.21"
 ammonia = "4"
 mime = "0.3"
 proptest = "1"
+# Real servers in Docker for hermod-testkit; no TLS provider of its own (the Docker socket is
+# local), so rustls keeps aws-lc-rs as its only one.
+testcontainers = { version = "0.28", default-features = false }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 jiff = { version = "1", default-features = false, features = ["std"] }
 toml = "1"
 dirs = "7"

@@ -1,0 +1,87 @@
+//! A throwaway certificate authority and a server certificate for `localhost` signed by it.
+//! The servers in the containers present the certificate; Hermod's TLS clients trust the CA
+//! through the test-only `hermod_core::test_roots`, so the certificate check stays on.
+
+use rcgen::{
+    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose,
+};
+use std::sync::LazyLock;
+
+/// The host name the tests connect to; the certificate names it (and the loopback addresses).
+pub const HOST: &str = "localhost";
+
+/// The PEM files a server needs.
+pub struct ServerCertificate {
+    /// The server certificate followed by the CA certificate.
+    pub chain_pem: String,
+    pub key_pem: String,
+}
+
+struct TestCa {
+    der: Vec<u8>,
+    server: ServerCertificate,
+}
+
+static CA: LazyLock<TestCa> = LazyLock::new(generate);
+
+/// Trusts the test CA in this process; returns the server certificate it signed.
+pub fn server_certificate() -> &'static ServerCertificate {
+    hermod_core::test_roots::trust(CA.der.clone());
+    &CA.server
+}
+
+/// Valid from yesterday for 30 days: Apple's verifier refuses server certificates valid for
+/// longer than 825 days, and clocks of the containers may lag a little.
+fn validity(params: &mut CertificateParams) {
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let from = today.yesterday().expect("a date before today");
+    let until = today
+        .checked_add(jiff::Span::new().days(30))
+        .expect("a date in 30 days");
+    params.not_before = rcgen::date_time_ymd(
+        i32::from(from.year()),
+        u8::try_from(from.month()).expect("month"),
+        u8::try_from(from.day()).expect("day"),
+    );
+    params.not_after = rcgen::date_time_ymd(
+        i32::from(until.year()),
+        u8::try_from(until.month()).expect("month"),
+        u8::try_from(until.day()).expect("day"),
+    );
+}
+
+fn generate() -> TestCa {
+    let ca_key = KeyPair::generate().expect("CA key");
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("CA parameters");
+    ca_params
+        .distinguished_name
+        .push(DnType::CommonName, "Hermod testkit CA");
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    validity(&mut ca_params);
+    let ca_certificate = ca_params.self_signed(&ca_key).expect("CA certificate");
+    let issuer = Issuer::new(ca_params, ca_key);
+
+    let server_key = KeyPair::generate().expect("server key");
+    let names = vec![HOST.to_owned(), "127.0.0.1".to_owned(), "::1".to_owned()];
+    let mut server_params = CertificateParams::new(names).expect("server parameters");
+    server_params
+        .distinguished_name
+        .push(DnType::CommonName, HOST);
+    server_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    server_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    validity(&mut server_params);
+    let server_certificate = server_params
+        .signed_by(&server_key, &issuer)
+        .expect("server certificate");
+    TestCa {
+        der: ca_certificate.der().to_vec(),
+        server: ServerCertificate {
+            chain_pem: format!("{}{}", server_certificate.pem(), ca_certificate.pem()),
+            key_pem: server_key.serialize_pem(),
+        },
+    }
+}
