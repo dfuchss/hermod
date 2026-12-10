@@ -109,6 +109,11 @@ async fn a_png_is_fetched_with_a_generic_user_agent_and_no_referer_or_cookie() {
         assert!(!headers.contains_key(http::header::REFERER), "{path}");
         assert!(!headers.contains_key(http::header::COOKIE), "{path}");
         assert!(!headers.contains_key(http::header::AUTHORIZATION), "{path}");
+        // Nothing compressed is asked for (and nothing is decompressed).
+        assert!(
+            !headers.contains_key(http::header::ACCEPT_ENCODING),
+            "{path}"
+        );
     }
 }
 
@@ -129,6 +134,16 @@ async fn this_machine_and_private_networks_are_refused_before_connecting() {
         "http://[fe80::1]/pixel.png".to_owned(),
         "http://[fd00::1]/pixel.png".to_owned(),
         "http://0.0.0.0/pixel.png".to_owned(),
+        // Other spellings of this machine, normalised by the URL parser before the check.
+        format!("http://0x7f.1:{port}/pixel.png"),
+        format!("http://0177.0.0.1:{port}/pixel.png"),
+        format!("http://127.1:{port}/pixel.png"),
+        format!("http://0x7f000001:{port}/pixel.png"),
+        format!("http://[::]:{port}/pixel.png"),
+        format!("http://[::127.0.0.1]:{port}/pixel.png"),
+        format!("http://[::ffff:7f00:1]:{port}/pixel.png"),
+        format!("http://[64:ff9b::7f00:1]:{port}/pixel.png"),
+        format!("http://[2002:7f00:1::]:{port}/pixel.png"),
     ];
     for (url, result) in refused.iter().zip(fetch(Policy::new(true), &refused).await) {
         assert!(
@@ -136,6 +151,12 @@ async fn this_machine_and_private_networks_are_refused_before_connecting() {
             "{url}: {result:?}"
         );
     }
+    // An IPv6 zone id is no valid URL host at all.
+    let zoned = [format!("http://[fe80::1%25lo0]:{port}/pixel.png")];
+    assert_eq!(
+        fetch(Policy::new(true), &zoned).await,
+        [Err(FetchError::Scheme)]
+    );
     assert_eq!(server.requests().len(), 0, "no request reached the server");
 }
 
@@ -215,6 +236,58 @@ async fn only_raster_images_within_the_caps_are_kept() {
         .sum();
     assert!(kept <= MAX_MESSAGE_BYTES, "{kept}");
     assert!(fetched.contains(&Err(FetchError::TooLarge)), "{fetched:?}");
+}
+
+/// A raw HTTP server on this machine answering every request with `head` and then `chunks`
+/// chunks of 64 KiB (PNG bytes first), chunked, without a length.
+async fn chunked_server(head: &'static str, chunks: usize) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut request = [0; 4096];
+                let _ = stream.read(&mut request).await;
+                let mut chunk = PNG.to_vec();
+                chunk.resize(64 * 1024, 0);
+                let mut answer =
+                    format!("HTTP/1.1 200 OK\r\n{head}Transfer-Encoding: chunked\r\n\r\n")
+                        .into_bytes();
+                for _ in 0..chunks {
+                    answer.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+                    answer.extend_from_slice(&chunk);
+                    answer.extend_from_slice(b"\r\n");
+                    if stream.write_all(&answer).await.is_err() {
+                        return;
+                    }
+                    answer.clear();
+                }
+                let _ = stream.write_all(b"0\r\n\r\n").await;
+            });
+        }
+    });
+    base
+}
+
+#[tokio::test]
+async fn a_body_without_a_length_is_cut_off_at_the_cap_and_never_decompressed() {
+    // 5 MiB in chunks: refused once the 4 MiB are passed, not after reading it all.
+    let endless = chunked_server("", 80).await;
+    let compressed = chunked_server("Content-Encoding: gzip\r\n", 1).await;
+    let results = fetch(
+        Policy::for_loopback_tests(true),
+        &[
+            format!("{endless}/big.png"),
+            format!("{compressed}/small.png"),
+        ],
+    )
+    .await;
+    assert_eq!(results[0], Err(FetchError::TooLarge));
+    // Kept as sent: hyper does not decode `Content-Encoding`, the bytes are checked as they are.
+    let image = results[1].as_ref().unwrap();
+    assert_eq!(image.bytes.len(), 64 * 1024);
+    assert!(image.bytes.starts_with(PNG));
 }
 
 #[test]
