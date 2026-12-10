@@ -346,7 +346,9 @@ async fn sync_book<B: ContactsBackend>(
     };
     let mut removals = plan.removals;
     for batch in plan.fetch.chunks(FETCH_BATCH) {
-        let items = backend.fetch(remote, batch).await?;
+        let mut items = backend.fetch(remote, batch).await?;
+        // Only what was asked for: a backend must not slip other items in.
+        items.retain(|item| batch.contains(&item.id));
         // Gone between the listing and the fetch.
         let returned: HashSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
         removals.extend(

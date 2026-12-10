@@ -265,3 +265,42 @@ async fn changes_based_on_the_current_version_go_through() {
         Err(ContactsError::NotFound)
     );
 }
+
+#[tokio::test]
+async fn items_listed_outside_the_address_book_are_ignored() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    let work = server.add_address_book("work", "Work");
+    let mut backend = backend(&server.dav_url());
+    let books = backend.address_books().await.expect("address books");
+    let book = books
+        .iter()
+        .find(|book| book.id != work)
+        .expect("contacts")
+        .id
+        .clone();
+    let ann = server.put(
+        &book,
+        "ann.vcf",
+        &vcard("ann", "Ann", "ann@example.invalid"),
+    );
+    let hostile = [
+        format!("{work}boss.vcf"),
+        format!("{book}../work/boss.vcf"),
+        format!("{book}nested/boss.vcf"),
+        "/elsewhere/boss.vcf".to_owned(),
+    ];
+    for href in &hostile {
+        server.put_foreign(&book, href, &vcard("boss", "Boss", "boss@example.invalid"));
+    }
+
+    for sync_collection in [true, false] {
+        server.set_sync_collection(sync_collection);
+        let set = backend.changes(&book, None).await.expect("changes");
+        let Changes::Complete(all) = &set.changes else {
+            panic!("everything is listed: {set:?}");
+        };
+        assert_eq!(sorted_ids(all), vec![ann.clone()], "{sync_collection}");
+    }
+    let fetched = backend.fetch(&book, &hostile).await.expect("fetch");
+    assert!(fetched.is_empty(), "{fetched:?}");
+}

@@ -178,6 +178,27 @@ impl FakeDavServer {
         href
     }
 
+    /// Lists an item under `href` in `book` though the href lies outside it, as a hostile or
+    /// broken server might (another address book, `..`, another path).
+    pub fn put_foreign(&self, book: &str, href: &str, vcard: &str) {
+        let mut state = self.state();
+        let etag = state.next_etag();
+        state.revision += 1;
+        let revision = state.revision;
+        let book = state
+            .books
+            .get_mut(book)
+            .unwrap_or_else(|| panic!("no address book {book}"));
+        book.items.insert(
+            href.to_owned(),
+            Item {
+                data: vcard.to_owned(),
+                etag,
+            },
+        );
+        book.changed_at.insert(href.to_owned(), revision);
+    }
+
     /// Deletes an item as another client would.
     pub fn remove(&self, href: &str) {
         self.state().remove(href);

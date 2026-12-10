@@ -147,12 +147,17 @@ impl CardDavBackend {
         let listed = response
             .changed
             .into_iter()
+            .filter(|resource| is_member(book, &resource.href))
             .filter_map(|resource| item_version(resource.href, resource.etag))
             .collect();
         let changes = match token {
             Some(_) => Changes::Delta {
                 changed: listed,
-                deleted: response.deleted,
+                deleted: response
+                    .deleted
+                    .into_iter()
+                    .filter(|href| is_member(book, href))
+                    .collect(),
             },
             // The first report lists every member (RFC 6578, 3.4).
             None => Changes::Complete(listed),
@@ -171,7 +176,9 @@ impl CardDavBackend {
             .resources;
         let items = resources
             .into_iter()
-            .filter(|resource| !resource.resource_type.is_collection)
+            .filter(|resource| {
+                !resource.resource_type.is_collection && is_member(book, &resource.href)
+            })
             // Without an ETag there is no version to compare; fetched every time.
             .map(|resource| ItemVersion {
                 id: resource.href,
@@ -219,6 +226,20 @@ fn item_version(href: String, etag: Option<String>) -> Option<ItemVersion> {
         id: href,
         version: etag?,
     })
+}
+
+/// Whether `href` names an item directly inside the address book `book`: the server's
+/// listings must not smuggle in items of other address books or paths (with `..`) that later
+/// changes and deletions would then be sent to.
+fn is_member(book: &str, href: &str) -> bool {
+    let Some(name) = href
+        .strip_prefix(book.trim_end_matches('/'))
+        .and_then(|rest| rest.strip_prefix('/'))
+    else {
+        return false;
+    };
+    let dots = name.to_ascii_lowercase().replace("%2e", ".");
+    !name.is_empty() && !name.contains('/') && !dots.chars().all(|character| character == '.')
 }
 
 /// A name usable in an href: only unreserved characters, so the server reports the item
@@ -314,7 +335,16 @@ impl ContactsBackend for CardDavBackend {
             let response = timed(self.client.request(request))
                 .await?
                 .map_err(from_webdav)?;
-            items.extend(response.resources.into_iter().filter_map(remote_item));
+            items.extend(
+                response
+                    .resources
+                    .into_iter()
+                    // Only what was asked for: no other items slipped into the answer.
+                    .filter(|resource| {
+                        batch.contains(&resource.href) && is_member(book, &resource.href)
+                    })
+                    .filter_map(remote_item),
+            );
         }
         Ok(items)
     }
@@ -362,6 +392,29 @@ impl ContactsBackend for CardDavBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_items_directly_inside_the_address_book_are_members() {
+        let book = "/dav/addressbooks/ada/contacts/";
+        assert!(is_member(book, "/dav/addressbooks/ada/contacts/a.vcf"));
+        assert!(is_member(
+            "/dav/addressbooks/ada/contacts",
+            "/dav/addressbooks/ada/contacts/a.vcf"
+        ));
+        assert!(!is_member(book, "/dav/addressbooks/ada/contacts/"));
+        assert!(!is_member(book, "/dav/addressbooks/ada/contacts/sub/a.vcf"));
+        assert!(!is_member(
+            book,
+            "/dav/addressbooks/ada/contacts/../work/a.vcf"
+        ));
+        assert!(!is_member(book, "/dav/addressbooks/ada/contacts/%2E%2e"));
+        assert!(!is_member(book, "/dav/addressbooks/ada/contactsX/a.vcf"));
+        assert!(!is_member(book, "/dav/addressbooks/ada/work/a.vcf"));
+        assert!(!is_member(
+            book,
+            "https://elsewhere.example/dav/addressbooks/ada/contacts/a.vcf"
+        ));
+    }
 
     #[test]
     fn resource_names_keep_only_unreserved_characters() {
