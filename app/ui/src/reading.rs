@@ -238,7 +238,7 @@ pub(crate) fn HtmlChoice(
                     .then(|| option(HtmlScope::Sender, format!("Mail from {}", sender.get_value())))}
                 {domain.map(|domain| option(HtmlScope::Domain, format!("Mail from anyone at {domain}")))}
                 {option(HtmlScope::All, "All mail".to_owned())}
-                <p class="html-choice-note">"Remote images and content stay blocked."</p>
+                <p class="html-choice-note">"Remote images stay blocked until you load them."</p>
             </div>
         </details>
     }

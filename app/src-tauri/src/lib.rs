@@ -18,6 +18,7 @@ mod mail;
 mod mailto;
 mod notify;
 mod passwords;
+mod remote_images;
 mod state;
 mod triage;
 mod window;
@@ -90,6 +91,12 @@ pub fn run() {
             commands::save_all_attachments,
             commands::html_preference,
             commands::set_html_preference,
+            remote_images::load_remote_images,
+            remote_images::allow_remote_images,
+            remote_images::remote_image_rules,
+            remote_images::set_remote_image_rule,
+            remote_images::remote_image_settings,
+            remote_images::set_remote_image_settings,
             commands::sync_now,
             commands::password_requests,
             commands::provide_password,
@@ -268,6 +275,7 @@ mod tests {
         let source = include_str!("lib.rs");
         let mut handler = names(source, "commands::", ',');
         handler.extend(names(source, "compose::", ','));
+        handler.extend(names(source, "remote_images::", ','));
         let manifest = names(include_str!("../build.rs"), "\"", '"');
         assert!(handler.len() > 10);
         assert_eq!(handler, manifest);

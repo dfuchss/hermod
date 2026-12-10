@@ -1278,3 +1278,56 @@ button.danger-button:hover:not(:disabled) { background: color-mix(in srgb, var(-
 }
 .insecure-notice svg { flex-shrink: 0; margin-top: 1px; }
 .account-header .account-tag.insecure { border-color: var(--danger); color: var(--danger); font-weight: 700; }
+
+/* ---------------------------------------------------------------- Remote images */
+.remote-images {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-2); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-sunken);
+  font-size: var(--text-sm);
+}
+.remote-images.warning { background: var(--warning-soft); border-color: color-mix(in srgb, var(--warning), transparent 65%); }
+.remote-images.quiet { background: transparent; border-style: dashed; color: var(--text-secondary); }
+.remote-images-icon {
+  display: grid; place-items: center; width: 28px; height: 28px; flex-shrink: 0;
+  border-radius: var(--radius-md); background: var(--accent-soft); color: var(--accent-text);
+}
+.remote-images.warning .remote-images-icon { background: transparent; color: var(--warning); }
+.remote-images.quiet .remote-images-icon { background: transparent; color: var(--text-tertiary); }
+.remote-images-icon svg { width: 16px; height: 16px; }
+.remote-images-text { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.remote-images-text strong { font-weight: var(--weight-semibold); color: var(--text); }
+.remote-images-text span { color: var(--text-secondary); font-size: var(--text-xs); }
+.remote-images-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.remote-images[aria-busy="true"] .remote-images-icon svg { animation: remote-images-pulse 1.2s var(--ease) infinite; }
+@keyframes remote-images-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) {
+  .remote-images[aria-busy="true"] .remote-images-icon svg { animation: none; }
+}
+.remote-image-list { display: flex; flex-direction: column; gap: var(--space-3); }
+.remote-image-rules {
+  list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-lg);
+  background: var(--surface-raised); overflow: hidden;
+}
+.remote-image-rules li {
+  display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+  min-height: 36px; font-size: var(--text-sm);
+}
+.remote-image-rules li + li { border-top: 1px solid var(--line-subtle); }
+.remote-image-rules li .ellipsis { flex: 1; min-width: 0; }
+.remote-image-empty { color: var(--text-tertiary); font-size: var(--text-sm); }
+.remote-image-http { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
+.remote-images-menu { width: 320px; gap: var(--space-2); }
+.remote-images-menu .hint { margin: 0 var(--space-2); font-size: var(--text-xs); color: var(--text-tertiary); }
+.remote-images-menu .remote-image-empty, .remote-images-menu .remote-image-http { margin: 0 var(--space-2); }
+.remote-images-menu .remote-image-rules { max-height: 240px; overflow-y: auto; }
+
+/* Insecure local test connections (plain IMAP/POP3/SMTP/HTTP to this computer, set only in
+   the accounts file): always visible, never subtle. */
+.insecure-notice {
+  display: flex; align-items: flex-start; gap: var(--space-2); margin: 0 var(--space-3) var(--space-2);
+  padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm);
+  border: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger); font-size: 11.5px; font-weight: 600; line-height: 1.35;
+}
+.insecure-notice svg { flex-shrink: 0; margin-top: 1px; }
+.account-header .account-tag.insecure { border-color: var(--danger); color: var(--danger); font-weight: 700; }

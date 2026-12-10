@@ -476,6 +476,7 @@ mod tests {
             security: hermod_protocol::MessageSecurity::default(),
             header_protection: None,
             authentication: hermod_protocol::MessageAuthentication::default(),
+            remote_images: hermod_protocol::RemoteImages::default(),
         }
     }
 }

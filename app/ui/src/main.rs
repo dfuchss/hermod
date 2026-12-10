@@ -30,6 +30,7 @@ mod protection;
 mod reader;
 mod reading;
 mod recipients;
+mod remote_images;
 mod roles;
 mod security;
 mod selection;

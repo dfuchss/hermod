@@ -7,6 +7,7 @@ use crate::authentication::DomainStatus;
 use crate::format;
 use crate::links::{self, Segment};
 use crate::reading::{Attachments, HtmlChoice};
+use crate::remote_images::{RemoteImagesBar, RemoteView};
 use crate::security::SecurityStatus;
 use crate::sidebar::LOGO;
 use crate::state::Ui;
@@ -144,6 +145,12 @@ fn Message(message: DisplayMessage) -> impl IntoView {
         .and_then(|signature| signature.sender.clone());
     let address = vouched.or_else(|| format::sender_address(&from));
     let sender_address = address.clone();
+    let has_html = message.sanitized_html.is_some();
+    let remote = RemoteView::new(
+        message.id,
+        message.sanitized_html.unwrap_or_default(),
+        message.remote_images,
+    );
     let avatar_class = format!("avatar tone-{}", format::avatar_tone(&sender));
     let initials = format::initials(&sender);
     view! {
@@ -175,7 +182,8 @@ fn Message(message: DisplayMessage) -> impl IntoView {
                 <Attachments message=message.id attachments=message.attachments />
                 <MessageBody
                     text=message.body_text
-                    html=message.sanitized_html
+                    has_html
+                    remote
                     sender=sender_address
                 />
             </article>
@@ -197,13 +205,24 @@ fn recipients(label: &'static str, value: Option<String>) -> impl IntoView {
 /// The body as text or, if the message has HTML, as sanitised HTML in an iframe without
 /// scripts and with a unique origin (`sandbox` without any allowance): text unless the user
 /// chose to see mail from `sender` (its domain, or all mail) as HTML. Its links are routed
-/// through the backend's confirmation, its inline images are part of it, and nothing remote
-/// loads.
+/// through the backend's confirmation, its inline images are part of it, and remote images
+/// only come in as the backend fetched them (see [`RemoteImagesBar`]).
 #[component]
-fn MessageBody(text: String, html: Option<String>, sender: Option<String>) -> impl IntoView {
+fn MessageBody(
+    text: String,
+    has_html: bool,
+    remote: RemoteView,
+    sender: Option<String>,
+) -> impl IntoView {
+    let ui = expect_context::<Ui>();
     let show_html = RwSignal::new(false);
     let preference = RwSignal::new(HtmlPreference::default());
-    let has_html = html.is_some();
+    // A listed sender's images load once the HTML is shown.
+    Effect::new(move || {
+        if show_html.get() {
+            remote.load_if_listed(ui);
+        }
+    });
     if has_html {
         let lookup = sender.clone().unwrap_or_default();
         leptos::task::spawn_local(async move {
@@ -216,8 +235,8 @@ fn MessageBody(text: String, html: Option<String>, sender: Option<String>) -> im
             }
         });
     }
-    let html = StoredValue::new(html.unwrap_or_default());
     let text = StoredValue::new(text);
+    let bar_sender = StoredValue::new(sender.clone());
     view! {
         {has_html
             .then(|| {
@@ -250,11 +269,12 @@ fn MessageBody(text: String, html: Option<String>, sender: Option<String>) -> im
             if show_html.get() {
                 view! {
                     <div class="body-view-html">
+                        <RemoteImagesBar remote sender=bar_sender.get_value() />
                         <iframe
                             class="html-body"
                             title="Message as HTML"
                             sandbox=""
-                            srcdoc=html.get_value()
+                            srcdoc=move || remote.html.get()
                         ></iframe>
                     </div>
                 }
