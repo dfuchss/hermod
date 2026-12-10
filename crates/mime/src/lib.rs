@@ -103,6 +103,12 @@ pub fn parse(raw: &[u8]) -> Option<Message<'_>> {
     MessageParser::new().parse(raw)
 }
 
+/// The header fields of `raw` the list shows, without looking at its body (unlike
+/// [`index_fields`]).
+pub fn envelope_of(raw: &[u8]) -> Envelope {
+    parse(raw).map_or_else(Envelope::default, |message| envelope(&message))
+}
+
 /// Extracts the fields the store indexes. Garbage in gives empty fields out.
 pub fn index_fields(raw: &[u8]) -> IndexFields {
     let Some(message) = parse(raw) else {

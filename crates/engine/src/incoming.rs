@@ -79,7 +79,7 @@ impl<C: Connector> Engine<C> {
         let origin = Origin {
             senders: hermod_mime::sender_addresses(raw),
             recipients: hermod_mime::recipient_addresses(raw),
-            date: hermod_mime::index_fields(raw).envelope.date,
+            date: hermod_mime::envelope_of(raw).date,
             config,
             stored,
         };
@@ -136,7 +136,7 @@ impl<C: Connector> Engine<C> {
         raw: &[u8],
         config: &AccountConfig,
     ) -> Option<String> {
-        let outer = hermod_mime::index_fields(raw).envelope.subject;
+        let outer = hermod_mime::envelope_of(raw).subject;
         if outer.as_deref().map(str::trim) != Some(hermod_mime::OBSCURED_SUBJECT) {
             return None;
         }

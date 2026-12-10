@@ -1,4 +1,4 @@
-use hermod_mime::{display, index_fields};
+use hermod_mime::{display, envelope_of, index_fields};
 
 fn corpus(name: &str) -> Vec<u8> {
     std::fs::read(format!(
@@ -33,6 +33,8 @@ fn plain_message_fields() {
         Some("root@example.com parent@example.com")
     );
     assert_eq!(fields.body_text.trim(), "Hello Bob,\r\nsee you soon.");
+    // The header alone gives the same envelope.
+    assert_eq!(envelope_of(&corpus("plain")), envelope);
 }
 
 #[test]
