@@ -120,7 +120,7 @@ impl GpgBackend {
 }
 
 /// Runs gpg with Hermod's fixed options: never interactive on the terminal, UTF-8 output, no
-/// network unless `network` allows it, and no pinentry when `prompt` forbids it.
+/// key import from signatures, no network unless `network` allows it, and no pinentry when `prompt` forbids it.
 async fn run_gpg(
     runner: &ProcessRunner,
     arguments: Vec<OsString>,
@@ -128,10 +128,17 @@ async fn run_gpg(
     prompt: PassphrasePrompt,
     network: Network,
 ) -> Result<RunOutput, GpgError> {
-    let mut all_arguments: Vec<OsString> =
-        ["--no-tty", "--no-verbose", "--display-charset", "utf-8"]
-            .map(OsString::from)
-            .to_vec();
+    // No key enters the keyring as a side effect: a key block embedded in a signature is not
+    // imported even if the user's gpg.conf has auto-key-import (needs gpg 2.2.20 or newer).
+    let mut all_arguments: Vec<OsString> = [
+        "--no-tty",
+        "--no-verbose",
+        "--display-charset",
+        "utf-8",
+        "--no-auto-key-import",
+    ]
+    .map(OsString::from)
+    .to_vec();
     if network == Network::Forbidden {
         all_arguments
             .extend(["--no-auto-key-locate", "--no-auto-key-retrieve"].map(OsString::from));

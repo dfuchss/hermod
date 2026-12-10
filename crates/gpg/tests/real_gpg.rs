@@ -529,3 +529,36 @@ async fn hidden_recipients_get_no_key_id_but_can_decrypt() {
         .unwrap();
     assert_eq!(for_carol.plaintext, MESSAGE);
 }
+
+/// With `auto-key-import` in the user's gpg.conf, checking a signature would import the key the
+/// sender embedded in it; a key that arrives that way must never reach the keyring.
+#[tokio::test]
+async fn verifying_never_imports_a_key_embedded_in_the_signature() {
+    let (Some(sender), Some(reader)) = (TestHome::new(), TestHome::new()) else {
+        return;
+    };
+    let mallory = sender.generate_key("mallory@example.org", "");
+    let message = sender.path().join("message");
+    let signature = sender.path().join("signature");
+    std::fs::write(&message, MESSAGE).expect("message file");
+    sender.gpg(&[
+        "--include-key-block",
+        "--local-user",
+        mallory.as_str(),
+        "--output",
+        signature.to_str().expect("UTF-8 path"),
+        "--detach-sign",
+        message.to_str().expect("UTF-8 path"),
+    ]);
+    let signature = std::fs::read(signature).expect("signature file");
+    std::fs::write(reader.path().join("gpg.conf"), "auto-key-import\n").expect("gpg.conf");
+
+    let verdicts = reader
+        .backend()
+        .verify_detached(MESSAGE, &signature)
+        .await
+        .expect("verify");
+    assert_eq!(verdicts[0].status, SignatureStatus::UnknownKey);
+    let keys = reader.backend().list_keys(false).await.expect("list keys");
+    assert_eq!(keys.len(), 0, "{keys:?}");
+}
