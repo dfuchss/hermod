@@ -143,29 +143,80 @@ pub(crate) async fn provide_password(account: &str, password: &str) -> Result<()
 
 #[derive(Serialize)]
 struct FlagArguments<'a> {
-    id: i64,
+    ids: &'a [i64],
     flag: &'a str,
     set: bool,
 }
 
-/// Sets (`set`) or clears a flag such as `\\Seen`.
-pub(crate) async fn set_flag(id: i64, flag: &str, set: bool) -> Result<(), String> {
-    call("set_flag", FlagArguments { id, flag, set }).await
+/// Sets (`set`) or clears a flag such as `\\Seen` on the messages; returns the action.
+pub(crate) async fn set_flags(ids: &[i64], flag: &str, set: bool) -> Result<i64, String> {
+    call("set_flags", FlagArguments { ids, flag, set }).await
 }
 
 #[derive(Serialize)]
-struct MoveArguments {
-    id: i64,
+struct MoveArguments<'a> {
+    ids: &'a [i64],
     mailbox: i64,
 }
 
-/// Moves a message to another mailbox (by its id) of its account.
-pub(crate) async fn move_message(id: i64, mailbox: i64) -> Result<(), String> {
-    call("move_message", MoveArguments { id, mailbox }).await
+/// Moves messages to another mailbox (by its id) of their account as one action.
+pub(crate) async fn move_messages(ids: &[i64], mailbox: i64) -> Result<i64, String> {
+    call("move_messages", MoveArguments { ids, mailbox }).await
 }
 
-pub(crate) async fn delete_message(id: i64) -> Result<(), String> {
-    call("delete_message", MessageArgument { id }).await
+#[derive(Serialize)]
+struct MessagesArgument<'a> {
+    ids: &'a [i64],
+}
+
+/// Moves messages to Trash, or deletes those in there for good, as one action.
+pub(crate) async fn delete_messages(ids: &[i64]) -> Result<i64, String> {
+    call("delete_messages", MessagesArgument { ids }).await
+}
+
+/// Moves messages to the Archive mailbox of their account as one action.
+pub(crate) async fn archive_messages(ids: &[i64]) -> Result<i64, String> {
+    call("archive_messages", MessagesArgument { ids }).await
+}
+
+/// Moves messages to the Junk mailbox of their account as one action.
+pub(crate) async fn junk_messages(ids: &[i64]) -> Result<i64, String> {
+    call("junk_messages", MessagesArgument { ids }).await
+}
+
+#[derive(Serialize)]
+struct ActionArgument {
+    action: i64,
+}
+
+/// Takes back a move, delete, archive or junk action while the undo window holds it.
+pub(crate) async fn undo_action(action: i64) -> Result<(), String> {
+    call("undo_action", ActionArgument { action }).await
+}
+
+/// Takes sent mail back while the undo window holds it, as the compose fields.
+pub(crate) async fn undo_send(action: i64) -> Result<ComposeDraft, String> {
+    call("undo_send", ActionArgument { action }).await
+}
+
+/// How long changes and sent mail can be undone, in seconds.
+pub(crate) async fn undo_seconds() -> Result<u64, String> {
+    call("undo_seconds", ()).await
+}
+
+#[derive(Serialize)]
+struct MailboxArgument {
+    mailbox: i64,
+}
+
+/// Every message id of a mailbox, newest first.
+pub(crate) async fn list_message_ids(mailbox: i64) -> Result<Vec<i64>, String> {
+    call("list_message_ids", MailboxArgument { mailbox }).await
+}
+
+/// Changes and outgoing mail waiting for the server, by account.
+pub(crate) async fn pending_changes() -> Result<std::collections::BTreeMap<String, usize>, String> {
+    call("pending_changes", ()).await
 }
 
 #[derive(Serialize)]
@@ -183,8 +234,9 @@ struct SendArguments<'a> {
     draft: &'a ComposeDraft,
 }
 
-/// Queues the message; it goes out at once when the account is online.
-pub(crate) async fn send_message(draft: &ComposeDraft) -> Result<(), String> {
+/// Queues the message; it goes out when the account is online, after the undo window.
+/// Returns the action for [`undo_send`].
+pub(crate) async fn send_message(draft: &ComposeDraft) -> Result<i64, String> {
     call("send_message", SendArguments { draft }).await
 }
 

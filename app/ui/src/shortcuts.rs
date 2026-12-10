@@ -1,0 +1,277 @@
+//! The keyboard shortcuts: one table for the `?` overlay and for what each key does, so the
+//! overlay never lists a key that does nothing. Most keys press the visible button carrying
+//! the same action (`data-shortcut`); the list handles j/k and selection keys itself.
+
+use crate::dialog::Modal;
+use crate::keys;
+use crate::state::{Dialog, Ui};
+use leptos::prelude::*;
+use leptos_icons::Icon;
+
+/// What a key press does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Command {
+    /// Presses the enabled button with `data-shortcut="<value>"`.
+    Press(&'static str),
+    /// Focuses the element.
+    Focus(&'static str),
+    /// Opens the shortcut overlay.
+    Help,
+    /// Handled elsewhere (the message list); listed for the overlay.
+    List,
+}
+
+/// A line of the overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Shortcut {
+    /// `KeyboardEvent.key` values, each a key of its own (so `J` is Shift+J).
+    pub keys: &'static [&'static str],
+    /// How the overlay writes them.
+    pub shown: &'static [&'static str],
+    pub description: &'static str,
+    pub command: Command,
+}
+
+/// The overlay's sections.
+pub(crate) const SECTIONS: [(&str, &[Shortcut]); 4] = [
+    ("Move around", &NAVIGATION),
+    ("Act on mail", &TRIAGE),
+    ("Write", &WRITING),
+    ("Everywhere", &GENERAL),
+];
+
+const NAVIGATION: [Shortcut; 5] = [
+    Shortcut {
+        keys: &["j", "ArrowDown"],
+        shown: &["J", "↓"],
+        description: "Next message",
+        command: Command::List,
+    },
+    Shortcut {
+        keys: &["k", "ArrowUp"],
+        shown: &["K", "↑"],
+        description: "Previous message",
+        command: Command::List,
+    },
+    Shortcut {
+        keys: &["J", "K"],
+        shown: &["⇧J", "⇧K"],
+        description: "Extend the selection",
+        command: Command::List,
+    },
+    Shortcut {
+        keys: &[],
+        shown: &["⌘A"],
+        description: "Select all (Ctrl-A on Windows and Linux)",
+        command: Command::List,
+    },
+    Shortcut {
+        keys: &["Escape"],
+        shown: &["Esc"],
+        description: "Keep one of several selected",
+        command: Command::List,
+    },
+];
+
+const TRIAGE: [Shortcut; 6] = [
+    Shortcut {
+        keys: &["e"],
+        shown: &["E"],
+        description: "Archive",
+        command: Command::Press("e"),
+    },
+    Shortcut {
+        keys: &["!"],
+        shown: &["!"],
+        description: "Junk (or not junk, in Junk)",
+        command: Command::Press("!"),
+    },
+    Shortcut {
+        keys: &["Delete", "Backspace"],
+        shown: &["⌫"],
+        description: "Delete",
+        command: Command::Press("Delete"),
+    },
+    Shortcut {
+        keys: &["v"],
+        shown: &["V"],
+        description: "Move to a mailbox",
+        command: Command::Press("v"),
+    },
+    Shortcut {
+        keys: &["s"],
+        shown: &["S"],
+        description: "Flag or remove the flag",
+        command: Command::Press("s"),
+    },
+    Shortcut {
+        keys: &["u"],
+        shown: &["U"],
+        description: "Mark as unread or read",
+        command: Command::Press("u"),
+    },
+];
+
+const WRITING: [Shortcut; 4] = [
+    Shortcut {
+        keys: &["c"],
+        shown: &["C"],
+        description: "New message",
+        command: Command::Press("c"),
+    },
+    Shortcut {
+        keys: &["r"],
+        shown: &["R"],
+        description: "Reply",
+        command: Command::Press("r"),
+    },
+    Shortcut {
+        keys: &["R"],
+        shown: &["⇧R"],
+        description: "Reply all",
+        command: Command::Press("R"),
+    },
+    Shortcut {
+        keys: &["f"],
+        shown: &["F"],
+        description: "Forward",
+        command: Command::Press("f"),
+    },
+];
+
+const GENERAL: [Shortcut; 3] = [
+    Shortcut {
+        keys: &["/"],
+        shown: &["/"],
+        description: "Search",
+        command: Command::Focus("#search"),
+    },
+    Shortcut {
+        keys: &["a"],
+        shown: &["A"],
+        description: "Calendar",
+        command: Command::Press("a"),
+    },
+    Shortcut {
+        keys: &["?"],
+        shown: &["?"],
+        description: "These shortcuts",
+        command: Command::Help,
+    },
+];
+
+/// The command of `key` (a `KeyboardEvent.key`), unless the list handles it.
+pub(crate) fn command(key: &str) -> Option<Command> {
+    SECTIONS
+        .iter()
+        .flat_map(|(_, shortcuts)| shortcuts.iter())
+        .find(|shortcut| shortcut.keys.contains(&key))
+        .map(|shortcut| shortcut.command)
+        .filter(|command| *command != Command::List)
+}
+
+/// App-wide keys, outside text fields, dialogs and the compose window.
+pub(crate) fn handle(ui: Ui) {
+    let _keys = window_event_listener(leptos::ev::keydown, move |event| {
+        if !keys::is_plain_shortcut(&event) || keys::in_compose(&event) {
+            return;
+        }
+        let handled = match command(&event.key()) {
+            Some(Command::Press(name)) => keys::click_shortcut(name),
+            Some(Command::Focus(selector)) => keys::focus(selector),
+            Some(Command::Help) => {
+                ui.dialog().set(Some(Dialog::Shortcuts));
+                true
+            }
+            Some(Command::List) | None => false,
+        };
+        if handled {
+            event.prevent_default();
+        }
+    });
+}
+
+/// The overlay listing every shortcut (`?`).
+#[component]
+pub(crate) fn ShortcutsOverlay() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let close = move || ui.close_dialog(|dialog| *dialog == Dialog::Shortcuts);
+    let open = move || {
+        ui.dialog()
+            .with(|dialog| *dialog == Some(Dialog::Shortcuts))
+    };
+    view! {
+        <Modal open=Signal::derive(open) on_close=close class="shortcuts-dialog">
+            <div class="dialog-body">
+                <div class="dialog-header">
+                    <div class="dialog-icon"><Icon icon=icondata::LuKeyboard /></div>
+                    <div>
+                        <h3>"Keyboard shortcuts"</h3>
+                        <p>"They work outside text fields; Cmd/Ctrl-click and Shift-click select several messages."</p>
+                    </div>
+                </div>
+                <div class="shortcut-sections">
+                    {SECTIONS
+                        .iter()
+                        .map(|(title, shortcuts)| {
+                            view! {
+                                <section class="shortcut-section">
+                                    <h4>{*title}</h4>
+                                    <dl class="shortcuts">
+                                        {shortcuts
+                                            .iter()
+                                            .map(|shortcut| {
+                                                view! {
+                                                    <dt>{shortcut.shown.iter().map(|key| view! { <kbd>{*key}</kbd> }).collect_view()}</dt>
+                                                    <dd>{shortcut.description}</dd>
+                                                }
+                                            })
+                                            .collect_view()}
+                                    </dl>
+                                </section>
+                            }
+                        })
+                        .collect_view()}
+                </div>
+                <div class="dialog-actions">
+                    <button type="button" class="primary" autofocus on:click=move |_| close()>"Done"</button>
+                </div>
+            </div>
+        </Modal>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn every_key_has_one_meaning() {
+        let mut seen = HashSet::new();
+        for (_, shortcuts) in SECTIONS {
+            for shortcut in shortcuts {
+                assert!(!shortcut.shown.is_empty(), "{}", shortcut.description);
+                for key in shortcut.keys {
+                    assert!(seen.insert(*key), "{key} is listed twice");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_triage_keys_press_their_buttons() {
+        assert_eq!(command("e"), Some(Command::Press("e")));
+        assert_eq!(command("!"), Some(Command::Press("!")));
+        assert_eq!(command("R"), Some(Command::Press("R")));
+        assert_eq!(command("r"), Some(Command::Press("r")));
+        assert_eq!(command("f"), Some(Command::Press("f")));
+        assert_eq!(command("s"), Some(Command::Press("s")));
+        assert_eq!(command("u"), Some(Command::Press("u")));
+        assert_eq!(command("Backspace"), Some(Command::Press("Delete")));
+        assert_eq!(command("?"), Some(Command::Help));
+        assert_eq!(command("/"), Some(Command::Focus("#search")));
+        assert_eq!(command("j"), None, "the list moves the selection");
+        assert_eq!(command("x"), None);
+    }
+}

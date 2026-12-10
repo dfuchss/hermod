@@ -2,10 +2,10 @@
 //! and a footer with the sync state and the buttons to add an account or sync.
 
 use crate::api;
-use crate::state::{NoticeKind, Ui};
+use crate::state::{Connection, NoticeKind, Ui};
 use crate::status::{self, AccountStatus};
 use crate::tree::{TreeEntry, mailbox_tree};
-use hermod_protocol::{AccountSummary, MailboxSummary};
+use hermod_protocol::{AccountSummary, ConnectionState, MailboxSummary};
 use icondata::Icon as IconData;
 use leptos::prelude::*;
 use leptos_icons::Icon;
@@ -111,6 +111,16 @@ fn Account(account: AccountSummary) -> impl IntoView {
     };
     let expanded = RwSignal::new(true);
     let show_unread = move || !expanded.get() && inbox_unread() > 0;
+    let connection_id = account.id.clone();
+    let connection = Memo::new(move |_| {
+        ui.backend()
+            .with(|backend| backend.connections.get(&connection_id).copied())
+    });
+    let pending_id = account.id.clone();
+    let pending = Memo::new(move |_| {
+        ui.backend()
+            .with(|backend| backend.pending.get(&pending_id).copied().unwrap_or(0))
+    });
     let pop3 = account.pop3;
     let tooltip = if pop3 {
         format!(
@@ -129,7 +139,21 @@ fn Account(account: AccountSummary) -> impl IntoView {
                 on:click=move |_| expanded.update(|open| *open = !*open)
             >
                 <Icon icon=icondata::LuChevronDown />
+                {move || {
+                    let (class, label) = connection_badge(connection.get());
+                    view! { <span class=format!("connection-dot {class}") role="img" aria-label=label title=label></span> }
+                }}
                 <span class="ellipsis">{account.id.clone()}</span>
+                <Show when=move || { pending.get() > 0 }>
+                    <span
+                        class="pill pending-pill tabular"
+                        title=move || pending_text(pending.get())
+                        aria-label=move || pending_text(pending.get())
+                    >
+                        <Icon icon=icondata::LuCloudUpload />
+                        {move || pending.get()}
+                    </span>
+                </Show>
                 <Show when=move || pop3>
                     <span class="account-tag">"POP3"</span>
                 </Show>
@@ -138,6 +162,7 @@ fn Account(account: AccountSummary) -> impl IntoView {
                     <span class="pill account-unread">{inbox_unread}</span>
                 </Show>
             </button>
+            <ConnectionAlert account=account.id.clone() connection />
             <Show when=move || expanded.get()>
                 <ul class="mailboxes">
                     {move || {
@@ -150,6 +175,84 @@ fn Account(account: AccountSummary) -> impl IntoView {
                 </ul>
             </Show>
         </section>
+    }
+}
+
+/// The dot before an account: its class and what it says.
+fn connection_badge(connection: Option<Connection>) -> (&'static str, &'static str) {
+    match connection.map(|connection| connection.state) {
+        None => ("unknown", "Not connected yet"),
+        Some(ConnectionState::Online) => ("online", "Online"),
+        Some(ConnectionState::Connecting) => ("connecting", "Connecting…"),
+        Some(ConnectionState::Offline) => ("offline", "Offline"),
+        Some(ConnectionState::AuthFailed) => ("auth-failed", "Password rejected"),
+    }
+}
+
+/// "3 changes wait for the server".
+fn pending_text(count: usize) -> String {
+    if count == 1 {
+        "1 change or outgoing message waits for the server".to_owned()
+    } else {
+        format!("{count} changes and outgoing messages wait for the server")
+    }
+}
+
+/// When an offline account is tried again: "in 30 s", "in 2 min".
+fn retry_text(seconds: Option<u64>) -> String {
+    match seconds {
+        None => "Hermod tries again later".to_owned(),
+        Some(seconds) if seconds < 90 => format!("Tries again in {seconds} s"),
+        Some(seconds) => format!("Tries again in {} min", seconds.div_ceil(60)),
+    }
+}
+
+/// Under an account that is offline or whose password was rejected: why, and what to do.
+#[component]
+fn ConnectionAlert(account: String, connection: Memo<Option<Connection>>) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let account = StoredValue::new(account);
+    move || {
+        match connection.get() {
+        Some(Connection {
+            state: ConnectionState::AuthFailed,
+            ..
+        }) => Some(
+            view! {
+                <div class="account-alert auth-failed" role="status">
+                    <Icon icon=icondata::LuKeyRound />
+                    <span class="ellipsis">"Password rejected"</span>
+                    <button class="link-button" on:click=move |_| ui.request_password(account.get_value())>
+                        "Enter password"
+                    </button>
+                </div>
+            }
+            .into_any(),
+        ),
+        Some(Connection {
+            state: ConnectionState::Offline,
+            retry_seconds,
+        }) => Some(
+            view! {
+                <div class="account-alert offline" role="status" title=retry_text(retry_seconds)>
+                    <Icon icon=icondata::LuWifiOff />
+                    <span class="ellipsis">"Offline · changes wait"</span>
+                    <button
+                        class="link-button"
+                        on:click=move |_| {
+                            leptos::task::spawn_local(async move {
+                                ui.report(api::sync_now().await);
+                            });
+                        }
+                    >
+                        "Retry"
+                    </button>
+                </div>
+            }
+            .into_any(),
+        ),
+        _ => None,
+    }
     }
 }
 
@@ -214,7 +317,7 @@ fn SidebarFooter() -> impl IntoView {
     };
     let info = LocalResource::new(api::app_info);
     let summary = move || {
-        ui.sync.with(|sync| {
+        ui.sync().with(|sync| {
             let details = sync
                 .iter()
                 .map(|(account, status)| status::describe(account, status))
@@ -300,6 +403,14 @@ fn SidebarFooter() -> impl IntoView {
             </button>
             <button
                 class="icon-button tooltip-above"
+                aria-label="Keyboard shortcuts"
+                data-tooltip="Keyboard shortcuts  ?"
+                on:click=move |_| ui.dialog().set(Some(crate::state::Dialog::Shortcuts))
+            >
+                <Icon icon=icondata::LuKeyboard />
+            </button>
+            <button
+                class="icon-button tooltip-above"
                 aria-label="Add account"
                 data-tooltip="Add account"
                 on:click=move |_| ui.adding_account.set(true)
@@ -307,5 +418,27 @@ fn SidebarFooter() -> impl IntoView {
                 <Icon icon=icondata::LuUserPlus />
             </button>
         </footer>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connection_and_pending_texts() {
+        assert_eq!(connection_badge(None).0, "unknown");
+        let rejected = Connection {
+            state: ConnectionState::AuthFailed,
+            retry_seconds: None,
+        };
+        assert_eq!(
+            connection_badge(Some(rejected)),
+            ("auth-failed", "Password rejected")
+        );
+        assert_eq!(retry_text(Some(30)), "Tries again in 30 s");
+        assert_eq!(retry_text(Some(600)), "Tries again in 10 min");
+        assert!(pending_text(1).starts_with("1 change "));
+        assert!(pending_text(3).starts_with("3 changes "));
     }
 }

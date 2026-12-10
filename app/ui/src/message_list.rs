@@ -1,45 +1,49 @@
-//! The message list: a virtualised table (leptos-struct-table) that loads pages of the open
-//! mailbox or of the search hits on demand. Each row shows the sender and date over the
-//! subject, with an unread dot and flag and reply marks. j/k or the arrow keys move the
-//! selection.
+//! The message list: a virtualised grid of the open mailbox or the search hits. The list knows
+//! every id in order (one small request), renders only the rows in view and loads their
+//! summaries a page at a time, so 10k messages scroll as fast as 10. Each row shows the sender
+//! and date over the subject, with an unread dot, flag and reply marks, and quick actions on
+//! hover. Click selects, Cmd/Ctrl-click toggles, Shift-click selects a range; j/k or the arrow
+//! keys move (with Shift they extend the selection), Cmd/Ctrl-A selects all, Escape keeps one.
 
 use crate::api;
 use crate::format;
 use crate::keys;
-use crate::state::{ListSource, Ui};
+use crate::selection::Selection;
+use crate::state::{ListData, ListSource, Ui};
+use crate::triage::{self, Triage};
 use hermod_protocol::{MessageSummary, OBSCURED_SUBJECT};
 use leptos::html;
 use leptos::prelude::*;
 use leptos_icons::Icon;
-use leptos_struct_table::{
-    EventHandler, PaginatedTableDataProvider, Selection, SelectionChangeEvent, TableContent,
-    TableRow,
-};
-use std::collections::HashMap;
+use std::collections::HashSet;
+use wasm_bindgen::JsCast;
 
 /// Height of a row in pixels; `--row-h` in styles.css matches.
 const ROW_HEIGHT: i32 = 68;
 
+/// Rows per request to the backend.
+const PAGE_ROWS: usize = 200;
+
+/// Rows rendered above and below the visible ones, so fast scrolling shows no gaps.
+const OVERSCAN: usize = 6;
+
+/// Search hits listed at most.
+const SEARCH_LIMIT: usize = 1000;
+
 /// One line of the list, with the texts already formatted.
-#[derive(TableRow, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent markers, each shown as its own icon"
 )]
 pub(crate) struct MessageRow {
-    #[table(skip)]
     pub id: i64,
-    #[table(skip)]
     pub unread: bool,
-    #[table(skip)]
     pub flagged: bool,
-    #[table(skip)]
     pub answered: bool,
-    #[table(skip)]
     pub has_attachments: bool,
     pub subject: String,
     /// The real subject is inside the encryption (RFC 9788): the row says so.
-    #[table(skip)]
     pub encrypted_subject: bool,
     pub from: String,
     pub date: String,
@@ -80,136 +84,157 @@ impl MessageRow {
     }
 }
 
-/// Rows per request to the backend.
-const PAGE_ROWS: usize = 200;
+/// The rows to render for a scroll position: the visible ones and the overscan, as
+/// `(index, id)`.
+fn visible_rows(order: &[i64], scroll_top: i32, viewport: i32) -> Vec<(usize, i64)> {
+    let row = |pixels: i32| usize::try_from(pixels.max(0) / ROW_HEIGHT).unwrap_or(0);
+    let first = row(scroll_top).saturating_sub(OVERSCAN);
+    let last = (row(scroll_top.saturating_add(viewport)) + OVERSCAN + 1).min(order.len());
+    (first..last).map(|index| (index, order[index])).collect()
+}
 
-/// Loads pages of what [`ListSource`] names; the table reloads whenever it changes. Remembers
-/// the message id of every loaded row index, for moving the selection with the keyboard.
-struct MessagePages {
+/// The pages (of [`PAGE_ROWS`]) that hold `rows`.
+fn pages_of(rows: &[(usize, i64)]) -> Vec<usize> {
+    let mut pages: Vec<usize> = rows.iter().map(|(index, _)| index / PAGE_ROWS).collect();
+    pages.dedup();
+    pages
+}
+
+/// What the list loads: the source's identity (a new mailbox or query starts afresh), and
+/// what has been fetched of it.
+#[derive(Clone, Copy)]
+struct Loading {
     source: Memo<Option<ListSource>>,
-    row_ids: StoredValue<HashMap<usize, i64>>,
-    /// Whether the first page came back empty, for the empty-state hints.
-    first_page_empty: RwSignal<bool>,
-    /// The open message and the selected row: the table clears its selection when it
-    /// reloads (after a sync or a flag change), so a loaded page selects the open message
-    /// again.
-    open_message: RwSignal<Option<i64>>,
-    selected_index: RwSignal<Option<usize>>,
+    /// Bumped whenever a load starts; an answer for an older one is dropped.
+    generation: StoredValue<u32>,
+    /// Pages loaded since the order was last loaded.
+    pages: StoredValue<HashSet<usize>>,
+    /// Bumped when the pages must be fetched again (the order changed).
+    epoch: RwSignal<u32>,
+    /// The order was loaded at least once for this source.
+    loaded: RwSignal<bool>,
 }
 
-impl PaginatedTableDataProvider<MessageRow, usize> for MessagePages {
-    const PAGE_ROW_COUNT: usize = PAGE_ROWS;
-
-    async fn get_page(&self, page_index: usize) -> Result<Vec<MessageRow>, String> {
-        let offset = page_index * PAGE_ROWS;
-        let summaries = match self.source.get_untracked() {
-            None => Vec::new(),
-            Some(ListSource::Mailbox(mailbox)) => {
-                api::list_messages(mailbox.id, offset, PAGE_ROWS).await?
+impl Loading {
+    /// Loads the ids of the list (search hits come with their summaries).
+    fn load_order(self, ui: Ui) {
+        let generation = self.generation.get_value() + 1;
+        self.generation.set_value(generation);
+        let source = self.source.get_untracked();
+        leptos::task::spawn_local(async move {
+            let ids = match source {
+                None => Ok(Vec::new()),
+                Some(ListSource::Mailbox(mailbox)) => api::list_message_ids(mailbox.id).await,
+                Some(ListSource::Search(query)) => {
+                    api::search(&query, 0, SEARCH_LIMIT).await.map(|hits| {
+                        let ids = hits.iter().map(|hit| hit.id).collect();
+                        ui.list().update(|ListData { rows, .. }| {
+                            rows.extend(hits.into_iter().map(|hit| (hit.id, hit)));
+                        });
+                        ids
+                    })
+                }
+            };
+            if self.generation.get_value() != generation {
+                return;
             }
-            Some(ListSource::Search(query)) => api::search(&query, offset, PAGE_ROWS).await?,
-        };
-        if page_index == 0 {
-            self.first_page_empty.set(summaries.is_empty());
-        }
-        self.row_ids.update_value(|ids| {
-            for (position, summary) in summaries.iter().enumerate() {
-                ids.insert(offset + position, summary.id);
-            }
+            let Some(ids) = ui.report(ids) else {
+                return;
+            };
+            ui.selection()
+                .update(|selection| selection.keep_listed(&ids));
+            ui.list().update(|list| list.order = ids);
+            self.pages.update_value(HashSet::clear);
+            self.loaded.set(true);
+            self.epoch.update(|epoch| *epoch += 1);
         });
-        if let Some(open) = self.open_message.get_untracked()
-            && let Some(position) = summaries.iter().position(|summary| summary.id == open)
-        {
-            self.selected_index.set(Some(offset + position));
-        }
-        let now = format::now_seconds();
-        Ok(summaries
-            .iter()
-            .map(|summary| MessageRow::from_summary(summary, now))
-            .collect())
     }
 
-    fn row_count(&self) -> impl Future<Output = Option<usize>> {
-        let count = match self.source.get_untracked() {
-            None => Some(0),
-            Some(ListSource::Mailbox(mailbox)) => usize::try_from(mailbox.message_count).ok(),
-            // Unknown: the first short page ends the list.
-            Some(ListSource::Search(_)) => None,
+    /// Loads the summaries of the pages in `pages` not loaded yet (a mailbox only; search hits
+    /// came with the order).
+    fn load_pages(self, ui: Ui, pages: Vec<usize>) {
+        let Some(ListSource::Mailbox(mailbox)) = self.source.get_untracked() else {
+            return;
         };
-        std::future::ready(count)
-    }
-
-    fn track(&self) {
-        self.source.track();
+        let generation = self.generation.get_value();
+        for page in pages {
+            if !self
+                .pages
+                .try_update_value(|loaded| loaded.insert(page))
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            leptos::task::spawn_local(async move {
+                let loaded = api::list_messages(mailbox.id, page * PAGE_ROWS, PAGE_ROWS).await;
+                if self.generation.get_value() != generation {
+                    return;
+                }
+                match loaded {
+                    Ok(summaries) => ui.list().update(|ListData { rows, .. }| {
+                        rows.extend(summaries.into_iter().map(|summary| (summary.id, summary)));
+                    }),
+                    Err(error) => {
+                        self.pages.update_value(|loaded| {
+                            loaded.remove(&page);
+                        });
+                        ui.error(&error);
+                    }
+                }
+            });
+        }
     }
 }
 
-/// A row: sender and date over the subject, with the unread dot and the flag and reply marks.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the signature leptos-struct-table expects of a row renderer"
-)]
-fn message_row(
-    class: Signal<String>,
-    row: RwSignal<MessageRow>,
-    _index: usize,
-    selected: Signal<bool>,
-    on_select: EventHandler<web_sys::MouseEvent>,
-    _columns: RwSignal<Vec<usize>>,
-) -> impl IntoView {
-    let classes = move || {
-        let mut classes = class.get();
-        if row.with(|row| row.unread) {
-            classes.push_str(" unread");
-        }
-        if selected.get() {
-            classes.push_str(" selected");
-        }
-        classes
-    };
-    move || {
-        let MessageRow {
-            unread,
-            flagged,
-            answered,
-            has_attachments,
-            subject,
-            encrypted_subject,
-            from,
-            date,
-            ..
-        } = row.get();
-        let on_select = on_select.clone();
-        let (from_tooltip, subject_tooltip) = (from.clone(), subject.clone());
-        view! {
-            <tr
-                class=classes
-                aria-selected=move || selected.get().to_string()
-                on:click=move |event| on_select.run(event)
-            >
-                <td>
-                    <div class="row">
-                        {unread.then(|| view! { <span class="unread-dot" aria-label="Unread"></span> })}
-                        <div class="row-top">
-                            <span class="sender ellipsis" title=from_tooltip>{from}</span>
-                            <span class="date">{date}</span>
-                        </div>
-                        <div class="row-bottom">
-                            <span class="subject ellipsis" class:encrypted-subject=encrypted_subject title=subject_tooltip>
-                                {encrypted_subject.then(|| view! { <Icon icon=icondata::LuLock /> })}
-                                {subject}
-                            </span>
-                            <span class="row-icons">
-                                {has_attachments.then(|| view! { <span aria-label="Has attachments"><Icon icon=icondata::LuPaperclip /></span> })}
-                                {answered.then(|| view! { <span aria-label="Answered"><Icon icon=icondata::LuReply /></span> })}
-                                {flagged.then(|| view! { <span class="flagged" aria-label="Flagged"><Icon icon=icondata::LuFlag /></span> })}
-                            </span>
-                        </div>
-                    </div>
-                </td>
-            </tr>
-        }
+/// The identity of a source: the same mailbox or query, whatever its counts and revision.
+fn identity(source: Option<&ListSource>) -> Option<(String, String)> {
+    match source {
+        Some(ListSource::Mailbox(mailbox)) => Some((mailbox.account.clone(), mailbox.name.clone())),
+        Some(ListSource::Search(query)) => Some((String::new(), query.clone())),
+        None => None,
     }
+}
+
+/// Starts afresh for another mailbox or query, and loads the order again whenever the source
+/// changes (a sync, a local change) or the list is asked to.
+fn follow_source(ui: Ui, loading: Loading, container: NodeRef<html::Div>) {
+    let list_identity = Memo::new(move |_| loading.source.with(|source| identity(source.as_ref())));
+    Effect::new(move |_| {
+        list_identity.track();
+        ui.selection().set(Selection::default());
+        ui.list().update(|list| list.order.clear());
+        ui.list().update(|list| list.rows.clear());
+        loading.loaded.set(false);
+        if let Some(element) = container.get_untracked() {
+            element.set_scroll_top(0);
+        }
+    });
+    let revision = Memo::new(move |_| ui.list().with(|list| list.revision));
+    Effect::new(move |_| {
+        loading.source.track();
+        revision.track();
+        loading.load_order(ui);
+    });
+}
+
+/// Keeps the reader on the selected message: one selected opens it, several show their
+/// summary. A message opened elsewhere (`ui.message` set) becomes the selection.
+fn follow_selection(ui: Ui) {
+    Effect::new(move |_| {
+        let only = ui.selection().with(Selection::only);
+        if ui.message.get_untracked() != only {
+            ui.message.set(only);
+        }
+    });
+    Effect::new(move |_| {
+        let message = ui.message.get();
+        let selection = ui.selection().get_untracked();
+        match message {
+            Some(id) if selection.only() != Some(id) => ui.selection().set(Selection::single(id)),
+            None if selection.len() == 1 => ui.selection().set(Selection::default()),
+            _ => {}
+        }
+    });
 }
 
 /// Scrolls the list so the row at `index` is fully visible.
@@ -230,50 +255,131 @@ fn scroll_into_view(container: NodeRef<html::Div>, index: usize) {
     }
 }
 
-/// j/k and the arrow keys (outside the reader, where they scroll) move the selection.
-fn navigate_with_keys(
-    selected_index: RwSignal<Option<usize>>,
-    select_row: impl Fn(usize) + 'static,
-) {
+/// Focuses the row of `id` once rendered, if the keyboard is in the list already.
+fn focus_row(container: NodeRef<html::Div>, id: i64) {
+    let Some(element) = container.get_untracked() else {
+        return;
+    };
+    let inside = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.active_element())
+        .is_some_and(|active| element.contains(Some(&active)));
+    if !inside {
+        return;
+    }
+    request_animation_frame(move || {
+        let row = container.get_untracked().and_then(|element| {
+            element
+                .query_selector(&format!("[data-id=\"{id}\"]"))
+                .ok()
+                .flatten()
+        });
+        if let Some(row) = row.and_then(|row| row.dyn_into::<web_sys::HtmlElement>().ok()) {
+            let _ = row.focus();
+        }
+    });
+}
+
+/// Moves the focus by `step` rows (extending the selection with `extend`) and shows it.
+fn step_selection(ui: Ui, container: NodeRef<html::Div>, step: isize, extend: bool) {
+    let moved = ui.list().with_untracked(|ListData { order, .. }| {
+        let mut selection = ui.selection().get_untracked();
+        let id = selection.step(order, step, extend)?;
+        let index = order.iter().position(|known| *known == id)?;
+        ui.selection().set(selection);
+        Some((id, index))
+    });
+    if let Some((id, index)) = moved {
+        scroll_into_view(container, index);
+        focus_row(container, id);
+    }
+}
+
+/// j/k and the arrow keys (outside the reader, where they scroll) move the selection; with
+/// Shift they extend it. Escape keeps one of several selected.
+fn navigate_with_keys(ui: Ui, container: NodeRef<html::Div>) {
     let listener = window_event_listener(leptos::ev::keydown, move |event| {
         if !keys::is_plain_shortcut(&event) {
             return;
         }
-        let current = selected_index.get_untracked();
-        let next = match event.key().as_str() {
-            "j" => current.map_or(0, |index| index + 1),
-            "ArrowDown" if !keys::in_reader(&event) => current.map_or(0, |index| index + 1),
-            "k" => current.map_or(0, |index| index.saturating_sub(1)),
-            "ArrowUp" if !keys::in_reader(&event) => {
-                current.map_or(0, |index| index.saturating_sub(1))
+        let step = match event.key().as_str() {
+            "Escape" => {
+                if keep_focused(ui) {
+                    event.prevent_default();
+                }
+                return;
             }
+            "j" | "J" => 1,
+            "k" | "K" => -1,
+            "ArrowDown" if !keys::in_reader(&event) => 1,
+            "ArrowUp" if !keys::in_reader(&event) => -1,
             _ => return,
         };
         event.prevent_default();
-        select_row(next);
+        step_selection(ui, container, step, event.shift_key());
     });
     on_cleanup(move || listener.remove());
 }
 
+/// Escape: of several selected messages, keeps the focused one; true if there were several.
+fn keep_focused(ui: Ui) -> bool {
+    if ui
+        .selection()
+        .with_untracked(|selection| selection.len() < 2)
+    {
+        return false;
+    }
+    let focus = ui.selection().with_untracked(Selection::focus);
+    ui.selection()
+        .set(focus.map_or_else(Selection::default, Selection::single));
+    true
+}
+
+/// Cmd/Ctrl-A in the focused list selects every message of it.
+fn list_keys(ui: Ui, event: &web_sys::KeyboardEvent) {
+    let command = event.meta_key() || event.ctrl_key();
+    if command && !event.alt_key() && event.key().eq_ignore_ascii_case("a") {
+        event.prevent_default();
+        ui.list().with_untracked(|ListData { order, .. }| {
+            ui.selection()
+                .update(|selection| selection.select_all(order));
+        });
+    }
+}
+
+/// A click: plain selects the row, Cmd/Ctrl toggles it, Shift selects the range to it.
+fn click_row(ui: Ui, id: i64, event: &web_sys::MouseEvent) {
+    if event.meta_key() || event.ctrl_key() {
+        ui.selection().update(|selection| selection.toggle(id));
+    } else if event.shift_key() {
+        event.prevent_default();
+        ui.list().with_untracked(|ListData { order, .. }| {
+            ui.selection()
+                .update(|selection| selection.extend_to(order, id));
+        });
+    } else {
+        ui.selection().set(Selection::single(id));
+    }
+}
+
 /// The hint shown instead of rows: no mailbox, an empty mailbox, no search results.
 #[component]
-fn ListEmptyState(
-    source: Memo<Option<ListSource>>,
-    first_page_empty: RwSignal<bool>,
-) -> impl IntoView {
+fn ListEmptyState(source: Memo<Option<ListSource>>, loaded: RwSignal<bool>) -> impl IntoView {
+    let ui = expect_context::<Ui>();
     move || {
+        let empty = loaded.get() && ui.list().with(|list| list.order.is_empty());
         let (icon, title, text) = match source.get() {
             None => (
                 icondata::LuInbox,
                 "No mailbox open".to_owned(),
                 "Pick a mailbox in the sidebar.".to_owned(),
             ),
-            Some(ListSource::Mailbox(mailbox)) if mailbox.message_count == 0 => (
+            Some(ListSource::Mailbox(_)) if empty => (
                 icondata::LuInbox,
                 "No messages".to_owned(),
                 "This mailbox is empty.".to_owned(),
             ),
-            Some(ListSource::Search(query)) if first_page_empty.get() => (
+            Some(ListSource::Search(query)) if empty => (
                 icondata::LuSearchX,
                 "No results".to_owned(),
                 format!("Nothing in your mail matches “{query}”."),
@@ -290,79 +396,198 @@ fn ListEmptyState(
     }
 }
 
-/// Another mailbox or query starts without a selection; a reload of the same list (after a
-/// sync or a flag change) keeps it.
-fn reset_on_new_list(
-    source: Memo<Option<ListSource>>,
-    selected_index: RwSignal<Option<usize>>,
-    row_ids: StoredValue<HashMap<usize, i64>>,
-    first_page_empty: RwSignal<bool>,
-) {
-    let list_identity = Memo::new(move |_| {
-        source.with(|source| match source {
-            Some(ListSource::Mailbox(mailbox)) => {
-                Some((mailbox.account.clone(), mailbox.name.clone()))
-            }
-            Some(ListSource::Search(query)) => Some((String::new(), query.clone())),
-            None => None,
+/// A row: sender and date over the subject, the markers, and quick actions on hover.
+#[component]
+fn Row(index: usize, id: i64, count: Memo<usize>) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let now = format::now_seconds();
+    let row = Memo::new(move |_| {
+        ui.list().with(|ListData { rows, .. }| {
+            rows.get(&id)
+                .map(|summary| MessageRow::from_summary(summary, now))
         })
     });
-    Effect::new(move |_| {
-        list_identity.track();
-        selected_index.set(None);
-        row_ids.update_value(HashMap::clear);
-        first_page_empty.set(false);
+    let selected = Memo::new(move |_| ui.selection().with(|selection| selection.contains(id)));
+    let focused = Memo::new(move |_| {
+        ui.selection().with(|selection| {
+            selection.focus() == Some(id) || (selection.focus().is_none() && index == 0)
+        })
     });
+    let top = format!(
+        "transform: translateY({}px)",
+        i64::try_from(index).unwrap_or(0) * i64::from(ROW_HEIGHT)
+    );
+    let classes = move || {
+        let mut classes = String::from("message-row");
+        if row.with(|row| row.as_ref().is_some_and(|row| row.unread)) {
+            classes.push_str(" unread");
+        }
+        if selected.get() {
+            classes.push_str(" selected");
+        }
+        if row.with(Option::is_none) {
+            classes.push_str(" placeholder");
+        }
+        classes
+    };
+    view! {
+        <div
+            class=classes
+            role="row"
+            data-id=id
+            style=top
+            aria-rowindex=index + 1
+            aria-setsize=move || count.get()
+            aria-selected=move || selected.get().to_string()
+            tabindex=move || if focused.get() { "0" } else { "-1" }
+            on:click=move |event| click_row(ui, id, &event)
+        >
+            {move || row.get().map_or_else(
+                || view! { <div class="row skeleton" role="gridcell" aria-busy="true"></div> }.into_any(),
+                |row| view! { <RowContent row /> }.into_any(),
+            )}
+            <RowActions id />
+        </div>
+    }
+}
+
+#[component]
+fn RowContent(row: MessageRow) -> impl IntoView {
+    let MessageRow {
+        unread,
+        flagged,
+        answered,
+        has_attachments,
+        subject,
+        encrypted_subject,
+        from,
+        date,
+        ..
+    } = row;
+    let (from_tooltip, subject_tooltip) = (from.clone(), subject.clone());
+    view! {
+        <div class="row" role="gridcell">
+            {unread.then(|| view! { <span class="unread-dot" aria-label="Unread"></span> })}
+            <div class="row-top">
+                <span class="sender ellipsis" title=from_tooltip>{from}</span>
+                <span class="date">{date}</span>
+            </div>
+            <div class="row-bottom">
+                <span class="subject ellipsis" class:encrypted-subject=encrypted_subject title=subject_tooltip>
+                    {encrypted_subject.then(|| view! { <Icon icon=icondata::LuLock /> })}
+                    {subject}
+                </span>
+                <span class="row-icons">
+                    {has_attachments.then(|| view! { <span aria-label="Has attachments"><Icon icon=icondata::LuPaperclip /></span> })}
+                    {answered.then(|| view! { <span aria-label="Answered"><Icon icon=icondata::LuReply /></span> })}
+                    {flagged.then(|| view! { <span class="flagged" aria-label="Flagged"><Icon icon=icondata::LuFlag /></span> })}
+                </span>
+            </div>
+        </div>
+    }
+}
+
+/// Archive, flag and delete for the row under the pointer (the keyboard has its shortcuts).
+#[component]
+fn RowActions(id: i64) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let flagged = move || {
+        ui.list().with(|ListData { rows, .. }| {
+            rows.get(&id)
+                .is_some_and(|summary| summary.flags.iter().any(|flag| flag == triage::FLAGGED))
+        })
+    };
+    let act = move |event: web_sys::MouseEvent, triage: Triage| {
+        event.stop_propagation();
+        triage::request(ui, triage, vec![id]);
+    };
+    view! {
+        <div class="row-actions" role="gridcell">
+            <button class="icon-button" tabindex="-1" aria-label="Archive" title="Archive"
+                on:click=move |event| act(event, Triage::Archive)>
+                <Icon icon=icondata::LuArchive />
+            </button>
+            <button class="icon-button flag" tabindex="-1"
+                aria-label=move || if flagged() { "Remove flag" } else { "Flag" }
+                title=move || if flagged() { "Remove flag" } else { "Flag" }
+                aria-pressed=move || flagged().to_string()
+                on:click=move |event: web_sys::MouseEvent| {
+                    event.stop_propagation();
+                    triage::set_flag(ui, vec![id], triage::FLAGGED, !flagged(), true);
+                }>
+                <Icon icon=icondata::LuFlag />
+            </button>
+            <button class="icon-button danger" tabindex="-1" aria-label="Delete" title="Delete"
+                on:click=move |event| act(event, Triage::Delete)>
+                <Icon icon=icondata::LuTrash2 />
+            </button>
+        </div>
+    }
+}
+
+/// Reads the scroll position and the height of the list.
+fn measure(container: NodeRef<html::Div>, scroll_top: RwSignal<i32>, viewport: RwSignal<i32>) {
+    if let Some(element) = container.get_untracked() {
+        scroll_top.set(element.scroll_top());
+        viewport.set(element.client_height());
+    }
 }
 
 #[component]
 pub(crate) fn MessageList() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let source = Memo::new(move |_| crate::state::list_source(ui.mailbox.get(), &ui.query.get()));
-    let selected_index = RwSignal::new(None::<usize>);
-    let row_ids = StoredValue::new(HashMap::new());
-    let first_page_empty = RwSignal::new(false);
-    reset_on_new_list(source, selected_index, row_ids, first_page_empty);
-    // A message moved or deleted from the reader leaves the list: so does the selection.
-    Effect::new(move |_| {
-        if ui.message.with(Option::is_none) {
-            selected_index.set(None);
-        }
+    let loading = Loading {
+        source,
+        generation: StoredValue::new(0),
+        pages: StoredValue::new(HashSet::new()),
+        epoch: RwSignal::new(0),
+        loaded: RwSignal::new(false),
+    };
+    let container = NodeRef::<html::Div>::new();
+    let (scroll_top, viewport) = (RwSignal::new(0), RwSignal::new(800));
+    follow_source(ui, loading, container);
+    follow_selection(ui);
+    navigate_with_keys(ui, container);
+    let measure = move || measure(container, scroll_top, viewport);
+    request_animation_frame(measure);
+    let resize = window_event_listener(leptos::ev::resize, move |_| measure());
+    on_cleanup(move || resize.remove());
+    let count = Memo::new(move |_| ui.list().with(|list| list.order.len()));
+    let visible = Memo::new(move |_| {
+        ui.list()
+            .with(|ListData { order, .. }| visible_rows(order, scroll_top.get(), viewport.get()))
     });
-    let on_selection_change = move |event: SelectionChangeEvent<MessageRow>| {
-        let message = event
-            .selected
-            .then(|| event.row.with_untracked(|row| row.id));
-        ui.message.set(message);
+    Effect::new(move |_| {
+        loading.epoch.track();
+        let pages = visible.with(|rows| pages_of(rows));
+        loading.load_pages(ui, pages);
+    });
+    let height = move || {
+        format!(
+            "height: {}px",
+            i64::try_from(count.get()).unwrap_or(0) * i64::from(ROW_HEIGHT)
+        )
     };
-    let scroll_container = NodeRef::<html::Div>::new();
-    let select_row = move |index: usize| {
-        let Some(id) = row_ids.with_value(|ids| ids.get(&index).copied()) else {
-            return;
-        };
-        selected_index.set(Some(index));
-        ui.message.set(Some(id));
-        scroll_into_view(scroll_container, index);
-    };
-    navigate_with_keys(selected_index, select_row);
     view! {
-        <div class="message-list" node_ref=scroll_container aria-label="Messages">
-            <table class="messages">
-                <TableContent
-                    rows=MessagePages {
-                        source,
-                        row_ids,
-                        first_page_empty,
-                        open_message: ui.message,
-                        selected_index,
-                    }
-                    scroll_container
-                    selection=Selection::Single(selected_index)
-                    on_selection_change
-                    row_renderer=message_row
+        <div
+            class="message-list"
+            node_ref=container
+            role="grid"
+            aria-label="Messages"
+            aria-multiselectable="true"
+            aria-rowcount=move || count.get()
+            on:scroll=move |_| measure()
+            on:keydown=move |event| list_keys(ui, &event)
+        >
+            <div class="list-spacer" role="rowgroup" style=height>
+                <For
+                    each=move || visible.get()
+                    key=|row| *row
+                    children=move |(index, id)| view! { <Row index id count /> }
                 />
-            </table>
-            <ListEmptyState source first_page_empty />
+            </div>
+            <ListEmptyState source loaded=loading.loaded />
         </div>
     }
 }
@@ -393,5 +618,18 @@ mod tests {
         let read = MessageRow::new(&summary(&["\\Seen", "\\Flagged"]), String::new());
         assert!(!read.unread);
         assert!(read.flagged);
+    }
+
+    #[test]
+    fn only_the_rows_in_view_and_the_overscan_render_of_ten_thousand() {
+        let order: Vec<i64> = (0..10_000).collect();
+        let rows = visible_rows(&order, 5000 * ROW_HEIGHT, 10 * ROW_HEIGHT);
+        let first = 5000 - OVERSCAN;
+        assert_eq!(rows.first(), Some(&(first, i64::try_from(first).unwrap())));
+        assert_eq!(rows.len(), 10 + 2 * OVERSCAN + 1);
+        assert_eq!(pages_of(&rows), [24, 25]);
+        let end = visible_rows(&order, 9_995 * ROW_HEIGHT, 10 * ROW_HEIGHT);
+        assert_eq!(end.last(), Some(&(9_999, 9_999)));
+        assert_eq!(visible_rows(&[], 0, 600), Vec::new());
     }
 }

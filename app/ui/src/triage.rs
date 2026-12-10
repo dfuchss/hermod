@@ -1,0 +1,427 @@
+//! What the triage actions do, shared by the reader toolbar, the bulk bar, the row quick
+//! actions and the keyboard: archive, junk, delete and move one or many messages as one action
+//! (one Undo covers it), flag and mark them, then select the next message and confirm with a
+//! toast that offers Undo for the hold window.
+
+use crate::api;
+use crate::roles::{self, Role};
+use crate::selection::{Selection, next_after_removal};
+use crate::state::{Dialog, ListData, ListSource, NoticeKind, Ui};
+use crate::toasts::{NewToast, ToastAction};
+use leptos::prelude::*;
+use std::collections::HashSet;
+
+pub(crate) const SEEN: &str = "\\Seen";
+pub(crate) const FLAGGED: &str = "\\Flagged";
+
+/// An action that takes messages out of the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Triage {
+    Archive,
+    Junk,
+    /// Out of Junk, back to the Inbox.
+    NotJunk,
+    /// To Trash; in Trash, for good.
+    Delete,
+    /// To the mailbox with this id.
+    Move(i64),
+}
+
+/// The messages the move dialog is open for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MoveRequest {
+    pub ids: Vec<i64>,
+    /// Their account, if known (a search may mix accounts).
+    pub account: Option<String>,
+    /// The mailbox they are in (by server name), left out of the choices.
+    pub from: Option<String>,
+}
+
+/// "Archived", "Moved 3 messages to Junk": the confirmation of an action on `count` messages.
+pub(crate) fn done_text(triage: Triage, count: usize, permanent: bool, to: &str) -> String {
+    let what = if count == 1 {
+        String::new()
+    } else {
+        format!(" {count} messages")
+    };
+    match triage {
+        Triage::Archive => format!("Archived{what}"),
+        Triage::Junk if count == 1 => "Marked as junk".to_owned(),
+        Triage::Junk => format!("Marked{what} as junk"),
+        Triage::Delete if permanent => format!("Deleted{what} for good"),
+        Triage::Delete => format!("Moved{what} to Trash"),
+        Triage::NotJunk => format!("Moved{what} to Inbox"),
+        Triage::Move(_) => format!("Moved{what} to {to}"),
+    }
+}
+
+/// "Flagged", "Marked 3 messages as unread": the confirmation of a flag change.
+pub(crate) fn flag_text(flag: &str, set: bool, count: usize) -> String {
+    let what = if count == 1 {
+        String::new()
+    } else {
+        format!(" {count} messages")
+    };
+    match (flag, set) {
+        (SEEN, true) => format!("Marked{what} as read"),
+        (SEEN, false) => format!("Marked{what} as unread"),
+        (FLAGGED, true) => format!("Flagged{what}"),
+        (FLAGGED, false) if count == 1 => "Removed the flag".to_owned(),
+        (FLAGGED, false) => format!("Removed the flag from{what}"),
+        (_, true) => format!("Set {flag} on{what}"),
+        (_, false) => format!("Cleared {flag} on{what}"),
+    }
+}
+
+/// The account of the open mailbox, unless a search lists messages of any account.
+pub(crate) fn open_account(ui: Ui) -> Option<String> {
+    match crate::state::list_source(ui.mailbox.get_untracked(), &ui.query.get_untracked()) {
+        Some(ListSource::Mailbox(mailbox)) => Some(mailbox.account),
+        _ => None,
+    }
+}
+
+/// Whether a role's mailbox can take mail from `current` (a mailbox name) of `account`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Availability {
+    Ready,
+    /// The account has no such mailbox.
+    Missing,
+    /// The mail is in it already.
+    Here,
+}
+
+/// Whether mail of `account` in the mailbox `current` can go to `role` (always Ready without
+/// an account: the engine decides per message).
+pub(crate) fn availability(
+    ui: Ui,
+    account: Option<&str>,
+    current: Option<&str>,
+    role: Role,
+) -> Availability {
+    let Some(account) = account else {
+        return Availability::Ready;
+    };
+    ui.mailboxes.with(|all| {
+        let mailboxes = all.get(account).map_or(&[][..], Vec::as_slice);
+        match roles::find(mailboxes, role) {
+            None => Availability::Missing,
+            Some(found) if current == Some(found.name.as_str()) => Availability::Here,
+            Some(_) => Availability::Ready,
+        }
+    })
+}
+
+/// The id of the account's mailbox with `role`.
+fn role_mailbox(ui: Ui, account: &str, role: Role) -> Option<i64> {
+    ui.mailboxes.with_untracked(|all| {
+        all.get(account)
+            .and_then(|mailboxes| roles::find(mailboxes, role))
+            .map(|mailbox| mailbox.id)
+    })
+}
+
+/// Deleting deletes for good: the open mailbox is the account's Trash.
+fn delete_is_permanent(ui: Ui) -> bool {
+    let Some(open) = ui.mailbox.get_untracked() else {
+        return false;
+    };
+    open_account(ui).is_some()
+        && ui.mailboxes.with_untracked(|all| {
+            all.get(&open.account)
+                .is_some_and(|mailboxes| roles::is(mailboxes, open.id, Role::Trash))
+        })
+}
+
+/// Whether deleting for good can be undone: IMAP holds the expunge for the undo window, a
+/// POP3 account's local mail is gone at once.
+fn permanent_delete_undoable(ui: Ui) -> bool {
+    let pop3 = open_account(ui).is_some_and(|account| {
+        ui.accounts.with_untracked(|accounts| {
+            accounts
+                .iter()
+                .any(|known| known.id == account && known.pop3)
+        })
+    });
+    !pop3
+        && !ui
+            .backend()
+            .with_untracked(|backend| backend.undo_window)
+            .is_zero()
+}
+
+/// The selected messages in list order, or `fallback` (the reader's message) without a
+/// selection.
+pub(crate) fn selected_or(ui: Ui, fallback: Option<i64>) -> Vec<i64> {
+    let ids = ui.list().with_untracked(|ListData { order, .. }| {
+        ui.selection()
+            .with_untracked(|selection| selection.in_order(order))
+    });
+    if ids.is_empty() {
+        fallback.into_iter().collect()
+    } else {
+        ids
+    }
+}
+
+/// Runs `triage` on `ids`, asking first if it deletes for good without a way back.
+pub(crate) fn request(ui: Ui, triage: Triage, ids: Vec<i64>) {
+    if ids.is_empty() {
+        return;
+    }
+    if triage == Triage::Delete && delete_is_permanent(ui) && !permanent_delete_undoable(ui) {
+        ui.dialog().set(Some(Dialog::ConfirmDelete(ids)));
+        return;
+    }
+    run(ui, triage, ids);
+}
+
+/// Opens the move dialog for `ids`.
+pub(crate) fn request_move(ui: Ui, ids: Vec<i64>, account: Option<String>, from: Option<String>) {
+    if !ids.is_empty() {
+        ui.dialog()
+            .set(Some(Dialog::Move(MoveRequest { ids, account, from })));
+    }
+}
+
+/// Runs `triage` on `ids` now.
+pub(crate) fn run(ui: Ui, triage: Triage, ids: Vec<i64>) {
+    let permanent = triage == Triage::Delete && delete_is_permanent(ui);
+    let undoable = !permanent || permanent_delete_undoable(ui);
+    let destination = match triage {
+        Triage::Move(mailbox) => Some(mailbox),
+        Triage::NotJunk => {
+            open_account(ui).and_then(|account| role_mailbox(ui, &account, Role::Inbox))
+        }
+        _ => None,
+    };
+    let to = destination.map_or_default(|mailbox| mailbox_label(ui, mailbox));
+    let text = done_text(triage, ids.len(), permanent, &to);
+    leptos::task::spawn_local(async move {
+        let result = match (triage, destination) {
+            (Triage::Archive, _) => api::archive_messages(&ids).await,
+            (Triage::Junk, _) => api::junk_messages(&ids).await,
+            (Triage::Delete, _) => api::delete_messages(&ids).await,
+            (Triage::Move(_) | Triage::NotJunk, Some(mailbox)) => {
+                api::move_messages(&ids, mailbox).await
+            }
+            (Triage::Move(_) | Triage::NotJunk, None) => {
+                Err("account has no INBOX mailbox".to_owned())
+            }
+        };
+        match result {
+            Ok(action) => removed(
+                ui,
+                &ids,
+                action,
+                NewToast::new(NoticeKind::Success, text),
+                undoable,
+            ),
+            Err(error) => ui.error(&error),
+        }
+    });
+}
+
+/// The name a mailbox is shown by.
+fn mailbox_label(ui: Ui, id: i64) -> String {
+    ui.mailboxes.with_untracked(|all| {
+        all.values()
+            .flatten()
+            .find(|mailbox| mailbox.id == id)
+            .map_or_default(|mailbox| {
+                if mailbox.name.eq_ignore_ascii_case("INBOX") {
+                    "Inbox".to_owned()
+                } else {
+                    crate::tree::leaf_name(mailbox)
+                }
+            })
+    })
+}
+
+/// The messages left the list: the next one is selected, the toast offers Undo for the hold
+/// window, and the list and the counts load again.
+fn removed(ui: Ui, ids: &[i64], action: i64, toast: NewToast, undoable: bool) {
+    let focus = ui.selection().with_untracked(Selection::focus);
+    let next = ui
+        .list()
+        .with_untracked(|ListData { order, .. }| next_after_removal(order, ids, focus));
+    let gone: HashSet<i64> = ids.iter().copied().collect();
+    ui.list()
+        .update(|ListData { order, .. }| order.retain(|id| !gone.contains(id)));
+    ui.selection()
+        .set(next.map_or_else(Selection::default, Selection::single));
+    let window = ui.backend().with_untracked(|backend| backend.undo_window);
+    if undoable && !window.is_zero() {
+        let undo = ToastAction::Undo {
+            action,
+            ids: ids.to_vec(),
+        };
+        ui.toast_for(toast.with_action(undo), window);
+    } else {
+        ui.toast(toast);
+    }
+    changed(ui);
+}
+
+/// Loads the mailboxes, the list and the pending count again after a local change.
+fn changed(ui: Ui) {
+    match open_account(ui) {
+        Some(account) => ui.changed_locally(account),
+        None => ui.changed_anywhere(),
+    }
+}
+
+/// Whether every one of `ids` (that the list has loaded) has `flag`.
+pub(crate) fn all_have(ui: Ui, ids: &[i64], flag: &str) -> bool {
+    ui.list().with_untracked(|ListData { rows, .. }| {
+        ids.iter().all(|id| {
+            rows.get(id)
+                .is_none_or(|summary| summary.flags.iter().any(|known| known == flag))
+        })
+    })
+}
+
+/// Sets or clears `flag` on the rows the list shows.
+fn patch_rows(ui: Ui, ids: &[i64], flag: &str, set: bool) {
+    ui.list().update(|ListData { rows, .. }| {
+        for id in ids {
+            if let Some(summary) = rows.get_mut(id) {
+                summary.flags.retain(|known| known != flag);
+                if set {
+                    summary.flags.push(flag.to_owned());
+                }
+            }
+        }
+    });
+}
+
+/// Sets or clears `flag` on `ids` at once; with `feedback`, a toast confirms it and offers to
+/// set it back. Returns at once; the list shows the change before the store has it.
+pub(crate) fn set_flag(ui: Ui, ids: Vec<i64>, flag: &'static str, set: bool, feedback: bool) {
+    if ids.is_empty() {
+        return;
+    }
+    let before: Vec<(i64, bool)> = ui.list().with_untracked(|ListData { rows, .. }| {
+        ids.iter()
+            .filter_map(|id| {
+                rows.get(id)
+                    .map(|summary| (*id, summary.flags.iter().any(|known| known == flag)))
+            })
+            .collect()
+    });
+    patch_rows(ui, &ids, flag, set);
+    leptos::task::spawn_local(async move {
+        match api::set_flags(&ids, flag, set).await {
+            Ok(_) => {
+                if feedback {
+                    let text = flag_text(flag, set, ids.len());
+                    let undo = ToastAction::UndoFlag {
+                        ids,
+                        flag,
+                        set: !set,
+                    };
+                    ui.toast(NewToast::new(NoticeKind::Success, text).with_action(undo));
+                }
+                changed(ui);
+            }
+            Err(error) => {
+                for (id, had) in before {
+                    patch_rows(ui, &[id], flag, had);
+                }
+                ui.error(&error);
+            }
+        }
+    });
+}
+
+/// `s`: flags the messages, or removes the flag if all have it.
+pub(crate) fn toggle_flag(ui: Ui, ids: Vec<i64>) {
+    let set = !all_have(ui, &ids, FLAGGED);
+    set_flag(ui, ids, FLAGGED, set, true);
+}
+
+/// `u`: marks the messages unread, or read if all are unread.
+pub(crate) fn toggle_read(ui: Ui, ids: Vec<i64>) {
+    let all_unread = ui.list().with_untracked(|ListData { rows, .. }| {
+        ids.iter().all(|id| {
+            rows.get(id)
+                .is_some_and(|summary| !summary.flags.iter().any(|known| known == SEEN))
+        })
+    });
+    set_flag(ui, ids, SEEN, all_unread, true);
+}
+
+/// Queued mail: a toast offers to take it back for the hold window.
+pub(crate) fn sent(ui: Ui, action: i64) {
+    let window = ui.backend().with_untracked(|backend| backend.undo_window);
+    let toast = NewToast::new(NoticeKind::Success, "Message queued for sending");
+    if window.is_zero() {
+        ui.toast(toast);
+    } else {
+        ui.toast_for(toast.with_action(ToastAction::UndoSend { action }), window);
+    }
+    leptos::task::spawn_local(ui.load_pending());
+}
+
+/// Does what a toast's button says.
+pub(crate) fn run_toast_action(ui: Ui, action: ToastAction) {
+    match action {
+        ToastAction::Undo { action, ids } => leptos::task::spawn_local(async move {
+            if ui.report(api::undo_action(action).await).is_some() {
+                let mut selection = Selection::default();
+                for id in &ids {
+                    selection.toggle(*id);
+                }
+                ui.selection().set(selection);
+                ui.notify(NoticeKind::Info, "Undone");
+                ui.changed_anywhere();
+            }
+        }),
+        ToastAction::UndoSend { action } => leptos::task::spawn_local(async move {
+            if let Some(draft) = ui.report(api::undo_send(action).await) {
+                ui.compose.set(Some(draft));
+                ui.notify(NoticeKind::Info, "Not sent: the message is open again");
+                ui.load_pending().await;
+            }
+        }),
+        ToastAction::UndoFlag { ids, flag, set } => set_flag(ui, ids, flag, set, false),
+        ToastAction::RetrySync => leptos::task::spawn_local(async move {
+            ui.report(api::sync_now().await);
+        }),
+        ToastAction::EnterPassword(account) => ui.request_password(account),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirmations_name_the_action_and_the_count() {
+        assert_eq!(done_text(Triage::Archive, 1, false, ""), "Archived");
+        assert_eq!(
+            done_text(Triage::Archive, 3, false, ""),
+            "Archived 3 messages"
+        );
+        assert_eq!(done_text(Triage::Junk, 1, false, ""), "Marked as junk");
+        assert_eq!(
+            done_text(Triage::Delete, 2, false, ""),
+            "Moved 2 messages to Trash"
+        );
+        assert_eq!(done_text(Triage::Delete, 1, true, ""), "Deleted for good");
+        assert_eq!(
+            done_text(Triage::Move(4), 1, false, "Receipts"),
+            "Moved to Receipts"
+        );
+        assert_eq!(
+            done_text(Triage::NotJunk, 2, false, ""),
+            "Moved 2 messages to Inbox"
+        );
+        assert_eq!(flag_text(SEEN, false, 1), "Marked as unread");
+        assert_eq!(flag_text(FLAGGED, true, 4), "Flagged 4 messages");
+        assert_eq!(
+            flag_text(FLAGGED, false, 2),
+            "Removed the flag from 2 messages"
+        );
+    }
+}

@@ -35,6 +35,7 @@ pub(crate) async fn open_view(ui: Ui) {
             wait_for_messages(ui).await;
             select_first(ui).await;
         }
+        "bulk" | "undo" | "shortcuts" => open_triage_view(ui, &view).await,
         _ => {}
     }
 }
@@ -216,6 +217,24 @@ async fn open_pop3_inbox(ui: Ui) {
     select_first(ui).await;
 }
 
+/// Three messages selected (`bulk`), the first one archived with its Undo toast (`undo`), or
+/// the shortcut overlay (`shortcuts`).
+async fn open_triage_view(ui: Ui, view: &str) {
+    wait_for_messages(ui).await;
+    if view == "shortcuts" {
+        ui.dialog().set(Some(crate::state::Dialog::Shortcuts));
+        return;
+    }
+    select_first(ui).await;
+    if view == "bulk" {
+        press_shifted("J");
+        press_shifted("J");
+    } else {
+        TimeoutFuture::new(300).await;
+        press("e");
+    }
+}
+
 /// Selects the first message as the `j` key does.
 async fn select_first(ui: Ui) {
     TimeoutFuture::new(600).await;
@@ -225,8 +244,18 @@ async fn select_first(ui: Ui) {
 }
 
 fn press(key: &str) {
+    dispatch_key(key, false);
+}
+
+/// A key with Shift, as `J` extends the selection.
+fn press_shifted(key: &str) {
+    dispatch_key(key, true);
+}
+
+fn dispatch_key(key: &str, shift: bool) {
     let init = web_sys::KeyboardEventInit::new();
     init.set_key(key);
+    init.set_shift_key(shift);
     init.set_bubbles(true);
     if let (Some(window), Ok(event)) = (
         web_sys::window(),

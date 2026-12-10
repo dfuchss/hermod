@@ -1,13 +1,17 @@
 //! UI state shared by the components (as a Leptos context) and how backend data flows into it.
 
 use crate::api;
+use crate::errors::{self, ErrorKind};
+use crate::selection::Selection;
 use crate::status::{self, SyncStatus};
+use crate::toasts::{NewToast, ToastAction, ToastStack};
 use hermod_protocol::{
-    AccountSummary, CalendarSummary, ComposeDraft, ComposeRequest, EngineEvent, FailedMail,
-    MailboxSummary,
+    AccountSummary, CalendarSummary, ComposeDraft, ComposeRequest, ConnectionState, EngineEvent,
+    FailedMail, MailboxSummary, MessageSummary,
 };
 use leptos::prelude::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
 
 /// What the message list shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,12 +67,99 @@ pub(crate) enum NoticeKind {
     Info,
 }
 
-/// A message for the user in the corner of the window.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Notice {
-    pub kind: NoticeKind,
-    pub text: String,
+/// How an account's connection is, as its last `ConnectionChanged` said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Connection {
+    pub state: ConnectionState,
+    /// When an offline connection is tried again.
+    pub retry_seconds: Option<u64>,
 }
+
+/// The list's messages: their ids in order and the summaries loaded so far.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ListData {
+    pub order: Vec<i64>,
+    pub rows: HashMap<i64, MessageSummary>,
+    /// Bumped to load the list again (a search does not follow the mailboxes' revisions).
+    pub revision: u32,
+}
+
+/// The dialogs of triage; one at a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Dialog {
+    /// Asks before deleting these messages for good.
+    ConfirmDelete(Vec<i64>),
+    Move(crate::triage::MoveRequest),
+    /// Every keyboard shortcut.
+    Shortcuts,
+}
+
+/// What the backend reports beyond mail: connections, waiting changes, the undo window.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Backend {
+    /// The connection of each account, by id.
+    pub connections: BTreeMap<String, Connection>,
+    /// Changes and outgoing mail waiting for the server, by account (only those with any).
+    pub pending: BTreeMap<String, usize>,
+    /// How long changes and sent mail can be undone.
+    pub undo_window: Duration,
+}
+
+/// The signals of triage and the sync status.
+#[derive(Clone, Copy)]
+struct TriageState {
+    selection: RwSignal<Selection>,
+    list: RwSignal<ListData>,
+    dialog: RwSignal<Option<Dialog>>,
+    toasts: RwSignal<ToastStack>,
+    backend: RwSignal<Backend>,
+    sync: RwSignal<SyncStatus>,
+}
+
+impl Ui {
+    /// The selected messages of the list.
+    pub(crate) fn selection(self) -> RwSignal<Selection> {
+        self.triage.get_value().selection
+    }
+
+    /// The messages of the list.
+    pub(crate) fn list(self) -> RwSignal<ListData> {
+        self.triage.get_value().list
+    }
+
+    /// The triage dialog that is open.
+    pub(crate) fn dialog(self) -> RwSignal<Option<Dialog>> {
+        self.triage.get_value().dialog
+    }
+
+    /// Failures, confirmations and hints in the corner of the window.
+    pub(crate) fn toasts(self) -> RwSignal<ToastStack> {
+        self.triage.get_value().toasts
+    }
+
+    /// Connections, pending changes and the undo window.
+    pub(crate) fn backend(self) -> RwSignal<Backend> {
+        self.triage.get_value().backend
+    }
+
+    /// What the accounts' sync is doing, for the status line.
+    pub(crate) fn sync(self) -> RwSignal<SyncStatus> {
+        self.triage.get_value().sync
+    }
+
+    /// Closes the open dialog if `is_it` says it is the one asking.
+    pub(crate) fn close_dialog(self, is_it: impl Fn(&Dialog) -> bool) {
+        if self
+            .dialog()
+            .with_untracked(|dialog| dialog.as_ref().is_some_and(&is_it))
+        {
+            self.dialog().set(None);
+        }
+    }
+}
+
+/// How long confirmations and hints stay.
+const NOTICE_DURATION: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
 pub(crate) struct Ui {
@@ -80,10 +171,11 @@ pub(crate) struct Ui {
     pub mailbox: RwSignal<Option<OpenMailbox>>,
     /// The search query of the list; empty shows the mailbox.
     pub query: RwSignal<String>,
+    /// The message open in the reader: the selected one while exactly one is selected.
     pub message: RwSignal<Option<i64>>,
-    pub sync: RwSignal<SyncStatus>,
-    /// The last failure or confirmation, shown in the corner of the window.
-    pub notice: RwSignal<Option<Notice>>,
+    /// The list's selection, the toasts, the sync status and what triage needs (behind one
+    /// handle, so `Ui` stays small to copy).
+    triage: StoredValue<TriageState>,
     /// Accounts waiting for the user to type their password.
     pub password_requests: RwSignal<Vec<String>>,
     /// Accounts whose password request the user put off ("Later"); the sidebar offers to
@@ -111,8 +203,14 @@ impl Ui {
             mailbox: RwSignal::new(None),
             query: RwSignal::new(String::new()),
             message: RwSignal::new(None),
-            sync: RwSignal::new(SyncStatus::new()),
-            notice: RwSignal::new(None),
+            triage: StoredValue::new(TriageState {
+                selection: RwSignal::new(Selection::default()),
+                list: RwSignal::new(ListData::default()),
+                dialog: RwSignal::new(None),
+                toasts: RwSignal::new(ToastStack::default()),
+                backend: RwSignal::new(Backend::default()),
+                sync: RwSignal::new(SyncStatus::new()),
+            }),
             password_requests: RwSignal::new(Vec::new()),
             password_postponed: RwSignal::new(Vec::new()),
             adding_account: RwSignal::new(false),
@@ -125,19 +223,61 @@ impl Ui {
     }
 
     pub(crate) fn notify(self, kind: NoticeKind, text: impl Into<String>) {
-        self.notice.set(Some(Notice {
-            kind,
-            text: text.into(),
-        }));
+        self.toast(NewToast::new(kind, text));
+    }
+
+    /// Shows a toast; confirmations and hints fade out, errors stay until dismissed.
+    pub(crate) fn toast(self, toast: NewToast) {
+        self.toast_for(toast, NOTICE_DURATION);
+    }
+
+    /// Shows a toast that (unless it is an error) fades out after `duration`, e.g. an Undo
+    /// toast after the undo window.
+    pub(crate) fn toast_for(self, toast: NewToast, duration: Duration) {
+        let lasts = toast.kind != NoticeKind::Error;
+        let id = self.toasts().try_update(|stack| stack.push(toast));
+        if let Some(id) = id.filter(|_| lasts) {
+            set_timeout(
+                move || {
+                    self.toasts().update(|stack| stack.dismiss(id));
+                },
+                duration,
+            );
+        }
+    }
+
+    /// Shows an error in readable words; repeats of it merge.
+    pub(crate) fn error(self, error: &str) {
+        let readable = errors::readable(error);
+        let action = match readable.kind {
+            ErrorKind::Offline => Some(ToastAction::RetrySync),
+            _ => None,
+        };
+        self.toast(NewToast {
+            group: Some(readable.kind),
+            action,
+            ..NewToast::new(NoticeKind::Error, readable.text)
+        });
     }
 
     pub(crate) fn report<T>(self, result: Result<T, String>) -> Option<T> {
         match result {
             Ok(value) => Some(value),
             Err(error) => {
-                self.notify(NoticeKind::Error, error);
+                self.error(&error);
                 None
             }
+        }
+    }
+
+    /// Loads how many changes and outgoing messages wait for the server.
+    pub(crate) async fn load_pending(self) {
+        if let Ok(pending) = api::pending_changes().await
+            && self
+                .backend()
+                .with_untracked(|backend| backend.pending != pending)
+        {
+            self.backend().update(|backend| backend.pending = pending);
         }
     }
 
@@ -145,6 +285,7 @@ impl Ui {
         self.calendar_open.set(false);
         self.query.set(String::new());
         self.message.set(None);
+        self.selection().set(Selection::default());
         self.mailbox.set(Some(OpenMailbox::of(mailbox)));
     }
 
@@ -201,7 +342,28 @@ impl Ui {
     /// A local change (flags, move, delete) was made: loads the account's mailboxes and the
     /// open list again.
     pub(crate) fn changed_locally(self, account: String) {
-        leptos::task::spawn_local(async move { self.load_mailboxes(&account, true).await });
+        if !self.query.with_untracked(|query| query.trim().is_empty()) {
+            self.list().update(|list| list.revision += 1);
+        }
+        leptos::task::spawn_local(async move {
+            self.load_mailboxes(&account, true).await;
+            self.load_pending().await;
+        });
+    }
+
+    /// Like [`Self::changed_locally`] when the changed messages may be in any account (a
+    /// search).
+    pub(crate) fn changed_anywhere(self) {
+        let accounts: Vec<String> = self
+            .accounts
+            .with_untracked(|accounts| accounts.iter().map(|account| account.id.clone()).collect());
+        self.list().update(|list| list.revision += 1);
+        leptos::task::spawn_local(async move {
+            for account in accounts {
+                self.load_mailboxes(&account, true).await;
+            }
+            self.load_pending().await;
+        });
     }
 
     pub(crate) fn request_password(self, account: String) {
@@ -267,7 +429,7 @@ impl Ui {
     /// dropped, as its end may have been lost. [`Self::load_mailboxes`] checks the open mailbox
     /// after loading, so an account switch meanwhile is kept.
     pub(crate) async fn resync(self) {
-        self.sync.update(status::forget_running);
+        self.sync().update(status::forget_running);
         self.load_accounts().await;
         if let Some(open) = self.mailbox.get_untracked() {
             self.load_mailboxes(&open.account, true).await;
@@ -306,9 +468,87 @@ impl Ui {
         });
     }
 
+    /// An error the engine reported; repeats of it merge.
+    fn failed(self, text: String) {
+        self.toast(NewToast {
+            group: Some(ErrorKind::Other),
+            ..NewToast::new(NoticeKind::Error, text)
+        });
+    }
+
+    /// Keeps the account's connection state; a rejected password asks to enter it again.
+    fn connection_changed(
+        self,
+        account: String,
+        state: ConnectionState,
+        retry_seconds: Option<u64>,
+    ) {
+        let before = self
+            .backend()
+            .with_untracked(|backend| backend.connections.get(&account).map(|known| known.state));
+        if state == ConnectionState::AuthFailed && before != Some(state) {
+            self.toast(NewToast {
+                group: Some(ErrorKind::Password),
+                ..NewToast::new(
+                    NoticeKind::Error,
+                    format!("The server of {account} refused the password."),
+                )
+                .with_action(ToastAction::EnterPassword(account.clone()))
+            });
+        }
+        self.backend().update(|backend| {
+            backend.connections.insert(
+                account,
+                Connection {
+                    state,
+                    retry_seconds,
+                },
+            );
+        });
+    }
+
+    /// Shows a failure the engine reported; returns the account to reload, if any.
+    fn engine_failure(self, event: EngineEvent) -> Option<(String, bool)> {
+        match event {
+            EngineEvent::OperationFailed { account, error } => {
+                self.failed(format!(
+                    "The server of {account} refused a change, so it was undone here: {}",
+                    errors::readable(&error).text
+                ));
+                Some((account, true))
+            }
+            EngineEvent::DownloadFailed { account, error } => {
+                self.failed(format!(
+                    "A message of {account} could not be downloaded: {}",
+                    errors::readable(&error).text
+                ));
+                None
+            }
+            EngineEvent::SendFailed { account, error } => {
+                self.failed(format!(
+                    "A message from {account} was not sent: {} It waits in the outbox.",
+                    errors::readable(&error).text
+                ));
+                leptos::task::spawn_local(self.load_failed_mail());
+                None
+            }
+            _ => None,
+        }
+    }
+
     /// Updates the status line and reloads what a sync changed.
     pub(crate) fn on_engine_event(self, event: EngineEvent) {
-        self.sync.update(|sync| status::apply(sync, &event));
+        self.sync().update(|sync| status::apply(sync, &event));
+        if matches!(
+            event,
+            EngineEvent::SyncFinished { .. }
+                | EngineEvent::MessageSent { .. }
+                | EngineEvent::SendFailed { .. }
+                | EngineEvent::OperationFailed { .. }
+                | EngineEvent::ConnectionChanged { .. }
+        ) {
+            leptos::task::spawn_local(self.load_pending());
+        }
         let reload = match event {
             EngineEvent::MailboxSynced {
                 account,
@@ -330,28 +570,17 @@ impl Ui {
                 }
                 None
             }
-            EngineEvent::OperationFailed { account, error } => {
-                self.notify(
-                    NoticeKind::Error,
-                    format!("{account}: a change was undone: {error}"),
-                );
-                Some((account, true))
-            }
-            EngineEvent::DownloadFailed { account, error } => {
-                self.notify(
-                    NoticeKind::Error,
-                    format!("{account}: a message could not be downloaded: {error}"),
-                );
+            EngineEvent::ConnectionChanged {
+                account,
+                state,
+                retry_seconds,
+            } => {
+                self.connection_changed(account, state, retry_seconds);
                 None
             }
-            EngineEvent::SendFailed { account, error } => {
-                self.notify(
-                    NoticeKind::Error,
-                    format!("{account}: a message was not sent: {error}"),
-                );
-                leptos::task::spawn_local(self.load_failed_mail());
-                None
-            }
+            event @ (EngineEvent::OperationFailed { .. }
+            | EngineEvent::DownloadFailed { .. }
+            | EngineEvent::SendFailed { .. }) => self.engine_failure(event),
             EngineEvent::MessageSent { account } => {
                 self.notify(NoticeKind::Success, format!("Message sent from {account}"));
                 // A reply or forward marked its original.

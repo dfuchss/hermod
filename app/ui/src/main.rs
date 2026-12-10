@@ -7,6 +7,7 @@
 #![allow(clippy::needless_pass_by_value)]
 
 mod account_dialog;
+mod actions;
 mod agenda;
 mod api;
 mod authentication;
@@ -15,6 +16,7 @@ mod compose;
 mod dav_dialog;
 mod demo;
 mod dialog;
+mod errors;
 mod format;
 mod invitation;
 mod keys;
@@ -26,12 +28,17 @@ mod protection;
 mod reader;
 mod reading;
 mod recipients;
+mod roles;
 mod security;
+mod selection;
+mod shortcuts;
 mod sidebar;
 mod state;
 mod status;
 mod tauri;
+mod toasts;
 mod tree;
+mod triage;
 
 use crate::account_dialog::AddAccountDialog;
 use crate::compose::ComposeWindow;
@@ -79,12 +86,37 @@ fn connect(ui: Ui) {
                 ui.request_password(account);
             }
         }
+        if let Some(seconds) = ui.report(api::undo_seconds().await) {
+            ui.backend()
+                .update(|backend| backend.undo_window = std::time::Duration::from_secs(seconds));
+        }
         ui.load_accounts().await;
+        ui.load_pending().await;
+        watch_pending(ui);
         // A link that started Hermod arrived before the listener.
         ui.open_compose_requests().await;
         demo::open_view(ui).await;
     });
 }
+
+/// While changes wait for the server, checks every few seconds whether they went out (a
+/// replay after the undo window sends no event).
+fn watch_pending(ui: Ui) {
+    let _ = set_interval_with_handle(
+        move || {
+            if ui
+                .backend()
+                .with_untracked(|backend| !backend.pending.is_empty())
+            {
+                leptos::task::spawn_local(ui.load_pending());
+            }
+        },
+        PENDING_CHECK,
+    );
+}
+
+/// How often the pending count is checked while it is not zero.
+const PENDING_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[component]
 fn SearchBox() -> impl IntoView {
@@ -179,58 +211,6 @@ fn ListTitle() -> impl IntoView {
     }
 }
 
-/// Notices in the corner: failures stay until closed, confirmations and hints fade out.
-#[component]
-fn Toasts() -> impl IntoView {
-    let ui = expect_context::<Ui>();
-    Effect::new(move |_| {
-        let Some(notice) = ui.notice.get() else {
-            return;
-        };
-        if notice.kind != NoticeKind::Error {
-            set_timeout(
-                move || {
-                    if ui.notice.get_untracked().as_ref() == Some(&notice) {
-                        ui.notice.set(None);
-                    }
-                },
-                NOTICE_DURATION,
-            );
-        }
-    });
-    view! {
-        <div class="toasts" role="status" aria-live="polite">
-            {move || {
-                ui.notice
-                    .get()
-                    .map(|notice| {
-                        let (class, icon) = match notice.kind {
-                            NoticeKind::Error => ("toast error", icondata::LuCircleAlert),
-                            NoticeKind::Success => ("toast success", icondata::LuCircleCheck),
-                            NoticeKind::Info => ("toast info", icondata::LuInfo),
-                        };
-                        view! {
-                            <div class=class>
-                                <Icon icon />
-                                <span class="toast-text">{notice.text}</span>
-                                <button
-                                    class="icon-button"
-                                    aria-label="Dismiss"
-                                    on:click=move |_| ui.notice.set(None)
-                                >
-                                    <Icon icon=icondata::LuX />
-                                </button>
-                            </div>
-                        }
-                    })
-            }}
-        </div>
-    }
-}
-
-/// How long confirmations and hints stay.
-const NOTICE_DURATION: std::time::Duration = std::time::Duration::from_secs(5);
-
 /// The first start: no account yet.
 #[component]
 fn Welcome() -> impl IntoView {
@@ -257,33 +237,12 @@ fn Welcome() -> impl IntoView {
     }
 }
 
-/// App-wide keys: `c` compose, `r` reply, Delete/Backspace delete, `/` search, `a` the
-/// calendar. They press the buttons that carry the same action (`data-shortcut`).
-fn handle_shortcuts() {
-    let _keys = window_event_listener(leptos::ev::keydown, move |event| {
-        if !keys::is_plain_shortcut(&event) {
-            return;
-        }
-        let handled = match event.key().as_str() {
-            "c" => keys::click_shortcut("c"),
-            "r" => keys::click_shortcut("r"),
-            "a" => keys::click_shortcut("a"),
-            "Delete" | "Backspace" => keys::click_shortcut("Delete"),
-            "/" => keys::focus("#search"),
-            _ => false,
-        };
-        if handled {
-            event.prevent_default();
-        }
-    });
-}
-
 #[component]
 fn App() -> impl IntoView {
     let ui = Ui::new();
     provide_context(ui);
     connect(ui);
-    handle_shortcuts();
+    shortcuts::handle(ui);
     let welcome = move || ui.accounts_loaded.get() && ui.accounts.with(Vec::is_empty);
     view! {
         <div class="app">
@@ -301,6 +260,7 @@ fn App() -> impl IntoView {
                                             <header class="list-header">
                                                 <SearchBox />
                                                 <ListTitle />
+                                                <actions::BulkBar />
                                                 <outbox::FailedMailBanners />
                                             </header>
                                             <MessageList />
@@ -317,7 +277,10 @@ fn App() -> impl IntoView {
             >
                 <Welcome />
             </Show>
-            <Toasts />
+            <toasts::Toasts />
+            <actions::MoveDialog />
+            <actions::ConfirmDelete />
+            <shortcuts::ShortcutsOverlay />
             <AddAccountDialog />
             <PasswordDialog />
             <ComposeWindow />

@@ -43,6 +43,13 @@ pub(crate) fn in_reader(event: &KeyboardEvent) -> bool {
         .is_some()
 }
 
+/// Whether the key press comes from the compose window, where letters are never shortcuts.
+pub(crate) fn in_compose(event: &KeyboardEvent) -> bool {
+    target_element(event)
+        .and_then(|element| element.closest(".compose").ok().flatten())
+        .is_some()
+}
+
 /// Clicks the first button marked with `data-shortcut="<key>"`, if it is enabled; true if one
 /// was clicked. The buttons keep the behaviour, the keyboard only reaches them.
 pub(crate) fn click_shortcut(key: &str) -> bool {

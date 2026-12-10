@@ -1,0 +1,251 @@
+//! The toast stack in the corner of the window: several at once, newest at the bottom.
+//! Confirmations and hints fade out; errors stay until dismissed, and repeats of the same
+//! error merge into one toast with a count. A toast may carry one action: Undo for the hold
+//! window, Retry, or Enter password.
+
+use crate::errors::ErrorKind;
+use crate::state::{NoticeKind, Ui};
+use leptos::prelude::*;
+use leptos_icons::Icon;
+
+/// What the button on a toast does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ToastAction {
+    /// Takes back a move, delete, archive or junk action; `ids` are selected again.
+    Undo { action: i64, ids: Vec<i64> },
+    /// Takes sent mail back into the compose window.
+    UndoSend { action: i64 },
+    /// Sets `flag` back to `set` on `ids` (flag changes are not held, they are reversed).
+    UndoFlag {
+        ids: Vec<i64>,
+        flag: &'static str,
+        set: bool,
+    },
+    /// Syncs every account again.
+    RetrySync,
+    /// Asks for the account's password again.
+    EnterPassword(String),
+}
+
+impl ToastAction {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Undo { .. } | Self::UndoSend { .. } | Self::UndoFlag { .. } => "Undo",
+            Self::RetrySync => "Retry",
+            Self::EnterPassword(_) => "Enter password",
+        }
+    }
+}
+
+/// A toast to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NewToast {
+    pub kind: NoticeKind,
+    pub text: String,
+    pub action: Option<ToastAction>,
+    /// Errors of the same group and text merge.
+    pub group: Option<ErrorKind>,
+}
+
+impl NewToast {
+    pub(crate) fn new(kind: NoticeKind, text: impl Into<String>) -> Self {
+        Self {
+            kind,
+            text: text.into(),
+            action: None,
+            group: None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn with_action(mut self, action: ToastAction) -> Self {
+        self.action = Some(action);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Toast {
+    pub id: u64,
+    pub kind: NoticeKind,
+    pub text: String,
+    pub action: Option<ToastAction>,
+    /// How often this error happened since it was shown.
+    pub count: u32,
+    group: Option<ErrorKind>,
+}
+
+/// At most this many toasts show; older confirmations make room first.
+const MAX_TOASTS: usize = 4;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ToastStack {
+    toasts: Vec<Toast>,
+    next_id: u64,
+}
+
+impl ToastStack {
+    pub(crate) fn toasts(&self) -> &[Toast] {
+        &self.toasts
+    }
+
+    /// Shows `toast`; returns its id (an error that repeats one shown returns that one's id,
+    /// with its count raised).
+    pub(crate) fn push(&mut self, toast: NewToast) -> u64 {
+        if toast.kind == NoticeKind::Error
+            && let Some(existing) = self.toasts.iter_mut().find(|shown| {
+                shown.kind == NoticeKind::Error
+                    && shown.group == toast.group
+                    && shown.text == toast.text
+            })
+        {
+            existing.count += 1;
+            if toast.action.is_some() {
+                existing.action = toast.action;
+            }
+            return existing.id;
+        }
+        self.next_id += 1;
+        let id = self.next_id;
+        self.toasts.push(Toast {
+            id,
+            kind: toast.kind,
+            text: toast.text,
+            action: toast.action,
+            count: 1,
+            group: toast.group,
+        });
+        while self.toasts.len() > MAX_TOASTS {
+            let oldest = self
+                .toasts()
+                .iter()
+                .position(|shown| shown.kind != NoticeKind::Error)
+                .unwrap_or(0);
+            self.toasts.remove(oldest);
+        }
+        id
+    }
+
+    pub(crate) fn dismiss(&mut self, id: u64) {
+        self.toasts.retain(|toast| toast.id != id);
+    }
+}
+
+/// The stack, bottom right; each toast has its action and a close button.
+#[component]
+pub(crate) fn Toasts() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    view! {
+        <div class="toasts" role="status" aria-live="polite">
+            <For
+                each=move || ui.toasts().with(|stack| stack.toasts().to_vec())
+                key=|toast| (toast.id, toast.count)
+                children=move |toast| view! { <ToastView toast /> }
+            />
+        </div>
+    }
+}
+
+#[component]
+fn ToastView(toast: Toast) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let (class, icon) = match toast.kind {
+        NoticeKind::Error => ("toast error", icondata::LuCircleAlert),
+        NoticeKind::Success => ("toast success", icondata::LuCircleCheck),
+        NoticeKind::Info => ("toast info", icondata::LuInfo),
+    };
+    let id = toast.id;
+    let role = (toast.kind == NoticeKind::Error).then_some("alert");
+    view! {
+        <div class=class role=role>
+            <Icon icon />
+            <span class="toast-text">{toast.text}</span>
+            {(toast.count > 1)
+                .then(|| {
+                    view! {
+                        <span class="toast-count tabular" aria-label=format!("{} times", toast.count)>
+                            "×"{toast.count}
+                        </span>
+                    }
+                })}
+            {toast
+                .action
+                .map(|action| {
+                    let label = action.label();
+                    view! {
+                        <button
+                            class="toast-action"
+                            on:click=move |_| {
+                                ui.toasts().update(|stack| stack.dismiss(id));
+                                crate::triage::run_toast_action(ui, action.clone());
+                            }
+                        >
+                            {label}
+                        </button>
+                    }
+                })}
+            <button
+                class="icon-button"
+                aria-label="Dismiss"
+                on:click=move |_| ui.toasts().update(|stack| stack.dismiss(id))
+            >
+                <Icon icon=icondata::LuX />
+            </button>
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn error(text: &str) -> NewToast {
+        NewToast {
+            group: Some(ErrorKind::Other),
+            ..NewToast::new(NoticeKind::Error, text)
+        }
+    }
+
+    #[test]
+    fn repeated_errors_merge_and_count() {
+        let mut stack = ToastStack::default();
+        let first = stack.push(error("Offline."));
+        let again = stack.push(error("Offline."));
+        assert_eq!(first, again);
+        assert_eq!(stack.toasts().len(), 1);
+        assert_eq!(stack.toasts()[0].count, 2);
+        stack.push(error("Another."));
+        assert_eq!(stack.toasts().len(), 2);
+    }
+
+    #[test]
+    fn confirmations_stack_and_never_merge() {
+        let mut stack = ToastStack::default();
+        let undo = ToastAction::Undo {
+            action: 3,
+            ids: vec![1],
+        };
+        let first = stack.push(NewToast::new(NoticeKind::Success, "Archived").with_action(undo));
+        let second = stack.push(NewToast::new(NoticeKind::Success, "Archived"));
+        assert_ne!(first, second);
+        assert_eq!(stack.toasts().len(), 2);
+        stack.dismiss(first);
+        assert_eq!(stack.toasts().len(), 1);
+        assert_eq!(stack.toasts()[0].id, second);
+    }
+
+    #[test]
+    fn a_full_stack_drops_the_oldest_confirmation_before_any_error() {
+        let mut stack = ToastStack::default();
+        stack.push(error("Kept."));
+        for text in ["one", "two", "three", "four"] {
+            stack.push(NewToast::new(NoticeKind::Info, text));
+        }
+        let texts: Vec<&str> = stack
+            .toasts()
+            .iter()
+            .map(|toast| toast.text.as_str())
+            .collect();
+        assert_eq!(texts, ["Kept.", "two", "three", "four"]);
+    }
+}
