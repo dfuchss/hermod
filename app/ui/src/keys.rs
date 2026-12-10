@@ -36,6 +36,18 @@ pub(crate) fn is_plain_shortcut(event: &KeyboardEvent) -> bool {
         && !dialog_open()
 }
 
+/// Whether the key press goes to a focused button or link, which Enter presses.
+pub(crate) fn on_button(event: &KeyboardEvent) -> bool {
+    target_element(event)
+        .and_then(|element| {
+            element
+                .closest("button, a[href], [role=button]")
+                .ok()
+                .flatten()
+        })
+        .is_some()
+}
+
 /// Whether the key press comes from inside the reader, where the arrow keys scroll.
 pub(crate) fn in_reader(event: &KeyboardEvent) -> bool {
     target_element(event)

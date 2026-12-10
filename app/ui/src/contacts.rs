@@ -80,21 +80,45 @@ impl ContactsView {
         }
     }
 
-    /// The view's keys; true if the key was one.
-    fn handle_key(self, ui: Ui, key: &str) -> bool {
+    /// The view's keys (`on_button`: the key went to a focused button); true if the key was
+    /// one.
+    fn handle_key(self, ui: Ui, key: &str, on_button: bool) -> bool {
         if self.editing.with_untracked(Option::is_some) {
             return false;
         }
-        match key {
-            "Escape" => ui.contacts_open().set(false),
-            "j" | "ArrowDown" => self.step(true),
-            "k" | "ArrowUp" => self.step(false),
-            "e" | "Enter" => return keys::click_shortcut("edit-contact"),
-            "Delete" | "Backspace" => return keys::click_shortcut("delete-contact"),
-            _ => return false,
+        match action(key, on_button) {
+            Some(Action::Back) => ui.contacts_open().set(false),
+            Some(Action::Step(forward)) => self.step(forward),
+            Some(Action::Edit) => return keys::click_shortcut("edit-contact"),
+            Some(Action::Delete) => return keys::click_shortcut("delete-contact"),
+            None => return false,
         }
         true
     }
+}
+
+/// What a key does in the contacts view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Back,
+    /// The next (true) or previous contact.
+    Step(bool),
+    Edit,
+    Delete,
+}
+
+/// The action of `key`; Enter on a focused button presses that button (a contact of the list,
+/// Delete) instead of editing the selected contact.
+fn action(key: &str, on_button: bool) -> Option<Action> {
+    Some(match key {
+        "Escape" => Action::Back,
+        "j" | "ArrowDown" => Action::Step(true),
+        "k" | "ArrowUp" => Action::Step(false),
+        "Enter" if on_button => return None,
+        "e" | "Enter" => Action::Edit,
+        "Delete" | "Backspace" => Action::Delete,
+        _ => return None,
+    })
 }
 
 fn scroll_to(id: i64) {
@@ -120,7 +144,9 @@ pub(crate) fn Contacts() -> impl IntoView {
         }
     });
     let keys = window_event_listener(leptos::ev::keydown, move |event| {
-        if keys::is_plain_shortcut(&event) && view.handle_key(ui, &event.key()) {
+        if keys::is_plain_shortcut(&event)
+            && view.handle_key(ui, &event.key(), keys::on_button(&event))
+        {
             event.prevent_default();
         }
     });
@@ -634,6 +660,14 @@ mod tests {
         let letters: Vec<&str> = groups.iter().map(|(letter, _)| letter.as_str()).collect();
         assert_eq!(letters, ["A", "B", "É"]);
         assert_eq!(groups[0].1.len(), 2);
+    }
+
+    #[test]
+    fn enter_on_a_focused_button_presses_it_instead_of_editing() {
+        assert_eq!(action("Enter", false), Some(Action::Edit));
+        assert_eq!(action("Enter", true), None);
+        assert_eq!(action("e", true), Some(Action::Edit));
+        assert_eq!(action("j", false), Some(Action::Step(true)));
     }
 
     #[test]
