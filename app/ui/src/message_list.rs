@@ -7,7 +7,7 @@ use crate::api;
 use crate::format;
 use crate::keys;
 use crate::state::{ListSource, Ui};
-use hermod_protocol::MessageSummary;
+use hermod_protocol::{MessageSummary, OBSCURED_SUBJECT};
 use leptos::html;
 use leptos::prelude::*;
 use leptos_icons::Icon;
@@ -38,6 +38,9 @@ pub(crate) struct MessageRow {
     #[table(skip)]
     pub has_attachments: bool,
     pub subject: String,
+    /// The real subject is inside the encryption (RFC 9788): the row says so.
+    #[table(skip)]
+    pub encrypted_subject: bool,
     pub from: String,
     pub date: String,
 }
@@ -52,10 +55,17 @@ impl MessageRow {
             flagged: has("\\Flagged"),
             answered: has("\\Answered"),
             has_attachments: summary.has_attachments,
-            subject: summary
-                .subject
-                .clone()
-                .unwrap_or_else(|| "(no subject)".to_owned()),
+            subject: summary.subject.as_deref().map_or_else(
+                || "(no subject)".to_owned(),
+                |subject| {
+                    if subject == OBSCURED_SUBJECT {
+                        "Encrypted subject".to_owned()
+                    } else {
+                        subject.to_owned()
+                    }
+                },
+            ),
+            encrypted_subject: summary.subject.as_deref() == Some(OBSCURED_SUBJECT),
             from: summary
                 .from
                 .as_deref()
@@ -164,6 +174,7 @@ fn message_row(
             answered,
             has_attachments,
             subject,
+            encrypted_subject,
             from,
             date,
             ..
@@ -184,7 +195,10 @@ fn message_row(
                             <span class="date">{date}</span>
                         </div>
                         <div class="row-bottom">
-                            <span class="subject ellipsis" title=subject_tooltip>{subject}</span>
+                            <span class="subject ellipsis" class:encrypted-subject=encrypted_subject title=subject_tooltip>
+                                {encrypted_subject.then(|| view! { <Icon icon=icondata::LuLock /> })}
+                                {subject}
+                            </span>
                             <span class="row-icons">
                                 {has_attachments.then(|| view! { <span aria-label="Has attachments"><Icon icon=icondata::LuPaperclip /></span> })}
                                 {answered.then(|| view! { <span aria-label="Answered"><Icon icon=icondata::LuReply /></span> })}

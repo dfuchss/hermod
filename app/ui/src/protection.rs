@@ -8,8 +8,8 @@ use crate::dialog::Modal;
 use crate::format;
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{
-    FoundKey, ProtectionScheme, RecipientKey, RecipientKeyState, RecipientKeyStatus, SchemeChoice,
-    SenderCrypto,
+    AutocryptAdvice, AutocryptRecommendation, FoundKey, KeySource, ProtectionScheme, RecipientKey,
+    RecipientKeyState, RecipientKeyStatus, SchemeChoice, SenderCrypto,
 };
 use icondata::Icon as IconData;
 use leptos::prelude::*;
@@ -37,6 +37,8 @@ pub(crate) struct Protection {
     pub revision: RwSignal<u32>,
     /// The recipient whose key the dialog settles.
     pub reviewing: RwSignal<Option<RecipientKeyStatus>>,
+    /// What Autocrypt suggests for these recipients (`OpenPGP` only); `None` while unknown.
+    autocrypt: RwSignal<Option<AutocryptAdvice>>,
 }
 
 impl Protection {
@@ -53,6 +55,7 @@ impl Protection {
             keys: RwSignal::new(None),
             revision: RwSignal::new(0),
             reviewing: RwSignal::new(None),
+            autocrypt: RwSignal::new(None),
         }
     }
 
@@ -124,6 +127,24 @@ impl Protection {
             self.sign.set(sign);
             self.encrypt.set(encrypt);
             self.sender.set(Some(crypto));
+        });
+    }
+
+    /// Asks Autocrypt for its recommendation whenever the account or the addresses change.
+    /// It is only ever shown as a suggestion: encryption stays as the user set it.
+    pub(crate) fn watch_autocrypt(
+        self,
+        account: impl Fn() -> String + 'static,
+        address_lists: impl Fn() -> Vec<String> + 'static,
+    ) {
+        Effect::new(move |_| {
+            self.revision.track();
+            let account = account();
+            let lists = address_lists();
+            leptos::task::spawn_local(async move {
+                let advice = api::autocrypt_advice(&account, &lists).await.ok();
+                self.autocrypt.set(advice);
+            });
         });
     }
 
@@ -402,6 +423,7 @@ pub(crate) fn RecipientKeys(protection: Protection, has_bcc: Signal<bool>) -> im
     view! {
         <SchemeQuestion protection />
         <ProtectionProblem protection />
+        <AutocryptSuggestion protection />
         <Show when=move || {
             protection.encrypt.get() && protection.problem().is_none() && !protection.must_pick()
         }>
@@ -410,7 +432,7 @@ pub(crate) fn RecipientKeys(protection: Protection, has_bcc: Signal<bool>) -> im
                     <Icon icon=icondata::LuLock />
                     <span>{move || format!("{} · encrypted for these {}s and yours", scheme().label(), noun(scheme()))}</span>
                     <span class="spacer"></span>
-                    <span class="hint">"The subject is not encrypted."</span>
+                    <span class="hint">"The subject is encrypted too."</span>
                 </header>
                 <ul>
                     {move || match protection.keys.get() {
@@ -508,7 +530,11 @@ fn describe(state: &RecipientKeyState, scheme: ProtectionScheme) -> RowParts {
         RecipientKeyState::Ready { key } => (
             "ready unverified",
             icondata::LuShieldAlert,
-            "Unverified key",
+            match key.source {
+                KeySource::Keyring => "Unverified key",
+                KeySource::Autocrypt => "Autocrypt key · not verified",
+                KeySource::Gossip => "Key from a group mail · not verified",
+            },
             Some(short_fingerprint(&key.fingerprint)),
             None,
         ),
@@ -690,6 +716,7 @@ fn KeyCard(key: RecipientKey, label: &'static str) -> impl IntoView {
             <span class="key-card-meta">
                 {key.created.map(|created| format!("Created {} · ", format::day(created)))}
                 {verified_badge(key.verified)}
+                {source_badge(key.source)}
             </span>
         </div>
     }
@@ -700,6 +727,97 @@ fn verified_badge(verified: bool) -> impl IntoView {
         view! { <span class="badge verified"><Icon icon=icondata::LuShieldCheck />"Verified"</span> }.into_any()
     } else {
         view! { <span class="badge unverified"><Icon icon=icondata::LuShieldAlert />"Not verified"</span> }.into_any()
+    }
+}
+
+/// Where a key came from, if not the keyring: Autocrypt keys are taken from mail headers and
+/// never verified.
+fn source_badge(source: KeySource) -> Option<impl IntoView> {
+    let (label, tooltip) = match source {
+        KeySource::Keyring => return None,
+        KeySource::Autocrypt => (
+            "Autocrypt",
+            "Taken from the Autocrypt header of their mail; not in your keyring",
+        ),
+        KeySource::Gossip => (
+            "Autocrypt gossip",
+            "Passed on in a group mail by someone else; not in your keyring",
+        ),
+    };
+    Some(
+        view! { <span class="badge source" title=tooltip><Icon icon=icondata::LuMailCheck />{label}</span> },
+    )
+}
+
+/// Autocrypt's recommendation, as a suggestion the user may follow with one click. Encryption
+/// is never switched on (or off) by it.
+#[component]
+fn AutocryptSuggestion(protection: Protection) -> impl IntoView {
+    move || {
+        if protection.scheme.get() != ProtectionScheme::OpenPgp || protection.must_pick() {
+            return None;
+        }
+        let advice = protection.autocrypt.get()?;
+        let encrypting = protection.encrypt.get();
+        let (class, icon, title, text, offer) =
+            suggestion(advice.recommendation, &advice.uncertain, encrypting)?;
+        Some(view! {
+            <div class=format!("banner autocrypt-suggestion {class}") role="note">
+                <Icon icon />
+                <div class="banner-text">
+                    <strong>{title}</strong>
+                    <p>{text}</p>
+                </div>
+                {offer.then(|| view! {
+                    <button
+                        type="button"
+                        class="primary small"
+                        on:click=move |_| protection.encrypt.set(true)
+                    >
+                        <Icon icon=icondata::LuLock />
+                        "Encrypt"
+                    </button>
+                })}
+            </div>
+        })
+    }
+}
+
+type Suggestion = (&'static str, IconData, &'static str, String, bool);
+
+/// What to say about `recommendation` while encryption is `encrypting`; `None`: nothing.
+fn suggestion(
+    recommendation: AutocryptRecommendation,
+    uncertain: &[String],
+    encrypting: bool,
+) -> Option<Suggestion> {
+    match (recommendation, encrypting) {
+        (AutocryptRecommendation::Encrypt, false) => Some((
+            "",
+            icondata::LuShieldCheck,
+            "Everyone here prefers encrypted mail",
+            "All recipients asked for encryption through Autocrypt, and you did too.".to_owned(),
+            true,
+        )),
+        (AutocryptRecommendation::Available, false) => Some((
+            "subtle",
+            icondata::LuLockOpen,
+            "This message could be encrypted",
+            "Every recipient has a key.".to_owned(),
+            true,
+        )),
+        (AutocryptRecommendation::Discourage, true) => Some((
+            "caution",
+            icondata::LuTriangleAlert,
+            "Some recipients may not be able to read it",
+            format!(
+                "The key of {} was not seen in their own mail for a while, or only passed on \
+                 by others.",
+                uncertain.join(", ")
+            ),
+            false,
+        )),
+        _ => None,
     }
 }
 
@@ -948,5 +1066,21 @@ mod tests {
         assert_eq!(block((true, false), Some(&ready), None), None);
         assert!(block((true, true), Some(&ready), None).is_some());
         assert_eq!(block((true, true), Some(&ready), Some(&[])), None);
+    }
+
+    #[test]
+    fn autocrypt_only_suggests() {
+        let offer = suggestion(AutocryptRecommendation::Encrypt, &[], false).expect("shown");
+        assert!(offer.4);
+        // Already encrypting, or nothing to say.
+        assert!(suggestion(AutocryptRecommendation::Encrypt, &[], true).is_none());
+        assert!(suggestion(AutocryptRecommendation::Disable, &[], false).is_none());
+        let caution = suggestion(
+            AutocryptRecommendation::Discourage,
+            &["bob@example.org".to_owned()],
+            true,
+        )
+        .expect("shown");
+        assert!(!caution.4 && caution.3.contains("bob@example.org"));
     }
 }

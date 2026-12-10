@@ -9,6 +9,7 @@
 mod account_dialog;
 mod agenda;
 mod api;
+mod authentication;
 mod calendar_time;
 mod compose;
 mod dav_dialog;

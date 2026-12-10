@@ -3,10 +3,10 @@
 use crate::tauri::call;
 use hermod_protocol::{
     AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery, AppInfo,
-    CalendarSummary, CancelAction, ComposeDraft, ComposeRequest, DisplayMessage, FailedMail,
-    FoundKey, Invitation, InvitationResponse, MailboxSummary, MessageSummary, NewAccount,
-    NewDavAccount, ProtectionScheme, RecipientKeyStatus, RecipientSuggestion, ReplyKind,
-    SchemeChoice, SenderCrypto,
+    AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, ComposeRequest, DisplayMessage,
+    FailedMail, FoundKey, Invitation, InvitationResponse, MailboxSummary, MessageAuthentication,
+    MessageSummary, NewAccount, NewDavAccount, ProtectionScheme, RecipientKeyStatus,
+    RecipientSuggestion, ReplyKind, SchemeChoice, SenderCrypto,
 };
 use serde::Serialize;
 
@@ -111,6 +111,11 @@ struct MessageArgument {
 
 pub(crate) async fn get_message(id: i64) -> Result<DisplayMessage, String> {
     call("get_message", MessageArgument { id }).await
+}
+
+/// Checks the sending domain of a message (DKIM, DMARC) with DNS; takes up to a few seconds.
+pub(crate) async fn check_message_authentication(id: i64) -> Result<MessageAuthentication, String> {
+    call("check_message_authentication", MessageArgument { id }).await
 }
 
 /// The message decrypted on request; gpg may ask for the passphrase.
@@ -253,6 +258,18 @@ pub(crate) async fn recipient_keys(
     call(
         "recipient_keys",
         RecipientKeysArguments { scheme, addresses },
+    )
+    .await
+}
+
+/// What Autocrypt suggests for a message from `account` to the address lists.
+pub(crate) async fn autocrypt_advice(
+    account: &str,
+    addresses: &[String],
+) -> Result<AutocryptAdvice, String> {
+    call(
+        "autocrypt_advice",
+        SchemeChoiceArguments { account, addresses },
     )
     .await
 }

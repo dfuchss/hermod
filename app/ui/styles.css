@@ -665,6 +665,53 @@ button.security-chip.invalid:hover:not(:disabled) { background: color-mix(in srg
 .key-facts dt { color: var(--text-tertiary); }
 .key-facts dd { color: var(--text-secondary); margin: 0; overflow-wrap: anywhere; }
 .fingerprint { font-family: var(--font-mono); font-size: var(--text-sm); letter-spacing: .02em; }
+.security-chip.headers { background: var(--surface-sunken); color: var(--text-secondary); border-color: var(--line-strong); }
+.security-note {
+  display: flex; align-items: center; gap: 6px; margin-top: var(--space-2);
+  font-size: var(--text-sm); color: var(--text-tertiary);
+}
+.security-note svg { width: 14px; height: 14px; flex-shrink: 0; }
+.banner.warning { background: var(--warning-soft); border-color: color-mix(in srgb, var(--warning), transparent 65%); }
+.banner.warning > svg { color: var(--warning); }
+.security .banner, .domain-status .banner { margin-top: var(--space-3); }
+
+/* ---------------------------------------------------------------- Sender domain: DKIM, DMARC */
+/* About the domain, not the person: outlined and quieter than the OpenPGP/S/MIME chips. */
+.domain-status { margin-top: var(--space-2); max-width: var(--reading-width); }
+.domain-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.domain-chip {
+  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 10px 0 8px;
+  border-radius: var(--radius-md); border: 1px dashed var(--line-strong); background: transparent; box-shadow: none;
+  font: var(--weight-medium) var(--text-xs)/1 var(--font-ui); color: var(--text-secondary);
+}
+.domain-chip svg { width: 13px; height: 13px; flex-shrink: 0; }
+.domain-chip .chip-detail { color: var(--text-tertiary); font-weight: var(--weight-regular); }
+.domain-chip .chip-detail::after { content: "·"; margin-left: 5px; }
+.domain-chip .chevron svg { width: 12px; height: 12px; transition: transform var(--duration-fast) var(--ease); }
+.domain-chip[aria-expanded="true"] .chevron svg { transform: rotate(180deg); }
+.domain-chip.pass { color: var(--success); border-color: color-mix(in srgb, var(--success), transparent 55%); }
+.domain-chip.fail, .domain-chip.server.failing { color: var(--danger); border-color: color-mix(in srgb, var(--danger), transparent 50%); }
+.domain-chip.checking svg { animation: spin 1s linear infinite; }
+.domain-chip.unknown { color: var(--text-tertiary); }
+button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
+.domain-details {
+  margin-top: var(--space-2); padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-lg); border: 1px solid var(--line); background: var(--surface-raised);
+}
+.domain-details .hint { margin-top: var(--space-2); font-size: var(--text-xs); color: var(--text-tertiary); }
+.key-facts .fact-note { color: var(--text-tertiary); }
+@media (prefers-reduced-motion: reduce) { .domain-chip.checking svg { animation: none; } }
+
+/* The list row of a message whose subject is encrypted. */
+.row .subject.encrypted-subject { font-style: italic; color: var(--text-tertiary); }
+.row .subject.encrypted-subject svg { width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; }
+
+/* Autocrypt in the compose window: a suggestion, never applied by itself. */
+.autocrypt-suggestion { align-items: center; margin: 0 0 var(--space-2); max-width: none; }
+.autocrypt-suggestion.subtle { background: transparent; border-style: dashed; }
+.autocrypt-suggestion.caution { background: var(--warning-soft); border-color: color-mix(in srgb, var(--warning), transparent 65%); }
+.autocrypt-suggestion.caution > svg { color: var(--warning); }
+.badge.source { background: var(--accent-soft); color: var(--accent-text); margin-left: 4px; }
 
 /* ---------------------------------------------------------------- OpenPGP and S/MIME: compose */
 .protection-toggles { display: inline-flex; align-items: center; gap: 6px; margin-left: var(--space-1); }

@@ -2,6 +2,7 @@
 //! with clickable links or as sanitised HTML in a sandboxed iframe.
 
 use crate::api;
+use crate::authentication::DomainStatus;
 use crate::dialog::Modal;
 use crate::format;
 use crate::links::{self, Segment};
@@ -186,7 +187,12 @@ fn Message(message: DisplayMessage) -> impl IntoView {
                         {recipients("Cc", message.cc)}
                     </div>
                 </div>
-                <SecurityStatus security=message.security message=message.id />
+                <SecurityStatus
+                    security=message.security
+                    header_protection=message.header_protection
+                    message=message.id
+                />
+                <DomainStatus authentication=message.authentication message=message.id />
                 <crate::invitation::InvitationCard message=message.id />
                 <Attachments attachments=message.attachments />
                 <MessageBody text=message.body_text html=message.sanitized_html />

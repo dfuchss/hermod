@@ -1,20 +1,25 @@
 //! The verdict in the reader, labelled `OpenPGP` or S/MIME: a chip for the encryption and one
 //! for the signature (green, yellow or red) whose details name the signer, the key or
-//! certificate (with its issuer, chain and revocation check) and the reason.
+//! certificate (with its issuer, chain and revocation check) and the reason; and whether the
+//! header fields were protected (RFC 9788), with a warning when the outer ones differ.
 
 use crate::format;
 use crate::reader::Decryption;
 use crate::state::Ui;
 use hermod_protocol::{
-    CertificateChain, CertificateStatus, EncryptionSummary, MessageSecurity, ProtectionScheme,
-    SignatureLevel, SignatureSummary,
+    CertificateChain, CertificateStatus, EncryptionSummary, FromMismatch, HeaderProtectionSummary,
+    MessageSecurity, ProtectionScheme, SignatureLevel, SignatureSummary,
 };
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
 /// The chips and, for mail that stays (partly) encrypted, a banner saying why.
 #[component]
-pub(crate) fn SecurityStatus(security: MessageSecurity, message: i64) -> impl IntoView {
+pub(crate) fn SecurityStatus(
+    security: MessageSecurity,
+    header_protection: Option<HeaderProtectionSummary>,
+    message: i64,
+) -> impl IntoView {
     let MessageSecurity {
         encryption_scheme,
         signature,
@@ -22,16 +27,85 @@ pub(crate) fn SecurityStatus(security: MessageSecurity, message: i64) -> impl In
     } = security;
     let shown = signature.is_some() || encryption != EncryptionSummary::None;
     shown.then(|| {
+        let headers_chip = header_protection.as_ref().and_then(headers_chip);
+        let (mismatch, changed) = header_protection.map_or_else(Default::default, |protection| {
+            (protection.from_mismatch, protection.changed)
+        });
         view! {
             <div class="security">
                 <div class="security-chips">
                     {encryption_chip(&encryption, encryption_scheme)}
                     {signature.map(|signature| view! { <SignatureChip signature /> })}
+                    {headers_chip}
                 </div>
+                {mismatch.map(|mismatch| view! { <SenderMismatch mismatch /> })}
+                {(!changed.is_empty()).then(|| view! { <ChangedHeaders changed /> })}
                 <EncryptionBanner encryption message />
             </div>
         }
     })
+}
+
+/// That the subject and addresses shown are the protected ones.
+fn headers_chip(protection: &HeaderProtectionSummary) -> Option<AnyView> {
+    let (class, icon, label, tooltip) = if protection.encrypted {
+        (
+            "security-chip encrypted",
+            icondata::LuFileLock,
+            "Subject encrypted",
+            "The subject and addresses were encrypted with the message; others saw only [...]",
+        )
+    } else if protection.signed {
+        (
+            "security-chip headers",
+            icondata::LuFileCheck,
+            "Headers signed",
+            "The subject and addresses shown are covered by the signature",
+        )
+    } else {
+        return None;
+    };
+    Some(
+        view! {
+            <span class=class title=tooltip>
+                <Icon icon />
+                {label}
+            </span>
+        }
+        .into_any(),
+    )
+}
+
+/// The outer `From` is not the protected one: someone may have changed it on the way.
+#[component]
+fn SenderMismatch(mismatch: FromMismatch) -> impl IntoView {
+    view! {
+        <div class="banner warning" role="alert">
+            <Icon icon=icondata::LuUserX />
+            <div class="banner-text">
+                <strong>"The sender does not match the protected sender"</strong>
+                <p>
+                    "The message says it is from "<b>{mismatch.outer}</b>", but its protected \
+                     header names "<b>{mismatch.protected}</b>". Hermod shows the outer sender; \
+                     treat the message with care."
+                </p>
+            </div>
+        </div>
+    }
+}
+
+/// Header fields that differ outside; the protected version is shown.
+#[component]
+fn ChangedHeaders(changed: Vec<String>) -> impl IntoView {
+    let fields = changed.join(", ");
+    view! {
+        <p class="security-note">
+            <Icon icon=icondata::LuInfo />
+            {format!(
+                "{fields} outside the protected part differ; Hermod shows the protected version."
+            )}
+        </p>
+    }
 }
 
 fn encryption_chip(
