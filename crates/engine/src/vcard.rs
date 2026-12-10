@@ -1,6 +1,7 @@
 //! What Hermod reads from a vCard (RFC 6350, also 3.0 and 2.1) with `calcard`: the name to
 //! show, the email addresses and the UID.
 
+use crate::address_book::is_single_address;
 use calcard::vcard::{VCard, VCardEntry, VCardProperty, VCardValue};
 use hermod_store::ContactFields;
 
@@ -11,7 +12,7 @@ pub(crate) fn fields(text: &str) -> Option<ContactFields> {
         .properties(&VCardProperty::Email)
         .filter_map(first_text)
         .map(|email| email.trim().trim_start_matches("mailto:").to_owned())
-        .filter(|email| email.contains('@'))
+        .filter(|email| email.contains('@') && is_single_address(email))
         .collect();
     Some(ContactFields {
         display_name: display_name(&card),
@@ -85,6 +86,14 @@ mod tests {
             vec!["ada@example.invalid", "countess@example.invalid"]
         );
         assert_eq!(uid(card).as_deref(), Some("urn:uuid:1"));
+    }
+
+    #[test]
+    fn addresses_that_would_add_recipients_are_dropped() {
+        let card = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Eve\r\n\
+                    EMAIL:eve@example.invalid>\\, boss@example.invalid\r\n\
+                    EMAIL:eve@example.invalid\r\nEND:VCARD\r\n";
+        assert_eq!(fields(card).unwrap().emails, vec!["eve@example.invalid"]);
     }
 
     #[test]
