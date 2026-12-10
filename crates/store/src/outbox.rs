@@ -220,9 +220,11 @@ impl Store {
     }
 
     /// Takes the oldest queued mail of the account whose hold passed at `now` (Unix
-    /// milliseconds) for sending: it is "sending" (durably) when this returns, so it can no
-    /// longer be taken back ([`Store::take_held_outgoing`]), and a crash before it is recorded
-    /// as sent leaves it "sending" ([`Store::park_interrupted_sends`]) instead of queued.
+    /// milliseconds) for sending: it is "sending" (durably) when this returns, and the holds of
+    /// its batch (the other copies of the message) are cleared, so none of it can be taken back
+    /// any more ([`Store::take_held_outgoing`]), whatever clock the undo read. A crash before it
+    /// is recorded as sent leaves it "sending" ([`Store::park_interrupted_sends`]) instead of
+    /// queued.
     pub fn claim_due_outgoing(
         &self,
         account: &AccountId,
@@ -233,6 +235,10 @@ impl Store {
                 return Ok(None);
             };
             store.set_outgoing_state(entry.id, OutboxState::Queued, OutboxState::Sending, None)?;
+            store.connection.execute(
+                "UPDATE outbox SET not_before = 0 WHERE batch = ?1 AND state = 'queued'",
+                [entry.batch.0],
+            )?;
             entry.state = OutboxState::Sending;
             Ok(Some(entry))
         })
@@ -555,6 +561,37 @@ mod tests {
         assert_eq!(parked.state, OutboxState::Failed);
         assert_eq!(parked.error.as_deref(), Some("maybe sent"));
         assert_eq!(store.take_held_outgoing(batch, 0).unwrap(), None);
+    }
+
+    #[test]
+    fn no_copy_of_mail_is_taken_back_once_one_was_claimed() {
+        let (_directory, store, account) = setup();
+        let blob = store.write_durable_blob(b"copy").unwrap();
+        let batch = store.new_batch().unwrap();
+        let copies = store
+            .durably(|store| {
+                let mail = NewOutgoing {
+                    batch,
+                    blob: &blob,
+                    envelope: "{}",
+                    not_before: 1_000,
+                };
+                Ok::<_, Error>([
+                    store.add_outgoing(&account, &mail)?,
+                    store.add_outgoing(&account, &mail)?,
+                ])
+            })
+            .unwrap();
+        let claimed = store.claim_due_outgoing(&account, 1_000).unwrap().unwrap();
+        assert_eq!(claimed.id, copies[0]);
+        // Sent and gone (a Bcc copy); an undo whose clock is behind finds only queued mail left.
+        assert!(
+            store
+                .remove_outgoing(copies[0], OutboxState::Sending)
+                .unwrap()
+        );
+        assert_eq!(store.take_held_outgoing(batch, 999).unwrap(), None);
+        assert_eq!(store.outgoing(copies[1]).unwrap().not_before, 0);
     }
 
     #[test]
