@@ -524,8 +524,9 @@ fn set_name(card: &mut VCard, given: &str, family: &str) {
     }
 }
 
-/// The emails or phones: an unchanged one keeps its property, a changed one gets the new
-/// value (and, if the label changed, the new TYPE), removed ones go, new ones are added.
+/// The emails or phones: an unchanged one keeps its property (wherever it is in the list),
+/// a changed one gets the new value (and, if the label changed, the new TYPE), removed ones go,
+/// new ones are added.
 fn set_labeled(
     card: &mut VCard,
     property: &VCardProperty,
@@ -536,23 +537,66 @@ fn set_labeled(
         .iter()
         .filter(|item| !item.value.trim().is_empty())
         .collect();
-    let positions: Vec<usize> = positions_of(card, property);
-    for (index, (&position, item)) in positions.iter().zip(&after).enumerate() {
-        if before.get(index) == Some(*item) {
+    let positions = positions_of(card, property);
+    let (slots, gone) = slots(before, &after, &positions);
+    let mut added = Vec::new();
+    for (item, slot) in after.into_iter().zip(slots) {
+        let Some((old, position)) = slot else {
+            added.push(item);
+            continue;
+        };
+        let old = &before[old];
+        if old == item {
             continue;
         }
         let entry = &mut card.entries[position];
         entry.values = vec![text_value(item.value.trim())];
-        if before.get(index).map(|old| &old.label) != Some(&item.label) {
+        if old.label != item.label {
             set_label(entry, item.label.as_deref());
         }
     }
-    remove_positions(card, positions.get(after.len()..).unwrap_or_default());
-    for item in after.iter().skip(positions.len()) {
+    remove_positions(card, &gone);
+    for item in added {
         let mut entry = VCardEntry::new(property.clone()).with_value(text_value(item.value.trim()));
         set_label(&mut entry, item.label.as_deref());
         insert(card, entry);
     }
+}
+
+/// Where each of the `after` items goes, as (index in `before`, position in the card): the
+/// entry of an equal `before` item (it stays as it is), else the next entry whose item is gone
+/// (changed in place), else None (a new entry). Then the positions of the entries left over,
+/// which go. Matching items rather than places keeps the parameters and group lines of an
+/// entry with its own value when an item before it is removed.
+fn slots<T: PartialEq>(
+    before: &[T],
+    after: &[&T],
+    positions: &[usize],
+) -> (Vec<Option<(usize, usize)>>, Vec<usize>) {
+    let count = before.len().min(positions.len());
+    let mut used = vec![false; count];
+    let mut slots: Vec<Option<usize>> = after
+        .iter()
+        .map(|item| {
+            let found = (0..count).find(|&index| !used[index] && before[index] == **item);
+            if let Some(index) = found {
+                used[index] = true;
+            }
+            found
+        })
+        .collect();
+    let mut spare = (0..count)
+        .filter(|&index| !used[index])
+        .collect::<Vec<_>>()
+        .into_iter();
+    for slot in slots.iter_mut().filter(|slot| slot.is_none()) {
+        *slot = spare.next();
+    }
+    let slots = slots
+        .into_iter()
+        .map(|slot| slot.map(|index| (index, positions[index])))
+        .collect();
+    (slots, spare.map(|index| positions[index]).collect())
 }
 
 fn set_addresses(card: &mut VCard, before: &[PostalAddress], after: &[PostalAddress]) {
@@ -569,8 +613,15 @@ fn set_addresses(card: &mut VCard, before: &[PostalAddress], after: &[PostalAddr
     };
     let after: Vec<&PostalAddress> = after.iter().filter(|address| !empty(address)).collect();
     let positions = positions_of(card, &VCardProperty::Adr);
-    for (index, (&position, address)) in positions.iter().zip(&after).enumerate() {
-        if before.get(index) == Some(*address) {
+    let (slots, gone) = slots(before, &after, &positions);
+    let mut added = Vec::new();
+    for (address, slot) in after.into_iter().zip(slots) {
+        let Some((old, position)) = slot else {
+            added.push(address);
+            continue;
+        };
+        let old = &before[old];
+        if old == address {
             continue;
         }
         let entry = &mut card.entries[position];
@@ -581,12 +632,12 @@ fn set_addresses(card: &mut VCard, before: &[PostalAddress], after: &[PostalAddr
         parts.resize(7.max(parts.len()), String::new());
         write_address(&mut parts, address);
         entry.values = vec![VCardValue::Component(parts)];
-        if before.get(index).map(|old| &old.label) != Some(&address.label) {
+        if old.label != address.label {
             set_label(entry, address.label.as_deref());
         }
     }
-    remove_positions(card, positions.get(after.len()..).unwrap_or_default());
-    for address in after.iter().skip(positions.len()) {
+    remove_positions(card, &gone);
+    for address in added {
         let mut parts = vec![String::new(); 7];
         write_address(&mut parts, address);
         let mut entry =
@@ -644,6 +695,33 @@ fn set_label(entry: &mut VCardEntry, label: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_an_item_keeps_the_group_of_the_next_one_with_it() {
+        let vcard = |emails: &str| {
+            format!(
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:urn:uuid:1\r\nFN:Ada\r\n{emails}END:VCARD\r\n"
+            )
+        };
+        let both = "item1.EMAIL;type=INTERNET:old@example.invalid\r\n\
+                    item1.X-ABLabel:Old\r\n\
+                    item2.EMAIL;type=INTERNET;type=pref:ada@example.invalid\r\n\
+                    item2.X-ABLabel:Private\r\n";
+        let base = vcard(both);
+        let theirs = vcard(&format!("{both}NOTE:Met at the Royal Society\r\n"));
+        let mine = vcard(
+            "item2.EMAIL;type=INTERNET;type=pref:ada@example.invalid\r\n\
+             item2.X-ABLabel:Private\r\n",
+        );
+        let merged = merge(&base, &mine, &theirs).unwrap();
+        assert!(!merged.contains("old@example.invalid"), "{merged}");
+        assert!(
+            merged.contains("item2.EMAIL;type=INTERNET;type=pref:ada@example.invalid\r\n"),
+            "{merged}"
+        );
+        assert!(!merged.contains("item1.EMAIL"), "{merged}");
+        assert!(merged.contains("NOTE:Met at the Royal Society"), "{merged}");
+    }
 
     #[test]
     fn a_merge_takes_fn_and_n_from_one_side() {
