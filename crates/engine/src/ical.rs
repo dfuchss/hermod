@@ -2,25 +2,28 @@
 //! occurrences of its events in a time window, for the agenda.
 //!
 //! `calcard` expands the recurrences (RRULE, RDATE, EXDATE, overrides by RECURRENCE-ID) and
-//! maps VTIMEZONE definitions to IANA zones by their TZID. Two of its habits are corrected
+//! maps VTIMEZONE definitions to IANA zones by their TZID. Some of its habits are corrected
 //! here:
 //! - it matches an override to its instance only if both have the same SEQUENCE, which
 //!   organizers rarely keep (the override would show next to the instance it replaces), so
 //!   SEQUENCE is dropped before expanding;
 //! - an instance at a local time that does not exist or exists twice (daylight saving time
 //!   changes) comes back as a floating time; it is placed in its zone here, a nonexistent time
-//!   moved forward by the gap (RFC 5545, 3.3.5).
+//!   moved forward by the gap (RFC 5545, 3.3.5);
+//! - it leaves the instances of a series that starts in UTC floating; they are placed in UTC.
 //!
 //! The expansion is bounded: objects over [`MAX_OBJECT_BYTES`] or with more recurring events
 //! than [`MAX_RECURRING_EVENTS`] are not expanded, the recurrence rules of an object together
 //! yield at most [`ITERATION_LIMIT`] instances (counted from DTSTART), and at most
 //! [`MAX_OCCURRENCES`] occurrences in the window are kept.
 
+use calcard::common::PartialDateTime;
 use calcard::common::timezone::Tz;
 use calcard::icalendar::dates::{CalendarEvent, TimeOrDelta};
 use calcard::icalendar::timezone::TzResolver;
 use calcard::icalendar::{
-    ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarProperty, ICalendarValue,
+    ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarEntry, ICalendarProperty,
+    ICalendarValue,
 };
 use chrono::{DateTime, LocalResult, NaiveDateTime, TimeDelta, TimeZone};
 use hermod_store::Occurrence;
@@ -159,10 +162,14 @@ fn occurrence(
         .and_then(|entry| entry.values.first())
         .and_then(ICalendarValue::as_partial_date_time)
         .is_some_and(|date| !date.has_time());
+    // `calcard` leaves the instances of a series starting in UTC (`Z`) floating: they are UTC.
+    let in_utc = start_entry
+        .and_then(|entry| entry.values.first())
+        .and_then(ICalendarValue::as_partial_date_time)
+        .is_some_and(PartialDateTime::has_zone);
     let zone = start_entry
-        .and_then(|entry| entry.tz_id())
-        .and_then(|id| zones.resolve(id))
-        .filter(|zone| !zone.is_floating());
+        .and_then(|entry| entry_zone(entry, zones))
+        .or(in_utc.then_some(Tz::UTC));
     let start = placed(event.start, zone);
     let floating = start.timezone().is_floating();
     let end = match event.end {
@@ -180,6 +187,14 @@ fn occurrence(
         location: text(component, &ICalendarProperty::Location),
         status: text(component, &ICalendarProperty::Status).map(|status| status.to_uppercase()),
     })
+}
+
+/// The zone of a date-time property's TZID, if it names one.
+fn entry_zone(entry: &ICalendarEntry, zones: &TzResolver<&str>) -> Option<Tz> {
+    entry
+        .tz_id()
+        .and_then(|id| zones.resolve(id))
+        .filter(|zone| !zone.is_floating())
 }
 
 /// A time `calcard` left floating although its component has a zone (a local time that does
@@ -449,6 +464,28 @@ mod tests {
                 utc("2027-01-01 12:00"),
                 utc("2028-01-01 12:00")
             ]
+        );
+    }
+
+    #[test]
+    fn a_series_in_utc_stays_in_utc() {
+        let object = read(
+            &calendar(
+                "BEGIN:VEVENT\r\nUID:utc\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART:20260310T120000Z\r\nDURATION:PT1H\r\n\
+                 RRULE:FREQ=WEEKLY;COUNT=2\r\nEND:VEVENT\r\n",
+            ),
+            window(),
+        );
+        assert_eq!(
+            starts(&object),
+            vec![utc("2026-03-10 12:00"), utc("2026-03-17 12:00")]
+        );
+        assert!(
+            object
+                .occurrences
+                .iter()
+                .all(|occurrence| !occurrence.floating)
         );
     }
 
