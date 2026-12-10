@@ -42,24 +42,15 @@ impl Selection {
         }
     }
 
-    /// The selected ids in list order (ids not in the list last, as they were selected).
+    /// The selected ids in list order. Ids the list no longer has (a sync removed them, or
+    /// the list has not loaded again yet) are left out: an action must never reach mail the
+    /// user cannot see.
     pub(crate) fn in_order(&self, order: &[i64]) -> Vec<i64> {
-        let mut ids: Vec<i64> = order
+        order
             .iter()
             .copied()
             .filter(|id| self.selected.contains(id))
-            .collect();
-        if ids.len() < self.selected.len() {
-            let mut rest: Vec<i64> = self
-                .selected
-                .iter()
-                .copied()
-                .filter(|id| !ids.contains(id))
-                .collect();
-            rest.sort_unstable();
-            ids.extend(rest);
-        }
-        ids
+            .collect()
     }
 
     /// Cmd/Ctrl-click: adds or removes `id`; it becomes the anchor and the focus.
@@ -199,6 +190,13 @@ mod tests {
         );
         let mut last = Selection::single(15);
         assert_eq!(last.step(&ORDER, 1, true), None, "no row below the last");
+    }
+
+    #[test]
+    fn ids_that_left_the_list_are_never_acted_on() {
+        let mut selection = Selection::single(12);
+        selection.toggle(99);
+        assert_eq!(selection.in_order(&ORDER), [12]);
     }
 
     #[test]
