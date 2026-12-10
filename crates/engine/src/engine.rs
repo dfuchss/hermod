@@ -29,7 +29,7 @@ pub struct SendOptions {
     pub original: Option<(MessageId, ReplyKind)>,
     pub protection: Protection,
     /// The saved draft it was written in ([`Engine::save_draft`]): removed (here and on the
-    /// server) once the mail is queued.
+    /// server) once the mail is sent, so it stays while the mail is held, undone or refused.
     pub draft: Option<i64>,
 }
 
@@ -676,6 +676,7 @@ impl<C: Connector> Engine<C> {
         let original = envelope
             .original
             .map(|original| (original.message, original.kind()));
+        let saved = self.saved_draft(envelope.draft).await?;
         Ok(FailedDraft {
             account,
             draft,
@@ -691,7 +692,7 @@ impl<C: Connector> Engine<C> {
                     sign: structure.signed.is_some(),
                     encrypt: false,
                 },
-                draft: None,
+                draft: saved,
             },
         })
     }

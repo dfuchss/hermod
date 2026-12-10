@@ -442,6 +442,72 @@ async fn mail_a_crash_left_sending_is_parked_and_not_sent_again() {
 }
 
 #[tokio::test]
+async fn the_draft_of_mail_stays_until_the_mail_is_sent() {
+    let setup = Setup::new(PLAIN_UIDPLUS, &[], Duration::from_hours(1)).await;
+    let id = setup
+        .engine
+        .save_draft(&account_id(), None, draft("kept"), SendOptions::default())
+        .await
+        .unwrap();
+    let options = SendOptions {
+        draft: Some(id),
+        ..SendOptions::default()
+    };
+    // Held, then undone: the draft is still there to go on with.
+    let action = setup
+        .engine
+        .send(&account_id(), draft("kept"), options)
+        .await
+        .unwrap();
+    assert_eq!(setup.engine.drafts(&account_id()).await.unwrap().len(), 1);
+    let undone = setup.engine.undo_send(action).await.unwrap();
+    assert_eq!(undone.options.draft, Some(id));
+    assert_eq!(setup.engine.drafts(&account_id()).await.unwrap().len(), 1);
+    setup.engine.shutdown().await;
+
+    // Refused for good: still there, and editing the refused mail goes on with it.
+    let setup = Setup::new(PLAIN_UIDPLUS, &[], Duration::ZERO).await;
+    let id = setup
+        .engine
+        .save_draft(
+            &account_id(),
+            None,
+            draft("refused"),
+            SendOptions::default(),
+        )
+        .await
+        .unwrap();
+    setup.server.reject_mail(true);
+    let options = SendOptions {
+        draft: Some(id),
+        ..SendOptions::default()
+    };
+    setup
+        .engine
+        .send(&account_id(), draft("refused"), options)
+        .await
+        .unwrap();
+    setup.sync().await;
+    let failed = setup.engine.failed_mail().await.unwrap();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(setup.engine.drafts(&account_id()).await.unwrap().len(), 1);
+    let edit = setup.engine.failed_mail_draft(failed[0].id).await.unwrap();
+    assert_eq!(edit.options.draft, Some(id));
+
+    // Sent at last: now it goes.
+    setup.server.reject_mail(false);
+    setup
+        .engine
+        .send_edited_failed_mail(failed[0].id, &account_id(), edit.draft, edit.options)
+        .await
+        .unwrap();
+    setup.sync().await;
+    assert_eq!(setup.server.sent_mail().len(), 1);
+    assert_eq!(setup.engine.drafts(&account_id()).await.unwrap().len(), 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn draft_saves_coalesce_into_one_server_copy() {
     let setup = Setup::new(PLAIN_UIDPLUS, &[], Duration::ZERO).await;
     setup.server.set_offline(true);

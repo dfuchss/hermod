@@ -28,8 +28,8 @@ pub(crate) struct QueuedCopy {
 
 impl<C: Connector> Engine<C> {
     /// Queues the copies of one message together, durably (all or none); the original is
-    /// marked once the first copy is sent. Removes the refused mail it replaces and the draft
-    /// it was written in, in the same transaction.
+    /// marked and the draft it was written in removed once the first copy is sent. Removes the
+    /// refused mail it replaces in the same transaction.
     pub(crate) async fn enqueue_copies(
         &self,
         account: &AccountId,
@@ -55,12 +55,12 @@ impl<C: Connector> Engine<C> {
                     recipients: mail.recipients,
                     skip_sent_copy,
                     original: original.take(),
+                    draft: options.draft,
                 },
             });
         }
         let hold = self.hold_until();
         let queue_account = account.clone();
-        let draft = options.draft;
         let batch = self
             .store
             .try_run(move |store| {
@@ -82,9 +82,6 @@ impl<C: Connector> Engine<C> {
                     }
                     if let Some(failed) = replaces_failed {
                         store.remove_outgoing(failed, OutboxState::Failed)?;
-                    }
-                    if let Some(draft) = draft {
-                        crate::drafts::forget(store, draft, batch)?;
                     }
                     Ok::<_, Error>(batch)
                 })
@@ -108,10 +105,12 @@ impl<C: Connector> Engine<C> {
         let mut recipients = Vec::new();
         let mut visible = None;
         let mut original = None;
+        let mut saved = None;
         for TakenOutgoing { entry, raw } in taken {
             let envelope: OutboxEnvelope = serde_json::from_str(&entry.envelope)?;
             recipients.extend(envelope.recipients);
             original = original.or(envelope.original);
+            saved = saved.or(envelope.draft);
             if !envelope.skip_sent_copy {
                 visible = Some((entry.account, raw));
             }
@@ -123,9 +122,22 @@ impl<C: Connector> Engine<C> {
             draft,
             options: SendOptions {
                 original: original.map(|original| (original.message, original.kind())),
+                draft: self.saved_draft(saved).await?,
                 ..SendOptions::default()
             },
         })
+    }
+
+    /// The saved draft `id` if it is still there (the user may have discarded it meanwhile).
+    pub(crate) async fn saved_draft(&self, id: Option<i64>) -> Result<Option<i64>, Error> {
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        match self.store.run(move |store| store.draft(id)).await {
+            Ok(_) => Ok(Some(id)),
+            Err(Error::Store(hermod_store::Error::UnknownDraft(_))) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Outgoing mail of every account the SMTP server refused, oldest first.
@@ -340,8 +352,8 @@ fn is_damaged(error: &Error) -> bool {
     matches!(error, Error::Store(hermod_store::Error::MissingBlob(_)))
 }
 
-/// Submits one message, then makes it "sent" (or, for a copy not kept in Sent, removes it)
-/// and marks its original, in one durable transaction. Only the actor's own task sends, one
+/// Submits one message, then makes it "sent" (or, for a copy not kept in Sent, removes it),
+/// marks its original and removes its draft, in one durable transaction. Only the actor's own task sends, one
 /// mail at a time.
 async fn send<C: Connector>(
     context: &ActorContext<C>,
@@ -356,7 +368,7 @@ async fn send<C: Connector>(
         skip_sent_copy: envelope.skip_sent_copy,
     };
     context.connector.send_mail(&context.account, &mail).await?;
-    let (id, original) = (entry.id, envelope.original);
+    let (id, original, draft) = (entry.id, envelope.original, envelope.draft);
     context
         .store
         .try_run(move |store| {
@@ -365,6 +377,11 @@ async fn send<C: Connector>(
                     store.remove_outgoing(id, OutboxState::Sending)?;
                 } else {
                     store.set_outgoing_state(id, OutboxState::Sending, OutboxState::Sent, None)?;
+                }
+                if let Some(draft) = draft {
+                    // Gone already if another copy of the message was sent first.
+                    let batch = store.new_batch()?;
+                    crate::drafts::forget(store, draft, batch)?;
                 }
                 original.map_or(Ok(()), |original| original.apply(store))
             })

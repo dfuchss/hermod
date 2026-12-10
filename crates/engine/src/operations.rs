@@ -35,6 +35,10 @@ pub(crate) struct OutboxEnvelope {
     /// Marked once this copy is sent (only one copy of a message carries it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) original: Option<OriginalMark>,
+    /// The saved draft the mail was written in: removed once a copy is sent, not before (so
+    /// held, undone or refused mail keeps it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) draft: Option<i64>,
 }
 
 /// The flag a sent reply (`\\Answered`) or forward (`$Forwarded`) sets on its original.
