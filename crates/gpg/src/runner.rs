@@ -70,8 +70,6 @@ pub struct ProcessRunner {
     program: PathBuf,
     homedir: Option<PathBuf>,
     timeout: Duration,
-    /// Whether the program knows `--no-auto-key-import` (gpg 2.2.20 and newer).
-    auto_key_import_option: bool,
     /// Whether the program writes its log to `--log-file` (gpg); gpgsm ignores the option
     /// outside server mode, so its log lines stay on stderr between the status lines.
     log_file: bool,
@@ -84,7 +82,6 @@ impl ProcessRunner {
             program,
             homedir,
             timeout,
-            auto_key_import_option: true,
             log_file: true,
         }
     }
@@ -96,18 +93,6 @@ impl ProcessRunner {
     #[must_use]
     pub fn without_log_file(mut self) -> Self {
         self.log_file = false;
-        self
-    }
-
-    /// Whether `--no-auto-key-import` may be passed; true unless set otherwise.
-    pub fn auto_key_import_option(&self) -> bool {
-        self.auto_key_import_option
-    }
-
-    /// The same runner, told whether the program knows `--no-auto-key-import`.
-    #[must_use]
-    pub fn with_auto_key_import_option(mut self, known: bool) -> Self {
-        self.auto_key_import_option = known;
         self
     }
 
