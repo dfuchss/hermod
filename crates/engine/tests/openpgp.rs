@@ -1225,6 +1225,15 @@ async fn a_draft_from_another_client_is_taken_over() {
     let message = MessageId(listed[0].message.expect("server copy"));
 
     let id = setup.engine.adopt_draft(message).await.expect("adopt");
+    // Opened twice (two windows, a stale list): one draft, not two replacing the same copy.
+    assert_eq!(
+        setup
+            .engine
+            .adopt_draft(message)
+            .await
+            .expect("adopt again"),
+        id
+    );
     let listed = setup.engine.drafts(&account_id()).await.expect("list");
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0].draft, Some(id));

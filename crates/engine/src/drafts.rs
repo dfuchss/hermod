@@ -307,6 +307,11 @@ impl<C: Connector> Engine<C> {
             Some(message_id) => message_id,
             None => new_message_id(&sender_mailbox(&config)?.email),
         };
+        // Taken over already (opened twice before the list reloaded): that draft, not a second
+        // one that would replace the same copy.
+        if let Some(owner) = self.draft_owning(&config.id, &message_id).await? {
+            return Ok(owner);
+        }
         let bcc = match scheme {
             Some(_) => Vec::new(),
             None => hermod_mime::draft_of_sent(&raw, &[])
@@ -351,6 +356,27 @@ impl<C: Connector> Engine<C> {
             })
             .await?;
         self.replay_soon(&account).await
+    }
+
+    /// The saved draft of the account whose copies carry `message_id`.
+    async fn draft_owning(
+        &self,
+        account: &AccountId,
+        message_id: &str,
+    ) -> Result<Option<i64>, Error> {
+        let account = account.clone();
+        let message_id = message_id.to_owned();
+        self.store
+            .try_run(move |store| {
+                for stored in store.drafts(&account)? {
+                    let fields: DraftFields = serde_json::from_str(&stored.fields)?;
+                    if fields.message_id == message_id {
+                        return Ok(Some(stored.id));
+                    }
+                }
+                Ok::<_, Error>(None)
+            })
+            .await
     }
 
     async fn draft_fields(&self, id: i64) -> Result<DraftFields, Error> {
