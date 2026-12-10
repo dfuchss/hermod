@@ -108,6 +108,30 @@ mod tests {
     }
 
     #[test]
+    fn a_large_attachment_comes_out_whole() {
+        use base64::Engine as _;
+        let data: Vec<u8> = (0..=250u8).cycle().take(20 * 1024 * 1024).collect();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&data);
+        let lines: Vec<&str> = encoded
+            .as_bytes()
+            .chunks(76)
+            .map(|line| std::str::from_utf8(line).unwrap())
+            .collect();
+        let raw = format!(
+            "From: a@example.org\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
+             --b\r\nContent-Type: text/plain\r\n\r\nBig file\r\n\
+             --b\r\nContent-Type: application/zip\r\n\
+             Content-Disposition: attachment; filename=big.zip\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{}\r\n--b--\r\n",
+            lines.join("\r\n")
+        );
+        let shown = crate::display(raw.as_bytes());
+        assert_eq!(shown.attachments[0].size, data.len());
+        let fetched = attachment(raw.as_bytes(), shown.attachments[0].part).unwrap();
+        assert!(fetched.data == data);
+    }
+
+    #[test]
     fn body_parts_and_signatures_are_not_attachments() {
         let parsed = parse(MAIL).unwrap();
         for part in parsed.parts() {
