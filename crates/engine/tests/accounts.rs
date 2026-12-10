@@ -109,6 +109,31 @@ impl Setup {
         self.directory.path().join("data")
     }
 
+    /// Queues mail and saves a draft (both exist nowhere else yet) and queues a change of the
+    /// server's mail; returns the draft.
+    async fn queue_local_work(&self) -> i64 {
+        self.engine
+            .send(&work(), unsent(), SendOptions::default())
+            .await
+            .expect("test step");
+        let draft = self
+            .engine
+            .save_draft(&work(), None, unsent(), SendOptions::default())
+            .await
+            .expect("test step");
+        let inbox = self
+            .engine
+            .mailbox_named(&work(), "INBOX")
+            .await
+            .expect("test step");
+        let first = self.engine.messages(inbox, 0, 1).await.expect("test step")[0].id;
+        self.engine
+            .set_flag(hermod_engine::MessageId(first), "\\Flagged", true)
+            .await
+            .expect("test step");
+        draft
+    }
+
     async fn inbox_count(&self) -> u64 {
         self.engine
             .mailboxes(&work())
@@ -154,6 +179,8 @@ async fn added_and_updated_accounts_are_saved() {
 async fn pointing_an_account_at_another_server_starts_its_store_over() {
     let setup = Setup::new().await;
     setup.server.set_offline(true);
+    let draft = setup.queue_local_work().await;
+
     setup
         .engine
         .update_account(account("other.example.org"))
@@ -168,9 +195,54 @@ async fn pointing_an_account_at_another_server_starts_its_store_over() {
             .len(),
         0
     );
-    assert_eq!(blob_count(&setup.data_dir()), 0);
+    // The old server's mail is gone with the change queued for it; the outgoing mail and the
+    // draft (with its queued save) stay, and so do their blobs.
+    assert_eq!(blob_count(&setup.data_dir()), 2);
+    assert_eq!(
+        setup
+            .engine
+            .pending_operations(&work())
+            .await
+            .expect("test step"),
+        2
+    );
+    assert_eq!(
+        setup
+            .engine
+            .draft(draft)
+            .await
+            .expect("test step")
+            .draft
+            .subject,
+        "unsent"
+    );
+
     setup.server.set_offline(false);
     setup.engine.sync(&work()).await.expect("test step");
+    assert_eq!(setup.inbox_count().await, 2);
+    assert_eq!(setup.server.sent_mail().len(), 1);
+    assert_eq!(setup.server.uids("Drafts").len(), 1);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_protocol_of_an_account_cannot_change() {
+    let setup = Setup::new().await;
+    let mut pop = account("imap.example.org");
+    pop.incoming = Incoming::Pop3(hermod_engine::PopServer {
+        host: "pop.example.org".to_owned(),
+        port: 995,
+        security: ConnectionSecurity::Tls,
+        username: "me@example.org".to_owned(),
+        leave_on_server: true,
+        delete_after_days: None,
+        delete_when_deleted_locally: false,
+    });
+    assert!(matches!(
+        setup.engine.update_account(pop).await,
+        Err(Error::NotPopAccount(_))
+    ));
+    assert_eq!(setup.saved().accounts, [account("imap.example.org")]);
     assert_eq!(setup.inbox_count().await, 2);
     setup.engine.shutdown().await;
 }

@@ -79,12 +79,20 @@ impl<C: Connector> Engine<C> {
     }
 
     /// Changes the settings of mail account `account.id` (ids never change): its actor stops
-    /// and starts again with them (watching again if it watched). If it now points at another
-    /// server or user, the stored mail of the old one is deleted and synced anew.
+    /// and starts again with them (watching again if it watched). If an IMAP account now points
+    /// at another server or user, what the old one had (mailboxes, messages, queued changes) is
+    /// deleted and synced anew; its outgoing mail and drafts stay. A POP3 account keeps its
+    /// mail, which may be on no server any more. The protocol cannot change: that would make
+    /// the stored mail the wrong kind (local mail synced against an IMAP server, say).
     pub async fn update_account(&self, account: AccountConfig) -> Result<(), Error> {
         let id = account.id.clone();
         let old = self.account(&id)?;
-        let other_mailbox = mailbox_identity(&old) != mailbox_identity(&account);
+        match (old.pop3().is_some(), account.pop3().is_some()) {
+            (true, false) => return Err(Error::NotImapAccount(id.to_string())),
+            (false, true) => return Err(Error::NotPopAccount(id.to_string())),
+            _ => {}
+        }
+        let other_server = account.pop3().is_none() && server_user(&old) != server_user(&account);
         let watched = self.stop_actor(&id).await;
         self.replace_account(account.clone());
         if let Err(error) = self.save_config().await {
@@ -93,8 +101,8 @@ impl<C: Connector> Engine<C> {
         }
         self.store
             .try_run(move |store| {
-                if other_mailbox {
-                    store.remove_account(&account.id)?;
+                if other_server {
+                    store.forget_server_state(&account.id, crate::operations::SAVE_DRAFT)?;
                     store.gc_blobs()?;
                 }
                 crate::store_handle::register_account(store, &account)?;
@@ -205,7 +213,7 @@ impl<C: Connector> Engine<C> {
     }
 }
 
-/// What the stored mail of an account belongs to: the protocol, the server and the user.
-fn mailbox_identity(account: &AccountConfig) -> (bool, &str, &str) {
-    (account.pop3().is_some(), account.host(), account.username())
+/// Whose mail the account's server copy is: the server and the user.
+fn server_user(account: &AccountConfig) -> (&str, &str) {
+    (account.host(), account.username())
 }

@@ -251,6 +251,32 @@ impl Store {
         Ok(())
     }
 
+    /// Forgets what the account's server had, as it now points at another server or user: its
+    /// mailboxes with their messages, where drafts were copied to, and the queued changes except
+    /// those of `kept_kind` (changes tied to no mailbox, such as saving a draft). Outgoing mail
+    /// and drafts stay, as they may exist nowhere else. Blobs stay until [`Self::gc_blobs`].
+    pub fn forget_server_state(
+        &mut self,
+        account: &AccountId,
+        kept_kind: &str,
+    ) -> Result<(), Error> {
+        let account = account.to_string();
+        let transaction = self.connection.transaction()?;
+        transaction.execute("DELETE FROM mailboxes WHERE account_id = ?1", [&account])?;
+        transaction.execute(
+            "DELETE FROM operations WHERE account_id = ?1 AND kind != ?2",
+            params![account, kept_kind],
+        )?;
+        transaction.execute(
+            "UPDATE drafts SET server_mailbox_id = NULL, server_uid = NULL,
+                 server_uid_validity = NULL, server_revision = NULL
+             WHERE account_id = ?1",
+            [&account],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     pub fn upsert_account(&self, account: &AccountId) -> Result<(), Error> {
         self.connection.execute(
             "INSERT INTO accounts (id) VALUES (?1) ON CONFLICT DO NOTHING",

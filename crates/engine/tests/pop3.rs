@@ -714,3 +714,17 @@ async fn watching_polls_on_the_interval() {
     }
     assert_eq!(subjects(&engine, "INBOX").await, ["later"]);
 }
+
+#[tokio::test]
+async fn a_pop3_account_pointed_at_another_server_keeps_its_mail() {
+    let setup = Setup::new(|_| {});
+    deliver(&setup.pop, &["kept"]);
+    setup.engine.sync(&account_id()).await.expect("sync");
+    assert_eq!(subjects(&setup.engine, "INBOX").await, ["kept"]);
+
+    let moved = account(|server| server.host = "pop.example.net".to_owned());
+    setup.engine.update_account(moved).await.expect("update");
+    // Maybe deleted on the old server already: the local mail is the only copy.
+    assert_eq!(subjects(&setup.engine, "INBOX").await, ["kept"]);
+    setup.engine.shutdown().await;
+}
