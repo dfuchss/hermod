@@ -107,7 +107,12 @@ struct PopDeletion {
     #[arg(long = "delete-from-server", requires = "pop3", conflicts_with_all = ["after_days", "when_deleted_locally"])]
     at_once: bool,
     /// POP3: delete mail from the server this many days after it was downloaded
-    #[arg(long = "delete-after-days", requires = "pop3", value_name = "DAYS")]
+    #[arg(
+        long = "delete-after-days",
+        requires = "pop3",
+        value_name = "DAYS",
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
     after_days: Option<u32>,
     /// POP3: delete mail from the server once it is deleted here
     #[arg(long = "delete-when-deleted-locally", requires = "pop3")]

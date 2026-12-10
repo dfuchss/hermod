@@ -223,3 +223,21 @@ async fn pop3_options_need_pop3() {
     ]);
     assert!(parsed.is_err());
 }
+
+#[tokio::test]
+async fn pop3_deletion_after_zero_days_is_refused() {
+    let parsed = Cli::try_parse_from([
+        "hermod-cli",
+        "account",
+        "add",
+        "home",
+        "--pop3",
+        "--host",
+        "pop.example.org",
+        "--username",
+        "me",
+        "--delete-after-days",
+        "0",
+    ]);
+    assert!(parsed.is_err());
+}
