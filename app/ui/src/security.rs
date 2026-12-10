@@ -107,11 +107,14 @@ fn SignatureChip(signature: SignatureSummary) -> impl IntoView {
             "Invalid signature",
         ),
     };
-    let signer = signature
-        .signer
-        .as_deref()
-        .map(format::sender_name)
-        .filter(|name| !name.is_empty());
+    // The address the verdict vouches for; else who signed.
+    let signer = signature.sender.clone().or_else(|| {
+        signature
+            .signer
+            .as_deref()
+            .map(format::sender_name)
+            .filter(|name| !name.is_empty())
+    });
     let details = StoredValue::new(signature.clone());
     view! {
         <button
@@ -143,6 +146,7 @@ fn SignatureDetails(signature: SignatureSummary) -> impl IntoView {
             <p class="signature-reason">{signature.reason}</p>
             <dl class="key-facts">
                 {signature.signer.map(|signer| view! { <dt>"Signer"</dt><dd>{signer}</dd> })}
+                {signature.sender.map(|sender| view! { <dt>"Sender"</dt><dd>{sender}</dd> })}
                 {signature.fingerprint.map(|fingerprint| view! {
                     <dt>"Key"</dt>
                     <dd class="fingerprint">{format::fingerprint(&fingerprint)}</dd>

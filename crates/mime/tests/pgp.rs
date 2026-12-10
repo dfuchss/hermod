@@ -239,3 +239,26 @@ proptest! {
         prop_assert_eq!(&found.signed, &signable);
     }
 }
+
+/// A second `From` mailbox, with or without an address, must not hide behind the first: the
+/// reader shows the first, so a signature may only vouch for a single one.
+#[test]
+fn every_from_mailbox_counts_as_a_sender() {
+    let senders = |from: &str| {
+        hermod_mime::sender_addresses(format!("{from}\r\nSubject: x\r\n\r\nbody\r\n").as_bytes())
+    };
+    assert_eq!(senders("From: Ann <ann@example.org>"), ["ann@example.org"]);
+    assert_eq!(
+        senders("From: \"ann@example.org\" <>, Eve <eve@evil.example>"),
+        ["", "eve@evil.example"]
+    );
+    assert_eq!(senders("From: Ann Example, eve@evil.example").len(), 2);
+    assert_eq!(
+        senders("From: team: ann@example.org, eve@evil.example;"),
+        ["ann@example.org", "eve@evil.example"]
+    );
+    assert_eq!(
+        senders("From: ann@example.org\r\nFrom: eve@evil.example").len(),
+        2
+    );
+}

@@ -31,6 +31,7 @@ pub(crate) fn signature_summary(
         return failed_check(&GpgError::NoSignature);
     };
     let sender_user_id = matching_user_id(verdict, senders);
+    let sender = sender_user_id.and(senders.first()).cloned();
     let (level, reason) = level_and_reason(verdict, sender_user_id, covers_whole_message);
     SignatureSummary {
         level,
@@ -38,6 +39,7 @@ pub(crate) fn signature_summary(
         signer: sender_user_id
             .map(|user_id| user_id.text.clone())
             .or_else(|| verdict.user_id.clone()),
+        sender,
         fingerprint: verdict
             .primary_fingerprint
             .clone()
@@ -48,7 +50,8 @@ pub(crate) fn signature_summary(
 }
 
 /// The signer's usable user ID for the sender address; `None` unless the message has exactly
-/// one sender address (several `From` addresses cannot all be the signer).
+/// one `From` mailbox and that has an address. With several, the reader would show one and
+/// the signature could belong to another; a mailbox without address is only a display name.
 fn matching_user_id<'verdict>(
     verdict: &'verdict SignatureVerdict,
     senders: &[String],
@@ -56,6 +59,9 @@ fn matching_user_id<'verdict>(
     let [sender] = senders else {
         return None;
     };
+    if sender.is_empty() {
+        return None;
+    }
     verdict
         .signer_user_ids
         .iter()
@@ -127,6 +133,7 @@ pub(crate) fn failed_check(error: &GpgError) -> SignatureSummary {
         level,
         reason: format!("The signature could not be checked: {error}."),
         signer: None,
+        sender: None,
         fingerprint: None,
         created: None,
     }
@@ -199,6 +206,19 @@ mod tests {
             ),
             SignatureLevel::Warning
         );
+        // An address-less mailbox beside the signer's, or alone, is never vouched for.
+        assert_eq!(
+            level(std::slice::from_ref(&good), &["", "ann@example.org"], true),
+            SignatureLevel::Warning
+        );
+        let nameless = verdict(SignatureStatus::Good, "", Validity::Full);
+        assert_eq!(level(&[nameless], &[""], true), SignatureLevel::Warning);
+        let summary = signature_summary(
+            std::slice::from_ref(&good),
+            &["Ann@Example.org".to_owned()],
+            true,
+        );
+        assert_eq!(summary.sender.as_deref(), Some("Ann@Example.org"));
         assert_eq!(level(&[good], &[], true), SignatureLevel::Warning);
         let unverified = verdict(SignatureStatus::Good, "ann@example.org", Validity::Unknown);
         assert_eq!(

@@ -376,6 +376,44 @@ async fn a_signature_by_someone_else_than_the_sender_is_yellow() {
     setup.engine.shutdown().await;
 }
 
+/// A second `From` mailbox shown first (here only a display name that looks like an address)
+/// must not ride on the signer's green verdict.
+#[tokio::test]
+async fn a_second_from_mailbox_before_the_signer_is_not_green() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup
+        .send(draft(&[BOB], &[], "Signed by Alice.\n"), SIGN)
+        .await
+        .expect("send");
+    let sent = setup.last_sent();
+    let genuine = setup.receive(sent.as_bytes()).await;
+    let signature = genuine.security.signature.expect("signature");
+    assert_eq!(signature.level, SignatureLevel::Verified);
+    assert_eq!(signature.sender.as_deref(), Some(ME));
+    let (headers, body) = sent.split_once("\r\n\r\n").expect("header block");
+    for spoof in ["\"ann@example.org\" <>", "Ann Example"] {
+        let from = format!("From: {spoof}, Alice <{ME}>");
+        let headers: Vec<&str> = headers
+            .split("\r\n")
+            .map(|line| {
+                if line.starts_with("From:") {
+                    from.as_str()
+                } else {
+                    line
+                }
+            })
+            .collect();
+        let forged = format!("{}\r\n\r\n{body}", headers.join("\r\n"));
+        let shown = setup.receive(forged.as_bytes()).await;
+        let signature = shown.security.signature.expect("signature");
+        assert_eq!(signature.level, SignatureLevel::Warning, "{spoof}");
+        assert_eq!(signature.sender, None, "{spoof}");
+    }
+    setup.engine.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_changed_recipient_key_blocks_sending_until_confirmed() {
     let Some(setup) = Setup::new().await else {

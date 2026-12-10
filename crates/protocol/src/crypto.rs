@@ -24,6 +24,10 @@ pub struct SignatureSummary {
     pub reason: String,
     /// The signer's user ID, e.g. `Ann <ann@example.org>`.
     pub signer: Option<String>,
+    /// The message's only `From` address, if the signer's key has a user ID for it: what the
+    /// verdict vouches for. The reader shows this address, not one it parsed itself.
+    #[serde(default)]
+    pub sender: Option<String>,
     /// Fingerprint of the signer's primary key (or the key ID if the key is unknown).
     pub fingerprint: Option<String>,
     /// When the signature was made, Unix seconds.

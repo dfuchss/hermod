@@ -117,16 +117,19 @@ fn is_signature(mime_type: &str) -> bool {
     )
 }
 
-/// The addresses in the `From` header (normally one), to match a signer against.
+/// One entry per mailbox in every `From` header field (normally one in all), to match a
+/// signer against: its address, or an empty string for a mailbox without one. Group members
+/// count too. A signature can vouch for the sender only if there is exactly one.
 pub fn sender_addresses(raw: &[u8]) -> Vec<String> {
-    parse(raw).map_or_else(Vec::new, |message| {
-        message.from().map_or_else(Vec::new, |list| {
-            list.mailboxes()
-                .filter_map(|mailbox| mailbox.address())
-                .map(|address| address.trim().to_owned())
-                .collect()
-        })
-    })
+    let Some(message) = parse(raw) else {
+        return Vec::new();
+    };
+    message
+        .headers()
+        .all_from()
+        .flat_map(|list| list.mailboxes().collect::<Vec<_>>())
+        .map(|mailbox| mailbox.address().unwrap_or_default().trim().to_owned())
+        .collect()
 }
 
 /// Builds the reader's view of a message. Garbage in gives an empty message out.

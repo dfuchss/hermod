@@ -121,7 +121,13 @@ fn Message(message: DisplayMessage) -> impl IntoView {
     } else {
         sender
     };
-    let address = format::sender_address(&from);
+    // For signed mail, the address the verdict vouches for, not one parsed from the list here.
+    let vouched = message
+        .security
+        .signature
+        .as_ref()
+        .and_then(|signature| signature.sender.clone());
+    let address = vouched.or_else(|| format::sender_address(&from));
     let avatar_class = format!("avatar tone-{}", format::avatar_tone(&sender));
     let initials = format::initials(&sender);
     view! {
