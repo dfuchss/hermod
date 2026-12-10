@@ -747,7 +747,7 @@ async fn all_in_inbox(engine: &Engine<FakeConnector>) -> Vec<MessageId> {
     engine
         .messages_named(&account_id(), "INBOX", 0, 1000)
         .await
-        .unwrap()
+        .expect("list INBOX")
         .into_iter()
         .map(|message| MessageId(message.id))
         .collect()
