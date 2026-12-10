@@ -6,16 +6,18 @@ mod contacts;
 mod dav;
 mod output;
 mod passwords;
+mod smime;
 
 pub use calendar::{Answer, CalendarCommand, Cancellation};
 pub use contacts::ContactsCommand;
 pub use dav::{DavCommand, NewDavAccount};
 pub use passwords::KeyringOrPrompt;
+pub use smime::SmimeCommand;
 
 use clap::{Args, Parser, Subcommand};
 use hermod_engine::{
     AccountConfig, AccountId, Config, ConnectionSecurity, Connector, Engine, EngineSettings,
-    ImapServer, Incoming, MessageId, Paths, PopServer, secrets,
+    GpgBackend, GpgsmBackend, ImapServer, Incoming, MessageId, Paths, PopServer, secrets,
 };
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -33,6 +35,9 @@ pub struct Cli {
     /// Offline store [default: the platform data directory]
     #[arg(long, global = true, env = "HERMOD_DATA_DIR")]
     pub data_dir: Option<PathBuf>,
+    /// Home directory of gpg and gpgsm [default: $GNUPGHOME or ~/.gnupg]
+    #[arg(long, global = true, env = "HERMOD_GNUPG_HOME")]
+    pub gnupg_home: Option<PathBuf>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -51,6 +56,17 @@ pub enum Command {
     /// Calendars: the agenda and invitations in stored mail
     #[command(subcommand)]
     Calendar(CalendarCommand),
+    /// S/MIME certificates in the gpgsm home: import (also PKCS#12) and list
+    #[command(subcommand)]
+    Smime(SmimeCommand),
+    /// Check the signature (PGP/MIME or S/MIME) and encryption of a message file (.eml) as the
+    /// reader would; never asks for a passphrase
+    Verify {
+        file: PathBuf,
+        /// Check with this account's settings (e.g. S/MIME revocation checks)
+        #[arg(long)]
+        account: Option<String>,
+    },
     /// Sync every mailbox once
     Sync {
         /// Only this account
@@ -200,14 +216,24 @@ pub async fn run<C: Connector>(
         }
         Command::Account(AccountCommand::List) => output::accounts(console.out, &config),
         Command::Dav(DavCommand::Add(new)) => dav::add(&paths, config, new, console),
+        Command::Smime(command) => {
+            smime::run(cli.gnupg_home.as_deref(), command, console.out).await
+        }
         command => {
-            let engine = Engine::open(
+            let mut engine = Engine::open(
                 &paths.data_dir,
                 config.accounts.clone(),
                 connector,
                 EngineSettings::default(),
             )?
             .with_dav_accounts(config.dav.clone())?;
+            // Without gpg or gpgsm, signatures of that scheme are reported as not checkable.
+            if let Ok(backend) = GpgBackend::discover(None, cli.gnupg_home.clone()) {
+                engine = engine.with_crypto(backend);
+            }
+            if let Ok(backend) = GpgsmBackend::discover(None, cli.gnupg_home.clone()) {
+                engine = engine.with_smime(backend);
+            }
             run_engine_command(&engine, &config, command, console.out).await
         }
     }
@@ -254,7 +280,14 @@ async fn run_engine_command<C: Connector>(
             let messages = engine.search(&query, limit).await?;
             output::message_lines(out, &messages)
         }
-        Command::Account(_) => Ok(()),
+        Command::Verify { file, account } => {
+            let account = account
+                .map(AccountId::new)
+                .transpose()
+                .map_err(|error| CliError::Usage(format!("invalid account: {error}")))?;
+            smime::verify(engine, &file, account.as_ref(), out).await
+        }
+        Command::Account(_) | Command::Smime(_) => Ok(()),
     }
 }
 

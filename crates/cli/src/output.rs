@@ -276,17 +276,110 @@ fn format_date(unix_seconds: i64) -> String {
     )
 }
 
-/// The `OpenPGP` verdict as bracketed lines before the body.
+/// The verdict of a message on its own (`verify`): the bracketed lines, then the details of an
+/// S/MIME signer's certificate.
+pub(crate) fn security(
+    out: &mut dyn Write,
+    security: &hermod_protocol::MessageSecurity,
+) -> Result<(), crate::CliError> {
+    use hermod_protocol::{CertificateChain, EncryptionSummary};
+    if security.signature.is_none() && security.encryption == EncryptionSummary::None {
+        writeln!(out, "[not signed, not encrypted]")?;
+    }
+    write_security(out, security)?;
+    let Some(signature) = &security.signature else {
+        return Ok(());
+    };
+    if let Some(fingerprint) = &signature.fingerprint {
+        writeln!(out, "fingerprint: {}", one_line(fingerprint))?;
+    }
+    if let Some(certificate) = &signature.certificate {
+        let chain = match certificate.chain {
+            CertificateChain::Trusted => "issued by a CA you trust",
+            CertificateChain::Untrusted => "not issued by a CA you trust",
+            CertificateChain::Expired => "expired",
+            CertificateChain::Revoked => "revoked",
+            CertificateChain::Unchecked => "not checked",
+        };
+        writeln!(out, "chain: {chain}")?;
+        if let Some(issuer) = &certificate.issuer {
+            writeln!(out, "issuer: {}", one_line(issuer))?;
+        }
+        let revocation = if certificate.revocation_checked {
+            "checked"
+        } else {
+            "not checked (offline)"
+        };
+        writeln!(out, "revocation: {revocation}")?;
+    }
+    Ok(())
+}
+
+/// The fingerprints of imported certificates.
+pub(crate) fn imported(
+    out: &mut dyn Write,
+    fingerprints: &[String],
+) -> Result<(), crate::CliError> {
+    for fingerprint in fingerprints {
+        writeln!(out, "imported {}", one_line(fingerprint))?;
+    }
+    if fingerprints.is_empty() {
+        writeln!(out, "nothing new imported")?;
+    }
+    Ok(())
+}
+
+/// One line per certificate: fingerprint, chain validity, email addresses and issuer.
+pub(crate) fn certificates(
+    out: &mut dyn Write,
+    certificates: &[hermod_gpg::Key],
+) -> Result<(), crate::CliError> {
+    use hermod_gpg::Validity;
+    for certificate in certificates {
+        let validity = match certificate.validity {
+            Validity::Full | Validity::Ultimate => "valid",
+            Validity::Expired => "expired",
+            Validity::Revoked => "revoked",
+            Validity::Invalid | Validity::Disabled => "invalid",
+            _ => "not trusted",
+        };
+        let emails: Vec<&str> = certificate
+            .user_ids
+            .iter()
+            .map(|user_id| user_id.email.as_str())
+            .collect();
+        writeln!(
+            out,
+            "{}	{validity}	{}	{}{}",
+            one_line(&certificate.fingerprint),
+            one_line(&emails.join(", ")),
+            one_line(certificate.issuer.as_deref().unwrap_or("")),
+            if certificate.is_secret { "	[own]" } else { "" }
+        )?;
+    }
+    Ok(())
+}
+
+/// The verdict as bracketed lines before the body, labelled with its scheme.
 fn write_security(
     out: &mut dyn Write,
     security: &hermod_protocol::MessageSecurity,
 ) -> std::io::Result<()> {
     use hermod_protocol::{EncryptionSummary, SignatureLevel};
+    let scheme = security
+        .encryption_scheme
+        .map_or(String::new(), |scheme| format!("{} ", scheme.label()));
     match &security.encryption {
         EncryptionSummary::None => {}
-        EncryptionSummary::Decrypted => writeln!(out, "[encrypted; decrypted for this view]")?,
+        EncryptionSummary::Decrypted => {
+            writeln!(out, "[{scheme}encrypted; decrypted for this view]")?;
+        }
         EncryptionSummary::Locked { reason, .. } => {
-            writeln!(out, "[encrypted; not decrypted: {}]", one_line(reason))?;
+            writeln!(
+                out,
+                "[{scheme}encrypted; not decrypted: {}]",
+                one_line(reason)
+            )?;
         }
         EncryptionSummary::NotAutomatic => writeln!(
             out,
@@ -302,7 +395,8 @@ fn write_security(
         let signer = signature.signer.as_deref().unwrap_or("unknown signer");
         writeln!(
             out,
-            "[{level} by {}: {}]",
+            "[{} {level} by {}: {}]",
+            signature.scheme.label(),
             one_line(signer),
             one_line(&signature.reason)
         )?;

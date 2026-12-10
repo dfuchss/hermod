@@ -68,6 +68,20 @@ impl<C: Connector> Engine<C> {
         ))
     }
 
+    /// The verdict of the message `raw` (e.g. a `.eml` file) as the reader would show it, with
+    /// `account`'s policy; never asks for a passphrase and stores nothing.
+    pub async fn check_message(
+        &self,
+        raw: &[u8],
+        account: Option<&hermod_core::AccountId>,
+    ) -> Result<MessageSecurity, Error> {
+        let config = account.map(|account| self.account(account)).transpose()?;
+        let (security, _) = self
+            .message_security(raw, PassphrasePrompt::Never, config.as_ref())
+            .await?;
+        Ok(security)
+    }
+
     async fn unwrap_for_reader(
         &self,
         wrapped: &Wrapped,

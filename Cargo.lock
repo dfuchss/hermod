@@ -2558,6 +2558,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "hermod-engine",
+ "hermod-gpg",
  "hermod-protocol",
  "jiff 1.1.1",
  "keyring-core",

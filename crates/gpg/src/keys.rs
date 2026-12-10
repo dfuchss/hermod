@@ -267,7 +267,7 @@ fn primary_key(fields: &[&str]) -> Key {
         fingerprint: String::new(),
         key_id: field(4).to_owned(),
         keygrip: None,
-        is_secret: field(0) == "sec",
+        is_secret: matches!(field(0), "sec" | "crs"),
         validity: if capabilities.contains('D') {
             Validity::Disabled
         } else {
@@ -420,6 +420,9 @@ uid:n::::::::CN=Hermod Test Intermediate CA,O=Hermod Test:::
         assert_eq!(alice.user_ids.len(), 1);
         assert_eq!(alice.user_ids[0].email, "alice@example.invalid");
         assert_eq!(parse_key_listing(CERTIFICATES), Vec::new());
+        // `crs`: a certificate with a secret key.
+        let own = parse_certificate_listing(&CERTIFICATES.replacen("crt:", "crs:", 1));
+        assert!(own[0].is_secret);
         assert_eq!(parse_certificate_listing(LISTING), Vec::new());
     }
 
