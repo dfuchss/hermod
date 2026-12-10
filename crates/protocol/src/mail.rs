@@ -288,6 +288,13 @@ pub enum EngineEvent {
     ContactsSyncFinished {
         account: String,
     },
+    /// One address book or calendar of an account failed to sync; the others were synced,
+    /// and the next sync tries it again.
+    CollectionSyncFailed {
+        account: String,
+        collection: String,
+        error: String,
+    },
     /// The sync of a contacts account failed; the next one tries again.
     ContactsSyncFailed {
         account: String,

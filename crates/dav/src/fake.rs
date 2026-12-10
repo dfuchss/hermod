@@ -45,7 +45,8 @@ struct DavState {
     etags: u64,
     books: BTreeMap<String, Book>,
     requests: Vec<String>,
-    /// Items `addressbook-multiget` answers with this status instead of their data.
+    /// Items `addressbook-multiget` answers with this status instead of their data, and
+    /// collections whose REPORTs answer it.
     refused: BTreeMap<String, StatusCode>,
 }
 
@@ -208,6 +209,16 @@ impl FakeDavServer {
     /// From now on `addressbook-multiget` answers `status` for the item instead of its data.
     pub fn refuse_fetch(&self, href: &str, status: StatusCode) {
         self.state().refused.insert(href.to_owned(), status);
+    }
+
+    /// From now on every REPORT on the collection (sync, multiget) answers `status`.
+    pub fn refuse_reports(&self, collection: &str, status: StatusCode) {
+        self.state().refused.insert(collection.to_owned(), status);
+    }
+
+    /// Answers REPORTs on the collection normally again.
+    pub fn accept_reports(&self, collection: &str) {
+        self.state().refused.remove(collection);
     }
 
     /// Deletes an item as another client would.
@@ -431,6 +442,9 @@ fn report(state: &DavState, call: &Call) -> Response<Full<Bytes>> {
     let Some(book) = state.books.get(&call.path) else {
         return status(StatusCode::NOT_FOUND);
     };
+    if let Some(refused) = state.refused.get(&call.path) {
+        return status(*refused);
+    }
     match root_name(&call.body).as_deref() {
         Some("sync-collection") if state.sync_collection => sync_report(state, book, &call.body),
         Some("addressbook-multiget") => multiget(state, book, &call.body),

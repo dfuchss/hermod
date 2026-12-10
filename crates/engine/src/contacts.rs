@@ -181,23 +181,29 @@ impl<C: Connector> ContactsActor<C> {
             .store
             .run(move |store| store.remove_address_books_except(&account, &listed))
             .await?;
+        let mut failures = Failures::default();
         for book in books {
-            let account = context.account.id.clone();
-            let remote = book.clone();
-            let id = context
-                .store
-                .run(move |store| {
-                    store.upsert_address_book(&account, &remote.id, remote.display_name.as_deref())
-                })
-                .await?;
-            let counts = sync_book(&mut discovered.backend, &context.store, id, &book.id).await?;
-            context.emit(EngineEvent::ContactsSynced {
-                account: context.account_name(),
-                address_book: book.display_name.unwrap_or(book.id),
-                counts,
-            });
+            let name = book.display_name.clone().unwrap_or_else(|| book.id.clone());
+            match sync_listed_book(&mut discovered.backend, context, &book).await {
+                Ok(counts) => context.emit(EngineEvent::ContactsSynced {
+                    account: context.account_name(),
+                    address_book: name,
+                    counts,
+                }),
+                // The other address books are synced all the same; this one is tried again
+                // next time.
+                Err(error) if !ends_the_sync(&error) => {
+                    context.emit(EngineEvent::CollectionSyncFailed {
+                        account: context.account_name(),
+                        collection: name.clone(),
+                        error: error.to_string(),
+                    });
+                    failures.add(name, error);
+                }
+                Err(error) => return Err(error),
+            }
         }
-        Ok(())
+        failures.into_result()
     }
 
     async fn save(
@@ -277,6 +283,60 @@ async fn discovered<'slot, C: Connector>(
     let mut backend = context.connector.connect_contacts(&context.account).await?;
     let books = backend.address_books().await?;
     Ok(slot.insert(Discovered { backend, books }))
+}
+
+/// Stores the listed address book and brings it up to date.
+async fn sync_listed_book<C: Connector>(
+    backend: &mut C::Contacts,
+    context: &ContactsContext<C>,
+    book: &RemoteAddressBook,
+) -> Result<ContactCounts, Error> {
+    let account = context.account.id.clone();
+    let remote = book.clone();
+    let id = context
+        .store
+        .run(move |store| {
+            store.upsert_address_book(&account, &remote.id, remote.display_name.as_deref())
+        })
+        .await?;
+    sync_book(backend, &context.store, id, &book.id).await
+}
+
+/// Whether a failure in one collection ends the whole sync: the server refused the login or
+/// the connection, or the store failed; every other collection would fail the same way.
+fn ends_the_sync(error: &Error) -> bool {
+    match error {
+        Error::Contacts(error) => matches!(
+            error,
+            ContactsError::Unauthorized | ContactsError::Tls(_) | ContactsError::Configuration(_)
+        ),
+        _ => true,
+    }
+}
+
+/// Collections that failed to sync while the others went on.
+#[derive(Default)]
+struct Failures {
+    names: Vec<String>,
+    first: Option<Error>,
+}
+
+impl Failures {
+    fn add(&mut self, name: String, error: Error) {
+        self.names.push(name);
+        self.first.get_or_insert(error);
+    }
+
+    /// Fails (naming the collections) if any failed.
+    fn into_result(self) -> Result<(), Error> {
+        match self.first {
+            None => Ok(()),
+            Some(first) => Err(Error::CollectionsFailed {
+                names: self.names.join(", "),
+                first: first.to_string(),
+            }),
+        }
+    }
 }
 
 /// What to fetch and what to remove to catch up with `changes`.

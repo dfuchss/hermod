@@ -2338,6 +2338,7 @@ dependencies = [
  "hermod-protocol",
  "hermod-smtp",
  "hermod-store",
+ "http",
  "keyring-core",
  "rusqlite",
  "serde",

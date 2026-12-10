@@ -179,7 +179,8 @@ pub(crate) fn event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> 
         ),
         EngineEvent::ContactsSynced { .. }
         | EngineEvent::ContactsSyncFinished { .. }
-        | EngineEvent::ContactsSyncFailed { .. } => contacts_event(out, event),
+        | EngineEvent::ContactsSyncFailed { .. }
+        | EngineEvent::CollectionSyncFailed { .. } => contacts_event(out, event),
     }
 }
 
@@ -207,6 +208,16 @@ fn contacts_event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> {
         EngineEvent::ContactsSyncFailed { account, error } => {
             writeln!(out, "{account}: contacts sync failed: {}", one_line(error))
         }
+        EngineEvent::CollectionSyncFailed {
+            account,
+            collection,
+            error,
+        } => writeln!(
+            out,
+            "{account}: {} failed (tried again next time): {}",
+            one_line(collection),
+            one_line(error)
+        ),
         _ => Ok(()),
     }
 }

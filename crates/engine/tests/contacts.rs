@@ -299,6 +299,53 @@ async fn an_address_book_deleted_on_the_server_goes_with_its_contacts() {
 }
 
 #[tokio::test]
+async fn a_failing_address_book_does_not_stop_the_others() {
+    let setup = Setup::new().await;
+    let broken = setup.dav.add_address_book("broken", "Broken");
+    setup.dav.put(
+        &broken,
+        "eve.vcf",
+        &vcard("eve", "Eve", "eve@example.invalid"),
+    );
+    let work = setup.dav.add_address_book("work", "Work");
+    setup.dav.put(
+        &work,
+        "ann.vcf",
+        &vcard("ann", "Ann", "ann@work.example.invalid"),
+    );
+    setup.put("bob.vcf", &vcard("bob", "Bob", "bob@example.invalid"));
+    setup
+        .dav
+        .refuse_reports(&broken, http::StatusCode::INTERNAL_SERVER_ERROR);
+
+    let mut events = setup.engine.subscribe();
+    let error = setup.engine.sync_contacts(&cloud()).await.unwrap_err();
+    assert!(
+        matches!(&error, Error::CollectionsFailed { names, .. } if names == "Broken"),
+        "{error}"
+    );
+    let mut failed = Vec::new();
+    let mut account_failed = false;
+    while let Ok(event) = events.try_recv() {
+        match event {
+            EngineEvent::CollectionSyncFailed { collection, .. } => failed.push(collection),
+            EngineEvent::ContactsSyncFailed { .. } => account_failed = true,
+            _ => {}
+        }
+    }
+    assert_eq!(failed, vec!["Broken".to_owned()]);
+    assert!(account_failed);
+    assert_eq!(setup.emails("ann").await, vec!["ann@work.example.invalid"]);
+    assert_eq!(setup.emails("bob").await, vec!["bob@example.invalid"]);
+    assert_eq!(setup.emails("eve").await, Vec::<String>::new());
+
+    // Once it answers again, the next sync catches up.
+    setup.dav.accept_reports(&broken);
+    setup.engine.sync_contacts(&cloud()).await.expect("sync");
+    assert_eq!(setup.emails("eve").await, vec!["eve@example.invalid"]);
+}
+
+#[tokio::test]
 async fn saving_and_deleting_contacts_is_guarded_by_the_stored_version() {
     let setup = Setup::new().await;
     setup.sync().await;
