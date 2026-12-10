@@ -170,28 +170,28 @@ pub fn recipient_addresses(raw: &[u8]) -> Vec<String> {
     parse(raw).map_or_else(Vec::new, |message| to_and_cc(&message))
 }
 
-/// The addresses `raw` came to: `To` and `Cc`, then those the receiving servers recorded
-/// (`Delivered-To`, `X-Original-To`, `Envelope-To`), which name an own address that was only
-/// in Bcc or behind a list or forward.
-pub fn delivery_addresses(raw: &[u8]) -> Vec<String> {
+/// The address the receiving server recorded `raw` as delivered to: the topmost of the
+/// `Delivered-To`, `X-Original-To` and `Envelope-To` headers (the one our own server added; the
+/// lower ones can be planted by the sender). It names an own address that was only in Bcc or
+/// behind a list or forward.
+pub fn delivered_to(raw: &[u8]) -> Vec<String> {
     let Some(message) = parse(raw) else {
         return Vec::new();
     };
-    let mut addresses = to_and_cc(&message);
-    let headers = message.headers();
-    for name in ["Delivered-To", "X-Original-To", "Envelope-To"] {
-        for header in headers.all(name) {
-            let value = String::from_utf8_lossy(header.raw_value());
-            addresses.extend(
-                value
-                    .split(',')
-                    .map(|part| part.trim().trim_start_matches('<').trim_end_matches('>'))
-                    .filter(|address| address.contains('@'))
-                    .map(str::to_owned),
-            );
-        }
-    }
-    addresses
+    let topmost = message.headers().iter().find(|header| {
+        ["Delivered-To", "X-Original-To", "Envelope-To"]
+            .iter()
+            .any(|name| header.name().as_str().eq_ignore_ascii_case(name))
+    });
+    let Some(header) = topmost else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(header.raw_value())
+        .split(',')
+        .map(|part| part.trim().trim_start_matches('<').trim_end_matches('>'))
+        .filter(|address| address.contains('@'))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn to_and_cc(message: &Message<'_>) -> Vec<String> {

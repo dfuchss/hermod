@@ -219,9 +219,7 @@ impl<C: Connector> Engine<C> {
     ) {
         let user = self.user_snapshot();
         let identities = account_identities(account, &user.identities);
-        let recipients = hermod_mime::delivery_addresses(raw);
-        let Some(identity) = pick_identity(&identities, recipients.iter().map(String::as_str))
-        else {
+        let Some(identity) = pick_identity_for(&identities, raw) else {
             return;
         };
         if let Some(signature) = identity.signature.as_deref() {
@@ -423,19 +421,39 @@ fn pick_identity<'a>(
     identities: &[Identity],
     addresses: impl Iterator<Item = &'a str>,
 ) -> Option<Identity> {
+    pick_identity_among(identities, addresses)
+        .or_else(|| identities.iter().find(|identity| identity.default).cloned())
+}
+
+/// Like [`pick_identity`], but None when no address is an identity.
+fn pick_identity_among<'a>(
+    identities: &[Identity],
+    addresses: impl Iterator<Item = &'a str>,
+) -> Option<Identity> {
     let addresses: Vec<String> = addresses
         .map(|address| address.trim().to_lowercase())
         .collect();
     let untagged: Vec<String> = addresses.iter().map(|address| untagged(address)).collect();
     let among = |known: &[String]| {
-        identities
-            .iter()
-            .find(|identity| known.contains(&identity.email.trim().to_lowercase()))
+        known.iter().find_map(|address| {
+            identities
+                .iter()
+                .find(|identity| &identity.email.trim().to_lowercase() == address)
+        })
     };
-    among(&addresses)
-        .or_else(|| among(&untagged))
-        .or_else(|| identities.iter().find(|identity| identity.default))
-        .cloned()
+    among(&addresses).or_else(|| among(&untagged)).cloned()
+}
+
+/// The identity a reply to `raw` comes from: the first address of the visible `To` and `Cc`
+/// that is an identity (a `+tag` counts after exact matches), else the same for the address
+/// our own server recorded the delivery to (the topmost delivery header), else the default.
+fn pick_identity_for(identities: &[Identity], raw: &[u8]) -> Option<Identity> {
+    let visible = hermod_mime::recipient_addresses(raw);
+    let delivered = hermod_mime::delivered_to(raw);
+    [visible, delivered]
+        .iter()
+        .find_map(|group| pick_identity_among(identities, group.iter().map(String::as_str)))
+        .or_else(|| identities.iter().find(|identity| identity.default).cloned())
 }
 
 /// `address` without the `+tag` of its local part.
@@ -500,8 +518,7 @@ mod tests {
         ];
         let raw = b"From: Bob <bob@example.org>\r\nTo: list@example.org\r\n\
                     Delivered-To: <sales@example.org>\r\nSubject: Hi\r\n\r\nHi\r\n";
-        let addresses = hermod_mime::delivery_addresses(raw);
-        let picked = pick_identity(&identities, addresses.iter().map(String::as_str)).unwrap();
+        let picked = pick_identity_for(&identities, raw).unwrap();
         assert_eq!(picked.email, "sales@example.org");
         let tagged = ["Sales+Offers@Example.org"];
         let picked = pick_identity(&identities, tagged.into_iter()).unwrap();
@@ -511,6 +528,33 @@ mod tests {
         let picked = pick_identity(&identities, both.into_iter()).unwrap();
         assert_eq!(picked.email, "sales@example.org");
         assert_eq!(untagged("+x@example.org"), "+x@example.org");
+    }
+
+    #[test]
+    fn a_planted_delivery_header_does_not_pick_the_identity() {
+        let identities = [
+            identity("private@example.org", None, false),
+            identity("work@example.org", None, true),
+        ];
+        let raw = b"From: Eve <eve@example.net>\r\nTo: work@example.org\r\n\
+                    Delivered-To: private@example.org\r\nSubject: Hi\r\n\r\nHi\r\n";
+        assert_eq!(
+            pick_identity_for(&identities, raw).unwrap().email,
+            "work@example.org"
+        );
+        // Only the topmost delivery header counts.
+        let raw = b"From: Eve <eve@example.net>\r\nTo: list@example.net\r\n\
+                    Delivered-To: work@example.org\r\nDelivered-To: private@example.org\r\n\r\nHi\r\n";
+        assert_eq!(
+            pick_identity_for(&identities, raw).unwrap().email,
+            "work@example.org"
+        );
+        // Visible addresses go in their own order, not the identities'.
+        let raw = b"To: work@example.org, private@example.org\r\n\r\nHi\r\n";
+        assert_eq!(
+            pick_identity_for(&identities, raw).unwrap().email,
+            "work@example.org"
+        );
     }
 
     #[test]
