@@ -681,6 +681,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_update_names_an_account_of_its_kind_before_a_password_is_stored() {
+        let setup = Setup::new();
+        setup.add(new_account()).await.unwrap();
+        let work = account_id("work").unwrap();
+        let as_dav = hermod_protocol::NewDavAccount {
+            id: "work".to_owned(),
+            url: "https://cloud.example.org".to_owned(),
+            username: "me".to_owned(),
+            password: "not the mail password".to_owned(),
+            contacts: true,
+            calendars: true,
+        };
+        let error = crate::dav::update_dav_account(&setup.engine, &setup.passwords, as_dav)
+            .await
+            .unwrap_err();
+        assert!(error.contains("no DAV account work"), "{error}");
+        assert_eq!(
+            secrets::load_password(&work).unwrap().as_deref(),
+            Some("secret"),
+            "the mail account's password is untouched"
+        );
+
+        let mut unknown = new_account();
+        unknown.id = "other".to_owned();
+        unknown.password = "typed".to_owned();
+        assert!(
+            update_account(&setup.engine, &setup.passwords, unknown)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            secrets::load_password(&account_id("other").unwrap()).unwrap(),
+            None
+        );
+        setup.engine.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn an_account_is_updated_and_removed_through_the_engine() {
         let setup = Setup::new();
         setup.add(new_account()).await.unwrap();

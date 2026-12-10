@@ -33,6 +33,10 @@ pub(crate) async fn update_dav_account<C: Connector>(
     new: NewDavAccount,
 ) -> CommandResult<AddedDavAccount> {
     let account = dav_config(&new)?;
+    // Checked before the password is stored under the id: it may name a mail account.
+    if !engine.is_dav_account(&account.id) {
+        return Err(format!("no DAV account {}", account.id));
+    }
     let keyring_error = if new.password.is_empty() {
         None
     } else {
