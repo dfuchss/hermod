@@ -26,11 +26,12 @@ pub(crate) struct AppState {
 }
 
 impl AppState {
-    /// Opens the engine on the platform directories (shared with `hermod-cli`) with the
-    /// platform keyring. Without a keyring, passwords are asked for in the UI.
+    /// Opens the engine on the platform directories (shared with `hermod-cli`; `HERMOD_CONFIG`
+    /// and `HERMOD_DATA_DIR` override them) with the platform keyring. Without a keyring,
+    /// passwords are asked for in the UI.
     #[cfg(not(feature = "demo"))]
     pub(crate) fn open(app: &AppHandle) -> Result<Self, hermod_engine::Error> {
-        let paths = Paths::platform()?;
+        let paths = Paths::from_environment()?;
         // On failure every keyring lookup fails as well, which asks the user instead.
         let _ = secrets::use_platform_keyring();
         let config = Config::load(&paths.config_file)?;

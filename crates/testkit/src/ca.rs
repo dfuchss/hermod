@@ -6,6 +6,7 @@ use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose,
 };
+#[cfg(feature = "it")]
 use std::sync::LazyLock;
 
 /// The host name the tests connect to; the certificate names it (and the loopback addresses).
@@ -18,17 +19,25 @@ pub struct ServerCertificate {
     pub key_pem: String,
 }
 
-struct TestCa {
-    der: Vec<u8>,
-    server: ServerCertificate,
-}
+/// The CA certificate (DER) and the server certificate it signed.
+type TestCa = (Vec<u8>, ServerCertificate);
 
+#[cfg(feature = "it")]
 static CA: LazyLock<TestCa> = LazyLock::new(generate);
 
 /// Trusts the test CA in this process; returns the server certificate it signed.
+#[cfg(feature = "it")]
 pub fn server_certificate() -> &'static ServerCertificate {
-    hermod_core::test_roots::trust(CA.der.clone());
-    &CA.server
+    hermod_core::test_roots::trust(CA.0.clone());
+    &CA.1
+}
+
+/// A server certificate from a new throwaway CA that nobody trusts: for the local test
+/// servers of `scripts/dev-servers.sh`, which Hermod reaches without TLS; their TLS ports show
+/// that Hermod refuses an unknown issuer.
+#[cfg(feature = "dev")]
+pub fn untrusted_server_certificate() -> ServerCertificate {
+    generate().1
 }
 
 /// Valid from yesterday for 30 days: Apple's verifier refuses server certificates valid for
@@ -77,11 +86,11 @@ fn generate() -> TestCa {
     let server_certificate = server_params
         .signed_by(&server_key, &issuer)
         .expect("server certificate");
-    TestCa {
-        der: ca_certificate.der().to_vec(),
-        server: ServerCertificate {
+    (
+        ca_certificate.der().to_vec(),
+        ServerCertificate {
             chain_pem: format!("{}{}", server_certificate.pem(), ca_certificate.pem()),
             key_pem: server_key.serialize_pem(),
         },
-    }
+    )
 }

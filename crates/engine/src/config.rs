@@ -541,6 +541,32 @@ impl Paths {
     }
 }
 
+impl Paths {
+    /// [`Paths::platform`], except where `HERMOD_CONFIG` (the accounts file) or
+    /// `HERMOD_DATA_DIR` (the offline store) name others, as the CLI's flags of the same names
+    /// do: e.g. the separate directories of `scripts/dev-app.sh` for local test servers.
+    pub fn from_environment() -> Result<Self, Error> {
+        let variable = |name: &str| {
+            std::env::var_os(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
+        match (variable("HERMOD_CONFIG"), variable("HERMOD_DATA_DIR")) {
+            (Some(config_file), Some(data_dir)) => Ok(Self {
+                config_file,
+                data_dir,
+            }),
+            (config_file, data_dir) => {
+                let platform = Self::platform()?;
+                Ok(Self {
+                    config_file: config_file.unwrap_or(platform.config_file),
+                    data_dir: data_dir.unwrap_or(platform.data_dir),
+                })
+            }
+        }
+    }
+}
+
 fn config_error(path: &Path, error: &impl std::fmt::Display) -> Error {
     Error::Config {
         path: path.to_owned(),

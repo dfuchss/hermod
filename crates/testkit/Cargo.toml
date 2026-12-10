@@ -30,7 +30,29 @@ it = [
     "dep:tokio-rustls",
 ]
 
+# The seed and GnuPG tool `hermod-dev` for the local test servers of scripts/dev-servers.sh and
+# the app of scripts/dev-app.sh (manual tests). Without test-roots: those servers are reached
+# without TLS, on this computer only.
+dev = [
+    "dep:base64",
+    "dep:hermod-core",
+    "dep:hermod-engine",
+    "dep:hermod-gpg",
+    "dep:hermod-imap",
+    "dep:hermod-smtp",
+    "dep:jiff",
+    "dep:rcgen",
+    "dep:tempfile",
+    "dep:tokio",
+]
+
+[[bin]]
+name = "hermod-dev"
+path = "src/bin/hermod_dev/main.rs"
+required-features = ["dev"]
+
 [dependencies]
+base64 = { workspace = true, optional = true }
 hermod-core = { workspace = true, optional = true }
 hermod-engine = { workspace = true, optional = true }
 hermod-gpg = { workspace = true, optional = true }
@@ -41,7 +63,7 @@ jiff = { workspace = true, optional = true }
 rcgen = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 testcontainers = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "sync", "time", "net", "io-util"] }
+tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
 tokio-rustls = { workspace = true, optional = true }
 
 [dev-dependencies]

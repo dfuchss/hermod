@@ -2792,6 +2792,7 @@ dependencies = [
 name = "hermod-testkit"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "hermod-core",
  "hermod-dav",
  "hermod-engine",

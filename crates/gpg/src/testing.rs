@@ -21,7 +21,13 @@ const PINENTRY: &str = "pinentry.sh";
 /// A temporary `GnuPG` home (see the module documentation).
 pub struct TestHome {
     gpgconf: PathBuf,
-    directory: TempDir,
+    directory: Directory,
+}
+
+/// Removed on drop, or kept ([`TestHome::kept_at`]).
+enum Directory {
+    Temporary(TempDir),
+    Kept(PathBuf),
 }
 
 impl TestHome {
@@ -40,6 +46,29 @@ impl TestHome {
                 std::env::temp_dir()
             })
             .expect("temporary GnuPG home");
+        Self::set_up(Directory::Temporary(directory))
+    }
+
+    /// A home at `path` (made if missing, its keys kept) that stays after drop, with the same
+    /// pinentry and agent settings as [`Self::new`]: for the local test servers of
+    /// `scripts/dev-app.sh`, whose app must never reach the user's own `GnuPG` home. Its
+    /// daemons are still stopped on drop. Keep `path` short on Unix (socket path limit).
+    ///
+    /// # Panics
+    /// If the directory or its files cannot be written.
+    #[must_use]
+    pub fn kept_at(path: &Path) -> Self {
+        std::fs::create_dir_all(path).expect("GnuPG home");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+                .expect("private GnuPG home");
+        }
+        Self::set_up(Directory::Kept(path.to_path_buf()))
+    }
+
+    fn set_up(directory: Directory) -> Self {
         let program = find_gpgsm(None, &SystemEnvironment)
             .or_else(|| find_gpg(None, &SystemEnvironment))
             .unwrap_or_else(|| PathBuf::from("gpg"));
@@ -61,7 +90,10 @@ impl TestHome {
     }
 
     pub fn path(&self) -> &Path {
-        self.directory.path()
+        match &self.directory {
+            Directory::Temporary(directory) => directory.path(),
+            Directory::Kept(path) => path,
+        }
     }
 
     /// The passphrase the pinentry gives from now on; `None` refuses.

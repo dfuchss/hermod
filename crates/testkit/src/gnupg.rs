@@ -20,6 +20,16 @@ impl GnupgHome {
         Some(Self { gpg, directory })
     }
 
+    /// A home at `path` that stays (see [`TestHome::kept_at`]); `None` if gpg is not
+    /// installed.
+    pub fn kept_at(path: &Path) -> Option<Self> {
+        let gpg = hermod_gpg::find_gpg(None, &hermod_gpg::SystemEnvironment)?;
+        Some(Self {
+            gpg,
+            directory: TestHome::kept_at(path),
+        })
+    }
+
     pub fn path(&self) -> &Path {
         self.directory.path()
     }
