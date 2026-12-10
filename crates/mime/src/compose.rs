@@ -413,7 +413,34 @@ fn envelope_recipients(draft: &Draft) -> Vec<String> {
 
 fn markdown_to_html(markdown: &str) -> String {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+    let markdown = separate_signature_delimiter(markdown);
     let mut html = String::new();
-    pulldown_cmark::html::push_html(&mut html, Parser::new_ext(markdown, options));
+    pulldown_cmark::html::push_html(&mut html, Parser::new_ext(&markdown, options));
     html
+}
+
+/// `markdown` with every signature delimiter line (`-- `) made a paragraph of its own, so the
+/// HTML shows it on its own line above the signature instead of running both together (the
+/// plain text part keeps the plain delimiter).
+fn separate_signature_delimiter(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    for line in markdown.split_inclusive('\n') {
+        if line.trim_end_matches('\n') == "-- " {
+            out.push_str("\\-\\-\n\n");
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::markdown_to_html;
+
+    #[test]
+    fn html_signature_delimiter_is_its_own_block() {
+        let html = markdown_to_html("Hi\n\n-- \nAda\nExample Ltd\n");
+        assert!(html.contains("<p>--</p>\n<p>Ada\nExample Ltd</p>"), "{html}");
+    }
 }
