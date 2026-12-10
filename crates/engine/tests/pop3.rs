@@ -618,7 +618,10 @@ async fn reply(engine: &Engine<FakeConnector>, from: &AccountId, original: Messa
         original: Some((original, hermod_mime::ReplyKind::Reply)),
         ..SendOptions::default()
     };
-    engine.send(from, draft, options).await.expect("queue the reply");
+    engine
+        .send(from, draft, options)
+        .await
+        .expect("queue the reply");
 }
 
 #[tokio::test]
