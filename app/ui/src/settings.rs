@@ -25,9 +25,18 @@ thread_local! {
     static CURRENT: Cell<Option<Settings>> = const { Cell::new(None) };
 }
 
-/// The height of a message list row for the chosen density.
+/// The height of a message list row for the chosen density. Read in a reactive context, it
+/// tracks the setting, so the list lays out again as soon as the density changes.
 pub(crate) fn row_height() -> i32 {
-    if COMPACT.with(Cell::get) {
+    let compact = Settings::current().map_or_else(
+        || COMPACT.with(Cell::get),
+        |settings| {
+            settings
+                .general
+                .with(|general| general.density == Density::Compact)
+        },
+    );
+    if compact {
         COMPACT_ROW_HEIGHT
     } else {
         ROW_HEIGHT
@@ -919,5 +928,21 @@ mod tests {
         COMPACT.with(|compact| compact.set(true));
         assert_eq!(row_height(), COMPACT_ROW_HEIGHT);
         COMPACT.with(|compact| compact.set(false));
+    }
+
+    #[test]
+    fn row_height_follows_the_density_signal_at_once() {
+        let settings = Settings {
+            open: RwSignal::new(false),
+            general: RwSignal::new(GeneralSettings::default()),
+        };
+        CURRENT.with(|current| current.set(Some(settings)));
+        let height = Memo::new(move |_| row_height());
+        assert_eq!(height.get_untracked(), ROW_HEIGHT);
+        settings
+            .general
+            .update(|general| general.density = Density::Compact);
+        assert_eq!(height.get_untracked(), COMPACT_ROW_HEIGHT);
+        CURRENT.with(|current| current.set(None));
     }
 }

@@ -523,10 +523,12 @@ fn Row(index: usize, id: i64) -> impl IntoView {
             selection.focus() == Some(id) || (selection.focus().is_none() && index == 0)
         })
     });
-    let top = format!(
-        "transform: translateY({}px)",
-        i64::try_from(index).unwrap_or(0) * i64::from(crate::settings::row_height())
-    );
+    let top = move || {
+        format!(
+            "transform: translateY({}px)",
+            i64::try_from(index).unwrap_or(0) * i64::from(crate::settings::row_height())
+        )
+    };
     let classes = move || {
         let mut classes = String::from("message-row");
         if row.with(|row| row.as_ref().is_some_and(|row| row.unread)) {
