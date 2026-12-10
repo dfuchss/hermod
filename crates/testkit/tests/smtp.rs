@@ -3,7 +3,7 @@
 //! both ports (STARTTLS and TLS from the first byte) log in, and an `OpenPGP` signature
 //! still checks out after the trip through the server.
 //!
-//! `cargo test -p hermod-testkit --features it --test smtp -- --ignored`
+//! `scripts/integration.sh smtp` (it removes the containers afterwards)
 #![cfg(feature = "it")]
 
 use hermod_engine::{GpgBackend, MessageId, PassphrasePrompt, Protection, SendOptions};

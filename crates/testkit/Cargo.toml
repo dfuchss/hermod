@@ -12,7 +12,8 @@ publish = false
 [features]
 # Integration tests against real servers in Docker containers (Dovecot and Postfix through
 # docker-mailserver, Nextcloud, Radicale). Off by default: they need Docker. Run them with
-# scripts/integration.sh, or `cargo test -p hermod-testkit --features it -- --ignored`.
+# scripts/integration.sh: it also removes the shared containers and their volumes, which a
+# bare `cargo test -p hermod-testkit --features it -- --ignored` leaves behind.
 it = [
     "dep:testcontainers",
     "dep:rcgen",

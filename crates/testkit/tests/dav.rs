@@ -6,7 +6,7 @@
 //! TODO(M6): CalDAV sync and PUT scenarios (events, iMIP replies) once the calendar work has
 //! landed; only discovery is covered so far.
 //!
-//! `cargo test -p hermod-testkit --features it --test dav -- --ignored`
+//! `scripts/integration.sh dav` (it removes the containers afterwards)
 #![cfg(feature = "it")]
 
 use hermod_core::calendar::CalendarBackend;

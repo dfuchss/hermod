@@ -2,7 +2,7 @@
 //! delete, non-ASCII mailbox names, a large message, a server restart and a wrong password.
 //! Tests that share the server each use their own user.
 //!
-//! `cargo test -p hermod-testkit --features it --test imap -- --ignored`
+//! `scripts/integration.sh imap` (it removes the containers afterwards)
 #![cfg(feature = "it")]
 
 use hermod_engine::{ConnectionSecurity, EngineEvent, Incoming, MessageId};

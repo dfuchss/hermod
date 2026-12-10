@@ -2,7 +2,7 @@
 //! the server, delete on the server (right away, after some days, or once deleted here),
 //! no duplicates across polls and restarts, and a wrong password.
 //!
-//! `cargo test -p hermod-testkit --features it --test pop3 -- --ignored`
+//! `scripts/integration.sh pop3` (it removes the containers afterwards)
 #![cfg(feature = "it")]
 
 use hermod_engine::{ConnectionSecurity, Incoming, MessageId, PopServer};
