@@ -45,8 +45,11 @@ impl Protection {
     }
 
     /// Loads the account's key; `apply_defaults` turns signing and encryption on as the
-    /// account wants for new messages.
+    /// account wants. Nothing here ever turns them off: if the key has a problem, what was
+    /// asked for stays on and blocks sending, so no message meant to be encrypted (a reply to
+    /// encrypted mail) goes out in clear unless the user turns encryption off.
     pub(crate) fn load_sender(self, account: String, apply_defaults: bool) {
+        self.sender.set(None);
         leptos::task::spawn_local(async move {
             let crypto = api::sender_crypto(&account)
                 .await
@@ -54,14 +57,10 @@ impl Protection {
                     problem: Some(error),
                     ..SenderCrypto::default()
                 });
-            if crypto.problem.is_some() {
-                self.sign.set(false);
-                self.encrypt.set(false);
-            } else if apply_defaults {
-                self.sign.update(|sign| *sign |= crypto.sign_by_default);
-                self.encrypt
-                    .update(|encrypt| *encrypt |= crypto.encrypt_by_default);
-            }
+            let wanted = (self.sign.get_untracked(), self.encrypt.get_untracked());
+            let (sign, encrypt) = toggles_once_loaded(wanted, &crypto, apply_defaults);
+            self.sign.set(sign);
+            self.encrypt.set(encrypt);
             self.sender.set(Some(crypto));
         });
     }
@@ -84,16 +83,64 @@ impl Protection {
 
     /// Why the message cannot be sent as it is, if it cannot.
     pub(crate) fn blocked(self) -> Option<&'static str> {
-        if !self.encrypt.get() {
+        let wanted = (self.sign.get(), self.encrypt.get());
+        self.sender.with(|sender| {
+            self.keys
+                .with(|keys| block(wanted, sender.as_ref(), keys.as_deref()))
+        })
+    }
+
+    /// The account's key problem, while it keeps a message asked to be signed or encrypted
+    /// from being sent.
+    fn problem(self) -> Option<String> {
+        if !(self.sign.get() || self.encrypt.get()) {
             return None;
         }
-        self.keys.with(|keys| match keys {
-            None => Some("Looking up the recipients' keys…"),
-            Some(keys) if keys.iter().any(|status| !is_ready(&status.state)) => {
-                Some("Settle the keys above to send.")
-            }
-            Some(_) => None,
-        })
+        self.sender
+            .with(|sender| sender.as_ref().and_then(|sender| sender.problem.clone()))
+    }
+}
+
+/// The Sign and Encrypt toggles once the account's key state is known: what was asked for
+/// plus, with `apply_defaults`, the account's defaults. A key problem turns nothing off.
+fn toggles_once_loaded(
+    (sign, encrypt): (bool, bool),
+    crypto: &SenderCrypto,
+    apply_defaults: bool,
+) -> (bool, bool) {
+    if apply_defaults {
+        (
+            sign || crypto.sign_by_default,
+            encrypt || crypto.encrypt_by_default,
+        )
+    } else {
+        (sign, encrypt)
+    }
+}
+
+/// Why a message asked to be signed and/or encrypted cannot be sent yet; `None` lets it go.
+fn block(
+    (sign, encrypt): (bool, bool),
+    sender: Option<&SenderCrypto>,
+    keys: Option<&[RecipientKeyStatus]>,
+) -> Option<&'static str> {
+    if !(sign || encrypt) {
+        return None;
+    }
+    match sender {
+        None => return Some("Checking your key…"),
+        Some(sender) if sender.problem.is_some() => {
+            return Some("OpenPGP is not available, see above.");
+        }
+        Some(_) => {}
+    }
+    match keys {
+        _ if !encrypt => None,
+        None => Some("Looking up the recipients' keys…"),
+        Some(keys) if keys.iter().any(|status| !is_ready(&status.state)) => {
+            Some("Settle the keys above to send.")
+        }
+        Some(_) => None,
     }
 }
 
@@ -109,12 +156,14 @@ pub(crate) fn ProtectionToggles(protection: Protection) -> impl IntoView {
             .sender
             .with(|sender| sender.as_ref().and_then(|sender| sender.problem.clone()))
     };
-    let unavailable = move || problem().is_some() || protection.sender.with(Option::is_none);
-    let tooltip = move |what: &str| {
-        problem().map_or_else(
-            || what.to_owned(),
-            |problem| format!("Not available: {problem}"),
-        )
+    // With a key problem a toggle cannot be turned on, but one that is on can be turned off:
+    // that is the user's explicit choice to send without.
+    let unavailable =
+        move |on: bool| protection.sender.with(Option::is_none) || (problem().is_some() && !on);
+    let tooltip = move |what: &str, on: bool| match problem() {
+        Some(_) if on => "Not available; turn off to send without".to_owned(),
+        Some(problem) => format!("Not available: {problem}"),
+        None => what.to_owned(),
     };
     view! {
         <div class="protection-toggles" role="group" aria-label="OpenPGP">
@@ -122,8 +171,8 @@ pub(crate) fn ProtectionToggles(protection: Protection) -> impl IntoView {
                 type="button"
                 class="toggle-chip sign"
                 aria-pressed=move || protection.sign.get().to_string()
-                disabled=unavailable
-                data-tooltip=move || tooltip("Sign with your OpenPGP key")
+                disabled=move || unavailable(protection.sign.get())
+                data-tooltip=move || tooltip("Sign with your OpenPGP key", protection.sign.get())
                 on:click=move |_| protection.sign.update(|sign| *sign = !*sign)
             >
                 <Icon icon=icondata::LuSignature />
@@ -133,8 +182,10 @@ pub(crate) fn ProtectionToggles(protection: Protection) -> impl IntoView {
                 type="button"
                 class="toggle-chip encrypt"
                 aria-pressed=move || protection.encrypt.get().to_string()
-                disabled=unavailable
-                data-tooltip=move || tooltip("Encrypt for every recipient and you")
+                disabled=move || unavailable(protection.encrypt.get())
+                data-tooltip=move || {
+                    tooltip("Encrypt for every recipient and you", protection.encrypt.get())
+                }
                 on:click=move |_| protection.encrypt.update(|encrypt| *encrypt = !*encrypt)
             >
                 {move || if protection.encrypt.get() {
@@ -152,7 +203,8 @@ pub(crate) fn ProtectionToggles(protection: Protection) -> impl IntoView {
 #[component]
 pub(crate) fn RecipientKeys(protection: Protection, has_bcc: Signal<bool>) -> impl IntoView {
     view! {
-        <Show when=move || protection.encrypt.get()>
+        <ProtectionProblem protection />
+        <Show when=move || protection.encrypt.get() && protection.problem().is_none()>
             <section class="recipient-keys" aria-label="Encryption keys">
                 <header>
                     <Icon icon=icondata::LuLock />
@@ -179,6 +231,32 @@ pub(crate) fn RecipientKeys(protection: Protection, has_bcc: Signal<bool>) -> im
             </section>
         </Show>
         <KeyDialog protection />
+    }
+}
+
+/// Says why a message asked to be signed or encrypted cannot be, and how to send it anyway.
+#[component]
+fn ProtectionProblem(protection: Protection) -> impl IntoView {
+    let wanted = move || match (protection.sign.get(), protection.encrypt.get()) {
+        (true, true) => ("signed and encrypted", "Sign and Encrypt"),
+        (_, true) => ("encrypted", "Encrypt"),
+        _ => ("signed", "Sign"),
+    };
+    view! {
+        {move || protection.problem().map(|problem| {
+            let (what, toggles) = wanted();
+            view! {
+                <div class="banner error protection-problem" role="alert">
+                    <Icon icon=icondata::LuShieldAlert />
+                    <div class="banner-text">
+                        <strong>{format!("This message cannot be {what}")}</strong>
+                        <p>{problem}</p>
+                        <p>{format!("It is not sent as long as {toggles} is on. Turn it off below \
+                                     only if the message may go out unprotected.")}</p>
+                    </div>
+                </div>
+            }
+        })}
     }
 }
 
@@ -523,5 +601,53 @@ fn FoundKeys(
             })
             .collect_view()
             .into_any(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn broken() -> SenderCrypto {
+        SenderCrypto {
+            problem: Some("several secret keys".to_owned()),
+            ..SenderCrypto::default()
+        }
+    }
+
+    /// A reply to encrypted mail must not lose its encryption because the own key has a
+    /// problem (two secret keys, gpg missing or slow): it stays on and blocks sending.
+    #[test]
+    fn a_key_problem_keeps_the_encryption_asked_for_and_blocks_sending() {
+        for apply_defaults in [false, true] {
+            let toggles = toggles_once_loaded((false, true), &broken(), apply_defaults);
+            assert_eq!(toggles, (false, true));
+        }
+        assert!(block((false, true), Some(&broken()), Some(&[])).is_some());
+        assert!(block((true, false), Some(&broken()), None).is_some());
+        // Not known yet is not a licence to send either.
+        assert!(block((false, true), None, Some(&[])).is_some());
+        // Only the user turning both off lets the message go.
+        assert_eq!(block((false, false), Some(&broken()), None), None);
+    }
+
+    #[test]
+    fn defaults_add_to_what_the_draft_asks_for() {
+        let defaults = SenderCrypto {
+            sign_by_default: true,
+            ..SenderCrypto::default()
+        };
+        assert_eq!(
+            toggles_once_loaded((false, true), &defaults, true),
+            (true, true)
+        );
+        assert_eq!(
+            toggles_once_loaded((false, true), &defaults, false),
+            (false, true)
+        );
+        let ready = SenderCrypto::default();
+        assert_eq!(block((true, false), Some(&ready), None), None);
+        assert!(block((true, true), Some(&ready), None).is_some());
+        assert_eq!(block((true, true), Some(&ready), Some(&[])), None);
     }
 }
