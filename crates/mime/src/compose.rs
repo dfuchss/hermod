@@ -441,6 +441,9 @@ mod tests {
     #[test]
     fn html_signature_delimiter_is_its_own_block() {
         let html = markdown_to_html("Hi\n\n-- \nAda\nExample Ltd\n");
-        assert!(html.contains("<p>--</p>\n<p>Ada\nExample Ltd</p>"), "{html}");
+        assert!(
+            html.contains("<p>--</p>\n<p>Ada\nExample Ltd</p>"),
+            "{html}"
+        );
     }
 }
