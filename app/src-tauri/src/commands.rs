@@ -341,7 +341,8 @@ pub(crate) async fn failed_mail_draft(
     mail::failed_mail_draft(&state.engine, id).await
 }
 
-/// Opens a web link from a message after the user confirmed it; true if opened.
+/// Opens a link from a message: a web link after the user confirmed it, a `mailto:` link in
+/// compose; true if opened.
 #[tauri::command]
 pub(crate) async fn open_url(app: AppHandle, url: String) -> CommandResult<bool> {
     crate::links::open_url(&app, &url).await
