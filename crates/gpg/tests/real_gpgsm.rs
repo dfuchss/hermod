@@ -395,6 +395,56 @@ async fn offline_checks_never_start_dirmngr() {
     );
 }
 
+/// Hermod never makes gpg-agent ask whether to trust a root CA (one click would trust it for
+/// all S/MIME): not when verifying a signature from an unknown root, nor when importing,
+/// signing, encrypting or decrypting with a certificate whose root is not trusted.
+#[tokio::test]
+async fn no_operation_asks_to_trust_a_root() {
+    let Some(home) = Home::untrusted() else {
+        return;
+    };
+    home.directory.allow_recorded_trust_questions();
+    home.import("root.pem").await;
+    home.import("intermediate.pem").await;
+    let owner = home.import_owner().await;
+    let backend = home.backend();
+
+    let (_, verdicts) = backend
+        .verify_opaque(&body_of("opaque-signed.eml"))
+        .await
+        .expect("verify");
+    assert_ne!(verdicts[0].trust, Some(TrustLevel::Fully));
+    let signed = backend
+        .sign_detached(MESSAGE, &owner, PassphrasePrompt::Allow)
+        .await;
+    let request = EncryptRequest {
+        recipients: vec![owner.clone()],
+        hidden_recipients: Vec::new(),
+        encrypt_to_self: owner,
+        signer: None,
+        prompt: PassphrasePrompt::Allow,
+    };
+    let encrypted = backend.encrypt(MESSAGE, &request).await;
+    let decrypted = backend
+        .decrypt(&body_of("openssl-enveloped.eml"), PassphrasePrompt::Allow)
+        .await;
+
+    let requests = home.directory.pinentry_requests();
+    assert!(
+        !requests.iter().any(|request| request == "CONFIRM"),
+        "asked {requests:?}; signed {signed:?}, encrypted {encrypted:?}, decrypted {decrypted:?}"
+    );
+    let trustlist = std::fs::read_to_string(home.path().join("trustlist.txt")).unwrap_or_default();
+    assert!(
+        trustlist.lines().all(|line| line.trim().is_empty()
+            || line.starts_with('#')
+            || line == "include-default"),
+        "{trustlist}"
+    );
+    assert!(signed.is_err(), "signed with an untrusted chain");
+    assert!(encrypted.is_err(), "encrypted to an untrusted chain");
+}
+
 /// The base64 body of a single-part fixture mail, decoded.
 fn body_of(name: &str) -> Vec<u8> {
     let text = String::from_utf8(fixture(name)).expect("ASCII");

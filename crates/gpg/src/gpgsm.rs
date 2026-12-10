@@ -249,6 +249,24 @@ impl GpgsmBackend {
         Ok(verdicts)
     }
 
+    /// Fails unless gpgsm validates the chain of `certificate` to a trusted root (checked
+    /// without pinentry, so gpg-agent never asks whether to trust a root).
+    async fn require_valid_chain(&self, certificate: &Fingerprint) -> Result<(), GpgError> {
+        let listed = self
+            .list_certificates(false, &[certificate.to_string()])
+            .await?;
+        if listed.iter().any(|listed| {
+            listed
+                .fingerprint
+                .eq_ignore_ascii_case(certificate.as_str())
+                && listed.validity.is_verified()
+        }) {
+            Ok(())
+        } else {
+            Err(GpgError::UntrustedCertificate(certificate.to_string()))
+        }
+    }
+
     /// Whether any of the key IDs a message is encrypted to belongs to an own certificate.
     async fn has_secret_key_for(&self, key_ids: &[String]) -> Result<bool, GpgError> {
         let own = self.list_certificates(true, &[]).await?;
@@ -363,6 +381,11 @@ impl CryptoBackend for GpgsmBackend {
         signer: &Fingerprint,
         prompt: PassphrasePrompt,
     ) -> Result<DetachedSignature, GpgError> {
+        // gpgsm validates the signer's chain while pinentry may be used; with a root not yet
+        // trusted, gpg-agent would ask the user to trust it. Checked first, without pinentry.
+        if prompt == PassphrasePrompt::Allow {
+            self.require_valid_chain(signer).await?;
+        }
         let sign = arguments(&[
             "--detach-sign",
             "--local-user",
@@ -415,7 +438,9 @@ impl CryptoBackend for GpgsmBackend {
         for recipient in request.recipients.iter().chain([&request.encrypt_to_self]) {
             encrypt.extend(arguments(&["--recipient", recipient.as_str()]));
         }
-        let output = self.run(encrypt, data, request.prompt).await?;
+        // Encrypting needs no passphrase; without pinentry, gpg-agent cannot ask the user to
+        // trust the root of a recipient's chain either.
+        let output = self.run(encrypt, data, PassphrasePrompt::Never).await?;
         let invalid = invalid_recipients(&output);
         if !invalid.is_empty() {
             return Err(GpgError::InvalidRecipients(invalid));

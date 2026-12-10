@@ -69,6 +69,10 @@ pub enum GpgError {
     InvalidRecipients(Vec<InvalidKey>),
     #[error("invalid signing key: {}", describe(.0))]
     InvalidSigner(Vec<InvalidKey>),
+    /// The certificate's chain does not lead to a root in the trustlist (or it expired or was
+    /// revoked); trusting a root is the user's explicit step, never a side effect.
+    #[error("the certificate {0} is not issued by a CA you trust")]
+    UntrustedCertificate(String),
     #[error("no secret key to decrypt (encrypted to {})", .0.join(", "))]
     NoSecretKey(Vec<String>),
     #[error("the message is not integrity protected or was modified; it was not decrypted")]
