@@ -2,10 +2,12 @@
 //! app. Commands write to the [`Console`], so tests can run them against the fake server.
 
 mod contacts;
+mod dav;
 mod output;
 mod passwords;
 
-pub use contacts::{ContactsCommand, NewContactsAccount};
+pub use contacts::ContactsCommand;
+pub use dav::{DavCommand, NewDavAccount};
 pub use passwords::KeyringOrPrompt;
 
 use clap::{Args, Parser, Subcommand};
@@ -38,7 +40,10 @@ pub enum Command {
     /// Manage accounts
     #[command(subcommand)]
     Account(AccountCommand),
-    /// Contacts accounts (CardDAV): add, list, sync, search
+    /// DAV accounts (CardDAV contacts and CalDAV calendars): add, list, sync
+    #[command(subcommand)]
+    Dav(DavCommand),
+    /// Search the synced contacts; recipient suggestions
     #[command(subcommand)]
     Contacts(ContactsCommand),
     /// Sync every mailbox once
@@ -47,7 +52,7 @@ pub enum Command {
         #[arg(long)]
         account: Option<String>,
     },
-    /// Keep syncing (IDLE on INBOX, polling for the rest; POP3 and, without --account, contacts
+    /// Keep syncing (IDLE on INBOX, polling for the rest; POP3 and, without --account, DAV
     /// accounts poll) and print events until Ctrl-C
     Watch {
         /// Only this account
@@ -189,7 +194,7 @@ pub async fn run<C: Connector>(
             add_account(&paths, config, &id, new.incoming(), console)
         }
         Command::Account(AccountCommand::List) => output::accounts(console.out, &config),
-        Command::Contacts(ContactsCommand::Add(new)) => contacts::add(&paths, config, new, console),
+        Command::Dav(DavCommand::Add(new)) => dav::add(&paths, config, new, console),
         command => {
             let engine = Engine::open(
                 &paths.data_dir,
@@ -197,7 +202,7 @@ pub async fn run<C: Connector>(
                 connector,
                 EngineSettings::default(),
             )?
-            .with_contacts_accounts(config.contacts.clone())?;
+            .with_dav_accounts(config.dav.clone())?;
             run_engine_command(&engine, &config, command, console.out).await
         }
     }
@@ -212,23 +217,20 @@ async fn run_engine_command<C: Connector>(
     match command {
         Command::Sync { account } => sync(engine, &accounts(config, account)?, out).await,
         Command::Watch { account } => {
-            let contacts = if account.is_none() {
-                config
-                    .contacts
-                    .iter()
-                    .map(|contacts| contacts.id.clone())
-                    .collect()
+            let dav = if account.is_none() {
+                config.dav.iter().map(|dav| dav.id.clone()).collect()
             } else {
                 Vec::new()
             };
-            let mail = if account.is_none() && config.accounts.is_empty() && !contacts.is_empty() {
+            let mail = if account.is_none() && config.accounts.is_empty() && !dav.is_empty() {
                 Vec::new()
             } else {
                 accounts(config, account)?
             };
-            watch(engine, &mail, &contacts, out).await
+            watch(engine, &mail, &dav, out).await
         }
-        Command::Contacts(command) => contacts::run(engine, config, command, out).await,
+        Command::Dav(command) => dav::run(engine, config, command, out).await,
+        Command::Contacts(command) => contacts::run(engine, command, out).await,
         Command::List {
             mailbox,
             account,
@@ -316,20 +318,20 @@ async fn sync<C: Connector>(
 async fn watch<C: Connector>(
     engine: &Engine<C>,
     accounts: &[AccountId],
-    contacts: &[AccountId],
+    dav: &[AccountId],
     out: &mut dyn Write,
 ) -> Result<(), CliError> {
     let mut events = engine.subscribe();
     for account in accounts {
         engine.watch(account).await?;
     }
-    for account in contacts {
-        engine.watch_contacts(account).await?;
+    for account in dav {
+        engine.watch_dav(account).await?;
     }
     writeln!(
         out,
         "Watching {} account(s); Ctrl-C ends.",
-        accounts.len() + contacts.len()
+        accounts.len() + dav.len()
     )?;
     loop {
         tokio::select! {

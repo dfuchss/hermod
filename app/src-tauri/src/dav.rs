@@ -1,32 +1,31 @@
-//! What the contacts commands do: adding a contacts account and the recipient suggestions of
-//! the compose window. Generic over the connector, so tests run against the fake servers.
+//! What the DAV commands do: adding a DAV account (contacts and calendars) and the recipient
+//! suggestions of the compose window. Generic over the connector, so tests run against the
+//! fake servers.
 
 use crate::mail::{CommandResult, account_id};
 use crate::passwords::SessionPasswords;
-use hermod_engine::{
-    CardDavServer, Config, Connector, ContactsAccountConfig, ContactsServer, Engine, secrets,
-};
-use hermod_protocol::{AddedContactsAccount, NewContactsAccount, RecipientSuggestion};
+use hermod_engine::{Config, Connector, DavAccountConfig, Engine, secrets};
+use hermod_protocol::{AddedDavAccount, NewDavAccount, RecipientSuggestion};
 use std::path::Path;
 
 /// At most this many suggestions per query.
 const MAX_SUGGESTIONS: usize = 8;
 
-/// Saves the contacts account to the accounts file and its password to the keyring (or,
-/// without one, for this session), and adds it to the running engine.
-pub(crate) async fn add_contacts_account<C: Connector>(
+/// Saves the DAV account to the accounts file and its password to the keyring (or, without
+/// one, for this session), and adds it to the running engine.
+pub(crate) async fn add_dav_account<C: Connector>(
     engine: &Engine<C>,
     config_file: &Path,
     passwords: &SessionPasswords,
-    new: NewContactsAccount,
-) -> CommandResult<AddedContactsAccount> {
-    let account = contacts_config(&new)?;
+    new: NewDavAccount,
+) -> CommandResult<AddedDavAccount> {
+    let account = dav_config(&new)?;
     let mut config = Config::load(config_file).map_err(|error| error.to_string())?;
     config
-        .add_contacts_account(account.clone())
+        .add_dav_account(account.clone())
         .map_err(|error| error.to_string())?;
     engine
-        .add_contacts_account(account.clone())
+        .add_dav_account(account.clone())
         .await
         .map_err(|error| error.to_string())?;
     config
@@ -37,19 +36,19 @@ pub(crate) async fn add_contacts_account<C: Connector>(
         .map(|error| error.to_string());
     passwords.remember(account.id.clone(), new.password);
     let summary = engine
-        .contacts_accounts()
+        .dav_accounts()
         .await
         .map_err(|error| error.to_string())?
         .into_iter()
         .find(|summary| summary.id == account.id.to_string())
         .ok_or_else(|| format!("account {} vanished", account.id))?;
-    Ok(AddedContactsAccount {
+    Ok(AddedDavAccount {
         account: summary,
         keyring_error,
     })
 }
 
-fn contacts_config(new: &NewContactsAccount) -> CommandResult<ContactsAccountConfig> {
+fn dav_config(new: &NewDavAccount) -> CommandResult<DavAccountConfig> {
     let url = new.url.trim();
     let username = new.username.trim();
     if url.is_empty() || username.is_empty() {
@@ -61,14 +60,17 @@ fn contacts_config(new: &NewContactsAccount) -> CommandResult<ContactsAccountCon
         format!("https://{url}")
     };
     if !url.starts_with("https://") {
-        return Err("Hermod syncs contacts over https:// only".to_owned());
+        return Err("Hermod syncs contacts and calendars over https:// only".to_owned());
     }
-    Ok(ContactsAccountConfig {
+    if !new.contacts && !new.calendars {
+        return Err("choose contacts, calendars or both".to_owned());
+    }
+    Ok(DavAccountConfig {
         id: account_id(new.id.trim())?,
-        server: ContactsServer::CardDav(CardDavServer {
-            url,
-            username: username.to_owned(),
-        }),
+        url,
+        username: username.to_owned(),
+        contacts: new.contacts,
+        calendars: new.calendars,
     })
 }
 
@@ -93,12 +95,14 @@ mod tests {
     use hermod_engine::{AccountId, EngineSettings};
     use tempfile::TempDir;
 
-    fn new_account(url: &str) -> NewContactsAccount {
-        NewContactsAccount {
+    fn new_account(url: &str) -> NewDavAccount {
+        NewDavAccount {
             id: " cloud ".to_owned(),
             url: url.to_owned(),
             username: "ada".to_owned(),
             password: "app-password".to_owned(),
+            contacts: true,
+            calendars: true,
         }
     }
 
@@ -113,13 +117,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_added_contacts_account_is_saved_without_its_password() {
+    async fn an_added_dav_account_is_saved_without_its_password() {
         crate::passwords::use_mock_keyring();
         let directory = TempDir::new().unwrap();
         let engine = engine(&directory);
         let config_file = directory.path().join("accounts.toml");
         let passwords = SessionPasswords::new(|_| {});
-        let added = add_contacts_account(
+        let added = add_dav_account(
             &engine,
             &config_file,
             &passwords,
@@ -130,7 +134,7 @@ mod tests {
         assert_eq!(added.account.id, "cloud");
         assert_eq!(added.account.url, "https://cloud.example.invalid");
         let text = std::fs::read_to_string(&config_file).unwrap();
-        assert!(text.contains("[contacts.carddav]"), "{text}");
+        assert!(text.contains("[[dav]]"), "{text}");
         assert!(!text.contains("app-password"), "{text}");
         let id = AccountId::new("cloud").unwrap();
         assert_eq!(
@@ -138,7 +142,7 @@ mod tests {
             Some("app-password")
         );
         assert!(
-            add_contacts_account(
+            add_dav_account(
                 &engine,
                 &config_file,
                 &passwords,
@@ -152,7 +156,7 @@ mod tests {
     #[tokio::test]
     async fn plain_http_is_refused() {
         let directory = TempDir::new().unwrap();
-        let error = add_contacts_account(
+        let error = add_dav_account(
             &engine(&directory),
             &directory.path().join("accounts.toml"),
             &SessionPasswords::new(|_| {}),
@@ -161,6 +165,23 @@ mod tests {
         .await
         .unwrap_err();
         assert!(error.contains("https://"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_account_without_contacts_and_calendars_is_refused() {
+        let directory = TempDir::new().unwrap();
+        let mut nothing = new_account("https://cloud.example.invalid");
+        nothing.contacts = false;
+        nothing.calendars = false;
+        let error = add_dav_account(
+            &engine(&directory),
+            &directory.path().join("accounts.toml"),
+            &SessionPasswords::new(|_| {}),
+            nothing,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("contacts, calendars or both"), "{error}");
     }
 
     #[tokio::test]

@@ -1,9 +1,9 @@
 //! The add-account dialog: the IMAP or POP3 server (with what happens to mail on a POP3
 //! server), user name and password, and optionally the sender address and SMTP server for
-//! sending. Or, switched to contacts, a CardDAV account (see `contacts_dialog`).
+//! sending. Or, switched to contacts and calendars, a DAV account (see `dav_dialog`).
 
 use crate::api;
-use crate::contacts_dialog::ContactsAccountForm;
+use crate::dav_dialog::DavAccountForm;
 use crate::dialog::Modal;
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{NewAccount, PopOptions};
@@ -93,13 +93,13 @@ pub(crate) fn AddAccountDialog() -> impl IntoView {
                 when=move || contacts.get()
                 fallback=move || view! { <AccountForm contacts/> }
             >
-                <ContactsAccountForm contacts/>
+                <DavAccountForm contacts/>
             </Show>
         </Modal>
     }
 }
 
-/// Mail or contacts: which kind of account the dialog adds.
+/// Mail or contacts and calendars: which kind of account the dialog adds.
 #[component]
 pub(crate) fn AccountKindPicker(contacts: RwSignal<bool>) -> impl IntoView {
     view! {
@@ -118,8 +118,8 @@ pub(crate) fn AccountKindPicker(contacts: RwSignal<bool>) -> impl IntoView {
                 aria-pressed=move || contacts.get().to_string()
                 on:click=move |_| contacts.set(true)
             >
-                <Icon icon=icondata::LuContact />
-                "Contacts"
+                <Icon icon=icondata::LuCalendarDays />
+                "Contacts & calendars"
             </button>
         </div>
     }

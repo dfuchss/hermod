@@ -243,7 +243,7 @@ async fn pop3_deletion_after_zero_days_is_refused() {
 }
 
 #[tokio::test]
-async fn contacts_account_syncs_and_its_contacts_are_searched_and_suggested() {
+async fn a_dav_account_syncs_and_its_contacts_are_searched_and_suggested() {
     use_mock_keyring();
     let setup = Setup::new();
     let dav = FakeDavServer::start("ada", "secret").await;
@@ -256,28 +256,20 @@ async fn contacts_account_syncs_and_its_contacts_are_searched_and_suggested() {
     );
     let url = dav.url();
     let added = setup
-        .run(&[
-            "contacts",
-            "add",
-            "cloud",
-            "--url",
-            &url,
-            "--username",
-            "ada",
-        ])
+        .run(&["dav", "add", "cloud", "--url", &url, "--username", "ada"])
         .await
-        .expect("contacts add");
-    assert!(added.contains("Added contacts account cloud."), "{added}");
+        .expect("dav add");
+    assert!(added.contains("Added DAV account cloud."), "{added}");
     let config = std::fs::read_to_string(setup.directory.path().join("accounts.toml")).unwrap();
-    assert!(config.contains("[contacts.carddav]"), "{config}");
+    assert!(config.contains("[[dav]]"), "{config}");
     assert!(!config.contains("secret"), "{config}");
 
-    let synced = setup.run(&["contacts", "sync"]).await.expect("sync");
+    let synced = setup.run(&["dav", "sync"]).await.expect("sync");
     assert!(
         synced.contains("cloud: Contacts: 1 new or changed, 0 removed, 0 unreadable"),
         "{synced}"
     );
-    let listed = setup.run(&["contacts", "list"]).await.expect("list");
+    let listed = setup.run(&["dav", "list"]).await.expect("list");
     assert!(listed.contains("Contacts (1 contacts)"), "{listed}");
     let found = setup
         .run(&["contacts", "search", "lovel"])
@@ -297,7 +289,7 @@ async fn contacts_account_syncs_and_its_contacts_are_searched_and_suggested() {
     );
 
     let resynced = setup
-        .run(&["contacts", "sync", "--account", "cloud"])
+        .run(&["dav", "sync", "--account", "cloud"])
         .await
         .expect("sync");
     assert!(
@@ -307,29 +299,25 @@ async fn contacts_account_syncs_and_its_contacts_are_searched_and_suggested() {
 }
 
 #[tokio::test]
-async fn contacts_commands_name_unknown_accounts() {
+async fn dav_commands_name_unknown_accounts() {
     let setup = Setup::new();
+    let error = setup.run(&["dav", "sync"]).await.unwrap_err().to_string();
+    assert!(error.contains("dav add"), "{error}");
     let error = setup
-        .run(&["contacts", "sync"])
+        .run(&["dav", "sync", "--account", "nope"])
         .await
         .unwrap_err()
         .to_string();
-    assert!(error.contains("contacts add"), "{error}");
-    let error = setup
-        .run(&["contacts", "sync", "--account", "nope"])
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("no contacts account nope"), "{error}");
+    assert!(error.contains("no DAV account nope"), "{error}");
 }
 
 #[tokio::test]
-async fn a_contacts_account_needs_an_https_url() {
+async fn a_dav_account_needs_an_https_url() {
     use_mock_keyring();
     let setup = Setup::new();
     setup
         .run(&[
-            "contacts",
+            "dav",
             "add",
             "plain",
             "--url",
@@ -338,11 +326,7 @@ async fn a_contacts_account_needs_an_https_url() {
             "ada",
         ])
         .await
-        .expect("contacts add");
-    let error = setup
-        .run(&["contacts", "sync"])
-        .await
-        .unwrap_err()
-        .to_string();
+        .expect("dav add");
+    let error = setup.run(&["dav", "sync"]).await.unwrap_err().to_string();
     assert!(error.contains("https://"), "{error}");
 }

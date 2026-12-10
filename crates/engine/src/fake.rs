@@ -8,21 +8,21 @@
 //! and APPEND need `UIDPLUS`, `UNCHANGEDSINCE` fails on messages changed after it, STOREs
 //! can be refused. SMTP submissions are recorded; the server can go offline (connecting and sending fail).
 //! A POP3 maildrop ([`FakeServer::pop`], see [`FakePopServer`]) serves POP3 accounts.
-//! Contacts accounts get the real `CardDAV` backend, allowed to use plain HTTP to this machine,
-//! for a [`FakeDavServer`] the test starts; their password comes from
-//! [`FakeServer::contacts_passwords`], else from the keyring.
+//! DAV accounts get the real `CardDAV` and `CalDAV` backends, allowed to use plain HTTP to this
+//! machine, for a [`FakeDavServer`] the test starts; their password comes from
+//! [`FakeServer::set_dav_passwords`], else from the keyring.
 #![allow(
     clippy::unused_async_trait_impl,
     reason = "the fake answers from memory, but implements the async session trait"
 )]
 
-use crate::config::{AccountConfig, ContactsAccountConfig};
-use crate::connector::{CheckedLogin, Connector, PasswordSource, carddav_backend, password_for};
+use crate::config::{AccountConfig, DavAccountConfig};
+use crate::connector::{CheckedLogin, Connector, PasswordSource, checked_dav_backend};
 use crate::error::Error;
 pub use crate::fake_pop::{FakePopServer, FakePopSession, Stall};
 use crate::operations::OutgoingMail;
 pub use hermod_dav::fake::FakeDavServer;
-use hermod_dav::{CardDavBackend, Transport};
+use hermod_dav::{CalDavBackend, CardDavBackend, Transport};
 use hermod_imap::{
     ChangeDetection, FlagAction, FlagFetch, Flags, IdleOutcome, ImapError, ImapSession,
     KnownMailboxState, MailboxInfo, MailboxStatus, MessageFlags, ModSeq, RawMessage,
@@ -50,7 +50,7 @@ pub struct FakeServer {
     state: Arc<Mutex<ServerState>>,
     changes: Arc<Notify>,
     pop: FakePopServer,
-    contacts_passwords: Arc<Mutex<Option<Arc<dyn PasswordSource>>>>,
+    dav_passwords: Arc<Mutex<Option<Arc<dyn PasswordSource>>>>,
 }
 
 struct ServerState {
@@ -155,19 +155,28 @@ impl FakeServer {
             })),
             changes: Arc::new(Notify::new()),
             pop: FakePopServer::default(),
-            contacts_passwords: Arc::default(),
+            dav_passwords: Arc::default(),
         };
         server.add_mailbox("INBOX");
         server
     }
 
-    /// Contacts accounts take their passwords from `source` (as the real connector does)
-    /// instead of the keyring.
-    pub fn contacts_passwords(&self, source: Arc<dyn PasswordSource>) {
+    /// DAV accounts take their passwords from `source` (as the real connector does) instead
+    /// of the keyring.
+    pub fn set_dav_passwords(&self, source: Arc<dyn PasswordSource>) {
         *self
-            .contacts_passwords
+            .dav_passwords
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(source);
+    }
+
+    /// Where DAV accounts get their passwords: as set, else the keyring.
+    fn dav_passwords(&self) -> Arc<dyn PasswordSource> {
+        self.dav_passwords
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .unwrap_or_else(|| Arc::new(KeyringPasswords))
     }
 
     /// The POP3 maildrop that POP3 accounts download from.
@@ -355,26 +364,17 @@ impl Connector for FakeConnector {
     type Session = FakeSession;
     type Pop = FakePopSession;
     type Contacts = CheckedLogin<CardDavBackend>;
+    type Calendars = CheckedLogin<CalDavBackend>;
 
-    async fn connect_contacts(
+    async fn connect_contacts(&self, account: &DavAccountConfig) -> Result<Self::Contacts, Error> {
+        checked_dav_backend(&self.0.dav_passwords(), account, Transport::PlainLoopback).await
+    }
+
+    async fn connect_calendars(
         &self,
-        account: &ContactsAccountConfig,
-    ) -> Result<Self::Contacts, Error> {
-        let source = self
-            .0
-            .contacts_passwords
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .unwrap_or_else(|| Arc::new(KeyringPasswords));
-        let password = password_for(&source, &account.id).await?;
-        let backend = carddav_backend(account, password.clone(), Transport::PlainLoopback)?;
-        Ok(CheckedLogin::new(
-            backend,
-            source,
-            account.id.clone(),
-            password,
-        ))
+        account: &DavAccountConfig,
+    ) -> Result<Self::Calendars, Error> {
+        checked_dav_backend(&self.0.dav_passwords(), account, Transport::PlainLoopback).await
     }
 
     async fn connect(&self, _account: &AccountConfig) -> Result<FakeSession, Error> {

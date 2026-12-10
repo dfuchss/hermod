@@ -1,6 +1,6 @@
 //! The sync status line: what the engine's events say about each account.
 
-use hermod_protocol::{ContactCounts, EngineEvent, SyncCounts};
+use hermod_protocol::{EngineEvent, ItemCounts, SyncCounts};
 use std::collections::BTreeMap;
 
 /// Tally seen in the running or last sync of an account.
@@ -9,7 +9,7 @@ pub(crate) struct Tally {
     pub new_messages: u32,
     pub flag_changes: u32,
     pub removed: u32,
-    /// New, changed or removed contacts (contacts accounts).
+    /// New, changed or removed contacts (DAV accounts).
     pub contacts: u32,
 }
 
@@ -20,7 +20,7 @@ impl Tally {
         self.removed += counts.removed;
     }
 
-    fn add_contacts(&mut self, counts: ContactCounts) {
+    fn add_contacts(&mut self, counts: ItemCounts) {
         self.contacts += counts.changed + counts.removed;
     }
 }
@@ -61,7 +61,7 @@ pub(crate) fn apply(status: &mut SyncStatus, event: &EngineEvent) {
                 changes.add_contacts(*counts);
             }
         }
-        EngineEvent::SyncFinished { account } | EngineEvent::ContactsSyncFinished { account } => {
+        EngineEvent::SyncFinished { account } | EngineEvent::DavSyncFinished { account } => {
             let changes = match status.get(account) {
                 Some(AccountStatus::Syncing(changes)) => *changes,
                 _ => Tally::default(),
@@ -69,7 +69,7 @@ pub(crate) fn apply(status: &mut SyncStatus, event: &EngineEvent) {
             status.insert(account.clone(), AccountStatus::Synced(changes));
         }
         EngineEvent::SyncFailed { account, error }
-        | EngineEvent::ContactsSyncFailed { account, error } => {
+        | EngineEvent::DavSyncFailed { account, error } => {
             status.insert(account.clone(), AccountStatus::Failed(error.clone()));
         }
         EngineEvent::IdleFailed { account, error } => {

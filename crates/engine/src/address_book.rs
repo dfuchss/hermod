@@ -1,109 +1,20 @@
-//! The engine façade for contacts accounts: adding, syncing and watching them, saving and
-//! deleting contacts (on the server, guarded by the stored version), and the recipient
-//! suggestions of the compose window.
+//! The engine façade for contacts: saving and deleting contacts (on the server, guarded by the
+//! stored version), and the recipient suggestions of the compose window.
 
-use crate::config::ContactsAccountConfig;
 use crate::connector::Connector;
-use crate::contacts::{self, ContactsCommand, ContactsContext};
+use crate::dav_actor::DavCommand;
 use crate::engine::Engine;
 use crate::error::Error;
-use hermod_core::AccountId;
 use hermod_core::contacts::{AddressBookId, ContactId};
-use hermod_protocol::{
-    AddressBookSummary, ContactsAccountSummary, RecipientSuggestion, SuggestionSource,
-};
-use hermod_store::{StoredAddressBook, StoredContact};
+use hermod_protocol::{RecipientSuggestion, SuggestionSource};
+use hermod_store::StoredContact;
 use std::collections::HashSet;
-use std::sync::{Arc, PoisonError};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 
 /// Stored mail looked at for suggestions: the newest matching messages.
 const MAIL_SUGGESTION_MESSAGES: usize = 200;
 
 impl<C: Connector> Engine<C> {
-    /// Adds the contacts accounts of the accounts file; call once after [`Engine::open`].
-    pub fn with_contacts_accounts(
-        self,
-        accounts: Vec<ContactsAccountConfig>,
-    ) -> Result<Self, Error> {
-        for account in accounts {
-            // Ids are unique among mail and contacts accounts (one keyring entry each), also
-            // in a hand-edited accounts file.
-            if self.account(&account.id).is_ok() || self.contacts_account(&account.id).is_ok() {
-                return Err(Error::DuplicateAccount(account.id.to_string()));
-            }
-            self.store
-                .run_now(|store| store.upsert_account(&account.id))?;
-            self.contacts_accounts
-                .write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(account);
-        }
-        Ok(self)
-    }
-
-    /// Adds a contacts account while running; saving it to the accounts file is the caller's
-    /// job.
-    pub async fn add_contacts_account(&self, account: ContactsAccountConfig) -> Result<(), Error> {
-        if self.account(&account.id).is_ok() || self.contacts_account(&account.id).is_ok() {
-            return Err(Error::DuplicateAccount(account.id.to_string()));
-        }
-        let id = account.id.clone();
-        self.store
-            .run(move |store| store.upsert_account(&id))
-            .await?;
-        let mut accounts = self
-            .contacts_accounts
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        if accounts.iter().any(|known| known.id == account.id) {
-            return Err(Error::DuplicateAccount(account.id.to_string()));
-        }
-        accounts.push(account);
-        Ok(())
-    }
-
-    /// The contacts accounts with their synced address books.
-    pub async fn contacts_accounts(&self) -> Result<Vec<ContactsAccountSummary>, Error> {
-        let accounts = self
-            .contacts_accounts
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let mut summaries = Vec::with_capacity(accounts.len());
-        for account in accounts {
-            let id = account.id.clone();
-            let books = self
-                .store
-                .run(move |store| store.address_books(&id))
-                .await?;
-            summaries.push(ContactsAccountSummary {
-                id: account.id.to_string(),
-                url: account.url().to_owned(),
-                username: account.username().to_owned(),
-                address_books: books.into_iter().map(address_book_summary).collect(),
-            });
-        }
-        Ok(summaries)
-    }
-
-    /// Syncs every address book of the contacts account once; progress also goes out as
-    /// events.
-    pub async fn sync_contacts(&self, account: &AccountId) -> Result<(), Error> {
-        let (reply, response) = oneshot::channel();
-        self.send_contacts_command(account, ContactsCommand::Sync { reply })
-            .await?;
-        response
-            .await
-            .map_err(|_| Error::ActorStopped(account.to_string()))?
-    }
-
-    /// Syncs the contacts account on the poll interval until [`Engine::shutdown`].
-    pub async fn watch_contacts(&self, account: &AccountId) -> Result<(), Error> {
-        self.send_contacts_command(account, ContactsCommand::Watch)
-            .await
-    }
-
     /// The stored contact.
     pub async fn contact(&self, contact: ContactId) -> Result<StoredContact, Error> {
         self.store.run(move |store| store.contact(contact)).await
@@ -135,13 +46,13 @@ impl<C: Connector> Engine<C> {
         }
         let account = book.account.clone();
         let (reply, response) = oneshot::channel();
-        let command = ContactsCommand::Save {
+        let command = DavCommand::SaveContact {
             book,
             contact,
             vcard,
             reply,
         };
-        self.send_contacts_command(&account, command).await?;
+        self.send_dav_command(&account, command).await?;
         response
             .await
             .map_err(|_| Error::ActorStopped(account.to_string()))?
@@ -159,12 +70,12 @@ impl<C: Connector> Engine<C> {
             .await?;
         let account = book.account.clone();
         let (reply, response) = oneshot::channel();
-        let command = ContactsCommand::Delete {
+        let command = DavCommand::DeleteContact {
             book,
             contact,
             reply,
         };
-        self.send_contacts_command(&account, command).await?;
+        self.send_dav_command(&account, command).await?;
         response
             .await
             .map_err(|_| Error::ActorStopped(account.to_string()))?
@@ -234,69 +145,6 @@ impl<C: Connector> Engine<C> {
             }
         }
         Ok(suggestions)
-    }
-
-    /// The ids of the contacts accounts.
-    pub fn contacts_account_ids(&self) -> Vec<AccountId> {
-        self.contacts_accounts
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .map(|account| account.id.clone())
-            .collect()
-    }
-
-    pub fn is_contacts_account(&self, id: &AccountId) -> bool {
-        self.contacts_account(id).is_ok()
-    }
-
-    pub(crate) fn contacts_account(&self, id: &AccountId) -> Result<ContactsAccountConfig, Error> {
-        self.contacts_accounts
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .find(|account| &account.id == id)
-            .cloned()
-            .ok_or_else(|| Error::UnknownAccount(id.to_string()))
-    }
-
-    async fn send_contacts_command(
-        &self,
-        account: &AccountId,
-        command: ContactsCommand,
-    ) -> Result<(), Error> {
-        self.contacts_commands(account)
-            .await?
-            .send(command)
-            .await
-            .map_err(|_| Error::ActorStopped(account.to_string()))
-    }
-
-    /// The command channel of the contacts account's actor, starting it first if needed.
-    async fn contacts_commands(
-        &self,
-        account: &AccountId,
-    ) -> Result<mpsc::Sender<ContactsCommand>, Error> {
-        let config = self.contacts_account(account)?;
-        let mut actors = self.contacts_actors.lock().await;
-        let actor = actors.entry(account.clone()).or_insert_with(|| {
-            contacts::spawn(ContactsContext {
-                account: config,
-                connector: Arc::clone(&self.connector),
-                store: self.store.clone(),
-                events: self.events.clone(),
-                settings: self.settings,
-            })
-        });
-        Ok(actor.commands.clone())
-    }
-}
-
-fn address_book_summary(book: StoredAddressBook) -> AddressBookSummary {
-    AddressBookSummary {
-        id: book.id.0,
-        name: book.display_name.unwrap_or(book.remote_id),
-        contact_count: book.contact_count,
     }
 }
 

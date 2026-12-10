@@ -1,12 +1,12 @@
-//! The demo's contacts account: a fake CardDAV server on 127.0.0.1 with fictional people at
-//! `example.invalid`, synced through the real CardDAV backend. Its password lives in the
-//! demo's mock keyring like a real account's in the OS keyring.
+//! The demo's DAV account: a fake CardDAV and CalDAV server on 127.0.0.1 with fictional people
+//! at `example.invalid`, synced through the real DAV backends. Its password lives in the demo's
+//! mock keyring like a real account's in the OS keyring.
 
 use hermod_dav::fake::FakeDavServer;
-use hermod_engine::{AccountId, CardDavServer, ContactsAccountConfig, ContactsServer, Error};
+use hermod_engine::{AccountId, DavAccountConfig, Error};
 
 const USERNAME: &str = "robin";
-/// Not a secret: the fake server runs in this process and only knows the demo's contacts.
+/// Not a secret: the fake server runs in this process and only knows the demo's data.
 const PASSWORD: &str = "demo-app-password";
 
 /// Name and address of each demo contact.
@@ -27,15 +27,15 @@ const PEOPLE: [(&str, &str); 10] = [
 ];
 
 /// The running fake server and the account that syncs it.
-pub(crate) struct DemoContacts {
+pub(crate) struct DemoDav {
     /// Kept so the server lives as long as the app.
     pub server: FakeDavServer,
-    pub account: ContactsAccountConfig,
+    pub account: DavAccountConfig,
 }
 
 /// Starts the server with the demo address books and stores the password in the (mock)
 /// keyring.
-pub(crate) fn start() -> Result<DemoContacts, Error> {
+pub(crate) fn start() -> Result<DemoDav, Error> {
     let server = tauri::async_runtime::block_on(FakeDavServer::start(USERNAME, PASSWORD));
     let book = format!("/remote.php/dav/addressbooks/users/{USERNAME}/contacts/");
     for (index, (name, email)) in PEOPLE.iter().enumerate() {
@@ -55,16 +55,16 @@ pub(crate) fn start() -> Result<DemoContacts, Error> {
             "coach@kiel-rowing.example.invalid",
         ),
     );
-    let id = AccountId::new("Contacts").unwrap_or_else(|_| unreachable!("demo ids are not empty"));
+    let id = AccountId::new("Cloud").unwrap_or_else(|_| unreachable!("demo ids are not empty"));
     hermod_engine::secrets::save_password(&id, PASSWORD)?;
-    let account = ContactsAccountConfig {
+    let account = DavAccountConfig {
         id,
-        server: ContactsServer::CardDav(CardDavServer {
-            url: server.url(),
-            username: USERNAME.to_owned(),
-        }),
+        url: server.url(),
+        username: USERNAME.to_owned(),
+        contacts: true,
+        calendars: true,
     };
-    Ok(DemoContacts { server, account })
+    Ok(DemoDav { server, account })
 }
 
 fn vcard(index: usize, name: &str, email: &str) -> String {

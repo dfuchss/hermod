@@ -9,10 +9,9 @@
 use crate::mail::{self, CommandResult, Page, account_id};
 use crate::state::AppState;
 use hermod_protocol::{
-    AccountSummary, AddedAccount, AddedContactsAccount, AppInfo, ComposeDraft,
-    ContactsAccountSummary, DisplayMessage, FailedMail, FoundKey, MailboxSummary, MessageSummary,
-    NewAccount, NewContactsAccount, RecipientKeyStatus, RecipientSuggestion, ReplyKind,
-    SenderCrypto,
+    AccountSummary, AddedAccount, AddedDavAccount, AppInfo, ComposeDraft, DavAccountSummary,
+    DisplayMessage, FailedMail, FoundKey, MailboxSummary, MessageSummary, NewAccount,
+    NewDavAccount, RecipientKeyStatus, RecipientSuggestion, ReplyKind, SenderCrypto,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -44,32 +43,28 @@ pub(crate) async fn add_account(
     Ok(added)
 }
 
-/// The contacts accounts with their synced address books.
+/// The DAV accounts with their synced address books and calendars.
 #[tauri::command]
-pub(crate) async fn list_contacts_accounts(
+pub(crate) async fn list_dav_accounts(
     state: State<'_, AppState>,
-) -> CommandResult<Vec<ContactsAccountSummary>> {
+) -> CommandResult<Vec<DavAccountSummary>> {
     state
         .engine
-        .contacts_accounts()
+        .dav_accounts()
         .await
         .map_err(|error| error.to_string())
 }
 
-/// Adds the contacts account, then syncs and watches it in the background.
+/// Adds the DAV account, then syncs and watches it in the background.
 #[tauri::command]
-pub(crate) async fn add_contacts_account(
+pub(crate) async fn add_dav_account(
     app: AppHandle,
-    account: NewContactsAccount,
-) -> CommandResult<AddedContactsAccount> {
+    account: NewDavAccount,
+) -> CommandResult<AddedDavAccount> {
     let state = app.state::<AppState>();
-    let added = crate::contacts::add_contacts_account(
-        &state.engine,
-        &state.config_file,
-        &state.passwords,
-        account,
-    )
-    .await?;
+    let added =
+        crate::dav::add_dav_account(&state.engine, &state.config_file, &state.passwords, account)
+            .await?;
     watch_later(app.clone(), added.account.id.clone());
     Ok(added)
 }
@@ -80,7 +75,7 @@ pub(crate) async fn suggest_recipients(
     state: State<'_, AppState>,
     query: String,
 ) -> CommandResult<Vec<RecipientSuggestion>> {
-    crate::contacts::suggest_recipients(&state.engine, &query).await
+    crate::dav::suggest_recipients(&state.engine, &query).await
 }
 
 #[tauri::command]
@@ -263,7 +258,7 @@ pub(crate) fn sync_now(app: AppHandle) {
     }
 }
 
-/// The ids of the mail and the contacts accounts.
+/// The ids of the mail and the DAV accounts.
 fn all_account_ids(app: &AppHandle) -> Vec<String> {
     let engine = &app.state::<AppState>().engine;
     engine
@@ -272,7 +267,7 @@ fn all_account_ids(app: &AppHandle) -> Vec<String> {
         .map(|account| account.id)
         .chain(
             engine
-                .contacts_account_ids()
+                .dav_account_ids()
                 .into_iter()
                 .map(|id| id.to_string()),
         )
@@ -321,7 +316,7 @@ pub(crate) fn watch_all(app: &AppHandle) {
     }
 }
 
-/// Syncs the (mail or contacts) account now and then on the poll interval.
+/// Syncs the (mail or DAV) account now and then on the poll interval.
 fn watch_later(app: AppHandle, account: String) {
     tauri::async_runtime::spawn(async move {
         let engine = &app.state::<AppState>().engine;
@@ -329,9 +324,9 @@ fn watch_later(app: AppHandle, account: String) {
             return;
         };
         // Only fails for an unknown account; syncs report their own errors as events.
-        if engine.is_contacts_account(&id) {
-            let _ = engine.sync_contacts(&id).await;
-            let _ = engine.watch_contacts(&id).await;
+        if engine.is_dav_account(&id) {
+            let _ = engine.sync_dav(&id).await;
+            let _ = engine.watch_dav(&id).await;
         } else {
             let _ = engine.watch(&id).await;
         }
@@ -344,9 +339,9 @@ fn sync_later(app: AppHandle, account: String) {
         let Ok(id) = account_id(&account) else {
             return;
         };
-        // Failures go out as `sync-failed` and `contacts-sync-failed` events.
-        if engine.is_contacts_account(&id) {
-            let _ = engine.sync_contacts(&id).await;
+        // Failures go out as `sync-failed` and `dav-sync-failed` events.
+        if engine.is_dav_account(&id) {
+            let _ = engine.sync_dav(&id).await;
         } else {
             let _ = engine.sync(&id).await;
         }

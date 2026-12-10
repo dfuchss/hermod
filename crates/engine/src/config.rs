@@ -182,55 +182,37 @@ impl AccountConfig {
     }
 }
 
-/// A `CardDAV` server (e.g. Nextcloud) of a contacts account. It logs in with HTTP Basic
-/// authentication; for Nextcloud, use an app password.
+/// A DAV account (`[[dav]]`, e.g. Nextcloud): its address books (`CardDAV`) are synced for
+/// recipient autocomplete, its calendars (`CalDAV`) for the agenda and invitations. One login
+/// (HTTP Basic; for Nextcloud an app password) serves both. Its id is unique among all
+/// accounts, mail and DAV, and names its password in the keyring.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CardDavServer {
-    /// `https://` only: the server (discovered through `/.well-known/carddav`), the DAV root
-    /// (e.g. `https://cloud.example.org/remote.php/dav`) or an address book home.
+pub struct DavAccountConfig {
+    pub id: AccountId,
+    /// `https://` only: the server (discovered through `/.well-known/carddav` and
+    /// `/.well-known/caldav`), the DAV root (e.g. `https://cloud.example.org/remote.php/dav`)
+    /// or a home set.
     pub url: String,
     pub username: String,
+    /// Sync the address books.
+    #[serde(default = "enabled")]
+    pub contacts: bool,
+    /// Sync the calendars.
+    #[serde(default = "enabled")]
+    pub calendars: bool,
 }
 
-/// Where a contacts account's address books are: `[contacts.carddav]`. Other kinds of
-/// server (e.g. Microsoft Graph) would be further variants with their own backend.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ContactsServer {
-    #[serde(rename = "carddav")]
-    CardDav(CardDavServer),
+fn enabled() -> bool {
+    true
 }
 
-/// A contacts account (`[[contacts]]`): its address books are synced for recipient
-/// autocomplete. Its id is unique among all accounts, mail and contacts, and names its
-/// password in the keyring.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContactsAccountConfig {
-    pub id: AccountId,
-    #[serde(flatten)]
-    pub server: ContactsServer,
-}
-
-impl ContactsAccountConfig {
-    pub fn username(&self) -> &str {
-        match &self.server {
-            ContactsServer::CardDav(server) => &server.username,
-        }
-    }
-
-    pub fn url(&self) -> &str {
-        match &self.server {
-            ContactsServer::CardDav(server) => &server.url,
-        }
-    }
-}
-
-/// Contents of the accounts file: `[[account]]` (mail) and `[[contacts]]` tables.
+/// Contents of the accounts file: `[[account]]` (mail) and `[[dav]]` tables.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default, rename = "account")]
     pub accounts: Vec<AccountConfig>,
-    #[serde(default, rename = "contacts", skip_serializing_if = "Vec::is_empty")]
-    pub contacts: Vec<ContactsAccountConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dav: Vec<DavAccountConfig>,
 }
 
 impl Config {
@@ -261,22 +243,22 @@ impl Config {
         Ok(())
     }
 
-    pub fn add_contacts_account(&mut self, account: ContactsAccountConfig) -> Result<(), Error> {
+    pub fn add_dav_account(&mut self, account: DavAccountConfig) -> Result<(), Error> {
         self.check_new_id(&account.id)?;
-        self.contacts.push(account);
+        self.dav.push(account);
         Ok(())
     }
 
-    /// Mail and contacts accounts share the id space: an id names one keyring entry.
+    /// Mail and DAV accounts share the id space: an id names one keyring entry.
     fn check_new_id(&self, id: &AccountId) -> Result<(), Error> {
-        if self.account(id).is_some() || self.contacts_account(id).is_some() {
+        if self.account(id).is_some() || self.dav_account(id).is_some() {
             return Err(Error::DuplicateAccount(id.to_string()));
         }
         Ok(())
     }
 
-    pub fn contacts_account(&self, id: &AccountId) -> Option<&ContactsAccountConfig> {
-        self.contacts.iter().find(|account| &account.id == id)
+    pub fn dav_account(&self, id: &AccountId) -> Option<&DavAccountConfig> {
+        self.dav.iter().find(|account| &account.id == id)
     }
 
     pub fn account(&self, id: &AccountId) -> Option<&AccountConfig> {
@@ -412,32 +394,42 @@ mod tests {
     }
 
     #[test]
-    fn contacts_accounts_round_trip_and_share_the_id_space() {
+    fn dav_accounts_round_trip_and_share_the_id_space() {
         let directory = tempfile::TempDir::new().unwrap();
         let path = directory.path().join("accounts.toml");
         let mut config = Config::default();
         config.add_account(account("work")).unwrap();
-        let cloud = ContactsAccountConfig {
+        let cloud = DavAccountConfig {
             id: AccountId::new("cloud").unwrap(),
-            server: ContactsServer::CardDav(CardDavServer {
-                url: "https://cloud.example.org/remote.php/dav".to_owned(),
-                username: "ada".to_owned(),
-            }),
+            url: "https://cloud.example.org/remote.php/dav".to_owned(),
+            username: "ada".to_owned(),
+            contacts: true,
+            calendars: false,
         };
-        config.add_contacts_account(cloud.clone()).unwrap();
+        config.add_dav_account(cloud.clone()).unwrap();
         config.save(&path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.contains("[[contacts]]"), "{text}");
-        assert!(text.contains("[contacts.carddav]"), "{text}");
+        assert!(text.contains("[[dav]]"), "{text}");
+        assert!(text.contains("calendars = false"), "{text}");
         assert_eq!(Config::load(&path).unwrap(), config);
 
         let mut clash = cloud;
         clash.id = AccountId::new("work").unwrap();
         assert!(matches!(
-            config.add_contacts_account(clash),
+            config.add_dav_account(clash),
             Err(Error::DuplicateAccount(id)) if id == "work"
         ));
         assert!(config.add_account(account("cloud")).is_err());
+    }
+
+    #[test]
+    fn a_dav_account_syncs_contacts_and_calendars_unless_told_otherwise() {
+        let config: Config = toml::from_str(
+            "[[dav]]\nid = \"cloud\"\nurl = \"https://cloud.example.org\"\nusername = \"ada\"\n",
+        )
+        .unwrap();
+        assert!(config.dav[0].contacts);
+        assert!(config.dav[0].calendars);
     }
 
     #[test]

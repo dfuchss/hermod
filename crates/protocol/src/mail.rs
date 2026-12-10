@@ -278,14 +278,14 @@ pub enum EngineEvent {
         account: String,
         error: String,
     },
-    /// An address book of a contacts account was synced.
+    /// An address book of a DAV account was synced.
     ContactsSynced {
         account: String,
         address_book: String,
-        counts: crate::ContactCounts,
+        counts: crate::ItemCounts,
     },
-    /// Every address book of a contacts account was synced.
-    ContactsSyncFinished {
+    /// Every address book and calendar of a DAV account was synced.
+    DavSyncFinished {
         account: String,
     },
     /// One address book or calendar of an account failed to sync; the others were synced,
@@ -295,8 +295,8 @@ pub enum EngineEvent {
         collection: String,
         error: String,
     },
-    /// The sync of a contacts account failed; the next one tries again.
-    ContactsSyncFailed {
+    /// The sync of a DAV account failed; the next one tries again.
+    DavSyncFailed {
         account: String,
         error: String,
     },

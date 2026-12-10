@@ -9,7 +9,7 @@
 mod account_dialog;
 mod api;
 mod compose;
-mod contacts_dialog;
+mod dav_dialog;
 mod demo;
 mod dialog;
 mod format;

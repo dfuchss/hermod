@@ -2,11 +2,11 @@
 //! forwards the engine's events to the UI.
 
 mod commands;
-mod contacts;
+mod dav;
 #[cfg(feature = "demo")]
 mod demo;
 #[cfg(feature = "demo")]
-mod demo_contacts;
+mod demo_dav;
 #[cfg(feature = "demo")]
 mod demo_pgp;
 mod events;
@@ -44,8 +44,8 @@ pub fn run() {
             commands::app_info,
             commands::list_accounts,
             commands::add_account,
-            commands::list_contacts_accounts,
-            commands::add_contacts_account,
+            commands::list_dav_accounts,
+            commands::add_dav_account,
             commands::suggest_recipients,
             commands::list_mailboxes,
             commands::list_messages,

@@ -1,7 +1,7 @@
 //! The engine's way to the network: IMAP and POP3 sessions and SMTP submission for an account,
 //! and the contacts backend of a contacts account.
 
-use crate::config::{AccountConfig, ContactsAccountConfig, ContactsServer, Incoming};
+use crate::config::{AccountConfig, DavAccountConfig, Incoming};
 use crate::error::Error;
 use crate::operations::OutgoingMail;
 use hermod_core::AccountId;
@@ -10,7 +10,9 @@ use hermod_core::collections::{
     BackendError, ChangeSet, CollectionBackend, ItemVersion, RemoteItem,
 };
 use hermod_core::contacts::{ContactsBackend, RemoteAddressBook};
-use hermod_dav::{CardDavBackend, Credentials as DavCredentials, Transport};
+use hermod_dav::{
+    CalDavBackend, CardDavBackend, Credentials as DavCredentials, DavBackend, Kind, Transport,
+};
 use hermod_imap::{Credentials, ImapSession, TlsImapSession};
 use hermod_pop::{PopError, PopSession};
 use std::future::Future;
@@ -57,6 +59,7 @@ pub trait Connector: Send + Sync + 'static {
     type Session: ImapSession + 'static;
     type Pop: PopMaildrop + 'static;
     type Contacts: ContactsBackend + 'static;
+    type Calendars: CalendarBackend + 'static;
 
     fn connect(
         &self,
@@ -76,11 +79,17 @@ pub trait Connector: Send + Sync + 'static {
         mail: &OutgoingMail,
     ) -> impl Future<Output = Result<(), Error>> + Send;
 
-    /// The contacts backend of the account; it talks to the server on first use.
+    /// The contacts backend of the DAV account; it talks to the server on first use.
     fn connect_contacts(
         &self,
-        account: &ContactsAccountConfig,
+        account: &DavAccountConfig,
     ) -> impl Future<Output = Result<Self::Contacts, Error>> + Send;
+
+    /// The calendar backend of the DAV account; it talks to the server on first use.
+    fn connect_calendars(
+        &self,
+        account: &DavAccountConfig,
+    ) -> impl Future<Output = Result<Self::Calendars, Error>> + Send;
 }
 
 /// Where [`TlsConnector`] gets passwords: the keyring, or a prompt if there is none. May block.
@@ -119,7 +128,7 @@ pub(crate) async fn password_of(
     password_for(passwords, &account.id).await
 }
 
-/// The password of the (mail or contacts) account `account` from `passwords`, which may block.
+/// The password of the (mail or DAV) account `account` from `passwords`, which may block.
 pub(crate) async fn password_for(
     passwords: &Arc<dyn PasswordSource>,
     account: &AccountId,
@@ -134,19 +143,18 @@ pub(crate) async fn password_for(
         })?
 }
 
-/// A `CardDAV` backend for the account at its URL, logging in with `password`; `transport`
-/// allows plain HTTP to this machine for tests.
-pub(crate) fn carddav_backend(
-    account: &ContactsAccountConfig,
+/// A `CardDAV` or `CalDAV` backend for the account at its URL, logging in with `password`;
+/// `transport` allows plain HTTP to this machine for tests.
+pub(crate) fn dav_backend<K: Kind>(
+    account: &DavAccountConfig,
     password: String,
     transport: Transport,
-) -> Result<CardDavBackend, Error> {
-    let ContactsServer::CardDav(server) = &account.server;
+) -> Result<DavBackend<K>, Error> {
     let credentials = DavCredentials {
-        username: server.username.clone(),
+        username: account.username.clone(),
         password,
     };
-    Ok(CardDavBackend::new(&server.url, &credentials, transport)?)
+    Ok(DavBackend::new(&account.url, &credentials, transport)?)
 }
 
 /// A contacts or calendar backend that reports a refused password to the password source (so
@@ -240,6 +248,22 @@ impl<Backend: CollectionBackend> CollectionBackend for CheckedLogin<Backend> {
     }
 }
 
+/// A DAV backend of the account with its password from `passwords`, reporting a refused one.
+pub(crate) async fn checked_dav_backend<K: Kind>(
+    passwords: &Arc<dyn PasswordSource>,
+    account: &DavAccountConfig,
+    transport: Transport,
+) -> Result<CheckedLogin<DavBackend<K>>, Error> {
+    let password = password_for(passwords, &account.id).await?;
+    let backend = dav_backend(account, password.clone(), transport)?;
+    Ok(CheckedLogin::new(
+        backend,
+        Arc::clone(passwords),
+        account.id.clone(),
+        password,
+    ))
+}
+
 /// The outcome of a POP3 login with `password`: a refused password is reported to
 /// `passwords`, so it is not tried again until a new one is typed. A busy mailbox
 /// (`[IN-USE]`) or a temporary failure leaves the password alone; the next poll retries.
@@ -262,19 +286,17 @@ impl Connector for TlsConnector {
     type Session = TlsImapSession;
     type Pop = PopSession;
     type Contacts = CheckedLogin<CardDavBackend>;
+    type Calendars = CheckedLogin<CalDavBackend>;
 
-    async fn connect_contacts(
+    async fn connect_contacts(&self, account: &DavAccountConfig) -> Result<Self::Contacts, Error> {
+        checked_dav_backend(&self.passwords, account, Transport::Tls).await
+    }
+
+    async fn connect_calendars(
         &self,
-        account: &ContactsAccountConfig,
-    ) -> Result<Self::Contacts, Error> {
-        let password = password_for(&self.passwords, &account.id).await?;
-        let backend = carddav_backend(account, password.clone(), Transport::Tls)?;
-        Ok(CheckedLogin::new(
-            backend,
-            Arc::clone(&self.passwords),
-            account.id.clone(),
-            password,
-        ))
+        account: &DavAccountConfig,
+    ) -> Result<Self::Calendars, Error> {
+        checked_dav_backend(&self.passwords, account, Transport::Tls).await
     }
 
     async fn connect(&self, account: &AccountConfig) -> Result<TlsImapSession, Error> {

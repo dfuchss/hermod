@@ -1,0 +1,154 @@
+//! The engine façade for DAV accounts: adding, listing, syncing and watching them.
+
+use crate::config::DavAccountConfig;
+use crate::connector::Connector;
+use crate::dav_actor::{self, DavCommand, DavContext};
+use crate::engine::Engine;
+use crate::error::Error;
+use hermod_core::AccountId;
+use hermod_protocol::{AddressBookSummary, DavAccountSummary};
+use hermod_store::StoredAddressBook;
+use std::sync::{Arc, PoisonError};
+use tokio::sync::{mpsc, oneshot};
+
+impl<C: Connector> Engine<C> {
+    /// Adds the DAV accounts of the accounts file; call once after [`Engine::open`].
+    pub fn with_dav_accounts(self, accounts: Vec<DavAccountConfig>) -> Result<Self, Error> {
+        for account in accounts {
+            // Ids are unique among mail and DAV accounts (one keyring entry each), also in a
+            // hand-edited accounts file.
+            if self.account(&account.id).is_ok() || self.dav_account(&account.id).is_ok() {
+                return Err(Error::DuplicateAccount(account.id.to_string()));
+            }
+            self.store
+                .run_now(|store| store.upsert_account(&account.id))?;
+            self.dav_accounts
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(account);
+        }
+        Ok(self)
+    }
+
+    /// Adds a DAV account while running; saving it to the accounts file is the caller's job.
+    pub async fn add_dav_account(&self, account: DavAccountConfig) -> Result<(), Error> {
+        if self.account(&account.id).is_ok() || self.dav_account(&account.id).is_ok() {
+            return Err(Error::DuplicateAccount(account.id.to_string()));
+        }
+        let id = account.id.clone();
+        self.store
+            .run(move |store| store.upsert_account(&id))
+            .await?;
+        let mut accounts = self
+            .dav_accounts
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if accounts.iter().any(|known| known.id == account.id) {
+            return Err(Error::DuplicateAccount(account.id.to_string()));
+        }
+        accounts.push(account);
+        Ok(())
+    }
+
+    /// The DAV accounts with their synced address books.
+    pub async fn dav_accounts(&self) -> Result<Vec<DavAccountSummary>, Error> {
+        let accounts = self
+            .dav_accounts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut summaries = Vec::with_capacity(accounts.len());
+        for account in accounts {
+            let id = account.id.clone();
+            let books = self
+                .store
+                .run(move |store| store.address_books(&id))
+                .await?;
+            summaries.push(DavAccountSummary {
+                id: account.id.to_string(),
+                url: account.url.clone(),
+                username: account.username.clone(),
+                sync_contacts: account.contacts,
+                sync_calendars: account.calendars,
+                address_books: books.into_iter().map(address_book_summary).collect(),
+            });
+        }
+        Ok(summaries)
+    }
+
+    /// Syncs the address books and calendars of the DAV account once (what it has switched
+    /// on); progress also goes out as events.
+    pub async fn sync_dav(&self, account: &AccountId) -> Result<(), Error> {
+        let (reply, response) = oneshot::channel();
+        self.send_dav_command(account, DavCommand::Sync { reply })
+            .await?;
+        response
+            .await
+            .map_err(|_| Error::ActorStopped(account.to_string()))?
+    }
+
+    /// Syncs the DAV account on the poll interval until [`Engine::shutdown`].
+    pub async fn watch_dav(&self, account: &AccountId) -> Result<(), Error> {
+        self.send_dav_command(account, DavCommand::Watch).await
+    }
+
+    /// The ids of the DAV accounts.
+    pub fn dav_account_ids(&self) -> Vec<AccountId> {
+        self.dav_accounts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|account| account.id.clone())
+            .collect()
+    }
+
+    pub fn is_dav_account(&self, id: &AccountId) -> bool {
+        self.dav_account(id).is_ok()
+    }
+
+    pub(crate) fn dav_account(&self, id: &AccountId) -> Result<DavAccountConfig, Error> {
+        self.dav_accounts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|account| &account.id == id)
+            .cloned()
+            .ok_or_else(|| Error::UnknownAccount(id.to_string()))
+    }
+
+    pub(crate) async fn send_dav_command(
+        &self,
+        account: &AccountId,
+        command: DavCommand,
+    ) -> Result<(), Error> {
+        self.dav_commands(account)
+            .await?
+            .send(command)
+            .await
+            .map_err(|_| Error::ActorStopped(account.to_string()))
+    }
+
+    /// The command channel of the DAV account's actor, starting it first if needed.
+    async fn dav_commands(&self, account: &AccountId) -> Result<mpsc::Sender<DavCommand>, Error> {
+        let config = self.dav_account(account)?;
+        let mut actors = self.dav_actors.lock().await;
+        let actor = actors.entry(account.clone()).or_insert_with(|| {
+            dav_actor::spawn(DavContext {
+                account: config,
+                connector: Arc::clone(&self.connector),
+                store: self.store.clone(),
+                events: self.events.clone(),
+                settings: self.settings,
+            })
+        });
+        Ok(actor.commands.clone())
+    }
+}
+
+fn address_book_summary(book: StoredAddressBook) -> AddressBookSummary {
+    AddressBookSummary {
+        id: book.id.0,
+        name: book.display_name.unwrap_or(book.remote_id),
+        contact_count: book.contact_count,
+    }
+}

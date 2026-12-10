@@ -1,10 +1,10 @@
 //! The engine façade the app and the CLI use.
 
 use crate::actor::{self, ActorContext, ActorHandle, Command};
-use crate::config::{AccountConfig, ContactsAccountConfig};
+use crate::config::{AccountConfig, DavAccountConfig};
 use crate::connector::Connector;
-use crate::contacts::ContactsHandle;
 use crate::crypto::Protection;
+use crate::dav_actor::DavHandle;
 use crate::dto;
 use crate::error::Error;
 use crate::operations::{self, FAILED_SEND, Operation, OriginalMark, OutgoingMail};
@@ -66,14 +66,14 @@ const EVENT_CAPACITY: usize = 256;
 pub struct Engine<C: Connector> {
     /// Grows with [`Engine::add_account`]; the lock is never held across an `.await`.
     accounts: RwLock<Vec<AccountConfig>>,
-    /// Grows with [`Engine::add_contacts_account`]; same locking rule.
-    pub(crate) contacts_accounts: RwLock<Vec<ContactsAccountConfig>>,
+    /// Grows with [`Engine::add_dav_account`]; same locking rule.
+    pub(crate) dav_accounts: RwLock<Vec<DavAccountConfig>>,
     pub(crate) connector: Arc<C>,
     pub(crate) store: StoreHandle,
     pub(crate) events: broadcast::Sender<EngineEvent>,
     pub(crate) settings: EngineSettings,
     actors: Mutex<HashMap<AccountId, ActorHandle>>,
-    pub(crate) contacts_actors: Mutex<HashMap<AccountId, ContactsHandle>>,
+    pub(crate) dav_actors: Mutex<HashMap<AccountId, DavHandle>>,
     /// gpg for signing, encryption and their checks; `None` if it is not installed.
     pub(crate) crypto: Option<GpgBackend>,
     /// Keys found on the network for the user to confirm.
@@ -91,13 +91,13 @@ impl<C: Connector> Engine<C> {
         let store = StoreHandle::open(data_dir, &accounts)?;
         Ok(Self {
             accounts: RwLock::new(accounts),
-            contacts_accounts: RwLock::new(Vec::new()),
+            dav_accounts: RwLock::new(Vec::new()),
             connector: Arc::new(connector),
             store,
             events: broadcast::channel(EVENT_CAPACITY).0,
             settings,
             actors: Mutex::new(HashMap::new()),
-            contacts_actors: Mutex::new(HashMap::new()),
+            dav_actors: Mutex::new(HashMap::new()),
             crypto: None,
             located_keys: std::sync::Mutex::default(),
         })
@@ -127,7 +127,7 @@ impl<C: Connector> Engine<C> {
 
     /// Adds an account while running; saving it to the accounts file is the caller's job.
     pub async fn add_account(&self, account: AccountConfig) -> Result<(), Error> {
-        if self.account(&account.id).is_ok() || self.contacts_account(&account.id).is_ok() {
+        if self.account(&account.id).is_ok() || self.dav_account(&account.id).is_ok() {
             return Err(Error::DuplicateAccount(account.id.to_string()));
         }
         self.store.add_account(&account).await?;
@@ -165,14 +165,14 @@ impl<C: Connector> Engine<C> {
             // A panicked actor has nothing left to clean up.
             let _ = actor.task.await;
         }
-        let contacts: Vec<ContactsHandle> = self
-            .contacts_actors
+        let dav: Vec<DavHandle> = self
+            .dav_actors
             .lock()
             .await
             .drain()
             .map(|(_, actor)| actor)
             .collect();
-        for actor in contacts {
+        for actor in dav {
             drop(actor.commands);
             let _ = actor.task.await;
         }

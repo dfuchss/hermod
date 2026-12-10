@@ -1,17 +1,20 @@
-//! Adding a contacts account: a CardDAV server (e.g. Nextcloud) with user name and an app
-//! password. Its contacts complete addresses in the compose window.
+//! Adding a DAV account: a CardDAV and CalDAV server (e.g. Nextcloud) with user name and an
+//! app password. Its contacts complete addresses in the compose window; its calendars fill the
+//! agenda and answer invitations.
 
 use crate::account_dialog::AccountKindPicker;
 use crate::api;
 use crate::state::{NoticeKind, Ui};
-use hermod_protocol::{AddedContactsAccount, NewContactsAccount};
+use hermod_protocol::{AddedDavAccount, NewDavAccount};
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
 #[component]
-pub(crate) fn ContactsAccountForm(contacts: RwSignal<bool>) -> impl IntoView {
+pub(crate) fn DavAccountForm(contacts: RwSignal<bool>) -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let id = RwSignal::new("Contacts".to_owned());
+    let id = RwSignal::new("Cloud".to_owned());
+    let sync_contacts = RwSignal::new(true);
+    let sync_calendars = RwSignal::new(true);
     let url = RwSignal::new(String::new());
     let username = RwSignal::new(String::new());
     let password = RwSignal::new(String::new());
@@ -19,15 +22,17 @@ pub(crate) fn ContactsAccountForm(contacts: RwSignal<bool>) -> impl IntoView {
     let busy = RwSignal::new(false);
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let account = NewContactsAccount {
+        let account = NewDavAccount {
             id: id.get_untracked(),
             url: url.get_untracked(),
             username: username.get_untracked(),
             password: password.get_untracked(),
+            contacts: sync_contacts.get_untracked(),
+            calendars: sync_calendars.get_untracked(),
         };
         busy.set(true);
         leptos::task::spawn_local(async move {
-            match api::add_contacts_account(&account).await {
+            match api::add_dav_account(&account).await {
                 Ok(added) => {
                     ui.notify(NoticeKind::Success, added_text(&added));
                     ui.adding_account.set(false);
@@ -43,16 +48,21 @@ pub(crate) fn ContactsAccountForm(contacts: RwSignal<bool>) -> impl IntoView {
                 <div class="dialog-icon"><Icon icon=icondata::LuBookUser /></div>
                 <div>
                     <h3>"Add account"</h3>
-                    <p>"Hermod syncs your address books over CardDAV."</p>
+                    <p>"Hermod syncs your address books and calendars over CardDAV and CalDAV."</p>
                 </div>
             </div>
             <AccountKindPicker contacts />
             <label>"Account name" <input required bind:value=id /></label>
             <ServerFields url username password />
+            <SyncChoices sync_contacts sync_calendars />
             <FormError error />
             <div class="dialog-actions">
                 <button type="button" on:click=move |_| ui.adding_account.set(false)>"Cancel"</button>
-                <button type="submit" class="primary" disabled=busy>
+                <button
+                    type="submit"
+                    class="primary"
+                    disabled=move || busy.get() || !(sync_contacts.get() || sync_calendars.get())
+                >
                     {move || if busy.get() { "Adding…" } else { "Add account" }}
                 </button>
             </div>
@@ -60,17 +70,32 @@ pub(crate) fn ContactsAccountForm(contacts: RwSignal<bool>) -> impl IntoView {
     }
 }
 
-fn added_text(added: &AddedContactsAccount) -> String {
+fn added_text(added: &AddedDavAccount) -> String {
     match &added.keyring_error {
         Some(keyring_error) => format!(
             "Added {}. The OS keyring is unavailable ({keyring_error}); the password is kept \
              until Hermod quits.",
             added.account.id
         ),
-        None => format!(
-            "Added {}; its contacts now complete addresses as you type.",
-            added.account.id
-        ),
+        None => format!("Added {}; it syncs in the background.", added.account.id),
+    }
+}
+
+/// What the account syncs: contacts, calendars or both.
+#[component]
+fn SyncChoices(sync_contacts: RwSignal<bool>, sync_calendars: RwSignal<bool>) -> impl IntoView {
+    view! {
+        <fieldset class="form-section">
+            <legend>"Sync"</legend>
+            <label class="check-row">
+                <input type="checkbox" bind:checked=sync_contacts />
+                "Contacts, to complete addresses"
+            </label>
+            <label class="check-row">
+                <input type="checkbox" bind:checked=sync_calendars />
+                "Calendars, for the agenda and invitations"
+            </label>
+        </fieldset>
     }
 }
 
@@ -82,7 +107,7 @@ fn ServerFields(
 ) -> impl IntoView {
     view! {
             <fieldset class="form-section">
-                <legend>"Address book server"</legend>
+                <legend>"Server"</legend>
                 <label>
                     "Server address"
                     <input
@@ -101,7 +126,7 @@ fn ServerFields(
                     </label>
                 </div>
                 <p class="hint">
-                    "The server's address is enough; Hermod finds the address books. Create an app \
+                    "The server's address is enough; Hermod finds the address books and calendars. Create an app \
                      password in your account's security settings (Nextcloud: Personal settings → \
                      Security) rather than using your login password. Connections use https only."
                 </p>

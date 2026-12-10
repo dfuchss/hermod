@@ -1,13 +1,13 @@
-//! Contacts accounts against the in-process fake CardDAV server through the real CardDAV
+//! The contacts of DAV accounts against the in-process fake DAV server through the real CardDAV
 //! backend: initial and incremental sync, deletions, an invalidated sync token, a server
 //! without `sync-collection`, unreadable vCards, changes guarded by the version, a refused
 //! password, and the recipient suggestions of the compose window.
 
 use hermod_engine::fake::{FakeConnector, FakeDavServer, FakeServer, QRESYNC};
 use hermod_engine::{
-    AccountConfig, AccountId, AddressBookId, BackendError, CardDavServer, ConnectionSecurity,
-    ContactCounts, ContactsAccountConfig, ContactsServer, Engine, EngineEvent, EngineSettings,
-    Error, ImapServer, Incoming, PasswordSource, SuggestionSource,
+    AccountConfig, AccountId, AddressBookId, BackendError, ConnectionSecurity, DavAccountConfig,
+    Engine, EngineEvent, EngineSettings, Error, ImapServer, Incoming, ItemCounts, PasswordSource,
+    SuggestionSource,
 };
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
@@ -66,13 +66,13 @@ impl Setup {
         let dav = FakeDavServer::start("ada", "secret").await;
         let book = format!("{HOME}contacts/");
         let mail = FakeServer::new(QRESYNC);
-        mail.contacts_passwords(passwords);
-        let contacts = ContactsAccountConfig {
+        mail.set_dav_passwords(passwords);
+        let contacts = DavAccountConfig {
             id: cloud(),
-            server: ContactsServer::CardDav(CardDavServer {
-                url: dav.url(),
-                username: "ada".to_owned(),
-            }),
+            url: dav.url(),
+            username: "ada".to_owned(),
+            contacts: true,
+            calendars: false,
         };
         let engine = Engine::open(
             directory.path(),
@@ -81,7 +81,7 @@ impl Setup {
             EngineSettings::default(),
         )
         .expect("open engine")
-        .with_contacts_accounts(vec![contacts])
+        .with_dav_accounts(vec![contacts])
         .expect("contacts accounts");
         Self {
             _directory: directory,
@@ -97,9 +97,9 @@ impl Setup {
     }
 
     /// Syncs and returns the counts of the default address book.
-    async fn sync(&self) -> ContactCounts {
+    async fn sync(&self) -> ItemCounts {
         let mut events = self.engine.subscribe();
-        self.engine.sync_contacts(&cloud()).await.expect("sync");
+        self.engine.sync_dav(&cloud()).await.expect("sync");
         let mut counts = None;
         while let Ok(event) = events.try_recv() {
             if let EngineEvent::ContactsSynced {
@@ -129,7 +129,7 @@ impl Setup {
     }
 
     async fn book_id(&self) -> AddressBookId {
-        let accounts = self.engine.contacts_accounts().await.expect("accounts");
+        let accounts = self.engine.dav_accounts().await.expect("accounts");
         AddressBookId(accounts[0].address_books[0].id)
     }
 }
@@ -152,8 +152,8 @@ fn mail_account() -> AccountConfig {
     }
 }
 
-fn counts(changed: u32, removed: u32, skipped: u32, reset: bool) -> ContactCounts {
-    ContactCounts {
+fn counts(changed: u32, removed: u32, skipped: u32, reset: bool) -> ItemCounts {
+    ItemCounts {
         changed,
         removed,
         skipped,
@@ -172,7 +172,7 @@ async fn the_first_sync_discovers_the_address_books_and_stores_every_contact() {
     setup.dav.add_address_book("work", "Work");
     assert_eq!(setup.sync().await, counts(2, 0, 0, false));
 
-    let accounts = setup.engine.contacts_accounts().await.expect("accounts");
+    let accounts = setup.engine.dav_accounts().await.expect("accounts");
     let books: Vec<(String, u64)> = accounts[0]
         .address_books
         .iter()
@@ -319,7 +319,7 @@ async fn a_failing_address_book_does_not_stop_the_others() {
         .refuse_reports(&broken, http::StatusCode::INTERNAL_SERVER_ERROR);
 
     let mut events = setup.engine.subscribe();
-    let error = setup.engine.sync_contacts(&cloud()).await.unwrap_err();
+    let error = setup.engine.sync_dav(&cloud()).await.unwrap_err();
     assert!(
         matches!(&error, Error::CollectionsFailed { names, .. } if names == "Broken"),
         "{error}"
@@ -329,7 +329,7 @@ async fn a_failing_address_book_does_not_stop_the_others() {
     while let Ok(event) = events.try_recv() {
         match event {
             EngineEvent::CollectionSyncFailed { collection, .. } => failed.push(collection),
-            EngineEvent::ContactsSyncFailed { .. } => account_failed = true,
+            EngineEvent::DavSyncFailed { .. } => account_failed = true,
             _ => {}
         }
     }
@@ -341,7 +341,7 @@ async fn a_failing_address_book_does_not_stop_the_others() {
 
     // Once it answers again, the next sync catches up.
     setup.dav.accept_reports(&broken);
-    setup.engine.sync_contacts(&cloud()).await.expect("sync");
+    setup.engine.sync_dav(&cloud()).await.expect("sync");
     assert_eq!(setup.emails("eve").await, vec!["eve@example.invalid"]);
 }
 
@@ -435,7 +435,7 @@ async fn a_new_contact_needs_a_uid_and_a_readable_vcard() {
 async fn a_refused_password_is_reported_and_not_tried_again() {
     let typed = Typed::new("wrong");
     let setup = Setup::with_password(Arc::clone(&typed)).await;
-    let error = setup.engine.sync_contacts(&cloud()).await.unwrap_err();
+    let error = setup.engine.sync_dav(&cloud()).await.unwrap_err();
     assert!(
         matches!(error, Error::Backend(BackendError::Unauthorized)),
         "{error}"
@@ -443,7 +443,7 @@ async fn a_refused_password_is_reported_and_not_tried_again() {
     assert_eq!(*typed.1.lock().expect("lock"), 1);
     let requests = setup.dav.requests().len();
     assert!(matches!(
-        setup.engine.sync_contacts(&cloud()).await,
+        setup.engine.sync_dav(&cloud()).await,
         Err(Error::Password { .. })
     ));
     assert_eq!(setup.dav.requests().len(), requests);
@@ -503,12 +503,12 @@ async fn suggestions_come_from_contacts_first_then_from_stored_mail() {
 #[tokio::test]
 async fn contacts_account_ids_must_be_unique_in_the_accounts_file() {
     let directory = TempDir::new().expect("temp dir");
-    let account = |url: &str| ContactsAccountConfig {
+    let account = |url: &str| DavAccountConfig {
         id: cloud(),
-        server: ContactsServer::CardDav(CardDavServer {
-            url: url.to_owned(),
-            username: "ada".to_owned(),
-        }),
+        url: url.to_owned(),
+        username: "ada".to_owned(),
+        contacts: true,
+        calendars: true,
     };
     let opened = Engine::open(
         directory.path(),
@@ -517,7 +517,7 @@ async fn contacts_account_ids_must_be_unique_in_the_accounts_file() {
         EngineSettings::default(),
     )
     .expect("open engine")
-    .with_contacts_accounts(vec![
+    .with_dav_accounts(vec![
         account("https://one.example.invalid/"),
         account("https://two.example.invalid/"),
     ]);

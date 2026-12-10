@@ -2,8 +2,8 @@
 
 use crate::tauri::call;
 use hermod_protocol::{
-    AccountSummary, AddedAccount, AddedContactsAccount, AppInfo, ComposeDraft, DisplayMessage,
-    FailedMail, FoundKey, MailboxSummary, MessageSummary, NewAccount, NewContactsAccount,
+    AccountSummary, AddedAccount, AddedDavAccount, AppInfo, ComposeDraft, DisplayMessage,
+    FailedMail, FoundKey, MailboxSummary, MessageSummary, NewAccount, NewDavAccount,
     RecipientKeyStatus, RecipientSuggestion, ReplyKind, SenderCrypto,
 };
 use serde::Serialize;
@@ -26,18 +26,12 @@ pub(crate) async fn add_account(account: &NewAccount) -> Result<AddedAccount, St
 }
 
 #[derive(Serialize)]
-struct AddContactsAccountArguments<'a> {
-    account: &'a NewContactsAccount,
+struct AddDavAccountArguments<'a> {
+    account: &'a NewDavAccount,
 }
 
-pub(crate) async fn add_contacts_account(
-    account: &NewContactsAccount,
-) -> Result<AddedContactsAccount, String> {
-    call(
-        "add_contacts_account",
-        AddContactsAccountArguments { account },
-    )
-    .await
+pub(crate) async fn add_dav_account(account: &NewDavAccount) -> Result<AddedDavAccount, String> {
+    call("add_dav_account", AddDavAccountArguments { account }).await
 }
 
 #[derive(Serialize)]

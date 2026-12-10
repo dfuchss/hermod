@@ -16,14 +16,14 @@
 //! - `HERMOD_DEMO_WINDOW_POSITION`: `x,y` of the window (logical pixels); its size is
 //!   1280×800.
 //!
-//! The demo contacts account syncs a fake CardDAV server on 127.0.0.1 (see `demo_contacts`);
+//! The demo DAV account syncs a fake CardDAV and CalDAV server on 127.0.0.1 (see `demo_dav`);
 //! its people complete addresses in the compose window.
 
 use crate::demo_pgp::DemoGpg;
-use hermod_dav::{CardDavBackend, Credentials, Transport};
+use hermod_dav::{CalDavBackend, CardDavBackend, Credentials, DavBackend, Transport};
 use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakePopSession, FakeServer, FakeSession};
 use hermod_engine::{
-    AccountConfig, AccountId, Config, ConnectionSecurity, Connector, ContactsAccountConfig, Error,
+    AccountConfig, AccountId, Config, ConnectionSecurity, Connector, DavAccountConfig, Error,
     ImapServer, Incoming, OutgoingMail, Paths, PopServer, Sender, SmtpServer, secrets,
 };
 use hermod_imap::SpecialUse;
@@ -54,8 +54,24 @@ pub(crate) fn view() -> String {
 /// empty server of their own.
 pub(crate) struct DemoConnector {
     servers: Mutex<HashMap<String, FakeServer>>,
-    /// The fake CardDAV server of the demo contacts account, kept running.
-    _contacts: Option<hermod_dav::fake::FakeDavServer>,
+    /// The fake DAV server of the demo DAV account, kept running.
+    _dav: Option<hermod_dav::fake::FakeDavServer>,
+}
+
+/// A backend for the demo DAV server, logging in with the password from the mock keyring,
+/// where the demo setup put it.
+fn demo_dav_backend<K: hermod_dav::Kind>(
+    account: &DavAccountConfig,
+) -> Result<DavBackend<K>, Error> {
+    let credentials = Credentials {
+        username: account.username.clone(),
+        password: secrets::load_password(&account.id)?.unwrap_or_default(),
+    };
+    Ok(DavBackend::new(
+        &account.url,
+        &credentials,
+        Transport::PlainLoopback,
+    )?)
 }
 
 impl DemoConnector {
@@ -77,21 +93,14 @@ impl Connector for DemoConnector {
     type Session = FakeSession;
     type Pop = FakePopSession;
     type Contacts = CardDavBackend;
+    type Calendars = CalDavBackend;
 
-    async fn connect_contacts(
-        &self,
-        account: &ContactsAccountConfig,
-    ) -> Result<CardDavBackend, Error> {
-        // From the mock keyring, where the demo setup put it.
-        let credentials = Credentials {
-            username: account.username().to_owned(),
-            password: secrets::load_password(&account.id)?.unwrap_or_default(),
-        };
-        Ok(CardDavBackend::new(
-            account.url(),
-            &credentials,
-            Transport::PlainLoopback,
-        )?)
+    async fn connect_contacts(&self, account: &DavAccountConfig) -> Result<CardDavBackend, Error> {
+        demo_dav_backend(account)
+    }
+
+    async fn connect_calendars(&self, account: &DavAccountConfig) -> Result<CalDavBackend, Error> {
+        demo_dav_backend(account)
     }
 
     async fn connect(&self, account: &AccountConfig) -> Result<FakeSession, Error> {
@@ -138,11 +147,11 @@ pub(crate) fn setup() -> Result<DemoSetup, Error> {
     let gpg = DemoGpg::create();
     let mut servers = HashMap::new();
     let mut config = Config::default();
-    let mut contacts_server = None;
+    let mut dav_server = None;
     if view() != "welcome" {
-        let contacts = crate::demo_contacts::start()?;
-        config.contacts.push(contacts.account);
-        contacts_server = Some(contacts.server);
+        let dav = crate::demo_dav::start()?;
+        config.dav.push(dav.account);
+        dav_server = Some(dav.server);
         let now = unix_now();
         for account in demo_accounts() {
             let server = FakeServer::new(CONDSTORE_MOVE_UIDPLUS);
@@ -160,7 +169,7 @@ pub(crate) fn setup() -> Result<DemoSetup, Error> {
         config,
         connector: DemoConnector {
             servers: Mutex::new(servers),
-            _contacts: contacts_server,
+            _dav: dav_server,
         },
         crypto: gpg.as_ref().and_then(DemoGpg::backend),
         pins: gpg

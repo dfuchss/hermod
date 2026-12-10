@@ -5,7 +5,7 @@
 //! output). [`one_line`] and [`multi_line`] replace them.
 
 use hermod_engine::{
-    Config, ContactsAccountSummary, DisplayMessage, EngineEvent, Incoming, MessageSummary,
+    Config, DavAccountSummary, DisplayMessage, EngineEvent, Incoming, MessageSummary,
     RecipientSuggestion, SuggestionSource,
 };
 use std::io::{self, Write};
@@ -29,14 +29,20 @@ pub(crate) fn accounts(out: &mut dyn Write, config: &Config) -> Result<(), crate
 }
 
 /// Each contacts account with its address books and how many contacts they hold.
-pub(crate) fn contacts_accounts(
+pub(crate) fn dav_accounts(
     out: &mut dyn Write,
-    accounts: &[ContactsAccountSummary],
+    accounts: &[DavAccountSummary],
 ) -> Result<(), crate::CliError> {
     for account in accounts {
+        let synced = match (account.sync_contacts, account.sync_calendars) {
+            (true, true) => "contacts and calendars",
+            (true, false) => "contacts",
+            (false, true) => "calendars",
+            (false, false) => "nothing",
+        };
         writeln!(
             out,
-            "{}	{} at {} (CardDAV)",
+            "{}\t{} at {} ({synced})",
             account.id,
             one_line(&account.username),
             one_line(&account.url)
@@ -178,13 +184,13 @@ pub(crate) fn event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> 
             one_line(error)
         ),
         EngineEvent::ContactsSynced { .. }
-        | EngineEvent::ContactsSyncFinished { .. }
-        | EngineEvent::ContactsSyncFailed { .. }
-        | EngineEvent::CollectionSyncFailed { .. } => contacts_event(out, event),
+        | EngineEvent::DavSyncFinished { .. }
+        | EngineEvent::DavSyncFailed { .. }
+        | EngineEvent::CollectionSyncFailed { .. } => dav_event(out, event),
     }
 }
 
-fn contacts_event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> {
+fn dav_event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> {
     match event {
         EngineEvent::ContactsSynced {
             account,
@@ -205,8 +211,8 @@ fn contacts_event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> {
                 counts.skipped
             )
         }
-        EngineEvent::ContactsSyncFailed { account, error } => {
-            writeln!(out, "{account}: contacts sync failed: {}", one_line(error))
+        EngineEvent::DavSyncFailed { account, error } => {
+            writeln!(out, "{account}: sync failed: {}", one_line(error))
         }
         EngineEvent::CollectionSyncFailed {
             account,

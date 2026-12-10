@@ -4,16 +4,15 @@ use serde::{Deserialize, Serialize};
 
 mod contacts;
 mod crypto;
+mod dav;
 mod mail;
 
-pub use contacts::{
-    AddedContactsAccount, AddressBookSummary, ContactCounts, ContactsAccountSummary,
-    NewContactsAccount, RecipientSuggestion, SuggestionSource,
-};
+pub use contacts::{AddressBookSummary, RecipientSuggestion, SuggestionSource};
 pub use crypto::{
     EncryptionSummary, FoundKey, MessageSecurity, RecipientKey, RecipientKeyState,
     RecipientKeyStatus, SenderCrypto, SignatureLevel, SignatureSummary,
 };
+pub use dav::{AddedDavAccount, DavAccountSummary, ItemCounts, NewDavAccount};
 
 pub use mail::{
     AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, DisplayMessage, DraftAttachment,

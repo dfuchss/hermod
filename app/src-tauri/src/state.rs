@@ -78,7 +78,7 @@ impl AppState {
             connector,
             EngineSettings::default(),
         )?
-        .with_contacts_accounts(config.contacts)?;
+        .with_dav_accounts(config.dav)?;
         if let Some(backend) = crypto {
             engine = engine.with_crypto(backend);
         }
