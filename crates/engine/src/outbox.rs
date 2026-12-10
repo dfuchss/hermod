@@ -1,0 +1,440 @@
+//! The outbox: outgoing mail from "queued" to "sent" (its copy for Sent still due) to gone, or
+//! parked as failed mail when the SMTP server refuses it for good.
+//!
+//! Every step is committed durably, and the bytes are a durable blob: once [`Engine::send`]
+//! returns, a crash or power loss cannot lose the mail, and once the SMTP server accepted it,
+//! it cannot be sent twice (the step to "sent" and the mark of its original are one durable
+//! transaction). Queued mail may be held for an undo window ([`Engine::undo_send`]).
+
+use crate::actor::ActorContext;
+use crate::connector::Connector;
+use crate::engine::{ActionId, Engine, FailedDraft, SendOptions};
+use crate::error::Error;
+use crate::operations::{MailboxRole, OriginalMark, OutboxEnvelope, OutgoingMail, now_millis};
+use crate::replay::report;
+use hermod_core::{AccountId, MessageId};
+use hermod_imap::ImapSession;
+use hermod_protocol::{EngineEvent, FailedMail};
+use hermod_store::{Batch, NewOutgoing, OutboxState, OutgoingEntry, Store, TakenOutgoing};
+
+/// One copy of a message to queue: its bytes and envelope.
+pub(crate) struct QueuedCopy {
+    pub(crate) raw: Vec<u8>,
+    pub(crate) envelope: OutboxEnvelope,
+}
+
+impl<C: Connector> Engine<C> {
+    /// Queues the copies of one message together, durably (all or none); the original is
+    /// marked once the first copy is sent. Removes the refused mail it replaces and the draft
+    /// it was written in, in the same transaction.
+    pub(crate) async fn enqueue_copies(
+        &self,
+        account: &AccountId,
+        copies: Vec<(hermod_mime::ComposedMessage, bool)>,
+        options: SendOptions,
+        replaces_failed: Option<i64>,
+    ) -> Result<ActionId, Error> {
+        let mut original = match options.original {
+            Some((message, kind)) => Some(OriginalMark::new(
+                message,
+                kind,
+                self.is_local_original(message).await?,
+            )),
+            None => None,
+        };
+        let mut queued = Vec::new();
+        for (composed, skip_sent_copy) in copies {
+            let mail = outgoing_mail(composed, skip_sent_copy)?;
+            queued.push(QueuedCopy {
+                raw: mail.raw.into_bytes(),
+                envelope: OutboxEnvelope {
+                    envelope_from: mail.envelope_from,
+                    recipients: mail.recipients,
+                    skip_sent_copy,
+                    original: original.take(),
+                },
+            });
+        }
+        let hold = self.hold_until();
+        let queue_account = account.clone();
+        let draft = options.draft;
+        let batch = self
+            .store
+            .try_run(move |store| {
+                let blobs = queued
+                    .iter()
+                    .map(|copy| store.write_durable_blob(&copy.raw))
+                    .collect::<Result<Vec<_>, _>>()?;
+                store.durably(|store| {
+                    let batch = store.new_batch()?;
+                    for (copy, blob) in queued.iter().zip(&blobs) {
+                        let envelope = serde_json::to_string(&copy.envelope)?;
+                        let mail = NewOutgoing {
+                            batch,
+                            blob,
+                            envelope: &envelope,
+                            not_before: hold,
+                        };
+                        store.add_outgoing(&queue_account, &mail)?;
+                    }
+                    if let Some(failed) = replaces_failed {
+                        store.remove_outgoing(failed, OutboxState::Failed)?;
+                    }
+                    if let Some(draft) = draft {
+                        crate::drafts::forget(store, draft, batch)?;
+                    }
+                    Ok::<_, Error>(batch)
+                })
+            })
+            .await?;
+        self.replay_soon(account).await?;
+        Ok(ActionId(batch.0))
+    }
+
+    /// Takes queued mail back while its undo window is open: it is not sent, and comes back as
+    /// the draft it was built from (encrypted mail as unprotected text: it is protected again
+    /// when sent). Too late once the window closed.
+    pub async fn undo_send(&self, action: ActionId) -> Result<FailedDraft, Error> {
+        let now = now_millis();
+        let taken = self
+            .store
+            .run(move |store| store.take_held_outgoing(Batch(action.0), now))
+            .await?
+            .ok_or(Error::TooLateToUndo)?;
+        // The visible copy (the one kept in Sent) carries every recipient but the Bcc ones of
+        // S/MIME, which have copies of their own.
+        let mut recipients = Vec::new();
+        let mut visible = None;
+        let mut original = None;
+        for TakenOutgoing { entry, raw } in taken {
+            let envelope: OutboxEnvelope = serde_json::from_str(&entry.envelope)?;
+            recipients.extend(envelope.recipients);
+            original = original.or(envelope.original);
+            if !envelope.skip_sent_copy {
+                visible = Some((entry.account, raw));
+            }
+        }
+        let (account, raw) = visible.ok_or(Error::TooLateToUndo)?;
+        let draft = hermod_mime::draft_of_sent(&raw, &recipients);
+        Ok(FailedDraft {
+            account,
+            draft,
+            options: SendOptions {
+                original: original.map(|original| (original.message, original.kind())),
+                ..SendOptions::default()
+            },
+        })
+    }
+
+    /// Outgoing mail of every account the SMTP server refused, oldest first.
+    pub async fn failed_mail(&self) -> Result<Vec<FailedMail>, Error> {
+        let failed = self
+            .store
+            .run(|store| {
+                let entries = store.outgoing_in_state(None, OutboxState::Failed)?;
+                entries
+                    .into_iter()
+                    .map(|entry| {
+                        let raw = store.outgoing_raw(entry.id).unwrap_or_default();
+                        Ok((entry, raw))
+                    })
+                    .collect::<Result<Vec<_>, hermod_store::Error>>()
+            })
+            .await?;
+        Ok(failed
+            .into_iter()
+            .map(|(entry, raw)| {
+                let envelope = serde_json::from_str::<OutboxEnvelope>(&entry.envelope).ok();
+                FailedMail {
+                    id: entry.id,
+                    account: entry.account.to_string(),
+                    subject: hermod_mime::index_fields(&raw).envelope.subject,
+                    recipients: envelope.map_or_else(Vec::new, |envelope| envelope.recipients),
+                    error: entry.error.unwrap_or_default(),
+                }
+            })
+            .collect())
+    }
+
+    /// Queues refused mail for sending again, unchanged.
+    pub async fn retry_failed_mail(&self, id: i64) -> Result<(), Error> {
+        // Checked while changing: it may have been discarded (or retried) meanwhile.
+        let account = self
+            .store
+            .run(move |store| {
+                store.durably(|store| {
+                    let entry = store.outgoing(id)?;
+                    let retried = store.set_outgoing_state(
+                        id,
+                        OutboxState::Failed,
+                        OutboxState::Queued,
+                        None,
+                    )?;
+                    Ok(retried.then_some(entry.account))
+                })
+            })
+            .await;
+        match account {
+            Ok(Some(account)) => self.replay_soon(&account).await,
+            Ok(None) | Err(Error::Store(hermod_store::Error::UnknownOutgoing(_))) => {
+                Err(Error::UnknownFailedMail(id))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Drops refused mail for good (after the user edited and sent it again, or gave up).
+    pub async fn discard_failed_mail(&self, id: i64) -> Result<(), Error> {
+        let removed = self
+            .store
+            .run(move |store| store.durably(|store| store.remove_outgoing(id, OutboxState::Failed)))
+            .await?;
+        if removed {
+            Ok(())
+        } else {
+            Err(Error::UnknownFailedMail(id))
+        }
+    }
+
+    /// The account, bytes and envelope of the refused mail `id`.
+    pub(crate) async fn failed(
+        &self,
+        id: i64,
+    ) -> Result<(AccountId, Vec<u8>, OutboxEnvelope), Error> {
+        let found = self
+            .store
+            .run(move |store| {
+                let entry = store.outgoing(id)?;
+                let raw = store.outgoing_raw(id)?;
+                Ok((entry, raw))
+            })
+            .await;
+        let (entry, raw) = match found {
+            Ok(found) => found,
+            Err(Error::Store(hermod_store::Error::UnknownOutgoing(_))) => {
+                return Err(Error::UnknownFailedMail(id));
+            }
+            Err(error) => return Err(error),
+        };
+        if entry.state != OutboxState::Failed {
+            return Err(Error::UnknownFailedMail(id));
+        }
+        let envelope = serde_json::from_str(&entry.envelope)?;
+        Ok((entry.account, raw, envelope))
+    }
+
+    /// Whether the message a sent mail answers or forwards is local mail; false if it is gone
+    /// (it is not marked then).
+    async fn is_local_original(&self, message: MessageId) -> Result<bool, Error> {
+        match self.is_local(message).await {
+            Err(Error::Store(hermod_store::Error::UnknownMessage(_))) => Ok(false),
+            other => other,
+        }
+    }
+}
+
+/// `composed` as queued mail, after checking its addresses: one the SMTP server could never
+/// take is refused here, before it is queued.
+pub(crate) fn outgoing_mail(
+    composed: hermod_mime::ComposedMessage,
+    skip_sent_copy: bool,
+) -> Result<OutgoingMail, Error> {
+    hermod_smtp::envelope(&composed.envelope_from, &composed.recipients)
+        .map_err(|error| Error::InvalidAddress(error.to_string()))?;
+    let raw = String::from_utf8(composed.bytes).map_err(|_| not_seven_bit())?;
+    Ok(OutgoingMail {
+        envelope_from: composed.envelope_from,
+        recipients: composed.recipients,
+        raw,
+        skip_sent_copy,
+    })
+}
+
+fn not_seven_bit() -> Error {
+    Error::Smtp {
+        reason: "the composed message is not 7-bit".to_owned(),
+        permanent: true,
+    }
+}
+
+// -- the actor's side --
+
+/// Submits the queued outgoing mail by SMTP, independent of IMAP: each sent message is then
+/// "sent" until its copy is in Sent ([`append_sent_copies`]; a POP3 account keeps it locally).
+/// Stops at the first transient failure; a message the SMTP server refuses for good is parked
+/// as failed mail and reported, never dropped.
+pub(crate) async fn send_outbox<C: Connector>(context: &ActorContext<C>) -> Result<(), Error> {
+    let result = send_queued_mail(context).await;
+    if context.account.pop3().is_some() {
+        // A POP3 account keeps its Sent mail here; there is no server to append to.
+        crate::pop::keep_sent_copies(context).await?;
+    }
+    result
+}
+
+/// Submits the due queued mail, oldest first; stops at the first transient failure.
+async fn send_queued_mail<C: Connector>(context: &ActorContext<C>) -> Result<(), Error> {
+    loop {
+        let account = context.account.id.clone();
+        let Some((entry, raw)) = context
+            .store
+            .run(move |store| {
+                let Some(entry) = store.due_outgoing(&account, now_millis())? else {
+                    return Ok(None);
+                };
+                let raw = store.outgoing_raw(entry.id);
+                Ok(Some((entry, raw)))
+            })
+            .await?
+        else {
+            return Ok(());
+        };
+        let id = entry.id;
+        let result = match raw {
+            Ok(raw) => send(context, entry, raw).await,
+            Err(error) => Err(Error::Store(error)),
+        };
+        match result {
+            Err(error) if error.is_transient() && !is_damaged(&error) => return Err(error),
+            Err(error) => park(context, id, &error).await?,
+            Ok(()) => {}
+        }
+    }
+}
+
+fn is_damaged(error: &Error) -> bool {
+    matches!(error, Error::Store(hermod_store::Error::MissingBlob(_)))
+}
+
+/// Submits one message, then makes it "sent" (or, for a copy not kept in Sent, removes it)
+/// and marks its original, in one durable transaction. Only the actor's own task sends, one
+/// mail at a time.
+async fn send<C: Connector>(
+    context: &ActorContext<C>,
+    entry: OutgoingEntry,
+    raw: Vec<u8>,
+) -> Result<(), Error> {
+    let envelope: OutboxEnvelope = serde_json::from_str(&entry.envelope)?;
+    let mail = OutgoingMail {
+        envelope_from: envelope.envelope_from,
+        recipients: envelope.recipients,
+        raw: String::from_utf8(raw).map_err(|_| not_seven_bit())?,
+        skip_sent_copy: envelope.skip_sent_copy,
+    };
+    context.connector.send_mail(&context.account, &mail).await?;
+    let (id, original) = (entry.id, envelope.original);
+    context
+        .store
+        .try_run(move |store| {
+            store.durably(|store| {
+                if mail.skip_sent_copy {
+                    store.remove_outgoing(id, OutboxState::Queued)?;
+                } else {
+                    store.set_outgoing_state(id, OutboxState::Queued, OutboxState::Sent, None)?;
+                }
+                original.map_or(Ok(()), |original| original.apply(store))
+            })
+        })
+        .await?;
+    context.emit(EngineEvent::MessageSent {
+        account: context.account.id.to_string(),
+    });
+    Ok(())
+}
+
+/// Parks refused mail as failed (durably) and reports it.
+async fn park<C: Connector>(
+    context: &ActorContext<C>,
+    id: i64,
+    error: &Error,
+) -> Result<(), Error> {
+    let reason = error.to_string();
+    let stored = reason.clone();
+    context
+        .store
+        .run(move |store| {
+            store.durably(|store| {
+                store.set_outgoing_state(
+                    id,
+                    OutboxState::Queued,
+                    OutboxState::Failed,
+                    Some(&stored),
+                )
+            })
+        })
+        .await?;
+    context.emit(EngineEvent::SendFailed {
+        account: context.account.id.to_string(),
+        error: reason,
+    });
+    Ok(())
+}
+
+/// Appends the sent bytes unchanged to the Sent mailbox, marked `\Seen` (the next sync of Sent
+/// downloads them), then forgets the mail. A copy the server refuses (or no Sent mailbox) is
+/// reported and forgotten: the mail itself went out.
+pub(crate) async fn append_sent_copies<C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+) -> Result<(), Error> {
+    let account = context.account.id.clone();
+    let sent = context
+        .store
+        .run(move |store| store.outgoing_in_state(Some(&account), OutboxState::Sent))
+        .await?;
+    for entry in sent {
+        let id = entry.id;
+        match append_sent_copy(session, context, id).await {
+            Err(error) if error.is_transient() => return Err(error),
+            Err(error) => report(context, &error),
+            Ok(()) => {}
+        }
+        context
+            .store
+            .run(move |store| store.remove_outgoing(id, OutboxState::Sent).map(drop))
+            .await?;
+    }
+    Ok(())
+}
+
+async fn append_sent_copy<C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+    id: i64,
+) -> Result<(), Error> {
+    let account = context.account.id.clone();
+    let (sent, raw) = context
+        .store
+        .try_run(move |store| {
+            let sent = sent_mailbox(store, &account)?;
+            Ok((sent, store.outgoing_raw(id)?))
+        })
+        .await?;
+    let seen = ["\\Seen".to_owned()];
+    session.append(&sent.name, &seen, &raw).await?;
+    Ok(())
+}
+
+/// The account's Sent mailbox (special use, else by name).
+pub(crate) fn sent_mailbox(
+    store: &Store,
+    account: &AccountId,
+) -> Result<hermod_store::StoredMailbox, Error> {
+    MailboxRole::Sent
+        .find(store, account)?
+        .ok_or_else(|| Error::NoSentMailbox(account.to_string()))
+}
+
+/// When the account's next held outgoing mail or queued change becomes due, if any is held.
+pub(crate) fn next_wakeup(store: &Store, account: &AccountId) -> Result<Option<i64>, Error> {
+    let now = now_millis();
+    let outbox = store.outbox_wakeup(account, now)?;
+    let queue = store
+        .next_operation(account)?
+        .map(|head| head.not_before)
+        .filter(|due| *due > now);
+    Ok(match (outbox, queue) {
+        (Some(outbox), Some(queue)) => Some(outbox.min(queue)),
+        (outbox, queue) => outbox.or(queue),
+    })
+}

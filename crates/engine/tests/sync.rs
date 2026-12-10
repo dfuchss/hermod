@@ -61,7 +61,7 @@ fn open_engine_with(
 
 async fn subjects(engine: &Engine<FakeConnector>, mailbox: &str) -> Vec<String> {
     engine
-        .messages(&account_id(), mailbox, 0, 100)
+        .messages_named(&account_id(), mailbox, 0, 100)
         .await
         .expect("list messages")
         .into_iter()
@@ -178,7 +178,7 @@ async fn flag_changes_reach_the_store() {
         assert_eq!(counts.flag_changes, 1, "{capabilities:?}");
         assert_eq!(counts.new_messages, 0, "{capabilities:?}");
         let messages = engine
-            .messages(&account_id(), "INBOX", 0, 10)
+            .messages_named(&account_id(), "INBOX", 0, 10)
             .await
             .unwrap();
         assert_eq!(
@@ -334,6 +334,7 @@ async fn watching_syncs_inbox_when_idle_reports_new_mail() {
         poll_interval: Duration::from_hours(1),
         idle_timeout: Duration::from_secs(1),
         reconnect_delay: Duration::from_millis(10),
+        ..EngineSettings::default()
     };
     let engine = open_engine_with(&server, data_dir.path(), settings);
     let mut events = engine.subscribe();

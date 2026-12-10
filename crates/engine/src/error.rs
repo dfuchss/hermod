@@ -63,6 +63,10 @@ pub enum Error {
          is now; repeat the change once it shows up there"
     )]
     MovedOutOfReach(String),
+    #[error("account {0} has no Drafts mailbox to keep drafts in")]
+    NoDraftsMailbox(String),
+    #[error("too late to undo: the change is already on its way to the server")]
+    TooLateToUndo,
     #[error("no failed outgoing message {0}")]
     UnknownFailedMail(i64),
     #[error("{0:?} is not a flag Hermod can set")]

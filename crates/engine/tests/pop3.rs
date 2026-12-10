@@ -67,7 +67,7 @@ fn open(server: &FakeServer, directory: &Path, config: AccountConfig) -> Engine<
 
 async fn subjects(engine: &Engine<FakeConnector>, mailbox: &str) -> Vec<String> {
     let mut subjects: Vec<String> = engine
-        .messages(&account_id(), mailbox, 0, 100)
+        .messages_named(&account_id(), mailbox, 0, 100)
         .await
         .expect("list messages")
         .into_iter()
@@ -79,7 +79,7 @@ async fn subjects(engine: &Engine<FakeConnector>, mailbox: &str) -> Vec<String> 
 
 async fn message(engine: &Engine<FakeConnector>, mailbox: &str, subject: &str) -> MessageId {
     let found = engine
-        .messages(&account_id(), mailbox, 0, 100)
+        .messages_named(&account_id(), mailbox, 0, 100)
         .await
         .expect("list messages")
         .into_iter()
@@ -473,7 +473,16 @@ async fn local_changes_stay_local() {
     let flagged = message(engine, "INBOX", "flag").await;
     engine.set_flag(flagged, "\\Seen", true).await.unwrap();
     let archived = message(engine, "INBOX", "archive").await;
-    engine.move_message(archived, "Archive").await.unwrap();
+    engine
+        .move_message(
+            archived,
+            engine
+                .mailbox_named(&account_id(), "Archive")
+                .await
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     let trashed = message(engine, "INBOX", "trash").await;
     engine.delete_message(trashed).await.unwrap();
     let purged = message(engine, "INBOX", "purge").await;
@@ -504,7 +513,16 @@ async fn deleting_here_deletes_on_the_server_when_asked() {
     setup.sync().await;
     let engine = &setup.engine;
     let archived = message(engine, "INBOX", "archive").await;
-    engine.move_message(archived, "Archive").await.unwrap();
+    engine
+        .move_message(
+            archived,
+            engine
+                .mailbox_named(&account_id(), "Archive")
+                .await
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     let trashed = message(engine, "INBOX", "trash").await;
     engine.delete_message(trashed).await.unwrap();
     let purged = message(engine, "INBOX", "purge").await;
@@ -581,11 +599,7 @@ async fn a_crash_after_sending_keeps_the_sent_copy_without_sending_again() {
     // The SMTP server took it, then the process died before the copy was kept in Sent.
     let index = rusqlite::Connection::open(setup.directory.path().join("index.sqlite")).unwrap();
     let changed = index
-        .execute(
-            "UPDATE op_queue SET kind = 'append-to-sent',
-                 payload = json_set(payload, '$.kind', 'append-to-sent')",
-            [],
-        )
+        .execute("UPDATE outbox SET state = 'sent'", [])
         .unwrap();
     assert_eq!(changed, 1);
     setup.server.set_offline(false);
@@ -650,7 +664,8 @@ async fn replies_across_imap_and_pop3_accounts_mark_the_original_in_its_own_acco
     engine.sync(&account_id()).await.unwrap();
     engine.sync(&work).await.unwrap();
     let pop_original = message(&engine, "INBOX", "pop").await;
-    let imap_original = MessageId(engine.messages(&work, "INBOX", 0, 10).await.unwrap()[0].id);
+    let imap_original =
+        MessageId(engine.messages_named(&work, "INBOX", 0, 10).await.unwrap()[0].id);
 
     reply(&engine, &work, pop_original).await;
     reply(&engine, &account_id(), imap_original).await;

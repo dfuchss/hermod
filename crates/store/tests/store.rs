@@ -185,7 +185,9 @@ fn schema_is_created_fresh_and_kept_on_reopen() {
         "mailboxes",
         "messages",
         "message_search",
-        "op_queue",
+        "operations",
+        "outbox",
+        "drafts",
     ] {
         let count: i64 = connection
             .query_row(
@@ -505,9 +507,17 @@ fn ids_are_never_reused() {
     assert!(second.0 > first.0);
 
     let account = AccountId::new("private").unwrap();
-    let queued = store.enqueue_operation(&account, "flags", "{}").unwrap();
+    let flags = hermod_store::NewOperation {
+        kind: "flags",
+        target: None,
+        payload: "{}",
+        not_before: 0,
+    };
+    let batch = store.new_batch().unwrap();
+    let queued = store.enqueue_operation(&account, batch, &flags).unwrap();
     store.remove_operation(queued).unwrap();
-    assert!(store.enqueue_operation(&account, "flags", "{}").unwrap() > queued);
+    assert!(store.enqueue_operation(&account, batch, &flags).unwrap() > queued);
+    assert!(store.new_batch().unwrap() > batch);
 }
 
 #[test]

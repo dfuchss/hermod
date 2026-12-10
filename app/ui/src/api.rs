@@ -56,22 +56,19 @@ pub(crate) async fn list_mailboxes(account: &str) -> Result<Vec<MailboxSummary>,
 }
 
 #[derive(Serialize)]
-struct ListMessagesArguments<'a> {
-    account: &'a str,
-    mailbox: &'a str,
+struct ListMessagesArguments {
+    mailbox: i64,
     offset: usize,
     limit: usize,
 }
 
-/// A page of a mailbox (by its server name), newest first.
+/// A page of a mailbox (by its id), newest first.
 pub(crate) async fn list_messages(
-    account: &str,
-    mailbox: &str,
+    mailbox: i64,
     offset: usize,
     limit: usize,
 ) -> Result<Vec<MessageSummary>, String> {
     let arguments = ListMessagesArguments {
-        account,
         mailbox,
         offset,
         limit,
@@ -152,13 +149,13 @@ pub(crate) async fn set_flag(id: i64, flag: &str, set: bool) -> Result<(), Strin
 }
 
 #[derive(Serialize)]
-struct MoveArguments<'a> {
+struct MoveArguments {
     id: i64,
-    mailbox: &'a str,
+    mailbox: i64,
 }
 
-/// Moves a message to another mailbox (server name) of its account.
-pub(crate) async fn move_message(id: i64, mailbox: &str) -> Result<(), String> {
+/// Moves a message to another mailbox (by its id) of its account.
+pub(crate) async fn move_message(id: i64, mailbox: i64) -> Result<(), String> {
     call("move_message", MoveArguments { id, mailbox }).await
 }
 

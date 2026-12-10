@@ -177,7 +177,7 @@ impl Setup {
     async fn send(&self, draft: Draft, protection: Protection) -> Result<(), Error> {
         let options = SendOptions {
             protection,
-            original: None,
+            ..SendOptions::default()
         };
         self.engine.send(&account_id(), draft, options).await?;
         self.engine.sync(&account_id()).await.expect("sync");
@@ -193,7 +193,7 @@ impl Setup {
         self.server.deliver("INBOX", raw);
         self.engine.sync(&account_id()).await.expect("sync");
         self.engine
-            .messages(&account_id(), "INBOX", 0, 100)
+            .messages_named(&account_id(), "INBOX", 0, 100)
             .await
             .expect("list")
             .into_iter()
@@ -217,7 +217,7 @@ impl Setup {
 
     async fn sent_folder_count(&self) -> usize {
         self.engine
-            .messages(&account_id(), "Sent", 0, 100)
+            .messages_named(&account_id(), "Sent", 0, 100)
             .await
             .expect("Sent")
             .len()

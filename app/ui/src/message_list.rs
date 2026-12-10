@@ -95,7 +95,7 @@ impl PaginatedTableDataProvider<MessageRow, usize> for MessagePages {
         let summaries = match self.source.get_untracked() {
             None => Vec::new(),
             Some(ListSource::Mailbox(mailbox)) => {
-                api::list_messages(&mailbox.account, &mailbox.name, offset, PAGE_ROWS).await?
+                api::list_messages(mailbox.id, offset, PAGE_ROWS).await?
             }
             Some(ListSource::Search(query)) => api::search(&query, offset, PAGE_ROWS).await?,
         };

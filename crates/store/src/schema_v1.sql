@@ -18,7 +18,7 @@ CREATE TABLE mailboxes (
     UNIQUE (account_id, name)
 ) STRICT;
 
--- AUTOINCREMENT here and in op_queue: an id is never reused, so a stale action of the UI
+-- AUTOINCREMENT here and in operations: an id is never reused, so a stale action of the UI
 -- (or a queued change) cannot hit another message after the newest one was deleted.
 CREATE TABLE messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -66,15 +66,76 @@ CREATE TRIGGER messages_leave_search AFTER DELETE ON messages BEGIN
     DELETE FROM message_search WHERE rowid = old.id;
 END;
 
--- Local changes (flags, moves, deletes, outgoing mail) to replay on the server, oldest first.
-CREATE TABLE op_queue (
+-- Ids of batches: the operations (or outgoing copies) of one user action share one, so the
+-- replay sends them as one command (a UID set) and an undo takes them back together. Rows are
+-- deleted at once; AUTOINCREMENT keeps the ids growing.
+CREATE TABLE batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT
+) STRICT;
+
+-- Local changes to replay on the server, per account strictly in id order (the head waits
+-- while it is held). Kind and payload belong to the engine; mailboxes in payloads are
+-- mailbox ids, so a renamed mailbox does not break them.
+CREATE TABLE operations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    batch INTEGER NOT NULL,
     kind TEXT NOT NULL,
+    -- What the change is about, e.g. `message:42` or `draft:7`: to merge, coalesce or drop
+    -- the changes of one object. NULL: nothing to merge with.
+    target TEXT,
     payload TEXT NOT NULL CHECK (json_valid(payload)),
-    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
-    attempts INTEGER NOT NULL DEFAULT 0
+    -- Unix milliseconds before which it is not replayed (the undo window); 0: at once.
+    not_before INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch())
 ) STRICT;
+
+-- The next operation of an account, and the rest of its batch.
+CREATE INDEX operations_next ON operations (account_id, id);
+CREATE INDEX operations_by_batch ON operations (batch, kind, id);
+CREATE INDEX operations_by_target ON operations (target, id) WHERE target IS NOT NULL;
+
+-- Outgoing mail: queued (to submit by SMTP once not_before passed), sent (its copy for Sent is
+-- still due) or failed (refused for good: parked until the user retries or discards it). The
+-- bytes are a blob written durably, and every change here is committed durably: mail may exist
+-- nowhere else. The copies of one message (S/MIME Bcc) share batch and Message-ID.
+CREATE TABLE outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    batch INTEGER NOT NULL,
+    blob_hash TEXT NOT NULL,
+    -- SMTP envelope and what follows the sending, as the engine wrote it.
+    envelope TEXT NOT NULL CHECK (json_valid(envelope)),
+    state TEXT NOT NULL CHECK (state IN ('queued', 'sent', 'failed')),
+    -- Why the server refused it (state failed).
+    error TEXT,
+    -- Unix milliseconds before which it is not sent (undo send); 0: at once.
+    not_before INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+
+CREATE INDEX outbox_by_state ON outbox (account_id, state, not_before, id);
+CREATE INDEX outbox_by_batch ON outbox (batch);
+
+-- Drafts being written: the latest saved state (composed bytes in a durable blob plus the
+-- engine's fields that are not in them, such as Bcc), and where its copy on the server is.
+CREATE TABLE drafts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    blob_hash TEXT NOT NULL,
+    fields TEXT NOT NULL CHECK (json_valid(fields)),
+    -- Grows with every save; the server copy is current when server_revision equals it.
+    revision INTEGER NOT NULL,
+    -- The copy APPENDed to the Drafts mailbox (UIDPLUS told the UID); NULL: none known.
+    server_mailbox_id INTEGER REFERENCES mailboxes (id) ON DELETE SET NULL,
+    server_uid INTEGER,
+    -- The mailbox's UIDVALIDITY when the copy was made: the UID is void once it changes.
+    server_uid_validity INTEGER,
+    server_revision INTEGER,
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+
+CREATE INDEX drafts_by_account ON drafts (account_id);
 
 -- The key (OpenPGP) or certificate (S/MIME) used for a recipient address, per protection
 -- scheme (pinned when first used, confirmed by the user, or for S/MIME when a signature by it

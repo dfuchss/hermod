@@ -14,6 +14,7 @@ mod calendar;
 mod contacts;
 mod local;
 mod migrations;
+mod outbox;
 mod pins;
 mod queue;
 mod search;
@@ -27,8 +28,11 @@ pub use contacts::{
 };
 use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
 pub use local::{PopOrigin, PopRecord};
-pub use queue::QueuedOperation;
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+pub use outbox::{
+    DurableBlob, NewOutgoing, OutboxState, OutgoingEntry, ServerCopy, StoredDraft, TakenOutgoing,
+};
+pub use queue::{Batch, NewOperation, QueuedOperation};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -61,6 +65,10 @@ pub enum Error {
     UnknownUid { mailbox: MailboxId, uid: Uid },
     #[error("no queued change {0}")]
     UnknownOperation(i64),
+    #[error("no outgoing message {0}")]
+    UnknownOutgoing(i64),
+    #[error("no draft {0}")]
+    UnknownDraft(i64),
     #[error("unknown address book {0:?}")]
     UnknownAddressBook(hermod_core::contacts::AddressBookId),
     #[error("unknown contact {0:?}")]
@@ -260,6 +268,19 @@ impl Store {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(mailboxes)
+    }
+
+    /// The stored mailbox `id` (without its counts), None if there is none.
+    pub fn mailbox(&self, id: MailboxId) -> Result<Option<(AccountId, String)>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT account_id, name FROM mailboxes WHERE id = ?1",
+                [id.0],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .and_then(|(account, name)| Some((AccountId::new(account).ok()?, name))))
     }
 
     /// Records the RFC 6154 special use of a mailbox (`\\Trash`, `\\Sent`, ...).
@@ -663,12 +684,13 @@ impl Store {
         Ok(ids)
     }
 
-    /// Deletes blobs no message references any more; returns how many. Must not run while
-    /// another store instance on the same directory inserts messages.
+    /// Deletes blobs no message, outgoing mail or draft references any more; returns how many.
+    /// Must not run while another store instance on the same directory inserts messages.
     pub fn gc_blobs(&self) -> Result<usize, Error> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT DISTINCT blob_hash FROM messages")?;
+        let mut statement = self.connection.prepare(
+            "SELECT blob_hash FROM messages UNION SELECT blob_hash FROM outbox
+             UNION SELECT blob_hash FROM drafts",
+        )?;
         let referenced = statement
             .query_map([], |row| row.get(0))?
             .collect::<Result<HashSet<String>, _>>()?;
@@ -678,7 +700,7 @@ impl Store {
 
 /// Inserts the row and its search entry unless the UID is already stored; returns the row id.
 pub(crate) fn insert_message_row(
-    transaction: &Transaction<'_>,
+    transaction: &Connection,
     mailbox: MailboxId,
     message: &NewMessage<'_>,
     blob_hash: &str,

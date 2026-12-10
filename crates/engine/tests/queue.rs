@@ -1,0 +1,457 @@
+//! The op queue, outbox and drafts against the fake server: bulk changes in one command, the
+//! undo window, rename-safe mailbox references, crash durability and draft coalescing.
+
+use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakeConnector, FakeServer, PLAIN_UIDPLUS};
+use hermod_engine::{
+    AccountConfig, AccountId, ConnectionSecurity, Engine, EngineSettings, Error, ImapServer,
+    Incoming, MessageId, SendOptions, Sender, SmtpServer,
+};
+use hermod_imap::{SpecialUse, Uid};
+use hermod_mime::{Draft, Mailbox};
+use std::path::Path;
+use std::time::Duration;
+use tempfile::TempDir;
+
+fn account_id() -> AccountId {
+    AccountId::new("work").expect("valid account id")
+}
+
+fn account() -> AccountConfig {
+    AccountConfig {
+        id: account_id(),
+        incoming: Incoming::Imap(ImapServer {
+            host: "imap.example.org".to_owned(),
+            port: 993,
+            security: ConnectionSecurity::Tls,
+            username: "me@example.org".to_owned(),
+        }),
+        openpgp: hermod_engine::OpenPgpSettings::default(),
+        smime: hermod_engine::SmimeSettings::default(),
+        smtp: Some(SmtpServer {
+            host: "smtp.example.org".to_owned(),
+            port: 587,
+            security: ConnectionSecurity::StartTls,
+            username: "me@example.org".to_owned(),
+        }),
+        sender: Some(Sender {
+            name: Some("Me".to_owned()),
+            email: "me@example.org".to_owned(),
+        }),
+    }
+}
+
+fn mail(subject: &str) -> Vec<u8> {
+    format!(
+        "From: Alice <alice@example.org>\r\nTo: me@example.org\r\nSubject: {subject}\r\n\
+         Message-ID: <{subject}@example.org>\r\n\r\nabout {subject}\r\n"
+    )
+    .into_bytes()
+}
+
+fn draft(subject: &str) -> Draft {
+    Draft {
+        to: vec![Mailbox {
+            name: None,
+            email: "bob@example.org".to_owned(),
+        }],
+        subject: subject.to_owned(),
+        body_markdown: "Hello".to_owned(),
+        ..Draft::default()
+    }
+}
+
+fn open(directory: &Path, server: &FakeServer, settings: EngineSettings) -> Engine<FakeConnector> {
+    Engine::open(
+        directory,
+        vec![account()],
+        FakeConnector(server.clone()),
+        settings,
+    )
+    .expect("open engine")
+}
+
+struct Setup {
+    directory: TempDir,
+    server: FakeServer,
+    engine: Engine<FakeConnector>,
+}
+
+impl Setup {
+    async fn new(capabilities: &[&str], subjects: &[&str], undo_window: Duration) -> Self {
+        let directory = TempDir::new().expect("temp dir");
+        let server = FakeServer::new(capabilities);
+        server.add_mailbox("Archive");
+        server.add_special_mailbox("Sent", SpecialUse::Sent);
+        server.add_special_mailbox("Drafts", SpecialUse::Drafts);
+        for subject in subjects {
+            server.deliver("INBOX", &mail(subject));
+        }
+        let settings = EngineSettings {
+            undo_window,
+            ..EngineSettings::default()
+        };
+        let engine = open(directory.path(), &server, settings);
+        engine.sync(&account_id()).await.expect("first sync");
+        Self {
+            directory,
+            server,
+            engine,
+        }
+    }
+
+    async fn listed(&self, mailbox: &str) -> Vec<String> {
+        let mut subjects: Vec<String> = self
+            .engine
+            .messages_named(&account_id(), mailbox, 0, 100)
+            .await
+            .expect("list messages")
+            .into_iter()
+            .filter_map(|message| message.subject)
+            .collect();
+        subjects.sort();
+        subjects
+    }
+
+    async fn inbox(&self) -> Vec<MessageId> {
+        self.engine
+            .messages_named(&account_id(), "INBOX", 0, 100)
+            .await
+            .expect("list messages")
+            .into_iter()
+            .map(|message| MessageId(message.id))
+            .collect()
+    }
+
+    async fn pending(&self) -> usize {
+        self.engine
+            .pending_operations(&account_id())
+            .await
+            .expect("pending operations")
+    }
+
+    async fn sync(&self) {
+        self.engine.sync(&account_id()).await.expect("sync");
+    }
+
+    fn server_subjects(&self, mailbox: &str) -> Vec<String> {
+        let mut subjects: Vec<String> = self
+            .server
+            .uids(mailbox)
+            .into_iter()
+            .filter_map(|uid| self.server.raw(mailbox, uid))
+            .map(|raw| {
+                let text = String::from_utf8_lossy(&raw).into_owned();
+                text.lines()
+                    .find_map(|line| line.strip_prefix("Subject: ").map(str::to_owned))
+                    .unwrap_or_default()
+            })
+            .collect();
+        subjects.sort();
+        subjects
+    }
+}
+
+#[tokio::test]
+async fn a_bulk_move_is_one_command_and_a_bulk_flag_change_one_store() {
+    let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &["a", "b", "c"], Duration::ZERO).await;
+    let messages = setup.inbox().await;
+    setup.server.set_offline(true);
+    setup
+        .engine
+        .set_flags(&messages, "\\Flagged", true)
+        .await
+        .unwrap();
+    let archive = setup
+        .engine
+        .mailbox_named(&account_id(), "Archive")
+        .await
+        .unwrap();
+    setup
+        .engine
+        .move_messages(&messages, archive)
+        .await
+        .unwrap();
+    let (stores, transfers) = (
+        setup.server.store_commands(),
+        setup.server.transfer_commands(),
+    );
+
+    setup.server.set_offline(false);
+    setup.sync().await;
+
+    assert_eq!(setup.server.store_commands() - stores, 1);
+    assert_eq!(setup.server.transfer_commands() - transfers, 1);
+    assert_eq!(setup.server.uids("INBOX"), []);
+    assert_eq!(setup.server_subjects("Archive"), ["a", "b", "c"]);
+    for uid in setup.server.uids("Archive") {
+        assert_eq!(
+            setup.server.flags("Archive", uid),
+            Some(vec!["\\Flagged".to_owned()])
+        );
+    }
+    assert_eq!(setup.listed("Archive").await, ["a", "b", "c"]);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn changes_replay_in_the_order_they_were_made() {
+    let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &["a"], Duration::ZERO).await;
+    let message = setup.inbox().await[0];
+    let archive = setup
+        .engine
+        .mailbox_named(&account_id(), "Archive")
+        .await
+        .unwrap();
+    setup.server.set_offline(true);
+    // Flagged in INBOX, moved, then unflagged in Archive: the server ends unflagged.
+    setup
+        .engine
+        .set_flag(message, "\\Flagged", true)
+        .await
+        .unwrap();
+    setup.engine.move_message(message, archive).await.unwrap();
+    setup
+        .engine
+        .set_flag(message, "\\Flagged", false)
+        .await
+        .unwrap();
+
+    setup.server.set_offline(false);
+    setup.sync().await;
+
+    assert_eq!(setup.server.uids("Archive"), [Uid(1)]);
+    assert_eq!(setup.server.flags("Archive", Uid(1)), Some(Vec::new()));
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_held_move_can_be_undone_until_it_is_due() {
+    let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &["a", "b"], Duration::from_hours(1)).await;
+    let messages = setup.inbox().await;
+    let archive = setup
+        .engine
+        .mailbox_named(&account_id(), "Archive")
+        .await
+        .unwrap();
+
+    let action = setup
+        .engine
+        .move_messages(&messages, archive)
+        .await
+        .unwrap();
+    assert_eq!(setup.listed("Archive").await, ["a", "b"]);
+    setup.sync().await;
+    assert_eq!(setup.server.uids("Archive"), [], "held, not replayed");
+
+    setup.engine.undo(action).await.unwrap();
+    assert_eq!(setup.listed("INBOX").await, ["a", "b"]);
+    assert_eq!(setup.listed("Archive").await, Vec::<String>::new());
+    assert_eq!(setup.pending().await, 0);
+    assert!(matches!(
+        setup.engine.undo(action).await,
+        Err(Error::TooLateToUndo)
+    ));
+    setup.sync().await;
+    assert_eq!(setup.server.uids("INBOX").len(), 2);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_held_move_is_replayed_when_its_hold_ends() {
+    let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &["a"], Duration::from_millis(200)).await;
+    let message = setup.inbox().await[0];
+    let archive = setup
+        .engine
+        .mailbox_named(&account_id(), "Archive")
+        .await
+        .unwrap();
+    setup.engine.move_message(message, archive).await.unwrap();
+    // The actor wakes up when the hold ends, without a sync.
+    for _ in 0..100 {
+        if setup.server.uids("Archive").len() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(setup.server.uids("Archive"), [Uid(1)]);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn held_mail_is_not_sent_and_undo_send_returns_the_draft() {
+    let setup = Setup::new(PLAIN_UIDPLUS, &[], Duration::from_hours(1)).await;
+    let action = setup
+        .engine
+        .send(&account_id(), draft("held"), SendOptions::default())
+        .await
+        .unwrap();
+    setup.sync().await;
+    assert_eq!(setup.server.sent_mail().len(), 0);
+    assert_eq!(setup.pending().await, 1);
+
+    let undone = setup.engine.undo_send(action).await.unwrap();
+    assert_eq!(undone.draft.subject, "held");
+    assert_eq!(undone.draft.to[0].email, "bob@example.org");
+    assert_eq!(setup.pending().await, 0);
+    assert!(matches!(
+        setup.engine.undo_send(action).await,
+        Err(Error::TooLateToUndo)
+    ));
+    setup.sync().await;
+    assert_eq!(setup.server.sent_mail().len(), 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_queued_move_follows_its_destination_through_a_rename() {
+    let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &["a"], Duration::ZERO).await;
+    let message = setup.inbox().await[0];
+    let archive = setup
+        .engine
+        .mailbox_named(&account_id(), "Archive")
+        .await
+        .unwrap();
+    setup.server.set_offline(true);
+    setup.engine.move_message(message, archive).await.unwrap();
+
+    // Renamed elsewhere, and the stored mailbox row learned the new name.
+    setup.server.delete_mailbox("Archive");
+    setup.server.add_mailbox("Old mail");
+    let index = rusqlite::Connection::open(setup.directory.path().join("index.sqlite")).unwrap();
+    let renamed = index
+        .execute(
+            "UPDATE mailboxes SET name = 'Old mail' WHERE id = ?1",
+            [archive.0],
+        )
+        .unwrap();
+    assert_eq!(renamed, 1);
+    drop(index);
+
+    setup.server.set_offline(false);
+    setup.sync().await;
+    assert_eq!(setup.server_subjects("Old mail"), ["a"]);
+    assert_eq!(setup.server.uids("INBOX"), []);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn queued_mail_survives_a_restart_and_is_sent_once() {
+    let setup = Setup::new(PLAIN_UIDPLUS, &[], Duration::ZERO).await;
+    setup.server.set_offline(true);
+    setup
+        .engine
+        .send(&account_id(), draft("durable"), SendOptions::default())
+        .await
+        .unwrap();
+    setup.engine.shutdown().await;
+    drop(setup.engine);
+
+    setup.server.set_offline(false);
+    let engine = open(
+        setup.directory.path(),
+        &setup.server,
+        EngineSettings::default(),
+    );
+    engine.sync(&account_id()).await.unwrap();
+    engine.sync(&account_id()).await.unwrap();
+    assert_eq!(setup.server.sent_mail().len(), 1);
+    assert_eq!(setup.server.uids("Sent").len(), 1);
+    assert_eq!(engine.pending_operations(&account_id()).await.unwrap(), 0);
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn mail_sent_before_a_restart_gets_its_sent_copy_without_being_sent_again() {
+    let setup = Setup::new(PLAIN_UIDPLUS, &[], Duration::ZERO).await;
+    // SMTP takes it; the Sent copy waits for IMAP.
+    setup.server.set_imap_offline(true);
+    setup
+        .engine
+        .send(&account_id(), draft("half way"), SendOptions::default())
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        if !setup.server.sent_mail().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(setup.server.sent_mail().len(), 1);
+    setup.engine.shutdown().await;
+    drop(setup.engine);
+
+    setup.server.set_imap_offline(false);
+    let engine = open(
+        setup.directory.path(),
+        &setup.server,
+        EngineSettings::default(),
+    );
+    engine.sync(&account_id()).await.unwrap();
+    engine.sync(&account_id()).await.unwrap();
+    assert_eq!(setup.server.sent_mail().len(), 1, "not sent again");
+    assert_eq!(setup.server.uids("Sent").len(), 1);
+    assert_eq!(engine.pending_operations(&account_id()).await.unwrap(), 0);
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn draft_saves_coalesce_into_one_server_copy() {
+    let setup = Setup::new(PLAIN_UIDPLUS, &[], Duration::ZERO).await;
+    setup.server.set_offline(true);
+    let id = setup
+        .engine
+        .save_draft(&account_id(), None, draft("v1"), SendOptions::default())
+        .await
+        .unwrap();
+    for version in ["v2", "v3"] {
+        let saved = setup
+            .engine
+            .save_draft(
+                &account_id(),
+                Some(id),
+                draft(version),
+                SendOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(saved, id);
+    }
+    assert_eq!(setup.pending().await, 1, "one save waits, not three");
+
+    setup.server.set_offline(false);
+    setup.sync().await;
+    assert_eq!(setup.server_subjects("Drafts"), ["v3"]);
+
+    // Saved again online: the new copy replaces the old one.
+    setup
+        .engine
+        .save_draft(&account_id(), Some(id), draft("v4"), SendOptions::default())
+        .await
+        .unwrap();
+    setup.sync().await;
+    setup.sync().await;
+    assert_eq!(setup.server_subjects("Drafts"), ["v4"]);
+    assert_eq!(setup.engine.draft(id).await.unwrap().draft.subject, "v4");
+
+    // Sending it removes the draft, here and on the server.
+    let options = SendOptions {
+        draft: Some(id),
+        ..SendOptions::default()
+    };
+    setup
+        .engine
+        .send(&account_id(), draft("v4"), options)
+        .await
+        .unwrap();
+    setup.sync().await;
+    setup.sync().await;
+    assert_eq!(setup.server_subjects("Drafts"), Vec::<String>::new());
+    assert_eq!(setup.engine.drafts(&account_id()).await.unwrap().len(), 0);
+    assert_eq!(setup.server.sent_mail().len(), 1);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}

@@ -357,7 +357,6 @@ impl<C: Connector> Engine<C> {
             &found.account,
             composed,
             Some((found.message, ReplyKind::Reply)),
-            None,
         )
         .await
     }

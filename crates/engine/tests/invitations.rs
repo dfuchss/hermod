@@ -137,7 +137,7 @@ impl Setup {
         self.sync().await;
         let messages = self
             .engine
-            .messages(&work(), "INBOX", 0, 100)
+            .messages_named(&work(), "INBOX", 0, 100)
             .await
             .expect("messages");
         messages

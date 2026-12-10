@@ -403,3 +403,49 @@ fn plain_text_attachments_stay_unencoded() {
     let signed = write(body_part(&draft));
     assert!(!text(&signed).contains("base64"), "{}", text(&signed));
 }
+
+/// A draft is kept even without recipients, with its Bcc and the Message-ID it keeps across
+/// saves, and reads back as the same draft.
+#[test]
+fn drafts_need_no_recipients_and_read_back() {
+    let unfinished = Draft {
+        to: Vec::new(),
+        ..draft()
+    };
+    let raw = hermod_mime::compose_draft(&unfinished, "d1@example.org").unwrap();
+    assert_transport_safe(&raw);
+    assert!(
+        text(&raw).contains("Message-ID: <d1@example.org>"),
+        "{}",
+        text(&raw)
+    );
+    assert_eq!(
+        hermod_mime::draft_of_sent(&raw, &[]),
+        Draft {
+            from: None,
+            ..unfinished
+        }
+    );
+
+    let with_bcc = Draft {
+        bcc: vec![mailbox(None, "carol@example.org")],
+        ..draft()
+    };
+    let raw = hermod_mime::compose_draft(&with_bcc, "d1@example.org").unwrap();
+    assert!(
+        text(&raw).contains("Bcc: <carol@example.org>")
+            || text(&raw).contains("Bcc: carol@example.org"),
+        "{}",
+        text(&raw)
+    );
+    assert!(matches!(
+        hermod_mime::compose_draft(
+            &Draft {
+                from: None,
+                ..draft()
+            },
+            "x@y"
+        ),
+        Err(ComposeError::MissingSender)
+    ));
+}

@@ -203,7 +203,11 @@ async fn move_delete_and_expunge_reach_the_server() {
     engine.sync(&account_id()).await.unwrap();
 
     let archived = MessageId(message(&engine, "INBOX", "Archive me").await.id);
-    engine.move_message(archived, "Archive").await.unwrap();
+    let archive = engine
+        .mailbox_named(&account_id(), "Archive")
+        .await
+        .unwrap();
+    engine.move_message(archived, archive).await.unwrap();
     let deleted = MessageId(message(&engine, "INBOX", "Delete me").await.id);
     engine.delete_message(deleted).await.unwrap();
     engine.sync(&account_id()).await.unwrap();
@@ -277,7 +281,11 @@ async fn mailboxes_with_non_ascii_names_are_shown_decoded_and_addressed_encoded(
     assert_eq!(subjects(&engine, &nested).await, ["Nested"]);
 
     let moved = MessageId(message(&engine, "INBOX", "Move me").await.id);
-    engine.move_message(moved, &overview).await.unwrap();
+    let overview = engine
+        .mailbox_named(&account_id(), &overview)
+        .await
+        .unwrap();
+    engine.move_message(moved, overview).await.unwrap();
     engine.sync(&account_id()).await.unwrap();
     assert_eq!(engine.pending_operations(&account_id()).await.unwrap(), 0);
     assert_eq!(

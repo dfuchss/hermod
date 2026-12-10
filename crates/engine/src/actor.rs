@@ -10,6 +10,8 @@ use crate::config::AccountConfig;
 use crate::connector::Connector;
 use crate::engine::EngineSettings;
 use crate::error::Error;
+use crate::operations::now_millis;
+use crate::outbox;
 use crate::pop;
 use crate::replay;
 use crate::store_handle::StoreHandle;
@@ -105,6 +107,7 @@ pub(crate) fn spawn<C: Connector>(context: ActorContext<C>) -> ActorHandle {
         context,
         session: None,
         watching: false,
+        wake_at: None,
         idle_task: None,
         commands: commands.downgrade(),
     };
@@ -120,6 +123,8 @@ struct AccountActor<C: Connector> {
     session: Option<C::Session>,
     /// Polling on the interval (set by [`Command::Watch`]).
     watching: bool,
+    /// When held changes or outgoing mail become due: the queue is replayed then.
+    wake_at: Option<tokio::time::Instant>,
     /// Set once watching an IMAP account.
     idle_task: Option<JoinHandle<()>>,
     /// Handed to the IDLE task; weak, so the actor ends when the engine drops its handle.
@@ -139,6 +144,10 @@ impl<C: Connector> AccountActor<C> {
                 _ = poll.tick(), if self.watching => {
                     // Failures are reported as events; the next tick retries.
                     let _ = self.sync(false).await;
+                }
+                () = sleep_until(self.wake_at), if self.wake_at.is_some() => {
+                    self.wake_at = None;
+                    self.replay().await;
                 }
             }
         }
@@ -187,6 +196,7 @@ impl<C: Connector> AccountActor<C> {
             account: account.clone(),
         });
         let result = self.sync_mailboxes(inbox_only).await;
+        self.schedule_wakeup().await;
         self.context.emit(match &result {
             Ok(()) => EngineEvent::SyncFinished { account },
             Err(error) => EngineEvent::SyncFailed {
@@ -205,7 +215,7 @@ impl<C: Connector> AccountActor<C> {
     async fn sync_mailboxes(&mut self, inbox_only: bool) -> Result<(), Error> {
         let context = &self.context;
         // A transient SMTP failure leaves the mail queued for the next try; IMAP goes on.
-        let _ = replay::send_outbox(context).await;
+        let _ = outbox::send_outbox(context).await;
         if context.account.pop3().is_some() {
             let synced = pop::poll(context).await?;
             context.announce("INBOX", synced);
@@ -213,6 +223,7 @@ impl<C: Connector> AccountActor<C> {
         }
         let session = ensure_session(&mut self.session, context).await?;
         replay::replay_queue(session, context).await?;
+        outbox::append_sent_copies(session, context).await?;
         let listed = sync::selectable_mailboxes(session).await?;
         let mut storage_shrunk = false;
         if !inbox_only {
@@ -241,16 +252,34 @@ impl<C: Connector> AccountActor<C> {
     /// reported as events, so there is nothing to return.
     async fn replay(&mut self) {
         let context = &self.context;
-        let _ = replay::send_outbox(context).await;
-        if context.account.pop3().is_some() {
-            // Changes of local mail are done already; there is nothing to replay.
-            return;
+        let _ = outbox::send_outbox(context).await;
+        if context.account.pop3().is_none() {
+            let result = match ensure_session(&mut self.session, context).await {
+                Ok(session) => match replay::replay_queue(session, context).await {
+                    Ok(_) => outbox::append_sent_copies(session, context).await,
+                    Err(error) => Err(error),
+                },
+                Err(error) => Err(error),
+            };
+            self.forget_broken_session(&result);
         }
-        let result = match ensure_session(&mut self.session, context).await {
-            Ok(session) => replay::replay_queue(session, context).await,
-            Err(error) => Err(error),
-        };
-        self.forget_broken_session(&result);
+        self.schedule_wakeup().await;
+    }
+
+    /// Wakes up when the next held change or outgoing mail becomes due.
+    async fn schedule_wakeup(&mut self) {
+        let account = self.context.account.id.clone();
+        let due = self
+            .context
+            .store
+            .try_run(move |store| outbox::next_wakeup(store, &account))
+            .await
+            .ok()
+            .flatten();
+        self.wake_at = due.map(|due| {
+            let wait = u64::try_from(due.saturating_sub(now_millis())).unwrap_or(0);
+            tokio::time::Instant::now() + std::time::Duration::from_millis(wait)
+        });
     }
 
     async fn refetch(
@@ -326,5 +355,13 @@ async fn idle_on_inbox<C: Connector>(
                 return Ok(());
             }
         }
+    }
+}
+
+/// Sleeps until `deadline` (never returns without one; the select branch is off then).
+async fn sleep_until(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
     }
 }

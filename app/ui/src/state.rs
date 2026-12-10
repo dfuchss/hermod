@@ -19,8 +19,10 @@ pub(crate) enum ListSource {
 /// The mailbox shown in the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OpenMailbox {
+    /// The stored mailbox, to address it.
+    pub id: i64,
     pub account: String,
-    /// Server name, to address the mailbox.
+    /// Server name, to recognize the mailbox in sync events.
     pub name: String,
     pub message_count: u64,
     /// Bumped when a sync changed the mailbox, so the list loads again.
@@ -30,6 +32,7 @@ pub(crate) struct OpenMailbox {
 impl OpenMailbox {
     pub(crate) fn of(mailbox: &MailboxSummary) -> Self {
         Self {
+            id: mailbox.id,
             account: mailbox.account.clone(),
             name: mailbox.name.clone(),
             message_count: mailbox.message_count,
@@ -368,6 +371,7 @@ mod tests {
 
     fn inbox() -> OpenMailbox {
         OpenMailbox {
+            id: 1,
             account: "work".to_owned(),
             name: "INBOX".to_owned(),
             message_count: 3,

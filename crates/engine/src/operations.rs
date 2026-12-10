@@ -1,9 +1,14 @@
 //! Local changes and the op queue: every change is applied to the store at once (so the UI
 //! shows it), then queued and replayed on the server in order ([`crate::replay`]).
+//!
+//! Operations name mailboxes by [`MailboxId`]; the replay looks the server name up when it
+//! runs, so renaming a mailbox never strands a queued change. The changes of one user action
+//! share a [`Batch`]: the replay sends them as one command where they agree, and an undo takes
+//! them back together while they are held.
 
 use crate::error::Error;
-use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
-use hermod_store::{QueuedOperation, Store, StoredMailbox};
+use hermod_core::{AccountId, MailboxId, MessageId, ModSeq, Uid, UidValidity};
+use hermod_store::{Batch, NewOperation, QueuedOperation, Store, StoredMailbox};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -18,6 +23,18 @@ pub struct OutgoingMail {
     /// recipient (Sent keeps the copy for the visible recipients).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip_sent_copy: bool,
+}
+
+/// What the outbox keeps beside the bytes of outgoing mail (its `envelope` column).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OutboxEnvelope {
+    pub(crate) envelope_from: String,
+    pub(crate) recipients: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) skip_sent_copy: bool,
+    /// Marked once this copy is sent (only one copy of a message carries it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) original: Option<OriginalMark>,
 }
 
 /// The flag a sent reply (`\\Answered`) or forward (`$Forwarded`) sets on its original.
@@ -55,15 +72,19 @@ impl OriginalMark {
 
     /// Sets the flag locally and queues it like a change by the user (only sets it on local
     /// mail of a POP3 account); nothing if the original is gone meanwhile.
-    pub(crate) fn apply(&self, store: &mut Store) -> Result<(), Error> {
+    pub(crate) fn apply(&self, store: &Store) -> Result<(), Error> {
         let result = if self.local {
             crate::pop::set_flag(store, self.message, &self.flag, true)
         } else {
-            change_flag(store, self.message, &self.flag, true).map(drop)
+            store
+                .new_batch()
+                .map_err(Error::from)
+                .and_then(|batch| change_flag(store, self.message, &self.flag, true, batch))
+                .map(drop)
         };
         match result {
             Err(Error::Store(hermod_store::Error::UnknownMessage(_))) => Ok(()),
-            other => other.map(drop),
+            other => other,
         }
     }
 }
@@ -73,8 +94,8 @@ impl OriginalMark {
 pub(crate) struct MessageTarget {
     /// The stored row, to update locally.
     pub(crate) message: MessageId,
-    /// Server name of the mailbox and UID, to address it on the server.
-    pub(crate) mailbox: String,
+    /// The mailbox and UID, to address it on the server.
+    pub(crate) mailbox: MailboxId,
     pub(crate) uid: Uid,
     /// The UIDs are void if the server changed this meanwhile.
     pub(crate) uid_validity: Option<UidValidity>,
@@ -93,65 +114,59 @@ pub(crate) enum Operation {
     },
     Move {
         target: MessageTarget,
-        destination: String,
+        destination: MailboxId,
     },
     /// A move by COPY whose copy is done (`new_uid` with UIDPLUS): deleting the original is
     /// left, so a retry never copies twice.
     CopiedMove {
         target: MessageTarget,
-        destination: String,
+        destination: MailboxId,
         new_uid: Option<Uid>,
     },
     /// Delete without a Trash mailbox: `\Deleted`, then expunge.
-    Delete {
-        target: MessageTarget,
-    },
-    /// Submit by SMTP; becomes [`Operation::AppendToSent`] once the server accepted it, and
-    /// then marks the message it answers or forwards.
-    Send {
-        mail: OutgoingMail,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        original: Option<OriginalMark>,
-    },
-    AppendToSent {
-        mail: OutgoingMail,
-    },
-    /// Refused for good by the SMTP server: parked (never dropped) until the user retries
-    /// (back to [`Operation::Send`]) or discards it.
-    FailedSend {
-        mail: OutgoingMail,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        original: Option<OriginalMark>,
-        error: String,
+    Delete { target: MessageTarget },
+    /// Put the latest saved state of draft `draft` into the Drafts mailbox and delete its older
+    /// copy there. Coalesces: while one is queued, saving the draft again queues nothing.
+    SaveDraft { draft: i64 },
+    /// Delete a copy the server keeps that is no longer wanted (a sent or discarded draft).
+    DeleteCopy {
+        mailbox: MailboxId,
+        uid: Uid,
+        uid_validity: Option<UidValidity>,
     },
 }
 
 impl Operation {
-    /// Outgoing mail not yet sent: the outbox handles it, without IMAP.
-    pub(crate) fn is_unsent_mail(&self) -> bool {
-        matches!(self, Self::Send { .. } | Self::FailedSend { .. })
-    }
-
     /// The stored message a change of an existing message is about.
-    pub(crate) fn message(&self) -> Option<MessageId> {
+    pub(crate) fn message_target(&self) -> Option<&MessageTarget> {
         match self {
             Self::Flags { target, .. }
             | Self::Move { target, .. }
             | Self::CopiedMove { target, .. }
-            | Self::Delete { target } => Some(target.message),
-            Self::Send { .. } | Self::AppendToSent { .. } | Self::FailedSend { .. } => None,
+            | Self::Delete { target } => Some(target),
+            Self::SaveDraft { .. } | Self::DeleteCopy { .. } => None,
         }
     }
 
     /// The `kind` column of the queue.
     fn kind(&self) -> &'static str {
         match self {
-            Self::Flags { .. } => "flags",
+            Self::Flags { .. } => FLAGS,
             Self::Move { .. } | Self::CopiedMove { .. } => "move",
             Self::Delete { .. } => "delete",
-            Self::Send { .. } => "send",
-            Self::AppendToSent { .. } => "append-to-sent",
-            Self::FailedSend { .. } => FAILED_SEND,
+            Self::SaveDraft { .. } => SAVE_DRAFT,
+            Self::DeleteCopy { .. } => "delete-copy",
+        }
+    }
+
+    /// The `target` column: what the change is about, to merge and coalesce changes.
+    fn target_key(&self) -> Option<String> {
+        match self {
+            Self::SaveDraft { draft } => Some(draft_key(*draft)),
+            Self::DeleteCopy { .. } => None,
+            _ => self
+                .message_target()
+                .map(|target| message_key(target.message)),
         }
     }
 
@@ -159,36 +174,62 @@ impl Operation {
         Ok(serde_json::from_str(&queued.payload)?)
     }
 
-    pub(crate) fn enqueue(&self, store: &Store, account: &AccountId) -> Result<(), Error> {
-        store.enqueue_operation(account, self.kind(), &serde_json::to_string(self)?)?;
-        Ok(())
+    /// Queues the change in `batch`, held until `not_before` (Unix milliseconds).
+    pub(crate) fn enqueue(
+        &self,
+        store: &Store,
+        account: &AccountId,
+        batch: Batch,
+        not_before: i64,
+    ) -> Result<i64, Error> {
+        let payload = serde_json::to_string(self)?;
+        let target = self.target_key();
+        Ok(store.enqueue_operation(
+            account,
+            batch,
+            &NewOperation {
+                kind: self.kind(),
+                target: target.as_deref(),
+                payload: &payload,
+                not_before,
+            },
+        )?)
     }
 
     pub(crate) fn replace(&self, store: &Store, id: i64) -> Result<(), Error> {
         store.replace_operation(id, self.kind(), &serde_json::to_string(self)?)?;
         Ok(())
     }
-
-    /// Replaces the queued change `id` only while it is refused mail; false if it is not (any
-    /// more).
-    pub(crate) fn replace_failed_send(&self, store: &Store, id: i64) -> Result<bool, Error> {
-        Ok(store.replace_operation_of_kind(
-            id,
-            FAILED_SEND,
-            self.kind(),
-            &serde_json::to_string(self)?,
-        )?)
-    }
 }
 
-/// The queue `kind` of [`Operation::FailedSend`].
-pub(crate) const FAILED_SEND: &str = "failed-send";
+const FLAGS: &str = "flags";
+pub(crate) const SAVE_DRAFT: &str = "save-draft";
+
+/// The `target` of the changes of a stored message.
+pub(crate) fn message_key(message: MessageId) -> String {
+    format!("message:{}", message.0)
+}
+
+/// The `target` of the changes of a draft.
+pub(crate) fn draft_key(draft: i64) -> String {
+    format!("draft:{draft}")
+}
+
+/// The current time as Unix milliseconds (the unit of holds).
+pub(crate) fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
+}
 
 /// The special use Hermod looks for, and the name it falls back to without one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MailboxRole {
     Trash,
     Sent,
+    Drafts,
 }
 
 impl MailboxRole {
@@ -196,6 +237,7 @@ impl MailboxRole {
         match self {
             Self::Trash => "\\Trash",
             Self::Sent => "\\Sent",
+            Self::Drafts => "\\Drafts",
         }
     }
 
@@ -203,6 +245,7 @@ impl MailboxRole {
         match self {
             Self::Trash => "Trash",
             Self::Sent => "Sent",
+            Self::Drafts => "Drafts",
         }
     }
 
@@ -230,13 +273,14 @@ impl MailboxRole {
     }
 }
 
-/// Sets or clears `flag` locally and queues it; merges into a queued flag change of the same
-/// message, so toggling twice offline sends at most one STORE per direction.
+/// Sets or clears `flag` locally and queues it in `batch`; merges into a queued flag change of
+/// the same message, so toggling twice offline sends at most one STORE per direction.
 pub(crate) fn change_flag(
-    store: &mut Store,
+    store: &Store,
     message: MessageId,
     flag: &str,
     set: bool,
+    batch: Batch,
 ) -> Result<AccountId, Error> {
     let state = store.message_state(message)?;
     let location = &state.location;
@@ -244,86 +288,125 @@ pub(crate) fn change_flag(
     flags.set(flag, set);
     store.update_flags(location.mailbox, location.uid, &flags)?;
     let account = location.account.clone();
-    for queued in store.queued_operations(&account)? {
-        if let Ok(Operation::Flags {
+    if let Some(queued) = store.latest_operation_of(&message_key(message), FLAGS)?
+        && let Ok(Operation::Flags {
             target,
             mut changes,
             unchanged_since,
         }) = Operation::parse(&queued)
-            && target.message == message
-        {
-            changes.insert(flag.to_owned(), set);
-            let merged = Operation::Flags {
-                target,
-                changes,
-                unchanged_since,
-            };
-            merged.replace(store, queued.id)?;
-            return Ok(account);
-        }
+    {
+        changes.insert(flag.to_owned(), set);
+        let merged = Operation::Flags {
+            target,
+            changes,
+            unchanged_since,
+        };
+        merged.replace(store, queued.id)?;
+        return Ok(account);
     }
     Operation::Flags {
         target: target_of(store, message)?,
         changes: BTreeMap::from([(flag.to_owned(), set)]),
         unchanged_since: state.known_modseq,
     }
-    .enqueue(store, &account)?;
+    .enqueue(store, &account, batch, 0)?;
     Ok(account)
+}
+
+/// Where a change is replayed and when: its batch and hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Queueing {
+    pub(crate) batch: Batch,
+    /// Unix milliseconds before which it is not replayed.
+    pub(crate) not_before: i64,
 }
 
 /// Lists the message in `destination` (a mailbox of the same account) at once and queues the
 /// move; the replay moves the row there for good, or shows it in its mailbox again.
 pub(crate) fn move_message(
-    store: &mut Store,
+    store: &Store,
     message: MessageId,
-    destination: &str,
+    destination: MailboxId,
+    queueing: Queueing,
 ) -> Result<AccountId, Error> {
-    let target = target_of(store, message)?;
     let state = store.message_state(message)?;
-    let account = state.location.account;
-    let Some(destination_id) = mailbox_named(store, &account, destination)? else {
-        return Err(Error::UnknownMailbox {
-            account: account.to_string(),
-            mailbox: destination.to_owned(),
-        });
-    };
+    let account = state.location.account.clone();
+    check_mailbox_of(store, &account, destination)?;
     let listed_in = state.pending_mailbox.unwrap_or(state.location.mailbox);
-    if listed_in != destination_id {
-        store.set_pending_mailbox(message, Some(destination_id))?;
+    if listed_in != destination {
+        store.set_pending_mailbox(message, Some(destination))?;
         Operation::Move {
-            target,
-            destination: destination.to_owned(),
+            target: target_of(store, message)?,
+            destination,
         }
-        .enqueue(store, &account)?;
+        .enqueue(store, &account, queueing.batch, queueing.not_before)?;
     }
     Ok(account)
 }
 
+/// Fails unless `mailbox` is a stored mailbox of `account`.
+pub(crate) fn check_mailbox_of(
+    store: &Store,
+    account: &AccountId,
+    mailbox: MailboxId,
+) -> Result<(), Error> {
+    match store.mailbox(mailbox)? {
+        Some((owner, _)) if &owner == account => Ok(()),
+        _ => Err(Error::UnknownMailbox {
+            account: account.to_string(),
+            mailbox: format!("#{}", mailbox.0),
+        }),
+    }
+}
+
 /// Moves the message to Trash, or deletes it for good when there is no Trash or it is in there.
-pub(crate) fn delete_message(store: &mut Store, message: MessageId) -> Result<AccountId, Error> {
+pub(crate) fn delete_message(
+    store: &Store,
+    message: MessageId,
+    queueing: Queueing,
+) -> Result<AccountId, Error> {
     let state = store.message_state(message)?;
     let location = state.location;
     let listed_in = state.pending_mailbox.unwrap_or(location.mailbox);
     let trash = MailboxRole::Trash.find(store, &location.account)?;
     match trash {
-        Some(trash) if trash.id != listed_in => move_message(store, message, &trash.name),
+        Some(trash) if trash.id != listed_in => move_message(store, message, trash.id, queueing),
         _ => {
             // In Trash (or moving there: that move replays first): delete for good.
             store.set_hidden(message, true)?;
             Operation::Delete {
                 target: target_of(store, message)?,
             }
-            .enqueue(store, &location.account)?;
+            .enqueue(
+                store,
+                &location.account,
+                queueing.batch,
+                queueing.not_before,
+            )?;
             Ok(location.account)
         }
     }
 }
 
-fn target_of(store: &Store, message: MessageId) -> Result<MessageTarget, Error> {
+/// Shows a message again whose move or delete was taken back (undone, or refused).
+pub(crate) fn revert_locally(store: &Store, operation: &Operation) {
+    // The row may be gone already; then there is nothing to show.
+    match operation {
+        Operation::Move { target, .. } | Operation::CopiedMove { target, .. } => {
+            let _ = store.set_pending_mailbox(target.message, None);
+        }
+        Operation::Delete { target } => {
+            let _ = store.set_hidden(target.message, false);
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn target_of(store: &Store, message: MessageId) -> Result<MessageTarget, Error> {
     let state = store.message_state(message)?;
     Ok(MessageTarget {
         message,
-        mailbox: state.location.mailbox_name,
+        mailbox: state.location.mailbox,
         uid: state.location.uid,
         uid_validity: state.uid_validity,
     })
@@ -351,17 +434,6 @@ pub(crate) fn split_changes(changes: &BTreeMap<String, bool>) -> (Vec<String>, V
     (names(set), names(cleared))
 }
 
-/// Flags after a STORE: the server's answer if it sent one for `uid`.
-pub(crate) fn reported_flags(
-    updated: &[hermod_imap::MessageFlags],
-    uid: Uid,
-) -> Option<(Flags, Option<ModSeq>)> {
-    updated
-        .iter()
-        .find(|message| message.uid == uid)
-        .map(|message| (message.flags.clone(), message.modseq))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,23 +449,28 @@ mod tests {
     }
 
     #[test]
-    fn operations_serialise_with_their_kind() {
-        let operation = Operation::Send {
-            mail: OutgoingMail {
-                envelope_from: "me@example.org".to_owned(),
-                recipients: vec!["you@example.org".to_owned()],
-                raw: "Subject: x\r\n\r\ny\r\n".to_owned(),
-                skip_sent_copy: false,
+    fn operations_serialise_with_their_kind_and_mailbox_ids() {
+        let operation = Operation::Move {
+            target: MessageTarget {
+                message: MessageId(4),
+                mailbox: MailboxId(1),
+                uid: Uid(9),
+                uid_validity: None,
             },
-            original: None,
+            destination: MailboxId(2),
         };
         let json = serde_json::to_string(&operation).unwrap();
-        assert!(json.starts_with(r#"{"kind":"send""#), "{json}");
+        assert!(json.starts_with(r#"{"kind":"move""#), "{json}");
+        assert!(json.contains(r#""destination":2"#), "{json}");
         let queued = QueuedOperation {
             id: 1,
+            batch: Batch(1),
             kind: operation.kind().to_owned(),
+            target: operation.target_key(),
             payload: json,
+            not_before: 0,
         };
         assert_eq!(Operation::parse(&queued).unwrap(), operation);
+        assert_eq!(queued.target.as_deref(), Some("message:4"));
     }
 }

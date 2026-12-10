@@ -156,12 +156,12 @@ async fn a_signed_message_still_verifies_after_the_trip_through_the_server() {
     .with_crypto(backend());
     sender.sync(&account_id()).await.unwrap();
     let options = SendOptions {
-        original: None,
         protection: Protection {
             sign: true,
             encrypt: false,
             ..Protection::default()
         },
+        ..SendOptions::default()
     };
     // Trailing spaces, a dash line and "From " at a line start: what transports like to touch.
     let body = "Signed through Postfix.  \n\n-- \nFrom here on: Grüße\n";

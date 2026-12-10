@@ -85,7 +85,10 @@ async fn syncs_reads_and_resyncs_a_real_account() {
     engine.sync(&account_id).await.unwrap();
     let mailboxes = engine.mailboxes(&account_id).await.unwrap();
     assert!(mailboxes.iter().any(|mailbox| mailbox.name == "INBOX"));
-    let inbox = engine.messages(&account_id, "INBOX", 0, 5).await.unwrap();
+    let inbox = engine
+        .messages_named(&account_id, "INBOX", 0, 5)
+        .await
+        .unwrap();
     if let Some(newest) = inbox.first() {
         engine.message(MessageId(newest.id)).await.unwrap();
     }
@@ -116,7 +119,10 @@ async fn flags_a_message_on_a_real_account() {
     let account_id = account().id;
     let engine = open_engine(data_dir.path());
     engine.sync(&account_id).await.unwrap();
-    let inbox = engine.messages(&account_id, "INBOX", 0, 1).await.unwrap();
+    let inbox = engine
+        .messages_named(&account_id, "INBOX", 0, 1)
+        .await
+        .unwrap();
     let Some(newest) = inbox.first() else {
         return;
     };

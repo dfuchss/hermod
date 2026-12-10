@@ -22,7 +22,7 @@ use mail_parser::{Message, MessageParser, MessagePart};
 
 pub use compose::{
     ComposeError, ComposedMessage, Draft, Mailbox, OutgoingAttachment, body_part, compose,
-    compose_copy, compose_with_body,
+    compose_copy, compose_draft, compose_with_body,
 };
 pub use imip::{CalendarPart, calendar_parts, compose_with_calendar};
 pub use mail_builder;

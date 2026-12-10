@@ -6,7 +6,7 @@ use hermod_engine::fake::{
 };
 use hermod_engine::{
     AccountConfig, AccountId, ConnectionSecurity, Engine, EngineEvent, EngineSettings, Error,
-    FailedDraft, ImapServer, Incoming, MessageId, SendOptions, Sender, SmtpServer,
+    FailedDraft, ImapServer, Incoming, MailboxId, MessageId, SendOptions, Sender, SmtpServer,
 };
 use hermod_imap::{SpecialUse, Uid};
 use hermod_mime::{Draft, Mailbox};
@@ -99,12 +99,20 @@ impl Setup {
     /// The stored id of the INBOX message with `subject`.
     async fn message(&self, mailbox: &str, subject: &str) -> Option<MessageId> {
         self.engine
-            .messages(&account_id(), mailbox, 0, 100)
+            .messages_named(&account_id(), mailbox, 0, 100)
             .await
             .expect("list messages")
             .into_iter()
             .find(|message| message.subject.as_deref() == Some(subject))
             .map(|message| MessageId(message.id))
+    }
+
+    /// The stored id of the mailbox `name`.
+    async fn mailbox(&self, name: &str) -> MailboxId {
+        self.engine
+            .mailbox_named(&account_id(), name)
+            .await
+            .expect("mailbox")
     }
 
     async fn inbox_message(&self, subject: &str) -> MessageId {
@@ -208,7 +216,11 @@ async fn move_uses_uid_move_and_keeps_the_stored_copy() {
     let message = setup.inbox_message("one").await;
     let downloaded = setup.server.downloaded_messages();
 
-    setup.engine.move_message(message, "Archive").await.unwrap();
+    setup
+        .engine
+        .move_message(message, setup.mailbox("Archive").await)
+        .await
+        .unwrap();
     assert_eq!(setup.message("INBOX", "one").await, None);
     setup.sync().await;
 
@@ -223,7 +235,7 @@ async fn move_uses_uid_move_and_keeps_the_stored_copy() {
 async fn listed(setup: &Setup, mailbox: &str) -> Vec<String> {
     setup
         .engine
-        .messages(&account_id(), mailbox, 0, 100)
+        .messages_named(&account_id(), mailbox, 0, 100)
         .await
         .expect("list messages")
         .into_iter()
@@ -238,7 +250,11 @@ async fn moved_message_is_listed_in_the_target_at_once() {
         let message = setup.inbox_message("one").await;
         setup.server.set_offline(true);
 
-        setup.engine.move_message(message, "Archive").await.unwrap();
+        setup
+            .engine
+            .move_message(message, setup.mailbox("Archive").await)
+            .await
+            .unwrap();
         setup.sync_offline().await;
         assert_eq!(listed(&setup, "INBOX").await, ["two"]);
         assert_eq!(setup.message("Archive", "one").await, Some(message));
@@ -291,7 +307,11 @@ async fn flag_set_while_moving_reaches_a_target_with_higher_modseqs() {
     setup.sync().await;
     let message = setup.inbox_message("one").await;
     setup.server.set_offline(true);
-    setup.engine.move_message(message, "Archive").await.unwrap();
+    setup
+        .engine
+        .move_message(message, setup.mailbox("Archive").await)
+        .await
+        .unwrap();
     setup
         .engine
         .set_flag(message, "\\Flagged", true)
@@ -315,7 +335,11 @@ async fn refused_move_lists_the_message_in_its_mailbox_again() {
     let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &["one"], &[("Archive", None)]).await;
     let message = setup.inbox_message("one").await;
     setup.server.set_offline(true);
-    setup.engine.move_message(message, "Archive").await.unwrap();
+    setup
+        .engine
+        .move_message(message, setup.mailbox("Archive").await)
+        .await
+        .unwrap();
     setup.sync_offline().await;
     setup.server.delete_mailbox("Archive");
 
@@ -353,7 +377,11 @@ async fn move_without_move_copies_deletes_and_expunges_with_uidplus() {
     let setup = Setup::new(PLAIN_UIDPLUS, &["one"], &[("Archive", None)]).await;
     let message = setup.inbox_message("one").await;
 
-    setup.engine.move_message(message, "Archive").await.unwrap();
+    setup
+        .engine
+        .move_message(message, setup.mailbox("Archive").await)
+        .await
+        .unwrap();
     setup.sync().await;
 
     assert_eq!(setup.server.uids("INBOX"), []);
@@ -369,7 +397,11 @@ async fn move_by_copy_is_not_copied_again_after_a_broken_connection() {
         let message = setup.inbox_message("one").await;
         setup.server.break_after_next_copy();
 
-        setup.engine.move_message(message, "Archive").await.unwrap();
+        setup
+            .engine
+            .move_message(message, setup.mailbox("Archive").await)
+            .await
+            .unwrap();
         // The replay the move started, or this sync, copies and then loses the connection.
         let _ = setup.engine.sync(&account_id()).await;
         assert_eq!(setup.server.uids("Archive"), [Uid(1)], "{capabilities:?}");
@@ -393,7 +425,11 @@ async fn interrupted_copy_deletes_nothing_after_the_source_renumbered() {
     let setup = Setup::new(PLAIN, &["one", "two"], &[("Archive", None)]).await;
     let message = setup.inbox_message("two").await;
     setup.server.break_after_next_copy();
-    setup.engine.move_message(message, "Archive").await.unwrap();
+    setup
+        .engine
+        .move_message(message, setup.mailbox("Archive").await)
+        .await
+        .unwrap();
     let _ = setup.engine.sync(&account_id()).await;
     assert_eq!(setup.server.uids("Archive"), [Uid(1)]);
 
@@ -420,7 +456,11 @@ async fn move_without_uidplus_expunges_nothing() {
     setup.sync().await;
     let message = setup.inbox_message("one").await;
 
-    setup.engine.move_message(message, "Archive").await.unwrap();
+    setup
+        .engine
+        .move_message(message, setup.mailbox("Archive").await)
+        .await
+        .unwrap();
     setup.sync().await;
 
     assert_eq!(setup.server.uids("INBOX"), [Uid(1), Uid(2)]);
@@ -444,13 +484,21 @@ async fn changes_after_a_move_without_uidplus_are_reported_not_misdirected() {
     let message = setup.inbox_message("one").await;
     let mut events = setup.engine.subscribe();
     setup.server.set_offline(true);
-    setup.engine.move_message(message, "Archive").await.unwrap();
+    setup
+        .engine
+        .move_message(message, setup.mailbox("Archive").await)
+        .await
+        .unwrap();
     setup
         .engine
         .set_flag(message, "\\Flagged", true)
         .await
         .unwrap();
-    setup.engine.move_message(message, "Other").await.unwrap();
+    setup
+        .engine
+        .move_message(message, setup.mailbox("Other").await)
+        .await
+        .unwrap();
 
     setup.server.set_offline(false);
     setup.sync().await;
@@ -512,7 +560,11 @@ async fn message_expunged_on_the_server_drops_the_change() {
     let two = setup.inbox_message("two").await;
     setup.server.set_offline(true);
     setup.engine.set_flag(one, "\\Flagged", true).await.unwrap();
-    setup.engine.move_message(two, "Archive").await.unwrap();
+    setup
+        .engine
+        .move_message(two, setup.mailbox("Archive").await)
+        .await
+        .unwrap();
     setup.sync_offline().await;
     setup.server.expunge("INBOX", Uid(1));
     setup.server.expunge("INBOX", Uid(2));
@@ -618,7 +670,7 @@ async fn own_changes_in_a_row_do_not_conflict() {
 async fn moving_to_an_unknown_mailbox_fails_at_once() {
     let setup = Setup::new(PLAIN, &["one"], &[]).await;
     let message = setup.inbox_message("one").await;
-    let result = setup.engine.move_message(message, "Nowhere").await;
+    let result = setup.engine.move_message(message, MailboxId(9_999)).await;
     assert!(
         matches!(result, Err(Error::UnknownMailbox { .. })),
         "{result:?}"

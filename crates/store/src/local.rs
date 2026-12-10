@@ -7,7 +7,7 @@
 
 use crate::{Error, NewMessage, Store, insert_message_row};
 use hermod_core::{AccountId, MailboxId, MessageId, Uid};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 /// A message Hermod downloaded from a POP3 server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,7 +87,8 @@ impl Store {
             downloaded_at,
         } = origin;
         let hash = self.blobs.write_durable(message.raw)?;
-        self.durably(|transaction| {
+        self.durably(|store| {
+            let transaction = &store.connection;
             let known: Option<i64> = transaction
                 .query_row(
                     "SELECT 1 FROM pop_messages WHERE account_id = ?1 AND uidl = ?2",
@@ -116,25 +117,24 @@ impl Store {
         message: &NewMessage<'_>,
     ) -> Result<MessageId, Error> {
         let hash = self.blobs.write_durable(message.raw)?;
-        self.durably(|transaction| insert_local_row(transaction, mailbox, message, &hash))
+        self.durably(|store| insert_local_row(&store.connection, mailbox, message, &hash))
     }
 
-    /// Like [`Store::insert_local_message`], and removes the queued `operation` that asked
-    /// for the message in the same transaction: a crash keeps either both or neither. None,
-    /// and nothing stored, if the operation is gone (done before).
-    pub fn insert_local_message_for_operation(
+    /// Like [`Store::insert_local_message`] for the Sent copy of outgoing mail `outgoing`
+    /// (state sent), which is removed in the same transaction: a crash keeps either both or
+    /// neither. None, and nothing stored, if it is gone (done before).
+    pub fn insert_local_message_for_outgoing(
         &mut self,
         mailbox: MailboxId,
         message: &NewMessage<'_>,
-        operation: i64,
+        outgoing: i64,
     ) -> Result<Option<MessageId>, Error> {
         let hash = self.blobs.write_durable(message.raw)?;
-        self.durably(|transaction| {
-            let removed = transaction.execute("DELETE FROM op_queue WHERE id = ?1", [operation])?;
-            if removed == 0 {
+        self.durably(|store| {
+            if !store.remove_outgoing(outgoing, crate::OutboxState::Sent)? {
                 return Ok(None);
             }
-            insert_local_row(transaction, mailbox, message, &hash).map(Some)
+            insert_local_row(&store.connection, mailbox, message, &hash).map(Some)
         })
     }
 
@@ -144,9 +144,9 @@ impl Store {
         message: MessageId,
         mailbox: MailboxId,
     ) -> Result<(), Error> {
-        self.durably(|transaction| {
-            let uid = next_local_uid(transaction, mailbox)?;
-            let updated = transaction.execute(
+        self.durably(|store| {
+            let uid = next_local_uid(&store.connection, mailbox)?;
+            let updated = store.connection.execute(
                 "UPDATE messages SET mailbox_id = ?2, uid = ?3, pending_mailbox_id = NULL
                  WHERE id = ?1",
                 params![message.0, mailbox.0, uid.0],
@@ -174,7 +174,9 @@ impl Store {
         };
         let still_used: Option<i64> = transaction
             .query_row(
-                "SELECT 1 FROM messages WHERE blob_hash = ?1 LIMIT 1",
+                "SELECT 1 FROM messages WHERE blob_hash = ?1 UNION ALL
+                 SELECT 1 FROM outbox WHERE blob_hash = ?1 UNION ALL
+                 SELECT 1 FROM drafts WHERE blob_hash = ?1 LIMIT 1",
                 [&hash],
                 |row| row.get(0),
             )
@@ -186,36 +188,11 @@ impl Store {
         }
         Ok(())
     }
-
-    /// Runs `work` in a transaction whose commit is synced to disk (`synchronous = FULL`; the
-    /// store otherwise runs with `NORMAL`, which may lose the last commits on power loss).
-    /// `fullfsync` makes that sync reach the disk on macOS, where a plain `fsync` leaves the
-    /// data in the drive's cache (other platforms ignore it).
-    fn durably<Output>(
-        &mut self,
-        work: impl FnOnce(&Transaction<'_>) -> Result<Output, Error>,
-    ) -> Result<Output, Error> {
-        self.connection.pragma_update(None, "fullfsync", true)?;
-        self.connection.pragma_update(None, "synchronous", "FULL")?;
-        let result = self
-            .connection
-            .transaction()
-            .map_err(Error::from)
-            .and_then(|transaction| {
-                let output = work(&transaction)?;
-                transaction.commit()?;
-                Ok(output)
-            });
-        self.connection
-            .pragma_update(None, "synchronous", "NORMAL")?;
-        self.connection.pragma_update(None, "fullfsync", false)?;
-        result
-    }
 }
 
 /// Inserts the row of a local message under the mailbox's next number.
 fn insert_local_row(
-    transaction: &Transaction<'_>,
+    transaction: &Connection,
     mailbox: MailboxId,
     message: &NewMessage<'_>,
     hash: &str,
@@ -228,7 +205,7 @@ fn insert_local_row(
 }
 
 /// One above the highest number in the local mailbox.
-fn next_local_uid(transaction: &Transaction<'_>, mailbox: MailboxId) -> Result<Uid, Error> {
+fn next_local_uid(transaction: &Connection, mailbox: MailboxId) -> Result<Uid, Error> {
     let highest: u32 = transaction.query_row(
         "SELECT coalesce(max(uid), 0) FROM messages WHERE mailbox_id = ?1",
         [mailbox.0],
@@ -343,19 +320,44 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_for_an_operation_is_kept_once() {
+    fn a_sent_copy_is_kept_once() {
         let (_directory, mut store, account, inbox, _) = setup();
-        let operation = store
-            .enqueue_operation(&account, "append-to-sent", "{}")
+        let blob = store.write_durable_blob(b"sent").unwrap();
+        let batch = store.new_batch().unwrap();
+        let outgoing = store
+            .durably(|store| {
+                let mail = crate::NewOutgoing {
+                    batch,
+                    blob: &blob,
+                    envelope: "{}",
+                    not_before: 0,
+                };
+                store.add_outgoing(&account, &mail)
+            })
+            .unwrap();
+        assert_eq!(
+            store
+                .insert_local_message_for_outgoing(inbox, &message(b"sent"), outgoing)
+                .unwrap(),
+            None,
+            "not sent yet"
+        );
+        store
+            .set_outgoing_state(
+                outgoing,
+                crate::OutboxState::Queued,
+                crate::OutboxState::Sent,
+                None,
+            )
             .unwrap();
         let kept = store
-            .insert_local_message_for_operation(inbox, &message(b"sent"), operation)
+            .insert_local_message_for_outgoing(inbox, &message(b"sent"), outgoing)
             .unwrap();
         assert!(kept.is_some());
         assert_eq!(store.count_operations(&account).unwrap(), 0);
         assert_eq!(
             store
-                .insert_local_message_for_operation(inbox, &message(b"sent"), operation)
+                .insert_local_message_for_outgoing(inbox, &message(b"sent"), outgoing)
                 .unwrap(),
             None
         );

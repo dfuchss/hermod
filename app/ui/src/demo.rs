@@ -106,7 +106,15 @@ fn security_example(view: &str) -> &'static str {
 /// Opens the Work INBOX message whose subject starts with `subject`.
 async fn open_subject(ui: Ui, subject: &str) {
     wait_for_messages(ui).await;
-    let Ok(messages) = api::list_messages("Work", "INBOX", 0, 100).await else {
+    let inbox = ui.mailboxes.with_untracked(|all| {
+        all.get("Work")
+            .and_then(|mailboxes| mailboxes.iter().find(|mailbox| mailbox.name == "INBOX"))
+            .map(|mailbox| mailbox.id)
+    });
+    let Some(inbox) = inbox else {
+        return;
+    };
+    let Ok(messages) = api::list_messages(inbox, 0, 100).await else {
         return;
     };
     let found = messages.into_iter().find(|message| {

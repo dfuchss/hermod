@@ -234,7 +234,11 @@ pub async fn run<C: Connector>(
             if let Ok(backend) = GpgsmBackend::discover(None, cli.gnupg_home.clone()) {
                 engine = engine.with_smime(backend);
             }
-            run_engine_command(&engine, &config, command, console.out).await
+            let result = run_engine_command(&engine, &config, command, console.out).await;
+            // The actors hold the store (and its lock) until they stopped: waited for, so
+            // the next invocation can open it.
+            engine.shutdown().await;
+            result
         }
     }
 }
@@ -269,7 +273,7 @@ async fn run_engine_command<C: Connector>(
             limit,
         } => {
             let account = single_account(config, account)?;
-            let messages = engine.messages(&account, &mailbox, 0, limit).await?;
+            let messages = engine.messages_named(&account, &mailbox, 0, limit).await?;
             output::message_lines(out, &messages)
         }
         Command::Show { message_id } => {

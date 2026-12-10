@@ -666,6 +666,7 @@ impl ImapSession for FakeSession {
         flags: &[String],
         unchanged_since: Option<ModSeq>,
     ) -> Result<StoreOutcome, ImapError> {
+        self.check_online()?;
         {
             let mut state = self.server.state();
             state.store_commands += 1;
@@ -764,6 +765,7 @@ impl ImapSession for FakeSession {
     }
 
     async fn expunge_messages(&mut self, uids: &UidSet) -> Result<(), ImapError> {
+        self.check_online()?;
         if !self.capabilities.supports_uidplus() {
             return Err(command_failed("UID EXPUNGE", "unknown command"));
         }

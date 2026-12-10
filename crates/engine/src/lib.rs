@@ -28,6 +28,7 @@ mod contacts;
 mod crypto;
 mod dav;
 mod dav_actor;
+mod drafts;
 mod dto;
 mod engine;
 mod error;
@@ -42,6 +43,7 @@ mod invitations;
 mod located;
 mod news;
 mod operations;
+mod outbox;
 mod pop;
 mod protect;
 mod replay;
@@ -58,12 +60,13 @@ pub use config::{
 };
 pub use connector::{CheckedLogin, Connector, PasswordSource, PopMaildrop, TlsConnector};
 pub use crypto::Protection;
-pub use engine::{Engine, EngineSettings, FailedDraft, SendOptions};
+pub use drafts::SavedDraft;
+pub use engine::{ActionId, Engine, EngineSettings, FailedDraft, SendOptions};
 pub use error::Error;
 pub use hermod_core::calendar::{CalendarId, EventId};
 pub use hermod_core::collections::BackendError;
 pub use hermod_core::contacts::{AddressBookId, ContactId};
-pub use hermod_core::{AccountId, MessageId};
+pub use hermod_core::{AccountId, MailboxId, MessageId};
 pub use hermod_gpg::{GpgBackend, GpgsmBackend, PassphrasePrompt, RevocationChecks};
 pub use hermod_protocol::{
     AccountSummary, AddressBookSummary, AgendaItem, AgendaQuery, CalendarSummary, CancelAction,

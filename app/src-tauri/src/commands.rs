@@ -171,12 +171,11 @@ pub(crate) async fn list_mailboxes(
 #[tauri::command]
 pub(crate) async fn list_messages(
     state: State<'_, AppState>,
-    account: String,
-    mailbox: String,
+    mailbox: i64,
     offset: usize,
     limit: usize,
 ) -> CommandResult<Vec<MessageSummary>> {
-    mail::messages(&state.engine, &account, &mailbox, Page { offset, limit }).await
+    mail::messages(&state.engine, mailbox, Page { offset, limit }).await
 }
 
 #[tauri::command]
@@ -216,9 +215,9 @@ pub(crate) async fn move_message(
     app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
-    mailbox: String,
+    mailbox: i64,
 ) -> CommandResult<()> {
-    let result = mail::move_message(&state.engine, id, &mailbox).await;
+    let result = mail::move_message(&state.engine, id, mailbox).await;
     crate::badge::refresh_later(&app);
     result
 }

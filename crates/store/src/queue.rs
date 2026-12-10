@@ -1,24 +1,62 @@
-//! The op queue: local changes (flags, moves, deletes, outgoing mail) waiting to be replayed on
-//! the server, oldest first. The store keeps kind and JSON payload as the engine wrote them.
+//! The op queue: local changes waiting to be replayed on the server, per account strictly in
+//! id order. The store keeps kind, target and JSON payload as the engine wrote them; it only
+//! knows the order, the batches and the holds.
+//!
+//! The replay asks for the head of the queue ([`Store::next_operation`], one indexed row, not
+//! the whole queue) and the rest of its batch ([`Store::batch_operations`]). A head that is
+//! held (`not_before` in the future, the undo window) holds back the account's queue behind it,
+//! so changes of one message never overtake each other.
 
 use crate::{Error, Store};
 use hermod_core::AccountId;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, Row, params};
+
+/// The operations (or outgoing copies) of one user action: replayed together where they agree,
+/// undone together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Batch(pub i64);
 
 /// One queued change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedOperation {
     pub id: i64,
-    /// Short name of the change, e.g. `flags`; for people reading the database.
+    pub batch: Batch,
+    /// Short name of the change, e.g. `flags`.
     pub kind: String,
+    /// What the change is about (e.g. `message:42`), if it merges or coalesces with others.
+    pub target: Option<String>,
     /// The change as JSON, written and read by the engine.
     pub payload: String,
+    /// Unix milliseconds before which it is not replayed; 0: at once.
+    pub not_before: i64,
+}
+
+/// A change to queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewOperation<'a> {
+    pub kind: &'a str,
+    pub target: Option<&'a str>,
+    pub payload: &'a str,
+    pub not_before: i64,
+}
+
+const OPERATION_COLUMNS: &str = "id, batch, kind, target, payload, not_before";
+
+fn operation_from_row(row: &Row<'_>) -> rusqlite::Result<QueuedOperation> {
+    Ok(QueuedOperation {
+        id: row.get(0)?,
+        batch: Batch(row.get(1)?),
+        kind: row.get(2)?,
+        target: row.get(3)?,
+        payload: row.get(4)?,
+        not_before: row.get(5)?,
+    })
 }
 
 impl Store {
     /// Runs `task` in one transaction: everything it changes is kept, or nothing (e.g. all
-    /// copies of an outgoing message are queued together). `task` must not open a transaction
-    /// of its own.
+    /// changes of a bulk action are queued together). `task` must not open a transaction of
+    /// its own.
     pub fn atomically<Output, Failure: From<Error>>(
         &self,
         task: impl FnOnce(&Self) -> Result<Output, Failure>,
@@ -32,42 +70,90 @@ impl Store {
         Ok(output)
     }
 
+    /// A new batch id; ids only grow.
+    pub fn new_batch(&self) -> Result<Batch, Error> {
+        let id = self.connection.query_row(
+            "INSERT INTO batches DEFAULT VALUES RETURNING id",
+            [],
+            |row| row.get(0),
+        )?;
+        self.connection
+            .execute("DELETE FROM batches WHERE id = ?1", [id])?;
+        Ok(Batch(id))
+    }
+
     /// Appends a change to the account's queue; returns its id.
     pub fn enqueue_operation(
         &self,
         account: &AccountId,
-        kind: &str,
-        payload: &str,
+        batch: Batch,
+        operation: &NewOperation<'_>,
     ) -> Result<i64, Error> {
         Ok(self.connection.query_row(
-            "INSERT INTO op_queue (account_id, kind, payload) VALUES (?1, ?2, ?3) RETURNING id",
-            params![account.to_string(), kind, payload],
+            "INSERT INTO operations (account_id, batch, kind, target, payload, not_before)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
+            params![
+                account.to_string(),
+                batch.0,
+                operation.kind,
+                operation.target,
+                operation.payload,
+                operation.not_before
+            ],
             |row| row.get(0),
         )?)
     }
 
-    /// The account's queued changes, oldest first.
-    pub fn queued_operations(&self, account: &AccountId) -> Result<Vec<QueuedOperation>, Error> {
-        let mut statement = self.connection.prepare_cached(
-            "SELECT id, kind, payload FROM op_queue WHERE account_id = ?1 ORDER BY id",
-        )?;
+    /// The head of the account's queue (also while it is held), None if the queue is empty.
+    pub fn next_operation(&self, account: &AccountId) -> Result<Option<QueuedOperation>, Error> {
+        Ok(self
+            .connection
+            .prepare_cached(&format!(
+                "SELECT {OPERATION_COLUMNS} FROM operations WHERE account_id = ?1
+                 ORDER BY id LIMIT 1"
+            ))?
+            .query_row([account.to_string()], operation_from_row)
+            .optional()?)
+    }
+
+    /// Up to `limit` changes of `kind` in the batch, oldest first.
+    pub fn batch_operations(
+        &self,
+        batch: Batch,
+        kind: &str,
+        limit: usize,
+    ) -> Result<Vec<QueuedOperation>, Error> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {OPERATION_COLUMNS} FROM operations WHERE batch = ?1 AND kind = ?2
+             ORDER BY id LIMIT ?3"
+        ))?;
         let operations = statement
-            .query_map([account.to_string()], |row| {
-                Ok(QueuedOperation {
-                    id: row.get(0)?,
-                    kind: row.get(1)?,
-                    payload: row.get(2)?,
-                })
-            })?
+            .query_map(params![batch.0, kind, limit], operation_from_row)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(operations)
+    }
+
+    /// The newest queued change of `kind` about `target`, e.g. to merge into it.
+    pub fn latest_operation_of(
+        &self,
+        target: &str,
+        kind: &str,
+    ) -> Result<Option<QueuedOperation>, Error> {
+        Ok(self
+            .connection
+            .prepare_cached(&format!(
+                "SELECT {OPERATION_COLUMNS} FROM operations WHERE target = ?1 AND kind = ?2
+                 ORDER BY id DESC LIMIT 1"
+            ))?
+            .query_row(params![target, kind], operation_from_row)
+            .optional()?)
     }
 
     /// Replaces a queued change in place, keeping its position (e.g. after merging into it);
     /// fails if it is gone (replayed or dropped meanwhile).
     pub fn replace_operation(&self, id: i64, kind: &str, payload: &str) -> Result<(), Error> {
         let updated = self.connection.execute(
-            "UPDATE op_queue SET kind = ?2, payload = ?3 WHERE id = ?1",
+            "UPDATE operations SET kind = ?2, payload = ?3 WHERE id = ?1",
             params![id, kind, payload],
         )?;
         if updated == 0 {
@@ -76,41 +162,60 @@ impl Store {
         Ok(())
     }
 
-    /// Like [`Self::replace_operation`], but only while the change is still of `current_kind`
-    /// (checked and replaced in one statement); false if it is not.
-    pub fn replace_operation_of_kind(
-        &self,
-        id: i64,
-        current_kind: &str,
-        kind: &str,
-        payload: &str,
-    ) -> Result<bool, Error> {
-        Ok(self.connection.execute(
-            "UPDATE op_queue SET kind = ?3, payload = ?4 WHERE id = ?1 AND kind = ?2",
-            params![id, current_kind, kind, payload],
-        )? == 1)
-    }
-
     /// Removes a change that is done (or dropped).
     pub fn remove_operation(&self, id: i64) -> Result<(), Error> {
         self.connection
-            .execute("DELETE FROM op_queue WHERE id = ?1", [id])?;
+            .execute("DELETE FROM operations WHERE id = ?1", [id])?;
         Ok(())
     }
 
-    /// Removes the change only while it is of `kind` (checked and removed in one statement);
-    /// false if it is not, or gone.
-    pub fn remove_operation_of_kind(&self, id: i64, kind: &str) -> Result<bool, Error> {
+    /// Removes a replayed change unless it changed meanwhile (a later change merged into it:
+    /// then it is replayed again); true if removed.
+    pub fn remove_operation_if_unchanged(&self, id: i64, payload: &str) -> Result<bool, Error> {
         Ok(self.connection.execute(
-            "DELETE FROM op_queue WHERE id = ?1 AND kind = ?2",
-            params![id, kind],
+            "DELETE FROM operations WHERE id = ?1 AND payload = ?2",
+            params![id, payload],
         )? == 1)
     }
 
-    /// How many changes of the account wait for the server.
+    /// Removes the changes about `target` queued after the change `id`; how many.
+    pub fn remove_operations_after(&self, target: &str, id: i64) -> Result<usize, Error> {
+        Ok(self.connection.execute(
+            "DELETE FROM operations WHERE target = ?1 AND id > ?2",
+            params![target, id],
+        )?)
+    }
+
+    /// Takes the batch back while it is held: removes and returns its changes if every one of
+    /// them is still held at `now` (Unix milliseconds), so none can have started; None (and
+    /// nothing removed) otherwise, or if the batch has no queued change.
+    pub fn take_held_operations(
+        &self,
+        batch: Batch,
+        now: i64,
+    ) -> Result<Option<Vec<QueuedOperation>>, Error> {
+        self.atomically(|store| {
+            let mut statement = store.connection.prepare_cached(&format!(
+                "SELECT {OPERATION_COLUMNS} FROM operations WHERE batch = ?1 ORDER BY id"
+            ))?;
+            let operations = statement
+                .query_map([batch.0], operation_from_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            if operations.is_empty() || operations.iter().any(|op| op.not_before <= now) {
+                return Ok(None);
+            }
+            store
+                .connection
+                .execute("DELETE FROM operations WHERE batch = ?1", [batch.0])?;
+            Ok(Some(operations))
+        })
+    }
+
+    /// How many changes and outgoing messages of the account wait for the server.
     pub fn count_operations(&self, account: &AccountId) -> Result<usize, Error> {
         Ok(self.connection.query_row(
-            "SELECT COUNT(*) FROM op_queue WHERE account_id = ?1",
+            "SELECT (SELECT COUNT(*) FROM operations WHERE account_id = ?1)
+                  + (SELECT COUNT(*) FROM outbox WHERE account_id = ?1)",
             [account.to_string()],
             |row| row.get(0),
         )?)
@@ -121,62 +226,112 @@ impl Store {
 mod tests {
     use super::*;
 
-    #[test]
-    fn changes_of_another_kind_are_neither_replaced_nor_removed() {
+    fn setup() -> (tempfile::TempDir, Store, AccountId) {
         let directory = tempfile::TempDir::new().unwrap();
         let store = Store::open(directory.path()).unwrap();
         let account = AccountId::new("work").unwrap();
         store.upsert_account(&account).unwrap();
-        let id = store.enqueue_operation(&account, "send", "{}").unwrap();
+        (directory, store, account)
+    }
 
-        assert!(!store.remove_operation_of_kind(id, "failed-send").unwrap());
-        assert!(
-            !store
-                .replace_operation_of_kind(id, "failed-send", "send", "[]")
-                .unwrap()
-        );
-        assert_eq!(store.queued_operations(&account).unwrap()[0].payload, "{}");
-
-        assert!(
-            store
-                .replace_operation_of_kind(id, "send", "failed-send", "[]")
-                .unwrap()
-        );
-        assert!(store.remove_operation_of_kind(id, "failed-send").unwrap());
-        assert!(!store.remove_operation_of_kind(id, "failed-send").unwrap());
-        assert_eq!(store.count_operations(&account).unwrap(), 0);
+    fn operation<'a>(kind: &'a str, target: Option<&'a str>, not_before: i64) -> NewOperation<'a> {
+        NewOperation {
+            kind,
+            target,
+            payload: "{}",
+            not_before,
+        }
     }
 
     #[test]
-    fn operations_queue_in_order_and_are_replaced_in_place() {
-        let directory = tempfile::TempDir::new().unwrap();
-        let store = Store::open(directory.path()).unwrap();
-        let account = AccountId::new("work").unwrap();
-        store.upsert_account(&account).unwrap();
-        let first = store.enqueue_operation(&account, "flags", "{}").unwrap();
-        let second = store.enqueue_operation(&account, "move", "[1]").unwrap();
+    fn the_head_comes_first_and_batches_stay_together() {
+        let (_directory, store, account) = setup();
+        let bulk = store.new_batch().unwrap();
+        let single = store.new_batch().unwrap();
+        assert!(single.0 > bulk.0);
+        let first = store
+            .enqueue_operation(&account, bulk, &operation("move", Some("message:1"), 0))
+            .unwrap();
+        let second = store
+            .enqueue_operation(&account, bulk, &operation("move", Some("message:2"), 0))
+            .unwrap();
         store
-            .replace_operation(first, "flags", r#"{"merged":true}"#)
+            .enqueue_operation(&account, bulk, &operation("flags", Some("message:2"), 0))
+            .unwrap();
+        let later = store
+            .enqueue_operation(&account, single, &operation("move", Some("message:3"), 0))
             .unwrap();
 
-        let queued = store.queued_operations(&account).unwrap();
+        assert_eq!(store.next_operation(&account).unwrap().unwrap().id, first);
+        let moves = store.batch_operations(bulk, "move", 10).unwrap();
         assert_eq!(
-            queued.iter().map(|op| op.id).collect::<Vec<_>>(),
+            moves.iter().map(|op| op.id).collect::<Vec<_>>(),
             [first, second]
         );
-        assert_eq!(queued[0].payload, r#"{"merged":true}"#);
-        assert_eq!(store.count_operations(&account).unwrap(), 2);
-
+        assert_eq!(store.batch_operations(bulk, "move", 1).unwrap().len(), 1);
+        assert_eq!(
+            store
+                .latest_operation_of("message:2", "flags")
+                .unwrap()
+                .map(|op| op.batch),
+            Some(bulk)
+        );
+        assert_eq!(
+            store.remove_operations_after("message:2", second).unwrap(),
+            1
+        );
         store.remove_operation(first).unwrap();
+        store.remove_operation(second).unwrap();
+        assert_eq!(store.next_operation(&account).unwrap().unwrap().id, later);
         assert_eq!(store.count_operations(&account).unwrap(), 1);
-        assert!(matches!(
-            store.replace_operation(first, "flags", "{}"),
-            Err(Error::UnknownOperation(id)) if id == first
-        ));
+    }
+
+    #[test]
+    fn a_merged_change_is_replayed_again() {
+        let (_directory, store, account) = setup();
+        let batch = store.new_batch().unwrap();
+        let id = store
+            .enqueue_operation(&account, batch, &operation("flags", None, 0))
+            .unwrap();
+        store
+            .replace_operation(id, "flags", r#"{"merged":true}"#)
+            .unwrap();
+        assert!(!store.remove_operation_if_unchanged(id, "{}").unwrap());
         assert!(
             store
-                .enqueue_operation(&account, "bad", "not json")
-                .is_err()
+                .remove_operation_if_unchanged(id, r#"{"merged":true}"#)
+                .unwrap()
         );
+        assert!(matches!(
+            store.replace_operation(id, "flags", "{}"),
+            Err(Error::UnknownOperation(gone)) if gone == id
+        ));
+        let bad = NewOperation {
+            payload: "not json",
+            ..operation("bad", None, 0)
+        };
+        assert!(store.enqueue_operation(&account, batch, &bad).is_err());
+    }
+
+    #[test]
+    fn only_a_batch_held_as_a_whole_is_taken_back() {
+        let (_directory, store, account) = setup();
+        let held = store.new_batch().unwrap();
+        for message in ["message:1", "message:2"] {
+            store
+                .enqueue_operation(&account, held, &operation("move", Some(message), 5_000))
+                .unwrap();
+        }
+        let due = store.new_batch().unwrap();
+        store
+            .enqueue_operation(&account, due, &operation("move", None, 1_000))
+            .unwrap();
+
+        assert_eq!(store.take_held_operations(due, 2_000).unwrap(), None);
+        assert_eq!(store.take_held_operations(held, 5_000).unwrap(), None);
+        let taken = store.take_held_operations(held, 4_999).unwrap().unwrap();
+        assert_eq!(taken.len(), 2);
+        assert_eq!(store.take_held_operations(held, 0).unwrap(), None);
+        assert_eq!(store.count_operations(&account).unwrap(), 1);
     }
 }

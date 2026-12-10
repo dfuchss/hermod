@@ -226,10 +226,10 @@ fn MessageActions(open: OpenMessage) -> impl IntoView {
         leptos::task::spawn_local(async move { leave(api::delete_message(open.id).await) });
     };
     let moving = RwSignal::new(false);
-    let move_to = Callback::new(move |destination: String| {
+    let move_to = Callback::new(move |destination: i64| {
         moving.set(false);
         leptos::task::spawn_local(async move {
-            leave(api::move_message(open.id, &destination).await);
+            leave(api::move_message(open.id, destination).await);
         });
     });
     let toggle = move |flag: &'static str| open.set_flag(ui, flag, !open.has(flag));
@@ -299,7 +299,7 @@ fn MessageActions(open: OpenMessage) -> impl IntoView {
 
 /// The other mailboxes of the message's account, to move it to one of them.
 #[component]
-fn MoveDialog(open: OpenMessage, move_to: Callback<String>, cancel: Callback<()>) -> impl IntoView {
+fn MoveDialog(open: OpenMessage, move_to: Callback<i64>, cancel: Callback<()>) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let targets = move || {
         let current = open.mailbox.get_value();
@@ -311,11 +311,11 @@ fn MoveDialog(open: OpenMessage, move_to: Callback<String>, cancel: Callback<()>
                     let mailbox = entry.mailbox?;
                     (mailbox.name != current).then(|| {
                         let icon = mailbox_icon(&mailbox);
-                        let name = mailbox.name.clone();
+                        let id = mailbox.id;
                         let indent = format!("--depth: {}", entry.depth);
                         view! {
                             <li>
-                                <button class="entry" style=indent on:click=move |_| move_to.run(name.clone())>
+                                <button class="entry" style=indent on:click=move |_| move_to.run(id)>
                                     <Icon icon />
                                     <span class="label ellipsis">{entry.label}</span>
                                 </button>

@@ -4,8 +4,8 @@
 use crate::passwords::SessionPasswords;
 use hermod_engine::{
     AccountConfig, AccountId, Config, ConnectionSecurity, Connector, Engine, FailedDraft,
-    ImapServer, Incoming, MessageId, PassphrasePrompt, PopServer, Protection, SendOptions, Sender,
-    SmtpServer, secrets,
+    ImapServer, Incoming, MailboxId, MessageId, PassphrasePrompt, PopServer, Protection,
+    SendOptions, Sender, SmtpServer, secrets,
 };
 use hermod_mime::{Draft, OutgoingAttachment, format_mailboxes, parse_mailboxes};
 use hermod_protocol::{
@@ -40,12 +40,11 @@ pub(crate) struct Page {
 
 pub(crate) async fn messages<C: Connector>(
     engine: &Engine<C>,
-    account: &str,
-    mailbox: &str,
+    mailbox: i64,
     page: Page,
 ) -> CommandResult<Vec<MessageSummary>> {
     engine
-        .messages(&account_id(account)?, mailbox, page.offset, page.limit)
+        .messages(MailboxId(mailbox), page.offset, page.limit)
         .await
         .map_err(|error| error.to_string())
 }
@@ -188,10 +187,10 @@ pub(crate) async fn set_flag<C: Connector>(
 pub(crate) async fn move_message<C: Connector>(
     engine: &Engine<C>,
     id: i64,
-    mailbox: &str,
+    mailbox: i64,
 ) -> CommandResult<()> {
     engine
-        .move_message(MessageId(id), mailbox)
+        .move_message(MessageId(id), MailboxId(mailbox))
         .await
         .map_err(|error| error.to_string())
 }
@@ -351,6 +350,7 @@ pub(crate) async fn send<C: Connector>(
             sign: compose.sign,
             encrypt: compose.encrypt,
         },
+        draft: None,
     };
     let sent = match compose.replaces_failed {
         Some(failed) => {
@@ -360,7 +360,7 @@ pub(crate) async fn send<C: Connector>(
         }
         None => engine.send(&account, draft_of(compose), options).await,
     };
-    sent.map_err(|error| error.to_string())
+    sent.map(drop).map_err(|error| error.to_string())
 }
 
 fn draft_of(compose: ComposeDraft) -> Draft {
@@ -574,10 +574,10 @@ mod tests {
 
         let home = account_id("home").unwrap();
         setup.engine.sync(&home).await.unwrap();
+        let home_inbox = setup.engine.mailbox_named(&home, "INBOX").await.unwrap();
         let listed = messages(
             &setup.engine,
-            "home",
-            "INBOX",
+            home_inbox.0,
             Page {
                 offset: 0,
                 limit: 5,
@@ -594,6 +594,12 @@ mod tests {
             .map(|mailbox| mailbox.name)
             .collect();
         assert_eq!(names, ["Archive", "Drafts", "INBOX", "Sent", "Trash"]);
+    }
+
+    /// The stored id of the work account's INBOX.
+    async fn work_inbox<C: Connector>(engine: &Engine<C>) -> i64 {
+        let work = account_id("work").unwrap();
+        engine.mailbox_named(&work, "INBOX").await.unwrap().0
     }
 
     #[tokio::test]
@@ -629,7 +635,7 @@ mod tests {
             offset: 1,
             limit: 5,
         };
-        let listed = messages(&setup.engine, "work", "INBOX", page)
+        let listed = messages(&setup.engine, work_inbox(&setup.engine).await, page)
             .await
             .unwrap();
         assert_eq!(listed.len(), 2);
@@ -678,7 +684,7 @@ mod tests {
             offset: 0,
             limit: 5,
         };
-        let id = messages(&setup.engine, "work", "INBOX", page)
+        let id = messages(&setup.engine, work_inbox(&setup.engine).await, page)
             .await
             .unwrap()[0]
             .id;
@@ -707,7 +713,7 @@ mod tests {
 
         delete_message(&setup.engine, id).await.unwrap();
         assert_eq!(
-            messages(&setup.engine, "work", "INBOX", page)
+            messages(&setup.engine, work_inbox(&setup.engine).await, page)
                 .await
                 .unwrap(),
             []
@@ -737,7 +743,10 @@ mod tests {
             offset: 0,
             limit: 5,
         };
-        let id = messages(&engine, "work", "INBOX", page).await.unwrap()[0].id;
+        let id = messages(&engine, work_inbox(&engine).await, page)
+            .await
+            .unwrap()[0]
+            .id;
         for kind in [ReplyKind::Reply, ReplyKind::Forward] {
             let draft = reply_draft(&engine, id, kind).await.unwrap();
             assert!(draft.sign && draft.encrypt, "{kind:?}");

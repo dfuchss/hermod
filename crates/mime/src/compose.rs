@@ -120,6 +120,22 @@ pub fn compose_copy(
     })
 }
 
+/// The bytes of a draft as kept in a Drafts mailbox: like [`compose`], but recipients may still
+/// be missing and Bcc is written (only the user's own mailbox sees it), with a stable
+/// `message_id` across saves.
+pub fn compose_draft(draft: &Draft, message_id: &str) -> Result<Vec<u8>, ComposeError> {
+    let from = draft.from.as_ref().ok_or(ComposeError::MissingSender)?;
+    let mut headers = message_headers(draft, from, message_id);
+    if !draft.bcc.is_empty() {
+        headers = headers.bcc(address_list(&draft.bcc));
+    }
+    let mut bytes = Vec::new();
+    headers
+        .body(MimePart::raw(write_part(body_part(draft))))
+        .serialize(&mut bytes);
+    Ok(bytes)
+}
+
 /// How the text parts of a body are transfer-encoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TextEncoding {

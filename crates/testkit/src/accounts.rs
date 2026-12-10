@@ -127,7 +127,7 @@ pub fn engine(
 /// The messages of `mailbox` (server name), newest first.
 pub async fn messages(engine: &Engine<TlsConnector>, mailbox: &str) -> Vec<MessageSummary> {
     engine
-        .messages(&account_id(), mailbox, 0, 1000)
+        .messages_named(&account_id(), mailbox, 0, 1000)
         .await
         .expect("list messages")
 }

@@ -7,15 +7,15 @@ use crate::crypto::Protection;
 use crate::dav_actor::DavHandle;
 use crate::dto;
 use crate::error::Error;
-use crate::operations::{self, FAILED_SEND, Operation, OriginalMark, OutgoingMail};
+use crate::operations::{self, Queueing, now_millis};
 use crate::store_handle::StoreHandle;
-use hermod_core::{AccountId, MessageId};
+use hermod_core::{AccountId, MailboxId, MessageId};
 use hermod_gpg::{GpgBackend, GpgsmBackend, PassphrasePrompt};
 use hermod_mime::{Draft, Mailbox, ReplyKind};
 use hermod_protocol::{
-    AccountSummary, DisplayMessage, EncryptionSummary, EngineEvent, FailedMail, MailboxSummary,
-    MessageSummary,
+    AccountSummary, DisplayMessage, EncryptionSummary, EngineEvent, MailboxSummary, MessageSummary,
 };
+use hermod_store::Batch;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -28,7 +28,15 @@ pub struct SendOptions {
     /// The message it answers or forwards: marked `\\Answered` or `$Forwarded` once sent.
     pub original: Option<(MessageId, ReplyKind)>,
     pub protection: Protection,
+    /// The saved draft it was written in ([`Engine::save_draft`]): removed (here and on the
+    /// server) once the mail is queued.
+    pub draft: Option<i64>,
 }
+
+/// One user action (a bulk move, a sent message): its changes are replayed together and can
+/// be undone together while [`EngineSettings::undo_window`] holds them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ActionId(pub i64);
 
 /// Refused mail as a draft to edit and send it again.
 pub struct FailedDraft {
@@ -45,8 +53,13 @@ pub struct EngineSettings {
     pub poll_interval: Duration,
     /// How long one IDLE lasts before it is renewed (RFC 2177: below 29 minutes).
     pub idle_timeout: Duration,
-    /// Pause before the IDLE connection is opened again after a failure.
+    /// The first pause before a failed connection is tried again; it doubles (with jitter)
+    /// up to [`EngineSettings::max_reconnect_delay`].
     pub reconnect_delay: Duration,
+    pub max_reconnect_delay: Duration,
+    /// How long moves, deletes and sent mail wait before they go to the server, so they can
+    /// be undone ([`Engine::undo`], [`Engine::undo_send`]); zero sends them at once.
+    pub undo_window: Duration,
 }
 
 impl Default for EngineSettings {
@@ -54,7 +67,9 @@ impl Default for EngineSettings {
         Self {
             poll_interval: Duration::from_mins(5),
             idle_timeout: Duration::from_mins(25),
-            reconnect_delay: Duration::from_secs(60),
+            reconnect_delay: Duration::from_secs(5),
+            max_reconnect_delay: Duration::from_mins(10),
+            undo_window: Duration::ZERO,
         }
     }
 }
@@ -202,31 +217,44 @@ impl<C: Connector> Engine<C> {
             .collect())
     }
 
-    /// A page of a mailbox (by its server name), newest first.
+    /// A page of a mailbox, newest first.
     pub async fn messages(
         &self,
-        account: &AccountId,
-        mailbox: &str,
+        mailbox: MailboxId,
         offset: usize,
         limit: usize,
     ) -> Result<Vec<MessageSummary>, Error> {
-        let mailbox_id = self
-            .mailboxes(account)
-            .await?
-            .into_iter()
-            .find(|candidate| candidate.name == mailbox)
-            .ok_or_else(|| Error::UnknownMailbox {
-                account: account.to_string(),
-                mailbox: mailbox.to_owned(),
-            })?
-            .id;
         let messages = self
             .store
-            .run(move |store| {
-                store.list_messages(hermod_core::MailboxId(mailbox_id), offset, limit)
-            })
+            .run(move |store| store.list_messages(mailbox, offset, limit))
             .await?;
         Ok(messages.into_iter().map(dto::message_summary).collect())
+    }
+
+    /// A page of the account's mailbox named `name` (as the server names it), newest first:
+    /// [`Self::messages`] for callers that know a name (the CLI).
+    pub async fn messages_named(
+        &self,
+        account: &AccountId,
+        name: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<MessageSummary>, Error> {
+        let mailbox = self.mailbox_named(account, name).await?;
+        self.messages(mailbox, offset, limit).await
+    }
+
+    /// The stored mailbox of the account named `name` (as the server names it).
+    pub async fn mailbox_named(&self, account: &AccountId, name: &str) -> Result<MailboxId, Error> {
+        self.mailboxes(account)
+            .await?
+            .into_iter()
+            .find(|mailbox| mailbox.name == name)
+            .map(|mailbox| MailboxId(mailbox.id))
+            .ok_or_else(|| Error::UnknownMailbox {
+                account: account.to_string(),
+                mailbox: name.to_owned(),
+            })
     }
 
     /// Full-text search over all accounts, best matches first.
@@ -336,67 +364,181 @@ impl<C: Connector> Engine<C> {
     /// Sets (`set`) or clears a flag such as `\Seen` at once in the store; the server follows
     /// when the account is online (an IMAP account; POP3 mail is local).
     pub async fn set_flag(&self, message: MessageId, flag: &str, set: bool) -> Result<(), Error> {
+        self.set_flags(&[message], flag, set).await.map(drop)
+    }
+
+    /// Like [`Self::set_flag`] for several messages: one STORE per mailbox. Flag changes are
+    /// not held; undo one by setting the flag back.
+    pub async fn set_flags(
+        &self,
+        messages: &[MessageId],
+        flag: &str,
+        set: bool,
+    ) -> Result<ActionId, Error> {
         if !hermod_imap::is_valid_flag(flag) {
             return Err(Error::InvalidFlag(flag.to_owned()));
         }
-        let flag = flag.to_owned();
-        if self.is_local(message).await? {
-            return self
-                .store
-                .try_run(move |store| crate::pop::set_flag(store, message, &flag, set))
-                .await;
-        }
-        let account = self
-            .store
-            .try_run(move |store| operations::change_flag(store, message, &flag, set))
-            .await?;
-        self.replay_soon(&account).await
+        let (local_flag, flag) = (flag.to_owned(), flag.to_owned());
+        self.mutate(
+            messages,
+            move |store, message| crate::pop::set_flag(store, message, &local_flag, set),
+            move |store, message, batch| operations::change_flag(store, message, &flag, set, batch),
+        )
+        .await
     }
 
-    /// Moves the message to another mailbox (server name) of its account: it is listed in the
-    /// target at once, and stays there once the server did the move.
-    pub async fn move_message(&self, message: MessageId, destination: &str) -> Result<(), Error> {
-        let destination = destination.to_owned();
-        if self.is_local(message).await? {
-            return self
-                .store
-                .try_run(move |store| crate::pop::move_message(store, message, &destination))
-                .await;
-        }
-        let account = self
-            .store
-            .try_run(move |store| operations::move_message(store, message, &destination))
-            .await?;
-        self.replay_soon(&account).await
+    /// Moves the message to another mailbox of its account: it is listed in the target at
+    /// once, and stays there once the server did the move.
+    pub async fn move_message(
+        &self,
+        message: MessageId,
+        destination: MailboxId,
+    ) -> Result<(), Error> {
+        self.move_messages(&[message], destination).await.map(drop)
+    }
+
+    /// Moves messages (of the destination's account) to `destination`: one MOVE per source
+    /// mailbox, held for the undo window.
+    pub async fn move_messages(
+        &self,
+        messages: &[MessageId],
+        destination: MailboxId,
+    ) -> Result<ActionId, Error> {
+        let hold = self.hold_until();
+        self.mutate(
+            messages,
+            move |store, message| crate::pop::move_message(store, message, destination),
+            move |store, message, batch| {
+                let queueing = Queueing {
+                    batch,
+                    not_before: hold,
+                };
+                operations::move_message(store, message, destination, queueing)
+            },
+        )
+        .await
     }
 
     /// Moves the message to Trash; deletes it for good if there is no Trash or it is in there.
     pub async fn delete_message(&self, message: MessageId) -> Result<(), Error> {
-        if self.is_local(message).await? {
-            return self
-                .store
-                .try_run(move |store| crate::pop::delete_message(store, message))
-                .await;
-        }
-        let account = self
+        self.delete_messages(&[message]).await.map(drop)
+    }
+
+    /// Like [`Self::delete_message`] for several messages, held for the undo window.
+    pub async fn delete_messages(&self, messages: &[MessageId]) -> Result<ActionId, Error> {
+        let hold = self.hold_until();
+        self.mutate(
+            messages,
+            crate::pop::delete_message,
+            move |store, message, batch| {
+                let queueing = Queueing {
+                    batch,
+                    not_before: hold,
+                };
+                operations::delete_message(store, message, queueing)
+            },
+        )
+        .await
+    }
+
+    /// Takes back a move or delete while the undo window holds it: nothing reaches the
+    /// server, and the messages show where they were. Too late once any of it is due (local
+    /// mail of a POP3 account is changed at once and cannot be undone this way).
+    pub async fn undo(&self, action: ActionId) -> Result<(), Error> {
+        let now = now_millis();
+        let undone = self
             .store
-            .try_run(move |store| operations::delete_message(store, message))
+            .try_run(move |store| {
+                let Some(taken) = store.take_held_operations(Batch(action.0), now)? else {
+                    return Ok(false);
+                };
+                for queued in taken {
+                    if let Ok(operation) = operations::Operation::parse(&queued) {
+                        operations::revert_locally(store, &operation);
+                    }
+                }
+                Ok::<_, Error>(true)
+            })
             .await?;
-        self.replay_soon(&account).await
+        if undone {
+            Ok(())
+        } else {
+            Err(Error::TooLateToUndo)
+        }
+    }
+
+    /// Applies a change to every message: `local` at once to local mail of POP3 accounts
+    /// (durably, message by message), `remote` to the others in one transaction and one batch
+    /// (it returns the account whose queue grew); then asks those accounts to replay.
+    async fn mutate(
+        &self,
+        messages: &[MessageId],
+        local: impl Fn(&mut hermod_store::Store, MessageId) -> Result<(), Error> + Send + 'static,
+        remote: impl Fn(&hermod_store::Store, MessageId, Batch) -> Result<AccountId, Error>
+        + Send
+        + 'static,
+    ) -> Result<ActionId, Error> {
+        let local_accounts: Vec<AccountId> = self
+            .accounts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|account| account.pop3().is_some())
+            .map(|account| account.id.clone())
+            .collect();
+        let messages = messages.to_vec();
+        let (batch, queued) = self
+            .store
+            .try_run(move |store| {
+                let mut on_server = Vec::new();
+                for message in messages {
+                    if local_accounts.contains(&store.message_location(message)?.account) {
+                        local(store, message)?;
+                    } else {
+                        on_server.push(message);
+                    }
+                }
+                store.atomically(|store| {
+                    let batch = store.new_batch()?;
+                    let mut queued = Vec::new();
+                    for message in on_server {
+                        let account = remote(store, message, batch)?;
+                        if !queued.contains(&account) {
+                            queued.push(account);
+                        }
+                    }
+                    Ok::<_, Error>((batch, queued))
+                })
+            })
+            .await?;
+        for account in queued {
+            self.replay_soon(&account).await?;
+        }
+        Ok(ActionId(batch.0))
+    }
+
+    /// When changes made now are due: after the undo window.
+    pub(crate) fn hold_until(&self) -> i64 {
+        if self.settings.undo_window.is_zero() {
+            return 0;
+        }
+        let window = i64::try_from(self.settings.undo_window.as_millis()).unwrap_or(i64::MAX);
+        now_millis().saturating_add(window)
     }
 
     /// Composes the draft and queues it (the outbox): it goes out by SMTP when the account is
-    /// online, then the same bytes are appended to Sent. The account's sender is the `From`.
-    /// `original` is the message the draft answers or forwards: once sent, it gets
-    /// `\\Answered` (reply) or `$Forwarded` (forward, if the server keeps that keyword).
-    /// With `protection`, the mail is signed and/or encrypted (PGP/MIME) now, gpg may ask for
-    /// the passphrase; the queued (and later Sent) bytes are the protected ones.
+    /// online (after the undo window), then the same bytes are appended to Sent. The account's
+    /// sender is the `From`. `original` is the message the draft answers or forwards: once
+    /// sent, it gets `\\Answered` (reply) or `$Forwarded` (forward, if the server keeps that
+    /// keyword). With `protection`, the mail is signed and/or encrypted now, gpg may ask for
+    /// the passphrase; the queued (and later Sent) bytes are the protected ones. Returns the
+    /// action for [`Self::undo_send`].
     pub async fn send(
         &self,
         account: &AccountId,
         draft: Draft,
         options: SendOptions,
-    ) -> Result<(), Error> {
+    ) -> Result<ActionId, Error> {
         self.queue_mail(account, draft, options, None).await
     }
 
@@ -408,7 +550,7 @@ impl<C: Connector> Engine<C> {
         account: &AccountId,
         draft: Draft,
         options: SendOptions,
-    ) -> Result<(), Error> {
+    ) -> Result<ActionId, Error> {
         self.queue_mail(account, draft, options, Some(failed)).await
     }
 
@@ -418,7 +560,7 @@ impl<C: Connector> Engine<C> {
         mut draft: Draft,
         options: SendOptions,
         replaces_failed: Option<i64>,
-    ) -> Result<(), Error> {
+    ) -> Result<ActionId, Error> {
         let config = self.account(account)?;
         let (Some(sender), Some(_)) = (&config.sender, &config.smtp) else {
             return Err(Error::NotSendingAccount(account.to_string()));
@@ -431,7 +573,7 @@ impl<C: Connector> Engine<C> {
         let composed = hermod_mime::compose(&draft)?;
         if !options.protection.is_protected() {
             return self
-                .enqueue(account, composed, options.original, replaces_failed)
+                .enqueue_copies(account, vec![(composed, false)], options, replaces_failed)
                 .await;
         }
         let copies = self
@@ -447,7 +589,7 @@ impl<C: Connector> Engine<C> {
                 hermod_mime::compose_copy(&draft, &copy.body, &composed.message_id, recipients)?;
             messages.push((message, !copy.sent_copy));
         }
-        self.enqueue_copies(account, messages, options.original, replaces_failed)
+        self.enqueue_copies(account, messages, options, replaces_failed)
             .await
     }
 
@@ -457,136 +599,29 @@ impl<C: Connector> Engine<C> {
         account: &AccountId,
         composed: hermod_mime::ComposedMessage,
         original: Option<(MessageId, hermod_mime::ReplyKind)>,
-        replaces_failed: Option<i64>,
     ) -> Result<(), Error> {
-        self.enqueue_copies(account, vec![(composed, false)], original, replaces_failed)
-            .await
-    }
-
-    /// Queues the copies of one message together (all or none); each with whether it skips
-    /// Sent. The original is marked once the first copy is sent.
-    async fn enqueue_copies(
-        &self,
-        account: &AccountId,
-        copies: Vec<(hermod_mime::ComposedMessage, bool)>,
-        original: Option<(MessageId, hermod_mime::ReplyKind)>,
-        replaces_failed: Option<i64>,
-    ) -> Result<(), Error> {
-        let mut mails = Vec::new();
-        for (composed, skip_sent_copy) in copies {
-            mails.push(outgoing_mail(composed, skip_sent_copy)?);
-        }
-        let mut original = match original {
-            Some((message, kind)) => Some(OriginalMark::new(
-                message,
-                kind,
-                self.is_local_original(message).await?,
-            )),
-            None => None,
+        let options = SendOptions {
+            original,
+            ..SendOptions::default()
         };
-        let operations: Vec<Operation> = mails
-            .into_iter()
-            .map(|mail| Operation::Send {
-                mail,
-                original: original.take(),
-            })
-            .collect();
-        let queue_account = account.clone();
-        self.store
-            .try_run(move |store| {
-                store.atomically(|store| {
-                    for operation in &operations {
-                        operation.enqueue(store, &queue_account)?;
-                    }
-                    if let Some(failed) = replaces_failed {
-                        store.remove_operation_of_kind(failed, FAILED_SEND)?;
-                    }
-                    Ok::<_, Error>(())
-                })
-            })
-            .await?;
-        self.replay_soon(account).await
-    }
-
-    /// Outgoing mail of every account the SMTP server refused, oldest first.
-    pub async fn failed_mail(&self) -> Result<Vec<FailedMail>, Error> {
-        let accounts: Vec<AccountId> = self
-            .accounts
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .map(|account| account.id.clone())
-            .collect();
-        let queued = self
-            .store
-            .run(move |store| {
-                accounts
-                    .into_iter()
-                    .map(|account| Ok((store.queued_operations(&account)?, account)))
-                    .collect::<Result<Vec<_>, hermod_store::Error>>()
-            })
-            .await?;
-        Ok(queued
-            .into_iter()
-            .flat_map(|(operations, account)| {
-                operations.into_iter().filter_map(move |queued| {
-                    let Ok(Operation::FailedSend { mail, error, .. }) = Operation::parse(&queued)
-                    else {
-                        return None;
-                    };
-                    Some(FailedMail {
-                        id: queued.id,
-                        account: account.to_string(),
-                        subject: hermod_mime::index_fields(mail.raw.as_bytes())
-                            .envelope
-                            .subject,
-                        recipients: mail.recipients,
-                        error,
-                    })
-                })
-            })
-            .collect())
-    }
-
-    /// Queues refused mail for sending again, unchanged.
-    pub async fn retry_failed_mail(&self, id: i64) -> Result<(), Error> {
-        let (account, mail, original) = self.failed(id).await?;
-        let retry = Operation::Send { mail, original };
-        // Checked again while replacing: it may have been discarded (or retried) meanwhile.
-        let replaced = self
-            .store
-            .try_run(move |store| retry.replace_failed_send(store, id))
-            .await?;
-        if !replaced {
-            return Err(Error::UnknownFailedMail(id));
-        }
-        self.replay_soon(&account).await
-    }
-
-    /// Drops refused mail for good (after the user edited and sent it again, or gave up).
-    pub async fn discard_failed_mail(&self, id: i64) -> Result<(), Error> {
-        let removed = self
-            .store
-            .run(move |store| store.remove_operation_of_kind(id, FAILED_SEND))
-            .await?;
-        if removed {
-            Ok(())
-        } else {
-            Err(Error::UnknownFailedMail(id))
-        }
+        self.enqueue_copies(account, vec![(composed, false)], options, None)
+            .await
+            .map(drop)
     }
 
     /// The draft refused mail was built from, to edit and send it again: its account, the
-    /// draft and the message it answers or forwards.
-    /// Encrypted mail cannot be edited (its text is only in the ciphertext); retry or discard it.
+    /// draft and the message it answers or forwards. Encrypted mail cannot be edited (its text
+    /// is only in the ciphertext); retry or discard it.
     pub async fn failed_mail_draft(&self, id: i64) -> Result<FailedDraft, Error> {
-        let (account, mail, original) = self.failed(id).await?;
-        let structure = hermod_mime::security_structure(mail.raw.as_bytes());
+        let (account, raw, envelope) = self.failed(id).await?;
+        let structure = hermod_mime::security_structure(&raw);
         if structure.wrapped.is_some() {
             return Err(Error::EncryptedFailedMail);
         }
-        let draft = hermod_mime::draft_of_sent(mail.raw.as_bytes(), &mail.recipients);
-        let original = original.map(|original| (original.message, original.kind()));
+        let draft = hermod_mime::draft_of_sent(&raw, &envelope.recipients);
+        let original = envelope
+            .original
+            .map(|original| (original.message, original.kind()));
         Ok(FailedDraft {
             account,
             draft,
@@ -602,34 +637,9 @@ impl<C: Connector> Engine<C> {
                     sign: structure.signed.is_some(),
                     encrypt: false,
                 },
+                draft: None,
             },
         })
-    }
-
-    /// The account, mail and original of the failed mail `id`.
-    async fn failed(
-        &self,
-        id: i64,
-    ) -> Result<(AccountId, OutgoingMail, Option<OriginalMark>), Error> {
-        let failed = self.failed_mail().await?;
-        let account = failed
-            .iter()
-            .find(|mail| mail.id == id)
-            .map(|mail| mail.account.clone())
-            .ok_or(Error::UnknownFailedMail(id))?;
-        let account = AccountId::new(account).map_err(|_| Error::UnknownFailedMail(id))?;
-        let queue_account = account.clone();
-        let queued = self
-            .store
-            .run(move |store| store.queued_operations(&queue_account))
-            .await?
-            .into_iter()
-            .find(|queued| queued.id == id)
-            .ok_or(Error::UnknownFailedMail(id))?;
-        match Operation::parse(&queued)? {
-            Operation::FailedSend { mail, original, .. } => Ok((account, mail, original)),
-            _ => Err(Error::UnknownFailedMail(id)),
-        }
     }
 
     /// How many local changes and outgoing messages of the account wait for the server.
@@ -642,7 +652,7 @@ impl<C: Connector> Engine<C> {
 
     /// Asks the account's actor to replay the queue; returns at once. A full channel means the
     /// actor is busy (e.g. connecting while offline) and replays before its next sync anyway.
-    async fn replay_soon(&self, account: &AccountId) -> Result<(), Error> {
+    pub(crate) async fn replay_soon(&self, account: &AccountId) -> Result<(), Error> {
         match self
             .actor_commands(account)
             .await?
@@ -656,21 +666,12 @@ impl<C: Connector> Engine<C> {
     }
 
     /// Whether the message is local mail of a POP3 account, which no server hears of.
-    async fn is_local(&self, message: MessageId) -> Result<bool, Error> {
+    pub(crate) async fn is_local(&self, message: MessageId) -> Result<bool, Error> {
         let location = self
             .store
             .run(move |store| store.message_location(message))
             .await?;
         Ok(self.account(&location.account)?.pop3().is_some())
-    }
-
-    /// Whether the message a sent mail answers or forwards is local mail; false if it is gone
-    /// (it is not marked then).
-    async fn is_local_original(&self, message: MessageId) -> Result<bool, Error> {
-        match self.is_local(message).await {
-            Err(Error::Store(hermod_store::Error::UnknownMessage(_))) => Ok(false),
-            other => other,
-        }
     }
 
     pub(crate) async fn raw_message(&self, message: MessageId) -> Result<Vec<u8>, Error> {
@@ -736,24 +737,4 @@ impl<C: Connector> Engine<C> {
         });
         Ok(actor.commands.clone())
     }
-}
-
-/// `composed` as queued mail, after checking its addresses: one the SMTP server could never
-/// take is refused here, before it is queued.
-fn outgoing_mail(
-    composed: hermod_mime::ComposedMessage,
-    skip_sent_copy: bool,
-) -> Result<OutgoingMail, Error> {
-    hermod_smtp::envelope(&composed.envelope_from, &composed.recipients)
-        .map_err(|error| Error::InvalidAddress(error.to_string()))?;
-    let raw = String::from_utf8(composed.bytes).map_err(|_| Error::Smtp {
-        reason: "the composed message is not 7-bit".to_owned(),
-        permanent: true,
-    })?;
-    Ok(OutgoingMail {
-        envelope_from: composed.envelope_from,
-        recipients: composed.recipients,
-        raw,
-        skip_sent_copy,
-    })
 }

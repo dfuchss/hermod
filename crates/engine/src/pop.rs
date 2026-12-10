@@ -15,12 +15,12 @@ use crate::config::PopServer;
 use crate::connector::{Connector, PopMaildrop};
 use crate::error::Error;
 use crate::news;
-use crate::operations::{MailboxRole, Operation, mailbox_named};
+use crate::operations::{MailboxRole, mailbox_named};
 use crate::sync::{Synced, unix_now};
 use hermod_core::{AccountId, Flags, MailboxId, MessageId, Uid};
 use hermod_pop::PopError;
 use hermod_protocol::{EngineEvent, NewMailItem, SyncCounts};
-use hermod_store::{Envelope, NewMessage, PopOrigin, PopRecord, Store, SyncState};
+use hermod_store::{Envelope, NewMessage, OutboxState, PopOrigin, PopRecord, Store, SyncState};
 use std::collections::{HashMap, HashSet};
 
 /// The local mailboxes of a POP3 account: name and special use.
@@ -318,21 +318,16 @@ pub(crate) fn set_flag(
     Ok(())
 }
 
-/// Moves local mail to another local mailbox (server name) of its account.
+/// Moves local mail to another local mailbox of its account.
 pub(crate) fn move_message(
     store: &mut Store,
     message: MessageId,
-    destination: &str,
+    destination: MailboxId,
 ) -> Result<(), Error> {
     let location = store.message_location(message)?;
-    let Some(target) = mailbox_named(store, &location.account, destination)? else {
-        return Err(Error::UnknownMailbox {
-            account: location.account.to_string(),
-            mailbox: destination.to_owned(),
-        });
-    };
-    if target != location.mailbox {
-        store.move_local_message(message, target)?;
+    crate::operations::check_mailbox_of(store, &location.account, destination)?;
+    if destination != location.mailbox {
+        store.move_local_message(message, destination)?;
     }
     Ok(())
 }
@@ -350,17 +345,16 @@ pub(crate) fn delete_message(store: &mut Store, message: MessageId) -> Result<()
 }
 
 /// Keeps the mail sent from a POP3 account in its local Sent mailbox, read: one copy for each
-/// queued [`Operation::AppendToSent`], which is removed in the same transaction (so a crash
-/// neither loses the copy nor keeps it twice).
+/// sent outgoing message, which is removed in the same transaction (so a crash neither loses
+/// the copy nor keeps it twice).
 pub(crate) async fn keep_sent_copies<C: Connector>(context: &ActorContext<C>) -> Result<(), Error> {
     let account = context.account.id.clone();
     context
         .store
         .try_run(move |store| {
-            for queued in store.queued_operations(&account)? {
-                if let Ok(Operation::AppendToSent { mail }) = Operation::parse(&queued) {
-                    keep_sent_copy(store, &account, queued.id, mail.raw.as_bytes())?;
-                }
+            for entry in store.outgoing_in_state(Some(&account), OutboxState::Sent)? {
+                let raw = store.outgoing_raw(entry.id)?;
+                keep_sent_copy(store, &account, entry.id, raw)?;
             }
             Ok(())
         })
@@ -370,14 +364,12 @@ pub(crate) async fn keep_sent_copies<C: Connector>(context: &ActorContext<C>) ->
 fn keep_sent_copy(
     store: &mut Store,
     account: &AccountId,
-    operation: i64,
-    raw: &[u8],
+    outgoing: i64,
+    raw: Vec<u8>,
 ) -> Result<(), Error> {
-    let sent = MailboxRole::Sent
-        .find(store, account)?
-        .ok_or_else(|| Error::NoSentMailbox(account.to_string()))?;
-    let message = LocalMessage::new(raw.to_vec(), ["\\Seen"].into_iter().collect(), unix_now());
-    store.insert_local_message_for_operation(sent.id, &message.as_new_message(), operation)?;
+    let sent = crate::outbox::sent_mailbox(store, account)?;
+    let message = LocalMessage::new(raw, ["\\Seen"].into_iter().collect(), unix_now());
+    store.insert_local_message_for_outgoing(sent.id, &message.as_new_message(), outgoing)?;
     Ok(())
 }
 
