@@ -16,6 +16,7 @@ fake = ["hermod-dav/fake"]
 it = []
 
 [dependencies]
+base64.workspace = true
 calcard.workspace = true
 chrono.workspace = true
 dirs.workspace = true
@@ -28,13 +29,23 @@ hermod-pop.workspace = true
 hermod-protocol.workspace = true
 hermod-smtp.workspace = true
 hermod-store.workspace = true
+# Remote images of mail, fetched by the engine (the same hyper and rustls stack as hermod-dav).
+http.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-rustls.workspace = true
+hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
 keyring-core.workspace = true
 mail-auth.workspace = true
+rustls-platform-verifier.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net"] }
+tokio-rustls.workspace = true
 toml.workspace = true
+tower-service.workspace = true
+url.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store.workspace = true
@@ -49,8 +60,10 @@ zbus-secret-service-keyring-store.workspace = true
 workspace = true
 
 [dev-dependencies]
-base64.workspace = true
 http.workspace = true
+# The test server of the remote image fetcher, on this machine.
+hyper = { workspace = true, features = ["server"] }
+hyper-util = { workspace = true, features = ["server"] }
 rusqlite.workspace = true
 hermod-mime.workspace = true
 hermod-engine = { workspace = true, features = ["fake"] }

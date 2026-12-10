@@ -92,5 +92,7 @@ pub(crate) fn display_message(
         security: verdicts.security,
         header_protection: verdicts.header_protection,
         authentication: verdicts.authentication,
+        // Set by the caller, which handles the remote images.
+        remote_images: hermod_protocol::RemoteImages::default(),
     }
 }

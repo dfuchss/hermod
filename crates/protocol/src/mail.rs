@@ -175,6 +175,9 @@ pub struct DisplayMessage {
     /// DKIM/DMARC of the sending domain, apart from the signature of the person.
     #[serde(default)]
     pub authentication: crate::MessageAuthentication,
+    /// The remote images of the HTML and whether they are shown.
+    #[serde(default)]
+    pub remote_images: crate::RemoteImages,
 }
 
 /// What a new draft is based on.

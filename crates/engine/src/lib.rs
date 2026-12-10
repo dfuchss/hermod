@@ -51,6 +51,8 @@ mod outbox;
 mod pop;
 mod protect;
 mod reading;
+mod remote_fetch;
+mod remote_images;
 mod replay;
 mod schemes;
 mod search;

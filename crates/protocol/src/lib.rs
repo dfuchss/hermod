@@ -34,7 +34,10 @@ pub use mail::{
     EngineEvent, FailedMail, MailboxSummary, MessageSummary, NewAccount, NewMailItem,
     OBSCURED_SUBJECT, PopOptions, ReplyKind, SyncCounts,
 };
-pub use reader::{HtmlPreference, HtmlScope};
+pub use reader::{
+    HtmlPreference, HtmlScope, RemoteImageLoad, RemoteImageRule, RemoteImageScope,
+    RemoteImageSettings, RemoteImageState, RemoteImages,
+};
 pub use search::{
     ParsedQuery, SearchDate, SearchFilter, SearchPage, SearchRequest, SearchScope, SearchSort,
 };

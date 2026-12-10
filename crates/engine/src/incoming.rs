@@ -424,7 +424,7 @@ impl<C: Connector> Engine<C> {
 
 /// `content` prepared for the reader (off the async runtime).
 async fn display(content: Vec<u8>) -> Result<hermod_mime::DisplayMessage, Error> {
-    tokio::task::spawn_blocking(move || hermod_mime::display(&content))
+    tokio::task::spawn_blocking(move || hermod_mime::display_with_remote_images(&content))
         .await
         .map_err(|error| Error::StoreTask(error.to_string()))
 }

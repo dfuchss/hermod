@@ -8,6 +8,7 @@ use crate::dav_actor::DavHandle;
 use crate::dto;
 use crate::error::Error;
 use crate::operations::{self, Queueing, now_millis};
+use crate::remote_images::{RemoteContext, RemoteRequest};
 use crate::store_handle::StoreHandle;
 use hermod_core::{AccountId, MailboxId, MessageId};
 use hermod_gpg::{GpgBackend, GpgsmBackend, PassphrasePrompt};
@@ -111,6 +112,8 @@ pub struct Engine<C: Connector> {
     pub(crate) paused: std::sync::Mutex<std::collections::HashSet<AccountId>>,
     /// Moves of local (POP3) mail that [`Self::undo`] can still take back.
     pub(crate) local_moves: std::sync::Mutex<crate::triage::LocalMoves>,
+    /// Remote images fetched this session (memory only).
+    pub(crate) remote_cache: crate::remote_images::ImageCache,
 }
 
 impl<C: Connector> Engine<C> {
@@ -141,6 +144,7 @@ impl<C: Connector> Engine<C> {
             lifecycle: Mutex::new(()),
             paused: std::sync::Mutex::default(),
             local_moves: std::sync::Mutex::default(),
+            remote_cache: crate::remote_images::ImageCache::default(),
         })
     }
 
@@ -362,10 +366,22 @@ impl<C: Connector> Engine<C> {
     /// A message prepared for reading, with its signature checked and, if the whole message is
     /// encrypted (`multipart/encrypted` at the top), decrypted; `prompt` allows gpg to ask for
     /// the passphrase. The plaintext only lives in the returned value: it is never stored.
+    /// Remote images stay out ([`Self::load_remote_images`] loads them).
     pub async fn open_message(
         &self,
         message: MessageId,
         prompt: PassphrasePrompt,
+    ) -> Result<DisplayMessage, Error> {
+        self.open_message_with(message, prompt, RemoteRequest::Status)
+            .await
+    }
+
+    /// [`Self::open_message`] with the remote images handled as `remote` asks.
+    pub(crate) async fn open_message_with(
+        &self,
+        message: MessageId,
+        prompt: PassphrasePrompt,
+        remote: RemoteRequest,
     ) -> Result<DisplayMessage, Error> {
         let raw = self.raw_message(message).await?;
         let state = self
@@ -388,34 +404,27 @@ impl<C: Connector> Engine<C> {
             .await?;
         let config = self.account(&state.location.account).ok();
         let checked = self.message_security(&raw, prompt, config.as_ref()).await?;
-        let authentication = self
+        let mut authentication = self
             .known_authentication(message, &raw, config.as_ref())
             .await?;
         let outer_senders = hermod_mime::sender_addresses(&raw);
-        let mut shown = tokio::task::spawn_blocking(move || hermod_mime::display(&raw))
-            .await
-            .map_err(|error| Error::StoreTask(error.to_string()))?;
-        match &checked.shown {
-            // Only the decrypted entity is shown: nothing around it (EFAIL).
-            Some(inner) => {
-                shown.body_text.clone_from(&inner.body_text);
-                shown.sanitized_html.clone_from(&inner.sanitized_html);
-                shown.attachments.clone_from(&inner.attachments);
-            }
-            None if matches!(
-                checked.security.encryption,
-                EncryptionSummary::Locked { .. }
-            ) =>
-            {
-                shown.body_text.clear();
-                shown.sanitized_html = None;
-                shown.attachments.clear();
-            }
-            None => {}
-        }
+        let mut shown =
+            tokio::task::spawn_blocking(move || hermod_mime::display_with_remote_images(&raw))
+                .await
+                .map_err(|error| Error::StoreTask(error.to_string()))?;
+        show_content(&mut shown, &checked);
         let header_protection =
             crate::incoming::apply_protected_headers(&mut shown, &checked, &outer_senders);
-        Ok(dto::display_message(
+        let remote_context = RemoteContext {
+            message,
+            senders: &outer_senders,
+            encrypted: checked.security.encryption != EncryptionSummary::None,
+            authentication: &mut authentication,
+        };
+        let remote_images = self
+            .resolve_remote_images(&mut shown, remote_context, remote)
+            .await?;
+        let mut display = dto::display_message(
             message,
             state,
             shown,
@@ -424,7 +433,9 @@ impl<C: Connector> Engine<C> {
                 header_protection,
                 authentication,
             },
-        ))
+        );
+        display.remote_images = remote_images;
+        Ok(display)
     }
 
     /// A draft answering or forwarding the message, from the account it is in.
@@ -843,5 +854,29 @@ impl<C: Connector> Engine<C> {
             })
         });
         Ok(actor.commands.clone())
+    }
+}
+
+/// Of encrypted mail only the decrypted entity is shown, nothing around it (EFAIL); locked
+/// mail shows nothing.
+fn show_content(shown: &mut hermod_mime::DisplayMessage, checked: &crate::incoming::Checked) {
+    match &checked.shown {
+        Some(inner) => {
+            shown.body_text.clone_from(&inner.body_text);
+            shown.sanitized_html.clone_from(&inner.sanitized_html);
+            shown.remote_images.clone_from(&inner.remote_images);
+            shown.attachments.clone_from(&inner.attachments);
+        }
+        None if matches!(
+            checked.security.encryption,
+            EncryptionSummary::Locked { .. }
+        ) =>
+        {
+            shown.body_text.clear();
+            shown.sanitized_html = None;
+            shown.remote_images.clear();
+            shown.attachments.clear();
+        }
+        None => {}
     }
 }
