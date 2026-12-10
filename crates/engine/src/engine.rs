@@ -809,11 +809,13 @@ impl<C: Connector> Engine<C> {
 
     /// The command channel of the account's actor, starting the actor first if needed.
     async fn actor_commands(&self, account: &AccountId) -> Result<mpsc::Sender<Command>, Error> {
-        let account_config = self.account(account)?;
         let mut actors = self.actors.lock().await;
         if self.is_paused(account) {
             return Err(Error::ActorStopped(account.to_string()));
         }
+        // Read under the lock and after the pause check: one read before could be the settings
+        // an update replaced while this waited, and the actor would run with them.
+        let account_config = self.account(account)?;
         let actor = actors.entry(account.clone()).or_insert_with(|| {
             actor::spawn(ActorContext {
                 account: account_config,

@@ -155,11 +155,12 @@ impl<C: Connector> Engine<C> {
 
     /// The command channel of the DAV account's actor, starting it first if needed.
     async fn dav_commands(&self, account: &AccountId) -> Result<mpsc::Sender<DavCommand>, Error> {
-        let config = self.dav_account(account)?;
         let mut actors = self.dav_actors.lock().await;
         if self.is_paused(account) {
             return Err(Error::ActorStopped(account.to_string()));
         }
+        // Read after the pause check, so an update that ran meanwhile is not undone.
+        let config = self.dav_account(account)?;
         let actor = actors.entry(account.clone()).or_insert_with(|| {
             dav_actor::spawn(DavContext {
                 account: config,
