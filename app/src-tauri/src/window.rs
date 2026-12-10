@@ -1,5 +1,6 @@
 //! The app's windows: the main window, and the navigation guard every window gets.
 
+use tauri::menu::{Menu, MenuItem};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, Runtime, Url, WebviewWindowBuilder};
 
@@ -72,6 +73,33 @@ fn navigation_allowed(url: &Url, origins: &[Url]) -> bool {
             && url.host_str() == origin.host_str()
             && url.port_or_known_default() == origin.port_or_known_default()
     })
+}
+
+/// Id of the app menu's Quit item, which replaces the predefined one.
+pub(crate) const QUIT_MENU_ID: &str = "hermod-quit";
+
+/// The default menu, with a Quit item of Hermod's own (Cmd+Q): the predefined one terminates
+/// the app at once, before compose windows can save their drafts ([`crate::compose::quit`]).
+pub(crate) fn app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+    let menu = Menu::default(app)?;
+    for item in menu.items()? {
+        let Some(submenu) = item.as_submenu() else {
+            continue;
+        };
+        for (position, entry) in submenu.items()?.iter().enumerate() {
+            let is_quit = entry
+                .as_predefined_menuitem()
+                .and_then(|predefined| predefined.text().ok())
+                .is_some_and(|text| text.trim_start_matches('&').starts_with("Quit"));
+            if is_quit {
+                let quit =
+                    MenuItem::with_id(app, QUIT_MENU_ID, "Quit Hermod", true, Some("CmdOrCtrl+Q"))?;
+                submenu.remove_at(position)?;
+                submenu.insert(&quit, position)?;
+            }
+        }
+    }
+    Ok(menu)
 }
 
 /// Shows, un-minimizes and focuses the main window (a second launch, a `mailto:` link).

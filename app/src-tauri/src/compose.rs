@@ -48,6 +48,8 @@ struct Registry {
     /// Windows that edit refused mail, and its outbox id: the main window shows no banner
     /// for it meanwhile, so it cannot be retried or discarded besides.
     editing_failed: HashMap<String, i64>,
+    /// The app quits once every compose window saved and closed.
+    quitting: bool,
 }
 
 /// Where a draft is to be written.
@@ -118,6 +120,29 @@ impl Registry {
         self.closing.insert(label.to_owned())
     }
 
+    /// The user quits: None if the app may exit now (no compose window, or asked a second
+    /// time), else the windows whose pages are to save and close first.
+    fn begin_quit(&mut self) -> Option<Vec<String>> {
+        if self.opening.is_empty() || self.quitting {
+            return None;
+        }
+        self.quitting = true;
+        let labels: Vec<String> = self.opening.keys().cloned().collect();
+        self.closing.extend(labels.iter().cloned());
+        Some(labels)
+    }
+
+    /// A page could not save its draft: it stays open, and so does the app.
+    fn keep_open(&mut self, label: &str) {
+        self.closing.remove(label);
+        self.quitting = false;
+    }
+
+    /// Whether the app exits now: it quits and the last compose window is gone.
+    fn quit_done(&self) -> bool {
+        self.quitting && self.opening.is_empty()
+    }
+
     /// Removes the window; returns whether it edited refused mail.
     fn remove(&mut self, label: &str) -> bool {
         self.opening.remove(label);
@@ -183,6 +208,12 @@ fn build(app: &AppHandle, label: &str) -> Result<(), Box<dyn std::error::Error>>
             if edited_failed {
                 // Unless it was sent, the refused mail shows in the main window again.
                 let _ = handle.emit_to("main", event::FAILED_MAIL_CHANGED, ());
+            }
+            if handle
+                .state::<ComposeWindows>()
+                .with(|registry| registry.quit_done())
+            {
+                handle.exit(0);
             }
         }
         _ => {}
@@ -319,8 +350,23 @@ pub(crate) fn close_compose(
     if close {
         window.destroy().map_err(|error| error.to_string())
     } else {
-        windows.with(|registry| registry.closing.remove(window.label()));
+        windows.with(|registry| registry.keep_open(window.label()));
         Ok(())
+    }
+}
+
+/// Quits the app once every compose window saved its draft and closed: each page is asked to
+/// close as if its close button was pressed. A draft that cannot be saved keeps its window,
+/// and the app, open ("Close without saving" is offered there); quitting again exits anyway.
+pub(crate) fn quit(app: &AppHandle) {
+    let windows = app.state::<ComposeWindows>();
+    match windows.with(Registry::begin_quit) {
+        None => app.exit(0),
+        Some(labels) => {
+            for label in labels {
+                let _ = app.emit_to(label.as_str(), event::COMPOSE_CLOSE, label.as_str());
+            }
+        }
     }
 }
 
@@ -516,6 +562,34 @@ mod tests {
         assert!(!registry.remove("compose-2"));
         assert!(registry.remove(&label));
         assert!(registry.editing_failed.is_empty());
+    }
+
+    /// Quitting asks every compose window to save and close, and exits once the last one is
+    /// gone; a draft that cannot be saved stops it, and quitting twice exits anyway.
+    #[test]
+    fn quitting_waits_for_every_compose_window() {
+        let mut registry = Registry::default();
+        assert_eq!(registry.begin_quit(), None, "nothing open: exit at once");
+        registry.place(new_message());
+        registry.place(new_message());
+        let mut asked = registry.begin_quit().expect("windows to close first");
+        asked.sort();
+        assert_eq!(asked, ["compose-1", "compose-2"]);
+        assert!(!registry.close_via_page("compose-1"), "asked already");
+        let _ = registry.remove("compose-1");
+        assert!(!registry.quit_done());
+        let _ = registry.remove("compose-2");
+        assert!(registry.quit_done());
+
+        let mut registry = Registry::default();
+        registry.place(new_message());
+        assert!(registry.begin_quit().is_some());
+        registry.keep_open("compose-1");
+        let _ = registry.remove("compose-1");
+        assert!(!registry.quit_done(), "a failed save cancelled the quit");
+        registry.place(new_message());
+        assert!(registry.begin_quit().is_some());
+        assert_eq!(registry.begin_quit(), None, "quitting again exits");
     }
 
     /// The first close asks the page to save; a second one closes even if the page hangs.

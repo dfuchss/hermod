@@ -33,7 +33,7 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 /// Builds and runs the Tauri application.
 #[expect(clippy::too_many_lines, reason = "one line per command of the app")]
 pub fn run() {
-    with_plugins(tauri::Builder::default())
+    with_menu(with_plugins(tauri::Builder::default()))
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
@@ -115,6 +115,19 @@ pub fn run() {
                 demo_pgp::shut_down();
             }
         });
+}
+
+/// On macOS, the app menu with a Quit that lets compose windows save first (the other
+/// platforms have no app menu; their windows save when they close).
+fn with_menu(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    if !cfg!(target_os = "macos") {
+        return builder;
+    }
+    builder.menu(window::app_menu).on_menu_event(|app, event| {
+        if event.id() == window::QUIT_MENU_ID {
+            compose::quit(app);
+        }
+    })
 }
 
 /// Adds the plugins. They are used from Rust only; no capability lets the webview call them.
