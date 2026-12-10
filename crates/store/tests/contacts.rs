@@ -1,0 +1,234 @@
+//! Address books and contacts in the store: opaque remote ids and versions, changes in one
+//! transaction, cascades, and the prefix search behind recipient autocomplete.
+
+use hermod_core::contacts::AddressBookId;
+use hermod_core::{AccountId, Flags, Uid};
+use hermod_store::{ContactChanges, ContactFields, Envelope, NewContact, NewMessage, Store};
+use std::time::Instant;
+use tempfile::TempDir;
+
+fn account() -> AccountId {
+    AccountId::new("cloud").expect("account id")
+}
+
+fn open_with_book() -> (TempDir, Store, AddressBookId) {
+    let directory = TempDir::new().expect("temp dir");
+    let store = Store::open(directory.path()).expect("open store");
+    store.upsert_account(&account()).expect("account");
+    let book = store
+        .upsert_address_book(&account(), "/dav/books/ada/contacts/", Some("Contacts"))
+        .expect("book");
+    (directory, store, book)
+}
+
+fn contact(remote_id: &str, version: &str, name: &str, emails: &[&str]) -> NewContact {
+    NewContact {
+        remote_id: remote_id.to_owned(),
+        version: version.to_owned(),
+        vcard: format!("BEGIN:VCARD\r\nFN:{name}\r\nEND:VCARD\r\n"),
+        fields: ContactFields {
+            display_name: Some(name.to_owned()),
+            emails: emails.iter().map(|email| (*email).to_owned()).collect(),
+        },
+    }
+}
+
+fn upsert(store: &mut Store, book: AddressBookId, contacts: Vec<NewContact>) {
+    store
+        .apply_contact_changes(
+            book,
+            &ContactChanges {
+                upserts: contacts,
+                removals: Vec::new(),
+            },
+        )
+        .expect("apply");
+}
+
+fn emails(store: &Store, query: &str) -> Vec<String> {
+    store
+        .search_contacts(query, 10)
+        .expect("search")
+        .into_iter()
+        .map(|found| found.email)
+        .collect()
+}
+
+#[test]
+fn contacts_are_found_by_word_prefixes_of_name_and_address() {
+    let (_directory, mut store, book) = open_with_book();
+    upsert(
+        &mut store,
+        book,
+        vec![
+            contact(
+                "a.vcf",
+                "1",
+                "Ada Lovelace",
+                &["ada@analytical.example.invalid"],
+            ),
+            contact(
+                "b.vcf",
+                "1",
+                "Charles Babbage",
+                &["charles@engines.example.invalid", "cb@home.example.invalid"],
+            ),
+            contact("c.vcf", "1", "Ádám Kovács", &["adam@example.invalid"]),
+        ],
+    );
+    assert_eq!(
+        emails(&store, "lov"),
+        vec!["ada@analytical.example.invalid"]
+    );
+    assert_eq!(
+        emails(&store, "ENGINES"),
+        vec!["charles@engines.example.invalid"]
+    );
+    // Diacritics are folded; several words narrow the match.
+    let mut adas = emails(&store, "ada");
+    adas.sort();
+    assert_eq!(
+        adas,
+        vec!["ada@analytical.example.invalid", "adam@example.invalid"]
+    );
+    assert_eq!(
+        emails(&store, "charles home"),
+        vec!["cb@home.example.invalid"]
+    );
+    assert_eq!(
+        emails(&store, "ada.lov"),
+        vec!["ada@analytical.example.invalid"]
+    );
+    assert_eq!(emails(&store, "  \" * "), Vec::<String>::new());
+}
+
+#[test]
+fn a_changed_contact_replaces_its_addresses_and_a_removed_one_leaves_the_search() {
+    let (_directory, mut store, book) = open_with_book();
+    upsert(
+        &mut store,
+        book,
+        vec![contact("a.vcf", "1", "Ada", &["ada@old.example.invalid"])],
+    );
+    upsert(
+        &mut store,
+        book,
+        vec![contact("a.vcf", "2", "Ada", &["ada@new.example.invalid"])],
+    );
+    assert_eq!(emails(&store, "ada"), vec!["ada@new.example.invalid"]);
+    assert_eq!(
+        store.contact_versions(book).expect("versions").get("a.vcf"),
+        Some(&"2".to_owned())
+    );
+    let id = store
+        .contact_by_remote_id(book, "a.vcf")
+        .expect("lookup")
+        .expect("stored");
+    assert_eq!(
+        store.contact(id).expect("contact").emails,
+        vec!["ada@new.example.invalid"]
+    );
+
+    store
+        .apply_contact_changes(
+            book,
+            &ContactChanges {
+                upserts: Vec::new(),
+                removals: vec!["a.vcf".to_owned()],
+            },
+        )
+        .expect("remove");
+    assert_eq!(emails(&store, "ada"), Vec::<String>::new());
+    assert!(store.contact_versions(book).expect("versions").is_empty());
+}
+
+#[test]
+fn address_books_keep_their_token_and_go_with_their_contacts() {
+    let (_directory, mut store, book) = open_with_book();
+    upsert(
+        &mut store,
+        book,
+        vec![contact("a.vcf", "1", "Ada", &["ada@example.invalid"])],
+    );
+    store.set_sync_token(book, Some("token-1")).expect("token");
+    let other = store
+        .upsert_address_book(&account(), "/dav/books/ada/work/", Some("Work"))
+        .expect("other");
+    let books = store.address_books(&account()).expect("books");
+    assert_eq!(books.len(), 2);
+    assert_eq!(books[0].sync_token.as_deref(), Some("token-1"));
+    assert_eq!(books[0].contact_count, 1);
+    assert_eq!(
+        store
+            .address_book(other)
+            .expect("other")
+            .display_name
+            .as_deref(),
+        Some("Work")
+    );
+
+    let removed = store
+        .remove_address_books_except(&account(), &["/dav/books/ada/work/".to_owned()])
+        .expect("remove");
+    assert_eq!(removed, 1);
+    assert_eq!(emails(&store, "ada"), Vec::<String>::new());
+    assert_eq!(store.address_books(&account()).expect("books").len(), 1);
+}
+
+#[test]
+fn correspondents_come_from_the_headers_of_matching_mail() {
+    let (_directory, store, _book) = open_with_book();
+    let mut store = store;
+    let inbox = store
+        .upsert_mailbox(&account(), "INBOX", Some('/'))
+        .expect("inbox");
+    let raw = b"Subject: hi\r\n\r\nhello\r\n";
+    let message = NewMessage {
+        uid: Uid(1),
+        flags: Flags::default(),
+        internal_date: 1_700_000_000,
+        envelope: Envelope {
+            subject: Some("hi".to_owned()),
+            from: Some("Grace Hopper <grace@navy.example.invalid>".to_owned()),
+            to: Some("me@example.invalid".to_owned()),
+            ..Envelope::default()
+        },
+        raw,
+        body_text: "about grace notes",
+        has_attachments: false,
+    };
+    store.insert_messages(inbox, &[message]).expect("insert");
+    assert_eq!(
+        store.correspondent_headers("gra", 10).expect("search"),
+        vec![
+            "Grace Hopper <grace@navy.example.invalid>".to_owned(),
+            "me@example.invalid".to_owned()
+        ]
+    );
+    // The body is not searched.
+    assert_eq!(
+        store.correspondent_headers("notes", 10).expect("search"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn autocomplete_over_ten_thousand_contacts_stays_fast() {
+    let (_directory, mut store, book) = open_with_book();
+    let contacts = (0..10_000)
+        .map(|index| {
+            let name = format!("Person{index} Family{}", index % 97);
+            let email = format!("person{index}@company{}.example.invalid", index % 13);
+            contact(&format!("{index}.vcf"), "1", &name, &[email.as_str()])
+        })
+        .collect();
+    upsert(&mut store, book, contacts);
+    let started = Instant::now();
+    let found = store.search_contacts("family4", 8).expect("search");
+    assert_eq!(found.len(), 8);
+    assert!(
+        started.elapsed().as_millis() < 100,
+        "{:?}",
+        started.elapsed()
+    );
+}

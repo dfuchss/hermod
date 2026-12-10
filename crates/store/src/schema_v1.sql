@@ -99,3 +99,50 @@ CREATE TABLE pop_messages (
 
 -- For ON DELETE SET NULL above: deleting a message must not scan the whole table.
 CREATE INDEX pop_messages_by_message ON pop_messages (message_id);
+
+-- Contacts accounts (CardDAV now): their address books. Ids, versions and sync tokens come from
+-- the contacts backend and are opaque here.
+CREATE TABLE address_books (
+    id INTEGER PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    remote_id TEXT NOT NULL,
+    display_name TEXT,
+    -- Where the next sync continues; NULL lists everything again.
+    sync_token TEXT,
+    UNIQUE (account_id, remote_id)
+) STRICT;
+
+-- AUTOINCREMENT: a stale id of the UI never hits another contact.
+CREATE TABLE contacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    address_book_id INTEGER NOT NULL REFERENCES address_books (id) ON DELETE CASCADE,
+    remote_id TEXT NOT NULL,
+    version TEXT NOT NULL,
+    -- The vCard as the server has it.
+    vcard TEXT NOT NULL,
+    -- From the vCard (FN, else N); NULL if the vCard could not be read.
+    display_name TEXT,
+    UNIQUE (address_book_id, remote_id)
+) STRICT;
+
+-- The email addresses of a contact, in the vCard's order, for recipient autocomplete.
+CREATE TABLE contact_emails (
+    id INTEGER PRIMARY KEY,
+    contact_id INTEGER NOT NULL REFERENCES contacts (id) ON DELETE CASCADE,
+    email TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX contact_emails_by_contact ON contact_emails (contact_id);
+
+-- Word-prefix search over the name and the address of each contact_emails row (same rowid).
+CREATE VIRTUAL TABLE contact_search USING fts5 (
+    name, email,
+    content = '',
+    contentless_delete = 1,
+    tokenize = 'unicode61 remove_diacritics 2',
+    prefix = '1 2 3'
+);
+
+CREATE TRIGGER contact_emails_leave_search AFTER DELETE ON contact_emails BEGIN
+    DELETE FROM contact_search WHERE rowid = old.id;
+END;

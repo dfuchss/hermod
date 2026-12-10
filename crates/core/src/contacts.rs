@@ -6,8 +6,19 @@
 //! its ids, `changeKey`s and delta links) converts its own format to vCard at its edge and
 //! implements the same trait.
 
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::future::Future;
+
+/// Store-assigned identifier of an address book of a contacts account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct AddressBookId(pub i64);
+
+/// Store-assigned identifier of a stored contact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ContactId(pub i64);
 
 /// An address book as the backend lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]

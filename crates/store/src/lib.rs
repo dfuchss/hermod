@@ -10,6 +10,7 @@
 //! the store does not parse MIME. Callers must never pass decrypted plaintext of encrypted mail.
 
 mod blobs;
+mod contacts;
 mod local;
 mod migrations;
 mod pins;
@@ -17,6 +18,9 @@ mod queue;
 mod search;
 
 use blobs::BlobStore;
+pub use contacts::{
+    ContactChanges, ContactFields, ContactMatch, NewContact, StoredAddressBook, StoredContact,
+};
 use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
 pub use local::{PopOrigin, PopRecord};
 pub use queue::QueuedOperation;
@@ -53,6 +57,10 @@ pub enum Error {
     UnknownUid { mailbox: MailboxId, uid: Uid },
     #[error("no queued change {0}")]
     UnknownOperation(i64),
+    #[error("unknown address book {0:?}")]
+    UnknownAddressBook(hermod_core::contacts::AddressBookId),
+    #[error("unknown contact {0:?}")]
+    UnknownContact(hermod_core::contacts::ContactId),
 }
 
 /// Envelope fields of a message, as the caller parsed them from the headers.
