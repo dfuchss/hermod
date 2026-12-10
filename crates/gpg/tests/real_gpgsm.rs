@@ -445,6 +445,47 @@ async fn no_operation_asks_to_trust_a_root() {
     assert!(encrypted.is_err(), "encrypted to an untrusted chain");
 }
 
+/// Hermod's output stays DER and goes to the recipients asked for, even if the user's
+/// gpgsm.conf asks for armor and extra recipients.
+#[tokio::test]
+async fn the_users_gpgsm_conf_changes_neither_format_nor_recipients() {
+    let Some(home) = Home::new().await else {
+        return;
+    };
+    let owner = home.import_owner().await;
+    let alice = home.import("alice.pem").await;
+    std::fs::write(
+        home.path().join("gpgsm.conf"),
+        format!("armor\nencrypt-to {alice}\n"),
+    )
+    .expect("gpgsm.conf");
+    let backend = home.backend();
+    let signature = backend
+        .sign_detached(MESSAGE, &owner, PassphrasePrompt::Allow)
+        .await
+        .expect("sign");
+    assert_eq!(signature.signature.first(), Some(&0x30), "not DER");
+    let request = EncryptRequest {
+        recipients: vec![owner.clone()],
+        hidden_recipients: Vec::new(),
+        encrypt_to_self: owner,
+        signer: None,
+        prompt: PassphrasePrompt::Never,
+    };
+    let ciphertext = backend.encrypt(MESSAGE, &request).await.expect("encrypt");
+    assert_eq!(ciphertext.first(), Some(&0x30), "not DER");
+    let decrypted = backend
+        .decrypt(&ciphertext, PassphrasePrompt::Allow)
+        .await
+        .expect("decrypt");
+    assert_eq!(
+        decrypted.encrypted_to.len(),
+        1,
+        "{:?}",
+        decrypted.encrypted_to
+    );
+}
+
 /// The base64 body of a single-part fixture mail, decoded.
 fn body_of(name: &str) -> Vec<u8> {
     let text = String::from_utf8(fixture(name)).expect("ASCII");

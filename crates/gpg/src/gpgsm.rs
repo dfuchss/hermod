@@ -165,7 +165,8 @@ impl GpgsmBackend {
         Ok(summary)
     }
 
-    /// Runs gpgsm with Hermod's fixed options: never interactive on the terminal, the
+    /// Runs gpgsm with Hermod's fixed options: never interactive on the terminal, DER output,
+    /// only the recipients asked for, the
     /// revocation policy, and no pinentry when `prompt` forbids it.
     async fn run(
         &self,
@@ -173,7 +174,11 @@ impl GpgsmBackend {
         stdin: &[u8],
         prompt: PassphrasePrompt,
     ) -> Result<RunOutput, GpgError> {
-        let mut all_arguments = vec![OsString::from("--no-tty")];
+        // DER output and no extra recipients, whatever the user's gpgsm.conf says: the MIME
+        // writer base64-encodes DER, and each Bcc copy must name its recipients only.
+        let mut all_arguments = ["--no-tty", "--no-armor", "--no-encrypt-to"]
+            .map(OsString::from)
+            .to_vec();
         let network: &[&str] = match self.revocation {
             RevocationChecks::Offline => &[
                 "--disable-dirmngr",
