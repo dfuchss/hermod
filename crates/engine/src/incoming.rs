@@ -128,6 +128,28 @@ impl<C: Connector> Engine<C> {
         Ok(checked.security)
     }
 
+    /// The encrypted subject (RFC 9788) of the message `raw`, whose outer subject is `[...]`,
+    /// for the compose form of an answer: decrypted without asking for the passphrase (the
+    /// user just read it) and kept in memory only, like the rest of the plaintext.
+    pub(crate) async fn encrypted_subject(
+        &self,
+        raw: &[u8],
+        config: &AccountConfig,
+    ) -> Option<String> {
+        let outer = hermod_mime::index_fields(raw).envelope.subject;
+        if outer.as_deref().map(str::trim) != Some(hermod_mime::OBSCURED_SUBJECT) {
+            return None;
+        }
+        let checked = self
+            .security_of(raw, PassphrasePrompt::Never, Some(config), false)
+            .await
+            .ok()?;
+        if checked.security.encryption != EncryptionSummary::Decrypted {
+            return None;
+        }
+        checked.protected?.envelope.subject
+    }
+
     async fn unwrap_for_reader(
         &self,
         wrapped: &Wrapped,

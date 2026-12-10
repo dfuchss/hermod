@@ -848,6 +848,13 @@ async fn an_encrypted_subject_is_hidden_outside_and_never_indexed() {
         setup.engine.search("Zanzibar", 10).await.expect("search"),
         []
     );
+    // An answer starts with the real subject (in memory only), not with `[...]`.
+    let reply = setup
+        .engine
+        .reply_draft(MessageId(shown.id), hermod_mime::ReplyKind::Reply)
+        .await
+        .expect("reply draft");
+    assert_eq!(reply.subject, "Re: Merger with Zanzibar Corp");
     assert!(!setup.on_disk("Zanzibar"));
     setup.engine.shutdown().await;
 }

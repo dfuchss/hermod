@@ -442,7 +442,12 @@ impl<C: Connector> Engine<C> {
             .map(|sender| sender.email.clone())
             .chain(std::iter::once(account.username().to_owned()))
             .collect();
-        Ok(hermod_mime::reply_draft(&raw, kind, &own_addresses))
+        let mut draft = hermod_mime::reply_draft(&raw, kind, &own_addresses);
+        // Answered with the real subject, not `[...]`: the answer is encrypted too.
+        if let Some(subject) = self.encrypted_subject(&raw, &account).await {
+            draft.subject = hermod_mime::reply_subject(kind, &subject);
+        }
+        Ok(draft)
     }
 
     /// The account's own email addresses, lowercase: its sender and a login that is one.

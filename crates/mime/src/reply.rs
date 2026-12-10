@@ -31,7 +31,7 @@ pub fn reply_draft(raw: &[u8], kind: ReplyKind, own_addresses: &[String]) -> Dra
     let subject = message.subject().unwrap_or_default().trim();
     if kind == ReplyKind::Forward {
         return Draft {
-            subject: prefixed("Fwd", subject),
+            subject: reply_subject(kind, subject),
             body_markdown: forwarded_body(&message, &original_text),
             ..Draft::default()
         };
@@ -52,7 +52,7 @@ pub fn reply_draft(raw: &[u8], kind: ReplyKind, own_addresses: &[String]) -> Dra
     Draft {
         to,
         cc,
-        subject: prefixed("Re", subject),
+        subject: reply_subject(kind, subject),
         body_markdown: quoted_body(&message, &original_text),
         in_reply_to: message_id,
         references,
@@ -183,6 +183,16 @@ fn distinct_recipients(
 }
 
 /// `Re: subject`, unless the subject already starts with that prefix.
+/// The subject of a `kind` answer to a message with the subject `subject` (`Re:` or `Fwd:`,
+/// not doubled).
+pub fn reply_subject(kind: ReplyKind, subject: &str) -> String {
+    let prefix = match kind {
+        ReplyKind::Forward => "Fwd",
+        ReplyKind::Reply | ReplyKind::ReplyAll => "Re",
+    };
+    prefixed(prefix, subject.trim())
+}
+
 fn prefixed(prefix: &str, subject: &str) -> String {
     let marker = format!("{prefix}:");
     let already = subject

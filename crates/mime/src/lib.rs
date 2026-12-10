@@ -41,7 +41,9 @@ pub use protected::{
     HeaderProtection, OBSCURED_SUBJECT, ProtectedHeaders, payload_of, protected_body,
     protected_headers,
 };
-pub use reply::{ReplyKind, draft_of_sent, format_mailboxes, parse_mailboxes, reply_draft};
+pub use reply::{
+    ReplyKind, draft_of_sent, format_mailboxes, parse_mailboxes, reply_draft, reply_subject,
+};
 pub use security::{SecurityStructure, SignedData, Wrapped, WrappedKind, security_structure};
 pub use smime::{smime_enveloped_body, smime_signed_body};
 
