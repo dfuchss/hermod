@@ -12,9 +12,10 @@ use hermod_engine::{CalendarId, MessageId};
 use hermod_protocol::{
     AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery, AppInfo,
     AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, DavAccountSummary,
-    DisplayMessage, FailedMail, FoundKey, Invitation, InvitationResponse, MailboxSummary,
-    MessageAuthentication, MessageSummary, NewAccount, NewDavAccount, ProtectionScheme,
-    RecipientKeyStatus, RecipientSuggestion, ReplyKind, SchemeChoice, SenderCrypto,
+    DisplayMessage, FailedMail, FoundKey, HtmlPreference, HtmlScope, Invitation,
+    InvitationResponse, MailboxSummary, MessageAuthentication, MessageSummary, NewAccount,
+    NewDavAccount, ProtectionScheme, RecipientKeyStatus, RecipientSuggestion, ReplyKind,
+    SchemeChoice, SenderCrypto,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -394,6 +395,68 @@ pub(crate) async fn failed_mail_draft(
 #[tauri::command]
 pub(crate) async fn open_url(app: AppHandle, url: String) -> CommandResult<bool> {
     crate::links::open_url(&app, &url).await
+}
+
+/// Opens an attachment with the system's default app (programs and scripts are only offered
+/// to be saved); true if opened.
+#[tauri::command]
+pub(crate) async fn open_attachment(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    part: u32,
+) -> CommandResult<bool> {
+    crate::attachments::open(&app, &state.engine, id, part).await
+}
+
+/// Saves an attachment where the user chooses; true if saved.
+#[tauri::command]
+pub(crate) async fn save_attachment(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    part: u32,
+) -> CommandResult<bool> {
+    crate::attachments::save(&app, &state.engine, id, part).await
+}
+
+/// Saves every attachment of a message into a folder the user chooses; how many.
+#[tauri::command]
+pub(crate) async fn save_all_attachments(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+) -> CommandResult<usize> {
+    crate::attachments::save_all(&app, &state.engine, id).await
+}
+
+/// The remembered choices to show mail from `sender` as HTML.
+#[tauri::command]
+pub(crate) async fn html_preference(
+    state: State<'_, AppState>,
+    sender: String,
+) -> CommandResult<HtmlPreference> {
+    state
+        .engine
+        .html_preference(&sender)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Remembers (or with `show` None forgets) whether mail from `sender`, its domain or all mail
+/// opens as HTML.
+#[tauri::command]
+pub(crate) async fn set_html_preference(
+    state: State<'_, AppState>,
+    sender: String,
+    scope: HtmlScope,
+    show: Option<bool>,
+) -> CommandResult<()> {
+    state
+        .engine
+        .set_html_preference(&sender, scope, show)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// A page of the full-text search over every account, best matches first.

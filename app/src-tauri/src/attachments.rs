@@ -1,0 +1,602 @@
+//! Saving and opening the attachments of received mail.
+//!
+//! The bytes come from the engine (decrypted in memory for encrypted mail, as the user asked
+//! for them) and never cross to the webview: the backend writes them where the user chose in a
+//! native save dialog, or into a private folder to open them with the system's default app.
+//! A file name is the sender's and untrusted: [`safe_file_name`] makes it one plain name.
+//! Programs, scripts, installers and web pages are never opened, only saved after a warning
+//! ([`runs_code`]). Opened files are deleted when Hermod starts and quits.
+
+use crate::mail::CommandResult;
+use hermod_engine::{Connector, Engine, MessageId, PassphrasePrompt};
+use hermod_mime::Attachment;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use tauri::{AppHandle, Manager};
+use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_opener::OpenerExt;
+
+/// The longest file name written, in bytes (common file systems allow 255).
+const MAX_NAME_BYTES: usize = 120;
+/// The longest extension kept when a name is shortened, in bytes.
+const MAX_EXTENSION_BYTES: usize = 16;
+/// The folder below the app's cache folder that opened attachments are written to.
+const OPENED_FOLDER: &str = "opened-attachments";
+
+/// Extensions of files that run code when opened, or open a web page that may (lowercase).
+const RUNS_CODE: &[&str] = &[
+    // macOS
+    "app",
+    "command",
+    "tool",
+    "pkg",
+    "mpkg",
+    "dmg",
+    "scpt",
+    "scptd",
+    "applescript",
+    "workflow",
+    "action",
+    "terminal",
+    "prefpane",
+    "mobileconfig",
+    "kext",
+    "webloc",
+    "inetloc",
+    "fileloc",
+    // Windows
+    "exe",
+    "com",
+    "bat",
+    "cmd",
+    "msi",
+    "msix",
+    "msp",
+    "scr",
+    "pif",
+    "cpl",
+    "msc",
+    "vbs",
+    "vbe",
+    "js",
+    "jse",
+    "mjs",
+    "wsf",
+    "wsh",
+    "hta",
+    "ps1",
+    "psm1",
+    "lnk",
+    "url",
+    "reg",
+    "inf",
+    "chm",
+    "appx",
+    "appref-ms",
+    "gadget",
+    "application",
+    // Linux and Unix
+    "sh",
+    "bash",
+    "zsh",
+    "csh",
+    "ksh",
+    "fish",
+    "run",
+    "bin",
+    "appimage",
+    "desktop",
+    "deb",
+    "rpm",
+    "flatpakref",
+    "snap",
+    "elf",
+    "so",
+    "out",
+    // Interpreters and archives of code
+    "jar",
+    "py",
+    "pyc",
+    "pyw",
+    "pl",
+    "rb",
+    "php",
+    "lua",
+    "tcl",
+    "swf",
+    // Web pages: a browser would run their scripts with access to local files.
+    "html",
+    "htm",
+    "xhtml",
+    "shtml",
+    "mht",
+    "mhtml",
+    "svg",
+    "svgz",
+    "xht",
+    "xml",
+    "xsl",
+];
+
+/// Types of files that run code when opened, whatever their name says (lowercase).
+const RUNS_CODE_TYPES: &[&str] = &[
+    "application/x-msdownload",
+    "application/x-msdos-program",
+    "application/x-ms-installer",
+    "application/x-msi",
+    "application/vnd.microsoft.portable-executable",
+    "application/x-executable",
+    "application/x-mach-binary",
+    "application/x-sh",
+    "application/x-shellscript",
+    "text/x-shellscript",
+    "application/java-archive",
+    "application/x-java-archive",
+    "application/x-apple-diskimage",
+    "application/vnd.apple.installer+xml",
+    "application/javascript",
+    "text/javascript",
+    "text/html",
+    "application/xhtml+xml",
+    "image/svg+xml",
+    "application/hta",
+];
+
+/// Saves attachment `part` of message `id` where the user chooses; true if saved.
+pub(crate) async fn save<C: Connector>(
+    app: &AppHandle,
+    engine: &Engine<C>,
+    id: i64,
+    part: u32,
+) -> CommandResult<bool> {
+    let attachment = fetch(engine, id, part).await?;
+    save_as(app, &attachment).await
+}
+
+/// Saves every attachment of message `id` into a folder the user chooses, never over an
+/// existing file; the number saved.
+pub(crate) async fn save_all<C: Connector>(
+    app: &AppHandle,
+    engine: &Engine<C>,
+    id: i64,
+) -> CommandResult<usize> {
+    let attachments = engine
+        .attachments(MessageId(id), PassphrasePrompt::Allow)
+        .await
+        .map_err(|error| error.to_string())?;
+    if attachments.is_empty() {
+        return Ok(0);
+    }
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Save all attachments to")
+        .pick_folder(move |folder| {
+            let _ = answer.send(folder);
+        });
+    let Some(folder) = answered.await.ok().flatten() else {
+        return Ok(0);
+    };
+    let folder = local_path(folder)?;
+    blocking(move || {
+        for attachment in &attachments {
+            let name = safe_file_name(attachment.filename.as_deref(), &attachment.mime_type);
+            write_new(&folder, &name, &attachment.data)?;
+        }
+        Ok(attachments.len())
+    })
+    .await
+}
+
+/// Opens attachment `part` of message `id` with the system's default app: written to a
+/// private folder first. A file that runs code is not opened; the user is offered to save it.
+/// True if opened.
+pub(crate) async fn open<C: Connector>(
+    app: &AppHandle,
+    engine: &Engine<C>,
+    id: i64,
+    part: u32,
+) -> CommandResult<bool> {
+    let attachment = fetch(engine, id, part).await?;
+    let name = safe_file_name(attachment.filename.as_deref(), &attachment.mime_type);
+    if runs_code(&name, &attachment.mime_type) {
+        if confirm_save_instead(app, &name).await {
+            save_as(app, &attachment).await?;
+        }
+        return Ok(false);
+    }
+    let folder = opened_folder(app)?;
+    let path = blocking(move || write_private(&folder, &name, &attachment.data)).await?;
+    app.opener()
+        .open_path(path.to_string_lossy(), None::<&str>)
+        .map_err(|error| format!("The attachment could not be opened: {error}"))?;
+    Ok(true)
+}
+
+/// Deletes the attachments written to be opened (at start and on quit; an app may still have
+/// one open, which is its copy then).
+pub(crate) fn delete_opened(app: &AppHandle) {
+    if let Ok(cache) = app.path().app_cache_dir() {
+        // Nothing there, or a file in use: tried again next time.
+        let _ = std::fs::remove_dir_all(cache.join(OPENED_FOLDER));
+    }
+}
+
+async fn fetch<C: Connector>(engine: &Engine<C>, id: i64, part: u32) -> CommandResult<Attachment> {
+    engine
+        .attachment(MessageId(id), part, PassphrasePrompt::Allow)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Asks where to save `attachment` (its safe name proposed) and writes it there; true if
+/// saved. The save dialog asked before replacing a file.
+async fn save_as(app: &AppHandle, attachment: &Attachment) -> CommandResult<bool> {
+    let name = safe_file_name(attachment.filename.as_deref(), &attachment.mime_type);
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    let mut dialog = app.dialog().file().set_file_name(name);
+    if let Ok(downloads) = app.path().download_dir() {
+        dialog = dialog.set_directory(downloads);
+    }
+    dialog.save_file(move |path| {
+        let _ = answer.send(path);
+    });
+    let Some(path) = answered.await.ok().flatten() else {
+        return Ok(false);
+    };
+    let path = local_path(path)?;
+    let data = attachment.data.clone();
+    blocking(move || {
+        std::fs::write(&path, data).map_err(|error| cannot_write(&path, &error))?;
+        Ok(true)
+    })
+    .await
+}
+
+/// Warns that `name` runs code and asks whether to save it instead; true to save.
+async fn confirm_save_instead(app: &AppHandle, name: &str) -> bool {
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .message(format!(
+            "\u{201c}{name}\u{201d} is a program, script, installer or web page. Opening it \
+             could run code on your computer, so Hermod does not open it.\n\nSave it instead, \
+             if you trust the sender and know what it is?"
+        ))
+        .title("Attachment not opened")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Save…".to_owned(),
+            "Cancel".to_owned(),
+        ))
+        .show(move |save| {
+            let _ = answer.send(save);
+        });
+    answered.await.unwrap_or(false)
+}
+
+fn local_path(path: FilePath) -> CommandResult<PathBuf> {
+    path.into_path()
+        .map_err(|error| format!("Hermod can only save to a folder on this computer: {error}"))
+}
+
+fn cannot_write(path: &Path, error: &std::io::Error) -> String {
+    format!("{} could not be written: {error}", path.display())
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> CommandResult<T> + Send + 'static,
+) -> CommandResult<T> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+/// The private folder opened attachments are written to (only the user may enter it).
+fn opened_folder(app: &AppHandle) -> CommandResult<PathBuf> {
+    app.path()
+        .app_cache_dir()
+        .map(|cache| cache.join(OPENED_FOLDER))
+        .map_err(|error| error.to_string())
+}
+
+/// Writes `data` as `name` into a new folder of its own below `folder` (both readable by
+/// the user only), so names never collide; the file's path.
+fn write_private(folder: &Path, name: &str, data: &[u8]) -> CommandResult<PathBuf> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    private_folder(folder)?;
+    let unique = format!(
+        "{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let own = folder.join(unique);
+    // A leftover of an earlier run with the same number goes first.
+    let _ = std::fs::remove_dir_all(&own);
+    private_folder(&own)?;
+    let path = own.join(name);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
+        .open(&path)
+        .map_err(|error| cannot_write(&path, &error))?;
+    std::io::Write::write_all(&mut file, data).map_err(|error| cannot_write(&path, &error))?;
+    Ok(path)
+}
+
+fn private_folder(path: &Path) -> CommandResult<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(path)
+        .map_err(|error| cannot_write(path, &error))?;
+    // An existing folder keeps its permissions otherwise.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+            .map_err(|error| cannot_write(path, &error))?;
+    }
+    Ok(())
+}
+
+/// Writes `data` as `name` into `folder` without replacing a file: `name (2).ext` and so on
+/// if the name is taken.
+fn write_new(folder: &Path, name: &str, data: &[u8]) -> CommandResult<PathBuf> {
+    let (stem, extension) = split_extension(name);
+    for number in 1..=999 {
+        let candidate = if number == 1 {
+            name.to_owned()
+        } else {
+            format!("{stem} ({number}){extension}")
+        };
+        let path = folder.join(candidate);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                std::io::Write::write_all(&mut file, data)
+                    .map_err(|error| cannot_write(&path, &error))?;
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(cannot_write(&path, &error)),
+        }
+    }
+    Err(format!(
+        "{name} could not be saved: too many files of that name"
+    ))
+}
+
+/// `name` split before its extension's dot (the extension with the dot; empty if none).
+fn split_extension(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 => name.split_at(dot),
+        _ => (name, ""),
+    }
+}
+
+/// One plain file name for an attachment named `name` (the sender's) of type `mime_type`:
+/// no path (separators and characters Windows forbids become `_`), no control or invisible
+/// formatting characters (a right-to-left override can make `exe.pdf` of `fdp.exe`), no
+/// leading dots (hidden files, `..`), no trailing dots or spaces (Windows drops them, which
+/// can reveal another extension), no reserved device name, at most [`MAX_NAME_BYTES`] with
+/// its extension kept. Without a usable name: `attachment` and an extension for the type.
+pub(crate) fn safe_file_name(name: Option<&str>, mime_type: &str) -> String {
+    let cleaned: String = name
+        .unwrap_or_default()
+        .chars()
+        .filter(|character| !is_invisible(*character))
+        .map(|character| match character {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            other => other,
+        })
+        .collect();
+    let trimmed = cleaned
+        .trim()
+        .trim_start_matches(['.', ' '])
+        .trim_end_matches(['.', ' ']);
+    let named = if trimmed.is_empty() {
+        format!("attachment{}", extension_for(mime_type))
+    } else {
+        trimmed.to_owned()
+    };
+    let (stem, _) = split_extension(&named);
+    let named = if is_reserved_on_windows(stem) {
+        format!("_{named}")
+    } else {
+        named
+    };
+    shortened(&named)
+}
+
+/// Control characters and the invisible ones that change how a name reads: bidirectional
+/// overrides and marks, zero-width characters.
+fn is_invisible(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{061c}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{feff}'
+        )
+}
+
+fn is_reserved_on_windows(stem: &str) -> bool {
+    let upper = stem.trim().to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.len() == 4
+            && upper.as_bytes()[3].is_ascii_digit())
+}
+
+/// `name` cut to [`MAX_NAME_BYTES`] at a character boundary, keeping a short extension.
+fn shortened(name: &str) -> String {
+    if name.len() <= MAX_NAME_BYTES {
+        return name.to_owned();
+    }
+    let (stem, extension) = split_extension(name);
+    let extension = if extension.len() <= MAX_EXTENSION_BYTES {
+        extension
+    } else {
+        ""
+    };
+    let room = MAX_NAME_BYTES - extension.len();
+    let end = (0..=room.min(stem.len()))
+        .rev()
+        .find(|&index| stem.is_char_boundary(index))
+        .unwrap_or(0);
+    format!("{}{extension}", stem[..end].trim_end_matches(['.', ' ']))
+}
+
+fn extension_for(mime_type: &str) -> &'static str {
+    match mime_type {
+        "application/pdf" => ".pdf",
+        "image/png" => ".png",
+        "image/jpeg" => ".jpg",
+        "image/gif" => ".gif",
+        "image/webp" => ".webp",
+        "text/plain" => ".txt",
+        "text/calendar" => ".ics",
+        "text/vcard" | "text/x-vcard" => ".vcf",
+        "message/rfc822" => ".eml",
+        "application/zip" => ".zip",
+        _ => "",
+    }
+}
+
+/// Whether a file named `name` (made safe) of type `mime_type` runs code when opened: by its
+/// extension, by its type, or because it has no extension a viewer would claim and says it
+/// is a program.
+pub(crate) fn runs_code(name: &str, mime_type: &str) -> bool {
+    let (_, extension) = split_extension(name);
+    let extension = extension.trim_start_matches('.').to_ascii_lowercase();
+    RUNS_CODE.contains(&extension.as_str())
+        || RUNS_CODE_TYPES.contains(&mime_type.to_ascii_lowercase().as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn safe(name: &str) -> String {
+        safe_file_name(Some(name), "application/octet-stream")
+    }
+
+    #[test]
+    fn path_traversal_becomes_a_plain_name() {
+        assert_eq!(safe("../../etc/passwd"), "_.._etc_passwd");
+        assert_eq!(safe("..\\..\\Windows\\win.ini"), "_.._Windows_win.ini");
+        assert_eq!(safe("/etc/passwd"), "_etc_passwd");
+        assert_eq!(safe("C:\\boot.ini"), "C__boot.ini");
+        assert_eq!(safe(".."), "attachment");
+        assert_eq!(safe(".hidden"), "hidden");
+        assert_eq!(safe("report.pdf:evil.exe"), "report.pdf_evil.exe");
+        for name in ["../x", "a/b\\c", ".", "~/.ssh/id_rsa"] {
+            let made = safe(name);
+            assert!(
+                !made.contains(['/', '\\']) && !made.starts_with('.'),
+                "{made}"
+            );
+        }
+    }
+
+    #[test]
+    fn invisible_characters_cannot_hide_the_extension() {
+        // "invoice" + RLO + "fdp.exe" displays as "invoiceexe.pdf".
+        let reversed = safe("invoice\u{202e}fdp.exe");
+        assert_eq!(reversed, "invoicefdp.exe");
+        assert!(runs_code(&reversed, "application/pdf"));
+        assert_eq!(safe("a\u{200b}b\u{2066}c\u{feff}.txt"), "abc.txt");
+        assert_eq!(safe("line\r\nbreak\u{7}\u{0}.txt"), "linebreak.txt");
+        assert_eq!(safe("tab\u{85}.txt"), "tab.txt");
+        // Windows drops trailing dots and spaces, which would leave ".exe".
+        assert_eq!(safe("setup.exe. . "), "setup.exe");
+    }
+
+    #[test]
+    fn names_are_bounded_and_keep_their_extension() {
+        let long = format!("{}.pdf", "ä".repeat(200));
+        let made = safe(&long);
+        assert!(made.len() <= MAX_NAME_BYTES, "{}", made.len());
+        assert_eq!(Path::new(&made).extension(), Some("pdf".as_ref()));
+        let odd = format!("a.{}", "x".repeat(300));
+        assert!(safe(&odd).len() <= MAX_NAME_BYTES);
+    }
+
+    #[test]
+    fn reserved_and_missing_names_are_replaced() {
+        assert_eq!(safe("CON.txt"), "_CON.txt");
+        assert_eq!(safe("lpt1"), "_lpt1");
+        assert_eq!(safe("COMMENT.txt"), "COMMENT.txt");
+        assert_eq!(safe_file_name(None, "application/pdf"), "attachment.pdf");
+        assert_eq!(safe_file_name(Some("  "), "image/png"), "attachment.png");
+        assert_eq!(safe_file_name(None, "x/unknown"), "attachment");
+    }
+
+    #[test]
+    fn programs_scripts_and_web_pages_are_not_opened() {
+        for name in [
+            "setup.exe",
+            "Setup.EXE",
+            "install.sh",
+            "run.command",
+            "tool.jar",
+            "image.dmg",
+            "package.pkg",
+            "page.html",
+            "page.HTM",
+            "drawing.svg",
+            "macro.vbs",
+            "script.ps1",
+            "invoice.pdf.exe",
+            "shortcut.lnk",
+            "link.webloc",
+            "App.app",
+        ] {
+            assert!(runs_code(name, "application/octet-stream"), "{name}");
+        }
+        // The type counts even when the name looks harmless.
+        assert!(runs_code("invoice.pdf", "application/x-msdownload"));
+        assert!(runs_code("notes.txt", "text/html"));
+        for name in ["plan.pdf", "photo.jpg", "notes.txt", "sheet.xlsx", "README"] {
+            assert!(!runs_code(name, "application/octet-stream"), "{name}");
+        }
+    }
+
+    #[test]
+    fn opened_files_are_private_and_saved_files_never_replace_one() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let opened = folder.path().join(OPENED_FOLDER);
+        let first = write_private(&opened, "a.txt", b"one").unwrap();
+        let second = write_private(&opened, "a.txt", b"two").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(&second).unwrap(), b"two");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&first), 0o600);
+            assert_eq!(mode(first.parent().unwrap()), 0o700);
+            assert_eq!(mode(&opened), 0o700);
+        }
+
+        let saved = folder.path().join("saved");
+        std::fs::create_dir(&saved).unwrap();
+        let names: Vec<PathBuf> = (0..3)
+            .map(|_| write_new(&saved, "plan.pdf", b"x").unwrap())
+            .collect();
+        let file_names: Vec<String> = names
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(file_names, ["plan.pdf", "plan (2).pdf", "plan (3).pdf"]);
+    }
+}

@@ -266,7 +266,16 @@ pub(crate) async fn reply_draft<C: Connector>(
         html_alternative: false,
         in_reply_to: draft.in_reply_to,
         references: draft.references,
-        attachments: Vec::new(),
+        // A forward keeps the files (of the decrypted content for encrypted mail).
+        attachments: draft
+            .attachments
+            .into_iter()
+            .map(|attachment| DraftAttachment {
+                filename: attachment.filename,
+                mime_type: attachment.mime_type,
+                data: attachment.data,
+            })
+            .collect(),
         original: Some(original),
         replaces_failed: None,
         // Answered in the scheme the message was encrypted with.
@@ -909,6 +918,74 @@ mod tests {
             let draft = reply_draft(&engine, id, kind).await.unwrap();
             assert!(draft.sign && draft.encrypt, "{kind:?}");
         }
+        engine.shutdown().await;
+    }
+
+    /// A forward keeps the files; one of encrypted mail starts encrypted even where the
+    /// account does not encrypt by default (the compose window warns before it goes out
+    /// unencrypted).
+    #[tokio::test]
+    async fn a_forward_keeps_its_files_and_encrypted_mail_is_forwarded_encrypted() {
+        let directory = TempDir::new().unwrap();
+        let server = FakeServer::new(PLAIN);
+        server.deliver(
+            "INBOX",
+            b"From: ann@example.org\r\nSubject: Plan\r\n\
+              Content-Type: multipart/mixed; boundary=b\r\n\r\n\
+              --b\r\nContent-Type: text/plain\r\n\r\nAttached.\r\n\
+              --b\r\nContent-Type: application/pdf\r\n\
+              Content-Disposition: attachment; filename=plan.pdf\r\n\r\n%PDF\r\n--b--\r\n",
+        );
+        server.deliver(
+            "INBOX",
+            b"From: ann@example.org\r\nSubject: Secret\r\n\
+              Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=e\r\n\r\n\
+              --e\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n\
+              --e\r\nContent-Type: application/octet-stream\r\n\r\n\
+              -----BEGIN PGP MESSAGE-----\r\nxyz\r\n-----END PGP MESSAGE-----\r\n--e--\r\n",
+        );
+        let account = account_config(&new_account()).unwrap();
+        let engine = Engine::open(
+            directory.path(),
+            vec![account],
+            FakeConnector(server.clone()),
+            EngineSettings::default(),
+        )
+        .unwrap();
+        engine.sync(&account_id("work").unwrap()).await.unwrap();
+        let page = Page {
+            offset: 0,
+            limit: 5,
+        };
+        let listed = messages(&engine, work_inbox(&engine).await, page)
+            .await
+            .unwrap();
+        let id_of = |subject: &str| {
+            listed
+                .iter()
+                .find(|message| message.subject.as_deref() == Some(subject))
+                .unwrap()
+                .id
+        };
+
+        let plain = reply_draft(&engine, id_of("Plan"), ReplyKind::Forward)
+            .await
+            .unwrap();
+        assert_eq!(plain.attachments.len(), 1);
+        assert_eq!(plain.attachments[0].filename, "plan.pdf");
+        assert_eq!(plain.attachments[0].data, b"%PDF");
+        assert!(!plain.encrypt);
+        let reply = reply_draft(&engine, id_of("Plan"), ReplyKind::Reply)
+            .await
+            .unwrap();
+        assert_eq!(reply.attachments, []);
+
+        let secret = reply_draft(&engine, id_of("Secret"), ReplyKind::Forward)
+            .await
+            .unwrap();
+        assert!(secret.encrypt);
+        assert!(!secret.body_markdown.contains("PGP MESSAGE"));
+        assert_eq!(secret.attachments, []);
         engine.shutdown().await;
     }
 

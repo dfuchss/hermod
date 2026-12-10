@@ -1,6 +1,7 @@
 //! Tauri backend of Hermod: opens the mail engine at startup, watches every account and
 //! forwards the engine's events to the UI.
 
+mod attachments;
 mod badge;
 mod commands;
 mod dav;
@@ -28,6 +29,7 @@ use tauri_plugin_deep_link::DeepLinkExt;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Builds and runs the Tauri application.
+#[expect(clippy::too_many_lines, reason = "one line per command of the app")]
 pub fn run() {
     with_plugins(tauri::Builder::default())
         .setup(setup)
@@ -70,6 +72,11 @@ pub fn run() {
             commands::discard_failed_mail,
             commands::failed_mail_draft,
             commands::open_url,
+            commands::open_attachment,
+            commands::save_attachment,
+            commands::save_all_attachments,
+            commands::html_preference,
+            commands::set_html_preference,
             commands::sync_now,
             commands::password_requests,
             commands::provide_password,
@@ -85,6 +92,7 @@ pub fn run() {
                 window::focus_main(app);
             }
             if let RunEvent::Exit = event {
+                attachments::delete_opened(app);
                 shut_down_engine(app);
                 #[cfg(feature = "demo")]
                 demo_pgp::shut_down();
@@ -114,6 +122,7 @@ fn with_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
 /// Opens the engine, forwards its events to the UI and starts syncing.
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     links::start(app.handle());
+    attachments::delete_opened(app.handle());
     window::create_main(app)?;
     let state = AppState::open(app.handle())?;
     let engine_events = state.engine.subscribe();
