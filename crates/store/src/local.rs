@@ -150,10 +150,13 @@ impl Store {
 
     /// Runs `work` in a transaction whose commit is synced to disk (`synchronous = FULL`; the
     /// store otherwise runs with `NORMAL`, which may lose the last commits on power loss).
+    /// `fullfsync` makes that sync reach the disk on macOS, where a plain `fsync` leaves the
+    /// data in the drive's cache (other platforms ignore it).
     fn durably<Output>(
         &mut self,
         work: impl FnOnce(&Transaction<'_>) -> Result<Output, Error>,
     ) -> Result<Output, Error> {
+        self.connection.pragma_update(None, "fullfsync", true)?;
         self.connection.pragma_update(None, "synchronous", "FULL")?;
         let result = self
             .connection
@@ -166,6 +169,7 @@ impl Store {
             });
         self.connection
             .pragma_update(None, "synchronous", "NORMAL")?;
+        self.connection.pragma_update(None, "fullfsync", false)?;
         result
     }
 }

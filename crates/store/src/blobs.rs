@@ -54,6 +54,8 @@ impl BlobStore {
             self.write_file_synced(&hash, bytes)?;
         }
         sync_directory(&shard_dir)?;
+        // The shard directory may be new: its entry in the root must be on disk too.
+        sync_directory(&self.root)?;
         Ok(hash)
     }
 
