@@ -4,8 +4,9 @@
 /// operators and special characters in the input are taken literally. Words without any letter or
 /// digit yield no tokens and are dropped. `None` when nothing searchable remains.
 pub(crate) fn fts_query(user_input: &str) -> Option<String> {
+    // Control characters separate words too: a NUL would end the query string for SQLite.
     let terms: Vec<String> = user_input
-        .split_whitespace()
+        .split(|character: char| character.is_whitespace() || character.is_control())
         .filter(|word| word.chars().any(char::is_alphanumeric))
         .map(|word| format!("\"{}\"*", word.replace('"', "\"\"")))
         .collect();
@@ -22,6 +23,11 @@ mod tests {
             fts_query(r#"foo "bar" OR"#).unwrap(),
             r#""foo"* """bar"""* "OR"*"#
         );
+    }
+
+    #[test]
+    fn control_characters_separate_words() {
+        assert_eq!(fts_query("a\u{0}b\u{7}").unwrap(), r#""a"* "b"*"#);
     }
 
     #[test]

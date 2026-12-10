@@ -232,3 +232,47 @@ fn autocomplete_over_ten_thousand_contacts_stays_fast() {
         started.elapsed()
     );
 }
+
+#[test]
+fn fts_syntax_in_the_query_is_taken_literally() {
+    let (_directory, mut store, book) = open_with_book();
+    upsert(
+        &mut store,
+        book,
+        vec![contact(
+            "a.vcf",
+            "1",
+            "Ada Lovelace",
+            &["ada@example.invalid"],
+        )],
+    );
+    for query in [
+        "NEAR(ada lovelace)",
+        "name:ada",
+        "{name email}: ada",
+        "-ada",
+        "^ada",
+        "ada*",
+        "\"ada",
+        "ada OR",
+        "AND",
+        "NOT ada",
+        "a\u{0}da",
+        "\u{05B0}",
+        "\u{0345}",
+        "\u{200B}",
+        "ǅ",
+        "½",
+    ] {
+        assert!(
+            store.search_contacts(query, 10).is_ok(),
+            "{query:?} must not fail"
+        );
+        assert!(
+            store.correspondent_headers(query, 10).is_ok(),
+            "{query:?} must not fail"
+        );
+    }
+    assert_eq!(emails(&store, "name:ada"), Vec::<String>::new());
+    assert_eq!(emails(&store, "^ada"), vec!["ada@example.invalid"]);
+}
