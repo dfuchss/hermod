@@ -156,6 +156,27 @@ async fn an_invalidated_token_is_reported_so_the_caller_starts_over() {
 }
 
 #[tokio::test]
+async fn a_bare_refusal_of_a_token_is_taken_as_an_invalid_token() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    server.set_bare_token_refusal(true);
+    let mut backend = backend(&server.dav_url());
+    let book = backend.address_books().await.expect("books")[0].id.clone();
+    let token = backend
+        .changes(&book, None)
+        .await
+        .expect("first sync")
+        .token
+        .expect("token");
+    server.invalidate_sync_tokens();
+    assert_eq!(
+        backend.changes(&book, Some(&token)).await,
+        Err(ContactsError::InvalidSyncToken)
+    );
+    let again = backend.changes(&book, None).await.expect("full sync");
+    assert!(matches!(again.changes, Changes::Complete(_)), "{again:?}");
+}
+
+#[tokio::test]
 async fn without_sync_collection_every_etag_is_listed() {
     let server = FakeDavServer::start("ada", "secret").await;
     server.set_sync_collection(false);

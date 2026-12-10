@@ -135,7 +135,10 @@ impl CardDavBackend {
             {
                 return Err(ContactsError::InvalidSyncToken);
             }
-            Err(WebDavError::BadStatusCode(StatusCode::PRECONDITION_FAILED)) if token.is_some() => {
+            // Without the `valid-sync-token` body, a refusal of a request with a token may still
+            // mean the token: starting over without it costs a full listing, never a loop (the
+            // caller retries once without a token).
+            Err(WebDavError::BadStatusCode(status)) if token.is_some() && token_refused(status) => {
                 return Err(ContactsError::InvalidSyncToken);
             }
             Err(WebDavError::BadStatusCode(status)) if token.is_none() && unsupported(status) => {
@@ -213,6 +216,13 @@ impl CardDavBackend {
             .next()
             .ok_or(ContactsError::NotFound)
     }
+}
+
+/// A status refusing a `sync-collection` report with a token, which may be the token's fault:
+/// servers answer an unknown or expired token with 403 or 412 without a precondition body
+/// (and some with 400 or 409).
+fn token_refused(status: StatusCode) -> bool {
+    matches!(status.as_u16(), 400 | 403 | 409 | 412)
 }
 
 /// A status saying the server has no `sync-collection` report for this collection.

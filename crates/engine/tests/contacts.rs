@@ -225,6 +225,28 @@ async fn an_invalidated_sync_token_leads_to_a_full_comparison() {
 }
 
 #[tokio::test]
+async fn a_token_refused_without_a_reason_leads_to_one_full_comparison() {
+    let setup = Setup::new().await;
+    setup.dav.set_bare_token_refusal(true);
+    setup.put("ann.vcf", &vcard("ann", "Ann", "ann@example.invalid"));
+    setup.sync().await;
+
+    setup.dav.invalidate_sync_tokens();
+    setup.put("bob.vcf", &vcard("bob", "Bob", "bob@example.invalid"));
+    assert_eq!(setup.sync().await, counts(1, 0, 0, true));
+    let reports = |requests: Vec<String>| {
+        requests
+            .iter()
+            .filter(|request| request.ends_with("sync-collection"))
+            .count()
+    };
+    let before = reports(setup.dav.requests());
+    // The new token works: no more resets.
+    assert_eq!(setup.sync().await, counts(0, 0, 0, false));
+    assert_eq!(reports(setup.dav.requests()), before + 1);
+}
+
+#[tokio::test]
 async fn without_sync_collection_the_etags_are_compared() {
     let setup = Setup::new().await;
     setup.dav.set_sync_collection(false);

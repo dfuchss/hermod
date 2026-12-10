@@ -35,6 +35,8 @@ struct DavState {
     username: String,
     password: String,
     sync_collection: bool,
+    /// Refuse an invalid sync token with a bare 403, without the `valid-sync-token` body.
+    bare_token_refusal: bool,
     etag_on_put: bool,
     /// Bumped by every change; sync tokens name a revision.
     revision: u64,
@@ -128,6 +130,7 @@ impl FakeDavServer {
                 username: username.to_owned(),
                 password: password.to_owned(),
                 sync_collection: true,
+                bare_token_refusal: false,
                 etag_on_put: true,
                 revision: 0,
                 oldest_valid: 0,
@@ -235,6 +238,12 @@ impl FakeDavServer {
         let mut state = self.state();
         state.revision += 1;
         state.oldest_valid = state.revision;
+    }
+
+    /// With it, an invalid sync token is refused with a bare 403 (no precondition body), as
+    /// some servers do.
+    pub fn set_bare_token_refusal(&self, bare: bool) {
+        self.state().bare_token_refusal = bare;
     }
 
     /// Without it, PUT answers carry no `ETag` (as when a server changed the data).
@@ -444,6 +453,7 @@ fn sync_report(state: &DavState, book: &Book, body: &str) -> Response<Full<Bytes
             Some(revision) if revision >= state.oldest_valid && revision <= state.revision => {
                 Some(revision)
             }
+            _ if state.bare_token_refusal => return status(StatusCode::FORBIDDEN),
             _ => return invalid_sync_token(),
         }
     };
