@@ -420,15 +420,27 @@ fn markdown_to_html(markdown: &str) -> String {
 }
 
 /// `markdown` with every signature delimiter line (`-- `) made a paragraph of its own, so the
-/// HTML shows it on its own line above the signature instead of running both together (the
-/// plain text part keeps the plain delimiter).
+/// HTML shows it on its own line above the signature instead of running both together, or
+/// turning the line above into a heading (the plain text part keeps the plain delimiter).
+/// Lines in fenced code stay as they are.
 fn separate_signature_delimiter(markdown: &str) -> String {
-    let mut out = String::with_capacity(markdown.len());
+    let mut out = String::with_capacity(markdown.len() + 8);
+    let mut fence: Option<&str> = None;
     for line in markdown.split_inclusive('\n') {
-        if line.trim_end_matches('\n') == "-- " {
+        let text = line.trim_end_matches(['\n', '\r']);
+        if fence.is_none() && text == "-- " {
+            if !out.is_empty() && !out.ends_with("\n\n") {
+                out.push('\n');
+            }
             out.push_str("\\-\\-\n\n");
-        } else {
-            out.push_str(line);
+            continue;
+        }
+        out.push_str(line);
+        let opening = text.trim_start();
+        match fence {
+            Some(marker) if opening.starts_with(marker) => fence = None,
+            Some(_) => {}
+            None => fence = ["```", "~~~"].into_iter().find(|m| opening.starts_with(m)),
         }
     }
     out
@@ -445,5 +457,17 @@ mod tests {
             html.contains("<p>--</p>\n<p>Ada\nExample Ltd</p>"),
             "{html}"
         );
+    }
+
+    #[test]
+    fn a_delimiter_right_under_text_is_still_its_own_block() {
+        let html = markdown_to_html("Hi\n-- \nAda\n");
+        assert!(html.contains("<p>Hi</p>\n<p>--</p>\n<p>Ada</p>"), "{html}");
+    }
+
+    #[test]
+    fn a_delimiter_line_in_fenced_code_stays_as_it_is() {
+        let html = markdown_to_html("```\nSELECT 1;\n-- \n```\n");
+        assert!(html.contains("SELECT 1;\n-- \n</code>"), "{html}");
     }
 }
