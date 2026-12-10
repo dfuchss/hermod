@@ -367,7 +367,7 @@ async fn a_read_only_address_book_is_reported_and_refuses_changes() {
         .collect();
     assert_eq!(
         read_only,
-        vec![(Some("Company directory"), true), (Some("Contacts"), false)]
+        vec![(Some("Contacts"), false), (Some("Company directory"), true)]
     );
     let current = ItemVersion {
         id: href.clone(),
