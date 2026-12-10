@@ -75,7 +75,13 @@ impl FolderActions {
         self.show(menu, Some(opener));
     }
 
+    /// Opens `menu` unless one is open: the backdrop catches every pointer while it is, so a
+    /// second request is the `contextmenu` event the browser fires after the ContextMenu key
+    /// (or Shift+F10) already opened it from the keyboard.
     fn show(self, menu: Menu, opener: Option<HtmlElement>) {
+        if self.menu.with_untracked(Option::is_some) {
+            return;
+        }
         self.opener.set_value(opener);
         self.menu.set(Some(menu));
     }
@@ -270,6 +276,8 @@ fn MenuItems() -> impl IntoView {
             style=style
             node_ref=node
             on:keydown=move |event| menu_key(actions, &event)
+            // The context menu key pressed in the menu: no second (native) menu over it.
+            on:contextmenu=move |event| event.prevent_default()
         >
             <button role="menuitem" on:click=move |_| open(create.clone())>
                 <Icon icon=icondata::LuFolderPlus />{create_label}
@@ -527,6 +535,23 @@ mod tests {
         assert_eq!(parent_of(&all[3], &all), Some(3));
         assert_eq!(parent_of(&all[2], &all), None);
         assert_eq!(leaf(&all[3]), "Q3");
+    }
+
+    #[test]
+    fn a_second_request_does_not_replace_the_open_menu() {
+        let actions = FolderActions::new();
+        let menu = |x: f64| Menu {
+            x,
+            y: 0.0,
+            account: "work".to_owned(),
+            mailbox: None,
+        };
+        actions.show(menu(24.0), None);
+        actions.show(menu(0.0), None);
+        assert_eq!(actions.menu.get_untracked(), Some(menu(24.0)));
+        actions.close_menu(false);
+        actions.show(menu(0.0), None);
+        assert_eq!(actions.menu.get_untracked(), Some(menu(0.0)));
     }
 
     #[test]
