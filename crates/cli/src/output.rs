@@ -146,9 +146,9 @@ fn replace_controls(text: &str, allowed: &[char]) -> String {
 
 /// `YYYY-MM-DD HH:MM` in UTC.
 fn format_date(unix_seconds: i64) -> String {
-    chrono::DateTime::from_timestamp(unix_seconds, 0).map_or_else(
-        || unix_seconds.to_string(),
-        |date| date.format("%Y-%m-%d %H:%M").to_string(),
+    jiff::Timestamp::from_second(unix_seconds).map_or_else(
+        |_| unix_seconds.to_string(),
+        |date| date.strftime("%Y-%m-%d %H:%M").to_string(),
     )
 }
 
@@ -189,6 +189,12 @@ fn write_security(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dates_are_shown_in_utc() {
+        assert_eq!(format_date(1_796_731_200), "2026-12-08 12:00");
+        assert_eq!(format_date(i64::MAX), i64::MAX.to_string());
+    }
 
     #[test]
     fn terminal_controls_are_replaced() {

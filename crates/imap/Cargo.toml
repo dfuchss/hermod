@@ -16,9 +16,9 @@ it = []
 [dependencies]
 async-channel.workspace = true
 async-imap.workspace = true
-chrono.workspace = true
 futures-util.workspace = true
 hermod-core.workspace = true
+jiff.workspace = true
 rustls-platform-verifier.workspace = true
 socket2.workspace = true
 thiserror.workspace = true

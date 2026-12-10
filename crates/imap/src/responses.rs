@@ -143,9 +143,10 @@ pub(crate) fn raw_message(response: &Response<'_>) -> Option<RawMessage> {
 /// Parses an IMAP `date-time` such as `17-Jul-1996 02:44:25 -0700` (the day may be
 /// space-padded) into Unix seconds.
 fn parse_internal_date(date_time: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_str(date_time.trim(), "%d-%b-%Y %H:%M:%S %z")
+    jiff::fmt::strtime::parse("%d-%b-%Y %H:%M:%S %z", date_time.trim())
+        .and_then(|parsed| parsed.to_timestamp())
         .ok()
-        .map(|parsed| parsed.timestamp())
+        .map(jiff::Timestamp::as_second)
 }
 
 /// The capability names in a `CAPABILITY` response.
@@ -232,6 +233,20 @@ mod tests {
 
     fn parse(line: &[u8]) -> Response<'_> {
         Response::parse(line).unwrap().1
+    }
+
+    #[test]
+    fn internal_dates_become_unix_seconds() {
+        assert_eq!(
+            parse_internal_date("17-Jul-1996 02:44:25 -0700"),
+            Some(837_596_665)
+        );
+        // The day may be space-padded.
+        assert_eq!(
+            parse_internal_date(" 7-Jul-1996 02:44:25 +0000"),
+            Some(836_707_465)
+        );
+        assert_eq!(parse_internal_date("not a date"), None);
     }
 
     #[test]

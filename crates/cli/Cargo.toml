@@ -13,10 +13,10 @@ name = "hermod-cli"
 path = "src/main.rs"
 
 [dependencies]
-chrono.workspace = true
 clap.workspace = true
 hermod-engine.workspace = true
 hermod-protocol.workspace = true
+jiff.workspace = true
 rpassword.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal"] }

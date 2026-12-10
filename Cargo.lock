@@ -2213,10 +2213,10 @@ dependencies = [
 name = "hermod-cli"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "clap",
  "hermod-engine",
  "hermod-protocol",
+ "jiff 1.1.1",
  "keyring-core",
  "rpassword",
  "tempfile",
@@ -2278,9 +2278,9 @@ version = "0.1.0"
 dependencies = [
  "async-channel 2.5.0",
  "async-imap",
- "chrono",
  "futures-util",
  "hermod-core",
+ "jiff 1.1.1",
  "rustls-platform-verifier",
  "socket2",
  "thiserror 2.0.21",
@@ -2353,10 +2353,10 @@ name = "hermod-ui"
 version = "0.1.0"
 dependencies = [
  "bytesize",
- "chrono",
  "gloo-timers",
  "hermod-protocol",
  "icondata",
+ "jiff 1.1.1",
  "js-sys",
  "leptos",
  "leptos-struct-table",

@@ -79,7 +79,7 @@ mailin-embedded = "0.8"
 ammonia = "4"
 mime = "0.3"
 proptest = "1"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+jiff = { version = "1", default-features = false, features = ["std"] }
 toml = "1"
 dirs = "7"
 clap = { version = "4", features = ["derive", "env"] }

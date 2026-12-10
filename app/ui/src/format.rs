@@ -1,7 +1,8 @@
 //! Display texts of dates, addresses and sizes. Everything except [`local_offset_seconds`] and
 //! [`now_seconds`] is pure.
 
-use chrono::{DateTime, Datelike, FixedOffset};
+use jiff::tz::{Offset, TimeZone};
+use jiff::{Timestamp, ZonedDateTime};
 
 /// Now as Unix seconds, from the browser clock.
 pub(crate) fn now_seconds() -> i64 {
@@ -24,9 +25,10 @@ pub(crate) fn local_offset_seconds(timestamp: i64) -> i32 {
     -minutes_west * 60
 }
 
-fn local(timestamp: i64, offset_seconds: i32) -> Option<DateTime<FixedOffset>> {
-    let offset = FixedOffset::east_opt(offset_seconds)?;
-    Some(DateTime::from_timestamp(timestamp, 0)?.with_timezone(&offset))
+fn local(timestamp: i64, offset_seconds: i32) -> Option<ZonedDateTime> {
+    let offset = Offset::from_seconds(offset_seconds).ok()?;
+    let instant = Timestamp::from_second(timestamp).ok()?;
+    Some(instant.to_zoned_datetime(TimeZone::fixed(offset)))
 }
 
 /// A date in the message list: the time today, day and month this year, else the full date.
@@ -35,20 +37,20 @@ pub(crate) fn list_date(timestamp: i64, now: i64, offset_seconds: i32) -> String
     else {
         return String::new();
     };
-    let pattern = if date.date_naive() == today.date_naive() {
+    let pattern = if date.date() == today.date() {
         "%H:%M"
     } else if date.year() == today.year() {
         "%-d %b"
     } else {
         "%Y-%m-%d"
     };
-    date.format(pattern).to_string()
+    date.strftime(pattern).to_string()
 }
 
 /// A date in the reader, e.g. `Tue, 8 Dec 2026 14:05`.
 pub(crate) fn full_date(timestamp: i64, offset_seconds: i32) -> String {
     local(timestamp, offset_seconds).map_or_else(String::new, |date| {
-        date.format("%a, %-d %b %Y %H:%M").to_string()
+        date.strftime("%a, %-d %b %Y %H:%M").to_string()
     })
 }
 
@@ -66,8 +68,10 @@ pub(crate) fn fingerprint(fingerprint: &str) -> String {
 
 /// A day as `2026-12-09`, for key creation dates.
 pub(crate) fn day(timestamp: i64) -> String {
-    chrono::DateTime::from_timestamp(timestamp, 0)
-        .map_or_else(String::new, |date| date.format("%Y-%m-%d").to_string())
+    Timestamp::from_second(timestamp).map_or_else(
+        |_| String::new(),
+        |date| date.strftime("%Y-%m-%d").to_string(),
+    )
 }
 
 pub(crate) fn sender_name(from: &str) -> String {
