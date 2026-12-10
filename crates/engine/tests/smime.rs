@@ -774,3 +774,55 @@ fn outer_header(raw: &str, name: &str, value: &str) -> String {
     let end = start + raw[start..].find("\r\n").expect("line end");
     format!("{}{prefix}{value}{}", &raw[..start], &raw[end..])
 }
+
+/// With S/MIME, a draft that will be encrypted is sealed to the owner's own certificate: the
+/// copy in Drafts and the files on disk hold only enveloped data under a header that names
+/// the sender alone (no recipients, Bcc, thread or subject), and opening it decrypts it.
+#[tokio::test]
+async fn an_smime_draft_is_sealed_to_the_own_certificate() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup
+        .server
+        .add_special_mailbox("Drafts", SpecialUse::Drafts);
+    setup.engine.sync(&account_id()).await.expect("sync");
+    let mut sealed = draft(&[ALICE], &[MALLORY], SECRET);
+    sealed.subject = "ZEBRA-SUBJECT".to_owned();
+    sealed.in_reply_to = Some("thread@example.invalid".to_owned());
+    sealed.references = vec!["thread@example.invalid".to_owned()];
+    let options = SendOptions {
+        protection: SIGN_AND_ENCRYPT,
+        ..SendOptions::default()
+    };
+    let id = setup
+        .engine
+        .save_draft(&account_id(), None, sealed.clone(), options)
+        .await
+        .expect("save");
+    setup.engine.sync(&account_id()).await.expect("replay");
+
+    let uids = setup.server.uids("Drafts");
+    assert_eq!(uids.len(), 1);
+    let copy = String::from_utf8(setup.server.raw("Drafts", uids[0]).expect("copy")).expect("utf8");
+    assert!(copy.contains("smime-type=\"enveloped-data\""), "{copy}");
+    let (header, _) = copy.split_once("\r\n\r\n").expect("header");
+    assert!(header.contains("Subject: [...]"), "{header}");
+    for leak in ["ZEBRA", ALICE, MALLORY, "thread@example.invalid"] {
+        assert!(!copy.contains(leak), "{leak} on the server: {copy}");
+        assert!(!setup.on_disk(leak), "{leak} on disk");
+    }
+    for field in ["To:", "Cc:", "Bcc:", "In-Reply-To:", "References:"] {
+        assert!(!header.contains(field), "{field} outside: {header}");
+    }
+
+    let opened = setup.engine.draft(id).await.expect("decrypts");
+    assert_eq!(
+        opened.draft,
+        Draft {
+            from: None,
+            ..sealed
+        }
+    );
+    assert_eq!(opened.options.protection, SIGN_AND_ENCRYPT);
+}
