@@ -352,3 +352,43 @@ async fn an_item_the_server_fails_to_deliver_is_no_deleted_item() {
     let fetched = backend.fetch(&book, &[ann, gone]).await.expect("fetch");
     assert!(fetched.is_empty(), "{fetched:?}");
 }
+
+#[tokio::test]
+async fn a_read_only_address_book_is_reported_and_refuses_changes() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    let shared = server.add_address_book("shared", "Company directory");
+    server.set_read_only(&shared, true);
+    let href = server.put(&shared, "a.vcf", &vcard("a", "Ada", "ada@example.invalid"));
+    let mut backend = backend(&server.dav_url());
+    let books = backend.address_books().await.expect("books");
+    let read_only: Vec<(Option<&str>, bool)> = books
+        .iter()
+        .map(|book| (book.display_name.as_deref(), book.read_only))
+        .collect();
+    assert_eq!(
+        read_only,
+        vec![(Some("Company directory"), true), (Some("Contacts"), false)]
+    );
+    let current = ItemVersion {
+        id: href.clone(),
+        version: "\"etag-1\"".to_owned(),
+    };
+    assert!(matches!(
+        backend.delete(&shared, &current).await,
+        Err(BackendError::Server(_))
+    ));
+    assert!(server.data(&href).is_some());
+}
+
+#[tokio::test]
+async fn a_server_that_is_down_is_a_transient_failure() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    let mut backend = backend(&server.dav_url());
+    let books = backend.address_books().await.expect("books");
+    server.set_unavailable(true);
+    let failure = backend
+        .create(&books[0].id, "a", &vcard("a", "Ada", "ada@example.invalid"))
+        .await
+        .expect_err("down");
+    assert!(failure.is_transient(), "{failure:?}");
+}

@@ -191,6 +191,8 @@ CREATE TABLE address_books (
     display_name TEXT,
     -- Where the next sync continues; NULL lists everything again.
     sync_token TEXT,
+    -- The server lets the user read but not change its contacts.
+    read_only INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
     UNIQUE (account_id, remote_id)
 ) STRICT;
 
@@ -240,6 +242,8 @@ CREATE TABLE calendars (
     color TEXT CHECK (color IS NULL OR (length(color) = 7 AND color GLOB '#[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]')),
     -- Where the next sync continues; NULL lists everything again.
     sync_token TEXT,
+    -- The server lets the user read but not change its events.
+    read_only INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
     UNIQUE (account_id, remote_id)
 ) STRICT;
 

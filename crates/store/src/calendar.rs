@@ -6,7 +6,7 @@
 use crate::{Error, Store};
 use hermod_core::AccountId;
 use hermod_core::calendar::{CalendarId, EventId};
-use rusqlite::{OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::HashMap;
 
 /// A calendar as stored.
@@ -20,6 +20,8 @@ pub struct StoredCalendar {
     pub color: Option<String>,
     pub sync_token: Option<String>,
     pub event_count: u64,
+    /// The server lets the user read but not change its events.
+    pub read_only: bool,
 }
 
 /// One occurrence of an event. Times are seconds: UTC instants, or with `floating` the
@@ -107,11 +109,20 @@ impl Store {
         Ok(CalendarId(id))
     }
 
+    /// Whether the server lets the user change the calendar's events.
+    pub fn set_calendar_read_only(&self, calendar: CalendarId, read_only: bool) -> Result<(), Error> {
+        self.connection.execute(
+            "UPDATE calendars SET read_only = ?2 WHERE id = ?1",
+            params![calendar.0, read_only],
+        )?;
+        Ok(())
+    }
+
     /// The calendars of `account`, by name.
     pub fn calendars(&self, account: &AccountId) -> Result<Vec<StoredCalendar>, Error> {
         let mut statement = self.connection.prepare_cached(
             "SELECT calendars.id, calendars.remote_id, calendars.display_name, color, sync_token,
-                 COUNT(events.id)
+                 COUNT(events.id), read_only
              FROM calendars LEFT JOIN events ON events.calendar_id = calendars.id
              WHERE account_id = ?1 GROUP BY calendars.id
              ORDER BY calendars.display_name COLLATE NOCASE, calendars.remote_id",
@@ -126,6 +137,7 @@ impl Store {
                     color: row.get(3)?,
                     sync_token: row.get(4)?,
                     event_count: row.get(5)?,
+                    read_only: row.get(6)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -273,6 +285,37 @@ impl Store {
         Ok(())
     }
 
+    /// Stores a new event in the calendar (e.g. one made here, not yet on the server); runs in
+    /// the caller's transaction if there is one.
+    pub fn insert_event(&self, calendar: CalendarId, event: &NewEvent) -> Result<EventId, Error> {
+        self.in_transaction(|store| upsert_event(&store.connection, calendar, event))
+    }
+
+    /// Replaces the stored event `id` in place (its id stays) with its occurrences; runs in
+    /// the caller's transaction if there is one.
+    pub fn update_event(&self, id: EventId, event: &NewEvent) -> Result<(), Error> {
+        self.in_transaction(|store| {
+            let updated = store.connection.execute(
+                "UPDATE events SET remote_id = ?2, version = ?3, ical = ?4, uid = ?5,
+                     window_start = ?6, window_end = ?7
+                 WHERE id = ?1",
+                params![
+                    id.0,
+                    event.remote_id,
+                    event.version,
+                    event.ical,
+                    event.uid,
+                    event.window.0,
+                    event.window.1
+                ],
+            )?;
+            if updated == 0 {
+                return Err(Error::UnknownEvent(id));
+            }
+            insert_occurrences(&store.connection, id.0, &event.occurrences)
+        })
+    }
+
     /// Deletes an event (after it was deleted on the server).
     pub fn remove_event(&self, id: EventId) -> Result<(), Error> {
         self.connection
@@ -351,7 +394,7 @@ fn agenda_entry(row: &Row<'_>) -> rusqlite::Result<AgendaEntry> {
 
 /// Inserts or replaces the event with its occurrences.
 fn upsert_event(
-    transaction: &Transaction<'_>,
+    transaction: &Connection,
     calendar: CalendarId,
     event: &NewEvent,
 ) -> Result<EventId, Error> {
@@ -383,7 +426,7 @@ fn upsert_event(
 
 /// Replaces the occurrences of the event `id`.
 fn insert_occurrences(
-    transaction: &Transaction<'_>,
+    transaction: &Connection,
     id: i64,
     occurrences: &[Occurrence],
 ) -> Result<(), Error> {

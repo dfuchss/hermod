@@ -82,6 +82,42 @@ impl Store {
         Ok(output)
     }
 
+    /// Runs `task` in the caller's transaction if one is open (e.g. in [`Store::atomically`]),
+    /// else in one of its own.
+    pub(crate) fn in_transaction<Output>(
+        &self,
+        task: impl FnOnce(&Self) -> Result<Output, Error>,
+    ) -> Result<Output, Error> {
+        if self.connection.is_autocommit() {
+            self.atomically(task)
+        } else {
+            task(self)
+        }
+    }
+
+    /// Every queued change of the account, in order (DAV accounts replay them all, skipping
+    /// those parked for the user).
+    pub fn account_operations(&self, account: &AccountId) -> Result<Vec<QueuedOperation>, Error> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {OPERATION_COLUMNS} FROM operations WHERE account_id = ?1 ORDER BY id"
+        ))?;
+        let operations = statement
+            .query_map([account.to_string()], operation_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(operations)
+    }
+
+    /// The queued change `id`, if it is still queued.
+    pub fn operation(&self, id: i64) -> Result<Option<QueuedOperation>, Error> {
+        Ok(self
+            .connection
+            .prepare_cached(&format!(
+                "SELECT {OPERATION_COLUMNS} FROM operations WHERE id = ?1"
+            ))?
+            .query_row([id], operation_from_row)
+            .optional()?)
+    }
+
     /// A new batch id; ids only grow.
     pub fn new_batch(&self) -> Result<Batch, Error> {
         let id = self.connection.query_row(

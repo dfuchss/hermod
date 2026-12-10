@@ -2,7 +2,7 @@
 //! calendars with their colors, sync with and without `sync-collection`, `calendar-multiget`,
 //! and changes guarded by `ETag`s.
 
-use hermod_core::calendar::CalendarBackend;
+use hermod_core::calendar::{CalendarBackend, InvitationAnswer, Responded};
 use hermod_core::collections::{BackendError, Changes, CollectionBackend, ItemVersion};
 use hermod_dav::fake::FakeDavServer;
 use hermod_dav::{CalDavBackend, Credentials, Transport};
@@ -165,4 +165,93 @@ async fn event_changes_are_guarded_by_the_etag() {
         Err(BackendError::Conflict)
     );
     assert!(server.data(&created.id).expect("kept").contains("Theirs"));
+}
+
+/// Answers through the trait, as the engine does: whatever the backend is.
+async fn answer<B: CalendarBackend>(
+    backend: &mut B,
+    answer: &InvitationAnswer<'_>,
+) -> Result<Responded, BackendError> {
+    backend.respond(answer).await
+}
+
+#[tokio::test]
+async fn an_answer_puts_the_copy_and_leaves_the_reply_to_be_mailed() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    let calendar = server.calendar("personal");
+    let mut backend = backend(&server.dav_url());
+    backend.calendars().await.expect("calendars");
+    let copy = event("invited", "Planning");
+    let reply = "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nEND:VCALENDAR\r\n";
+    let created = answer(
+        &mut backend,
+        &InvitationAnswer {
+            collection: &calendar,
+            item: None,
+            name: "invited",
+            copy: Some(&copy),
+            reply,
+        },
+    )
+    .await
+    .expect("answered");
+    let item = created.item.expect("the copy is kept");
+    assert_eq!(created.reply_by_mail.as_deref(), Some(reply));
+    assert_eq!(server.data(&item.id).as_deref(), Some(copy.as_str()));
+
+    // An answer based on an outdated copy is refused like any change.
+    let stale = ItemVersion {
+        id: item.id.clone(),
+        version: "\"old\"".to_owned(),
+    };
+    let refused = answer(
+        &mut backend,
+        &InvitationAnswer {
+            collection: &calendar,
+            item: Some(&stale),
+            name: "invited",
+            copy: Some(&event("invited", "Changed")),
+            reply,
+        },
+    )
+    .await;
+    assert_eq!(refused, Err(BackendError::Conflict));
+
+    // A declined invitation that is not stored keeps no copy; the reply still goes out.
+    let declined = answer(
+        &mut backend,
+        &InvitationAnswer {
+            collection: &calendar,
+            item: None,
+            name: "other",
+            copy: None,
+            reply,
+        },
+    )
+    .await
+    .expect("declined");
+    assert_eq!(declined.item, None);
+    assert_eq!(declined.reply_by_mail.as_deref(), Some(reply));
+}
+
+#[tokio::test]
+async fn a_shared_read_only_calendar_is_reported_and_refuses_changes() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    let shared = server.add_calendar("shared", "Team (shared)", None, &["VEVENT"]);
+    server.set_read_only(&shared, true);
+    let mut backend = backend(&server.dav_url());
+    let calendars = backend.calendars().await.expect("calendars");
+    let read_only: Vec<(&str, bool)> = calendars
+        .iter()
+        .map(|calendar| (calendar.id.as_str(), calendar.read_only))
+        .collect();
+    assert_eq!(
+        read_only,
+        vec![(server.calendar("personal").as_str(), false), (shared.as_str(), true)]
+    );
+    let refused = backend
+        .create(&shared, "x", &event("x", "Nope"))
+        .await
+        .expect_err("read-only");
+    assert!(matches!(refused, BackendError::Server(_)), "{refused:?}");
 }

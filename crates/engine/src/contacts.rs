@@ -83,7 +83,10 @@ async fn sync_listed_book<B: CollectionBackend, C: Connector>(
     let id = context
         .store
         .run(move |store| {
-            store.upsert_address_book(&account, &remote.id, remote.display_name.as_deref())
+            let id =
+                store.upsert_address_book(&account, &remote.id, remote.display_name.as_deref())?;
+            store.set_address_book_read_only(id, remote.read_only)?;
+            Ok(id)
         })
         .await?;
     sync_collection(backend, &context.store, AddressBook(id), &book.id).await

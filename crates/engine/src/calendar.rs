@@ -118,12 +118,14 @@ async fn sync_listed_calendar<B: CollectionBackend, C: Connector>(
         .store
         .run(move |store| {
             let color = ical::calendar_color(remote.color.as_deref());
-            store.upsert_calendar(
+            let id = store.upsert_calendar(
                 &account,
                 &remote.id,
                 remote.display_name.as_deref(),
                 color.as_deref(),
-            )
+            )?;
+            store.set_calendar_read_only(id, remote.read_only)?;
+            Ok(id)
         })
         .await?;
     sync_collection(

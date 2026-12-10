@@ -4,7 +4,7 @@
 use crate::{Error, Store, search};
 use hermod_core::AccountId;
 use hermod_core::contacts::{AddressBookId, ContactId};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 
 /// An address book as stored.
@@ -16,6 +16,18 @@ pub struct StoredAddressBook {
     pub display_name: Option<String>,
     pub sync_token: Option<String>,
     pub contact_count: u64,
+    /// The server lets the user read but not change its contacts.
+    pub read_only: bool,
+}
+
+/// A contact as the contacts list shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContactEntry {
+    pub id: ContactId,
+    pub address_book: AddressBookId,
+    pub display_name: Option<String>,
+    /// The first address, if any.
+    pub email: Option<String>,
 }
 
 /// What the caller read from a vCard; empty if it could not be read.
@@ -80,11 +92,24 @@ impl Store {
         Ok(AddressBookId(id))
     }
 
+    /// Whether the server lets the user change the address book's contacts.
+    pub fn set_address_book_read_only(
+        &self,
+        book: AddressBookId,
+        read_only: bool,
+    ) -> Result<(), Error> {
+        self.connection.execute(
+            "UPDATE address_books SET read_only = ?2 WHERE id = ?1",
+            params![book.0, read_only],
+        )?;
+        Ok(())
+    }
+
     /// The address books of `account`, by name.
     pub fn address_books(&self, account: &AccountId) -> Result<Vec<StoredAddressBook>, Error> {
         let mut statement = self.connection.prepare_cached(
             "SELECT address_books.id, address_books.remote_id, address_books.display_name,
-                 sync_token, COUNT(contacts.id)
+                 sync_token, COUNT(contacts.id), read_only
              FROM address_books LEFT JOIN contacts ON contacts.address_book_id = address_books.id
              WHERE account_id = ?1 GROUP BY address_books.id
              ORDER BY address_books.display_name COLLATE NOCASE, address_books.remote_id",
@@ -98,6 +123,7 @@ impl Store {
                     display_name: row.get(2)?,
                     sync_token: row.get(3)?,
                     contact_count: row.get(4)?,
+                    read_only: row.get(5)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -225,6 +251,60 @@ impl Store {
             .optional()?)
     }
 
+    /// Stores a new contact in the address book (e.g. one made here, not yet on the server);
+    /// runs in the caller's transaction if there is one.
+    pub fn insert_contact(
+        &self,
+        book: AddressBookId,
+        contact: &NewContact,
+    ) -> Result<ContactId, Error> {
+        self.in_transaction(|store| upsert_contact(&store.connection, book, contact))
+    }
+
+    /// Replaces the stored contact `id` in place (its id stays): its remote id, version,
+    /// vCard and fields; runs in the caller's transaction if there is one.
+    pub fn update_contact(&self, id: ContactId, contact: &NewContact) -> Result<(), Error> {
+        self.in_transaction(|store| {
+            let updated = store.connection.execute(
+                "UPDATE contacts SET remote_id = ?2, version = ?3, vcard = ?4, display_name = ?5
+                 WHERE id = ?1",
+                params![
+                    id.0,
+                    contact.remote_id,
+                    contact.version,
+                    contact.vcard,
+                    contact.fields.display_name
+                ],
+            )?;
+            if updated == 0 {
+                return Err(Error::UnknownContact(id));
+            }
+            write_emails(&store.connection, id.0, &contact.fields)
+        })
+    }
+
+    /// The contacts of the address book, by name.
+    pub fn contact_entries(&self, book: AddressBookId) -> Result<Vec<ContactEntry>, Error> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT id, display_name,
+                 (SELECT email FROM contact_emails WHERE contact_id = contacts.id ORDER BY id
+                  LIMIT 1)
+             FROM contacts WHERE address_book_id = ?1
+             ORDER BY display_name IS NULL, display_name COLLATE NOCASE, id",
+        )?;
+        let entries = statement
+            .query_map([book.0], |row| {
+                Ok(ContactEntry {
+                    id: ContactId(row.get(0)?),
+                    address_book: book,
+                    display_name: row.get(1)?,
+                    email: row.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(entries)
+    }
+
     /// Deletes a contact (after it was deleted on the server).
     pub fn remove_contact(&self, id: ContactId) -> Result<(), Error> {
         self.connection
@@ -293,7 +373,7 @@ impl Store {
 
 /// Inserts or replaces the contact with its addresses and their search entries.
 fn upsert_contact(
-    transaction: &Transaction<'_>,
+    transaction: &Connection,
     book: AddressBookId,
     contact: &NewContact,
 ) -> Result<ContactId, Error> {
@@ -315,19 +395,25 @@ fn upsert_contact(
             ],
             |row| row.get(0),
         )?;
-    transaction
+    write_emails(transaction, id, &contact.fields)?;
+    Ok(ContactId(id))
+}
+
+/// Replaces the addresses of the contact `id` with their search entries.
+fn write_emails(connection: &Connection, id: i64, fields: &ContactFields) -> Result<(), Error> {
+    connection
         .prepare_cached("DELETE FROM contact_emails WHERE contact_id = ?1")?
         .execute([id])?;
-    let name = contact.fields.display_name.as_deref().unwrap_or_default();
-    for email in &contact.fields.emails {
-        let row: i64 = transaction
+    let name = fields.display_name.as_deref().unwrap_or_default();
+    for email in &fields.emails {
+        let row: i64 = connection
             .prepare_cached(
                 "INSERT INTO contact_emails (contact_id, email) VALUES (?1, ?2) RETURNING id",
             )?
             .query_row(params![id, email], |row| row.get(0))?;
-        transaction
+        connection
             .prepare_cached("INSERT INTO contact_search (rowid, name, email) VALUES (?1, ?2, ?3)")?
             .execute(params![row, name, email])?;
     }
-    Ok(ContactId(id))
+    Ok(())
 }

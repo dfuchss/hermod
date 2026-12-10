@@ -36,7 +36,8 @@ pub use calendar::{
     AgendaEntry, AgendaRange, EventChanges, NewEvent, Occurrence, StoredCalendar, StoredEvent,
 };
 pub use contacts::{
-    ContactChanges, ContactFields, ContactMatch, NewContact, StoredAddressBook, StoredContact,
+    ContactChanges, ContactEntry, ContactFields, ContactMatch, NewContact, StoredAddressBook,
+    StoredContact,
 };
 use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
 pub use local::{PopOrigin, PopRecord};

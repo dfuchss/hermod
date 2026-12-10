@@ -1,7 +1,7 @@
 //! Calendars behind a backend (see [`crate::collections`]): calendars of iCalendar objects,
 //! each one event with its recurrence overrides (RFC 4791 calendar object resources).
 
-use crate::collections::{BackendError, CollectionBackend};
+use crate::collections::{BackendError, CollectionBackend, ItemVersion, RemoteItem};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 
@@ -25,6 +25,36 @@ pub struct RemoteCalendar {
     pub color: Option<String>,
     /// Whether it may hold events (VEVENT); a task list (VTODO only) does not.
     pub has_events: bool,
+    /// The server lets the user read but not change its events (e.g. a shared calendar).
+    pub read_only: bool,
+}
+
+/// The user's answer to an invitation, as [`CalendarBackend::respond`] takes it. The caller
+/// has written both the user's copy and the iTIP reply (RFC 5546); the backend decides how the
+/// answer reaches the organizer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvitationAnswer<'a> {
+    /// The calendar the user's copy is kept in.
+    pub collection: &'a str,
+    /// The stored copy to replace, guarded by its version; None: a new item named `name`.
+    pub item: Option<&'a ItemVersion>,
+    /// The name of a new item (the event's UID).
+    pub name: &'a str,
+    /// The user's copy with the answer (iCalendar); None: none is kept (a declined
+    /// invitation that is not in the calendar).
+    pub copy: Option<&'a str>,
+    /// The iTIP REPLY for the organizer; with a RECURRENCE-ID if it answers one occurrence.
+    pub reply: &'a str,
+}
+
+/// What [`CalendarBackend::respond`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Responded {
+    /// The user's copy as the backend keeps it; None if none was kept.
+    pub item: Option<RemoteItem>,
+    /// The reply the caller still has to mail to the organizer (iMIP, RFC 6047); None if the
+    /// backend delivered the answer itself (e.g. Microsoft Graph's accept and decline calls).
+    pub reply_by_mail: Option<String>,
 }
 
 /// The calendars of an account; their items are iCalendar objects.
@@ -33,4 +63,12 @@ pub trait CalendarBackend: CollectionBackend {
     fn calendars(
         &mut self,
     ) -> impl Future<Output = Result<Vec<RemoteCalendar>, BackendError>> + Send;
+
+    /// Answers an invitation: keeps the user's copy (guarded by its version, see
+    /// [`CollectionBackend::update`]) and gets the answer to the organizer, or says that the
+    /// caller has to mail it.
+    fn respond(
+        &mut self,
+        answer: &InvitationAnswer<'_>,
+    ) -> impl Future<Output = Result<Responded, BackendError>> + Send;
 }

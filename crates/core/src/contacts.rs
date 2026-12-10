@@ -20,6 +20,8 @@ pub struct RemoteAddressBook {
     /// Opaque id of the address book, stable while it exists.
     pub id: String,
     pub display_name: Option<String>,
+    /// The server lets the user read but not change its contacts (e.g. a shared address book).
+    pub read_only: bool,
 }
 
 /// The address books of an account; their items are vCards.

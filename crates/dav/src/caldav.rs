@@ -1,9 +1,9 @@
 //! Calendars of a [`CalDavBackend`].
 
-use crate::backend::{CalDavBackend, display_name, property, timed};
+use crate::backend::{CalDavBackend, display_name, is_read_only, property, timed};
 use crate::error::from_webdav;
-use hermod_core::calendar::{CalendarBackend, RemoteCalendar};
-use hermod_core::collections::BackendError;
+use hermod_core::calendar::{CalendarBackend, InvitationAnswer, RemoteCalendar, Responded};
+use hermod_core::collections::{BackendError, CollectionBackend};
 use libdav::caldav::{CalendarComponent, FindCalendars, GetSupportedComponents};
 use libdav::names;
 
@@ -32,6 +32,7 @@ impl CalendarBackend for CalDavBackend {
                 .await?
                 .map_err(from_webdav)?
                 .calendars;
+            let read_only = self.read_only_collections(home.path()).await?;
             for collection in found {
                 if calendars.iter().any(|known| known.id == collection.href) {
                     continue;
@@ -43,10 +44,26 @@ impl CalendarBackend for CalDavBackend {
                     display_name: display_name(&collection.properties),
                     color: property(&collection.properties, &names::CALENDAR_COLOUR),
                     has_events,
+                    read_only: is_read_only(&read_only, &collection.href),
                     id: collection.href,
                 });
             }
         }
         Ok(calendars)
+    }
+
+    /// iTIP over iMIP: the user's copy is PUT (guarded like any change), and the reply is left
+    /// to the caller to mail. The copy keeps SCHEDULE-AGENT=CLIENT on the organizer, so a
+    /// scheduling server (RFC 6638) does not send a reply of its own.
+    async fn respond(&mut self, answer: &InvitationAnswer<'_>) -> Result<Responded, BackendError> {
+        let item = match (answer.copy, answer.item) {
+            (Some(copy), Some(item)) => Some(self.update(answer.collection, item, copy).await?),
+            (Some(copy), None) => Some(self.create(answer.collection, answer.name, copy).await?),
+            (None, _) => None,
+        };
+        Ok(Responded {
+            item,
+            reply_by_mail: Some(answer.reply.to_owned()),
+        })
     }
 }

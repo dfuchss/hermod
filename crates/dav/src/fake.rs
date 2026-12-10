@@ -5,7 +5,9 @@
 //! that can be invalidated, `addressbook-multiget` and `calendar-multiget`, and PUT/DELETE with
 //! `If-Match` / `If-None-Match` (412 on a mismatch). It checks HTTP Basic credentials and can
 //! drop `sync-collection` support (clients then compare `ETag`s) or the `ETag` header of PUT
-//! answers. Tests change the collections directly, as another client would.
+//! answers. Collections can be made read-only (their `current-user-privilege-set` grants only
+//! `read`, and PUT and DELETE are refused with 403), and the whole server unavailable (503).
+//! Tests change the collections directly, as another client would.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -24,6 +26,8 @@ use tokio::net::TcpListener;
 
 const DAV_ROOT: &str = "/remote.php/dav/";
 const TOKEN_PREFIX: &str = "http://hermod.invalid/sync/";
+/// The key of [`DavState::refused`] that refuses every request.
+const EVERYTHING: &str = "*";
 
 /// A running fake server; clones share its state. It serves until the tokio runtime ends.
 #[derive(Clone)]
@@ -46,8 +50,8 @@ struct DavState {
     etags: u64,
     collections: BTreeMap<String, Collection>,
     requests: Vec<String>,
-    /// Items a multiget answers with this status instead of their data, and collections whose
-    /// REPORTs answer it.
+    /// Items a multiget answers with this status instead of their data, collections whose
+    /// REPORTs answer it, and under [`EVERYTHING`] the status of every request.
     refused: BTreeMap<String, StatusCode>,
 }
 
@@ -56,6 +60,8 @@ struct Collection {
     display_name: String,
     /// A calendar; else an address book.
     calendar: Option<CalendarProperties>,
+    /// The user may read but not change its items.
+    read_only: bool,
     items: BTreeMap<String, Item>,
     /// The revision of the last change (or deletion) of each href.
     changed_at: BTreeMap<String, u64>,
@@ -313,6 +319,25 @@ impl FakeDavServer {
         self.state().etag_on_put = send;
     }
 
+    /// Makes the collection read-only for the user (or writable again).
+    pub fn set_read_only(&self, href: &str, read_only: bool) {
+        if let Some(collection) = self.state().collections.get_mut(href) {
+            collection.read_only = read_only;
+        }
+    }
+
+    /// With it, every request is answered with 503, as by a server that is down.
+    pub fn set_unavailable(&self, unavailable: bool) {
+        let mut state = self.state();
+        if unavailable {
+            state
+                .refused
+                .insert(EVERYTHING.to_owned(), StatusCode::SERVICE_UNAVAILABLE);
+        } else {
+            state.refused.remove(EVERYTHING);
+        }
+    }
+
     /// Only this password is accepted from now on.
     pub fn set_password(&self, password: &str) {
         password.clone_into(&mut self.state().password);
@@ -378,6 +403,9 @@ impl FakeDavServer {
         call.body = String::from_utf8_lossy(&body.to_bytes()).into_owned();
         let mut state = self.state();
         state.requests.push(describe(&call));
+        if let Some(refused) = state.refused.get(EVERYTHING) {
+            return status(*refused);
+        }
         if call.path == "/.well-known/carddav" || call.path == "/.well-known/caldav" {
             return redirect(DAV_ROOT);
         }
@@ -517,9 +545,16 @@ fn home_listing(state: &DavState, home: &str) -> String {
             .map_or_else(String::new, |color| {
                 format!("<x:calendar-color>{}</x:calendar-color>", escape(color))
             });
+        let write = if collection.read_only {
+            ""
+        } else {
+            "<d:privilege><d:write/></d:privilege>"
+        };
         let properties = format!(
             "<d:resourcetype><d:collection/>{}</d:resourcetype>\
-             <d:displayname>{}</d:displayname>{color}{reports}",
+             <d:displayname>{}</d:displayname>{color}{reports}\
+             <d:current-user-privilege-set><d:privilege><d:read/></d:privilege>{write}\
+             </d:current-user-privilege-set>",
             resource_type(collection),
             escape(&collection.display_name)
         );
@@ -663,8 +698,10 @@ fn multiget(state: &DavState, book: &Collection, body: &str) -> Response<Full<By
 }
 
 fn put(state: &mut DavState, call: &Call) -> Response<Full<Bytes>> {
-    if state.collection_of(&call.path).is_none() {
-        return status(StatusCode::CONFLICT);
+    match state.collection_of(&call.path) {
+        None => return status(StatusCode::CONFLICT),
+        Some(collection) if collection.read_only => return status(StatusCode::FORBIDDEN),
+        Some(_) => {}
     }
     let current = state.item(&call.path).map(|item| item.etag.clone());
     if let Some(refused) = precondition(current.as_deref(), call) {
@@ -688,6 +725,12 @@ fn put(state: &mut DavState, call: &Call) -> Response<Full<Bytes>> {
 }
 
 fn delete(state: &mut DavState, call: &Call) -> Response<Full<Bytes>> {
+    if state
+        .collection_of(&call.path)
+        .is_some_and(|collection| collection.read_only)
+    {
+        return status(StatusCode::FORBIDDEN);
+    }
     let Some(current) = state.item(&call.path).map(|item| item.etag.clone()) else {
         return status(StatusCode::NOT_FOUND);
     };

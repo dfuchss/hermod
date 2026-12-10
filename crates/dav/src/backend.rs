@@ -14,12 +14,12 @@ use http::{StatusCode, Uri};
 use libdav::caldav::{FindCalendarHomeSet, GetCalendarResources};
 use libdav::carddav::{FindAddressBookHomeSet, GetAddressBookResources};
 use libdav::dav::{
-    Delete, ListResources, PutResource, PutResourceParseError, PutResourceResponse, SyncCollection,
+    Delete, ListResources, Propfind, PutResource, PutResourceParseError, PutResourceResponse, SyncCollection,
     WebDavClient, WebDavError,
 };
 use libdav::requests::DavRequest;
 use libdav::sd::DiscoverableService;
-use libdav::{FetchedResource, names};
+use libdav::{Depth, FetchedResource, PropertyName, names};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::Future;
@@ -30,6 +30,11 @@ use std::time::Duration;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// Items fetched per multiget report.
 const FETCH_BATCH: usize = 100;
+/// What the user may do with a resource (RFC 3744, 5.4).
+static CURRENT_USER_PRIVILEGE_SET: PropertyName =
+    PropertyName::from_static(names::DAV, "current-user-privilege-set");
+/// Privileges that let the user change the items of a collection (RFC 3744, 3.1 and 3.9).
+const WRITING_PRIVILEGES: [&str; 4] = ["all", "write", "write-content", "bind"];
 
 /// Which DAV extension a [`DavBackend`] speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +197,30 @@ impl<K: Kind> DavBackend<K> {
         }
     }
 
+    /// The collections in `home` the server lets the user read but not change, by href
+    /// without a trailing slash: their `current-user-privilege-set` grants none of
+    /// [`WRITING_PRIVILEGES`]. A server that does not answer is taken to allow changes (a
+    /// refused change is reported when it is replayed).
+    pub(crate) async fn read_only_collections(&self, home: &str) -> Result<Vec<String>, BackendError> {
+        let request = Propfind::new(home)
+            .with_properties(&[&CURRENT_USER_PRIVILEGE_SET])
+            .with_depth(Depth::One);
+        let response = match timed(self.client.request(request)).await? {
+            Ok(response) => response,
+            Err(error) => {
+                return match from_webdav(error) {
+                    error @ (BackendError::Unauthorized | BackendError::Unavailable(_)) => {
+                        Err(error)
+                    }
+                    _ => Ok(Vec::new()),
+                };
+            }
+        };
+        Ok(response
+            .xml_tree()
+            .map_or_else(|_| Vec::new(), |document| read_only_hrefs(&document)))
+    }
+
     /// Changes through `sync-collection`; None if the server does not support it here.
     async fn sync_collection(
         &mut self,
@@ -319,6 +348,42 @@ impl<K: Kind> DavBackend<K> {
             .next()
             .ok_or(BackendError::NotFound)
     }
+}
+
+/// The hrefs (without a trailing slash) of the responses of a privilege PROPFIND whose
+/// `current-user-privilege-set` grants none of [`WRITING_PRIVILEGES`].
+fn read_only_hrefs(document: &roxmltree::Document<'_>) -> Vec<String> {
+    let dav = |node: &roxmltree::Node<'_, '_>, name: &str| {
+        node.is_element()
+            && node.tag_name().name() == name
+            && node.tag_name().namespace() == Some(names::DAV)
+    };
+    document
+        .descendants()
+        .filter(|node| dav(node, "response"))
+        .filter_map(|response| {
+            let href = response.children().find(|node| dav(node, "href"))?.text()?;
+            let set = response
+                .descendants()
+                .find(|node| dav(node, "current-user-privilege-set"))?;
+            let writable = set
+                .descendants()
+                .filter(|node| dav(node, "privilege"))
+                .flat_map(|privilege| privilege.children().filter(roxmltree::Node::is_element))
+                .any(|granted| {
+                    granted.tag_name().namespace() == Some(names::DAV)
+                        && WRITING_PRIVILEGES.contains(&granted.tag_name().name())
+                });
+            (!writable).then(|| href.trim().trim_end_matches('/').to_owned())
+        })
+        .collect()
+}
+
+/// Whether `href` is among the read-only `hrefs` of [`DavBackend::read_only_collections`].
+pub(crate) fn is_read_only(read_only: &[String], href: &str) -> bool {
+    read_only
+        .iter()
+        .any(|known| known == href.trim_end_matches('/'))
 }
 
 /// A status refusing a `sync-collection` report with a token, which may be the token's fault:
@@ -548,6 +613,29 @@ mod tests {
         assert!(!is_sabre_exception(&PutResourceParseError::BadStatusCode(
             StatusCode::FORBIDDEN
         )));
+    }
+
+    #[test]
+    fn collections_without_a_writing_privilege_are_read_only() {
+        let body = "<d:multistatus xmlns:d=\"DAV:\" xmlns:x=\"urn:x\">\
+            <d:response><d:href>/home/</d:href><d:propstat><d:prop>\
+            <d:current-user-privilege-set><d:privilege><d:all/></d:privilege>\
+            </d:current-user-privilege-set></d:prop></d:propstat></d:response>\
+            <d:response><d:href>/home/shared/</d:href><d:propstat><d:prop>\
+            <d:current-user-privilege-set><d:privilege><d:read/></d:privilege>\
+            <d:privilege><d:write-properties/></d:privilege><d:privilege><x:write/></d:privilege>\
+            </d:current-user-privilege-set></d:prop></d:propstat></d:response>\
+            <d:response><d:href>/home/mine/</d:href><d:propstat><d:prop>\
+            <d:current-user-privilege-set><d:privilege><d:read/></d:privilege>\
+            <d:privilege><d:write-content/></d:privilege></d:current-user-privilege-set>\
+            </d:prop></d:propstat></d:response>\
+            <d:response><d:href>/home/unknown/</d:href><d:propstat><d:prop/></d:propstat>\
+            </d:response></d:multistatus>";
+        let document = roxmltree::Document::parse(body).expect("xml");
+        let read_only = read_only_hrefs(&document);
+        assert_eq!(read_only, vec!["/home/shared".to_owned()]);
+        assert!(is_read_only(&read_only, "/home/shared/"));
+        assert!(!is_read_only(&read_only, "/home/mine/"));
     }
 
     #[test]

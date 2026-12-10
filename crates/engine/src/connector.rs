@@ -5,7 +5,7 @@ use crate::config::{AccountConfig, DavAccountConfig, Incoming};
 use crate::error::Error;
 use crate::operations::OutgoingMail;
 use hermod_core::AccountId;
-use hermod_core::calendar::{CalendarBackend, RemoteCalendar};
+use hermod_core::calendar::{CalendarBackend, InvitationAnswer, RemoteCalendar, Responded};
 use hermod_core::collections::{
     BackendError, ChangeSet, CollectionBackend, ItemVersion, RemoteItem,
 };
@@ -199,6 +199,11 @@ impl<Backend: ContactsBackend> ContactsBackend for CheckedLogin<Backend> {
 impl<Backend: CalendarBackend> CalendarBackend for CheckedLogin<Backend> {
     async fn calendars(&mut self) -> Result<Vec<RemoteCalendar>, BackendError> {
         let result = self.backend.calendars().await;
+        self.judge(result)
+    }
+
+    async fn respond(&mut self, answer: &InvitationAnswer<'_>) -> Result<Responded, BackendError> {
+        let result = self.backend.respond(answer).await;
         self.judge(result)
     }
 }
