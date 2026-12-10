@@ -426,12 +426,6 @@ checksum = "d27c3610c36aee21ce8ac510e6224498de4228ad772a171ed65643a24693a5a8"
 
 [[package]]
 name = "base64"
-version = "0.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e1b586273c5702936fe7b7d6896644d8be71e6314cfe09d3167c95f712589e8"
-
-[[package]]
-name = "base64"
 version = "0.21.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d297deb1925b89f2ccc13d7635fa0714f12c87adce1c75356b39ca9b7178567"
@@ -1497,20 +1491,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "encoding_rs"
-version = "0.8.44"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89253175e704ab869b04f9db224d38630e0211a53841a79181deae0889e169f5"
-dependencies = [
- "cfg-if",
- "core_detect",
- "multiversion_no_op",
- "rustversion",
- "scopeguard",
- "simdutf8",
-]
-
-[[package]]
 name = "endi"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2254,7 +2234,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "toml",
- "utf7-imap",
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
 ]
@@ -2278,15 +2257,16 @@ version = "0.1.0"
 dependencies = [
  "async-channel 2.5.0",
  "async-imap",
+ "encodify",
  "futures-util",
  "hermod-core",
  "jiff 1.1.1",
+ "proptest",
  "rustls-platform-verifier",
  "socket2",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
- "utf7-imap",
 ]
 
 [[package]]
@@ -3701,12 +3681,6 @@ dependencies = [
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
 ]
-
-[[package]]
-name = "multiversion_no_op"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "ndk"
@@ -6479,17 +6453,6 @@ dependencies = [
  "regex",
  "serde",
  "url",
-]
-
-[[package]]
-name = "utf7-imap"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e326365261fc2761f0809dfb6032810534a0427bbd8f0edf546f6afeef89f5d"
-dependencies = [
- "base64 0.13.1",
- "encoding_rs",
- "regex",
 ]
 
 [[package]]

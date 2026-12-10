@@ -16,6 +16,7 @@ it = []
 [dependencies]
 async-channel.workspace = true
 async-imap.workspace = true
+encodify.workspace = true
 futures-util.workspace = true
 hermod-core.workspace = true
 jiff.workspace = true
@@ -24,9 +25,9 @@ socket2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "io-util", "time"] }
 tokio-rustls.workspace = true
-utf7-imap.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 
 [lints]

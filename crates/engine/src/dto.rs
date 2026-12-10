@@ -25,7 +25,7 @@ pub(crate) fn mailbox_summary(account: &AccountId, mailbox: StoredMailbox) -> Ma
     MailboxSummary {
         id: mailbox.id.0,
         account: account.to_string(),
-        display_name: utf7_imap::decode_utf7_imap(mailbox.name.clone()),
+        display_name: hermod_imap::display_mailbox_name(&mailbox.name),
         name: mailbox.name,
         delimiter: mailbox.delimiter,
         special_use: mailbox.special_use,

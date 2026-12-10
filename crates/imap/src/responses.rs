@@ -191,7 +191,7 @@ fn mailbox_info_from_parts(
     });
     MailboxInfo {
         name: name.to_owned(),
-        display_name: utf7_imap::decode_utf7_imap(name.to_owned()),
+        display_name: crate::display_mailbox_name(name),
         delimiter: delimiter.map(ToOwned::to_owned),
         selectable,
         special_use,
