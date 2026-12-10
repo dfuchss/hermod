@@ -8,6 +8,7 @@ mod contacts;
 mod crypto;
 mod dav;
 mod mail;
+mod reader;
 
 pub use authentication::{
     DkimOutcome, DkimSignatureResult, DmarcOutcome, DmarcPolicy, DmarcSummary, DomainCheck,
@@ -31,6 +32,7 @@ pub use mail::{
     DisplayMessage, DraftAttachment, DraftOrigin, EngineEvent, FailedMail, MailboxSummary,
     MessageSummary, NewAccount, NewMailItem, OBSCURED_SUBJECT, PopOptions, ReplyKind, SyncCounts,
 };
+pub use reader::{HtmlPreference, HtmlScope};
 
 /// Names of the events the backend sends to the UI.
 pub mod event {

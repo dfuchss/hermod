@@ -321,6 +321,63 @@ async fn signed_and_encrypted_mail_round_trips_and_its_plaintext_stays_off_disk(
 }
 
 #[tokio::test]
+async fn attachments_of_encrypted_mail_are_decrypted_in_memory_and_kept_on_forward() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let marker = "ATTACHED-PLAINTEXT-MARKER";
+    let mut message = draft(&[ME], &[], "See the file.\n");
+    message.attachments = vec![hermod_mime::OutgoingAttachment {
+        filename: "secret.bin".to_owned(),
+        mime_type: "application/octet-stream".to_owned(),
+        data: marker.as_bytes().to_vec(),
+    }];
+    setup.send(message, SIGN_AND_ENCRYPT).await.expect("send");
+    let sent = setup.last_sent();
+    assert!(!sent.contains(marker));
+
+    let shown = setup.receive(sent.as_bytes()).await;
+    assert_eq!(shown.attachments.len(), 1, "{:?}", shown.attachments);
+    let id = MessageId(shown.id);
+    let file = setup
+        .engine
+        .attachment(id, shown.attachments[0].part, PassphrasePrompt::Never)
+        .await
+        .expect("attachment");
+    assert_eq!(file.filename.as_deref(), Some("secret.bin"));
+    assert_eq!(file.data, marker.as_bytes());
+    assert_eq!(
+        setup
+            .engine
+            .attachments(id, PassphrasePrompt::Never)
+            .await
+            .expect("attachments"),
+        [file]
+    );
+    assert!(matches!(
+        setup
+            .engine
+            .attachment(id, 9999, PassphrasePrompt::Never)
+            .await,
+        Err(Error::UnknownAttachment(_))
+    ));
+
+    // A forward takes the decrypted text and file (sent encrypted unless the user says so).
+    let forward = setup
+        .engine
+        .reply_draft(id, hermod_mime::ReplyKind::Forward)
+        .await
+        .expect("forward");
+    assert!(forward.body_markdown.contains("See the file."));
+    assert_eq!(forward.attachments.len(), 1);
+    assert_eq!(forward.attachments[0].data, marker.as_bytes());
+    assert!(hermod_mime::is_encrypted(sent.as_bytes()));
+    // Nothing of it was written down.
+    assert!(!setup.on_disk(marker));
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_signed_mail_is_green_and_a_changed_body_is_red() {
     let Some(setup) = Setup::new().await else {
         return;

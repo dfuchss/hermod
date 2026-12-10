@@ -135,6 +135,8 @@ pub struct MessageSummary {
 /// An attachment as listed in the reader.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentSummary {
+    /// The part to fetch it by (`open_attachment`, `save_attachment`).
+    pub part: u32,
     pub filename: Option<String>,
     pub mime_type: String,
     pub size: usize,

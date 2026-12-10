@@ -446,6 +446,15 @@ impl<C: Connector> Engine<C> {
             .chain(std::iter::once(account.username().to_owned()))
             .collect();
         let mut draft = hermod_mime::reply_draft(&raw, kind, &own_addresses);
+        // A forward of encrypted mail takes its decrypted text and files; the app sends it
+        // encrypted, or unencrypted only after asking.
+        if kind == ReplyKind::Forward
+            && let Ok(Some(content)) = self
+                .unwrapped_content(&raw, PassphrasePrompt::Never, Some(&account))
+                .await
+        {
+            draft = hermod_mime::forward_decrypted(&raw, &content);
+        }
         // Answered with the real subject, not `[...]`: the answer is encrypted too.
         if let Some(subject) = self.encrypted_subject(&raw, &account).await {
             draft.subject = hermod_mime::reply_subject(kind, &subject);

@@ -77,6 +77,7 @@ pub(crate) fn display_message(
             .attachments
             .into_iter()
             .map(|attachment| AttachmentSummary {
+                part: attachment.part,
                 filename: attachment.filename,
                 mime_type: attachment.mime_type,
                 size: attachment.size,
