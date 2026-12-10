@@ -288,7 +288,7 @@ impl<C: Connector> Engine<C> {
         if !origin.stored {
             return;
         }
-        let mut excluded: Vec<String> = origin.config.map(Self::own_addresses).unwrap_or_default();
+        let mut excluded: Vec<String> = origin.config.map_or_else(Vec::new, Self::own_addresses);
         excluded.extend(origin.senders.iter().cloned());
         let recipients = match protected {
             Some(protected) => {
