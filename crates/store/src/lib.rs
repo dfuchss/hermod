@@ -278,15 +278,7 @@ impl Store {
 
     /// The mailboxes of `account`, ordered by name.
     pub fn mailboxes(&self, account: &AccountId) -> Result<Vec<StoredMailbox>, Error> {
-        let mut statement = self.connection.prepare_cached(
-            "SELECT id, name, delimiter, special_use,
-                 (SELECT count(*) FROM messages
-                  WHERE coalesce(pending_mailbox_id, mailbox_id) = mailboxes.id AND hidden = 0),
-                 (SELECT count(*) FROM messages
-                  WHERE coalesce(pending_mailbox_id, mailbox_id) = mailboxes.id
-                      AND seen = 0 AND hidden = 0)
-             FROM mailboxes WHERE account_id = ?1 ORDER BY name",
-        )?;
+        let mut statement = self.connection.prepare_cached(MAILBOXES)?;
         let mailboxes = statement
             .query_map([account.to_string()], |row| {
                 Ok(StoredMailbox {
@@ -752,6 +744,17 @@ impl Store {
     }
 }
 
+/// The mailboxes of an account with their counts. `+mailboxes.id` drops the column's affinity:
+/// with it, SQLite could not look the listed mailbox up in the expression indexes
+/// `messages_by_date` and `messages_unread`, and would scan them whole for every mailbox.
+const MAILBOXES: &str = "SELECT id, name, delimiter, special_use,
+         (SELECT count(*) FROM messages
+          WHERE coalesce(pending_mailbox_id, mailbox_id) = +mailboxes.id AND hidden = 0),
+         (SELECT count(*) FROM messages
+          WHERE coalesce(pending_mailbox_id, mailbox_id) = +mailboxes.id
+              AND seen = 0 AND hidden = 0)
+     FROM mailboxes WHERE account_id = ?1 ORDER BY name";
+
 /// Every referenced blob hash (as the `blob_hash` column).
 const REFERENCES: &str = "SELECT blob_hash FROM messages UNION SELECT blob_hash FROM outbox UNION SELECT blob_hash FROM drafts";
 
@@ -847,3 +850,6 @@ fn flags_to_text(flags: &Flags) -> String {
 fn flags_from_text(text: &str) -> Flags {
     text.split_whitespace().collect()
 }
+
+#[cfg(test)]
+mod query_plans;

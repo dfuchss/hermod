@@ -63,6 +63,9 @@ CREATE INDEX messages_by_blob ON messages (blob_hash);
 CREATE INDEX messages_unread
     ON messages (coalesce(pending_mailbox_id, mailbox_id))
     WHERE seen = 0 AND hidden = 0;
+-- For ON DELETE SET NULL of pending_mailbox_id: deleting a mailbox must not scan every message.
+CREATE INDEX messages_by_pending ON messages (pending_mailbox_id)
+    WHERE pending_mailbox_id IS NOT NULL;
 
 -- Contentless: the store keeps no second copy of the body text, only the index (rowid = messages.id).
 CREATE VIRTUAL TABLE message_search USING fts5 (

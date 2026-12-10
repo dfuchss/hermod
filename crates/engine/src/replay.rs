@@ -368,10 +368,11 @@ async fn current_flags(
         return Ok(HashMap::new());
     };
     let fetched = session.fetch_flags(&set, None).await?;
+    let asked: HashSet<Uid> = uids.iter().copied().collect();
     Ok(fetched
         .messages
         .into_iter()
-        .filter(|message| uids.contains(&message.uid))
+        .filter(|message| asked.contains(&message.uid))
         .map(|message| (message.uid, message))
         .collect())
 }
