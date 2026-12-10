@@ -72,6 +72,35 @@ fn a_store_with_another_schema_is_refused() {
 }
 
 #[test]
+fn the_layout_of_the_schema_and_shadow_tables_written_by_sqlite_do_not_count() {
+    let data_dir = TempDir::new().expect("temp dir");
+    drop(Store::open(data_dir.path()).expect("fresh store"));
+    let index = rusqlite::Connection::open(data_dir.path().join("index.sqlite")).unwrap();
+    // As another SQLite version (or an ALTER TABLE) may have written them: the CREATE TABLE
+    // laid out differently, and FTS5's own shadow table with other (equivalent) SQL.
+    index.pragma_update(None, "writable_schema", true).unwrap();
+    let rewritten = index
+        .execute(
+            "UPDATE sqlite_schema SET sql = replace(replace(sql, '(', ' (  '), ',', ' ,')
+             WHERE name = 'accounts'",
+            [],
+        )
+        .unwrap();
+    let shadow = index
+        .execute(
+            "UPDATE sqlite_schema SET sql = sql || ' ' WHERE name = 'message_search_config'",
+            [],
+        )
+        .unwrap();
+    assert_eq!((rewritten, shadow), (1, 1));
+    index.pragma_update(None, "writable_schema", false).unwrap();
+    drop(index);
+
+    let store = Store::open(data_dir.path()).expect("still the same schema");
+    assert_eq!(store.schema_fingerprint().unwrap(), fresh_fingerprint());
+}
+
+#[test]
 fn a_store_of_a_newer_version_is_refused() {
     let data_dir = TempDir::new().expect("temp dir");
     drop(Store::open(data_dir.path()).expect("fresh store"));
