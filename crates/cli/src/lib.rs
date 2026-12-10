@@ -215,12 +215,7 @@ pub async fn run<C: Connector>(
     let paths = resolve_paths(&cli)?;
     let config = Config::load(&paths.config_file)?;
     match cli.command {
-        Command::Account(AccountCommand::Add(new)) => {
-            let id = new.id.clone();
-            add_account(&paths, config, &id, new.incoming(), console)
-        }
         Command::Account(AccountCommand::List) => output::accounts(console.out, &config),
-        Command::Dav(DavCommand::Add(new)) => dav::add(&paths, config, new, console),
         Command::Smime(command) => {
             smime::run(cli.gnupg_home.as_deref(), command, console.out).await
         }
@@ -238,7 +233,16 @@ pub async fn run<C: Connector>(
             if let Ok(backend) = GpgsmBackend::discover(None, cli.gnupg_home.clone()) {
                 engine = engine.with_smime(backend);
             }
-            let result = run_engine_command(&engine, &config, command, console.out).await;
+            // Accounts are added through the engine too: it holds the store lock, so an add
+            // fails while the app runs instead of being lost when the app saves the file.
+            let result = match command {
+                Command::Account(AccountCommand::Add(new)) => {
+                    let id = new.id.clone();
+                    add_account(&engine, &id, new.incoming(), console).await
+                }
+                Command::Dav(DavCommand::Add(new)) => dav::add(&engine, new, console).await,
+                command => run_engine_command(&engine, &config, command, console.out).await,
+            };
             // The actors hold the store (and its lock) until they stopped: waited for, so
             // the next invocation can open it.
             engine.shutdown().await;
@@ -342,9 +346,8 @@ fn resolve_paths(cli: &Cli) -> Result<Paths, CliError> {
     })
 }
 
-fn add_account(
-    paths: &Paths,
-    mut config: Config,
+async fn add_account<C: Connector>(
+    engine: &Engine<C>,
     id: &str,
     incoming: Incoming,
     console: &mut Console<'_>,
@@ -361,8 +364,10 @@ fn add_account(
         sender: None,
     };
     let prompt = format!("Password for {}@{}: ", account.username(), account.host());
-    config.add_account(account)?;
+    // A taken id is refused before the password is asked for (and checked again when added).
+    engine.config().add_account(account.clone())?;
     let password = (console.prompt_password)(&prompt)?;
+    engine.add_account(account).await?;
     match secrets::save_password(&id, &password) {
         Ok(()) => writeln!(console.out, "Password stored in the OS keyring.")?,
         Err(error) => writeln!(
@@ -371,7 +376,6 @@ fn add_account(
              it will be asked for in every session."
         )?,
     }
-    config.save(&paths.config_file)?;
     writeln!(console.out, "Added account {id}.")?;
     Ok(())
 }

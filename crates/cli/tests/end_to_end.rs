@@ -165,6 +165,53 @@ async fn add_sync_read_offline_search_and_reset() {
     survive_uidvalidity_reset(&setup).await;
 }
 
+/// The app keeps the accounts file and saves its own copy: an account the CLI wrote beside it
+/// would be lost, so the CLI adds through the engine and fails while the store is in use.
+#[tokio::test]
+async fn no_account_is_added_while_another_hermod_runs() {
+    use_mock_keyring();
+    let setup = Setup::new();
+    let running = hermod_engine::Engine::open(
+        &setup.directory.path().join("data"),
+        Vec::new(),
+        FakeConnector(setup.server.clone()),
+        hermod_engine::EngineSettings::default(),
+    )
+    .expect("the other Hermod");
+    let add = [
+        "account",
+        "add",
+        "work",
+        "--host",
+        "imap.example.org",
+        "--username",
+        "me",
+    ];
+    let error = setup.run(&add).await.expect_err("the store is in use");
+    assert!(error.to_string().contains("in use"), "{error}");
+    let dav = [
+        "dav",
+        "add",
+        "cloud",
+        "--url",
+        "https://cloud.example.org",
+        "--username",
+        "ada",
+    ];
+    assert!(setup.run(&dav).await.is_err());
+    assert!(!setup.directory.path().join("accounts.toml").exists());
+
+    drop(running);
+    setup.run(&add).await.expect("account add");
+    assert!(
+        setup
+            .run(&["account", "list"])
+            .await
+            .unwrap()
+            .contains("work")
+    );
+}
+
 #[tokio::test]
 async fn an_account_is_updated_and_removed_with_its_data_and_password() {
     use_mock_keyring();

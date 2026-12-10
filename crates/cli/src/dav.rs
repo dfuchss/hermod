@@ -3,7 +3,7 @@
 
 use crate::{CliError, Console, output};
 use clap::{Args, Subcommand};
-use hermod_engine::{AccountId, Config, Connector, DavAccountConfig, Engine, Paths, secrets};
+use hermod_engine::{AccountId, Config, Connector, DavAccountConfig, Engine, secrets};
 use std::io::Write;
 
 #[derive(Debug, Subcommand)]
@@ -39,10 +39,10 @@ pub struct NewDavAccount {
     no_calendars: bool,
 }
 
-/// `dav add`: writes the account to the accounts file and its password to the keyring.
-pub(crate) fn add(
-    paths: &Paths,
-    mut config: Config,
+/// `dav add`: adds the account through the engine (which saves the accounts file) and its
+/// password to the keyring.
+pub(crate) async fn add<C: Connector>(
+    engine: &Engine<C>,
     new: NewDavAccount,
     console: &mut Console<'_>,
 ) -> Result<(), CliError> {
@@ -51,14 +51,17 @@ pub(crate) fn add(
         "Password (app password) for {} at {}: ",
         new.username, new.url
     );
-    config.add_dav_account(DavAccountConfig {
+    let account = DavAccountConfig {
         id: id.clone(),
         url: new.url,
         username: new.username,
         contacts: !new.no_contacts,
         calendars: !new.no_calendars,
-    })?;
+    };
+    // A taken id is refused before the password is asked for (and checked again when added).
+    engine.config().add_dav_account(account.clone())?;
     let password = (console.prompt_password)(&prompt)?;
+    engine.add_dav_account(account).await?;
     match secrets::save_password(&id, &password) {
         Ok(()) => writeln!(console.out, "Password stored in the OS keyring.")?,
         Err(error) => writeln!(
@@ -67,7 +70,6 @@ pub(crate) fn add(
              it will be asked for in every session."
         )?,
     }
-    config.save(&paths.config_file)?;
     writeln!(console.out, "Added DAV account {id}.")?;
     Ok(())
 }
