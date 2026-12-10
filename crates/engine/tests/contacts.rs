@@ -690,6 +690,55 @@ async fn keep_mine_keeps_their_changes_to_fields_i_did_not_edit() {
 }
 
 #[tokio::test]
+async fn keep_mine_keeps_the_emails_they_added_next_to_mine() {
+    let setup = Setup::new().await;
+    let href = setup.put(
+        "eve.vcf",
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:urn:uuid:eve\r\nFN:Eve\r\n\
+         EMAIL:eve@example.invalid\r\nEND:VCARD\r\n",
+    );
+    setup.sync().await;
+    let contact = setup.contact_named("Eve").await;
+    let mut card = setup
+        .engine
+        .contact_details(contact)
+        .await
+        .expect("details")
+        .card;
+    card.emails.push(LabeledValue {
+        label: None,
+        value: "eve@mine.example.invalid".to_owned(),
+    });
+    setup
+        .engine
+        .update_contact(contact, &card)
+        .await
+        .expect("saved here");
+    setup.put_over(
+        &href,
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:urn:uuid:eve\r\nFN:Eve\r\n\
+         EMAIL:eve@example.invalid\r\nEMAIL:eve@theirs.example.invalid\r\nEND:VCARD\r\n",
+    );
+    setup.replay().await;
+    let conflict = setup.single_conflict().await;
+    assert!(conflict.keeps_their_changes);
+    setup
+        .engine
+        .resolve_dav_conflict(conflict.id, ConflictChoice::KeepMine)
+        .await
+        .expect("keep mine");
+    setup.replay().await;
+    let saved = setup.dav.data(&href).expect("on the server");
+    for expected in [
+        "eve@example.invalid",
+        "eve@mine.example.invalid",
+        "eve@theirs.example.invalid",
+    ] {
+        assert!(saved.contains(expected), "{expected} missing:\n{saved}");
+    }
+}
+
+#[tokio::test]
 async fn a_contact_made_in_the_editor_is_created_and_found() {
     let setup = Setup::new().await;
     setup.sync().await;

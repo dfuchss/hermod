@@ -314,12 +314,12 @@ pub(crate) fn merge(base: &str, mine: &str, theirs: &str) -> Option<String> {
     let (base, _) = card(base)?;
     let (mine, _) = card(mine)?;
     let (mut merged, _) = card(theirs)?;
-    take(
-        &mut merged.formatted_name,
-        &base.formatted_name,
-        &mine.formatted_name,
-    );
-    if (&mine.given_name, &mine.family_name) != (&base.given_name, &base.family_name) {
+    // FN and N name the same person: both come from my side if I changed either, else both
+    // stay as the server has them.
+    if (&mine.formatted_name, &mine.given_name, &mine.family_name)
+        != (&base.formatted_name, &base.given_name, &base.family_name)
+    {
+        merged.formatted_name.clone_from(&mine.formatted_name);
         merged.given_name.clone_from(&mine.given_name);
         merged.family_name.clone_from(&mine.family_name);
     }
@@ -328,12 +328,23 @@ pub(crate) fn merge(base: &str, mine: &str, theirs: &str) -> Option<String> {
         &base.organization,
         &mine.organization,
     );
-    take(&mut merged.emails, &base.emails, &mine.emails);
-    take(&mut merged.phones, &base.phones, &mine.phones);
-    take(&mut merged.addresses, &base.addresses, &mine.addresses);
+    merge_items(&mut merged.emails, &base.emails, &mine.emails);
+    merge_items(&mut merged.phones, &base.phones, &mine.phones);
+    merge_items(&mut merged.addresses, &base.addresses, &mine.addresses);
     take(&mut merged.birthday, &base.birthday, &mine.birthday);
     take(&mut merged.note, &base.note, &mine.note);
     edit_card(theirs, &merged).ok()
+}
+
+/// My changes to a list (the items I removed from `base`, the ones I added) on `merged`, the
+/// server's list, which keeps the items they added or removed.
+fn merge_items<T: Clone + PartialEq>(merged: &mut Vec<T>, base: &[T], mine: &[T]) {
+    merged.retain(|item| !base.contains(item) || mine.contains(item));
+    for item in mine {
+        if !base.contains(item) && !merged.contains(item) {
+            merged.push(item.clone());
+        }
+    }
 }
 
 /// `mine` into `merged` if it differs from `base`.
@@ -493,18 +504,24 @@ fn set_name(card: &mut VCard, given: &str, family: &str) {
         .iter()
         .position(|entry| entry.name == VCardProperty::N);
     let mut parts = position
-        .and_then(|index| match card.entries[index].values.as_slice() {
-            [VCardValue::Component(parts)] => Some(parts.clone()),
-            _ => None,
+        .map(|index| match card.entries[index].values.as_slice() {
+            [VCardValue::Component(parts)] => parts.clone(),
+            values => values.iter().map(value_text).collect(),
         })
         .unwrap_or_default();
     parts.resize(5.max(parts.len()), String::new());
     family.trim().clone_into(&mut parts[0]);
     given.trim().clone_into(&mut parts[1]);
-    let value = VCardValue::Component(parts);
+    // One value per component, as the parser reads N (a single list value would be written
+    // with commas, which separate the values of one component).
+    let values: Vec<VCardValue> = parts.into_iter().map(VCardValue::Text).collect();
     match position {
-        Some(index) => card.entries[index].values = vec![value],
-        None => insert(card, VCardEntry::new(VCardProperty::N).with_value(value)),
+        Some(index) => card.entries[index].values = values,
+        None => {
+            let mut entry = VCardEntry::new(VCardProperty::N);
+            entry.values = values;
+            insert(card, entry);
+        }
     }
 }
 
@@ -628,6 +645,30 @@ fn set_label(entry: &mut VCardEntry, label: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_merge_takes_fn_and_n_from_one_side() {
+        let vcard = |name: &str, n: &str| {
+            format!(
+                "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:urn:uuid:1\r\nFN:{name}\r\nN:{n}\r\nEND:VCARD\r\n"
+            )
+        };
+        let base = vcard("Ada Byron", "Byron;Ada;;;");
+        // I changed N only; they changed FN only: FN and N stay a pair, mine.
+        let merged = merge(
+            &base,
+            &vcard("Ada Byron", "Lovelace;Ada;;;"),
+            &vcard("Ada B.", "Byron;Ada;;;"),
+        )
+        .unwrap();
+        let (card, _) = super::card(&merged).unwrap();
+        assert_eq!(card.formatted_name, "Ada Byron");
+        let mine = super::card(&vcard("Ada Byron", "Lovelace;Ada;;;"))
+            .unwrap()
+            .0;
+        assert_eq!(card.family_name, mine.family_name);
+        assert_ne!(card.family_name, super::card(&base).unwrap().0.family_name);
+    }
 
     #[test]
     fn name_and_addresses_come_from_fn_and_email() {
