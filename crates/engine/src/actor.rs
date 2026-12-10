@@ -62,6 +62,8 @@ pub(crate) struct ActorContext<C: Connector> {
     pub(crate) settings: EngineSettings,
     /// The last connection state reported, shared with the IDLE task.
     pub(crate) connection: Arc<std::sync::Mutex<Option<ConnectionState>>>,
+    /// Ends the IDLE task's pause before reconnecting: the user asked to sync now.
+    pub(crate) retry_now: Arc<tokio::sync::Notify>,
 }
 
 impl<C: Connector> Clone for ActorContext<C> {
@@ -73,6 +75,7 @@ impl<C: Connector> Clone for ActorContext<C> {
             events: self.events.clone(),
             settings: self.settings,
             connection: Arc::clone(&self.connection),
+            retry_now: Arc::clone(&self.retry_now),
         }
     }
 }
@@ -210,6 +213,8 @@ impl<C: Connector> AccountActor<C> {
     async fn handle(&mut self, command: Command) {
         match command {
             Command::Sync { reply } => {
+                // Asked for by the user: the IDLE connection tries again now, too.
+                self.context.retry_now.notify_waiters();
                 let _ = reply.send(self.sync(false).await);
             }
             Command::SyncInbox => {
@@ -379,7 +384,7 @@ async fn ensure_session<'slot, C: Connector>(
 
 /// Keeps an IDLE connection on INBOX until the actor is gone; reconnects after failures.
 /// The pause grows with each failure in a row (see [`backoff`]); refused credentials wait the
-/// longest pause.
+/// longest pause. A sync the user asks for ends the pause and starts the pauses over.
 async fn watch_inbox<C: Connector>(context: ActorContext<C>, commands: mpsc::WeakSender<Command>) {
     let mut failures = 0;
     loop {
@@ -399,7 +404,17 @@ async fn watch_inbox<C: Connector>(context: ActorContext<C>, commands: mpsc::Wea
         };
         failures = failures.saturating_add(1);
         context.set_connection(state, Some(delay));
-        tokio::time::sleep(delay).await;
+        if pause(delay, &context.retry_now).await {
+            failures = 0;
+        }
+    }
+}
+
+/// Waits `delay`, or less if `retry_now` is notified meanwhile; true if it was.
+async fn pause(delay: Duration, retry_now: &tokio::sync::Notify) -> bool {
+    tokio::select! {
+        () = tokio::time::sleep(delay) => false,
+        () = retry_now.notified() => true,
     }
 }
 
@@ -441,6 +456,22 @@ async fn sleep_until(deadline: Option<tokio::time::Instant>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sync_asked_for_ends_the_pause_before_reconnecting() {
+        let retry_now = Arc::new(tokio::sync::Notify::new());
+        let waiting = tokio::spawn({
+            let retry_now = Arc::clone(&retry_now);
+            async move { pause(Duration::from_mins(10), &retry_now).await }
+        });
+        tokio::task::yield_now().await;
+        retry_now.notify_waiters();
+        assert!(waiting.await.unwrap(), "cut short");
+        // Nobody asked: the whole pause.
+        let started = tokio::time::Instant::now();
+        assert!(!pause(Duration::from_secs(5), &retry_now).await);
+        assert_eq!(started.elapsed(), Duration::from_secs(5));
+    }
 
     #[test]
     fn reconnect_pauses_double_with_jitter_up_to_the_maximum() {

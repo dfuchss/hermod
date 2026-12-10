@@ -822,6 +822,7 @@ impl<C: Connector> Engine<C> {
                 events: self.events.clone(),
                 settings: self.settings,
                 connection: Arc::default(),
+                retry_now: Arc::default(),
             })
         });
         Ok(actor.commands.clone())
