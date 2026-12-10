@@ -53,6 +53,7 @@ mod protect;
 mod reading;
 mod replay;
 mod schemes;
+mod search;
 pub mod secrets;
 mod security;
 mod store_handle;

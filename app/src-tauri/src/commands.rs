@@ -16,7 +16,7 @@ use hermod_protocol::{
     DisplayMessage, FailedMail, FoundKey, HtmlPreference, HtmlScope, Invitation,
     InvitationResponse, MailboxSummary, MessageAuthentication, MessageSummary, NewAccount,
     NewDavAccount, ProtectionScheme, RecipientKeyStatus, RecipientSuggestion, ReplyKind,
-    SchemeChoice, SenderCrypto,
+    SchemeChoice, SearchPage, SearchRequest, SenderCrypto,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -194,6 +194,34 @@ pub(crate) async fn list_mailboxes(
     account: String,
 ) -> CommandResult<Vec<MailboxSummary>> {
     mail::mailboxes(&state.engine, &account).await
+}
+
+/// Creates a folder in `parent` (or at the top); its id.
+#[tauri::command]
+pub(crate) async fn create_mailbox(
+    state: State<'_, AppState>,
+    account: String,
+    parent: Option<i64>,
+    name: String,
+) -> CommandResult<i64> {
+    mail::create_mailbox(&state.engine, &account, parent, &name).await
+}
+
+/// Renames a folder and puts it into `parent` (or at the top); folders inside it move along.
+#[tauri::command]
+pub(crate) async fn rename_mailbox(
+    state: State<'_, AppState>,
+    mailbox: i64,
+    parent: Option<i64>,
+    name: String,
+) -> CommandResult<()> {
+    mail::rename_mailbox(&state.engine, mailbox, parent, &name).await
+}
+
+/// Deletes a folder after moving its messages to Trash.
+#[tauri::command]
+pub(crate) async fn delete_mailbox(state: State<'_, AppState>, mailbox: i64) -> CommandResult<()> {
+    mail::delete_mailbox(&state.engine, mailbox).await
 }
 
 /// A page of a mailbox, newest first.
@@ -547,15 +575,13 @@ pub(crate) async fn set_html_preference(
         .map_err(|error| error.to_string())
 }
 
-/// A page of the full-text search over every account, best matches first.
+/// A page of the search (filters, scope, order), continuing after `request.after`.
 #[tauri::command]
 pub(crate) async fn search(
     state: State<'_, AppState>,
-    query: String,
-    offset: usize,
-    limit: usize,
-) -> CommandResult<Vec<MessageSummary>> {
-    mail::search(&state.engine, &query, Page { offset, limit }).await
+    request: SearchRequest,
+) -> CommandResult<SearchPage> {
+    mail::search(&state.engine, &request).await
 }
 
 /// Syncs every account in the background; progress and errors arrive as engine events.

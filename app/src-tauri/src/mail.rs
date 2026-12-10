@@ -11,7 +11,8 @@ use hermod_mime::{Draft, OutgoingAttachment, format_mailboxes, parse_mailboxes};
 use hermod_protocol::{
     AddedAccount, AutocryptAdvice, ComposeDraft, DisplayMessage, DraftAttachment, DraftOrigin,
     EncryptionSummary, FailedMail, FoundKey, MailboxSummary, MessageAuthentication, MessageSummary,
-    NewAccount, ProtectionScheme, RecipientKeyStatus, ReplyKind, SchemeChoice, SenderCrypto,
+    NewAccount, ProtectionScheme, RecipientKeyStatus, ReplyKind, SchemeChoice, SearchPage,
+    SearchRequest, SenderCrypto,
 };
 
 pub(crate) type CommandResult<T> = Result<T, String>;
@@ -26,6 +27,44 @@ pub(crate) async fn mailboxes<C: Connector>(
 ) -> CommandResult<Vec<MailboxSummary>> {
     engine
         .mailboxes(&account_id(account)?)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Creates the folder `name` in `parent` (None: at the top) of `account`; its id.
+pub(crate) async fn create_mailbox<C: Connector>(
+    engine: &Engine<C>,
+    account: &str,
+    parent: Option<i64>,
+    name: &str,
+) -> CommandResult<i64> {
+    engine
+        .create_mailbox(&account_id(account)?, parent.map(MailboxId), name)
+        .await
+        .map(|mailbox| mailbox.0)
+        .map_err(|error| error.to_string())
+}
+
+/// Renames the folder to `name` in `parent` (None: at the top).
+pub(crate) async fn rename_mailbox<C: Connector>(
+    engine: &Engine<C>,
+    mailbox: i64,
+    parent: Option<i64>,
+    name: &str,
+) -> CommandResult<()> {
+    engine
+        .rename_mailbox(MailboxId(mailbox), parent.map(MailboxId), name)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Deletes the folder, its messages going to Trash first.
+pub(crate) async fn delete_mailbox<C: Connector>(
+    engine: &Engine<C>,
+    mailbox: i64,
+) -> CommandResult<()> {
+    engine
+        .delete_mailbox(MailboxId(mailbox))
         .await
         .map_err(|error| error.to_string())
 }
@@ -48,18 +87,15 @@ pub(crate) async fn messages<C: Connector>(
         .map_err(|error| error.to_string())
 }
 
-/// A page of the search hits. The engine has no offset for searches, so this asks for every hit
-/// up to the end of the page and skips the ones before it.
+/// A keyset page of the search hits (see [`hermod_engine::Engine::search_page`]).
 pub(crate) async fn search<C: Connector>(
     engine: &Engine<C>,
-    query: &str,
-    page: Page,
-) -> CommandResult<Vec<MessageSummary>> {
-    let hits = engine
-        .search(query, page.offset.saturating_add(page.limit))
+    request: &SearchRequest,
+) -> CommandResult<SearchPage> {
+    engine
+        .search_page(request)
         .await
-        .map_err(|error| error.to_string())?;
-    Ok(hits.into_iter().skip(page.offset).collect())
+        .map_err(|error| error.to_string())
 }
 
 /// The message for the reader. Selecting a message never makes gpg ask for a passphrase
@@ -563,6 +599,7 @@ mod tests {
     use super::*;
     use hermod_engine::fake::{FakeConnector, FakeServer, PLAIN};
     use hermod_engine::{Config, EngineSettings};
+    use hermod_protocol::{SearchScope, SearchSort};
     use tempfile::TempDir;
 
     fn mail(subject: &str) -> Vec<u8> {
@@ -803,7 +840,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn search_pages_skip_earlier_hits() {
+    async fn search_pages_continue_after_their_cursor() {
         let setup = Setup::new();
         for subject in ["alpha", "beta", "gamma"] {
             setup.server.deliver("INBOX", &mail(subject));
@@ -815,18 +852,23 @@ mod tests {
             .await
             .unwrap();
 
-        let all = Page {
-            offset: 0,
+        let mut request = SearchRequest {
+            query: "about".to_owned(),
+            scope: SearchScope::Account("work".to_owned()),
+            sort: SearchSort::Date,
+            after: None,
             limit: 10,
         };
-        let hits = search(&setup.engine, "about", all).await.unwrap();
-        assert_eq!(hits.len(), 3);
-        let second = Page {
-            offset: 1,
-            limit: 1,
-        };
-        let page = search(&setup.engine, "about", second).await.unwrap();
-        assert_eq!(page, hits[1..2]);
+        let hits = search(&setup.engine, &request).await.unwrap();
+        assert_eq!(hits.messages.len(), 3);
+        assert_eq!(hits.next, None);
+        request.limit = 1;
+        let first = search(&setup.engine, &request).await.unwrap();
+        request.after = first.next;
+        let second = search(&setup.engine, &request).await.unwrap();
+        assert_eq!(second.messages, hits.messages[1..2]);
+        request.after = Some("not a cursor".to_owned());
+        assert!(search(&setup.engine, &request).await.is_err());
         setup.engine.shutdown().await;
     }
 
