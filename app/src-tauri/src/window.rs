@@ -20,7 +20,10 @@ pub(crate) fn create_main(app: &tauri::App) -> Result<(), Box<dyn std::error::Er
         origins.extend(app.config().build.dev_url.clone());
     }
     WebviewWindowBuilder::from_config(app, config)?
-        .on_navigation(move |url| navigation_allowed(url, &origins))
+        .on_navigation(move |url| {
+            // A clicked mail link is caught here and confirmed; the navigation never happens.
+            !crate::links::intercept(url) && navigation_allowed(url, &origins)
+        })
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .build()?;
     Ok(())

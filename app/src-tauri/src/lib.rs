@@ -105,10 +105,15 @@ fn with_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .register_asynchronous_uri_scheme_protocol(
+            links::LINK_SCHEME,
+            |context, request, responder| links::protocol(&context, &request, responder),
+        )
 }
 
 /// Opens the engine, forwards its events to the UI and starts syncing.
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    links::start(app.handle());
     window::create_main(app)?;
     let state = AppState::open(app.handle())?;
     let engine_events = state.engine.subscribe();

@@ -73,6 +73,7 @@ pub(crate) async fn message<C: Connector>(
     engine
         .open_message(MessageId(id), PassphrasePrompt::Never)
         .await
+        .map(crate::links::route_message)
         .map_err(|error| error.to_string())
 }
 
@@ -95,6 +96,7 @@ pub(crate) async fn decrypt_message<C: Connector>(
     engine
         .open_message(MessageId(id), PassphrasePrompt::Allow)
         .await
+        .map(crate::links::route_message)
         .map_err(|error| error.to_string())
 }
 
