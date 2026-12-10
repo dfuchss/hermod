@@ -108,7 +108,7 @@ fn content_id(src: &str) -> Option<String> {
 
 /// The type of a PNG, JPEG, GIF or WebP image by its first bytes; anything else (SVG above
 /// all, which is a document) is not inlined.
-fn raster_type(bytes: &[u8]) -> Option<&'static str> {
+pub fn raster_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
@@ -202,7 +202,7 @@ mod tests {
         let message = crate::parse(&raw).unwrap();
         // One large image referenced a thousand times stops at the message's budget.
         let html = r#"<img src="cid:big@x">"#.repeat(1000);
-        let cleaned = crate::sanitize::sanitize_html(&html, inline_images(&message));
+        let cleaned = crate::sanitize::sanitize_html(&html, inline_images(&message), None);
         assert_eq!(
             cleaned.matches("data:").count(),
             MAX_TOTAL_BYTES / MAX_IMAGE_BYTES
@@ -214,7 +214,7 @@ mod tests {
         );
         // A small one may repeat often.
         let html = r#"<img src="cid:dot@x">"#.repeat(1000);
-        let cleaned = crate::sanitize::sanitize_html(&html, inline_images(&message));
+        let cleaned = crate::sanitize::sanitize_html(&html, inline_images(&message), None);
         assert_eq!(cleaned.matches("data:").count(), 1000);
     }
 

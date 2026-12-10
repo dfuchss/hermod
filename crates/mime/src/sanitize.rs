@@ -1,25 +1,33 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use ammonia::{Builder, UrlRelative};
 
 use crate::inline_images::InlineImages;
+use crate::remote_images::RemoteReferences;
 
 /// Cleans HTML for display in a sandboxed iframe.
 ///
 /// ammonia's defaults already drop `script`/`style` (with content), `on*` handlers, `style`
 /// attributes (so CSS `url()` cannot load), `target` and `iframe`/`object`/`link`/`base`. On
 /// top of that nothing can load from anywhere: an `<img>` keeps its `src` only if it is a
-/// `cid:` reference to one of `images`, which becomes that image's `data:` URL. Links keep an
+/// `cid:` reference to one of `images`, which becomes that image's `data:` URL, or, with
+/// `remote`, an `http(s)` address, which becomes a placeholder the app fills (see
+/// [`crate::remote_images`]). Links keep an
 /// absolute `http`, `https` or `mailto` address (with `rel="noopener noreferrer"`) for the app
 /// to route through its confirmation (see [`crate::route_links`]); relative addresses and every
 /// other URL attribute are dropped.
-pub(crate) fn sanitize_html(html: &str, images: InlineImages) -> String {
+pub(crate) fn sanitize_html(
+    html: &str,
+    images: InlineImages,
+    remote: Option<Arc<RemoteReferences>>,
+) -> String {
     Builder::default()
         .url_schemes(HashSet::from(["http", "https", "mailto", "cid"]))
         .url_relative(UrlRelative::Deny)
         .attribute_filter(move |element, attribute, value| {
-            filter_attribute(&images, element, attribute, value)
+            filter_attribute(&images, remote.as_deref(), element, attribute, value)
         })
         .clean(html)
         .to_string()
@@ -28,12 +36,16 @@ pub(crate) fn sanitize_html(html: &str, images: InlineImages) -> String {
 /// ammonia has checked the scheme of URL attributes against the list above by now.
 fn filter_attribute<'u>(
     images: &InlineImages,
+    remote: Option<&RemoteReferences>,
     element: &str,
     attribute: &str,
     value: &'u str,
 ) -> Option<Cow<'u, str>> {
     match (element, attribute) {
-        ("img", "src") => images.resolve(value).map(Cow::Owned),
+        ("img", "src") => images
+            .resolve(value)
+            .or_else(|| remote?.placeholder(value))
+            .map(Cow::Owned),
         ("a", "href") => {
             let web_or_mail = ["http:", "https:", "mailto:"].iter().any(|scheme| {
                 value
@@ -56,7 +68,7 @@ mod tests {
             "logo@x".to_owned(),
             "data:image/png;base64,AAAA".to_owned(),
         )]);
-        sanitize_html(html, images)
+        sanitize_html(html, images, None)
     }
 
     #[test]

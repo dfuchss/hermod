@@ -19,6 +19,7 @@ mod links;
 mod nesting;
 mod pgp;
 mod protected;
+mod remote_images;
 mod reply;
 mod sanitize;
 mod security;
@@ -38,6 +39,7 @@ pub use compose::{
     compose_with_body, plain_body,
 };
 pub use imip::{CalendarPart, calendar_parts, compose_with_calendar};
+pub use inline_images::raster_type;
 pub use links::route_links;
 pub use mail_builder;
 pub use mail_parser;
@@ -46,6 +48,7 @@ pub use protected::{
     HeaderProtection, OBSCURED_SUBJECT, ProtectedHeaders, payload_of, protected_body,
     protected_headers,
 };
+pub use remote_images::{MAX_REMOTE_IMAGES, fill_remote_images};
 pub use reply::{
     ReplyKind, draft_of_sent, format_mailboxes, forward_decrypted, parse_mailboxes, reply_draft,
     reply_subject,
@@ -104,6 +107,9 @@ pub struct DisplayMessage {
     /// its inline (`cid:`) images are `data:` URLs, its links still need
     /// [`route_links`].
     pub sanitized_html: Option<String>,
+    /// The remote images of the HTML, by [`display_with_remote_images`] only: its placeholder
+    /// `hermod-remote:<n>` stands for the `n`th address here (see [`fill_remote_images`]).
+    pub remote_images: Vec<String>,
     pub attachments: Vec<AttachmentInfo>,
     /// The message (or a part of it) is encrypted; the body is not readable yet.
     pub encrypted: bool,
@@ -186,21 +192,48 @@ fn from_addresses(message: &Message<'_>) -> Vec<String> {
 
 /// Builds the reader's view of a message. Garbage in gives an empty message out.
 pub fn display(raw: &[u8]) -> DisplayMessage {
+    display_message(raw, false)
+}
+
+/// [`display`] with placeholders for the remote images of the HTML, listed in
+/// [`DisplayMessage::remote_images`]: the HTML must go through [`fill_remote_images`] before
+/// it is shown.
+pub fn display_with_remote_images(raw: &[u8]) -> DisplayMessage {
+    display_message(raw, true)
+}
+
+fn display_message(raw: &[u8], remote: bool) -> DisplayMessage {
     let Some(message) = parse(raw) else {
         return DisplayMessage::default();
     };
     let encrypted = encrypted::is_encrypted(&message);
+    let (sanitized_html, remote_images) = match body::html(&message) {
+        Some(html) if !encrypted => {
+            let images = inline_images::inline_images(&message);
+            let html = body::bounded(&html);
+            if remote {
+                let references = std::sync::Arc::new(remote_images::RemoteReferences::default());
+                let cleaned = sanitize::sanitize_html(
+                    &html,
+                    images,
+                    Some(std::sync::Arc::clone(&references)),
+                );
+                let (cleaned, urls) = references.finish(&cleaned);
+                (Some(cleaned), urls)
+            } else {
+                (
+                    Some(sanitize::sanitize_html(&html, images, None)),
+                    Vec::new(),
+                )
+            }
+        }
+        _ => (None, Vec::new()),
+    };
     DisplayMessage {
         headers: envelope(&message),
         body_text: body::plain_text(&message),
-        sanitized_html: if encrypted {
-            None
-        } else {
-            body::html(&message).map(|html| {
-                let images = inline_images::inline_images(&message);
-                sanitize::sanitize_html(&body::bounded(&html), images)
-            })
-        },
+        sanitized_html,
+        remote_images,
         // A PGP/MIME signature is shown as the verdict, not as a file.
         attachments: attachments::listed(&message).map(attachment_info).collect(),
         encrypted,

@@ -37,7 +37,7 @@ pub fn route_links(html: &str, route: impl Fn(&str, &str) -> Option<String>) -> 
 }
 
 /// The length of the tag (or comment) `text` starts with, up to and including its `>`.
-fn tag_end(text: &str) -> Option<usize> {
+pub(crate) fn tag_end(text: &str) -> Option<usize> {
     if text.starts_with("<!--") {
         return text.find("-->").map(|end| end + 3);
     }
