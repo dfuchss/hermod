@@ -47,6 +47,10 @@ struct Setup {
 impl Setup {
     /// A synced account with Trash and Sent, INBOX holding `subjects`, and `folders`.
     async fn new(subjects: &[&str], folders: &[&str]) -> Self {
+        Self::with_settings(subjects, folders, EngineSettings::default()).await
+    }
+
+    async fn with_settings(subjects: &[&str], folders: &[&str], settings: EngineSettings) -> Self {
         let directory = TempDir::new().expect("temp dir");
         let server = FakeServer::new(CONDSTORE_MOVE_UIDPLUS);
         server.add_special_mailbox("Trash", SpecialUse::Trash);
@@ -61,7 +65,7 @@ impl Setup {
             directory.path(),
             vec![account()],
             FakeConnector(server.clone()),
-            EngineSettings::default(),
+            settings,
         )
         .expect("open engine");
         engine.sync(&account_id()).await.expect("first sync");
@@ -364,5 +368,42 @@ async fn a_folder_with_new_mail_on_the_server_is_not_deleted_and_its_mail_comes_
     assert_eq!(setup.message("Lists", "keep").await, message);
     setup.message("Lists", "late").await;
     assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_server_folder_named_like_a_waiting_rename_does_not_sync_into_it() {
+    let settings = EngineSettings {
+        undo_window: std::time::Duration::from_mins(1),
+        ..EngineSettings::default()
+    };
+    let setup = Setup::with_settings(&["one"], &["Mine"], settings).await;
+    setup.server.deliver("Mine", &mail("mine"));
+    setup.sync().await;
+    let mine = setup.mailbox("Mine").await;
+    // A held delete heads the queue, so the rename waits behind it through the next sync.
+    let one = setup.message("INBOX", "one").await;
+    setup.engine.delete_message(one).await.unwrap();
+    setup
+        .engine
+        .rename_mailbox(mine, None, "Theirs")
+        .await
+        .unwrap();
+    // Another client created the target name meanwhile.
+    setup.server.add_mailbox("Theirs");
+    setup.server.deliver("Theirs", &mail("theirs"));
+    setup.server.deliver("Theirs", &mail("more"));
+    setup.sync().await;
+
+    let subjects: Vec<Option<String>> = setup
+        .engine
+        .messages(mine, 0, 100)
+        .await
+        .expect("messages")
+        .into_iter()
+        .map(|message| message.subject)
+        .collect();
+    assert_eq!(subjects, [Some("mine".to_owned())]);
+    assert_eq!(setup.mailbox("Theirs").await, mine);
     setup.engine.shutdown().await;
 }

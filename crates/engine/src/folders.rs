@@ -455,6 +455,35 @@ pub(crate) fn local_name(
         .fold(name.to_owned(), |name, rename| rename.apply(&name)))
 }
 
+/// The listed mailboxes without those a queued rename shadows: while `A` → `B` waits, the
+/// server's `A` syncs into the renamed row, so a `B` the server has too (another client's) must
+/// not sync into it as well. Once the rename is replayed (or refused) it syncs as usual.
+pub(crate) async fn without_shadowed(
+    store: &StoreHandle,
+    account: &AccountId,
+    mut listed: Vec<hermod_imap::MailboxInfo>,
+) -> Result<Vec<hermod_imap::MailboxInfo>, Error> {
+    let account = account.clone();
+    let renames = store
+        .run(move |store| queued_renames(store, &account))
+        .await?;
+    listed.retain(|mailbox| !is_shadowed(&renames, &mailbox.name));
+    Ok(listed)
+}
+
+/// Whether the server's mailbox `name` maps onto a stored name that belongs to another server
+/// mailbox while `renames` wait: mapping it there and back does not give `name` again.
+fn is_shadowed(renames: &[Rename], name: &str) -> bool {
+    let local = renames
+        .iter()
+        .fold(name.to_owned(), |name, rename| rename.apply(&name));
+    let server = renames
+        .iter()
+        .rev()
+        .fold(local, |name, rename| rename.undo(&name));
+    server != name
+}
+
 /// A queued rename.
 struct Rename {
     from: String,
@@ -721,6 +750,21 @@ mod tests {
         assert_eq!(server("B"), "A");
         assert_eq!(local("AB"), "AB");
         assert_eq!(server("Other"), "Other");
+    }
+
+    #[test]
+    fn a_server_folder_named_like_a_pending_rename_target_is_shadowed() {
+        let renames = [Rename {
+            from: "A".to_owned(),
+            to: "B".to_owned(),
+            delimiter: Some('/'),
+        }];
+        assert!(is_shadowed(&renames, "B"));
+        assert!(is_shadowed(&renames, "B/x"));
+        assert!(!is_shadowed(&renames, "A"));
+        assert!(!is_shadowed(&renames, "A/x"));
+        assert!(!is_shadowed(&renames, "BC"));
+        assert!(!is_shadowed(&[], "B"));
     }
 
     #[test]

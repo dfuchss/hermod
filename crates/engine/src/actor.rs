@@ -398,6 +398,8 @@ impl<C: Connector> AccountActor<C> {
         replay::replay_queue(session, context).await?;
         outbox::append_sent_copies(session, context).await?;
         let listed = sync::selectable_mailboxes(session).await?;
+        let listed =
+            crate::folders::without_shadowed(&context.store, &context.account.id, listed).await?;
         if !job.inbox_only {
             let removed =
                 sync::remove_deleted_mailboxes(&context.store, &context.account.id, &listed)
