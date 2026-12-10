@@ -118,6 +118,13 @@ pub(crate) struct BasicAuth<S> {
 
 impl<S> BasicAuth<S> {
     fn new(inner: S, credentials: &Credentials) -> Result<Self, ContactsError> {
+        // The first colon ends the user name (RFC 7617): with one in it, the server would
+        // check another user with a mangled password.
+        if credentials.username.contains(':') {
+            return Err(ContactsError::Configuration(
+                "a user name with a colon cannot log in with HTTP Basic authentication".to_owned(),
+            ));
+        }
         let token = STANDARD.encode(format!("{}:{}", credentials.username, credentials.password));
         let mut header = HeaderValue::from_str(&format!("Basic {token}"))
             .map_err(|_| ContactsError::Configuration("the user name cannot be sent".to_owned()))?;
@@ -265,5 +272,11 @@ mod tests {
         assert!(!format!("{auth:?}").contains("hunter2"));
         assert!(auth.header.is_sensitive());
         assert!(!format!("{:?}", auth.header).contains("aHVudGVyMg"));
+        let colon = Credentials {
+            username: "ada:admin".to_owned(),
+            password: "hunter2".to_owned(),
+        };
+        let error = BasicAuth::new((), &colon).err().unwrap();
+        assert!(!error.to_string().contains("hunter2"));
     }
 }
