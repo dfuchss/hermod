@@ -70,6 +70,8 @@ pub struct ProcessRunner {
     program: PathBuf,
     homedir: Option<PathBuf>,
     timeout: Duration,
+    /// Whether the program knows `--no-auto-key-import` (gpg 2.2.20 and newer).
+    auto_key_import_option: bool,
 }
 
 impl ProcessRunner {
@@ -79,7 +81,20 @@ impl ProcessRunner {
             program,
             homedir,
             timeout,
+            auto_key_import_option: true,
         }
+    }
+
+    /// Whether `--no-auto-key-import` may be passed; true unless set otherwise.
+    pub fn auto_key_import_option(&self) -> bool {
+        self.auto_key_import_option
+    }
+
+    /// The same runner, told whether the program knows `--no-auto-key-import`.
+    #[must_use]
+    pub fn with_auto_key_import_option(mut self, known: bool) -> Self {
+        self.auto_key_import_option = known;
+        self
     }
 
     pub fn program(&self) -> &Path {
@@ -103,6 +118,7 @@ impl ProcessRunner {
             Some(homedir.to_path_buf()),
             self.timeout,
         )
+        .with_auto_key_import_option(self.auto_key_import_option)
     }
 
     /// Runs the program with `--batch --status-fd 2 --log-file <temp>` and `arguments`, feeding

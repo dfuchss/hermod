@@ -55,13 +55,22 @@ impl GpgBackend {
 
     /// Finds gpg (configured path first, see [`find_gpg`]) and uses the user's `GnuPG` home, or
     /// `homedir` if given.
+    ///
+    /// Asks the found gpg for its version once, so options newer gpg versions know are not
+    /// passed to older ones. An unreadable version counts as a current gpg.
     pub fn discover(configured: Option<&Path>, homedir: Option<PathBuf>) -> Result<Self, GpgError> {
         let program = find_gpg(configured, &SystemEnvironment).ok_or(GpgError::NotFound)?;
-        Ok(Self::new(ProcessRunner::new(
-            program,
-            homedir,
-            DEFAULT_TIMEOUT,
-        )))
+        let runner = ProcessRunner::new(program, homedir, DEFAULT_TIMEOUT);
+        let version = std::process::Command::new(runner.program())
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| parse_gpg_version(&String::from_utf8_lossy(&output.stdout)));
+        let known = version.is_none_or(knows_auto_key_import_option);
+        Ok(Self::new(runner.with_auto_key_import_option(known)))
     }
 
     pub fn runner(&self) -> &ProcessRunner {
@@ -135,15 +144,13 @@ async fn run_gpg(
 ) -> Result<RunOutput, GpgError> {
     // No key enters the keyring as a side effect: a key block embedded in a signature is not
     // imported even if the user's gpg.conf has auto-key-import (needs gpg 2.2.20 or newer).
-    let mut all_arguments: Vec<OsString> = [
-        "--no-tty",
-        "--no-verbose",
-        "--display-charset",
-        "utf-8",
-        "--no-auto-key-import",
-    ]
-    .map(OsString::from)
-    .to_vec();
+    let mut all_arguments: Vec<OsString> =
+        ["--no-tty", "--no-verbose", "--display-charset", "utf-8"]
+            .map(OsString::from)
+            .to_vec();
+    if runner.auto_key_import_option() {
+        all_arguments.push(OsString::from("--no-auto-key-import"));
+    }
     if network == Network::Forbidden {
         all_arguments
             .extend(["--no-auto-key-locate", "--no-auto-key-retrieve"].map(OsString::from));
@@ -159,6 +166,30 @@ async fn run_gpg(
         PassphrasePrompt::Never => runner.timeout(),
     };
     runner.run_within(all_arguments, stdin, limit).await
+}
+
+/// The version in the first line of `gpg --version` output ("2.2.19", "2.2.34",
+/// "2.4.5-beta1" at the end of the line): the last word that starts with a
+/// number, as (major, minor, patch). A missing patch counts as 0.
+fn parse_gpg_version(output: &str) -> Option<(u32, u32, u32)> {
+    let line = output.lines().next()?;
+    let word = line
+        .split_whitespace()
+        .rev()
+        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))?;
+    let mut numbers = word.split('.').map(|part| {
+        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u32>().ok()
+    });
+    let major = numbers.next()??;
+    let minor = numbers.next().flatten().unwrap_or(0);
+    let patch = numbers.next().flatten().unwrap_or(0);
+    Some((major, minor, patch))
+}
+
+/// `--no-auto-key-import` came with gpg 2.2.20; older versions reject unknown options.
+fn knows_auto_key_import_option(version: (u32, u32, u32)) -> bool {
+    version >= (2, 2, 20)
 }
 
 fn arguments(texts: &[&str]) -> Vec<OsString> {
@@ -462,6 +493,40 @@ impl CryptoBackend for GpgBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_gpg_versions() {
+        let parse = |text| parse_gpg_version(text);
+        assert_eq!(
+            parse("gpg (GnuPG) 2.2.19\nlibgcrypt 1.8.5"),
+            Some((2, 2, 19))
+        );
+        assert_eq!(parse("gpg (GnuPG/MacGPG2) 2.2.34"), Some((2, 2, 34)));
+        assert_eq!(parse("gpg (GnuPG) 2.4.5-beta1"), Some((2, 4, 5)));
+        assert_eq!(parse("gpg (GnuPG) 2.3"), Some((2, 3, 0)));
+        assert_eq!(parse("gpg (GnuPG) 1.4.23"), Some((1, 4, 23)));
+        assert_eq!(parse("gpg (Gpg4win) 2.5.0"), Some((2, 5, 0)));
+        assert_eq!(parse(""), None);
+        assert_eq!(parse("no version here"), None);
+    }
+
+    #[test]
+    fn passes_no_auto_key_import_from_gpg_2_2_20_on() {
+        assert!(!knows_auto_key_import_option((2, 2, 19)));
+        assert!(!knows_auto_key_import_option((2, 1, 99)));
+        assert!(!knows_auto_key_import_option((1, 4, 23)));
+        assert!(knows_auto_key_import_option((2, 2, 20)));
+        assert!(knows_auto_key_import_option((2, 4, 5)));
+        assert!(knows_auto_key_import_option((3, 0, 0)));
+    }
+
+    #[test]
+    fn the_runner_flag_defaults_on_and_survives_a_home_change() {
+        let runner = ProcessRunner::new("gpg".into(), None, DEFAULT_TIMEOUT);
+        assert!(runner.auto_key_import_option());
+        let old = runner.with_auto_key_import_option(false);
+        assert!(!old.with_homedir(Path::new("/x")).auto_key_import_option());
+    }
 
     #[tokio::test]
     async fn copies_the_users_dirmngr_config_into_the_lookup_home() {
