@@ -362,3 +362,44 @@ fn signed_part_bytes_are_stable_and_embed_unchanged() {
         .expect("multipart/signed has a first part");
     assert_eq!(text(first_child.raw()), text(&signed_bytes));
 }
+
+/// Text attachments with NUL or a bare CR are base64 (mail-builder would send them as 7bit,
+/// which RFC 5322 forbids and relays rewrite), also inside the signed body, byte-exact.
+#[test]
+fn text_attachments_with_control_characters_are_base64() {
+    for data in [b"a\0b\n".to_vec(), b"old\rmac\r".to_vec()] {
+        let draft = Draft {
+            attachments: vec![OutgoingAttachment {
+                filename: "notes.txt".to_owned(),
+                mime_type: "text/plain".to_owned(),
+                data: data.clone(),
+            }],
+            ..draft()
+        };
+        let message = compose(&draft).unwrap();
+        assert_transport_safe(&message.bytes);
+        let parsed = parse(&message.bytes).unwrap();
+        let attachments: Vec<_> = parsed.attachments().collect();
+        assert_eq!(attachments[0].decoded().as_ref(), data.as_slice());
+        let part = body_part(&draft);
+        let signed = write(part.clone());
+        assert_transport_safe(&signed);
+        assert!(text(&signed).contains("Content-Transfer-Encoding: base64"));
+        assert_eq!(write(part), signed, "the signed bytes are stable");
+        assert_transport_safe(&hermod_mime::signable_body(&draft));
+    }
+}
+
+#[test]
+fn plain_text_attachments_stay_unencoded() {
+    let draft = Draft {
+        attachments: vec![OutgoingAttachment {
+            filename: "notes.txt".to_owned(),
+            mime_type: "text/plain".to_owned(),
+            data: b"line one\r\nline two\n".to_vec(),
+        }],
+        ..draft()
+    };
+    let signed = write(body_part(&draft));
+    assert!(!text(&signed).contains("base64"), "{}", text(&signed));
+}

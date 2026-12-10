@@ -134,18 +134,37 @@ pub(crate) fn body_part_with(draft: &Draft, encoding: TextEncoding) -> MimePart<
     }
     let mut parts = vec![text];
     parts.extend(draft.attachments.iter().map(|attachment| {
-        let content_type = ContentType::new(attachment_type(&attachment.mime_type));
-        let part = match encoding {
-            TextEncoding::Automatic => MimePart::new(content_type, attachment.data.as_slice()),
-            TextEncoding::Base64 => MimePart::new(
+        let mime_type = attachment_type(&attachment.mime_type);
+        let content_type = ContentType::new(mime_type.clone());
+        let base64 = encoding == TextEncoding::Base64
+            || (mime_type.starts_with("text/") && bytes_have_controls(&attachment.data));
+        let part = if base64 {
+            MimePart::new(
                 content_type,
                 BodyPart::Binary(Cow::Owned(base64_lines(&attachment.data).into_bytes())),
             )
-            .transfer_encoding("base64"),
+            .transfer_encoding("base64")
+        } else {
+            MimePart::new(content_type, attachment.data.as_slice())
         };
         part.attachment(attachment.filename.as_str())
     }));
     multipart("multipart/mixed", parts)
+}
+
+/// Whether text attachment data cannot travel as 7bit or 8bit text: NUL, bare CR and other
+/// control characters (a CR before LF is a line end), or bytes that are no UTF-8.
+fn bytes_have_controls(data: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(data) else {
+        return true;
+    };
+    has_controls(&text.replace("\r\n", "\n"))
+}
+
+/// Whether `text` has control characters other than line feed and tab.
+fn has_controls(text: &str) -> bool {
+    text.chars()
+        .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
 }
 
 /// A `text/*` part in UTF-8.
@@ -156,9 +175,7 @@ fn text_part<'x>(
 ) -> MimePart<'x> {
     // Control characters do not travel as 7bit or 8bit text (RFC 5322 forbids NUL and bare
     // CR, relays drop or rewrite them), which would also break a signature over them.
-    let has_controls = text
-        .chars()
-        .any(|character| character.is_control() && !matches!(character, '\n' | '\t'));
+    let has_controls = has_controls(&text);
     match encoding {
         TextEncoding::Automatic if !has_controls => MimePart::new(content_type, text),
         TextEncoding::Automatic | TextEncoding::Base64 => MimePart::new(
