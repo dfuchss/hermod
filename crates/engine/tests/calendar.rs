@@ -366,6 +366,15 @@ async fn events_are_queued_and_a_conflict_waits_for_the_users_choice() {
         setup.engine.dav_conflicts().await.expect("conflicts"),
         Vec::new()
     );
+}
+
+#[tokio::test]
+async fn a_deleted_event_leaves_the_server_and_a_created_one_arrives() {
+    let setup = Setup::new().await;
+    let href = setup.put("dentist.ics", &single("dentist", "Dentist", 4, 20));
+    setup.sync().await;
+    let calendar = setup.personal().await;
+    let event = EventId(setup.spring().await[0].event);
 
     setup.engine.delete_event(event).await.expect("delete");
     assert_eq!(setup.summaries().await, Vec::<String>::new());
@@ -489,6 +498,33 @@ async fn one_occurrence_or_the_whole_series_is_changed_or_deleted() {
     );
     let starts: Vec<i64> = setup.spring().await.iter().map(|item| item.start).collect();
     assert!(starts.contains(&utc(3, 31, 9, 0)) && !starts.contains(&utc(3, 31, 7, 0)));
+}
+
+#[tokio::test]
+async fn the_whole_series_is_renamed_but_for_its_overrides() {
+    let setup = Setup::new().await;
+    let href = setup.put("series.ics", &series());
+    setup.sync().await;
+    let event = EventId(setup.spring().await[0].event);
+    let fourth = OccurrenceRef {
+        start: utc(3, 31, 7, 0),
+        floating: false,
+    };
+    let details = setup
+        .engine
+        .event_details(event, Some(fourth))
+        .await
+        .expect("details");
+    let moved = EventDraft {
+        summary: "Planning (moved)".to_owned(),
+        ..details.draft
+    };
+    setup
+        .engine
+        .update_event(event, Some(fourth), &moved)
+        .await
+        .expect("one occurrence");
+    setup.replay().await;
 
     // The whole series: a new title everywhere but the overrides, SEQUENCE one higher.
     let series_fields = setup
