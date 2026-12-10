@@ -73,3 +73,18 @@ pub(crate) async fn listen<T: DeserializeOwned>(
 fn describe(event: &str, error: &JsValue) -> String {
     format!("listening to {event} failed: {error:?}")
 }
+
+/// The label of this page's window (`main`, `compose-1`, ...), from the global Tauri API.
+pub(crate) fn window_label() -> Option<String> {
+    let page: JsValue = web_sys::window()?.into();
+    let tauri = Reflect::get(&page, &JsValue::from_str("__TAURI__")).ok()?;
+    let window = Reflect::get(&tauri, &JsValue::from_str("window")).ok()?;
+    let current: Function = Reflect::get(&window, &JsValue::from_str("getCurrentWindow"))
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    let handle = current.call0(&window).ok()?;
+    Reflect::get(&handle, &JsValue::from_str("label"))
+        .ok()?
+        .as_string()
+}

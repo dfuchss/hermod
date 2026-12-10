@@ -26,7 +26,7 @@ pub(crate) async fn open_view(ui: Ui) {
         "signed" | "unverified" | "tampered" | "encrypted" | "locked" => {
             open_subject(ui, security_example(&view)).await;
         }
-        "compose-encrypted" | "key-changed" => compose_encrypted(ui, view == "key-changed").await,
+        "compose-encrypted" | "key-changed" => compose_encrypted(ui).await,
         "outbox" => send_refused(ui).await,
         "calendar" | "week" => open_calendar(ui, view == "week").await,
         "invitation" => open_subject(ui, "Invitation: Atlas").await,
@@ -67,9 +67,9 @@ const COMPOSE_TEXT: &str = "Hi Mara,\n\nthanks for revision 4, the stair core wo
     - **North stair:** 1.20 m, fine\n- **East stair:** 1.10 m, needs 10 cm more\n\n\
     I will send Tobias the numbers this afternoon.\n\nBest,\nRobin";
 
-/// Opens an encrypted draft to recipients with every key state; `review_changed` opens the
-/// dialog for the changed key.
-async fn compose_encrypted(ui: Ui, review_changed: bool) {
+/// Opens an encrypted draft to recipients with every key state; for `key-changed`, the
+/// compose window opens the dialog for the changed key ([`in_compose_window`]).
+async fn compose_encrypted(ui: Ui) {
     wait_for_messages(ui).await;
     ui.compose_new();
     ui.compose.update(|draft| {
@@ -87,7 +87,14 @@ async fn compose_encrypted(ui: Ui, review_changed: bool) {
             };
         }
     });
-    if review_changed {
+}
+
+/// In a compose window of the demo: the `key-changed` view opens the review of the changed
+/// key.
+pub(crate) async fn in_compose_window() {
+    if let Ok(Some(view)) = api::demo_view().await
+        && view == "key-changed"
+    {
         TimeoutFuture::new(1500).await;
         click(".key-row.changed .key-action");
     }

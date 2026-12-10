@@ -182,8 +182,11 @@ pub(crate) struct Ui {
     /// enter it.
     pub password_postponed: RwSignal<Vec<String>>,
     pub adding_account: RwSignal<bool>,
-    /// The draft in the compose window; None while it is closed.
+    /// A draft to open in a compose window of its own; the main window opens it and sets
+    /// this back to None ([`crate::compose::ComposeOpener`]).
     pub compose: RwSignal<Option<ComposeDraft>>,
+    /// Bumped when a draft was saved, sent or discarded, so the Drafts list loads again.
+    pub drafts_revision: RwSignal<u32>,
     /// Outgoing mail the SMTP server refused, waiting for the user.
     pub failed_mail: RwSignal<Vec<FailedMail>>,
     /// The agenda is shown instead of the message list and the reader.
@@ -215,6 +218,7 @@ impl Ui {
             password_postponed: RwSignal::new(Vec::new()),
             adding_account: RwSignal::new(false),
             compose: RwSignal::new(None),
+            drafts_revision: RwSignal::new(0),
             failed_mail: RwSignal::new(Vec::new()),
             calendar_open: RwSignal::new(false),
             calendars: RwSignal::new(Vec::new()),
@@ -292,25 +296,6 @@ impl Ui {
     /// Opens the compose window with an empty draft from the first account that can send.
     pub(crate) fn compose_new(self) {
         self.compose_prefilled(ComposeRequest::default());
-    }
-
-    /// Opens compose for the `mailto:` links opened since the last call; the last one wins the
-    /// window, as there is one. A message being written is never replaced by a link.
-    pub(crate) async fn open_compose_requests(self) {
-        let Some(requests) = self.report(api::take_compose_requests().await) else {
-            return;
-        };
-        let Some(request) = requests.into_iter().next_back() else {
-            return;
-        };
-        if self.compose.with_untracked(Option::is_some) {
-            self.notify(
-                NoticeKind::Info,
-                "A mailto: link was not opened: send or close the message you are writing first.",
-            );
-        } else {
-            self.compose_prefilled(request);
-        }
     }
 
     /// Opens the compose window with the fields of `request` from the first account that can send.

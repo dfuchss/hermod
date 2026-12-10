@@ -13,9 +13,11 @@ mod api;
 mod authentication;
 mod calendar_time;
 mod compose;
+mod compose_api;
 mod dav_dialog;
 mod demo;
 mod dialog;
+mod drafts;
 mod errors;
 mod format;
 mod invitation;
@@ -41,8 +43,6 @@ mod tree;
 mod triage;
 
 use crate::account_dialog::AddAccountDialog;
-use crate::compose::ComposeWindow;
-use crate::message_list::MessageList;
 use crate::password_dialog::PasswordDialog;
 use crate::reader::Reader;
 use crate::sidebar::Sidebar;
@@ -75,10 +75,7 @@ fn connect(ui: Ui) {
                 leptos::task::spawn_local(ui.resync());
             })
             .await?;
-            tauri::listen(event::COMPOSE_REQUEST, move |(): ()| {
-                leptos::task::spawn_local(ui.open_compose_requests());
-            })
-            .await
+            compose::listen(ui).await
         };
         ui.report(listening.await);
         if let Some(requests) = ui.report(api::password_requests().await) {
@@ -93,8 +90,6 @@ fn connect(ui: Ui) {
         ui.load_accounts().await;
         ui.load_pending().await;
         watch_pending(ui);
-        // A link that started Hermod arrived before the listener.
-        ui.open_compose_requests().await;
         demo::open_view(ui).await;
     });
 }
@@ -263,7 +258,7 @@ fn App() -> impl IntoView {
                                                 <actions::BulkBar />
                                                 <outbox::FailedMailBanners />
                                             </header>
-                                            <MessageList />
+                                            <drafts::MailList />
                                         </section>
                                         <Reader />
                                     }
@@ -283,11 +278,15 @@ fn App() -> impl IntoView {
             <shortcuts::ShortcutsOverlay />
             <AddAccountDialog />
             <PasswordDialog />
-            <ComposeWindow />
+            <compose::ComposeOpener />
         </div>
     }
 }
 
 fn main() {
-    mount_to_body(App);
+    if compose::is_compose_window() {
+        mount_to_body(compose::ComposeApp);
+    } else {
+        mount_to_body(App);
+    }
 }

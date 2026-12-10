@@ -117,7 +117,6 @@
   --toolbar-h: 52px;
   --control-h: 32px;
   --reading-width: 72ch;
-  --compose-w: min(760px, 94vw);
   --compose-body-h: 42vh;
 
   /* HTML mail is written for a light page, whatever the app's theme. */
@@ -716,7 +715,6 @@ select { padding-right: var(--space-2); }
 .move-list .entry { height: 34px; }
 
 /* ---------------------------------------------------------------- Compose */
-.compose-dialog { width: var(--compose-w); }
 .compose { display: flex; flex-direction: column; }
 .compose-titlebar {
   display: flex; align-items: center; gap: var(--space-2); height: 48px; padding: 0 var(--space-2) 0 var(--space-5);
@@ -937,14 +935,13 @@ button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
 .key-choice .key-card { flex: 1; transition: border-color var(--duration-fast) var(--ease); }
 .key-choice.selected .key-card { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 /* The compose window keeps header and footer in view; the text gives way to the key list. */
-.compose-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
-.compose-dialog .compose { flex: 1; min-height: 0; max-height: calc(90vh - 2px); overflow-x: hidden; }
-.compose-dialog .compose-text { flex: 1 1 var(--compose-body-h); height: auto; min-height: 120px; resize: none; }
-.compose-dialog .recipient-keys { flex-shrink: 0; }
-.compose-dialog .recipient-keys ul { max-height: 196px; overflow-y: auto; }
+.compose-window { overflow-x: hidden; overflow-y: auto; }
+.compose-window .compose-text { flex: 1 1 var(--compose-body-h); height: auto; min-height: 140px; resize: none; }
+.compose-window .recipient-keys { flex-shrink: 0; }
+.compose-window .recipient-keys ul { max-height: 196px; overflow-y: auto; }
 .compose-footer .compose-option { white-space: nowrap; }
 .compose-footer .send-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.compose-dialog .protection-problem { margin: 0 var(--space-5) var(--space-3); max-width: none; flex-shrink: 0; }
+.compose-window .protection-problem { margin: 0 var(--space-5) var(--space-3); max-width: none; flex-shrink: 0; }
 .protection-problem p + p { margin-top: var(--space-1); }
 .banner button svg { color: inherit; width: 14px; height: 14px; margin-top: 0; }
 
