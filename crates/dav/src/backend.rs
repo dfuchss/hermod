@@ -13,10 +13,15 @@ use hermod_core::collections::{
 use http::{StatusCode, Uri};
 use libdav::caldav::{FindCalendarHomeSet, GetCalendarResources};
 use libdav::carddav::{FindAddressBookHomeSet, GetAddressBookResources};
-use libdav::dav::{Delete, ListResources, PutResource, SyncCollection, WebDavClient, WebDavError};
+use libdav::dav::{
+    Delete, ListResources, PutResource, PutResourceParseError, PutResourceResponse, SyncCollection,
+    WebDavClient, WebDavError,
+};
+use libdav::requests::DavRequest;
 use libdav::sd::DiscoverableService;
 use libdav::{FetchedResource, names};
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::time::Duration;
@@ -372,6 +377,31 @@ fn resource_name(name: &str, fallback: &str) -> String {
     }
 }
 
+impl<K: Kind> DavBackend<K> {
+    /// Sends a guarded PUT; returns the new `ETag` if the server sent one. A refusal counts
+    /// by its status where that says enough (412 a conflict, 5xx try again later): `libdav`
+    /// takes the first element of any error body for a failed DAV precondition, and
+    /// sabre/dav (Nextcloud) puts its `exception` element there for every error.
+    async fn put<R>(&self, request: R) -> Result<Option<String>, BackendError>
+    where
+        R: DavRequest<Response = PutResourceResponse, ParseError = PutResourceParseError>,
+    {
+        let prepared = request
+            .prepare_request(self.client.base_url().clone())
+            .map_err(|error| BackendError::Configuration(format!("invalid URL: {error}")))?;
+        let (head, body) = timed(self.client.request_raw(prepared))
+            .await?
+            .map_err(|error| from_webdav(WebDavError::Request(error)))?;
+        match request.parse_response(&head, &body) {
+            Ok(response) => Ok(response.etag),
+            Err(error) => match from_status(head.status) {
+                BackendError::Server(_) => Err(from_webdav(WebDavError::<Infallible>::from(error))),
+                by_status => Err(by_status),
+            },
+        }
+    }
+}
+
 /// `future`, failing with [`BackendError::Unavailable`] after [`REQUEST_TIMEOUT`].
 pub(crate) async fn timed<Output>(
     future: impl Future<Output = Output>,
@@ -443,10 +473,7 @@ impl<K: Kind> CollectionBackend for DavBackend<K> {
             resource_name(name, fallback)
         );
         let request = PutResource::new(&href).create(data, K::PROTOCOL.content_type());
-        let etag = timed(self.client.request(request))
-            .await?
-            .map_err(from_webdav)?
-            .etag;
+        let etag = self.put(request).await?;
         self.saved(collection, &href, etag, data).await
     }
 
@@ -458,10 +485,7 @@ impl<K: Kind> CollectionBackend for DavBackend<K> {
     ) -> Result<RemoteItem, BackendError> {
         let request =
             PutResource::new(&item.id).update(data, K::PROTOCOL.content_type(), &item.version);
-        let etag = timed(self.client.request(request))
-            .await?
-            .map_err(from_webdav)?
-            .etag;
+        let etag = self.put(request).await?;
         self.saved(collection, &item.id, etag, data).await
     }
 

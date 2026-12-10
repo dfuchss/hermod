@@ -705,7 +705,20 @@ fn precondition(current: Option<&str>, call: &Call) -> Option<Response<Full<Byte
         (None, Some(any)) if any == "*" => current.is_none(),
         _ => true,
     };
-    (!matches).then(|| status(StatusCode::PRECONDITION_FAILED))
+    (!matches).then(precondition_failed)
+}
+
+/// A 412 as Nextcloud (sabre/dav) sends it: with an error body whose first element is not a
+/// DAV precondition but sabre's `exception`.
+fn precondition_failed() -> Response<Full<Bytes>> {
+    let body = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+        <d:error xmlns:d=\"DAV:\" xmlns:s=\"http://sabredav.org/ns\">\
+        <s:exception>Sabre\\DAV\\Exception\\PreconditionFailed</s:exception>\
+        <s:message>An If-Match header was specified, but none of the specified ETags matched.\
+        </s:message><s:header>If-Match</s:header></d:error>";
+    let mut response = Response::new(Full::new(Bytes::from(body)));
+    *response.status_mut() = StatusCode::PRECONDITION_FAILED;
+    response
 }
 
 fn found(href: &str, properties: &str) -> String {
