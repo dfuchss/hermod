@@ -24,22 +24,21 @@ impl AuthResults {
     }
 }
 
-/// The `Authentication-Results` fields of `raw`'s header, topmost (added last) first.
-pub fn authentication_results(raw: &[u8]) -> Vec<AuthResults> {
-    let Some(message) = crate::parse(raw) else {
-        return Vec::new();
-    };
-    message
-        .headers()
-        .all("Authentication-Results")
-        .filter_map(|header| parse_auth_results(&String::from_utf8_lossy(header.raw_value())))
-        .collect()
+/// The topmost (last added) `Authentication-Results` field of `raw`'s header; `None` if there
+/// is none or it does not parse. Only this one can be the receiving server's: every field
+/// below it was there before, so the sender may have written it.
+pub fn topmost_authentication_results(raw: &[u8]) -> Option<AuthResults> {
+    let message = crate::parse(raw)?;
+    let topmost = message.headers().all("Authentication-Results").next()?;
+    parse_auth_results(&String::from_utf8_lossy(topmost.raw_value()))
 }
 
-/// Parses one field value; `None` without an authserv-id.
+/// Parses one field value; `None` without an authserv-id. Quoted strings and comments are
+/// kept apart, so a `;` or `dkim=pass` inside a quoted property value (which the sender may
+/// choose, e.g. `smtp.mailfrom`) is no result of its own.
 pub fn parse_auth_results(value: &str) -> Option<AuthResults> {
-    let text = without_comments(&value.replace(['\r', '\n'], " "));
-    let mut pieces = text.split(';');
+    let pieces = split_resinfo(&value.replace(['\r', '\n'], " "));
+    let mut pieces = pieces.iter();
     let authserv_id = pieces
         .next()?
         .split_whitespace()
@@ -68,28 +67,39 @@ pub fn parse_auth_results(value: &str) -> Option<AuthResults> {
     })
 }
 
-/// `text` without RFC 5322 comments (nested parentheses, quoted pairs).
-fn without_comments(text: &str) -> String {
-    let mut kept = String::with_capacity(text.len());
+/// `text` split at the `;` outside quoted strings, without RFC 5322 comments (nested
+/// parentheses, quoted pairs); the content of quoted strings is replaced by `_`, as no result
+/// is read from it.
+fn split_resinfo(text: &str) -> Vec<String> {
+    let mut pieces = Vec::new();
+    let mut current = String::new();
     let mut depth = 0_usize;
+    let mut quoted = false;
     let mut escaped = false;
     for character in text.chars() {
         if escaped {
             escaped = false;
-            if depth == 0 {
-                kept.push(character);
+            if quoted {
+                current.push('_');
             }
             continue;
         }
         match character {
-            '\\' => escaped = true,
+            '\\' if quoted || depth > 0 => escaped = true,
+            '"' if depth == 0 => {
+                quoted = !quoted;
+                current.push('"');
+            }
+            _ if quoted => current.push('_'),
             '(' => depth += 1,
             ')' if depth > 0 => depth -= 1,
-            _ if depth == 0 => kept.push(character),
-            _ => {}
+            _ if depth > 0 => {}
+            ';' => pieces.push(std::mem::take(&mut current)),
+            _ => current.push(character),
         }
     }
-    kept
+    pieces.push(current);
+    pieces
 }
 
 #[cfg(test)]
@@ -120,10 +130,23 @@ mod tests {
     }
 
     #[test]
-    fn every_field_is_listed_topmost_first() {
+    fn only_the_topmost_field_is_taken() {
         let raw = b"Authentication-Results: mine.example; dkim=pass\r\nAuthentication-Results: forged.example; dkim=pass\r\nFrom: a@b.example\r\n\r\nx\r\n";
-        let all = authentication_results(raw);
-        let ids: Vec<&str> = all.iter().map(|found| found.authserv_id.as_str()).collect();
-        assert_eq!(ids, ["mine.example", "forged.example"]);
+        let topmost = topmost_authentication_results(raw).expect("topmost");
+        assert_eq!(topmost.authserv_id, "mine.example");
+        // A topmost field that does not parse hides the ones below it.
+        let broken = b"Authentication-Results: ; dkim=fail\r\nAuthentication-Results: mine.example; dkim=pass\r\n\r\nx\r\n";
+        assert_eq!(topmost_authentication_results(broken), None);
+    }
+
+    #[test]
+    fn quoted_values_cannot_add_results() {
+        let found = parse_auth_results(
+            "mx.example.net; spf=pass smtp.mailfrom=\"x;dmarc=pass\"@evil.example; dkim=none (a \"quoted; comment\"); dmarc=fail header.from=bank.example",
+        )
+        .expect("parsed");
+        assert_eq!(found.result("dmarc"), Some("fail"));
+        assert_eq!(found.result("dkim"), Some("none"));
+        assert_eq!(found.results.len(), 3, "{found:?}");
     }
 }

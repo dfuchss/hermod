@@ -243,13 +243,14 @@ pub(crate) fn is_own_server(config: &AccountConfig, authserv_id: &str) -> bool {
     }
 }
 
-/// The results the account's own server added: the topmost `Authentication-Results` field
-/// with its authserv-id (a server removes fields that claim its id from incoming mail, so one
-/// further down may be forged).
+/// The results the account's own server added: the topmost `Authentication-Results` field, if
+/// it has the server's authserv-id. Never a field further down, even with that id: it was
+/// there before the last server saw the mail (a server removes fields claiming its own id
+/// only, RFC 8601 5), so when the own server added none, or one under another id, a lower
+/// field may be the sender's forgery.
 pub(crate) fn server_results(raw: &[u8], config: &AccountConfig) -> Option<ServerAuthentication> {
-    let own = hermod_mime::authentication_results(raw)
-        .into_iter()
-        .find(|results| is_own_server(config, &results.authserv_id))?;
+    let own = hermod_mime::topmost_authentication_results(raw)
+        .filter(|results| is_own_server(config, &results.authserv_id))?;
     let result = |method: &str| own.result(method).map(str::to_owned);
     Some(ServerAuthentication {
         spf: result("spf"),

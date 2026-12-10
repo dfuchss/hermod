@@ -236,5 +236,16 @@ async fn only_the_own_servers_authentication_results_are_shown() {
     assert_eq!(server.spf.as_deref(), Some("pass"));
     assert_eq!(server.dkim.as_deref(), Some("pass"));
     assert_eq!(server.dmarc.as_deref(), Some("pass"));
+
+    // The own server added its results under another id: a lower field with the expected id
+    // is the sender's, however well it matches.
+    let forged_below = format!(
+        "Authentication-Results: mail.example.org-filter; dkim=fail; dmarc=fail\r\n\
+         Received: from attacker.example by mx.example.org\r\n\
+         Authentication-Results: mx.example.org; dkim=pass; dmarc=pass\r\n{}",
+        message("billing@example.com", "Forged below.")
+    );
+    let id = setup.deliver(&forged_below).await;
+    assert_eq!(setup.shown(id).await.server, None);
     setup.engine.shutdown().await;
 }

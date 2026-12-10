@@ -23,7 +23,7 @@ mod smime;
 
 use mail_parser::{Message, MessageParser, MessagePart};
 
-pub use auth_results::{AuthResults, authentication_results, parse_auth_results};
+pub use auth_results::{AuthResults, parse_auth_results, topmost_authentication_results};
 pub use autocrypt::{
     AutocryptHeader, AutocryptSighting, autocrypt_gossip, autocrypt_header_value,
     autocrypt_sighting, parse_autocrypt_header,
