@@ -1,0 +1,186 @@
+//! Commands of the contacts view and the event editor: listing, reading, creating, changing
+//! and deleting contacts and events (saved here at once, on the server through the DAV
+//! account's queue), answering an invitation from the calendar, and settling the changes the
+//! server did not take.
+
+#![expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects `State` and deserializes arguments by value; commands cannot take references"
+)]
+
+use crate::mail::CommandResult;
+use crate::state::AppState;
+use hermod_engine::{AddressBookId, ContactId, EventId};
+use hermod_protocol::{
+    ConflictChoice, ContactCard, ContactDetails, ContactListEntry, DavConflict, EventDetails,
+    EventDraft, InvitationResponse, OccurrenceRef,
+};
+use tauri::State;
+
+fn message(error: hermod_engine::Error) -> String {
+    error.to_string()
+}
+
+/// The contacts of every address book, or (`query`) those whose name or address has words
+/// starting with its words.
+#[tauri::command]
+pub(crate) async fn list_contacts(
+    state: State<'_, AppState>,
+    query: Option<String>,
+) -> CommandResult<Vec<ContactListEntry>> {
+    match query.as_deref().map(str::trim) {
+        Some(query) if !query.is_empty() => state.engine.find_contacts(query).await,
+        _ => state.engine.contact_list().await,
+    }
+    .map_err(message)
+}
+
+/// The contact with the fields the editor shows.
+#[tauri::command]
+pub(crate) async fn contact_details(
+    state: State<'_, AppState>,
+    id: i64,
+) -> CommandResult<ContactDetails> {
+    state
+        .engine
+        .contact_details(ContactId(id))
+        .await
+        .map_err(message)
+}
+
+/// Creates a contact in the address book; returns its id.
+#[tauri::command]
+pub(crate) async fn create_contact(
+    state: State<'_, AppState>,
+    address_book: i64,
+    card: ContactCard,
+) -> CommandResult<i64> {
+    state
+        .engine
+        .create_contact(AddressBookId(address_book), &card)
+        .await
+        .map(|id| id.0)
+        .map_err(message)
+}
+
+/// Writes the editor's fields into the contact.
+#[tauri::command]
+pub(crate) async fn update_contact(
+    state: State<'_, AppState>,
+    id: i64,
+    card: ContactCard,
+) -> CommandResult<()> {
+    state
+        .engine
+        .update_contact(ContactId(id), &card)
+        .await
+        .map_err(message)
+}
+
+/// Deletes the contact (after the user confirmed it).
+#[tauri::command]
+pub(crate) async fn delete_contact(state: State<'_, AppState>, id: i64) -> CommandResult<()> {
+    state
+        .engine
+        .delete_contact(ContactId(id))
+        .await
+        .map_err(message)
+}
+
+/// The event, or one occurrence of it, with the fields the editor shows.
+#[tauri::command]
+pub(crate) async fn event_details(
+    state: State<'_, AppState>,
+    event: i64,
+    occurrence: Option<OccurrenceRef>,
+) -> CommandResult<EventDetails> {
+    state
+        .engine
+        .event_details(EventId(event), occurrence)
+        .await
+        .map_err(message)
+}
+
+/// Creates an event from the editor's fields; returns its id.
+#[tauri::command]
+pub(crate) async fn create_event(
+    state: State<'_, AppState>,
+    draft: EventDraft,
+) -> CommandResult<i64> {
+    state
+        .engine
+        .create_event(&draft)
+        .await
+        .map(|id| id.0)
+        .map_err(message)
+}
+
+/// Changes the whole event (`occurrence` None) or one occurrence of it.
+#[tauri::command]
+pub(crate) async fn update_event(
+    state: State<'_, AppState>,
+    event: i64,
+    occurrence: Option<OccurrenceRef>,
+    draft: EventDraft,
+) -> CommandResult<()> {
+    state
+        .engine
+        .update_event(EventId(event), occurrence, &draft)
+        .await
+        .map_err(message)
+}
+
+/// Deletes the whole event (`occurrence` None) or one occurrence of it.
+#[tauri::command]
+pub(crate) async fn delete_event(
+    state: State<'_, AppState>,
+    event: i64,
+    occurrence: Option<OccurrenceRef>,
+) -> CommandResult<()> {
+    let event = EventId(event);
+    match occurrence {
+        Some(occurrence) => {
+            state
+                .engine
+                .delete_event_occurrence(event, occurrence)
+                .await
+        }
+        None => state.engine.delete_event(event).await,
+    }
+    .map_err(message)
+}
+
+/// Answers the invitation in the calendar, for the series or one occurrence.
+#[tauri::command]
+pub(crate) async fn respond_to_event(
+    state: State<'_, AppState>,
+    event: i64,
+    occurrence: Option<OccurrenceRef>,
+    response: InvitationResponse,
+) -> CommandResult<()> {
+    state
+        .engine
+        .respond_to_event(EventId(event), occurrence, response)
+        .await
+        .map_err(message)
+}
+
+/// The changes to contacts and events the servers did not take.
+#[tauri::command]
+pub(crate) async fn dav_conflicts(state: State<'_, AppState>) -> CommandResult<Vec<DavConflict>> {
+    state.engine.dav_conflicts().await.map_err(message)
+}
+
+/// Settles a change the server did not take the user's way.
+#[tauri::command]
+pub(crate) async fn resolve_dav_conflict(
+    state: State<'_, AppState>,
+    id: i64,
+    choice: ConflictChoice,
+) -> CommandResult<()> {
+    state
+        .engine
+        .resolve_dav_conflict(id, choice)
+        .await
+        .map_err(message)
+}

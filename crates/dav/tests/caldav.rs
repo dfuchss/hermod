@@ -247,7 +247,10 @@ async fn a_shared_read_only_calendar_is_reported_and_refuses_changes() {
         .collect();
     assert_eq!(
         read_only,
-        vec![(server.calendar("personal").as_str(), false), (shared.as_str(), true)]
+        vec![
+            (server.calendar("personal").as_str(), false),
+            (shared.as_str(), true)
+        ]
     );
     let refused = backend
         .create(&shared, "x", &event("x", "Nope"))

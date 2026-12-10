@@ -1,6 +1,8 @@
 //! The demo's DAV account: a fake CardDAV and CalDAV server on 127.0.0.1 with fictional people
-//! at `example.invalid` and three calendars around today, synced through the real DAV backends. Its password lives in the demo's
-//! mock keyring like a real account's in the OS keyring.
+//! at `example.invalid` (a few with full cards, and a read-only company directory) and three
+//! calendars around today (with a recurring invitation to answer per occurrence), synced
+//! through the real DAV backends. Its password lives in the demo's mock keyring like a real
+//! account's in the OS keyring.
 
 use hermod_dav::fake::FakeDavServer;
 use hermod_engine::{AccountId, DavAccountConfig, Error};
@@ -45,6 +47,22 @@ pub(crate) fn start(now: i64) -> Result<DemoDav, Error> {
             &vcard(index, name, email),
         );
     }
+    // Fuller cards for the contacts editor: phones, an address, a birthday, a note, an inline
+    // photo and a property only other apps know (kept when Hermod saves the card).
+    server.put(&book, "person-0.vcf", &amara());
+    server.put(&book, "person-7.vcf", &hana());
+    let directory = server.add_address_book("directory", "Larkspur directory");
+    server.put(
+        &directory,
+        "reception.vcf",
+        &vcard(
+            PEOPLE.len() + 1,
+            "Larkspur reception",
+            "reception@larkspur.example.invalid",
+        ),
+    );
+    // Shared by the company: Hermod shows it but refuses changes.
+    server.set_read_only(&directory, true);
     let club = server.add_address_book("rowing-club", "Rowing club");
     server.put(
         &club,
@@ -67,6 +85,72 @@ pub(crate) fn start(now: i64) -> Result<DemoDav, Error> {
         insecure_plain_loopback: false,
     };
     Ok(DemoDav { server, account })
+}
+
+/// A small generated avatar (PNG), the demo's inline photo.
+const PHOTO: &str = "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\
+    lAAAAABJRU5ErkJggg==";
+
+fn amara() -> String {
+    format!(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:urn:uuid:00000000-0000-4000-8000-000000000000\r\n\
+         FN:Amara Okafor\r\nN:Okafor;Amara;;;\r\nORG:Larkspur Architects\r\n\
+         TITLE:Project lead\r\nEMAIL;TYPE=work:amara.okafor@larkspur.example.invalid\r\n\
+         EMAIL;TYPE=home:amara@okafor-home.example.invalid\r\n\
+         TEL;TYPE=work:+49 431 555 0142\r\nTEL;TYPE=cell:+49 151 555 0199\r\n\
+         ADR;TYPE=work:;;Hafenstraße 12;Kiel;;24103;Germany\r\nBDAY:1988-06-14\r\n\
+         NOTE:Leads the Atlas project. Prefers calls before 10.\r\n\
+         PHOTO;ENCODING=b;TYPE=PNG:{PHOTO}\r\n\
+         X-SOCIALPROFILE;TYPE=mastodon:https://social.example.invalid/@amara\r\nEND:VCARD\r\n"
+    )
+}
+
+fn hana() -> String {
+    "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:urn:uuid:00000000-0000-4000-8000-000000000007\r\n\
+     FN:Hana Sato\r\nN:Sato;Hana;;;\r\nORG:Quiet Pine\r\n\
+     EMAIL;TYPE=work:hana.sato@quietpine.example.invalid\r\nTEL;TYPE=cell:+81 90 5555 0123\r\n\
+     BDAY:--0412\r\nCATEGORIES:Friends,Rowing\r\nEND:VCARD\r\n"
+        .to_owned()
 }
 
 fn vcard(index: usize, name: &str, email: &str) -> String {
@@ -159,6 +243,19 @@ fn add_calendars(server: &FakeDavServer, now: i64) {
                 "Team stand-up",
                 &timed(now, -30, (9, 30), (9, 45)),
                 "RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR\nLOCATION:Atlas room",
+            ),
+        ),
+        (
+            &work,
+            "sync",
+            event(
+                "atlas-sync",
+                "Atlas weekly sync",
+                &timed(now, -6, (11, 0), (11, 30)),
+                "RRULE:FREQ=WEEKLY;COUNT=12\nLOCATION:Video call\nSEQUENCE:0\n\
+                 ORGANIZER;CN=Amara Okafor:mailto:amara.okafor@larkspur.example.invalid\n\
+                 ATTENDEE;CN=Amara Okafor;PARTSTAT=ACCEPTED:mailto:amara.okafor@larkspur.example.invalid\n\
+                 ATTENDEE;CN=Robin Vale;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:robin@larkspur.example",
             ),
         ),
         (

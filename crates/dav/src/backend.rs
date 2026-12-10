@@ -14,8 +14,8 @@ use http::{StatusCode, Uri};
 use libdav::caldav::{FindCalendarHomeSet, GetCalendarResources};
 use libdav::carddav::{FindAddressBookHomeSet, GetAddressBookResources};
 use libdav::dav::{
-    Delete, ListResources, Propfind, PutResource, PutResourceParseError, PutResourceResponse, SyncCollection,
-    WebDavClient, WebDavError,
+    Delete, ListResources, Propfind, PutResource, PutResourceParseError, PutResourceResponse,
+    SyncCollection, WebDavClient, WebDavError,
 };
 use libdav::requests::DavRequest;
 use libdav::sd::DiscoverableService;
@@ -203,7 +203,10 @@ impl<K: Kind> DavBackend<K> {
     /// without a trailing slash: their `current-user-privilege-set` grants none of
     /// [`WRITING_PRIVILEGES`]. A server that does not answer is taken to allow changes (a
     /// refused change is reported when it is replayed).
-    pub(crate) async fn read_only_collections(&self, home: &str) -> Result<Vec<String>, BackendError> {
+    pub(crate) async fn read_only_collections(
+        &self,
+        home: &str,
+    ) -> Result<Vec<String>, BackendError> {
         let request = Propfind::new(home)
             .with_properties(&[&CURRENT_USER_PRIVILEGE_SET])
             .with_depth(Depth::One);

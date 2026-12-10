@@ -6,6 +6,7 @@ mod badge;
 mod commands;
 mod compose;
 mod dav;
+mod dav_edit;
 #[cfg(feature = "demo")]
 mod demo;
 #[cfg(feature = "demo")]
@@ -61,6 +62,18 @@ pub fn run() {
             commands::apply_cancellation,
             commands::apply_reply,
             commands::suggest_recipients,
+            dav_edit::list_contacts,
+            dav_edit::contact_details,
+            dav_edit::create_contact,
+            dav_edit::update_contact,
+            dav_edit::delete_contact,
+            dav_edit::event_details,
+            dav_edit::create_event,
+            dav_edit::update_event,
+            dav_edit::delete_event,
+            dav_edit::respond_to_event,
+            dav_edit::dav_conflicts,
+            dav_edit::resolve_dav_conflict,
             commands::list_mailboxes,
             commands::create_mailbox,
             commands::rename_mailbox,
@@ -285,6 +298,7 @@ mod tests {
         let mut handler = names(source, "commands::", ',');
         handler.extend(names(source, "compose::", ','));
         handler.extend(names(source, "remote_images::", ','));
+        handler.extend(names(source, "dav_edit::", ','));
         let manifest = names(include_str!("../build.rs"), "\"", '"');
         assert!(handler.len() > 10);
         assert_eq!(handler, manifest);

@@ -110,7 +110,11 @@ impl Store {
     }
 
     /// Whether the server lets the user change the calendar's events.
-    pub fn set_calendar_read_only(&self, calendar: CalendarId, read_only: bool) -> Result<(), Error> {
+    pub fn set_calendar_read_only(
+        &self,
+        calendar: CalendarId,
+        read_only: bool,
+    ) -> Result<(), Error> {
         self.connection.execute(
             "UPDATE calendars SET read_only = ?2 WHERE id = ?1",
             params![calendar.0, read_only],
