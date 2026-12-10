@@ -12,8 +12,11 @@ description.workspace = true
 # Integration test against a real SMTP server (env HERMOD_IT_SMTP_*); run with
 # `cargo test -p hermod-smtp --features it -- --ignored`.
 it = []
+# Test only: trust the extra roots of `hermod_core::test_roots` (see there).
+test-roots = ["dep:hermod-core", "hermod-core/test-roots"]
 
 [dependencies]
+hermod-core = { workspace = true, optional = true }
 lettre.workspace = true
 thiserror.workspace = true
 tokio-rustls.workspace = true

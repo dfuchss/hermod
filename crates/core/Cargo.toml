@@ -8,9 +8,16 @@ repository.workspace = true
 authors.workspace = true
 description.workspace = true
 
+[features]
+# Test only: extra trusted root certificates for the TLS clients (`test_roots`), so tests can
+# reach real servers with a certificate from a throwaway CA. Enabled by hermod-testkit only.
+test-roots = ["dep:rustls-platform-verifier", "dep:tokio-rustls"]
+
 [dependencies]
+rustls-platform-verifier = { workspace = true, optional = true }
 serde.workspace = true
 thiserror.workspace = true
+tokio-rustls = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true

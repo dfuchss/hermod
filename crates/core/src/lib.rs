@@ -4,6 +4,8 @@ pub mod calendar;
 pub mod collections;
 pub mod contacts;
 mod mail;
+#[cfg(feature = "test-roots")]
+pub mod test_roots;
 
 pub use mail::{Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
 

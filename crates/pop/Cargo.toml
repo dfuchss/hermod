@@ -8,7 +8,12 @@ repository.workspace = true
 authors.workspace = true
 description.workspace = true
 
+[features]
+# Test only: trust the extra roots of `hermod_core::test_roots` (see there).
+test-roots = ["dep:hermod-core", "hermod-core/test-roots"]
+
 [dependencies]
+hermod-core = { workspace = true, optional = true }
 rustls-platform-verifier.workspace = true
 socket2.workspace = true
 thiserror.workspace = true

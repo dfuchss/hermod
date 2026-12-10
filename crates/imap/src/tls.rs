@@ -1,7 +1,6 @@
 //! TLS connection setup: rustls with the operating system's certificate verifier.
 
 use crate::error::{ImapError, Result};
-use rustls_platform_verifier::ConfigVerifierExt;
 use socket2::{SockRef, TcpKeepalive};
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,8 +28,7 @@ pub(crate) async fn connect_tcp(host: &str, port: u16) -> Result<TcpStream> {
 /// Runs the TLS handshake over `tcp`, verifying the certificate for `host` with the platform
 /// verifier (system trust store, revocation where the OS supports it).
 pub(crate) async fn upgrade_to_tls(tcp: TcpStream, host: &str) -> Result<TlsStream<TcpStream>> {
-    let config = ClientConfig::with_platform_verifier()
-        .map_err(|error| ImapError::Tls(error.to_string()))?;
+    let config = client_config().map_err(|error| ImapError::Tls(error.to_string()))?;
     let server_name = ServerName::try_from(host.to_owned())
         .map_err(|_| ImapError::InvalidServerName(host.to_owned()))?;
     let connector = TlsConnector::from(Arc::new(config));
@@ -38,6 +36,19 @@ pub(crate) async fn upgrade_to_tls(tcp: TcpStream, host: &str) -> Result<TlsStre
         .connect(server_name, tcp)
         .await
         .map_err(handshake_error)
+}
+
+/// The platform verifier's configuration; with the test-only feature `test-roots`, it also
+/// trusts the roots of `hermod_core::test_roots`.
+#[cfg(not(feature = "test-roots"))]
+fn client_config() -> std::result::Result<ClientConfig, tokio_rustls::rustls::Error> {
+    use rustls_platform_verifier::ConfigVerifierExt;
+    ClientConfig::with_platform_verifier()
+}
+
+#[cfg(feature = "test-roots")]
+fn client_config() -> std::result::Result<ClientConfig, tokio_rustls::rustls::Error> {
+    hermod_core::test_roots::client_config()
 }
 
 /// tokio-rustls reports certificate and protocol failures as an `io::Error` wrapping the

@@ -140,7 +140,7 @@ fn transport(
     server: &SmtpServer,
     credentials: &SmtpCredentials,
 ) -> Result<AsyncSmtpTransport<Tokio1Executor>, SmtpError> {
-    let parameters = TlsParameters::new_rustls(server.host.clone())?;
+    let parameters = tls_parameters(&server.host)?;
     let tls = match server.security {
         Security::StartTls => Tls::Required(parameters),
         Security::ImplicitTls => Tls::Wrapper(parameters),
@@ -157,6 +157,23 @@ fn transport(
             .timeout(Some(COMMAND_TIMEOUT))
             .build(),
     )
+}
+
+/// rustls with the platform verifier; with the test-only feature `test-roots`, it also trusts
+/// the roots of `hermod_core::test_roots`.
+#[cfg(not(feature = "test-roots"))]
+fn tls_parameters(host: &str) -> Result<TlsParameters, SmtpError> {
+    Ok(TlsParameters::new_rustls(host.to_owned())?)
+}
+
+#[cfg(feature = "test-roots")]
+fn tls_parameters(host: &str) -> Result<TlsParameters, SmtpError> {
+    use lettre::transport::smtp::client::{Certificate, TlsParametersBuilder};
+    let mut builder = TlsParametersBuilder::new(host.to_owned());
+    for root in hermod_core::test_roots::roots() {
+        builder = builder.add_root_certificate(Certificate::from_der(root.to_vec())?);
+    }
+    Ok(builder.build_rustls()?)
 }
 
 async fn deliver(

@@ -12,6 +12,8 @@ description.workspace = true
 # Integration tests against a real IMAP server (env HERMOD_IT_IMAP_*); run with
 # `cargo test -p hermod-imap --features it -- --ignored`.
 it = []
+# Test only: trust the extra roots of `hermod_core::test_roots` (see there).
+test-roots = ["hermod-core/test-roots"]
 
 [dependencies]
 async-channel.workspace = true
