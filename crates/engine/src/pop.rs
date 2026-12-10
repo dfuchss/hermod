@@ -20,7 +20,7 @@ use hermod_core::{AccountId, Flags, MailboxId, MessageId, Uid};
 use hermod_pop::PopError;
 use hermod_protocol::{EngineEvent, SyncCounts};
 use hermod_store::{Envelope, NewMessage, PopOrigin, PopRecord, Store};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The local mailboxes of a POP3 account: name and special use.
 const LOCAL_MAILBOXES: [(&str, Option<&str>); 5] = [
@@ -78,20 +78,33 @@ pub(crate) async fn poll<C: Connector>(context: &ActorContext<C>) -> Result<Sync
         .await?;
     let mut session = context.connector.connect_pop(&context.account).await?;
     // On an error the session is dropped without QUIT: nothing is deleted on the server.
-    let counts = download_and_clean(&mut session, context, &server, destinations).await?;
+    let (counts, deleted) =
+        download_and_clean(&mut session, context, &server, destinations).await?;
     session.quit().await?;
+    // Gone from the server: should it hand out one of these UIDLs again, that is new mail.
+    forget(context, deleted).await?;
     Ok(counts)
 }
 
-/// Downloads the messages the store has not seen, then marks the deletions.
+/// Downloads the messages the store has not seen, then marks the deletions; returns the
+/// UIDLs marked.
 async fn download_and_clean<C: Connector>(
     session: &mut C::Pop,
     context: &ActorContext<C>,
     server: &PopServer,
     destinations: Destinations,
-) -> Result<SyncCounts, Error> {
+) -> Result<(SyncCounts, Vec<String>), Error> {
     let listing = session.uidl().await.map_err(uidl_error)?;
-    let mut records = pop_records(context).await?;
+    let records = pop_records(context).await?;
+    // Records of mail the server no longer has only block a reused UIDL (whose message would
+    // then be skipped, and maybe deleted unseen).
+    let listed: HashSet<&str> = listing.iter().map(|(_, uidl)| uidl.as_str()).collect();
+    let gone = records
+        .keys()
+        .filter(|uidl| !listed.contains(uidl.as_str()))
+        .cloned()
+        .collect();
+    forget(context, gone).await?;
     let mut counts = SyncCounts::default();
     for (number, uidl) in &listing {
         if records.contains_key(uidl) {
@@ -112,17 +125,44 @@ async fn download_and_clean<C: Connector>(
             Err(error) => return Err(error.into()),
         }
     }
-    records = pop_records(context).await?;
+    let deleted = mark_deletions(session, context, server, destinations, &listing).await?;
+    Ok((counts, deleted))
+}
+
+/// Marks (`DELE`) the stored messages the options delete on the server; returns their UIDLs.
+async fn mark_deletions<C: Connector>(
+    session: &mut C::Pop,
+    context: &ActorContext<C>,
+    server: &PopServer,
+    destinations: Destinations,
+    listing: &[(u32, String)],
+) -> Result<Vec<String>, Error> {
+    let records = pop_records(context).await?;
     let now = unix_now();
-    for (number, uidl) in &listing {
+    let mut deleted = Vec::new();
+    for (number, uidl) in listing {
         let doomed = records
             .get(uidl)
             .is_some_and(|record| deletable(server, record, destinations.trash, now));
         if doomed {
             session.dele(*number).await?;
+            deleted.push(uidl.clone());
         }
     }
-    Ok(counts)
+    Ok(deleted)
+}
+
+/// Forgets the download records of `uidls`.
+async fn forget<C: Connector>(context: &ActorContext<C>, uidls: Vec<String>) -> Result<(), Error> {
+    if uidls.is_empty() {
+        return Ok(());
+    }
+    let account = context.account.id.clone();
+    context
+        .store
+        .run(move |store| store.forget_pop_records(&account, &uidls))
+        .await?;
+    Ok(())
 }
 
 /// A server without `UIDL` cannot be told which mail Hermod already has.

@@ -418,6 +418,34 @@ async fn mail_that_vanished_from_the_server_stays_here_and_is_not_fetched_again(
 }
 
 #[tokio::test]
+async fn a_reused_uidl_after_our_own_deletion_is_new_mail() {
+    let setup = Setup::new(|server| server.leave_on_server = false);
+    let uidls = deliver(&setup.pop, &["first"]);
+    setup.sync().await;
+    assert_eq!(setup.pop.uidls(), Vec::<String>::new());
+    // The server hands out the same unique id again (RFC 1939 only asks it not to).
+    setup.pop.deliver_as(&uidls[0], &mail("second"));
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["first", "second"]);
+    assert_eq!(setup.pop.uidls(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_reused_uidl_after_another_client_deleted_is_new_mail() {
+    let setup = Setup::new(|server| server.delete_when_deleted_locally = true);
+    let uidls = deliver(&setup.pop, &["first"]);
+    setup.sync().await;
+    let first = message(&setup.engine, "INBOX", "first").await;
+    setup.engine.delete_message(first).await.unwrap();
+    setup.pop.remove(&uidls[0]);
+    setup.sync().await;
+    setup.pop.deliver_as(&uidls[0], &mail("second"));
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["second"]);
+    assert_eq!(setup.pop.uidls(), uidls, "never deleted unseen");
+}
+
+#[tokio::test]
 async fn a_message_the_server_will_not_send_does_not_block_the_others() {
     let setup = Setup::new(|_| {});
     let uidls = deliver(&setup.pop, &["broken", "fine"]);

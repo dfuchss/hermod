@@ -51,6 +51,26 @@ impl Store {
         Ok(records)
     }
 
+    /// Forgets the download records of these UIDLs (messages gone from the server), so a server
+    /// that hands out a UIDL again later gets its new message downloaded. The stored messages
+    /// stay.
+    pub fn forget_pop_records(
+        &mut self,
+        account: &AccountId,
+        uidls: &[String],
+    ) -> Result<(), Error> {
+        let transaction = self.connection.transaction()?;
+        {
+            let mut statement = transaction
+                .prepare_cached("DELETE FROM pop_messages WHERE account_id = ?1 AND uidl = ?2")?;
+            for uidl in uidls {
+                statement.execute(params![account.to_string(), uidl])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Stores a message downloaded from the POP3 server of `account` in the local `mailbox`,
     /// together with its UIDL, durably and in one transaction: once this returns, the
     /// message may be deleted on the server. `message.uid` is ignored (the mailbox numbers
@@ -283,6 +303,24 @@ mod tests {
             store.raw_message(first),
             Err(Error::UnknownMessage(_))
         ));
+    }
+
+    #[test]
+    fn a_forgotten_uidl_can_be_stored_again() {
+        let (_directory, mut store, account, inbox, _) = setup();
+        let first = store
+            .insert_pop_message(&account, inbox, origin("x", 1), &message(b"one"))
+            .unwrap()
+            .unwrap();
+        store
+            .forget_pop_records(&account, &["x".to_owned(), "unknown".to_owned()])
+            .unwrap();
+        assert_eq!(store.pop_records(&account).unwrap(), []);
+        let second = store
+            .insert_pop_message(&account, inbox, origin("x", 2), &message(b"two"))
+            .unwrap();
+        assert!(second.is_some_and(|second| second != first));
+        assert_eq!(store.raw_message(first).unwrap(), b"one");
     }
 
     #[test]

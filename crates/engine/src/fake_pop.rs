@@ -61,6 +61,11 @@ impl FakePopServer {
         uidl
     }
 
+    /// Adds a message under a unique id the test chooses, e.g. one the server used before.
+    pub fn deliver_as(&self, uidl: &str, raw: &[u8]) {
+        self.state().maildrop.push((uidl.to_owned(), raw.to_vec()));
+    }
+
     /// Removes a message as another client (or the provider) would.
     pub fn remove(&self, uidl: &str) {
         self.state().maildrop.retain(|(id, _)| id != uidl);
