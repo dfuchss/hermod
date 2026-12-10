@@ -2,9 +2,7 @@
 //! the user's) and hermod-gpg's fictional test PKI. Skipped without gpgsm.
 #![cfg(unix)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use clap::Parser;
 use hermod_cli::{Cli, Console, run};
@@ -19,31 +17,16 @@ fn fixture(name: &str) -> PathBuf {
 
 struct Setup {
     directory: TempDir,
-    home: TempDir,
-    gpgsm: PathBuf,
+    home: hermod_gpg::testing::TestHome,
 }
 
 impl Setup {
     fn new() -> Option<Self> {
-        let gpgsm = hermod_gpg::find_gpgsm(None, &hermod_gpg::SystemEnvironment)?;
-        // Short path: gpg-agent's socket path must stay below ~104 bytes on macOS.
-        let home = tempfile::Builder::new()
-            .prefix("hc")
-            .tempdir_in("/tmp")
-            .expect("temporary GnuPG home");
-        let pinentry = home.path().join("pinentry.sh");
-        let script = "#!/bin/sh\necho 'OK ready'\nwhile read -r line; do\n  case \"$line\" in\n    \
-                      GETPIN*) echo 'D hermod-test'; echo OK;;\n    BYE*) echo OK; exit 0;;\n    \
-                      *) echo OK;;\n  esac\ndone\n";
-        std::fs::write(&pinentry, script).expect("pinentry script");
-        std::fs::set_permissions(&pinentry, std::fs::Permissions::from_mode(0o700))
-            .expect("executable");
-        let configuration = format!("pinentry-program {}\n", pinentry.display());
-        std::fs::write(home.path().join("gpg-agent.conf"), configuration).expect("agent conf");
+        hermod_gpg::find_gpgsm(None, &hermod_gpg::SystemEnvironment)?;
+        let home = hermod_gpg::testing::TestHome::answering("hc", "hermod-test");
         Some(Self {
             directory: TempDir::new().expect("temp dir"),
             home,
-            gpgsm,
         })
     }
 
@@ -70,16 +53,6 @@ impl Setup {
             .await
             .expect("command succeeds");
         String::from_utf8(output).expect("UTF-8 output")
-    }
-}
-
-impl Drop for Setup {
-    fn drop(&mut self) {
-        let _ = Command::new(self.gpgsm.with_file_name("gpgconf"))
-            .arg("--homedir")
-            .arg(self.home.path())
-            .args(["--kill", "all"])
-            .status();
     }
 }
 

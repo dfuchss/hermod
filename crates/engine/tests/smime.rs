@@ -4,7 +4,6 @@
 //! gpgsm is not installed.
 #![cfg(unix)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -52,19 +51,14 @@ fn fixture(name: &str) -> Vec<u8> {
 /// pinentry answers with the fixtures' passphrase. Daemons stopped on drop.
 struct Home {
     gpgsm: PathBuf,
-    directory: TempDir,
+    directory: hermod_gpg::testing::TestHome,
 }
 
 impl Home {
     async fn new() -> Option<Self> {
         let gpgsm = hermod_gpg::find_gpgsm(None, &hermod_gpg::SystemEnvironment)?;
-        // Short path: gpg-agent's socket path must stay below ~104 bytes on macOS.
-        let directory = tempfile::Builder::new()
-            .prefix("hs")
-            .tempdir_in("/tmp")
-            .expect("temporary GnuPG home");
+        let directory = hermod_gpg::testing::TestHome::answering("hs", "hermod-test");
         let home = Self { gpgsm, directory };
-        home.answer_passphrase_prompts();
         let root = home.backend().import(&fixture("root.pem")).await.ok()?;
         let trustlist = format!("{} S\n", root.fingerprints[0]);
         std::fs::write(home.path().join("trustlist.txt"), trustlist).expect("trustlist");
@@ -85,18 +79,6 @@ impl Home {
             .expect("gpgsm backend")
     }
 
-    fn answer_passphrase_prompts(&self) {
-        let pinentry = self.path().join("pinentry.sh");
-        let script = "#!/bin/sh\necho 'OK ready'\nwhile read -r line; do\n  case \"$line\" in\n    \
-                      GETPIN*) echo 'D hermod-test'; echo OK;;\n    BYE*) echo OK; exit 0;;\n    \
-                      *) echo OK;;\n  esac\ndone\n";
-        std::fs::write(&pinentry, script).expect("pinentry script");
-        std::fs::set_permissions(&pinentry, std::fs::Permissions::from_mode(0o700))
-            .expect("executable");
-        let configuration = format!("pinentry-program {}\n", pinentry.display());
-        std::fs::write(self.path().join("gpg-agent.conf"), configuration).expect("agent conf");
-    }
-
     /// Imports a certificate fixture; returns its fingerprint.
     async fn import(&self, name: &str) -> String {
         let summary = self.backend().import(&fixture(name)).await.expect("import");
@@ -115,16 +97,11 @@ impl Home {
         let status = Command::new(&self.gpgsm)
             .arg("--homedir")
             .arg(self.path())
-            .args(["--batch", "--yes", "--delete-keys", fingerprint])
+            .args(["--batch", "--yes", "--pinentry-mode", "error"])
+            .args(["--delete-keys", fingerprint])
             .status()
             .expect("gpgsm runs");
         assert!(status.success());
-    }
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        self.gpgconf(&["--kill", "all"]);
     }
 }
 
@@ -199,8 +176,8 @@ impl Setup {
 
     async fn send(&self, draft: Draft, protection: Protection) -> Result<(), Error> {
         let options = SendOptions {
-            original: None,
             protection,
+            original: None,
         };
         self.engine.send(&account_id(), draft, options).await?;
         self.engine.sync(&account_id()).await.expect("sync");
@@ -636,16 +613,13 @@ async fn an_address_in_the_common_name_is_not_the_signers_address() {
 /// A gpg home with one `OpenPGP` key for `address` (no passphrase); stopped on drop.
 struct GpgHome {
     gpg: PathBuf,
-    directory: TempDir,
+    directory: hermod_gpg::testing::TestHome,
 }
 
 impl GpgHome {
     fn new(address: &str) -> Option<Self> {
         let gpg = hermod_gpg::find_gpg(None, &hermod_gpg::SystemEnvironment)?;
-        let directory = tempfile::Builder::new()
-            .prefix("hg")
-            .tempdir_in("/tmp")
-            .expect("temporary GnuPG home");
+        let directory = hermod_gpg::testing::TestHome::new("hg");
         let status = Command::new(&gpg)
             .arg("--homedir")
             .arg(directory.path())
@@ -660,16 +634,6 @@ impl GpgHome {
     fn backend(&self) -> GpgBackend {
         GpgBackend::discover(Some(&self.gpg), Some(self.directory.path().to_path_buf()))
             .expect("gpg backend")
-    }
-}
-
-impl Drop for GpgHome {
-    fn drop(&mut self) {
-        let _ = Command::new(self.gpg.with_file_name("gpgconf"))
-            .arg("--homedir")
-            .arg(self.directory.path())
-            .args(["--kill", "all"])
-            .status();
     }
 }
 

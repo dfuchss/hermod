@@ -24,21 +24,13 @@ const CAROL: &str = "carol@example.org";
 /// A temporary `GnuPG` home whose daemons are stopped on drop.
 struct Home {
     gpg: PathBuf,
-    directory: TempDir,
+    directory: hermod_gpg::testing::TestHome,
 }
 
 impl Home {
     fn new() -> Option<Self> {
         let gpg = hermod_gpg::find_gpg(None, &hermod_gpg::SystemEnvironment)?;
-        // Short path: gpg-agent's socket path must stay below ~104 bytes on macOS.
-        let directory = tempfile::Builder::new()
-            .prefix("hg")
-            .tempdir_in(if cfg!(unix) {
-                PathBuf::from("/tmp")
-            } else {
-                std::env::temp_dir()
-            })
-            .expect("temporary GnuPG home");
+        let directory = hermod_gpg::testing::TestHome::new("hg");
         Some(Self { gpg, directory })
     }
 
@@ -51,7 +43,7 @@ impl Home {
         let mut child = Command::new(&self.gpg)
             .arg("--homedir")
             .arg(self.directory.path())
-            .args(["--batch", "--no-tty", "--yes"])
+            .args(["--batch", "--no-tty", "--yes", "--pinentry-mode", "error"])
             .args(arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -116,47 +108,12 @@ impl Home {
 }
 
 impl Home {
-    /// Stops the home's daemons: the agent forgets cached passphrases and reads its
-    /// configuration again when it is next started.
-    fn stop_daemons(&self) {
-        let _ = Command::new(self.gpg.with_file_name("gpgconf"))
-            .arg("--homedir")
-            .arg(self.directory.path())
-            .args(["--kill", "all"])
-            .status();
-    }
-
-    /// Makes the agent use a pinentry that records being asked and cancels; returns the
-    /// record file, which exists once a passphrase was asked for.
-    #[cfg(unix)]
-    fn record_passphrase_prompts(&self) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let home = self.directory.path();
-        let asked = home.join("pinentry-asked");
-        let pinentry = home.join("pinentry.sh");
-        let script = format!(
-            "#!/bin/sh\necho 'OK ready'\nwhile read -r line; do\n  case \"$line\" in\n    \
-             GETPIN*) echo asked >> '{}'; echo 'ERR 83886179 Operation cancelled <Pinentry>';;\n    \
-             BYE*) echo OK; exit 0;;\n    *) echo OK;;\n  esac\ndone\n",
-            asked.display()
-        );
-        std::fs::write(&pinentry, script).expect("pinentry script");
-        std::fs::set_permissions(&pinentry, std::fs::Permissions::from_mode(0o700))
-            .expect("executable");
-        let configuration = format!("pinentry-program {}\n", pinentry.display());
-        std::fs::write(home.join("gpg-agent.conf"), configuration).expect("gpg-agent.conf");
-        self.stop_daemons();
-        asked
-    }
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = Command::new(self.gpg.with_file_name("gpgconf"))
-            .arg("--homedir")
-            .arg(self.directory.path())
-            .args(["--kill", "all"])
-            .status();
+    /// Whether the agent asked the pinentry for a passphrase (it refuses every request).
+    fn asked_for_passphrase(&self) -> bool {
+        self.directory
+            .pinentry_requests()
+            .iter()
+            .any(|request| request == "GETPIN")
     }
 }
 
@@ -222,8 +179,8 @@ impl Setup {
 
     async fn send(&self, draft: Draft, protection: Protection) -> Result<(), Error> {
         let options = SendOptions {
-            original: None,
             protection,
+            original: None,
         };
         self.engine.send(&account_id(), draft, options).await?;
         self.engine.sync(&account_id()).await.expect("sync");
@@ -780,7 +737,8 @@ async fn selecting_encrypted_mail_never_asks_for_the_passphrase() {
     let ciphertext = setup
         .home
         .gpg(&arguments, b"Content-Type: text/plain\r\n\r\nsecret\r\n");
-    let asked = setup.home.record_passphrase_prompts();
+    // The agent forgets the passphrase cached when the key was made.
+    setup.home.directory.kill_daemons();
     let encrypted = String::from_utf8(hermod_mime::encrypted_body(&ciphertext)).expect("ASCII");
     let message = format!(
         "From: Bob <{BOB}>\r\nTo: locked@example.org\r\nSubject: locked\r\n\
@@ -800,7 +758,7 @@ async fn selecting_encrypted_mail_never_asks_for_the_passphrase() {
     assert!(needs_passphrase(&selected), "{:?}", selected.security);
     assert_eq!(selected.body_text, "");
     assert!(
-        !asked.exists(),
+        !setup.home.asked_for_passphrase(),
         "selecting the message asked for the passphrase"
     );
 
@@ -809,7 +767,10 @@ async fn selecting_encrypted_mail_never_asks_for_the_passphrase() {
         .open_message(MessageId(selected.id), PassphrasePrompt::Allow)
         .await
         .expect("open message");
-    assert!(asked.exists(), "the requested decryption did not ask");
+    assert!(
+        setup.home.asked_for_passphrase(),
+        "the requested decryption did not ask"
+    );
     assert!(needs_passphrase(&requested), "{:?}", requested.security);
     setup.engine.shutdown().await;
 }

@@ -15,6 +15,7 @@ mod keys;
 mod resolution;
 mod runner;
 mod status;
+pub mod testing;
 mod verdict;
 mod version;
 

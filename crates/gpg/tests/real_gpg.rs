@@ -1,5 +1,6 @@
 //! Integration tests against the locally installed gpg, each in a throwaway `GNUPGHOME` (never
-//! the user's keyring). Skipped when gpg is not installed.
+//! the user's keyring) from [`hermod_gpg::testing`], whose pinentry never shows anything.
+//! Skipped when gpg is not installed.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,20 +19,16 @@ const MESSAGE: &[u8] = b"Hello Bob,\r\nthis is signed.\r\n";
 /// A temporary `GnuPG` home; its daemons are killed and the directory removed on drop.
 struct TestHome {
     gpg: PathBuf,
-    directory: tempfile::TempDir,
+    directory: hermod_gpg::testing::TestHome,
 }
 
 impl TestHome {
     /// `None` (test skipped) when gpg is not installed.
     fn new() -> Option<Self> {
         let gpg = find_gpg(None, &SystemEnvironment)?;
-        // Short path: gpg-agent's socket path must stay below ~104 bytes on macOS.
-        let builder = tempfile::Builder::new()
-            .prefix("hg")
-            .tempdir_in(short_temp_root());
         Some(Self {
             gpg,
-            directory: builder.expect("temporary GnuPG home"),
+            directory: hermod_gpg::testing::TestHome::new("hg"),
         })
     }
 
@@ -55,7 +52,7 @@ impl TestHome {
         let output = Command::new(&self.gpg)
             .arg("--homedir")
             .arg(self.path())
-            .args(["--batch", "--no-tty"])
+            .args(["--batch", "--no-tty", "--pinentry-mode", "error"])
             .args(arguments)
             .output()
             .expect("gpg runs");
@@ -96,25 +93,7 @@ impl TestHome {
     }
 
     fn kill_agent(&self) {
-        let _ = Command::new(self.gpg.with_file_name("gpgconf"))
-            .arg("--homedir")
-            .arg(self.path())
-            .args(["--kill", "all"])
-            .status();
-    }
-}
-
-impl Drop for TestHome {
-    fn drop(&mut self) {
-        self.kill_agent();
-    }
-}
-
-fn short_temp_root() -> PathBuf {
-    if cfg!(unix) {
-        PathBuf::from("/tmp")
-    } else {
-        std::env::temp_dir()
+        self.directory.kill_daemons();
     }
 }
 

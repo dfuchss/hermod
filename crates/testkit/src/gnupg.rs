@@ -1,29 +1,22 @@
-//! A throwaway `GNUPGHOME` (never the user's `~/.gnupg`); its daemons are stopped on drop.
+//! A throwaway `GNUPGHOME` (never the user's `~/.gnupg`) from [`hermod_gpg::testing`]: its
+//! pinentry never shows anything, and its daemons are stopped on drop.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use tempfile::TempDir;
+
+use hermod_gpg::testing::TestHome;
 
 pub struct GnupgHome {
     gpg: PathBuf,
-    directory: TempDir,
+    directory: TestHome,
 }
 
 impl GnupgHome {
     /// `None` if gpg is not installed.
     pub fn new() -> Option<Self> {
         let gpg = hermod_gpg::find_gpg(None, &hermod_gpg::SystemEnvironment)?;
-        // Short path: gpg-agent's socket path must stay below ~104 bytes on macOS.
-        let base = if cfg!(unix) {
-            PathBuf::from("/tmp")
-        } else {
-            std::env::temp_dir()
-        };
-        let directory = tempfile::Builder::new()
-            .prefix("hk")
-            .tempdir_in(base)
-            .expect("temporary GnuPG home");
+        let directory = TestHome::new("hk");
         Some(Self { gpg, directory })
     }
 
@@ -40,7 +33,7 @@ impl GnupgHome {
         let mut child = Command::new(&self.gpg)
             .arg("--homedir")
             .arg(self.path())
-            .args(["--batch", "--no-tty", "--yes"])
+            .args(["--batch", "--no-tty", "--yes", "--pinentry-mode", "error"])
             .args(arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -86,15 +79,5 @@ impl GnupgHome {
             .and_then(|rest| rest.split_whitespace().nth(1))
             .expect("KEY_CREATED")
             .to_owned()
-    }
-}
-
-impl Drop for GnupgHome {
-    fn drop(&mut self) {
-        let _ = Command::new(self.gpg.with_file_name("gpgconf"))
-            .arg("--homedir")
-            .arg(self.path())
-            .args(["--kill", "all"])
-            .status();
     }
 }

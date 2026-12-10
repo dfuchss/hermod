@@ -10,6 +10,8 @@ use tempfile::TempDir;
 struct Setup {
     directory: TempDir,
     server: FakeServer,
+    /// gpg and gpgsm run here, never in the user's `GnuPG` home.
+    gnupg: hermod_gpg::testing::TestHome,
 }
 
 impl Setup {
@@ -17,6 +19,7 @@ impl Setup {
         Self {
             directory: TempDir::new().expect("temp dir"),
             server: FakeServer::new(QRESYNC),
+            gnupg: hermod_gpg::testing::TestHome::new("he"),
         }
     }
 
@@ -30,6 +33,8 @@ impl Setup {
             config.display().to_string(),
             "--data-dir".to_owned(),
             data_dir.display().to_string(),
+            "--gnupg-home".to_owned(),
+            self.gnupg.path().display().to_string(),
         ];
         command_line.extend(arguments.iter().map(|argument| (*argument).to_owned()));
         let cli = Cli::try_parse_from(command_line).expect("valid command line");

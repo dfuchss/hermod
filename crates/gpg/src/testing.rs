@@ -1,0 +1,163 @@
+//! Throwaway `GnuPG` homes for tests, never the user's `~/.gnupg`. Every test home is made
+//! here, so none can ever show a dialog: its agent gets a pinentry script that answers on the
+//! pipe (a test passphrase, or a refusal) and records what it was asked, roots cannot be marked
+//! trusted (`no-allow-mark-trusted`), no smartcard daemon runs, and every daemon is stopped and
+//! the directory removed on drop. On Windows the pinentry is a shell script it cannot run, so
+//! every request fails at once.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use tempfile::TempDir;
+
+use crate::discovery::{SystemEnvironment, find_gpg, find_gpgsm};
+
+/// What the pinentry script records, one request keyword per line.
+const REQUEST_LOG: &str = "pinentry-requests";
+/// The passphrase the pinentry script answers with; no file, no answer.
+const PASSPHRASE_FILE: &str = "pinentry-passphrase";
+const PINENTRY: &str = "pinentry.sh";
+
+/// A temporary `GnuPG` home (see the module documentation).
+pub struct TestHome {
+    gpgconf: PathBuf,
+    directory: TempDir,
+}
+
+impl TestHome {
+    /// A home in `/tmp` on Unix (gpg-agent's socket path must stay short on macOS) whose pinentry
+    /// refuses every request; `prefix` names the directory.
+    ///
+    /// # Panics
+    /// If the directory or its files cannot be written.
+    #[must_use]
+    pub fn new(prefix: &str) -> Self {
+        let directory = tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir_in(if cfg!(unix) {
+                PathBuf::from("/tmp")
+            } else {
+                std::env::temp_dir()
+            })
+            .expect("temporary GnuPG home");
+        let program = find_gpgsm(None, &SystemEnvironment)
+            .or_else(|| find_gpg(None, &SystemEnvironment))
+            .unwrap_or_else(|| PathBuf::from("gpg"));
+        let home = Self {
+            gpgconf: program.with_file_name("gpgconf"),
+            directory,
+        };
+        home.write_pinentry();
+        home.write_agent_configuration(false);
+        home
+    }
+
+    /// [`Self::new`] whose pinentry answers passphrase requests with `passphrase`.
+    #[must_use]
+    pub fn answering(prefix: &str, passphrase: &str) -> Self {
+        let home = Self::new(prefix);
+        home.set_passphrase(Some(passphrase));
+        home
+    }
+
+    pub fn path(&self) -> &Path {
+        self.directory.path()
+    }
+
+    /// The passphrase the pinentry gives from now on; `None` refuses.
+    ///
+    /// # Panics
+    /// If the passphrase has other characters than letters, digits and `-`, or cannot be
+    /// written.
+    pub fn set_passphrase(&self, passphrase: Option<&str>) {
+        let file = self.path().join(PASSPHRASE_FILE);
+        match passphrase {
+            Some(passphrase) => {
+                assert!(
+                    passphrase
+                        .chars()
+                        .all(|character| character.is_ascii_alphanumeric() || character == '-'),
+                    "test passphrases need no escaping"
+                );
+                std::fs::write(file, passphrase).expect("passphrase file");
+            }
+            None => {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
+
+    /// What the pinentry was asked so far (`GETPIN`, `CONFIRM`, `MESSAGE`, ...), in order.
+    pub fn pinentry_requests(&self) -> Vec<String> {
+        std::fs::read_to_string(self.path().join(REQUEST_LOG))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Lets the agent ask whether to trust a root (`MARKTRUSTED`), for the test that proves
+    /// Hermod never causes that question: the pinentry still only records and refuses it.
+    /// Restarts the agent.
+    pub fn allow_recorded_trust_questions(&self) {
+        self.write_agent_configuration(true);
+        self.kill_daemons();
+    }
+
+    /// Stops the home's daemons (the agent forgets cached passphrases).
+    pub fn kill_daemons(&self) {
+        let _ = Command::new(&self.gpgconf)
+            .arg("--homedir")
+            .arg(self.path())
+            .args(["--kill", "all"])
+            .status();
+    }
+
+    fn write_pinentry(&self) {
+        let script = format!(
+            "#!/bin/sh\n\
+             log='{log}'\n\
+             passphrase='{passphrase}'\n\
+             echo 'OK ready'\n\
+             while read -r line; do\n  \
+               case \"$line\" in\n    \
+                 GETPIN*|CONFIRM*|MESSAGE*) echo \"${{line%% *}}\" >> \"$log\";;\n  \
+               esac\n  \
+               case \"$line\" in\n    \
+                 GETPIN*) if [ -s \"$passphrase\" ]; then echo \"D $(cat \"$passphrase\")\"; echo OK; \
+                          else echo 'ERR 83886179 Operation cancelled <Pinentry>'; fi;;\n    \
+                 CONFIRM*|MESSAGE*) echo 'ERR 83886179 Operation cancelled <Pinentry>';;\n    \
+                 BYE*) echo OK; exit 0;;\n    \
+                 *) echo OK;;\n  \
+               esac\n\
+             done\n",
+            log = self.path().join(REQUEST_LOG).display(),
+            passphrase = self.path().join(PASSPHRASE_FILE).display(),
+        );
+        let pinentry = self.path().join(PINENTRY);
+        std::fs::write(&pinentry, script).expect("pinentry script");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&pinentry, std::fs::Permissions::from_mode(0o700))
+                .expect("executable pinentry");
+        }
+    }
+
+    fn write_agent_configuration(&self, trust_questions: bool) {
+        let mut configuration = format!(
+            "pinentry-program {}\ndisable-scdaemon\n",
+            self.path().join(PINENTRY).display()
+        );
+        if !trust_questions {
+            configuration.push_str("no-allow-mark-trusted\n");
+        }
+        std::fs::write(self.path().join("gpg-agent.conf"), configuration).expect("gpg-agent.conf");
+    }
+}
+
+impl Drop for TestHome {
+    fn drop(&mut self) {
+        self.kill_daemons();
+    }
+}

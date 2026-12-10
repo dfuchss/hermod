@@ -1,16 +1,16 @@
 //! Integration tests against the locally installed gpgsm with the fictional test PKI in
-//! `tests/fixtures/smime`, each in a throwaway `GNUPGHOME` (never the user's keybox). The agent
-//! gets a pinentry that answers with the fixtures' passphrase. Skipped without gpgsm.
+//! `tests/fixtures/smime`, each in a throwaway `GNUPGHOME` (never the user's keybox) from
+//! [`hermod_gpg::testing`], whose pinentry answers with the fixtures' passphrase and never
+//! shows anything. Skipped without gpgsm.
 #![cfg(unix)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use hermod_gpg::{
     CryptoBackend, EncryptRequest, Fingerprint, GpgError, GpgsmBackend, PassphrasePrompt,
     RecipientRequest, Resolution, RevocationChecks, SignatureStatus, SystemEnvironment, TrustLevel,
-    find_gpgsm,
+    find_gpgsm, testing::TestHome,
 };
 
 const OWNER: &str = "owner@example.invalid";
@@ -25,27 +25,24 @@ fn fixture(name: &str) -> Vec<u8> {
 /// A temporary `GnuPG` home with the test root trusted; daemons stopped on drop.
 struct Home {
     gpgsm: PathBuf,
-    directory: tempfile::TempDir,
+    directory: TestHome,
 }
 
 impl Home {
     async fn new() -> Option<Self> {
-        let gpgsm = find_gpgsm(None, &SystemEnvironment)?;
-        // Short path: gpg-agent's socket path must stay below ~104 bytes on macOS.
-        let directory = tempfile::Builder::new()
-            .prefix("hs")
-            .tempdir_in("/tmp")
-            .expect("temporary GnuPG home");
-        let home = Self { gpgsm, directory };
-        home.answer_passphrase_prompts();
+        let home = Self::untrusted()?;
         let root = home.backend().import(&fixture("root.pem")).await.ok()?;
         let trustlist = format!("{} S\n", root.fingerprints[0]);
         std::fs::write(home.path().join("trustlist.txt"), trustlist).expect("trustlist");
-        home.backend()
-            .import(&fixture("intermediate.pem"))
-            .await
-            .expect("intermediate");
+        home.import("intermediate.pem").await;
         Some(home)
+    }
+
+    /// A home that trusts no root.
+    fn untrusted() -> Option<Self> {
+        let gpgsm = find_gpgsm(None, &SystemEnvironment)?;
+        let directory = TestHome::answering("hs", "hermod-test");
+        Some(Self { gpgsm, directory })
     }
 
     fn path(&self) -> &Path {
@@ -55,19 +52,6 @@ impl Home {
     fn backend(&self) -> GpgsmBackend {
         GpgsmBackend::discover(Some(&self.gpgsm), Some(self.path().to_path_buf()))
             .expect("gpgsm backend")
-    }
-
-    /// A pinentry that answers every passphrase prompt with `hermod-test`.
-    fn answer_passphrase_prompts(&self) {
-        let pinentry = self.path().join("pinentry.sh");
-        let script = "#!/bin/sh\necho 'OK ready'\nwhile read -r line; do\n  case \"$line\" in\n    \
-                      GETPIN*) echo 'D hermod-test'; echo OK;;\n    BYE*) echo OK; exit 0;;\n    \
-                      *) echo OK;;\n  esac\ndone\n";
-        std::fs::write(&pinentry, script).expect("pinentry script");
-        std::fs::set_permissions(&pinentry, std::fs::Permissions::from_mode(0o700))
-            .expect("executable");
-        let configuration = format!("pinentry-program {}\n", pinentry.display());
-        std::fs::write(self.path().join("gpg-agent.conf"), configuration).expect("agent conf");
     }
 
     async fn import(&self, name: &str) -> Fingerprint {
@@ -83,16 +67,6 @@ impl Home {
             .expect("PKCS#12 import");
         let own = self.backend().list_keys(true).await.expect("secret keys");
         Fingerprint::parse(&own[0].fingerprint).expect("fingerprint")
-    }
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = Command::new(self.gpgsm.with_file_name("gpgconf"))
-            .arg("--homedir")
-            .arg(self.path())
-            .args(["--kill", "all"])
-            .status();
     }
 }
 
@@ -234,11 +208,7 @@ async fn background_work_never_asks_for_the_passphrase() {
         return;
     };
     let owner = home.import_owner().await;
-    let _ = Command::new(home.gpgsm.with_file_name("gpgconf"))
-        .arg("--homedir")
-        .arg(home.path())
-        .args(["--kill", "gpg-agent"])
-        .status();
+    home.directory.kill_daemons();
     let refused = home
         .backend()
         .sign_detached(MESSAGE, &owner, PassphrasePrompt::Never)
@@ -328,7 +298,13 @@ impl Home {
         let status = Command::new(&self.gpgsm)
             .arg("--homedir")
             .arg(self.path())
-            .args(["--batch", "--call-dirmngr", "loadcrl"])
+            .args([
+                "--batch",
+                "--pinentry-mode",
+                "error",
+                "--call-dirmngr",
+                "loadcrl",
+            ])
             .arg(fixture_path(name))
             .status()
             .expect("gpgsm runs");
