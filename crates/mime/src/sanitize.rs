@@ -3,7 +3,7 @@ use std::collections::HashSet;
 
 use ammonia::{Builder, UrlRelative};
 
-use crate::inline_images::{InlineImages, resolve};
+use crate::inline_images::InlineImages;
 
 /// Cleans HTML for display in a sandboxed iframe.
 ///
@@ -33,7 +33,7 @@ fn filter_attribute<'u>(
     value: &'u str,
 ) -> Option<Cow<'u, str>> {
     match (element, attribute) {
-        ("img", "src") => resolve(images, value).map(Cow::Owned),
+        ("img", "src") => images.resolve(value).map(Cow::Owned),
         ("a", "href") => {
             let web_or_mail = ["http:", "https:", "mailto:"].iter().any(|scheme| {
                 value
@@ -52,8 +52,10 @@ mod tests {
     use super::*;
 
     fn clean(html: &str) -> String {
-        let images =
-            InlineImages::from([("logo@x".to_owned(), "data:image/png;base64,AAAA".to_owned())]);
+        let images = InlineImages::from_urls([(
+            "logo@x".to_owned(),
+            "data:image/png;base64,AAAA".to_owned(),
+        )]);
         sanitize_html(html, images)
     }
 
