@@ -7,12 +7,15 @@
 //! the `mail-parser` message including every part's byte offsets.
 
 mod address;
+mod attachments;
 mod auth_results;
 mod autocrypt;
 mod body;
 mod compose;
 mod encrypted;
 mod imip;
+mod inline_images;
+mod links;
 mod nesting;
 mod pgp;
 mod protected;
@@ -23,6 +26,7 @@ mod smime;
 
 use mail_parser::{Message, MessageParser, MessagePart};
 
+pub use attachments::{Attachment, attachment, attachments, is_encrypted};
 pub use auth_results::{AuthResults, parse_auth_results, topmost_authentication_results};
 pub use autocrypt::{
     AutocryptHeader, AutocryptSighting, autocrypt_gossip, autocrypt_header_value,
@@ -34,6 +38,7 @@ pub use compose::{
     plain_body,
 };
 pub use imip::{CalendarPart, calendar_parts, compose_with_calendar};
+pub use links::route_links;
 pub use mail_builder;
 pub use mail_parser;
 pub use pgp::{encrypted_body, has_from_line, signable_body, signed_body, to_crlf};
@@ -42,7 +47,8 @@ pub use protected::{
     protected_headers,
 };
 pub use reply::{
-    ReplyKind, draft_of_sent, format_mailboxes, parse_mailboxes, reply_draft, reply_subject,
+    ReplyKind, draft_of_sent, format_mailboxes, forward_decrypted, parse_mailboxes, reply_draft,
+    reply_subject,
 };
 pub use security::{SecurityStructure, SignedData, Wrapped, WrappedKind, security_structure};
 pub use smime::{smime_enveloped_body, smime_signed_body};
@@ -78,6 +84,9 @@ pub struct IndexFields {
 /// An attachment as listed in the reader.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachmentInfo {
+    /// The part's id in document order: the same for the same bytes, to fetch it with
+    /// [`attachment`].
+    pub part: u32,
     pub filename: Option<String>,
     /// Lowercase `type/subtype`.
     pub mime_type: String,
@@ -91,7 +100,9 @@ pub struct DisplayMessage {
     pub headers: Envelope,
     /// Plain-text body: `text/plain` preferred, HTML converted to text otherwise.
     pub body_text: String,
-    /// HTML body with scripts, handlers and every remote load removed, for a sandboxed iframe.
+    /// HTML body with scripts, handlers and every remote load removed, for a sandboxed iframe;
+    /// its inline (`cid:`) images are `data:` URLs, its links still need
+    /// [`route_links`].
     pub sanitized_html: Option<String>,
     pub attachments: Vec<AttachmentInfo>,
     /// The message (or a part of it) is encrypted; the body is not readable yet.
@@ -185,14 +196,13 @@ pub fn display(raw: &[u8]) -> DisplayMessage {
         sanitized_html: if encrypted {
             None
         } else {
-            body::html(&message).map(|html| sanitize::sanitize_html(&body::bounded(&html)))
+            body::html(&message).map(|html| {
+                let images = inline_images::inline_images(&message);
+                sanitize::sanitize_html(&body::bounded(&html), images)
+            })
         },
         // A PGP/MIME signature is shown as the verdict, not as a file.
-        attachments: message
-            .attachments()
-            .map(attachment_info)
-            .filter(|attachment| !is_signature(&attachment.mime_type))
-            .collect(),
+        attachments: attachments::listed(&message).map(attachment_info).collect(),
         encrypted,
     }
 }
@@ -227,6 +237,7 @@ pub(crate) fn attachment_info(part: MessagePart<'_>) -> AttachmentInfo {
         },
     );
     AttachmentInfo {
+        part: part.id(),
         filename: part.attachment_name().map(str::to_owned),
         mime_type,
         size: part.decoded_len(),

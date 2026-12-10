@@ -23,16 +23,24 @@ pub fn reply_draft(raw: &[u8], kind: ReplyKind, own_addresses: &[String]) -> Dra
     let Some(message) = parse(raw) else {
         return Draft::default();
     };
-    let original_text = if encrypted::is_encrypted(&message) {
+    let encrypted = encrypted::is_encrypted(&message);
+    let original_text = if encrypted {
         String::new()
     } else {
         body::plain_text(&message)
     };
     let subject = message.subject().unwrap_or_default().trim();
     if kind == ReplyKind::Forward {
+        // The parts of encrypted mail are ciphertext: see [`forward_decrypted`].
+        let attachments = if encrypted {
+            Vec::new()
+        } else {
+            crate::attachments::outgoing(&message)
+        };
         return Draft {
             subject: reply_subject(kind, subject),
             body_markdown: forwarded_body(&message, &original_text),
+            attachments,
             ..Draft::default()
         };
     }
@@ -56,6 +64,23 @@ pub fn reply_draft(raw: &[u8], kind: ReplyKind, own_addresses: &[String]) -> Dra
         body_markdown: quoted_body(&message, &original_text),
         in_reply_to: message_id,
         references,
+        ..Draft::default()
+    }
+}
+
+/// The forward of the encrypted message `raw` whose decrypted content is `content`: the header
+/// block of `raw` above the text of `content`, with the attachments of `content`. It holds
+/// plaintext of encrypted mail, so it must go out encrypted unless the user decides otherwise
+/// (see [`crate::is_encrypted`]). Garbage in gives an empty draft out.
+pub fn forward_decrypted(raw: &[u8], content: &[u8]) -> Draft {
+    let (Some(message), Some(inner)) = (parse(raw), parse(content)) else {
+        return Draft::default();
+    };
+    let subject = message.subject().unwrap_or_default().trim();
+    Draft {
+        subject: reply_subject(ReplyKind::Forward, subject),
+        body_markdown: forwarded_body(&message, &body::plain_text(&inner)),
+        attachments: crate::attachments::outgoing(&inner),
         ..Draft::default()
     }
 }
@@ -307,6 +332,71 @@ mod tests {
         assert_eq!(draft.in_reply_to, None);
         assert!(draft.body_markdown.contains("Subject: Plans\n"));
         assert!(draft.body_markdown.contains("\nFirst line\n"));
+    }
+
+    const WITH_FILES: &[u8] = b"From: Alice <alice@example.org>\r\n\
+        Subject: Plans\r\n\
+        Content-Type: multipart/mixed; boundary=b\r\n\r\n\
+        --b\r\nContent-Type: text/plain\r\n\r\nSee attached\r\n\
+        --b\r\nContent-Type: application/pdf\r\n\
+        Content-Disposition: attachment; filename=plan.pdf\r\n\
+        Content-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQ=\r\n\
+        --b\r\nContent-Type: image/png\r\n\
+        Content-Disposition: attachment; filename=photo.png\r\n\r\nPNG\r\n\
+        --b--\r\n";
+
+    #[test]
+    fn forward_keeps_the_attachments() {
+        let draft = reply_draft(WITH_FILES, ReplyKind::Forward, &own());
+        let files: Vec<(&str, &str, &[u8])> = draft
+            .attachments
+            .iter()
+            .map(|file| {
+                (
+                    file.filename.as_str(),
+                    file.mime_type.as_str(),
+                    file.data.as_slice(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("plan.pdf", "application/pdf", b"%PDF-1.4".as_slice()),
+                ("photo.png", "image/png", b"PNG".as_slice()),
+            ]
+        );
+        assert!(draft.body_markdown.contains("See attached"));
+        // A reply does not send the files back.
+        assert_eq!(
+            reply_draft(WITH_FILES, ReplyKind::Reply, &own()).attachments,
+            []
+        );
+    }
+
+    #[test]
+    fn a_forward_of_encrypted_mail_takes_the_decrypted_content() {
+        let encrypted = b"From: Alice <alice@example.org>\r\n\
+            Subject: Secret\r\n\
+            Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=e\r\n\r\n\
+            --e\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n\
+            --e\r\nContent-Type: application/octet-stream\r\n\r\n\
+            -----BEGIN PGP MESSAGE-----\r\nxyz\r\n-----END PGP MESSAGE-----\r\n--e--\r\n";
+        let plain = reply_draft(encrypted, ReplyKind::Forward, &own());
+        assert_eq!(plain.attachments, []);
+        assert!(!plain.body_markdown.contains("BEGIN PGP"));
+        assert!(crate::is_encrypted(encrypted));
+        assert!(!crate::is_encrypted(WITH_FILES));
+
+        let decrypted = forward_decrypted(encrypted, WITH_FILES);
+        assert_eq!(decrypted.subject, "Fwd: Secret");
+        assert!(
+            decrypted
+                .body_markdown
+                .contains("From: Alice <alice@example.org>")
+        );
+        assert!(decrypted.body_markdown.contains("See attached"));
+        assert_eq!(decrypted.attachments.len(), 2);
     }
 
     #[test]
