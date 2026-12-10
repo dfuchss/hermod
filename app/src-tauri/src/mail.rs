@@ -168,8 +168,8 @@ pub(crate) async fn delete_message<C: Connector>(engine: &Engine<C>, id: i64) ->
         .map_err(|error| error.to_string())
 }
 
-/// The compose window's fields for answering or forwarding the message. An answer to an
-/// encrypted message starts encrypted.
+/// The compose window's fields for answering or forwarding the message. It starts signed and
+/// encrypted as the account does by default, and encrypted in any case if the message was.
 pub(crate) async fn reply_draft<C: Connector>(
     engine: &Engine<C>,
     id: i64,
@@ -181,6 +181,13 @@ pub(crate) async fn reply_draft<C: Connector>(
         .await
         .map_err(|error| error.to_string())?;
     let original = DraftOrigin { message: id, kind };
+    let defaults = engine
+        .default_protection(&account_id(&shown.account)?)
+        .map_err(|error| error.to_string())?;
+    let was_encrypted = matches!(
+        shown.security.encryption,
+        EncryptionSummary::Decrypted | EncryptionSummary::Locked { .. }
+    );
     let draft = engine
         .reply_draft(message, mime_reply_kind(kind))
         .await
@@ -198,11 +205,8 @@ pub(crate) async fn reply_draft<C: Connector>(
         attachments: Vec::new(),
         original: Some(original),
         replaces_failed: None,
-        sign: false,
-        encrypt: matches!(
-            shown.security.encryption,
-            EncryptionSummary::Decrypted | EncryptionSummary::Locked { .. }
-        ),
+        sign: defaults.sign,
+        encrypt: defaults.encrypt || was_encrypted,
     })
 }
 
@@ -598,6 +602,36 @@ mod tests {
             []
         );
         setup.engine.shutdown().await;
+    }
+
+    /// Replies and forwards follow the account's signing and encryption defaults, like new
+    /// messages.
+    #[tokio::test]
+    async fn a_reply_starts_with_the_accounts_protection_defaults() {
+        let directory = TempDir::new().unwrap();
+        let server = FakeServer::new(PLAIN);
+        server.deliver("INBOX", &mail("question"));
+        let mut account = account_config(&new_account()).unwrap();
+        account.openpgp.sign_by_default = true;
+        account.openpgp.encrypt_by_default = true;
+        let engine = Engine::open(
+            directory.path(),
+            vec![account],
+            FakeConnector(server.clone()),
+            EngineSettings::default(),
+        )
+        .unwrap();
+        engine.sync(&account_id("work").unwrap()).await.unwrap();
+        let page = Page {
+            offset: 0,
+            limit: 5,
+        };
+        let id = messages(&engine, "work", "INBOX", page).await.unwrap()[0].id;
+        for kind in [ReplyKind::Reply, ReplyKind::Forward] {
+            let draft = reply_draft(&engine, id, kind).await.unwrap();
+            assert!(draft.sign && draft.encrypt, "{kind:?}");
+        }
+        engine.shutdown().await;
     }
 
     #[tokio::test]

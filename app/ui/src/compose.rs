@@ -43,8 +43,9 @@ fn ComposeForm(draft: ComposeDraft) -> impl IntoView {
         draft.replaces_failed,
     ));
     let protection = Protection::new(draft.sign, draft.encrypt);
-    // New messages follow the account's defaults; replies and edits keep what they have.
-    let fresh = draft.original.is_none() && draft.replaces_failed.is_none();
+    // New messages, replies and forwards follow the account's defaults (on top of what the
+    // draft asks for); the edit of refused mail keeps what it was sent with.
+    let fresh = draft.replaces_failed.is_none();
     Effect::new(move |previous: Option<()>| {
         protection.load_sender(account.get(), fresh && previous.is_none());
     });

@@ -46,6 +46,18 @@ impl<C: Connector> Engine<C> {
         self.crypto.as_ref().ok_or(Error::NoCrypto)
     }
 
+    /// How the account protects new mail unless the user says otherwise (no gpg involved).
+    pub fn default_protection(
+        &self,
+        account: &hermod_core::AccountId,
+    ) -> Result<Protection, Error> {
+        let openpgp = self.account(account)?.openpgp;
+        Ok(Protection {
+            sign: openpgp.sign_by_default,
+            encrypt: openpgp.encrypt_by_default,
+        })
+    }
+
     /// The sender's key and defaults for the compose window; `problem` says why the account
     /// cannot sign or encrypt.
     pub async fn sender_crypto(
