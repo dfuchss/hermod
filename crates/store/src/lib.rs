@@ -8,6 +8,15 @@
 //!
 //! The full-text index sees exactly the body text the caller passes to [`Store::insert_messages`];
 //! the store does not parse MIME. Callers must never pass decrypted plaintext of encrypted mail.
+//!
+//! # Schema changes
+//!
+//! `schema_v1.sql` is the baseline. Once the schema is frozen, it is never edited again: every
+//! change is a new `M::up` step appended in `migrations.rs` (and a fixture of the old version
+//! stays under `tests/fixtures`, so `tests/migrations.rs` proves the steps lead to the fresh
+//! schema). [`Store::open`] compares the schema it finds with the one the migrations build for
+//! the same version and refuses a store that differs ([`Error::SchemaMismatch`]): until the
+//! freeze, an edited baseline means the data directory is recreated (the mail is fetched again).
 
 mod blobs;
 mod calendar;
@@ -52,6 +61,13 @@ pub enum Error {
     /// Another process (a second app window, the CLI) has the store open.
     #[error("the mail store in {0} is in use by another Hermod process; close it first")]
     InUse(PathBuf),
+    /// The store was made by another development version (its schema differs from what this
+    /// version builds); pre-release, it is recreated rather than migrated.
+    #[error(
+        "the mail store in {0} was made by a different development version of Hermod; \
+         delete that directory (the mail is fetched again) and start Hermod again"
+    )]
+    SchemaMismatch(PathBuf),
     #[error("invalid blob hash {0:?}")]
     InvalidBlobHash(String),
     /// The blob is gone or damaged (it is not synced to disk); fetch the message again.
@@ -207,16 +223,23 @@ impl Store {
         let blobs = BlobStore::open(data_dir.join("blobs"))?;
         let mut connection = Connection::open(data_dir.join("index.sqlite"))?;
         connection.busy_timeout(Duration::from_secs(5))?;
+        // Only takes effect before the first table is created (a new store).
+        connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         connection
             .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
-        migrations::migrations().to_latest(&mut connection)?;
+        migrations::migrate(&mut connection, data_dir)?;
         Ok(Self {
             connection,
             blobs,
             _lock: lock,
         })
+    }
+
+    /// A hash of the store's schema and its version (see [`Error::SchemaMismatch`]).
+    pub fn schema_fingerprint(&self) -> Result<String, Error> {
+        migrations::fingerprint(&self.connection)
     }
 
     pub fn upsert_account(&self, account: &AccountId) -> Result<(), Error> {
@@ -247,13 +270,13 @@ impl Store {
     /// The mailboxes of `account`, ordered by name.
     pub fn mailboxes(&self, account: &AccountId) -> Result<Vec<StoredMailbox>, Error> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT mailboxes.id, name, delimiter, special_use, COUNT(messages.id),
-                 COUNT(messages.id) FILTER (WHERE ' ' || messages.flags || ' ' NOT LIKE '% \\Seen %')
-             FROM mailboxes
-             LEFT JOIN messages
-                 ON coalesce(messages.pending_mailbox_id, messages.mailbox_id) = mailboxes.id
-                 AND messages.hidden = 0
-             WHERE account_id = ?1 GROUP BY mailboxes.id ORDER BY name",
+            "SELECT id, name, delimiter, special_use,
+                 (SELECT count(*) FROM messages
+                  WHERE coalesce(pending_mailbox_id, mailbox_id) = mailboxes.id AND hidden = 0),
+                 (SELECT count(*) FROM messages
+                  WHERE coalesce(pending_mailbox_id, mailbox_id) = mailboxes.id
+                      AND seen = 0 AND hidden = 0)
+             FROM mailboxes WHERE account_id = ?1 ORDER BY name",
         )?;
         let mailboxes = statement
             .query_map([account.to_string()], |row| {
@@ -687,16 +710,41 @@ impl Store {
     /// Deletes blobs no message, outgoing mail or draft references any more; returns how many.
     /// Must not run while another store instance on the same directory inserts messages.
     pub fn gc_blobs(&self) -> Result<usize, Error> {
-        let mut statement = self.connection.prepare(
-            "SELECT blob_hash FROM messages UNION SELECT blob_hash FROM outbox
-             UNION SELECT blob_hash FROM drafts",
-        )?;
+        let unreferenced: Vec<String> = self
+            .connection
+            .prepare_cached(
+                "SELECT hash FROM blob_candidates
+                 WHERE NOT EXISTS (SELECT 1 FROM messages WHERE blob_hash = hash)
+                     AND NOT EXISTS (SELECT 1 FROM outbox WHERE blob_hash = hash)
+                     AND NOT EXISTS (SELECT 1 FROM drafts WHERE blob_hash = hash)",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut removed = 0;
+        for hash in &unreferenced {
+            removed += usize::from(self.blobs.remove(hash)?);
+        }
+        self.connection.execute("DELETE FROM blob_candidates", [])?;
+        Ok(removed)
+    }
+
+    /// Deletes every blob nothing references (also those a crash orphaned between their write
+    /// and their row, which [`Self::gc_blobs`] does not see) and returns freed database pages to
+    /// the file system. For startup: it reads the whole blob directory.
+    pub fn sweep_blobs(&self) -> Result<usize, Error> {
+        let mut statement = self.connection.prepare(REFERENCES)?;
         let referenced = statement
             .query_map([], |row| row.get(0))?
             .collect::<Result<HashSet<String>, _>>()?;
-        self.blobs.remove_unreferenced(&referenced)
+        let removed = self.blobs.remove_unreferenced(&referenced)?;
+        self.connection.execute("DELETE FROM blob_candidates", [])?;
+        self.connection.execute_batch("PRAGMA incremental_vacuum")?;
+        Ok(removed)
     }
 }
+
+/// Every referenced blob hash (as the `blob_hash` column).
+const REFERENCES: &str = "SELECT blob_hash FROM messages UNION SELECT blob_hash FROM outbox UNION SELECT blob_hash FROM drafts";
 
 /// Inserts the row and its search entry unless the UID is already stored; returns the row id.
 pub(crate) fn insert_message_row(

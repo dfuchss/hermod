@@ -106,12 +106,13 @@ impl BlobStore {
         Ok(bytes)
     }
 
-    /// Deletes one blob; a missing one is fine.
-    pub(crate) fn remove(&self, hash: &str) -> Result<(), Error> {
+    /// Deletes one blob; a missing one is fine. Returns whether there was one.
+    pub(crate) fn remove(&self, hash: &str) -> Result<bool, Error> {
         let (_, path) = self.locate(hash)?;
         match fs::remove_file(&path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(io_error(&path)(error)),
-            _ => Ok(()),
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(io_error(&path)(error)),
         }
     }
 

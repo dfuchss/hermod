@@ -46,12 +46,23 @@ CREATE TABLE messages (
     -- Moved locally to this mailbox and not yet done on the server: listed there instead of in
     -- mailbox_id, where the server (and so the sync) still has it under uid.
     pending_mailbox_id INTEGER REFERENCES mailboxes (id) ON DELETE SET NULL,
+    -- Derived from flags once per write, for the unread counts and later filters (flags are
+    -- matched like IMAP does: case-insensitively).
+    seen INTEGER GENERATED ALWAYS AS (' ' || flags || ' ' LIKE '% \Seen %') STORED,
+    flagged INTEGER GENERATED ALWAYS AS (' ' || flags || ' ' LIKE '% \Flagged %') STORED,
     UNIQUE (mailbox_id, uid)
 ) STRICT;
 
--- The mailbox a message is listed in: where a pending move puts it, else where it is.
+-- The mailbox a message is listed in: where a pending move puts it, else where it is. Hidden
+-- (locally deleted) messages are never listed or counted.
 CREATE INDEX messages_by_date
-    ON messages (coalesce(pending_mailbox_id, mailbox_id), internal_date DESC, id DESC);
+    ON messages (coalesce(pending_mailbox_id, mailbox_id), internal_date DESC, id DESC)
+    WHERE hidden = 0;
+-- Whether a blob is still used (blob collection, purging local mail).
+CREATE INDEX messages_by_blob ON messages (blob_hash);
+CREATE INDEX messages_unread
+    ON messages (coalesce(pending_mailbox_id, mailbox_id))
+    WHERE seen = 0 AND hidden = 0;
 
 -- Contentless: the store keeps no second copy of the body text, only the index (rowid = messages.id).
 CREATE VIRTUAL TABLE message_search USING fts5 (
@@ -263,3 +274,27 @@ CREATE TABLE occurrences (
 
 CREATE INDEX occurrences_by_event ON occurrences (event_id);
 CREATE INDEX occurrences_by_end ON occurrences (floating, end);
+
+-- Blobs that may have lost their last reference (a deleted message, outbox entry or draft, or
+-- a replaced draft revision): the routine blob collection checks only these. A full sweep at
+-- startup also finds the ones orphaned by a crash between a blob write and its row.
+CREATE TABLE blob_candidates (
+    hash TEXT PRIMARY KEY
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER messages_blob_candidate AFTER DELETE ON messages BEGIN
+    INSERT OR IGNORE INTO blob_candidates (hash) VALUES (old.blob_hash);
+END;
+
+CREATE TRIGGER outbox_blob_candidate AFTER DELETE ON outbox BEGIN
+    INSERT OR IGNORE INTO blob_candidates (hash) VALUES (old.blob_hash);
+END;
+
+CREATE TRIGGER drafts_blob_candidate AFTER DELETE ON drafts BEGIN
+    INSERT OR IGNORE INTO blob_candidates (hash) VALUES (old.blob_hash);
+END;
+
+CREATE TRIGGER drafts_revision_blob_candidate AFTER UPDATE OF blob_hash ON drafts
+WHEN old.blob_hash IS NOT new.blob_hash BEGIN
+    INSERT OR IGNORE INTO blob_candidates (hash) VALUES (old.blob_hash);
+END;

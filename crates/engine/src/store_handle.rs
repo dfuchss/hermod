@@ -23,6 +23,9 @@ impl StoreHandle {
     /// Opens the store and registers the accounts in it.
     pub(crate) fn open(data_dir: &Path, accounts: &[AccountConfig]) -> Result<Self, Error> {
         let store = Store::open(data_dir)?;
+        // The routine collection only checks candidates; this also finds blobs a crash
+        // orphaned between their write and their row.
+        store.sweep_blobs()?;
         for account in accounts {
             register_account(&store, account)?;
         }

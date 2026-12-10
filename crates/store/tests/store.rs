@@ -534,3 +534,53 @@ fn a_second_process_cannot_open_the_store() {
     drop(store);
     assert!(Store::open(data_dir.path()).is_ok());
 }
+
+#[test]
+fn routine_blob_collection_checks_candidates_and_the_sweep_everything() {
+    let (data_dir, mut store, inbox) = open_with_inbox();
+    store
+        .insert_messages(
+            inbox,
+            &[
+                message(1, "kept", b"raw kept", "kept"),
+                message(2, "gone", b"raw gone", "gone"),
+            ],
+        )
+        .unwrap();
+    // A blob a crash left without its row: no deletion made it a candidate.
+    let shard = data_dir.path().join("blobs/00");
+    std::fs::create_dir_all(&shard).unwrap();
+    std::fs::write(shard.join("orphan"), b"orphan").unwrap();
+    assert_eq!(store.remove_messages(inbox, &[Uid(2)]).unwrap(), 1);
+
+    assert_eq!(store.gc_blobs().unwrap(), 1, "the deleted message's blob");
+    assert_eq!(store.gc_blobs().unwrap(), 0, "candidates are checked once");
+    assert_eq!(blob_count(data_dir.path()), 2);
+    assert_eq!(store.sweep_blobs().unwrap(), 1, "the orphan");
+    assert_eq!(blob_count(data_dir.path()), 1);
+    let kept = store.list_messages(inbox, 0, 10).unwrap()[0].id;
+    assert_eq!(store.raw_message(kept).unwrap(), b"raw kept");
+}
+
+#[test]
+fn unread_counts_follow_the_seen_flag() {
+    let (_data_dir, mut store, inbox) = open_with_inbox();
+    store
+        .insert_messages(
+            inbox,
+            &[
+                message(1, "one", b"raw one", "one"),
+                message(2, "two", b"raw two", "two"),
+            ],
+        )
+        .unwrap();
+    let account = AccountId::new("private").unwrap();
+    let counts = |store: &Store| {
+        let mailbox = &store.mailboxes(&account).unwrap()[0];
+        (mailbox.message_count, mailbox.unread_count)
+    };
+    assert_eq!(counts(&store), (2, 2));
+    let seen: Flags = ["\\seen".to_owned()].into_iter().collect();
+    store.update_flags(inbox, Uid(1), &seen).unwrap();
+    assert_eq!(counts(&store), (2, 1), "matched case-insensitively");
+}
