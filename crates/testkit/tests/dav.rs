@@ -3,13 +3,15 @@
 //! (a stale one conflicts), a wrong password, and the engine's contacts sync. Other clients'
 //! changes are made with `curl` in the container.
 //!
-//! TODO(M6): CalDAV sync and PUT scenarios (events, iMIP replies) once the calendar work has
-//! landed; only discovery is covered so far.
+//! CalDAV: discovery, and PUT scenarios: an event with a time zone created, changed and deleted
+//! guarded by the version (a stale one conflicts), and an invitation answered through
+//! `CalendarBackend::respond` (the copy with an override for one occurrence, the REPLY left to
+//! be mailed).
 //!
 //! `scripts/integration.sh dav` (it removes the containers afterwards)
 #![cfg(feature = "it")]
 
-use hermod_core::calendar::CalendarBackend;
+use hermod_core::calendar::{CalendarBackend, InvitationAnswer};
 use hermod_core::collections::{
     BackendError, ChangeSet, Changes, CollectionBackend, ItemVersion, RemoteItem,
 };
@@ -253,12 +255,7 @@ async fn refuses_a_wrong_password(server: &DavServer) {
 }
 
 async fn discovers_the_calendars(server: &DavServer) {
-    let mut backend = CalDavBackend::new(
-        &server.url(),
-        &credentials(&server.password),
-        Transport::PlainLoopback,
-    )
-    .expect("backend");
+    let mut backend = calendar_backend(server);
     let calendars = backend.calendars().await.expect("calendars");
     assert!(
         calendars
@@ -267,6 +264,165 @@ async fn discovers_the_calendars(server: &DavServer) {
         "{} in {calendars:?}",
         server.calendar_path()
     );
+}
+
+fn calendar_backend(server: &DavServer) -> CalDavBackend {
+    CalDavBackend::new(
+        &server.url(),
+        &credentials(&server.password),
+        Transport::PlainLoopback,
+    )
+    .expect("backend")
+}
+
+/// The id of the default calendar, found through discovery from the server root.
+async fn default_calendar(server: &DavServer, backend: &mut CalDavBackend) -> String {
+    let calendars = backend.calendars().await.expect("calendars");
+    calendars
+        .iter()
+        .map(|calendar| calendar.id.clone())
+        .find(|id| id.ends_with(&server.calendar_path()))
+        .unwrap_or_else(|| panic!("{} in {calendars:?}", server.calendar_path()))
+}
+
+const BERLIN: &str = "BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\n\
+    BEGIN:DAYLIGHT\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nTZNAME:CEST\r\n\
+    DTSTART:19700329T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nEND:DAYLIGHT\r\n\
+    BEGIN:STANDARD\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nTZNAME:CET\r\n\
+    DTSTART:19701025T030000\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\n\
+    END:VTIMEZONE\r\n";
+
+/// A weekly event in Berlin time from 10 March 2027 with `extra` properties.
+fn event(uid: &str, summary: &str, sequence: u32, extra: &str) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//hermod-testkit//EN\r\n{BERLIN}\
+         BEGIN:VEVENT\r\nUID:{uid}\r\nSEQUENCE:{sequence}\r\nDTSTAMP:20260101T000000Z\r\n\
+         DTSTART;TZID=Europe/Berlin:20270310T090000\r\n\
+         DTEND;TZID=Europe/Berlin:20270310T100000\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\n\
+         SUMMARY:{summary}\r\n{extra}END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+}
+
+/// Hermod's event edits: created, changed at the current version (a higher SEQUENCE, an
+/// EXDATE), refused at a stale one, deleted.
+async fn puts_events(server: &DavServer, prefix: &str) {
+    let mut backend = calendar_backend(server);
+    let calendar = default_calendar(server, &mut backend).await;
+    let uid = format!("{prefix}-rowing");
+    let created = backend
+        .create(&calendar, &uid, &event(&uid, "Rowing", 0, ""))
+        .await
+        .expect("create");
+    let changed = event(
+        &uid,
+        "Rowing (indoor)",
+        1,
+        "EXDATE;TZID=Europe/Berlin:20270317T090000\r\n",
+    );
+    let updated = backend
+        .update(&calendar, &version_of(&created), &changed)
+        .await
+        .expect("update at the current version");
+    assert_eq!(
+        backend
+            .update(
+                &calendar,
+                &version_of(&created),
+                &event(&uid, "Stale", 1, "")
+            )
+            .await,
+        Err(BackendError::Conflict)
+    );
+    let fetched = backend
+        .fetch(&calendar, std::slice::from_ref(&updated.id))
+        .await
+        .expect("fetch");
+    let text = &fetched[0].data;
+    for kept in [
+        "Rowing (indoor)",
+        "SEQUENCE:1",
+        "EXDATE",
+        "TZID=Europe/Berlin",
+    ] {
+        assert!(text.contains(kept), "{kept} missing: {text}");
+    }
+    backend
+        .delete(&calendar, &version_of(&fetched[0]))
+        .await
+        .expect("delete");
+}
+
+/// An invitation answered for one occurrence through the trait: the copy with the override
+/// is PUT at the stored version, the REPLY comes back to be mailed.
+async fn answers_one_occurrence<B: CalendarBackend>(backend: &mut B, calendar: &str, prefix: &str) {
+    let uid = format!("{prefix}-planning");
+    let people = "ORGANIZER:mailto:olga@example.org\r\n\
+        ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:testuser@example.org\r\n";
+    let stored = backend
+        .create(calendar, &uid, &event(&uid, "Planning", 1, people))
+        .await
+        .expect("the invitation in the calendar");
+    let occurrence = "RECURRENCE-ID;TZID=Europe/Berlin:20270317T090000\r\n\
+        DTSTART;TZID=Europe/Berlin:20270317T090000\r\nDTEND;TZID=Europe/Berlin:20270317T100000\r\n";
+    let copy = event(&uid, "Planning", 1, people).replace(
+        "END:VEVENT\r\nEND:VCALENDAR",
+        &format!(
+            "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nSEQUENCE:1\r\nDTSTAMP:20260101T000000Z\r\n\
+             {occurrence}SUMMARY:Planning\r\nORGANIZER:mailto:olga@example.org\r\n\
+             ATTENDEE;PARTSTAT=DECLINED:mailto:testuser@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR"
+        ),
+    );
+    let reply = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REPLY\r\nEND:VCALENDAR\r\n";
+    let item = version_of(&stored);
+    let responded = backend
+        .respond(&InvitationAnswer {
+            collection: calendar,
+            item: Some(&item),
+            name: &uid,
+            copy: Some(&copy),
+            reply,
+        })
+        .await
+        .expect("respond");
+    assert_eq!(responded.reply_by_mail.as_deref(), Some(reply));
+    let kept = responded.item.expect("the copy is kept");
+    let fetched = backend
+        .fetch(calendar, std::slice::from_ref(&kept.id))
+        .await
+        .expect("fetch");
+    assert!(
+        fetched[0].data.contains("RECURRENCE-ID"),
+        "{}",
+        fetched[0].data
+    );
+    assert!(
+        fetched[0].data.contains("PARTSTAT=DECLINED"),
+        "{}",
+        fetched[0].data
+    );
+    backend
+        .delete(calendar, &version_of(&fetched[0]))
+        .await
+        .expect("delete");
+}
+
+async fn edits_events(server: &DavServer, prefix: &str) {
+    puts_events(server, prefix).await;
+    let mut backend = calendar_backend(server);
+    let calendar = default_calendar(server, &mut backend).await;
+    answers_one_occurrence(&mut backend, &calendar, prefix).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn nextcloud_events_are_put_guarded_by_the_version_and_answered() {
+    edits_events(&*dav::nextcloud().await, "events").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn radicale_events_are_put_guarded_by_the_version_and_answered() {
+    edits_events(&*dav::radicale().await, "events").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
