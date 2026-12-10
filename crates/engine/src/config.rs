@@ -345,9 +345,9 @@ impl Config {
         toml::from_str(&text).map_err(|error| config_error(path, &error))
     }
 
-    /// Writes the file, creating its directory.
-    /// Writes the file atomically: a temporary file next to it, synced, then renamed over it,
-    /// so a crash leaves the old or the new file, never a torn one.
+    /// Writes the file atomically, creating its directory: a temporary file next to it, synced,
+    /// then renamed over it, and the directory synced, so a crash or power loss leaves the old
+    /// or the new file, never a torn or a vanished one.
     pub fn save(&self, path: &Path) -> Result<(), Error> {
         let text = toml::to_string(self).map_err(|error| config_error(path, &error))?;
         let directory = match path.parent() {
@@ -362,6 +362,12 @@ impl Config {
             .map_err(|error| config_error(path, &error))?;
         file.persist(path)
             .map_err(|error| config_error(path, &error.error))?;
+        // The rename is only durable once the directory entry is on disk too. Windows has no
+        // directory handles to sync; NTFS journals the rename itself.
+        #[cfg(unix)]
+        fs::File::open(directory)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| config_error(directory, &error))?;
         Ok(())
     }
 
