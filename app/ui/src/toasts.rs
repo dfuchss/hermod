@@ -1,7 +1,7 @@
 //! The toast stack in the corner of the window: several at once, newest at the bottom.
 //! Confirmations and hints fade out; errors stay until dismissed, and repeats of the same
 //! error merge into one toast with a count. A toast may carry one action: Undo for the hold
-//! window, Retry, or Enter password.
+//! window, Reconnect, or Enter password.
 
 use crate::errors::ErrorKind;
 use crate::state::{NoticeKind, Ui};
@@ -21,8 +21,9 @@ pub(crate) enum ToastAction {
         flag: &'static str,
         set: bool,
     },
-    /// Syncs every account again.
-    RetrySync,
+    /// Connects every account again now, ending the wait between attempts. Not "Retry": what
+    /// failed (opening a message, say) is not repeated, so the button says what it does.
+    Reconnect,
     /// Asks for the account's password again.
     EnterPassword(String),
 }
@@ -31,7 +32,7 @@ impl ToastAction {
     fn label(&self) -> &'static str {
         match self {
             Self::Undo { .. } | Self::UndoSend { .. } | Self::UndoFlag { .. } => "Undo",
-            Self::RetrySync => "Retry",
+            Self::Reconnect => "Reconnect",
             Self::EnterPassword(_) => "Enter password",
         }
     }
@@ -205,6 +206,11 @@ mod tests {
             group: Some(ErrorKind::Other),
             ..NewToast::new(NoticeKind::Error, text)
         }
+    }
+
+    #[test]
+    fn the_offline_button_says_it_reconnects() {
+        assert_eq!(ToastAction::Reconnect.label(), "Reconnect");
     }
 
     #[test]

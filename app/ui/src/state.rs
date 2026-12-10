@@ -255,7 +255,7 @@ impl Ui {
         leptos::logging::warn!("{error}");
         let readable = errors::readable(error);
         let action = match readable.kind {
-            ErrorKind::Offline => Some(ToastAction::RetrySync),
+            ErrorKind::Offline => Some(ToastAction::Reconnect),
             _ => None,
         };
         self.toast(NewToast {

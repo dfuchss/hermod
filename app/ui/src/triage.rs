@@ -395,7 +395,7 @@ pub(crate) fn run_toast_action(ui: Ui, action: ToastAction) {
             }
         }),
         ToastAction::UndoFlag { ids, flag, set } => set_flag(ui, ids, flag, set, false),
-        ToastAction::RetrySync => leptos::task::spawn_local(async move {
+        ToastAction::Reconnect => leptos::task::spawn_local(async move {
             ui.report(api::sync_now().await);
         }),
         ToastAction::EnterPassword(account) => ui.request_password(account),
