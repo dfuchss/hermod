@@ -291,6 +291,12 @@ CREATE TRIGGER messages_blob_candidate AFTER DELETE ON messages BEGIN
     INSERT OR IGNORE INTO blob_candidates (hash) VALUES (old.blob_hash);
 END;
 
+-- A damaged blob replaced by the bytes fetched again (Store::restore_blob).
+CREATE TRIGGER messages_rewrite_blob_candidate AFTER UPDATE OF blob_hash ON messages
+WHEN old.blob_hash IS NOT new.blob_hash BEGIN
+    INSERT OR IGNORE INTO blob_candidates (hash) VALUES (old.blob_hash);
+END;
+
 CREATE TRIGGER outbox_blob_candidate AFTER DELETE ON outbox BEGIN
     INSERT OR IGNORE INTO blob_candidates (hash) VALUES (old.blob_hash);
 END;

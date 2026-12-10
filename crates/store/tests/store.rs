@@ -359,6 +359,13 @@ fn damaged_blob_is_restored_and_located() {
     store.restore_blob(id, raw).unwrap();
     assert_eq!(store.raw_message(id).unwrap(), raw);
     assert_eq!(store.message_summary(id).unwrap().uid, Uid(4));
+
+    // The server sent other bytes this time: the old blob is collected, the new one kept.
+    let refetched: &[u8] = b"Subject: Hello\r\n\r\nHi Bob\r\n";
+    store.restore_blob(id, refetched).unwrap();
+    assert_eq!(store.gc_blobs().unwrap(), 1);
+    assert!(!blob_path.exists());
+    assert_eq!(store.raw_message(id).unwrap(), refetched);
 }
 
 #[test]

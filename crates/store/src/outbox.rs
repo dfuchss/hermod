@@ -151,9 +151,14 @@ fn draft_from_row(row: &Row<'_>) -> rusqlite::Result<StoredDraft> {
 }
 
 impl Store {
-    /// Writes `raw` as a blob that is on disk when this returns.
+    /// Writes `raw` as a blob that is on disk when this returns. Bytes that were a candidate
+    /// for [`Store::gc_blobs`] (an earlier revision of a draft, say) are no longer one, so a
+    /// collection before the rows that name them are committed keeps them.
     pub fn write_durable_blob(&self, raw: &[u8]) -> Result<DurableBlob, Error> {
-        Ok(DurableBlob(self.blobs.write_durable(raw)?))
+        let hash = self.blobs.write_durable(raw)?;
+        self.connection
+            .execute("DELETE FROM blob_candidates WHERE hash = ?1", [&hash])?;
+        Ok(DurableBlob(hash))
     }
 
     /// Runs `task` in one transaction whose commit is synced to disk (`synchronous = FULL`;
@@ -562,6 +567,27 @@ mod tests {
         let taken = store.take_held_outgoing(batch, 999).unwrap().unwrap();
         assert_eq!(taken[0].raw, b"held");
         assert_eq!(store.count_operations(&account).unwrap(), 0);
+    }
+
+    #[test]
+    fn bytes_written_again_survive_a_collection_before_their_row_is_committed() {
+        let (_directory, store, account) = setup();
+        let first = store.write_durable_blob(b"v1").unwrap();
+        let draft = store
+            .durably(|store| store.put_draft(&account, None, &first, "{}"))
+            .unwrap();
+        let second = store.write_durable_blob(b"v2").unwrap();
+        store
+            .durably(|store| store.put_draft(&account, Some(draft.id), &second, "{}"))
+            .unwrap();
+        // Back to the first text: its bytes are a candidate, written again, collected meanwhile.
+        let again = store.write_durable_blob(b"v1").unwrap();
+        assert_eq!(store.gc_blobs().unwrap(), 0);
+        store
+            .durably(|store| store.put_draft(&account, Some(draft.id), &again, "{}"))
+            .unwrap();
+        assert_eq!(store.draft_raw(draft.id).unwrap(), b"v1");
+        assert_eq!(store.gc_blobs().unwrap(), 1, "the second revision's bytes");
     }
 
     #[test]
