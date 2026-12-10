@@ -47,6 +47,8 @@ const MAX_TTL: Duration = Duration::from_hours(6);
 pub struct MailAuthenticator {
     authenticator: mail_auth::MessageAuthenticator,
     cache: DnsCaches,
+    /// The time one check may take ([`CHECK_TIMEOUT`]).
+    check_timeout: Duration,
 }
 
 impl std::fmt::Debug for MailAuthenticator {
@@ -61,7 +63,7 @@ impl MailAuthenticator {
         let (config, mut options) = mail_auth::hickory_resolver::system_conf::read_system_conf()
             .map_err(|error| Error::Authentication(error.to_string()))?;
         options.timeout = QUERY_TIMEOUT;
-        options.attempts = 2;
+        options.attempts = 1;
         Self::with_resolver(config, options)
     }
 
@@ -82,6 +84,7 @@ impl MailAuthenticator {
         Ok(Self {
             authenticator,
             cache: DnsCaches::default(),
+            check_timeout: CHECK_TIMEOUT,
         })
     }
 
@@ -111,29 +114,29 @@ impl MailAuthenticator {
         Ok(self)
     }
 
-    /// Checks the DKIM signatures of `raw` and DMARC for its From domain; an error (why, for
-    /// people) when a temporary failure (timeout, DNS unreachable) left the result open.
+    /// Checks the DKIM signatures of `raw` and DMARC for its From domain, all lookups together
+    /// within [`CHECK_TIMEOUT`]; an error (why, for people) when a temporary failure (timeout, DNS
+    /// unreachable) left the result open.
     async fn check(&self, raw: &[u8]) -> Result<DomainCheck, String> {
+        tokio::time::timeout(self.check_timeout, self.check_now(raw))
+            .await
+            .map_err(|_| "the DNS lookups timed out".to_owned())?
+    }
+
+    async fn check_now(&self, raw: &[u8]) -> Result<DomainCheck, String> {
         let Some(message) = AuthenticatedMessage::parse(raw) else {
             return Ok(DomainCheck::default());
         };
         let parameters = Parameters::new(&message).with_cache(&self.cache);
         // `parse` is strict: a signature with a body length (`l=`), which would let anyone
         // append unsigned text, is an error (neutral) and never counts for DMARC.
-        let dkim = tokio::time::timeout(CHECK_TIMEOUT, self.authenticator.verify_dkim(parameters))
-            .await
-            .map_err(|_| "the DNS lookups timed out".to_owned())?;
+        let dkim = self.authenticator.verify_dkim(parameters).await;
         // A mail client does not know the IP address the mail came from, so SPF stays out:
         // DMARC can only pass through an aligned DKIM signature here.
         let spf = SpfOutput::new(String::new());
         let dmarc_parameters = Parameters::new(DmarcParameters::new(&message, &dkim, "", &spf))
             .with_cache(&self.cache);
-        let dmarc = tokio::time::timeout(
-            CHECK_TIMEOUT,
-            self.authenticator.verify_dmarc(dmarc_parameters),
-        )
-        .await
-        .map_err(|_| "the DNS lookups timed out".to_owned())?;
+        let dmarc = self.authenticator.verify_dmarc(dmarc_parameters).await;
         let from_domain = dmarc.domain().to_ascii_lowercase();
         let check = DomainCheck {
             signatures: dkim
@@ -432,5 +435,49 @@ impl DnsCache for DnsCaches {
 
     fn ptr(&self) -> Option<&Self::Ptr> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mail_auth::hickory_resolver::config::{ConnectionConfig, NameServerConfig};
+
+    /// The DKIM and the DMARC lookups share one time limit: each alone fits into it, both
+    /// together do not.
+    #[tokio::test]
+    async fn the_whole_check_has_one_time_limit() {
+        // A local name server that never answers (no network).
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind");
+        let mut connection = ConnectionConfig::udp();
+        connection.port = silent.local_addr().expect("address").port();
+        let server = NameServerConfig::new(IpAddr::V4(Ipv4Addr::LOCALHOST), true, vec![connection]);
+        let mut options = ResolverOpts::default();
+        options.timeout = Duration::from_millis(300);
+        options.attempts = 1;
+        let mut authenticator = MailAuthenticator::with_resolver(
+            ResolverConfig::from_parts(None, Vec::new(), vec![server]),
+            options,
+        )
+        .expect("authenticator");
+        authenticator.check_timeout = Duration::from_millis(900);
+        let key = mail_auth::crypto::Ed25519Key::generate_pkcs8()
+            .and_then(|pkcs8| mail_auth::crypto::Ed25519Key::from_pkcs8_der(&pkcs8))
+            .expect("key");
+        let message = "From: <a@example.com>\r\nSubject: x\r\n\r\nx\r\n";
+        let signature = mail_auth::dkim::DkimSigner::from_key(key)
+            .domain("example.com")
+            .selector("ed")
+            .headers(["From", "Subject"])
+            .sign(message.as_bytes())
+            .expect("sign");
+        let raw = format!(
+            "{}{message}",
+            mail_auth::headers::HeaderWriter::to_header(&signature)
+        );
+        let started = Instant::now();
+        let result = authenticator.check(raw.as_bytes()).await;
+        assert_eq!(result, Err("the DNS lookups timed out".to_owned()));
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }
