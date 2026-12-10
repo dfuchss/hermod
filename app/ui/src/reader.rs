@@ -6,11 +6,12 @@ use crate::authentication::DomainStatus;
 use crate::dialog::Modal;
 use crate::format;
 use crate::links::{self, Segment};
+use crate::reading::{Attachments, HtmlChoice};
 use crate::security::SecurityStatus;
 use crate::sidebar::{LOGO, mailbox_icon};
 use crate::state::Ui;
 use crate::tree::mailbox_tree;
-use hermod_protocol::{AttachmentSummary, ComposeDraft, DisplayMessage, ReplyKind};
+use hermod_protocol::{ComposeDraft, DisplayMessage, HtmlPreference, ReplyKind};
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
@@ -166,6 +167,7 @@ fn Message(message: DisplayMessage) -> impl IntoView {
         .as_ref()
         .and_then(|signature| signature.sender.clone());
     let address = vouched.or_else(|| format::sender_address(&from));
+    let sender_address = address.clone();
     let avatar_class = format!("avatar tone-{}", format::avatar_tone(&sender));
     let initials = format::initials(&sender);
     view! {
@@ -194,8 +196,12 @@ fn Message(message: DisplayMessage) -> impl IntoView {
                 />
                 <DomainStatus authentication=message.authentication message=message.id />
                 <crate::invitation::InvitationCard message=message.id />
-                <Attachments attachments=message.attachments />
-                <MessageBody text=message.body_text html=message.sanitized_html />
+                <Attachments message=message.id attachments=message.attachments />
+                <MessageBody
+                    text=message.body_text
+                    html=message.sanitized_html
+                    sender=sender_address
+                />
             </article>
         </div>
     }
@@ -349,12 +355,28 @@ fn MoveDialog(open: OpenMessage, move_to: Callback<i64>, cancel: Callback<()>) -
     }
 }
 
-/// The body as text (default) or, if the message has HTML, as sanitised HTML in an iframe
-/// without scripts and with a unique origin (`sandbox` without any allowance).
+/// The body as text or, if the message has HTML, as sanitised HTML in an iframe without
+/// scripts and with a unique origin (`sandbox` without any allowance): text unless the user
+/// chose to see mail from `sender` (its domain, or all mail) as HTML. Its links are routed
+/// through the backend's confirmation, its inline images are part of it, and nothing remote
+/// loads.
 #[component]
-fn MessageBody(text: String, html: Option<String>) -> impl IntoView {
+fn MessageBody(text: String, html: Option<String>, sender: Option<String>) -> impl IntoView {
     let show_html = RwSignal::new(false);
+    let preference = RwSignal::new(HtmlPreference::default());
     let has_html = html.is_some();
+    if has_html {
+        let lookup = sender.clone().unwrap_or_default();
+        leptos::task::spawn_local(async move {
+            // Without the choice, the message stays text.
+            if let Ok(found) = crate::reading::html_preference(&lookup).await {
+                let _ = preference.try_set(found);
+                if found.show_html() {
+                    let _ = show_html.try_set(true);
+                }
+            }
+        });
+    }
     let html = StoredValue::new(html.unwrap_or_default());
     let text = StoredValue::new(text);
     view! {
@@ -380,6 +402,7 @@ fn MessageBody(text: String, html: Option<String>) -> impl IntoView {
                                 "HTML"
                             </button>
                         </div>
+                        <HtmlChoice sender=sender.clone() preference show_html />
                     </div>
                 }
             })}
@@ -462,37 +485,4 @@ fn compose_to(ui: Ui, address: &str) {
             };
         }
     });
-}
-
-#[component]
-fn Attachments(attachments: Vec<AttachmentSummary>) -> impl IntoView {
-    (!attachments.is_empty()).then(|| {
-        view! {
-            <ul class="attachments" aria-label="Attachments">
-                {attachments
-                    .into_iter()
-                    .map(|attachment| {
-                        let name = attachment
-                            .filename
-                            .unwrap_or_else(|| "(unnamed)".to_owned());
-                        let icon = if attachment.mime_type.starts_with("image/") {
-                            icondata::LuImage
-                        } else {
-                            icondata::LuFileText
-                        };
-                        let details = format!("{} · {}", name, attachment.mime_type);
-                        view! {
-                            <li class="attachment-chip" title=details>
-                                <span class="file-icon"><Icon icon /></span>
-                                <span class="file-text">
-                                    <span class="file-name ellipsis">{name}</span>
-                                    <span class="file-size">{format::size(attachment.size)}</span>
-                                </span>
-                            </li>
-                        }
-                    })
-                    .collect_view()}
-            </ul>
-        }
-    })
 }

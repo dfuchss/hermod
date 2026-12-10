@@ -24,6 +24,7 @@ mod outbox;
 mod password_dialog;
 mod protection;
 mod reader;
+mod reading;
 mod recipients;
 mod security;
 mod sidebar;
