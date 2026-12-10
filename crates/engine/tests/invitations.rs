@@ -458,3 +458,46 @@ async fn an_invitation_in_someone_elses_name_is_flagged_and_strangers_cannot_ans
         .await;
     assert_eq!(setup.engine.invitation(plain, 0).await.expect("read"), None);
 }
+
+#[tokio::test]
+async fn line_breaks_in_the_summary_or_the_organizers_name_stay_out_of_the_reply_headers() {
+    let setup = Setup::new().await;
+    let calendar = event(Some("REQUEST"), 0, "olga@example.invalid", "")
+        .replace(
+            "SUMMARY:Planning",
+            "SUMMARY:Planning\\nBcc: eve@example.invalid\\r\\nX-Evil: 1",
+        )
+        .replace(
+            "ORGANIZER;CN=Olga:",
+            "ORGANIZER;CN=\"Olga^nBcc: mallory@example.invalid\":",
+        );
+    let message = setup
+        .receive_imip("olga@example.invalid", "Injection", "REQUEST", &calendar)
+        .await;
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None)
+        .await
+        .expect("accept");
+    setup.engine.sync(&work()).await.expect("send");
+    let sent = setup.mail.sent_mail();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].recipients, ["olga@example.invalid"]);
+    let headers = sent[0]
+        .raw
+        .split("\r\n\r\n")
+        .next()
+        .expect("headers")
+        .to_owned();
+    let names: Vec<&str> = headers
+        .lines()
+        .filter(|line| !line.starts_with([' ', '\t']))
+        .filter_map(|line| line.split_once(':').map(|(name, _)| name))
+        .collect();
+    assert!(
+        !names
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("bcc") || name.eq_ignore_ascii_case("x-evil")),
+        "{headers}"
+    );
+}
