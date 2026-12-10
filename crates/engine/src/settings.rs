@@ -178,6 +178,7 @@ impl<C: Connector> Engine<C> {
     }
 
     /// Replaces the account's identities. Each needs an address; at most one is the default.
+    /// Hand-edited entries that are not used (unfit for a header) stay in the file.
     pub async fn set_identities(
         &self,
         account: &AccountId,
@@ -188,8 +189,9 @@ impl<C: Connector> Engine<C> {
         let old = {
             let mut user = self.user_settings();
             let old = user.clone();
-            user.identities
-                .retain(|identity| &identity.account != account);
+            user.identities.retain(|identity| {
+                &identity.account != account || check_header_fields(identity).is_err()
+            });
             user.identities.extend(entries);
             old
         };

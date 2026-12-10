@@ -236,6 +236,33 @@ async fn a_hand_edited_identity_with_a_control_character_is_kept_but_not_used() 
 }
 
 #[tokio::test]
+async fn saving_the_identities_keeps_a_hand_edited_one_that_is_not_used() {
+    let directory = TempDir::new().expect("temp dir");
+    let engine = Engine::open(
+        directory.path(),
+        vec![account()],
+        FakeConnector(FakeServer::new(CONDSTORE_MOVE_UIDPLUS)),
+        EngineSettings::default(),
+    )
+    .expect("open engine")
+    .with_identities(vec![identity("sales@example.org", "Sales\tTeam", "S", false)]);
+    let mut usable = engine.identities(&account_id()).expect("identities");
+    usable[0].signature = Some("Me".to_owned());
+    engine
+        .set_identities(&account_id(), usable)
+        .await
+        .expect("saved");
+    let emails: Vec<String> = engine
+        .config()
+        .identities
+        .into_iter()
+        .map(|identity| identity.email)
+        .collect();
+    assert_eq!(emails, ["sales@example.org", "me@example.org"]);
+    engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_saved_draft_keeps_the_identity_it_is_from() {
     let setup = Setup::new().await;
     let draft = hermod_mime::Draft {
