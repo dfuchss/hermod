@@ -1,0 +1,645 @@
+//! The contacts view in place of the message list and the reader: every contact of the DAV
+//! accounts with a prefix search, the selected contact's card, and the editor. Changes are
+//! saved here at once and on the server when it is reachable. Keyboard: `J`/`K` next and
+//! previous contact, `E` edit, `N` new contact, `/` search, Escape back to the mail.
+
+use crate::conflicts::ConflictBanner;
+use crate::contact_editor::{ContactEditor, Editing};
+use crate::dav_api;
+use crate::dialog::Modal;
+use crate::format;
+use crate::keys;
+use crate::state::{NoticeKind, Ui};
+use hermod_protocol::{ContactCard, ContactDetails, ContactListEntry, LabeledValue};
+use leptos::prelude::*;
+use leptos_icons::Icon;
+
+/// What the contacts view shows: the search, the selected contact and the open editor.
+#[derive(Clone, Copy)]
+pub(crate) struct ContactsView {
+    query: RwSignal<String>,
+    selected: RwSignal<Option<i64>>,
+    pub(crate) editing: RwSignal<Option<Editing>>,
+    deleting: RwSignal<Option<ContactDetails>>,
+    /// The ids in the list's order, for `J` and `K`.
+    order: RwSignal<Vec<i64>>,
+}
+
+impl ContactsView {
+    fn new() -> Self {
+        Self {
+            query: RwSignal::new(String::new()),
+            selected: RwSignal::new(None),
+            editing: RwSignal::new(None),
+            deleting: RwSignal::new(None),
+            order: RwSignal::new(Vec::new()),
+        }
+    }
+
+    /// Selects the contact (e.g. one just saved).
+    pub(crate) fn select(self, id: i64) {
+        self.selected.set(Some(id));
+        scroll_to(id);
+    }
+
+    /// Selects the next (or previous) contact of the list.
+    fn step(self, forward: bool) {
+        let order = self.order.get_untracked();
+        let current = self.selected.get_untracked();
+        let position = current.and_then(|id| order.iter().position(|known| *known == id));
+        let next = match (position, forward) {
+            (None, _) => order.first(),
+            (Some(index), true) => order.get(index + 1).or(order.last()),
+            (Some(index), false) => order.get(index.saturating_sub(1)),
+        };
+        if let Some(id) = next {
+            self.editing.set(None);
+            self.selected.set(Some(*id));
+            scroll_to(*id);
+        }
+    }
+
+    /// Opens the editor for a new contact (prefilled with `card`) in the first writable book.
+    pub(crate) fn create(self, ui: Ui, card: ContactCard) {
+        let book = ui.address_books.with_untracked(|books| {
+            books
+                .iter()
+                .find(|book| !book.read_only)
+                .map(|book| book.id)
+        });
+        match book {
+            Some(book) => self.editing.set(Some(Editing {
+                id: None,
+                book,
+                card,
+            })),
+            None => ui.notify(
+                NoticeKind::Info,
+                "There is no address book you can add to: add a DAV account with contacts first.",
+            ),
+        }
+    }
+
+    /// The view's keys; true if the key was one.
+    fn handle_key(self, ui: Ui, key: &str) -> bool {
+        if self.editing.with_untracked(Option::is_some) {
+            return false;
+        }
+        match key {
+            "Escape" => ui.contacts_open.set(false),
+            "j" | "ArrowDown" => self.step(true),
+            "k" | "ArrowUp" => self.step(false),
+            "e" | "Enter" => return keys::click_shortcut("edit-contact"),
+            "Delete" | "Backspace" => return keys::click_shortcut("delete-contact"),
+            _ => return false,
+        }
+        true
+    }
+}
+
+fn scroll_to(id: i64) {
+    let selector = format!("[data-contact=\"{id}\"]");
+    if let Some(element) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.query_selector(&selector).ok().flatten())
+    {
+        element.scroll_into_view_with_bool(false);
+    }
+}
+
+#[component]
+pub(crate) fn Contacts() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let view = ContactsView::new();
+    provide_context(view);
+    // "Add sender to contacts" opens the editor prefilled.
+    Effect::new(move |_| {
+        if let Some(card) = ui.contact_prefill.get() {
+            ui.contact_prefill.set(None);
+            view.create(ui, card);
+        }
+    });
+    let keys = window_event_listener(leptos::ev::keydown, move |event| {
+        if keys::is_plain_shortcut(&event) && view.handle_key(ui, &event.key()) {
+            event.prevent_default();
+        }
+    });
+    on_cleanup(move || keys.remove());
+    view! {
+        <section class="contacts" aria-label="Contacts">
+            <ContactsToolbar />
+            <ConflictBanner />
+            <div class="contacts-body">
+                <ContactList />
+                <div class="contact-pane">
+                    {move || match view.editing.get() {
+                        Some(editing) => view! { <ContactEditor editing /> }.into_any(),
+                        None => view! { <ContactCardView /> }.into_any(),
+                    }}
+                </div>
+            </div>
+            <ConfirmDeleteContact />
+        </section>
+    }
+}
+
+#[component]
+fn ContactsToolbar() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let view = expect_context::<ContactsView>();
+    let writable = move || {
+        ui.address_books
+            .with(|books| books.iter().any(|book| !book.read_only))
+    };
+    view! {
+        <header class="agenda-toolbar contacts-toolbar">
+            <h1 class="agenda-title">"Contacts"</h1>
+            <label class="contacts-search">
+                <Icon icon=icondata::LuSearch />
+                <input
+                    id="search"
+                    type="search"
+                    placeholder="Search names and addresses"
+                    aria-label="Search contacts"
+                    bind:value=view.query
+                    on:keydown=move |event| {
+                        if event.key() == "Escape" {
+                            view.query.set(String::new());
+                        }
+                    }
+                />
+            </label>
+            <span class="spacer" />
+            <button
+                class="primary"
+                data-shortcut="n"
+                title="New contact (N)"
+                disabled=move || !writable()
+                on:click=move |_| view.create(ui, ContactCard::default())
+            >
+                <Icon icon=icondata::LuUserPlus />
+                "New contact"
+            </button>
+        </header>
+    }
+}
+
+/// The name a list entry shows.
+fn shown_name(entry: &ContactListEntry) -> String {
+    entry
+        .name
+        .clone()
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| entry.email.clone())
+        .unwrap_or_else(|| "(no name)".to_owned())
+}
+
+/// The letter a contact is filed under.
+fn initial(name: &str) -> String {
+    name.chars()
+        .find(|character| character.is_alphanumeric())
+        .map_or_else(|| "#".to_owned(), |letter| letter.to_uppercase().collect())
+}
+
+/// The entries by name, in groups by their first letter.
+fn grouped(mut entries: Vec<ContactListEntry>) -> Vec<(String, Vec<ContactListEntry>)> {
+    entries.sort_by_cached_key(|entry| shown_name(entry).to_lowercase());
+    let mut groups: Vec<(String, Vec<ContactListEntry>)> = Vec::new();
+    for entry in entries {
+        let letter = initial(&shown_name(&entry));
+        match groups.last_mut() {
+            Some((known, members)) if *known == letter => members.push(entry),
+            _ => groups.push((letter, vec![entry])),
+        }
+    }
+    groups
+}
+
+#[component]
+fn ContactList() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let view = expect_context::<ContactsView>();
+    let entries = LocalResource::new(move || {
+        let query = view.query.get();
+        ui.dav_revision.track();
+        async move { dav_api::list_contacts(&query).await }
+    });
+    view! {
+        <nav class="contact-list" aria-label="Contact list">
+            <Transition fallback=|| ()>
+                {move || {
+                    entries.get().map(|loaded| match loaded {
+                        Ok(entries) => {
+                            let groups = grouped(entries);
+                            view.order.set(groups.iter().flat_map(|(_, members)| members.iter().map(|entry| entry.id)).collect());
+                            view! { <ContactGroups groups /> }.into_any()
+                        }
+                        Err(error) => view! { <p class="reader-error">{error}</p> }.into_any(),
+                    })
+                }}
+            </Transition>
+        </nav>
+    }
+}
+
+#[component]
+fn ContactGroups(groups: Vec<(String, Vec<ContactListEntry>)>) -> impl IntoView {
+    let view = expect_context::<ContactsView>();
+    if groups.is_empty() {
+        let text = if view.query.with_untracked(|query| query.trim().is_empty()) {
+            "No contacts yet."
+        } else {
+            "No contact matches."
+        };
+        return view! { <p class="contact-list-empty">{text}</p> }.into_any();
+    }
+    groups
+        .into_iter()
+        .map(|(letter, members)| {
+            view! {
+                <section class="contact-group">
+                    <h2 class="contact-letter">{letter}</h2>
+                    <ul>
+                        {members.into_iter().map(|entry| view! { <ContactRow entry /> }).collect_view()}
+                    </ul>
+                </section>
+            }
+        })
+        .collect_view()
+        .into_any()
+}
+
+#[component]
+fn ContactRow(entry: ContactListEntry) -> impl IntoView {
+    let view = expect_context::<ContactsView>();
+    let id = entry.id;
+    let name = shown_name(&entry);
+    let avatar = format!("avatar small tone-{}", format::avatar_tone(&name));
+    let initials = format::initials(&name);
+    let selected = move || view.selected.get() == Some(id);
+    view! {
+        <li>
+            <button
+                class="contact-row"
+                class:selected=selected
+                aria-current=move || selected().then_some("true")
+                data-contact=id
+                on:click=move |_| {
+                    view.editing.set(None);
+                    view.selected.set(Some(id));
+                }
+            >
+                <span class=avatar aria-hidden="true">{initials}</span>
+                <span class="contact-row-text">
+                    <span class="contact-row-name ellipsis">{name}</span>
+                    {entry.email.map(|email| view! { <span class="contact-row-email ellipsis">{email}</span> })}
+                </span>
+            </button>
+        </li>
+    }
+}
+
+#[component]
+fn ContactCardView() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let view = expect_context::<ContactsView>();
+    let details = LocalResource::new(move || {
+        let selected = view.selected.get();
+        ui.dav_revision.track();
+        async move {
+            match selected {
+                Some(id) => dav_api::contact_details(id).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    view! {
+        <Transition fallback=|| ()>
+            {move || {
+                details.get().map(|loaded| match loaded {
+                    Ok(Some(details)) => view! { <ContactSheet details /> }.into_any(),
+                    Ok(None) => view! {
+                        <div class="empty-state">
+                            <Icon icon=icondata::LuContact />
+                            <h2>"No contact selected"</h2>
+                            <p>"Pick a contact on the left, or press N to add one."</p>
+                        </div>
+                    }
+                    .into_any(),
+                    Err(error) => view! { <p class="reader-error">{error}</p> }.into_any(),
+                })
+            }}
+        </Transition>
+    }
+}
+
+/// The avatar of a contact: its photo, else its initials.
+fn avatar(name: &str, photo: Option<String>) -> AnyView {
+    if let Some(photo) = photo {
+        view! { <img class="avatar large contact-photo" src=photo alt="" /> }.into_any()
+    } else {
+        let class = format!("avatar large tone-{}", format::avatar_tone(name));
+        view! { <div class=class aria-hidden="true">{format::initials(name)}</div> }.into_any()
+    }
+}
+
+#[component]
+fn ContactSheet(details: ContactDetails) -> impl IntoView {
+    let view = expect_context::<ContactsView>();
+    let card = details.card.clone();
+    let name = sheet_name(&card);
+    let locked = details.read_only;
+    let edit = {
+        let details = details.clone();
+        move |_| {
+            view.editing.set(Some(Editing {
+                id: Some(details.id),
+                book: details.address_book,
+                card: details.card.clone(),
+            }));
+        }
+    };
+    let delete = {
+        let details = details.clone();
+        move |_| view.deleting.set(Some(details.clone()))
+    };
+    view! {
+        <article class="contact-sheet">
+            <header class="contact-head">
+                {avatar(&name, details.photo.clone())}
+                <div class="contact-title">
+                    <h2>{name.clone()}</h2>
+                    {(!card.organization.is_empty()).then(|| view! { <p class="contact-org">{card.organization.clone()}</p> })}
+                    <p class="contact-book">
+                        <Icon icon=icondata::LuBookUser />
+                        {details.address_book_name.clone()}
+                        {details.pending.then(|| view! { <span class="agenda-tag pending-tag">"Waiting to be saved"</span> })}
+                    </p>
+                </div>
+                <div class="contact-actions">
+                    <button data-shortcut="edit-contact" title="Edit (E)" disabled=locked on:click=edit>
+                        <Icon icon=icondata::LuPencil />"Edit"
+                    </button>
+                    <button class="icon-button danger" aria-label="Delete contact" data-tooltip="Delete (⌫)"
+                        data-shortcut="delete-contact" disabled=locked on:click=delete>
+                        <Icon icon=icondata::LuTrash2 />
+                    </button>
+                </div>
+            </header>
+            {locked.then(|| view! {
+                <div class="banner">
+                    <Icon icon=icondata::LuLock />
+                    <div class="banner-text">
+                        <strong>"Read-only address book"</strong>
+                        <p>"The server lets you read this address book but not change it, so Hermod cannot edit or delete its contacts."</p>
+                    </div>
+                </div>
+            })}
+            <ContactFields card />
+        </article>
+    }
+}
+
+fn sheet_name(card: &ContactCard) -> String {
+    [
+        card.formatted_name.trim().to_owned(),
+        format!("{} {}", card.given_name.trim(), card.family_name.trim())
+            .trim()
+            .to_owned(),
+        card.organization.trim().to_owned(),
+        card.emails
+            .first()
+            .map_or_else(String::new, |email| email.value.clone()),
+    ]
+    .into_iter()
+    .find(|name| !name.is_empty())
+    .unwrap_or_else(|| "(no name)".to_owned())
+}
+
+/// How a label shows (`work` → `Work`); no label shows as `fallback`.
+pub(crate) fn label_text(label: Option<&str>, fallback: &str) -> String {
+    let label = label.unwrap_or(fallback);
+    let mut chars = label.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+fn labeled_rows(
+    values: &[LabeledValue],
+    fallback: &'static str,
+    link: fn(&str) -> String,
+) -> impl IntoView + use<> {
+    values
+        .iter()
+        .map(|value| {
+            let href = link(&value.value);
+            view! {
+                <dt>{label_text(value.label.as_deref(), fallback)}</dt>
+                <dd><a href=href>{value.value.clone()}</a></dd>
+            }
+        })
+        .collect_view()
+}
+
+#[component]
+fn ContactFields(card: ContactCard) -> impl IntoView {
+    let addresses = card.addresses.iter().map(|address| {
+        let lines: Vec<String> = [
+            address.street.clone(),
+            format!("{} {}", address.postal_code, address.locality).trim().to_owned(),
+            address.region.clone(),
+            address.country.clone(),
+        ]
+        .into_iter()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+        view! {
+            <dt>{label_text(address.label.as_deref(), "address")}</dt>
+            <dd class="contact-address">{lines.into_iter().map(|line| view! { <span>{line}</span> }).collect_view()}</dd>
+        }
+    }).collect_view();
+    view! {
+        <dl class="contact-fields">
+            {labeled_rows(&card.emails, "email", |email| format!("mailto:{email}"))}
+            {labeled_rows(&card.phones, "phone", |phone| format!("tel:{}", phone.replace(' ', "")))}
+            {addresses}
+            {card.birthday.clone().map(|birthday| view! { <dt>"Birthday"</dt><dd class="tabular">{birthday_text(&birthday)}</dd> })}
+            {(!card.note.trim().is_empty()).then(|| view! { <dt>"Notes"</dt><dd class="contact-note">{card.note.clone()}</dd> })}
+        </dl>
+    }
+}
+
+/// `1988-06-14` as `14 June 1988`, `--04-12` as `12 April`.
+fn birthday_text(birthday: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let (year, rest) = match birthday.strip_prefix("--") {
+        Some(rest) => (None, rest),
+        None => match birthday.split_once('-') {
+            Some((year, rest)) => (Some(year), rest),
+            None => return birthday.to_owned(),
+        },
+    };
+    let parsed = rest.split_once('-').and_then(|(month, day)| {
+        let month: usize = month.parse().ok()?;
+        let day: u32 = day.parse().ok()?;
+        Some((MONTHS.get(month.checked_sub(1)?)?, day))
+    });
+    match (parsed, year) {
+        (Some((month, day)), Some(year)) => format!("{day} {month} {year}"),
+        (Some((month, day)), None) => format!("{day} {month}"),
+        (None, _) => birthday.to_owned(),
+    }
+}
+
+#[component]
+fn ConfirmDeleteContact() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let view = expect_context::<ContactsView>();
+    let close = move || view.deleting.set(None);
+    let name = move || {
+        view.deleting
+            .with(|details| details.as_ref().map(|details| sheet_name(&details.card)))
+            .unwrap_or_default()
+    };
+    let confirm = move |_| {
+        let Some(details) = view.deleting.get_untracked() else {
+            return;
+        };
+        view.deleting.set(None);
+        leptos::task::spawn_local(async move {
+            if ui
+                .report(dav_api::delete_contact(details.id).await)
+                .is_some()
+            {
+                view.selected.set(None);
+                ui.notify(
+                    NoticeKind::Success,
+                    format!("{} deleted", sheet_name(&details.card)),
+                );
+                ui.dav_revision.update(|revision| *revision += 1);
+            }
+        });
+    };
+    view! {
+        <Modal open=Signal::derive(move || view.deleting.with(Option::is_some)) on_close=close>
+            <div class="dialog-body">
+                <div class="dialog-header">
+                    <div class="dialog-icon danger-icon"><Icon icon=icondata::LuTrash2 /></div>
+                    <div>
+                        <h3>"Delete " {name} "?"</h3>
+                        <p>"The contact is deleted here and on the server."</p>
+                    </div>
+                </div>
+                <div class="dialog-actions">
+                    <button type="button" on:click=move |_| close()>"Cancel"</button>
+                    <button type="button" class="danger-button" autofocus on:click=confirm>"Delete"</button>
+                </div>
+            </div>
+        </Modal>
+    }
+}
+
+/// "Add to contacts" next to the sender in the reader; nothing if the sender is a contact
+/// already or no address book can take one.
+#[component]
+pub(crate) fn AddSenderButton(name: String, address: Option<String>) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let lookup = address.clone();
+    let known = LocalResource::new(move || {
+        let address = lookup.clone();
+        ui.dav_revision.track();
+        async move {
+            let Some(address) = address else {
+                return true;
+            };
+            dav_api::list_contacts(&address)
+                .await
+                .map_or(true, |found| {
+                    found.iter().any(|entry| {
+                        entry
+                            .email
+                            .as_deref()
+                            .is_some_and(|email| email.eq_ignore_ascii_case(&address))
+                    })
+                })
+        }
+    });
+    let writable = move || {
+        ui.address_books
+            .with(|books| books.iter().any(|book| !book.read_only))
+    };
+    let add = move |_| {
+        let card = ContactCard {
+            formatted_name: if Some(&name) == address.as_ref() {
+                String::new()
+            } else {
+                name.clone()
+            },
+            emails: address
+                .iter()
+                .map(|email| LabeledValue {
+                    label: None,
+                    value: email.clone(),
+                })
+                .collect(),
+            ..ContactCard::default()
+        };
+        ui.message.set(None);
+        ui.calendar_open.set(false);
+        ui.contact_prefill.set(Some(card));
+        ui.contacts_open.set(true);
+    };
+    view! {
+        <Show when=move || writable() && known.get() == Some(false)>
+            <button class="icon-button add-sender" aria-label="Add sender to contacts"
+                data-tooltip="Add to contacts" on:click=add.clone()>
+                <Icon icon=icondata::LuUserPlus />
+            </button>
+        </Show>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contacts_are_filed_by_their_first_letter() {
+        let entry = |id, name: &str| ContactListEntry {
+            id,
+            address_book: 1,
+            name: Some(name.to_owned()),
+            email: None,
+        };
+        let groups = grouped(vec![
+            entry(1, "bob"),
+            entry(2, "Ada"),
+            entry(3, "Élodie"),
+            entry(4, "anna"),
+        ]);
+        let letters: Vec<&str> = groups.iter().map(|(letter, _)| letter.as_str()).collect();
+        assert_eq!(letters, ["A", "B", "É"]);
+        assert_eq!(groups[0].1.len(), 2);
+    }
+
+    #[test]
+    fn birthdays_read_with_and_without_a_year() {
+        assert_eq!(birthday_text("1988-06-14"), "14 June 1988");
+        assert_eq!(birthday_text("--04-12"), "12 April");
+        assert_eq!(birthday_text("sometime"), "sometime");
+    }
+}

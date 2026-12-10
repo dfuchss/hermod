@@ -139,7 +139,7 @@ const WRITING: [Shortcut; 4] = [
     },
 ];
 
-const GENERAL: [Shortcut; 3] = [
+const GENERAL: [Shortcut; 5] = [
     Shortcut {
         keys: &["/"],
         shown: &["/"],
@@ -151,6 +151,18 @@ const GENERAL: [Shortcut; 3] = [
         shown: &["A"],
         description: "Calendar",
         command: Command::Press("a"),
+    },
+    Shortcut {
+        keys: &["p"],
+        shown: &["P"],
+        description: "Contacts",
+        command: Command::Press("p"),
+    },
+    Shortcut {
+        keys: &["n"],
+        shown: &["N"],
+        description: "New event or contact (in Calendar or Contacts)",
+        command: Command::Press("n"),
     },
     Shortcut {
         keys: &["?"],

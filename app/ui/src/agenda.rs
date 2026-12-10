@@ -1,16 +1,20 @@
 //! The agenda in place of the message list and the reader: the coming two weeks by day, or a
-//! week as a time grid, in the calendars' colours. Keyboard: `J`/`→` next, `K`/`←` previous,
-//! `T` today, `W` week, `L` list, Escape back to the mail (while the agenda is open).
+//! week as a time grid, in the calendars' colours. A click on an event opens it in the editor,
+//! a click into the week grid creates one there. Keyboard: `J`/`→` next, `K`/`←` previous,
+//! `T` today, `W` week, `L` list, `N` new event, Enter opens the focused event, Escape back to
+//! the mail (while the agenda is open).
 
 use crate::api;
 use crate::calendar_time::{
     DAY, Placed, by_day, day_label, lanes, local_day, query_for, range_label, safe_color,
     time_label, week_start,
 };
+use crate::conflicts::ConflictBanner;
+use crate::event_editor::{EventEditor, EventEditorDialog, Target};
 use crate::format;
 use crate::keys;
 use crate::state::Ui;
-use hermod_protocol::{AgendaItem, EventStatus};
+use hermod_protocol::{AgendaItem, EventStatus, OccurrenceRef};
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
@@ -73,9 +77,38 @@ impl View {
     }
 }
 
+/// Opens the occurrence in the event editor.
+fn open_item(item: &AgendaItem) {
+    let editor = expect_context::<EventEditor>();
+    editor.target.set(Some(Target::Existing {
+        event: item.event,
+        occurrence: OccurrenceRef {
+            start: item.start,
+            floating: item.floating,
+        },
+    }));
+}
+
+/// A new event at `minute` of the local `day` (an hour long), or the next full hour today.
+fn create_at(ui: Ui, day: i64, minute: Option<i64>) {
+    let editor = expect_context::<EventEditor>();
+    let start = if let Some(minute) = minute {
+        day * DAY + minute * 60
+    } else {
+        let now = format::now_seconds();
+        let local = now + i64::from(offset(now));
+        (local / 3_600 + 1) * 3_600
+    };
+    let pattern = "%Y-%m-%dT%H:%M";
+    let start_text = crate::calendar_time::format_local(start, pattern);
+    let end_text = crate::calendar_time::format_local(start + 3_600, pattern);
+    editor.create(ui, &start_text, &end_text);
+}
+
 #[component]
 pub(crate) fn Agenda() -> impl IntoView {
     let ui = expect_context::<Ui>();
+    provide_context(EventEditor::new());
     let view = View {
         mode: RwSignal::new(Mode::List),
         anchor: RwSignal::new(today()),
@@ -94,6 +127,7 @@ pub(crate) fn Agenda() -> impl IntoView {
     view! {
         <section class="agenda" aria-label="Calendar">
             <AgendaToolbar view />
+            <ConflictBanner />
             <Transition fallback=|| view! { <div class="agenda-body" /> }>
                 {move || {
                     items
@@ -114,6 +148,7 @@ pub(crate) fn Agenda() -> impl IntoView {
                         })
                 }}
             </Transition>
+            <EventEditorDialog />
         </section>
     }
 }
@@ -171,6 +206,16 @@ fn AgendaToolbar(view: View) -> impl IntoView {
                 {mode_button(Mode::List, "List", "l")}
                 {mode_button(Mode::Week, "Week", "w")}
             </div>
+            <button
+                class="primary"
+                data-shortcut="n"
+                title="New event (N)"
+                disabled=move || ui.calendars.with(|calendars| calendars.iter().all(|calendar| calendar.read_only))
+                on:click=move |_| create_at(ui, today(), None)
+            >
+                <Icon icon=icondata::LuPlus />
+                "New event"
+            </button>
         </header>
     }
 }
@@ -254,8 +299,12 @@ fn AgendaRow(placed: Placed, day: i64) -> impl IntoView {
     let time = time_label(&placed, day);
     let item = placed.item;
     let style = color_style(&item);
+    let opened = item.clone();
+    let pressed = item.clone();
     view! {
-        <li class=class style=style title=title tabindex="0">
+        <li class=class style=style title=title tabindex="0" role="button"
+            on:click=move |_| open_item(&opened)
+            on:keydown=move |event| if event.key() == "Enter" { open_item(&pressed) }>
             <span class="agenda-time tabular">{time}</span>
             <span class="calendar-bar" aria-hidden="true" />
             <span class="agenda-text">
@@ -346,6 +395,12 @@ fn WeekGrid(placed: Vec<Placed>, first: i64) -> impl IntoView {
 
 #[component]
 fn WeekColumn(placed: Vec<Placed>, day: i64, today: i64) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    // A click into the free grid: a new event at that half hour.
+    let quick_create = move |event: leptos::ev::MouseEvent| {
+        let minute = i64::from(event.offset_y()) * 60 / HOUR_HEIGHT;
+        create_at(ui, day, Some((minute / 30 * 30).clamp(0, 23 * 60)));
+    };
     let timed: Vec<Placed> = placed
         .into_iter()
         .filter(|item| item.on(day) && !item.item.all_day && item.end - item.start < DAY)
@@ -358,7 +413,7 @@ fn WeekColumn(placed: Vec<Placed>, day: i64, today: i64) -> impl IntoView {
         format!("top: {}px", minutes * HOUR_HEIGHT / 60)
     });
     view! {
-        <div class="week-column" class:today=day == today>
+        <div class="week-column" class:today=day == today on:click=quick_create title="Click to add an event">
             {now_line.map(|style| view! { <div class="week-now" style=style aria-hidden="true" /> })}
             {timed
                 .into_iter()
@@ -374,8 +429,12 @@ fn WeekColumn(placed: Vec<Placed>, day: i64, today: i64) -> impl IntoView {
                         color_style(&placed.item).map_or_default(|style| format!(" {style}")),
                     );
                     let class = format!("week-event{}", status_class(&placed.item));
+                    let opened = placed.item.clone();
+                    let pressed = placed.item.clone();
                     view! {
-                        <div class=class style=style title=details(&placed, day) tabindex="0">
+                        <div class=class style=style title=details(&placed, day) tabindex="0" role="button"
+                            on:click=move |event| { event.stop_propagation(); open_item(&opened); }
+                            on:keydown=move |event| if event.key() == "Enter" { open_item(&pressed) }>
                             <span class="week-event-title">{placed.item.summary.clone().unwrap_or_else(|| "(no title)".to_owned())}</span>
                             <span class="week-event-time tabular">{time_label(&placed, day)}</span>
                         </div>

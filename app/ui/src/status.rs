@@ -41,6 +41,17 @@ pub(crate) enum AccountStatus {
 /// Status per account, by account id.
 pub(crate) type SyncStatus = BTreeMap<String, AccountStatus>;
 
+/// The tally of the account's running sync (one starts if none is known).
+fn syncing<'status>(status: &'status mut SyncStatus, account: &str) -> Option<&'status mut Tally> {
+    let entry = status
+        .entry(account.to_owned())
+        .or_insert(AccountStatus::Syncing(Tally::default()));
+    match entry {
+        AccountStatus::Syncing(changes) => Some(changes),
+        _ => None,
+    }
+}
+
 /// Updates the status with one engine event.
 pub(crate) fn apply(status: &mut SyncStatus, event: &EngineEvent) {
     match event {
@@ -50,30 +61,21 @@ pub(crate) fn apply(status: &mut SyncStatus, event: &EngineEvent) {
         EngineEvent::MailboxSynced {
             account, counts, ..
         } => {
-            let entry = status
-                .entry(account.clone())
-                .or_insert(AccountStatus::Syncing(Tally::default()));
-            if let AccountStatus::Syncing(changes) = entry {
+            if let Some(changes) = syncing(status, account) {
                 changes.add(*counts);
             }
         }
         EngineEvent::ContactsSynced {
             account, counts, ..
         } => {
-            let entry = status
-                .entry(account.clone())
-                .or_insert(AccountStatus::Syncing(Tally::default()));
-            if let AccountStatus::Syncing(changes) = entry {
+            if let Some(changes) = syncing(status, account) {
                 changes.add_contacts(*counts);
             }
         }
         EngineEvent::CalendarSynced {
             account, counts, ..
         } => {
-            let entry = status
-                .entry(account.clone())
-                .or_insert(AccountStatus::Syncing(Tally::default()));
-            if let AccountStatus::Syncing(changes) = entry {
+            if let Some(changes) = syncing(status, account) {
                 changes.add_events(*counts);
             }
         }

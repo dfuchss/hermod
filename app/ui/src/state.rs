@@ -6,8 +6,9 @@ use crate::selection::Selection;
 use crate::status::{self, SyncStatus};
 use crate::toasts::{NewToast, ToastAction, ToastStack};
 use hermod_protocol::{
-    AccountSummary, CalendarSummary, ComposeDraft, ComposeRequest, ConnectionState, EngineEvent,
-    FailedMail, MailboxSummary, MessageSummary, SearchScope, SearchSort,
+    AccountSummary, AddressBookSummary, CalendarSummary, ComposeDraft, ComposeRequest,
+    ConnectionState, ContactCard, EngineEvent, FailedMail, MailboxSummary, MessageSummary,
+    SearchScope, SearchSort,
 };
 use leptos::prelude::*;
 use std::collections::{BTreeMap, HashMap};
@@ -236,6 +237,15 @@ pub(crate) struct Ui {
     pub calendars: RwSignal<Vec<CalendarSummary>>,
     /// Bumped when a sync or an answer changed a calendar, so the agenda loads again.
     pub calendar_revision: RwSignal<u32>,
+    /// The contacts view is shown instead of the message list and the reader.
+    pub contacts_open: RwSignal<bool>,
+    /// The synced address books of the DAV accounts.
+    pub address_books: RwSignal<Vec<AddressBookSummary>>,
+    /// A new contact to open in the editor (e.g. "Add sender to contacts").
+    pub contact_prefill: RwSignal<Option<ContactCard>>,
+    /// Bumped when contacts or events changed (a sync, saved or refused changes), so the
+    /// contacts view and the list of changes waiting for the user load again.
+    pub dav_revision: RwSignal<u32>,
 }
 
 impl Ui {
@@ -265,6 +275,10 @@ impl Ui {
             calendar_open: RwSignal::new(false),
             calendars: RwSignal::new(Vec::new()),
             calendar_revision: RwSignal::new(0),
+            contacts_open: RwSignal::new(false),
+            address_books: RwSignal::new(Vec::new()),
+            contact_prefill: RwSignal::new(None),
+            dav_revision: RwSignal::new(0),
         }
     }
 
@@ -330,6 +344,7 @@ impl Ui {
 
     pub(crate) fn open_mailbox(self, mailbox: &MailboxSummary) {
         self.calendar_open.set(false);
+        self.contacts_open.set(false);
         self.query.set(String::new());
         self.message.set(None);
         self.selection().set(Selection::default());
@@ -430,12 +445,21 @@ impl Ui {
         }
     }
 
-    /// Loads the calendars and makes the agenda load again.
+    /// Loads the calendars and address books and makes the agenda and contacts load again.
     pub(crate) async fn load_calendars(self) {
         if let Some(calendars) = self.report(api::list_calendars().await) {
             self.calendars.set(calendars);
         }
+        if let Some(accounts) = self.report(crate::dav_api::list_dav_accounts().await) {
+            self.address_books.set(
+                accounts
+                    .into_iter()
+                    .flat_map(|account| account.address_books)
+                    .collect(),
+            );
+        }
         self.calendar_revision.update(|revision| *revision += 1);
+        self.dav_revision.update(|revision| *revision += 1);
     }
 
     /// Loads every account and its mailboxes.
@@ -564,6 +588,28 @@ impl Ui {
         }
     }
 
+    /// Reloads the calendars and contacts after a DAV sync or replay changed them; a change
+    /// the server did not take is reported.
+    fn dav_event(self, event: EngineEvent) {
+        let changed = match event {
+            EngineEvent::CalendarSynced { counts, .. }
+            | EngineEvent::ContactsSynced { counts, .. } => {
+                counts.changed + counts.removed > 0 || counts.reset
+            }
+            EngineEvent::DavConflict { account, title } => {
+                self.failed(format!(
+                    "“{title}” ({account}) was not saved: it changed on the server, or the server \
+                     refused it. Choose which version to keep in Contacts or Calendar."
+                ));
+                true
+            }
+            _ => true,
+        };
+        if changed {
+            leptos::task::spawn_local(self.load_calendars());
+        }
+    }
+
     /// Updates the status line and reloads what a sync changed.
     pub(crate) fn on_engine_event(self, event: EngineEvent) {
         self.sync().update(|sync| status::apply(sync, &event));
@@ -592,10 +638,11 @@ impl Ui {
                 (changed && open).then_some((account, true))
             }
             EngineEvent::SyncFinished { account } => Some((account, false)),
-            EngineEvent::CalendarSynced { counts, .. } => {
-                if counts.changed + counts.removed > 0 || counts.reset {
-                    leptos::task::spawn_local(self.load_calendars());
-                }
+            event @ (EngineEvent::CalendarSynced { .. }
+            | EngineEvent::ContactsSynced { .. }
+            | EngineEvent::DavChangesSaved { .. }
+            | EngineEvent::DavConflict { .. }) => {
+                self.dav_event(event);
                 None
             }
             EngineEvent::ConnectionChanged {

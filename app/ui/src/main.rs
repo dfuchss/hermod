@@ -14,11 +14,17 @@ mod authentication;
 mod calendar_time;
 mod compose;
 mod compose_api;
+mod conflicts;
+mod contact_editor;
+mod contacts;
+mod dav_api;
 mod dav_dialog;
 mod demo;
 mod dialog;
 mod drafts;
 mod errors;
+mod event_editor;
+mod event_fields;
 mod folders;
 mod format;
 mod invitation;
@@ -205,6 +211,7 @@ fn App() -> impl IntoView {
                         <main class="panes">
                             <Sidebar />
                             <Show when=move || !settings.open.get() fallback=|| view! { <settings::SettingsView /> }>
+                            <Show when=move || !ui.contacts_open.get() fallback=|| view! { <contacts::Contacts /> }>
                             <Show
                                 when=move || ui.calendar_open.get()
                                 fallback=|| {
@@ -223,6 +230,7 @@ fn App() -> impl IntoView {
                                 }
                             >
                                 <agenda::Agenda />
+                            </Show>
                             </Show>
                             </Show>
                         </main>

@@ -59,6 +59,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
             <InsecureNotice />
             <div class="mailbox-nav">
                 <CalendarEntry />
+                <ContactsEntry />
                 <For
                     each=move || ui.accounts.get()
                     key=|account| account.id.clone()
@@ -129,11 +130,38 @@ fn CalendarEntry() -> impl IntoView {
                 title="Calendar (A)"
                 on:click=move |_| {
                     ui.message.set(None);
+                    ui.contacts_open.set(false);
                     ui.calendar_open.set(true);
                 }
             >
                 <Icon icon=icondata::LuCalendarDays />
                 <span class="label ellipsis">"Calendar"</span>
+            </button>
+        </Show>
+    }
+}
+
+/// Opens the contacts; there once a DAV account has synced address books.
+#[component]
+fn ContactsEntry() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let active = move || ui.contacts_open.get();
+    view! {
+        <Show when=move || ui.address_books.with(|books| !books.is_empty())>
+            <button
+                class="entry calendar-entry"
+                class:active=active
+                aria-current=move || active().then_some("page")
+                data-shortcut="p"
+                title="Contacts (P)"
+                on:click=move |_| {
+                    ui.message.set(None);
+                    ui.calendar_open.set(false);
+                    ui.contacts_open.set(true);
+                }
+            >
+                <Icon icon=icondata::LuContact />
+                <span class="label ellipsis">"Contacts"</span>
             </button>
         </Show>
     }

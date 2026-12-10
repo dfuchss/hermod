@@ -163,6 +163,8 @@ fn Message(message: DisplayMessage) -> impl IntoView {
         message.sanitized_html.unwrap_or_default(),
         message.remote_images,
     );
+    let add_sender =
+        view! { <crate::contacts::AddSenderButton name=sender.clone() address=address.clone() /> };
     let avatar_class = format!("avatar tone-{}", format::avatar_tone(&sender));
     let initials = format::initials(&sender);
     view! {
@@ -178,6 +180,7 @@ fn Message(message: DisplayMessage) -> impl IntoView {
                         <div class="sender-line">
                             <span class="sender-name ellipsis" title=from.clone()>{sender}</span>
                             {address.map(|address| view! { <span class="sender-address ellipsis">{address}</span> })}
+                            {add_sender}
                             <span class="message-date">{date}</span>
                         </div>
                         {recipients("To", message.to)}

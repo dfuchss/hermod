@@ -1,0 +1,147 @@
+//! Typed wrappers of the contacts and event editing commands.
+
+use crate::tauri::call;
+use hermod_protocol::{
+    ConflictChoice, ContactCard, ContactDetails, ContactListEntry, DavAccountSummary, DavConflict,
+    EventDetails, EventDraft, InvitationResponse, OccurrenceRef,
+};
+use serde::Serialize;
+
+pub(crate) async fn list_dav_accounts() -> Result<Vec<DavAccountSummary>, String> {
+    call("list_dav_accounts", ()).await
+}
+
+#[derive(Serialize)]
+struct ListContactsArguments<'a> {
+    query: Option<&'a str>,
+}
+
+/// Every contact, or those matching `query` (name or address words starting with its words).
+pub(crate) async fn list_contacts(query: &str) -> Result<Vec<ContactListEntry>, String> {
+    let query = Some(query.trim()).filter(|query| !query.is_empty());
+    call("list_contacts", ListContactsArguments { query }).await
+}
+
+#[derive(Serialize)]
+struct IdArgument {
+    id: i64,
+}
+
+pub(crate) async fn contact_details(id: i64) -> Result<ContactDetails, String> {
+    call("contact_details", IdArgument { id }).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateContactArguments<'a> {
+    address_book: i64,
+    card: &'a ContactCard,
+}
+
+pub(crate) async fn create_contact(address_book: i64, card: &ContactCard) -> Result<i64, String> {
+    call(
+        "create_contact",
+        CreateContactArguments { address_book, card },
+    )
+    .await
+}
+
+#[derive(Serialize)]
+struct UpdateContactArguments<'a> {
+    id: i64,
+    card: &'a ContactCard,
+}
+
+pub(crate) async fn update_contact(id: i64, card: &ContactCard) -> Result<(), String> {
+    call("update_contact", UpdateContactArguments { id, card }).await
+}
+
+pub(crate) async fn delete_contact(id: i64) -> Result<(), String> {
+    call("delete_contact", IdArgument { id }).await
+}
+
+#[derive(Serialize)]
+struct EventArguments {
+    event: i64,
+    occurrence: Option<OccurrenceRef>,
+}
+
+pub(crate) async fn event_details(
+    event: i64,
+    occurrence: Option<OccurrenceRef>,
+) -> Result<EventDetails, String> {
+    call("event_details", EventArguments { event, occurrence }).await
+}
+
+#[derive(Serialize)]
+struct DraftArgument<'a> {
+    draft: &'a EventDraft,
+}
+
+pub(crate) async fn create_event(draft: &EventDraft) -> Result<i64, String> {
+    call("create_event", DraftArgument { draft }).await
+}
+
+#[derive(Serialize)]
+struct UpdateEventArguments<'a> {
+    event: i64,
+    occurrence: Option<OccurrenceRef>,
+    draft: &'a EventDraft,
+}
+
+/// Changes the whole event (`occurrence` None) or one occurrence.
+pub(crate) async fn update_event(
+    event: i64,
+    occurrence: Option<OccurrenceRef>,
+    draft: &EventDraft,
+) -> Result<(), String> {
+    let arguments = UpdateEventArguments {
+        event,
+        occurrence,
+        draft,
+    };
+    call("update_event", arguments).await
+}
+
+/// Deletes the whole event (`occurrence` None) or one occurrence.
+pub(crate) async fn delete_event(
+    event: i64,
+    occurrence: Option<OccurrenceRef>,
+) -> Result<(), String> {
+    call("delete_event", EventArguments { event, occurrence }).await
+}
+
+#[derive(Serialize)]
+struct RespondArguments {
+    event: i64,
+    occurrence: Option<OccurrenceRef>,
+    response: InvitationResponse,
+}
+
+/// Answers the invitation for the series (`occurrence` None) or one occurrence.
+pub(crate) async fn respond_to_event(
+    event: i64,
+    occurrence: Option<OccurrenceRef>,
+    response: InvitationResponse,
+) -> Result<(), String> {
+    let arguments = RespondArguments {
+        event,
+        occurrence,
+        response,
+    };
+    call("respond_to_event", arguments).await
+}
+
+pub(crate) async fn dav_conflicts() -> Result<Vec<DavConflict>, String> {
+    call("dav_conflicts", ()).await
+}
+
+#[derive(Serialize)]
+struct ResolveArguments {
+    id: i64,
+    choice: ConflictChoice,
+}
+
+pub(crate) async fn resolve_dav_conflict(id: i64, choice: ConflictChoice) -> Result<(), String> {
+    call("resolve_dav_conflict", ResolveArguments { id, choice }).await
+}

@@ -1,0 +1,133 @@
+//! The changes to contacts and events the server did not take (it changed or deleted the item
+//! meanwhile, or refused the change), each with the user's choice: keep mine (save it over
+//! the server's version) or take theirs (drop the change). Nothing is overwritten silently.
+
+use crate::dav_api;
+use crate::state::{NoticeKind, Ui};
+use hermod_protocol::{ConflictChoice, DavConflict, DavItemKind, DavProblem};
+use leptos::prelude::*;
+use leptos_icons::Icon;
+
+/// The banner above the contacts and the agenda; nothing while no change waits.
+#[component]
+pub(crate) fn ConflictBanner() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let conflicts = LocalResource::new(move || {
+        ui.dav_revision.track();
+        // A failure to list them must not hide the view below.
+        async move { dav_api::dav_conflicts().await.unwrap_or_default() }
+    });
+    view! {
+        <Transition fallback=|| ()>
+            {move || {
+                conflicts.get().filter(|conflicts| !conflicts.is_empty()).map(|conflicts| view! {
+                    <div class="conflicts" role="region" aria-label="Changes not saved">
+                        {conflicts.into_iter().map(|conflict| view! { <ConflictRow conflict /> }).collect_view()}
+                    </div>
+                })
+            }}
+        </Transition>
+    }
+}
+
+/// What happened, in words.
+fn explanation(conflict: &DavConflict) -> String {
+    let what = match conflict.kind {
+        DavItemKind::Contact => "contact",
+        DavItemKind::Event => "event",
+    };
+    match (&conflict.problem, conflict.deletion) {
+        (DavProblem::ChangedThere, true) => {
+            format!("You deleted this {what}, but it was changed on the server meanwhile.")
+        }
+        (DavProblem::ChangedThere, false) => {
+            format!("This {what} was changed on the server after you edited it.")
+        }
+        (DavProblem::DeletedThere, _) => {
+            format!("This {what} was deleted on the server after you edited it.")
+        }
+        (DavProblem::Refused(reason), _) => format!("The server refused the change: {reason}"),
+    }
+}
+
+/// The two choices' labels for the conflict.
+fn choices(conflict: &DavConflict) -> (&'static str, &'static str) {
+    match (&conflict.problem, conflict.deletion) {
+        (DavProblem::Refused(_), _) => ("Try again", "Discard my change"),
+        (DavProblem::DeletedThere, _) => ("Keep mine", "Delete it here too"),
+        (DavProblem::ChangedThere, true) => ("Delete anyway", "Keep theirs"),
+        (DavProblem::ChangedThere, false) => ("Keep mine", "Keep theirs"),
+    }
+}
+
+#[component]
+fn ConflictRow(conflict: DavConflict) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let busy = RwSignal::new(false);
+    let id = conflict.id;
+    let resolve = move |choice: ConflictChoice| {
+        busy.set(true);
+        leptos::task::spawn_local(async move {
+            let result = dav_api::resolve_dav_conflict(id, choice).await;
+            busy.set(false);
+            if ui.report(result).is_some() {
+                let text = match choice {
+                    ConflictChoice::KeepMine => {
+                        "Your version is saved when the server is reachable"
+                    }
+                    ConflictChoice::TakeTheirs => "The server's version is kept",
+                };
+                ui.notify(NoticeKind::Success, text);
+                ui.load_calendars().await;
+            }
+        });
+    };
+    let (mine, theirs) = choices(&conflict);
+    let icon = match conflict.kind {
+        DavItemKind::Contact => icondata::LuContact,
+        DavItemKind::Event => icondata::LuCalendarX,
+    };
+    view! {
+        <div class="banner error conflict">
+            <Icon icon />
+            <div class="banner-text">
+                <strong>{format!("“{}” was not saved", conflict.title)}</strong>
+                <p>{explanation(&conflict)}</p>
+                <div class="banner-actions">
+                    <button class="small" disabled=move || busy.get() on:click=move |_| resolve(ConflictChoice::KeepMine)>{mine}</button>
+                    <button class="small" disabled=move || busy.get() on:click=move |_| resolve(ConflictChoice::TakeTheirs)>{theirs}</button>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conflict(problem: DavProblem, deletion: bool) -> DavConflict {
+        DavConflict {
+            id: 1,
+            account: "cloud".to_owned(),
+            kind: DavItemKind::Contact,
+            item: None,
+            title: "Eve".to_owned(),
+            deletion,
+            problem,
+        }
+    }
+
+    #[test]
+    fn each_conflict_says_what_happened_and_offers_both_versions() {
+        let changed = conflict(DavProblem::ChangedThere, false);
+        assert!(explanation(&changed).contains("changed on the server"));
+        assert_eq!(choices(&changed), ("Keep mine", "Keep theirs"));
+        let refused = conflict(DavProblem::Refused("read-only".to_owned()), false);
+        assert!(explanation(&refused).ends_with("read-only"));
+        assert_eq!(
+            choices(&conflict(DavProblem::ChangedThere, true)).0,
+            "Delete anyway"
+        );
+    }
+}
