@@ -1,0 +1,23 @@
+From: Alice <alice@example.invalid>
+To: owner@example.invalid
+Subject: S/MIME test: openssl-enveloped
+Date: Thu, 10 Dec 2026 12:00:00 +0000
+Message-ID: <openssl-enveloped@example.invalid>
+MIME-Version: 1.0
+Content-Disposition: attachment; filename="smime.p7m"
+Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name="smime.p7m"
+Content-Transfer-Encoding: base64
+
+MIICJwYJKoZIhvcNAQcDoIICGDCCAhQCAQAxggFdMIIBWQIBADBBMDwxFDASBgNV
+BAoMC0hlcm1vZCBUZXN0MSQwIgYDVQQDDBtIZXJtb2QgVGVzdCBJbnRlcm1lZGlh
+dGUgQ0ECAWUwDQYJKoZIhvcNAQEBBQAEggEAIqL1nOGo0oe+lj4KV3ljcUjCHuXe
+ZYSwZGK6Wc+NGXIMNm+Nk0gUgdsNukwfPHym8TTGnQsUFLlqNcA6nuiU57AUHovN
+6uJ4TVBsloAa/YwL/QsFpuULIik4sBf24jeZU/TCOpxJqP35SYP0rC1LddljmH7W
+Qpl8iG2jDQG7+SlCmH970kUPVX6sXXorEkAkgftKG75pb8FxaLvQF1MIqMbjWXbo
+jfoQFsCq0/0T+X7HZmTo04dY4lezmUWZ2ApFBlinPvlOmo48Xm+PaQoaaXObMMfb
+PHJRMtgtQynv65mJVX+WrzyKBcYQp0r0Q2SjyU59k1oZSU6mcfIAZo+PWDCBrQYJ
+KoZIhvcNAQcBMB0GCWCGSAFlAwQBKgQQ+e7vpKlQPD4l05jE2847VYCBgCw16bSu
+qhfUBcC2aGF2wSj9NsgVSm1vLsNEwtg9MNCG8l/rUphgwMF2DrEHwd+f0xeRfn6M
+rmPqczxOjRkX9SLHn1V6oAwW9lrr2vdYDcMqs5AXxM0aoNcQYl01i++fy8ECfEOL
+YC/2t5BxWLwWnbYE2waIURWFA7DcV57uPdOr
+

@@ -39,6 +39,17 @@ fn describe(keys: &[InvalidKey]) -> String {
 pub enum GpgError {
     #[error("GnuPG (gpg) was not found")]
     NotFound,
+    #[error("GnuPG's gpgsm (for S/MIME) was not found")]
+    GpgsmNotFound,
+    #[error("GnuPG {required} or newer is required, found {found}")]
+    TooOld {
+        required: &'static str,
+        found: String,
+    },
+    /// S/MIME (CMS) names every recipient's certificate in the message; Bcc recipients get a
+    /// copy of their own instead.
+    #[error("S/MIME cannot hide recipients")]
+    CannotHideRecipients,
     #[error("could not run gpg: {0}")]
     Launch(String),
     #[error("gpg did not finish in time and was stopped")]

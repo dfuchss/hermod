@@ -72,6 +72,9 @@ pub struct ProcessRunner {
     timeout: Duration,
     /// Whether the program knows `--no-auto-key-import` (gpg 2.2.20 and newer).
     auto_key_import_option: bool,
+    /// Whether the program writes its log to `--log-file` (gpg); gpgsm ignores the option
+    /// outside server mode, so its log lines stay on stderr between the status lines.
+    log_file: bool,
 }
 
 impl ProcessRunner {
@@ -82,7 +85,18 @@ impl ProcessRunner {
             homedir,
             timeout,
             auto_key_import_option: true,
+            log_file: true,
         }
+    }
+
+    /// The same runner for a program that ignores `--log-file` (gpgsm): its log lines are
+    /// read from stderr. They cannot fake a status line: `GnuPG` escapes control characters in
+    /// the names and addresses it logs, and the parser only takes lines that start with the
+    /// status prefix.
+    #[must_use]
+    pub fn without_log_file(mut self) -> Self {
+        self.log_file = false;
+        self
     }
 
     /// Whether `--no-auto-key-import` may be passed; true unless set otherwise.
@@ -113,12 +127,10 @@ impl ProcessRunner {
     /// The same program with another home directory.
     #[must_use]
     pub fn with_homedir(&self, homedir: &Path) -> Self {
-        Self::new(
-            self.program.clone(),
-            Some(homedir.to_path_buf()),
-            self.timeout,
-        )
-        .with_auto_key_import_option(self.auto_key_import_option)
+        Self {
+            homedir: Some(homedir.to_path_buf()),
+            ..self.clone()
+        }
     }
 
     /// Runs the program with `--batch --status-fd 2 --log-file <temp>` and `arguments`, feeding
@@ -174,11 +186,17 @@ impl ProcessRunner {
         let (exit, stdout, status_bytes) = tokio::time::timeout(limit, communicate)
             .await
             .map_err(|_| GpgError::TimedOut)??;
+        let status_text = String::from_utf8_lossy(&status_bytes);
+        let mut log = read_log(&log_file).await;
+        for line in status_text.lines().filter(|line| !is_status_line(line)) {
+            log.push_str(line);
+            log.push('\n');
+        }
         Ok(RunOutput {
             exit_code: exit.code(),
             stdout,
-            status: parse_status(&String::from_utf8_lossy(&status_bytes)),
-            log: read_log(&log_file).await,
+            status: parse_status(&status_text),
+            log,
         })
     }
 
@@ -191,9 +209,11 @@ impl ProcessRunner {
         if let Some(homedir) = &self.homedir {
             command.arg("--homedir").arg(homedir);
         }
+        command.args(["--batch", "--status-fd", "2"]);
+        if self.log_file {
+            command.arg("--log-file").arg(log_file);
+        }
         command
-            .args(["--batch", "--status-fd", "2", "--log-file"])
-            .arg(log_file)
             .args(arguments)
             // English messages, so log texts are predictable.
             .env_remove("LC_ALL")
@@ -257,6 +277,10 @@ impl ProcessRunner {
             .args(["--kill", "all"]);
         let _ = tokio::time::timeout(self.timeout, command.output()).await;
     }
+}
+
+fn is_status_line(line: &str) -> bool {
+    line.starts_with("[GNUPG:] ")
 }
 
 async fn read_capped(reader: impl AsyncRead + Unpin, limit: usize) -> Result<Vec<u8>, GpgError> {

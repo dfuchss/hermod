@@ -69,6 +69,7 @@ mod tests {
                     validity,
                 }],
                 subkeys: Vec::new(),
+                issuer: None,
             },
             armored: b"armored key".to_vec(),
         }

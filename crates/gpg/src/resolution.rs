@@ -133,6 +133,7 @@ mod tests {
                 validity,
             }],
             subkeys: Vec::new(),
+            issuer: None,
         }
     }
 

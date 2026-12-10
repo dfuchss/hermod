@@ -11,7 +11,7 @@ use crate::backend::{
     PassphrasePrompt,
 };
 use crate::discovery::{SystemEnvironment, find_gpg};
-use crate::evaluation::{evaluate_decryption, failure, invalid_recipients, micalg};
+use crate::evaluation::{evaluate_decryption, failure, import_summary, invalid_recipients, micalg};
 use crate::keys::{Fingerprint, Key, email_of_user_id, parse_key_listing};
 use crate::resolution::{RecipientRequest, RecipientResolution, resolve};
 use crate::runner::{ProcessRunner, RunOutput};
@@ -75,11 +75,6 @@ impl GpgBackend {
 
     pub fn runner(&self) -> &ProcessRunner {
         &self.runner
-    }
-
-    /// Public (or, with `secret`, secret) keys of the keyring that have an email user ID.
-    pub async fn list_keys(&self, secret: bool) -> Result<Vec<Key>, GpgError> {
-        list_keys_with(&self.runner, secret, &[]).await
     }
 
     /// The public key, ASCII-armored. With `only_address`, only the user IDs for that address are
@@ -334,7 +329,7 @@ impl CryptoBackend for GpgBackend {
             GpgError::Failed(format!("unsupported hash algorithm {hash_algorithm}"))
         })?;
         Ok(DetachedSignature {
-            armored: output.stdout,
+            signature: output.stdout,
             micalg: micalg.to_owned(),
         })
     }
@@ -465,28 +460,15 @@ impl CryptoBackend for GpgBackend {
             Network::Forbidden,
         )
         .await?;
-        let mut summary = ImportSummary::default();
-        for event in &output.status {
-            match event {
-                StatusEvent::ImportOk { fingerprint } => {
-                    summary.fingerprints.push(fingerprint.clone());
-                }
-                StatusEvent::ImportRes {
-                    considered,
-                    imported,
-                    unchanged,
-                } => {
-                    summary.considered = *considered;
-                    summary.imported = *imported;
-                    summary.unchanged = *unchanged;
-                }
-                _ => {}
-            }
-        }
+        let summary = import_summary(&output);
         if summary.fingerprints.is_empty() && !output.succeeded() {
             return Err(GpgError::Failed(output.diagnostics()));
         }
         Ok(summary)
+    }
+
+    async fn list_keys(&self, secret: bool) -> Result<Vec<Key>, GpgError> {
+        list_keys_with(&self.runner, secret, &[]).await
     }
 }
 

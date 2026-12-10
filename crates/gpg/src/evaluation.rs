@@ -1,7 +1,7 @@
 //! Turning a finished gpg run into a result or an error (the security rules live here).
 
 use crate::GpgError;
-use crate::backend::Decrypted;
+use crate::backend::{Decrypted, ImportSummary};
 use crate::error::InvalidKey;
 use crate::runner::RunOutput;
 use crate::status::StatusEvent;
@@ -179,6 +179,29 @@ fn check_content(
         return Err(GpgError::DecryptionFailed(output.diagnostics()));
     }
     Ok(())
+}
+
+/// What the `IMPORT_OK` and `IMPORT_RES` lines of an import say.
+pub(crate) fn import_summary(output: &RunOutput) -> ImportSummary {
+    let mut summary = ImportSummary::default();
+    for event in &output.status {
+        match event {
+            StatusEvent::ImportOk { fingerprint } => {
+                summary.fingerprints.push(fingerprint.clone());
+            }
+            StatusEvent::ImportRes {
+                considered,
+                imported,
+                unchanged,
+            } => {
+                summary.considered = *considered;
+                summary.imported = *imported;
+                summary.unchanged = *unchanged;
+            }
+            _ => {}
+        }
+    }
+    summary
 }
 
 /// The RFC 3156 `micalg` name for an `OpenPGP` hash algorithm ID.

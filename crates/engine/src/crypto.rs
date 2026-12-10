@@ -245,7 +245,7 @@ impl<C: Connector> Engine<C> {
             let signature = backend
                 .sign_detached(&body, &own_key, PassphrasePrompt::Allow)
                 .await?;
-            body = hermod_mime::signed_body(&body, &signature.armored, &signature.micalg);
+            body = hermod_mime::signed_body(&body, &signature.signature, &signature.micalg);
         }
         let Some(keys) = keys else {
             return Ok(body);

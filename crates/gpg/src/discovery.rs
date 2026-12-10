@@ -22,11 +22,11 @@ impl Platform {
         }
     }
 
-    fn binary_name(self) -> &'static str {
+    fn binary_name(self, program: &str) -> String {
         if self == Self::Windows {
-            "gpg.exe"
+            format!("{program}.exe")
         } else {
-            "gpg"
+            program.to_owned()
         }
     }
 }
@@ -102,8 +102,18 @@ pub fn candidate_paths(
     configured: Option<&Path>,
     environment: &dyn DiscoveryEnvironment,
 ) -> Vec<PathBuf> {
+    program_candidates("gpg", configured, environment)
+}
+
+/// Every place `program` (gpg, gpgsm) is looked for, in order.
+fn program_candidates(
+    program: &str,
+    configured: Option<&Path>,
+    environment: &dyn DiscoveryEnvironment,
+) -> Vec<PathBuf> {
     let platform = environment.platform();
-    let binary = platform.binary_name();
+    let binary = platform.binary_name(program);
+    let binary = binary.as_str();
     let mut candidates: Vec<PathBuf> = configured.map(Path::to_path_buf).into_iter().collect();
     if let Some(path_variable) = environment.path_variable() {
         // Empty and relative entries name the current directory, which an attacker may control.
@@ -145,6 +155,22 @@ pub fn find_gpg(
 ) -> Option<PathBuf> {
     candidate_paths(configured, environment)
         .into_iter()
+        .find(|candidate| environment.is_executable_file(candidate))
+}
+
+/// The first existing gpgsm (S/MIME): the configured path, then the one next to the gpg that
+/// [`find_gpg`] finds (one `GnuPG` installation), then the same places as gpg.
+pub fn find_gpgsm(
+    configured: Option<&Path>,
+    environment: &dyn DiscoveryEnvironment,
+) -> Option<PathBuf> {
+    let beside_gpg = find_gpg(None, environment)
+        .map(|gpg| gpg.with_file_name(environment.platform().binary_name("gpgsm")));
+    configured
+        .map(Path::to_path_buf)
+        .into_iter()
+        .chain(beside_gpg)
+        .chain(program_candidates("gpgsm", None, environment))
         .find(|candidate| environment.is_executable_file(candidate))
 }
 
@@ -268,5 +294,23 @@ mod tests {
             existing: Vec::new(),
         };
         assert_eq!(find_gpg(None, &environment), None);
+    }
+
+    #[test]
+    fn gpgsm_is_taken_from_the_gpg_installation_first() {
+        let environment = mac(vec![
+            "/bin/gpgsm",
+            "/usr/local/MacGPG2/bin/gpg",
+            "/usr/local/MacGPG2/bin/gpgsm",
+        ]);
+        assert_eq!(
+            find_gpgsm(None, &environment),
+            Some(PathBuf::from("/usr/local/MacGPG2/bin/gpgsm"))
+        );
+        assert_eq!(
+            find_gpgsm(Some(Path::new("/bin/gpgsm")), &environment),
+            Some(PathBuf::from("/bin/gpgsm"))
+        );
+        assert_eq!(find_gpgsm(None, &mac(vec!["/usr/bin/gpg"])), None);
     }
 }

@@ -130,6 +130,9 @@ pub struct Key {
     pub expires: Option<i64>,
     pub user_ids: Vec<UserId>,
     pub subkeys: Vec<Subkey>,
+    /// The issuer's distinguished name of an X.509 certificate (S/MIME); `None` for `OpenPGP`.
+    #[serde(default)]
+    pub issuer: Option<String>,
 }
 
 impl Key {
@@ -180,39 +183,49 @@ pub fn email_of_user_id(user_id: &str) -> Option<String> {
 /// Parses a `--with-colons --fixed-list-mode` key listing. Keys without an email user ID are
 /// dropped (Sigil rule: Hermod works with keys only through their email addresses).
 pub fn parse_key_listing(text: &str) -> Vec<Key> {
+    parse_listing(text, ListingFormat::OpenPgp)
+}
+
+/// Parses gpgsm's `--with-colons` certificate listing into [`Key`]s: one per certificate
+/// (`crt`, or `crs` with a secret key), its email addresses as user IDs. Only the `<address>`
+/// entries gpgsm lists for the certificate's email addresses count; a distinguished name is
+/// never read as an address. Certificates without an email address (CAs) are dropped.
+pub fn parse_certificate_listing(text: &str) -> Vec<Key> {
+    parse_listing(text, ListingFormat::X509)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListingFormat {
+    OpenPgp,
+    X509,
+}
+
+fn parse_listing(text: &str, format: ListingFormat) -> Vec<Key> {
     let mut keys: Vec<Key> = Vec::new();
     // Whether the last pub/sub record was a subkey, so fpr/grp records attach to it.
     let mut in_subkey = false;
     for line in text.lines() {
         let fields: Vec<&str> = line.trim_end_matches('\r').split(':').collect();
         let field = |index: usize| field_at(&fields, index);
-        match field(0) {
-            "pub" | "sec" => {
+        match (format, field(0)) {
+            (ListingFormat::OpenPgp, "pub" | "sec") | (ListingFormat::X509, "crt" | "crs") => {
                 keys.push(primary_key(&fields));
                 in_subkey = false;
             }
-            "sub" | "ssb" => {
+            (ListingFormat::OpenPgp, "sub" | "ssb") => {
                 if let Some(key) = keys.last_mut() {
                     key.subkeys.push(subkey(&fields));
                     in_subkey = true;
                 }
             }
-            "fpr" | "grp" => {
+            (_, "fpr" | "grp") => {
                 if let Some(key) = keys.last_mut() {
                     attach_identifier(key, in_subkey, field(0) == "fpr", field(9));
                 }
             }
-            "uid" => {
+            (_, "uid") => {
                 if let Some(key) = keys.last_mut() {
-                    let text = unescape_colon_field(field(9));
-                    if let Some(email) = email_of_user_id(&text) {
-                        let validity = Validity::from_field(field(1));
-                        key.user_ids.push(UserId {
-                            text,
-                            email,
-                            validity,
-                        });
-                    }
+                    add_user_id(key, &fields, format);
                 }
                 in_subkey = false;
             }
@@ -221,6 +234,26 @@ pub fn parse_key_listing(text: &str) -> Vec<Key> {
     }
     keys.retain(|key| !key.user_ids.is_empty());
     keys
+}
+
+fn add_user_id(key: &mut Key, fields: &[&str], format: ListingFormat) {
+    let text = unescape_colon_field(field_at(fields, 9));
+    let email = match format {
+        ListingFormat::OpenPgp => email_of_user_id(&text),
+        ListingFormat::X509 => text
+            .strip_prefix('<')
+            .and_then(|rest| rest.strip_suffix('>'))
+            .filter(|address| !address.contains(['<', '>']))
+            .and_then(email_of_user_id),
+    };
+    if let Some(email) = email {
+        let validity = Validity::from_field(field_at(fields, 1));
+        key.user_ids.push(UserId {
+            text,
+            email,
+            validity,
+        });
+    }
 }
 
 fn field_at<'line>(fields: &[&'line str], index: usize) -> &'line str {
@@ -246,6 +279,8 @@ fn primary_key(fields: &[&str]) -> Key {
         expires: parse_time(field(6)),
         user_ids: Vec::new(),
         subkeys: Vec::new(),
+        // Field 10 is the issuer of a certificate; empty for `OpenPGP` keys.
+        issuer: Some(unescape_colon_field(field(9))).filter(|issuer| !issuer.is_empty()),
     }
 }
 
@@ -276,9 +311,9 @@ fn attach_identifier(key: &mut Key, in_subkey: bool, is_fingerprint: bool, value
     }
 }
 
-/// Seconds since the epoch; empty or 0 means none.
+/// Seconds since the epoch (gpg) or an ISO basic time (gpgsm); empty or 0 means none.
 fn parse_time(field: &str) -> Option<i64> {
-    field.parse().ok().filter(|seconds| *seconds != 0)
+    crate::status::parse_time(field).filter(|seconds| *seconds != 0)
 }
 
 /// Undoes the `\xHH` escaping of colon listings.
@@ -348,6 +383,46 @@ uid:f::::1796777143::CE9C::Bob only a name::::::::::0:
         assert!(alice.best_user_id_for("alice@example.ORG").is_some());
     }
 
+    const CERTIFICATES: &str = "\
+crt:f:2048:1:BEA4E680857B4739:20260101T000000:20560101T000000:66::CN=Hermod Test Intermediate CA,O=Hermod Test::esES:::::::
+fpr:::::::::D785A60AE6EF87AB8CAEB80BBEA4E680857B4739:::5B65F734F43B9BE0B3B7D2C81004432E6A588F1C:
+fp2:::::::::04FA1D86E399C3A3F0EEEB1B305D70C88C193C8E65E720372C330D3FBDB0E940::::
+grp:::::::::C147C0EC810AB0BD10E38DDB3347FC766C4456EA:
+uid:f::::::::CN=alice@example.invalid,O=Hermod Test:::
+uid:f::::::::<alice@example.invalid>::
+crs:n:2048:1:1004432E6A588F1C:20260101T000000:20560101T000000:02::CN=Hermod Test Root CA::cC:::::::
+fpr:::::::::5B65F734F43B9BE0B3B7D2C81004432E6A588F1C:::17AFE1B63689AA5B88B2A953503C60ED77696981:
+uid:n::::::::CN=Hermod Test Intermediate CA,O=Hermod Test:::
+";
+
+    #[test]
+    fn parses_certificates_with_their_email_addresses_only() {
+        let certificates = parse_certificate_listing(CERTIFICATES);
+        assert_eq!(
+            certificates.len(),
+            1,
+            "the CA without an address is dropped"
+        );
+        let alice = &certificates[0];
+        assert_eq!(
+            alice.fingerprint,
+            "D785A60AE6EF87AB8CAEB80BBEA4E680857B4739"
+        );
+        assert_eq!(alice.validity, Validity::Full);
+        assert!(alice.can_encrypt && alice.can_sign && !alice.is_secret);
+        assert_eq!(alice.created, Some(1_767_225_600));
+        assert_eq!(alice.expires, Some(2_713_910_400));
+        assert_eq!(
+            alice.issuer.as_deref(),
+            Some("CN=Hermod Test Intermediate CA,O=Hermod Test")
+        );
+        // The distinguished name is not an address, even with an @ in it.
+        assert_eq!(alice.user_ids.len(), 1);
+        assert_eq!(alice.user_ids[0].email, "alice@example.invalid");
+        assert_eq!(parse_key_listing(CERTIFICATES), Vec::new());
+        assert_eq!(parse_certificate_listing(LISTING), Vec::new());
+    }
+
     #[test]
     fn extracts_email_addresses_from_user_ids() {
         assert_eq!(email_of_user_id("A <a@b.org>").as_deref(), Some("a@b.org"));
@@ -401,6 +476,7 @@ uid:f::::2::02::Bob <bob@example.org>::::::::::0:
         #[test]
         fn never_panics_on_arbitrary_listings(text in "(?s).*") {
             let _ = parse_key_listing(&text);
+            let _ = parse_certificate_listing(&text);
             let _ = unescape_colon_field(&text);
         }
 

@@ -1,0 +1,87 @@
+//! The minimum `GnuPG` version Hermod works with: 2.4 (current Debian stable). Older versions
+//! are refused with a clear error instead of being worked around option by option.
+
+use std::path::Path;
+
+use crate::GpgError;
+
+/// The oldest `GnuPG` Hermod accepts, as (major, minor).
+const MINIMUM: (u32, u32) = (2, 4);
+const MINIMUM_TEXT: &str = "2.4";
+
+/// Asks `program` (gpg, gpgsm) for its version once and refuses anything older than 2.4 (or
+/// an answer without a version).
+pub(crate) fn require_supported_version(program: &Path) -> Result<(), GpgError> {
+    let output = std::process::Command::new(program)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map_err(|error| GpgError::Launch(format!("{}: {error}", program.display())))?;
+    check_version(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn check_version(output: &str) -> Result<(), GpgError> {
+    let first_line = output.lines().next().unwrap_or_default();
+    match parse_version(first_line) {
+        Some(version) if (version.0, version.1) >= MINIMUM => Ok(()),
+        found => Err(GpgError::TooOld {
+            required: MINIMUM_TEXT,
+            found: found.map_or_else(
+                || format!("an unknown version ({})", first_line.trim()),
+                |(major, minor, patch)| format!("{major}.{minor}.{patch}"),
+            ),
+        }),
+    }
+}
+
+/// The version in the first line of `--version` output (`gpg (GnuPG) 2.4.5-beta1`): the last
+/// word that starts with a number, as (major, minor, patch). A missing patch counts as 0.
+fn parse_version(line: &str) -> Option<(u32, u32, u32)> {
+    let word = line
+        .split_whitespace()
+        .rev()
+        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))?;
+    let mut numbers = word.split('.').map(|part| {
+        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u32>().ok()
+    });
+    let major = numbers.next()??;
+    let minor = numbers.next().flatten().unwrap_or(0);
+    let patch = numbers.next().flatten().unwrap_or(0);
+    Some((major, minor, patch))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_versions() {
+        assert_eq!(parse_version("gpg (GnuPG) 2.2.19"), Some((2, 2, 19)));
+        assert_eq!(
+            parse_version("gpg (GnuPG/MacGPG2) 2.2.34"),
+            Some((2, 2, 34))
+        );
+        assert_eq!(parse_version("gpg (GnuPG) 2.4.5-beta1"), Some((2, 4, 5)));
+        assert_eq!(parse_version("gpgsm (GnuPG) 2.5"), Some((2, 5, 0)));
+        assert_eq!(parse_version(""), None);
+        assert_eq!(parse_version("no version here"), None);
+    }
+
+    #[test]
+    fn requires_gnupg_2_4() {
+        assert!(check_version("gpgsm (GnuPG) 2.5.24\nlibgcrypt 1.12.5").is_ok());
+        assert!(check_version("gpg (GnuPG) 2.4.0").is_ok());
+        assert!(check_version("gpg (GnuPG) 3.0.0").is_ok());
+        let old = check_version("gpg (GnuPG) 2.2.40").unwrap_err();
+        assert_eq!(
+            old.to_string(),
+            "GnuPG 2.4 or newer is required, found 2.2.40"
+        );
+        assert!(matches!(
+            check_version("something else"),
+            Err(GpgError::TooOld { .. })
+        ));
+    }
+}

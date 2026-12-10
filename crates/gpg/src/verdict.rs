@@ -43,8 +43,20 @@ pub struct SignatureVerdict {
     pub user_id: Option<String>,
     /// All email user IDs of the signer's key in the keyring, to match against From.
     pub signer_user_ids: Vec<UserId>,
-    /// How far gpg trusts the signer's key (`None` for bad or uncheckable signatures).
+    /// How far gpg trusts the signer's key (`None` for bad or uncheckable signatures); for
+    /// S/MIME whether the certificate chain is valid.
     pub trust: Option<TrustLevel>,
+    /// Why gpgsm does not trust the certificate chain (a gpg-error code, see
+    /// [`StatusEvent::Trust`]).
+    #[serde(default)]
+    pub trust_error: Option<u32>,
+    /// The issuer of the signer's certificate (S/MIME).
+    #[serde(default)]
+    pub issuer: Option<String>,
+    /// gpgsm checked the certificate for revocation (CRL) and found it valid; always false
+    /// for `OpenPGP` and with revocation checks off.
+    #[serde(default)]
+    pub revocation_checked: bool,
     /// Signature creation time, seconds since the epoch.
     pub created: Option<i64>,
     /// The `ERRSIG` return code, for [`SignatureStatus::Error`] and [`SignatureStatus::UnknownKey`].
@@ -61,6 +73,9 @@ impl SignatureVerdict {
             user_id: None,
             signer_user_ids: Vec::new(),
             trust: None,
+            trust_error: None,
+            issuer: None,
+            revocation_checked: false,
             created: None,
             error_code: None,
         }
@@ -133,7 +148,10 @@ fn add_details(verdict: &mut SignatureVerdict, event: &StatusEvent) {
             verdict.primary_fingerprint.clone_from(primary_fingerprint);
             verdict.created = *timestamp;
         }
-        StatusEvent::Trust(level) => verdict.trust = Some(*level),
+        StatusEvent::Trust { level, error } => {
+            verdict.trust = Some(*level);
+            verdict.trust_error = Some(*error).filter(|code| *code != 0);
+        }
         _ => {}
     }
 }

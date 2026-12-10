@@ -142,7 +142,7 @@ async fn status_lines_arrive_on_stderr_while_the_log_goes_to_the_log_file() {
         .await
         .unwrap();
     let signature_path = home.path().join("message.sig");
-    std::fs::write(&signature_path, &signature.armored).unwrap();
+    std::fs::write(&signature_path, &signature.signature).unwrap();
     let output = home
         .runner()
         .run(
@@ -178,7 +178,7 @@ async fn sign_and_verify_detached_good_and_tampered() {
     );
 
     let verdicts = backend
-        .verify_detached(MESSAGE, &signature.armored)
+        .verify_detached(MESSAGE, &signature.signature)
         .await
         .unwrap();
     assert_eq!(verdicts.len(), 1);
@@ -194,7 +194,7 @@ async fn sign_and_verify_detached_good_and_tampered() {
     );
 
     let tampered = backend
-        .verify_detached(b"Hello Bob,\r\nthis is forged.\r\n", &signature.armored)
+        .verify_detached(b"Hello Bob,\r\nthis is forged.\r\n", &signature.signature)
         .await
         .unwrap();
     assert_eq!(tampered[0].status, SignatureStatus::Bad);
@@ -257,7 +257,7 @@ async fn an_unknown_signer_is_reported_as_unknown_key() {
         .unwrap();
     let verdicts = other_home
         .backend()
-        .verify_detached(MESSAGE, &signature.armored)
+        .verify_detached(MESSAGE, &signature.signature)
         .await
         .unwrap();
     assert_eq!(verdicts[0].status, SignatureStatus::UnknownKey);

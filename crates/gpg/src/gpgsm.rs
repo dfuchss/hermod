@@ -1,0 +1,492 @@
+//! [`CryptoBackend`] for S/MIME by calling the user's gpgsm (`GnuPG`'s X.509 and CMS tool), so
+//! the user's keybox, trustlist, gpg-agent and pinentry are used.
+//!
+//! Certificate chains are validated by gpgsm against its trustlist (`trustlist.txt`). By
+//! default nothing goes to the network: no CRL or OCSP checks and no dirmngr at all, because
+//! fetching a CRL tells the CA (and everyone on the path) whose mail is being read, and can
+//! take long. [`RevocationChecks::Online`] turns CRL checks through dirmngr on; verdicts say
+//! whether revocation was checked.
+
+use std::ffi::OsString;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use crate::GpgError;
+use crate::backend::{
+    CryptoBackend, Decrypted, DetachedSignature, EncryptRequest, ExternalKey, ImportSummary,
+    PassphrasePrompt,
+};
+use crate::discovery::{SystemEnvironment, find_gpgsm};
+use crate::evaluation::{failure, import_summary, invalid_recipients};
+use crate::gpg::{DEFAULT_TIMEOUT, PROMPT_TIMEOUT};
+use crate::keys::{Fingerprint, Key, Validity, parse_certificate_listing};
+use crate::resolution::{RecipientRequest, RecipientResolution, resolve};
+use crate::runner::{ProcessRunner, RunOutput};
+use crate::status::{StatusEvent, TrustLevel};
+use crate::verdict::{SignatureStatus, SignatureVerdict, signature_verdicts};
+
+/// Log texts gpgsm (through gpg-agent) uses when a passphrase was needed but not given.
+const PASSPHRASE_TEXTS: [&str; 4] = [
+    "No pinentry",
+    "Bad passphrase",
+    "Operation cancelled",
+    "No passphrase given",
+];
+
+/// Log text of an `AuthEnvelopedData` message whose authentication tag does not match.
+const NOT_AUTHENTIC_TEXT: &str = "data is not authentic";
+
+/// Log texts saying that a certificate's revocation status was not checked.
+const REVOCATION_UNCHECKED_TEXTS: [&str; 3] = ["not checked", "CRL not available", "No CRL known"];
+
+/// Whether gpgsm checks certificates for revocation (CRLs through dirmngr).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RevocationChecks {
+    /// No network: no CRL or OCSP, dirmngr is not used (the default).
+    #[default]
+    Offline,
+    /// CRL checks through dirmngr, which fetches CRLs from the CAs.
+    Online,
+}
+
+/// S/MIME through the gpgsm binary.
+#[derive(Debug, Clone)]
+pub struct GpgsmBackend {
+    runner: ProcessRunner,
+    revocation: RevocationChecks,
+}
+
+impl GpgsmBackend {
+    /// `runner` must run gpgsm; its log is read from stderr (gpgsm ignores `--log-file`).
+    pub fn new(runner: ProcessRunner) -> Self {
+        Self {
+            runner: runner.without_log_file(),
+            revocation: RevocationChecks::Offline,
+        }
+    }
+
+    /// Finds gpgsm (configured path first, see [`find_gpgsm`]) and uses the user's `GnuPG`
+    /// home, or `homedir` if given. Refuses `GnuPG` older than 2.4.
+    pub fn discover(configured: Option<&Path>, homedir: Option<PathBuf>) -> Result<Self, GpgError> {
+        let program = find_gpgsm(configured, &SystemEnvironment).ok_or(GpgError::GpgsmNotFound)?;
+        crate::version::require_supported_version(&program)?;
+        Ok(Self::new(ProcessRunner::new(
+            program,
+            homedir,
+            DEFAULT_TIMEOUT,
+        )))
+    }
+
+    /// The same backend with `checks` for revocation.
+    #[must_use]
+    pub fn with_revocation_checks(&self, checks: RevocationChecks) -> Self {
+        Self {
+            runner: self.runner.clone(),
+            revocation: checks,
+        }
+    }
+
+    pub fn revocation_checks(&self) -> RevocationChecks {
+        self.revocation
+    }
+
+    pub fn runner(&self) -> &ProcessRunner {
+        &self.runner
+    }
+
+    /// Certificates with an email address, their chains validated; with `secret`, only those
+    /// with a secret key. `patterns` narrow the listing (fingerprints, addresses).
+    pub async fn list_certificates(
+        &self,
+        secret: bool,
+        patterns: &[String],
+    ) -> Result<Vec<Key>, GpgError> {
+        let mut listing = arguments(&[
+            "--with-colons",
+            "--with-validation",
+            if secret {
+                "--list-secret-keys"
+            } else {
+                "--list-keys"
+            },
+            "--",
+        ]);
+        listing.extend(patterns.iter().map(OsString::from));
+        let output = self.run(listing, &[], PassphrasePrompt::Never).await?;
+        let certificates = parse_certificate_listing(&String::from_utf8_lossy(&output.stdout));
+        // A pattern without a match makes gpgsm fail; an empty keybox does not.
+        if certificates.is_empty() && !output.succeeded() && patterns.is_empty() {
+            return Err(GpgError::Failed(output.diagnostics()));
+        }
+        Ok(certificates)
+    }
+
+    /// Checks an opaque signed message (`signed-data` with the content inside); returns the
+    /// content and the verdicts.
+    pub async fn verify_opaque(
+        &self,
+        data: &[u8],
+    ) -> Result<(Vec<u8>, Vec<SignatureVerdict>), GpgError> {
+        let verify = arguments(&["--verify", "--output", "-", "--", "-"]);
+        let output = self.run(verify, data, PassphrasePrompt::Never).await?;
+        let verdicts = signature_verdicts(&output.status);
+        if verdicts.is_empty() {
+            return Err(failure(&output, GpgError::NoSignature));
+        }
+        let verdicts = self.with_certificates(verdicts, &output).await?;
+        Ok((output.stdout, verdicts))
+    }
+
+    /// Imports a PKCS#12 file (certificate and secret key); gpg-agent asks for its passphrase
+    /// and for the one that protects the key from then on.
+    pub async fn import_pkcs12(
+        &self,
+        data: &[u8],
+        prompt: PassphrasePrompt,
+    ) -> Result<ImportSummary, GpgError> {
+        self.import_with(data, prompt).await
+    }
+
+    async fn import_with(
+        &self,
+        data: &[u8],
+        prompt: PassphrasePrompt,
+    ) -> Result<ImportSummary, GpgError> {
+        let output = self.run(arguments(&["--import"]), data, prompt).await?;
+        let summary = import_summary(&output);
+        if summary.fingerprints.is_empty() {
+            return Err(failure(&output, GpgError::Failed(output.diagnostics())));
+        }
+        Ok(summary)
+    }
+
+    /// Runs gpgsm with Hermod's fixed options: never interactive on the terminal, the
+    /// revocation policy, and no pinentry when `prompt` forbids it.
+    async fn run(
+        &self,
+        arguments: Vec<OsString>,
+        stdin: &[u8],
+        prompt: PassphrasePrompt,
+    ) -> Result<RunOutput, GpgError> {
+        let mut all_arguments = vec![OsString::from("--no-tty")];
+        let network: &[&str] = match self.revocation {
+            RevocationChecks::Offline => &[
+                "--disable-dirmngr",
+                "--disable-crl-checks",
+                "--disable-ocsp",
+            ],
+            RevocationChecks::Online => &["--enable-crl-checks"],
+        };
+        all_arguments.extend(network.iter().map(OsString::from));
+        if prompt == PassphrasePrompt::Never {
+            all_arguments.extend(["--pinentry-mode", "error"].map(OsString::from));
+        }
+        all_arguments.extend(arguments);
+        let limit = match prompt {
+            PassphrasePrompt::Allow => self.runner.timeout().max(PROMPT_TIMEOUT),
+            PassphrasePrompt::Never => self.runner.timeout(),
+        };
+        self.runner.run_within(all_arguments, stdin, limit).await
+    }
+
+    /// Adds to each verdict what the signer's certificate says: its addresses (verified only
+    /// when gpgsm validated the chain), its issuer, and whether revocation was checked.
+    async fn with_certificates(
+        &self,
+        mut verdicts: Vec<SignatureVerdict>,
+        output: &RunOutput,
+    ) -> Result<Vec<SignatureVerdict>, GpgError> {
+        let revocation_checked = self.revocation == RevocationChecks::Online
+            && !REVOCATION_UNCHECKED_TEXTS
+                .iter()
+                .any(|text| output.log.contains(text));
+        for verdict in &mut verdicts {
+            let fingerprint = verdict
+                .signer_fingerprint
+                .clone()
+                .unwrap_or_else(|| verdict.key_id.clone());
+            if Fingerprint::parse(&fingerprint).is_err() {
+                continue;
+            }
+            let certificates = self.list_certificates(false, &[fingerprint]).await?;
+            let chain_valid = verdict.trust == Some(TrustLevel::Fully);
+            if let Some(certificate) = certificates.into_iter().next() {
+                apply_certificate(verdict, certificate, chain_valid);
+            }
+            verdict.revocation_checked =
+                revocation_checked && chain_valid && verdict.status == SignatureStatus::Good;
+        }
+        Ok(verdicts)
+    }
+
+    /// Whether any of the key IDs a message is encrypted to belongs to an own certificate.
+    async fn has_secret_key_for(&self, key_ids: &[String]) -> Result<bool, GpgError> {
+        let own = self.list_certificates(true, &[]).await?;
+        Ok(key_ids.iter().any(|key_id| {
+            own.iter().any(|certificate| {
+                certificate
+                    .fingerprint
+                    .to_ascii_uppercase()
+                    .ends_with(&key_id.to_ascii_uppercase())
+            })
+        }))
+    }
+
+    async fn decryption_error(
+        &self,
+        output: &RunOutput,
+        encrypted_to: Vec<String>,
+    ) -> Result<GpgError, GpgError> {
+        if PASSPHRASE_TEXTS
+            .iter()
+            .any(|text| output.log.contains(text))
+        {
+            return Ok(GpgError::PassphraseNeeded);
+        }
+        if output.log.contains(NOT_AUTHENTIC_TEXT) {
+            return Ok(GpgError::IntegrityCheckFailed);
+        }
+        if self.has_secret_key_for(&encrypted_to).await? {
+            Ok(GpgError::DecryptionFailed(output.diagnostics()))
+        } else {
+            Ok(GpgError::NoSecretKey(encrypted_to))
+        }
+    }
+}
+
+/// The signer's certificate details for a verdict; its addresses count as verified only with a
+/// valid chain.
+fn apply_certificate(verdict: &mut SignatureVerdict, certificate: Key, chain_valid: bool) {
+    let validity = if chain_valid {
+        Validity::Full
+    } else {
+        Validity::Undefined
+    };
+    verdict.signer_user_ids = certificate
+        .user_ids
+        .into_iter()
+        .map(|mut user_id| {
+            if !user_id.validity.is_unusable() {
+                user_id.validity = validity;
+            }
+            user_id
+        })
+        .collect();
+    verdict.issuer = certificate.issuer;
+    verdict.primary_fingerprint = Some(certificate.fingerprint);
+}
+
+/// The RFC 8551 `micalg` name for a hash algorithm ID (the same IDs as `OpenPGP`'s).
+fn smime_micalg(hash_algorithm: u32) -> Option<&'static str> {
+    Some(match hash_algorithm {
+        2 => "sha-1",
+        8 => "sha-256",
+        9 => "sha-384",
+        10 => "sha-512",
+        11 => "sha-224",
+        _ => return None,
+    })
+}
+
+fn arguments(texts: &[&str]) -> Vec<OsString> {
+    texts.iter().map(OsString::from).collect()
+}
+
+/// The key IDs of the `ENC_TO` lines.
+fn encrypted_to(output: &RunOutput) -> Vec<String> {
+    output
+        .status
+        .iter()
+        .filter_map(|event| match event {
+            StatusEvent::EncTo { key_id } => Some(key_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Writes the detached signature to a temporary file for `gpgsm --verify <file> -`.
+fn signature_file(signature: &[u8]) -> Result<tempfile::NamedTempFile, GpgError> {
+    let mut file =
+        tempfile::NamedTempFile::new().map_err(|error| GpgError::Failed(error.to_string()))?;
+    file.write_all(signature)
+        .and_then(|()| file.flush())
+        .map_err(|error| GpgError::Failed(error.to_string()))?;
+    Ok(file)
+}
+
+impl CryptoBackend for GpgsmBackend {
+    async fn sign_detached(
+        &self,
+        data: &[u8],
+        signer: &Fingerprint,
+        prompt: PassphrasePrompt,
+    ) -> Result<DetachedSignature, GpgError> {
+        let sign = arguments(&[
+            "--detach-sign",
+            "--local-user",
+            signer.as_str(),
+            "--output",
+            "-",
+        ]);
+        let output = self.run(sign, data, prompt).await?;
+        let hash_algorithm = output.status.iter().find_map(|event| match event {
+            StatusEvent::SigCreated { hash_algorithm, .. } => Some(*hash_algorithm),
+            _ => None,
+        });
+        let created = hash_algorithm.filter(|_| output.succeeded() && !output.stdout.is_empty());
+        let Some(hash_algorithm) = created else {
+            let fallback = if PASSPHRASE_TEXTS
+                .iter()
+                .any(|text| output.log.contains(text))
+            {
+                GpgError::PassphraseNeeded
+            } else {
+                GpgError::Failed(output.diagnostics())
+            };
+            return Err(failure(&output, fallback));
+        };
+        let micalg = smime_micalg(hash_algorithm).ok_or_else(|| {
+            GpgError::Failed(format!("unsupported hash algorithm {hash_algorithm}"))
+        })?;
+        Ok(DetachedSignature {
+            signature: output.stdout,
+            micalg: micalg.to_owned(),
+        })
+    }
+
+    /// Encrypts to the recipients and the sender's certificate (DER `EnvelopedData`). Hidden
+    /// recipients and signing in the same step are refused: CMS names every recipient, and
+    /// S/MIME signs the MIME entity before encrypting it.
+    async fn encrypt(&self, data: &[u8], request: &EncryptRequest) -> Result<Vec<u8>, GpgError> {
+        if !request.hidden_recipients.is_empty() {
+            return Err(GpgError::CannotHideRecipients);
+        }
+        if request.signer.is_some() {
+            return Err(GpgError::Failed(
+                "S/MIME signs before encrypting, not in the same step".to_owned(),
+            ));
+        }
+        if request.recipients.is_empty() {
+            return Err(GpgError::NoRecipients);
+        }
+        let mut encrypt = arguments(&["--encrypt", "--output", "-"]);
+        for recipient in request.recipients.iter().chain([&request.encrypt_to_self]) {
+            encrypt.extend(arguments(&["--recipient", recipient.as_str()]));
+        }
+        let output = self.run(encrypt, data, request.prompt).await?;
+        let invalid = invalid_recipients(&output);
+        if !invalid.is_empty() {
+            return Err(GpgError::InvalidRecipients(invalid));
+        }
+        if !output.succeeded() || output.stdout.is_empty() {
+            return Err(failure(&output, GpgError::Failed(output.diagnostics())));
+        }
+        Ok(output.stdout)
+    }
+
+    /// Decrypts `EnvelopedData` or `AuthEnvelopedData`. gpgsm says `DECRYPTION_OKAY` even for
+    /// data that is not encrypted at all, and not at all for good `AuthEnvelopedData`, so only
+    /// a clean exit for a message with recipients (`ENC_TO`) and content counts.
+    async fn decrypt(&self, data: &[u8], prompt: PassphrasePrompt) -> Result<Decrypted, GpgError> {
+        let decrypt = arguments(&["--decrypt", "--output", "-"]);
+        let output = self.run(decrypt, data, prompt).await?;
+        let encrypted_to = encrypted_to(&output);
+        let failed = !output.succeeded()
+            || output.has(|event| *event == StatusEvent::DecryptionFailed)
+            || output.stdout.is_empty();
+        if encrypted_to.is_empty() {
+            return Err(if output.succeeded() {
+                GpgError::NotEncrypted
+            } else {
+                GpgError::DecryptionFailed(output.diagnostics())
+            });
+        }
+        if failed {
+            return Err(self.decryption_error(&output, encrypted_to).await?);
+        }
+        Ok(Decrypted {
+            plaintext: output.stdout,
+            signatures: Vec::new(),
+            encrypted_to,
+        })
+    }
+
+    async fn verify_detached(
+        &self,
+        data: &[u8],
+        signature: &[u8],
+    ) -> Result<Vec<SignatureVerdict>, GpgError> {
+        let signature_file = signature_file(signature)?;
+        let mut verify = arguments(&["--verify", "--"]);
+        verify.extend([
+            signature_file.path().as_os_str().to_owned(),
+            OsString::from("-"),
+        ]);
+        let output = self.run(verify, data, PassphrasePrompt::Never).await?;
+        let verdicts = signature_verdicts(&output.status);
+        if verdicts.is_empty() {
+            return Err(failure(&output, GpgError::NoSignature));
+        }
+        self.with_certificates(verdicts, &output).await
+    }
+
+    /// One certificate per address among those whose chain gpgsm validates; certificates of
+    /// untrusted CAs, expired or revoked ones are never candidates.
+    async fn resolve_recipients(
+        &self,
+        requests: &[RecipientRequest],
+    ) -> Result<Vec<RecipientResolution>, GpgError> {
+        let valid: Vec<Key> = self
+            .list_certificates(false, &[])
+            .await?
+            .into_iter()
+            .filter(|certificate| certificate.validity.is_verified())
+            .collect();
+        Ok(requests
+            .iter()
+            .map(|request| RecipientResolution {
+                address: request.address.clone(),
+                resolution: resolve(&valid, request),
+            })
+            .collect())
+    }
+
+    /// S/MIME has no lookup by address that Hermod uses (no LDAP directories): certificates
+    /// come from signed mail or are imported.
+    fn locate_external(
+        &self,
+        _email: &str,
+    ) -> impl std::future::Future<Output = Result<Vec<ExternalKey>, GpgError>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    /// Imports certificates (DER or PEM); never asks for a passphrase.
+    async fn import(&self, certificates: &[u8]) -> Result<ImportSummary, GpgError> {
+        self.import_with(certificates, PassphrasePrompt::Never)
+            .await
+    }
+
+    async fn list_keys(&self, secret: bool) -> Result<Vec<Key>, GpgError> {
+        self.list_certificates(secret, &[]).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_hash_algorithms_to_smime_micalg_names() {
+        assert_eq!(smime_micalg(8), Some("sha-256"));
+        assert_eq!(smime_micalg(10), Some("sha-512"));
+        assert_eq!(smime_micalg(1), None);
+    }
+
+    #[test]
+    fn revocation_checks_are_off_by_default() {
+        let backend = GpgsmBackend::new(ProcessRunner::new("gpgsm".into(), None, DEFAULT_TIMEOUT));
+        assert_eq!(backend.revocation_checks(), RevocationChecks::Offline);
+        let online = backend.with_revocation_checks(RevocationChecks::Online);
+        assert_eq!(online.revocation_checks(), RevocationChecks::Online);
+    }
+}

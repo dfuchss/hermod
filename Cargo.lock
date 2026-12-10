@@ -2633,6 +2633,8 @@ dependencies = [
 name = "hermod-gpg"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "jiff 1.1.1",
  "percent-encoding",
  "proptest",
  "serde",

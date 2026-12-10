@@ -54,7 +54,12 @@ pub enum StatusEvent {
         timestamp: Option<i64>,
         primary_fingerprint: Option<String>,
     },
-    Trust(TrustLevel),
+    /// `TRUST_*`; gpgsm gives the reason of a failed certificate chain as a gpg-error code
+    /// (98 not trusted, 185 missing issuer, 94 revoked, ...), gpg 0.
+    Trust {
+        level: TrustLevel,
+        error: u32,
+    },
     SigCreated {
         hash_algorithm: u32,
         fingerprint: String,
@@ -174,6 +179,11 @@ impl Arguments<'_> {
         self.0.get(index).and_then(|value| value.parse().ok())
     }
 
+    /// A time as seconds since the epoch (gpg) or in ISO basic format (gpgsm).
+    fn time(&self, index: usize) -> Option<i64> {
+        self.0.get(index).and_then(|value| parse_time(value))
+    }
+
     fn optional(&self, index: usize) -> Option<String> {
         self.0
             .get(index)
@@ -196,6 +206,10 @@ impl Arguments<'_> {
 fn parse_signature_event(keyword: &str, arguments: &Arguments) -> Option<StatusEvent> {
     let key_id = arguments.text(0);
     let user_id = arguments.free_text(1);
+    let trust = |level| StatusEvent::Trust {
+        level,
+        error: arguments.error_code(0),
+    };
     Some(match keyword {
         "NEWSIG" => StatusEvent::NewSig {
             signer_user_id: arguments.optional(0).map(|_| arguments.free_text(0)),
@@ -207,20 +221,20 @@ fn parse_signature_event(keyword: &str, arguments: &Arguments) -> Option<StatusE
         "REVKEYSIG" => StatusEvent::RevKeySig { key_id, user_id },
         "ERRSIG" => StatusEvent::ErrSig {
             key_id,
-            timestamp: arguments.timestamp(4),
+            timestamp: arguments.time(4),
             return_code: arguments.number(5),
             fingerprint: arguments.optional(6),
         },
         "VALIDSIG" => StatusEvent::ValidSig {
             fingerprint: key_id,
-            timestamp: arguments.timestamp(2),
+            timestamp: arguments.time(2),
             primary_fingerprint: arguments.optional(9),
         },
-        "TRUST_UNDEFINED" => StatusEvent::Trust(TrustLevel::Undefined),
-        "TRUST_NEVER" => StatusEvent::Trust(TrustLevel::Never),
-        "TRUST_MARGINAL" => StatusEvent::Trust(TrustLevel::Marginal),
-        "TRUST_FULLY" => StatusEvent::Trust(TrustLevel::Fully),
-        "TRUST_ULTIMATE" => StatusEvent::Trust(TrustLevel::Ultimate),
+        "TRUST_UNDEFINED" => trust(TrustLevel::Undefined),
+        "TRUST_NEVER" => trust(TrustLevel::Never),
+        "TRUST_MARGINAL" => trust(TrustLevel::Marginal),
+        "TRUST_FULLY" => trust(TrustLevel::Fully),
+        "TRUST_ULTIMATE" => trust(TrustLevel::Ultimate),
         "SIG_CREATED" => StatusEvent::SigCreated {
             hash_algorithm: arguments.number(2),
             fingerprint: arguments.text(5),
@@ -293,10 +307,50 @@ fn parse_key_event(keyword: &str, arguments: &Arguments) -> Option<StatusEvent> 
     })
 }
 
+/// Seconds since the epoch from gpg's `1796777122` or gpgsm's `20261210T175744` (UTC); `None`
+/// for anything else.
+pub(crate) fn parse_time(text: &str) -> Option<i64> {
+    if let Ok(seconds) = text.parse::<i64>() {
+        return Some(seconds);
+    }
+    let civil = jiff::civil::DateTime::strptime("%Y%m%dT%H%M%S", text).ok()?;
+    let timestamp = jiff::tz::Offset::UTC.to_timestamp(civil).ok()?;
+    Some(timestamp.as_second())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn parses_gpgsm_validsig_with_iso_times_and_trust_reasons() {
+        let line =
+            "[GNUPG:] VALIDSIG D785A60A 2026-12-10 20261210T180038 20560101T000000 0 0 1 8 00";
+        assert_eq!(
+            parse_status_line(line),
+            Some(StatusEvent::ValidSig {
+                fingerprint: "D785A60A".into(),
+                timestamp: Some(1_796_925_638),
+                primary_fingerprint: None,
+            })
+        );
+        assert_eq!(
+            parse_status_line("[GNUPG:] TRUST_UNDEFINED 185"),
+            Some(StatusEvent::Trust {
+                level: TrustLevel::Undefined,
+                error: 185,
+            })
+        );
+        assert_eq!(
+            parse_status_line("[GNUPG:] TRUST_FULLY 0 shell"),
+            Some(StatusEvent::Trust {
+                level: TrustLevel::Fully,
+                error: 0,
+            })
+        );
+        assert_eq!(parse_time("2026-12-10"), None);
+    }
 
     #[test]
     fn parses_good_signature_with_percent_escaped_user_id() {

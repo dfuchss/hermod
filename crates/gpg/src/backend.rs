@@ -1,4 +1,4 @@
-//! The crypto backend interface the engine uses (`OpenPGP` via gpg now, S/MIME via gpgsm later).
+//! The crypto backend interface the engine uses (`OpenPGP` via gpg, S/MIME via gpgsm).
 
 use std::future::Future;
 
@@ -17,11 +17,11 @@ pub enum PassphrasePrompt {
     Never,
 }
 
-/// A detached, ASCII-armored signature.
+/// A detached signature: ASCII armor (`OpenPGP`) or DER (S/MIME, CMS).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetachedSignature {
-    pub armored: Vec<u8>,
-    /// The RFC 3156 `micalg` parameter, e.g. `pgp-sha256`.
+    pub signature: Vec<u8>,
+    /// The `micalg` parameter: `pgp-sha256` (RFC 3156) or `sha-256` (RFC 8551).
     pub micalg: String,
 }
 
@@ -112,4 +112,7 @@ pub trait CryptoBackend: Send + Sync {
 
     /// Imports ASCII-armored or binary keys into the keyring.
     fn import(&self, keys: &[u8]) -> impl Future<Output = Result<ImportSummary, GpgError>> + Send;
+
+    /// Public keys (or, with `secret`, those with a secret key) that have an email address.
+    fn list_keys(&self, secret: bool) -> impl Future<Output = Result<Vec<Key>, GpgError>> + Send;
 }

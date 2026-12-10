@@ -173,6 +173,9 @@ mod tests {
                 validity,
             }],
             trust: None,
+            trust_error: None,
+            issuer: None,
+            revocation_checked: false,
             created: Some(1),
             error_code: None,
         }

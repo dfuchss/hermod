@@ -9,6 +9,7 @@ authors.workspace = true
 description.workspace = true
 
 [dependencies]
+jiff.workspace = true
 percent-encoding.workspace = true
 serde.workspace = true
 tempfile.workspace = true
@@ -19,6 +20,7 @@ tokio = { workspace = true, features = ["process", "io-util", "time", "macros", 
 winreg.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }
 
