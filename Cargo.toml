@@ -82,6 +82,7 @@ lettre = { version = "0.11", default-features = false, features = ["smtp-transpo
 smtp-proto = "0.2"
 # Pre-1.0 APIs that break between minor releases: pinned to exact versions.
 libdav = "=0.12.0"
+calcard = { version = "=0.3.14", default-features = false }
 http = "1"
 http-body-util = "0.1"
 hyper = "1"

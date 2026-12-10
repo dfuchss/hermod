@@ -258,6 +258,21 @@ pub enum EngineEvent {
         account: String,
         error: String,
     },
+    /// An address book of a contacts account was synced.
+    ContactsSynced {
+        account: String,
+        address_book: String,
+        counts: crate::ContactCounts,
+    },
+    /// Every address book of a contacts account was synced.
+    ContactsSyncFinished {
+        account: String,
+    },
+    /// The sync of a contacts account failed; the next one tries again.
+    ContactsSyncFailed {
+        account: String,
+        error: String,
+    },
 }
 
 /// Outgoing mail the SMTP server refused; kept until the user retries or discards it.

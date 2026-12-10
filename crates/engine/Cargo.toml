@@ -10,14 +10,16 @@ description.workspace = true
 
 [features]
 # The in-memory fake IMAP server (`hermod_engine::fake`) for tests of the engine and its users.
-fake = []
+fake = ["hermod-dav/fake"]
 # Integration tests against a real IMAP server (env HERMOD_IT_IMAP_*); run with
 # `cargo test -p hermod-engine --features it -- --ignored`.
 it = []
 
 [dependencies]
+calcard.workspace = true
 dirs.workspace = true
 hermod-core.workspace = true
+hermod-dav.workspace = true
 hermod-gpg.workspace = true
 hermod-imap.workspace = true
 hermod-mime.workspace = true

@@ -17,10 +17,11 @@
 //!   1280×800.
 
 use crate::demo_pgp::DemoGpg;
+use hermod_dav::{CardDavBackend, Credentials, Transport};
 use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakePopSession, FakeServer, FakeSession};
 use hermod_engine::{
-    AccountConfig, AccountId, ConnectionSecurity, Connector, Error, ImapServer, Incoming,
-    OutgoingMail, Paths, PopServer, Sender, SmtpServer,
+    AccountConfig, AccountId, ConnectionSecurity, Connector, ContactsAccountConfig, Error,
+    ImapServer, Incoming, OutgoingMail, Paths, PopServer, Sender, SmtpServer,
 };
 use hermod_imap::SpecialUse;
 use mail_builder::MessageBuilder;
@@ -70,6 +71,22 @@ impl DemoConnector {
 impl Connector for DemoConnector {
     type Session = FakeSession;
     type Pop = FakePopSession;
+    type Contacts = CardDavBackend;
+
+    async fn connect_contacts(
+        &self,
+        account: &ContactsAccountConfig,
+    ) -> Result<CardDavBackend, Error> {
+        let credentials = Credentials {
+            username: account.username().to_owned(),
+            password: String::new(),
+        };
+        Ok(CardDavBackend::new(
+            account.url(),
+            &credentials,
+            Transport::PlainLoopback,
+        )?)
+    }
 
     async fn connect(&self, account: &AccountConfig) -> Result<FakeSession, Error> {
         Ok(self.server(account).session())

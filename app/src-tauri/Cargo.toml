@@ -14,10 +14,11 @@ name = "hermod_lib"
 [features]
 # Demo mode for screenshots (HERMOD_DEMO=1, see src/demo.rs): fictional accounts on the fake
 # IMAP server. Development only; release builds leave it out.
-demo = ["hermod-engine/fake", "dep:hermod-imap", "dep:keyring-core", "dep:mail-builder"]
+demo = ["hermod-engine/fake", "dep:hermod-dav", "dep:hermod-imap", "dep:keyring-core", "dep:mail-builder"]
 
 [dependencies]
 hermod-engine.workspace = true
+hermod-dav = { workspace = true, optional = true, features = ["fake"] }
 hermod-imap = { workspace = true, optional = true }
 keyring-core = { workspace = true, optional = true }
 mail-builder = { workspace = true, optional = true }

@@ -1,9 +1,14 @@
-//! The engine's way to the network: IMAP and POP3 sessions and SMTP submission for an account.
+//! The engine's way to the network: IMAP and POP3 sessions and SMTP submission for an account,
+//! and the contacts backend of a contacts account.
 
-use crate::config::{AccountConfig, Incoming};
+use crate::config::{AccountConfig, ContactsAccountConfig, ContactsServer, Incoming};
 use crate::error::Error;
 use crate::operations::OutgoingMail;
 use hermod_core::AccountId;
+use hermod_core::contacts::{
+    ChangeSet, ContactsBackend, ContactsError, ItemVersion, RemoteAddressBook, RemoteItem,
+};
+use hermod_dav::{CardDavBackend, Credentials as DavCredentials, Transport};
 use hermod_imap::{Credentials, ImapSession, TlsImapSession};
 use hermod_pop::{PopError, PopSession};
 use std::future::Future;
@@ -44,10 +49,12 @@ impl PopMaildrop for PopSession {
     }
 }
 
-/// Opens logged-in IMAP and POP3 sessions; the engine's only way to the network.
+/// Opens logged-in IMAP and POP3 sessions and contacts backends; the engine's only way to the
+/// network.
 pub trait Connector: Send + Sync + 'static {
     type Session: ImapSession + 'static;
     type Pop: PopMaildrop + 'static;
+    type Contacts: ContactsBackend + 'static;
 
     fn connect(
         &self,
@@ -66,6 +73,12 @@ pub trait Connector: Send + Sync + 'static {
         account: &AccountConfig,
         mail: &OutgoingMail,
     ) -> impl Future<Output = Result<(), Error>> + Send;
+
+    /// The contacts backend of the account; it talks to the server on first use.
+    fn connect_contacts(
+        &self,
+        account: &ContactsAccountConfig,
+    ) -> impl Future<Output = Result<Self::Contacts, Error>> + Send;
 }
 
 /// Where [`TlsConnector`] gets passwords: the keyring, or a prompt if there is none. May block.
@@ -101,14 +114,119 @@ pub(crate) async fn password_of(
     passwords: &Arc<dyn PasswordSource>,
     account: &AccountConfig,
 ) -> Result<String, Error> {
-    let passwords = Arc::clone(passwords);
-    let account_id = account.id.clone();
-    tokio::task::spawn_blocking(move || passwords.password(&account_id))
+    password_for(passwords, &account.id).await
+}
+
+/// The password of the (mail or contacts) account `account` from `passwords`, which may block.
+pub(crate) async fn password_for(
+    passwords: &Arc<dyn PasswordSource>,
+    account: &AccountId,
+) -> Result<String, Error> {
+    let source = Arc::clone(passwords);
+    let account_id = account.clone();
+    tokio::task::spawn_blocking(move || source.password(&account_id))
         .await
         .map_err(|error| Error::Password {
-            account: account.id.to_string(),
+            account: account.to_string(),
             reason: error.to_string(),
         })?
+}
+
+/// A `CardDAV` backend for the account at its URL, logging in with `password`; `transport`
+/// allows plain HTTP to this machine for tests.
+pub(crate) fn carddav_backend(
+    account: &ContactsAccountConfig,
+    password: String,
+    transport: Transport,
+) -> Result<CardDavBackend, Error> {
+    let ContactsServer::CardDav(server) = &account.server;
+    let credentials = DavCredentials {
+        username: server.username.clone(),
+        password,
+    };
+    Ok(CardDavBackend::new(&server.url, &credentials, transport)?)
+}
+
+/// A contacts backend that reports a refused password to the password source (so it is not
+/// tried again until the user provides a new one), like a refused IMAP or POP3 login.
+pub struct CheckedLogin<Backend> {
+    backend: Backend,
+    passwords: Arc<dyn PasswordSource>,
+    account: AccountId,
+    password: String,
+}
+
+impl<Backend> CheckedLogin<Backend> {
+    pub(crate) fn new(
+        backend: Backend,
+        passwords: Arc<dyn PasswordSource>,
+        account: AccountId,
+        password: String,
+    ) -> Self {
+        Self {
+            backend,
+            passwords,
+            account,
+            password,
+        }
+    }
+
+    fn judge<Value>(&self, result: Result<Value, ContactsError>) -> Result<Value, ContactsError> {
+        if matches!(result, Err(ContactsError::Unauthorized)) {
+            self.passwords.rejected(&self.account, &self.password);
+        }
+        result
+    }
+}
+
+impl<Backend: ContactsBackend> ContactsBackend for CheckedLogin<Backend> {
+    async fn address_books(&mut self) -> Result<Vec<RemoteAddressBook>, ContactsError> {
+        let result = self.backend.address_books().await;
+        self.judge(result)
+    }
+
+    async fn changes(
+        &mut self,
+        book: &str,
+        token: Option<&str>,
+    ) -> Result<ChangeSet, ContactsError> {
+        let result = self.backend.changes(book, token).await;
+        self.judge(result)
+    }
+
+    async fn fetch(
+        &mut self,
+        book: &str,
+        ids: &[String],
+    ) -> Result<Vec<RemoteItem>, ContactsError> {
+        let result = self.backend.fetch(book, ids).await;
+        self.judge(result)
+    }
+
+    async fn create(
+        &mut self,
+        book: &str,
+        name: &str,
+        vcard: &str,
+    ) -> Result<RemoteItem, ContactsError> {
+        let result = self.backend.create(book, name, vcard).await;
+        self.judge(result)
+    }
+
+    async fn update(
+        &mut self,
+        book: &str,
+        item: &ItemVersion,
+        vcard: &str,
+    ) -> Result<RemoteItem, ContactsError> {
+        let result = self.backend.update(book, item, vcard).await;
+        self.judge(result)
+    }
+
+    async fn delete(&mut self, book: &str, item: &ItemVersion) -> Result<(), ContactsError> {
+        let result = self.backend.delete(book, item).await;
+        self.judge(result)
+    }
 }
 
 /// The outcome of a POP3 login with `password`: a refused password is reported to
@@ -132,6 +250,21 @@ pub(crate) fn judge_pop_login<Session>(
 impl Connector for TlsConnector {
     type Session = TlsImapSession;
     type Pop = PopSession;
+    type Contacts = CheckedLogin<CardDavBackend>;
+
+    async fn connect_contacts(
+        &self,
+        account: &ContactsAccountConfig,
+    ) -> Result<Self::Contacts, Error> {
+        let password = password_for(&self.passwords, &account.id).await?;
+        let backend = carddav_backend(account, password.clone(), Transport::Tls)?;
+        Ok(CheckedLogin::new(
+            backend,
+            Arc::clone(&self.passwords),
+            account.id.clone(),
+            password,
+        ))
+    }
 
     async fn connect(&self, account: &AccountConfig) -> Result<TlsImapSession, Error> {
         let Incoming::Imap(imap) = &account.incoming else {

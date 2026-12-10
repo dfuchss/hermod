@@ -86,6 +86,10 @@ pub enum Error {
     UnknownFoundKey(String),
     #[error("a queued change cannot be read: {0}")]
     BadQueueEntry(#[from] serde_json::Error),
+    #[error("contacts: {0}")]
+    Contacts(#[from] hermod_core::contacts::ContactsError),
+    #[error("{0}")]
+    InvalidContact(String),
 }
 
 impl Error {
@@ -101,6 +105,7 @@ impl Error {
                     | hermod_imap::ImapError::InvalidMailboxName
             ),
             Self::Pop(error) => error.is_transient(),
+            Self::Contacts(error) => error.is_transient(),
             Self::Smtp { permanent, .. } => !permanent,
             Self::Store(_)
             | Self::StoreTask(_)

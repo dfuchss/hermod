@@ -4,7 +4,10 @@
 //! the terminal (escape sequences rewrite the title, set the clipboard via OSC 52, fake
 //! output). [`one_line`] and [`multi_line`] replace them.
 
-use hermod_engine::{Config, DisplayMessage, EngineEvent, Incoming, MessageSummary};
+use hermod_engine::{
+    Config, ContactsAccountSummary, DisplayMessage, EngineEvent, Incoming, MessageSummary,
+    RecipientSuggestion, SuggestionSource,
+};
 use std::io::{self, Write};
 
 pub(crate) fn accounts(out: &mut dyn Write, config: &Config) -> Result<(), crate::CliError> {
@@ -21,6 +24,51 @@ pub(crate) fn accounts(out: &mut dyn Write, config: &Config) -> Result<(), crate
             account.host(),
             port
         )?;
+    }
+    Ok(())
+}
+
+/// Each contacts account with its address books and how many contacts they hold.
+pub(crate) fn contacts_accounts(
+    out: &mut dyn Write,
+    accounts: &[ContactsAccountSummary],
+) -> Result<(), crate::CliError> {
+    for account in accounts {
+        writeln!(
+            out,
+            "{}	{} at {} (CardDAV)",
+            account.id,
+            one_line(&account.username),
+            one_line(&account.url)
+        )?;
+        for book in &account.address_books {
+            writeln!(
+                out,
+                "  {:>6}  {} ({} contacts)",
+                book.id,
+                one_line(&book.name),
+                book.contact_count
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// One line per suggested recipient: `Name <address>` and where it comes from.
+pub(crate) fn suggestions(
+    out: &mut dyn Write,
+    suggestions: &[RecipientSuggestion],
+) -> Result<(), crate::CliError> {
+    for suggestion in suggestions {
+        let source = match suggestion.source {
+            SuggestionSource::Contact => "contact",
+            SuggestionSource::Mail => "mail",
+        };
+        let email = one_line(&suggestion.email);
+        match &suggestion.name {
+            Some(name) => writeln!(out, "{} <{email}>	({source})", one_line(name))?,
+            None => writeln!(out, "{email}	({source})")?,
+        }
     }
     Ok(())
 }
@@ -129,6 +177,37 @@ pub(crate) fn event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> 
             "{account}: a message was not sent and waits in the outbox: {}",
             one_line(error)
         ),
+        EngineEvent::ContactsSynced { .. }
+        | EngineEvent::ContactsSyncFinished { .. }
+        | EngineEvent::ContactsSyncFailed { .. } => contacts_event(out, event),
+    }
+}
+
+fn contacts_event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> {
+    match event {
+        EngineEvent::ContactsSynced {
+            account,
+            address_book,
+            counts,
+        } => {
+            let reset = if counts.reset {
+                " (the server lost the sync state: compared everything)"
+            } else {
+                ""
+            };
+            writeln!(
+                out,
+                "{account}: {}: {} new or changed, {} removed, {} unreadable{reset}",
+                one_line(address_book),
+                counts.changed,
+                counts.removed,
+                counts.skipped
+            )
+        }
+        EngineEvent::ContactsSyncFailed { account, error } => {
+            writeln!(out, "{account}: contacts sync failed: {}", one_line(error))
+        }
+        _ => Ok(()),
     }
 }
 

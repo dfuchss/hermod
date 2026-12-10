@@ -3,7 +3,7 @@
 
 use clap::Parser;
 use hermod_cli::{Cli, CliError, Console, run};
-use hermod_engine::fake::{FakeConnector, FakeServer, QRESYNC};
+use hermod_engine::fake::{FakeConnector, FakeDavServer, FakeServer, QRESYNC};
 use hermod_engine::{AccountId, secrets};
 use tempfile::TempDir;
 
@@ -240,4 +240,109 @@ async fn pop3_deletion_after_zero_days_is_refused() {
         "0",
     ]);
     assert!(parsed.is_err());
+}
+
+#[tokio::test]
+async fn contacts_account_syncs_and_its_contacts_are_searched_and_suggested() {
+    use_mock_keyring();
+    let setup = Setup::new();
+    let dav = FakeDavServer::start("ada", "secret").await;
+    let book = "/remote.php/dav/addressbooks/users/ada/contacts/";
+    dav.put(
+        book,
+        "ada.vcf",
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ada\r\nFN:Ada Lovelace\r\n\
+         EMAIL:ada@analytical.example.invalid\r\nEND:VCARD\r\n",
+    );
+    let url = dav.url();
+    let added = setup
+        .run(&[
+            "contacts",
+            "add",
+            "cloud",
+            "--url",
+            &url,
+            "--username",
+            "ada",
+        ])
+        .await
+        .expect("contacts add");
+    assert!(added.contains("Added contacts account cloud."), "{added}");
+    let config = std::fs::read_to_string(setup.directory.path().join("accounts.toml")).unwrap();
+    assert!(config.contains("[contacts.carddav]"), "{config}");
+    assert!(!config.contains("secret"), "{config}");
+
+    let synced = setup.run(&["contacts", "sync"]).await.expect("sync");
+    assert!(
+        synced.contains("cloud: Contacts: 1 new or changed, 0 removed, 0 unreadable"),
+        "{synced}"
+    );
+    let listed = setup.run(&["contacts", "list"]).await.expect("list");
+    assert!(listed.contains("Contacts (1 contacts)"), "{listed}");
+    let found = setup
+        .run(&["contacts", "search", "lovel"])
+        .await
+        .expect("search");
+    assert_eq!(
+        found.trim(),
+        "Ada Lovelace <ada@analytical.example.invalid>\t(contact)"
+    );
+    let suggested = setup
+        .run(&["contacts", "suggest", "ana"])
+        .await
+        .expect("suggest");
+    assert!(
+        suggested.contains("ada@analytical.example.invalid"),
+        "{suggested}"
+    );
+
+    let resynced = setup
+        .run(&["contacts", "sync", "--account", "cloud"])
+        .await
+        .expect("sync");
+    assert!(
+        resynced.contains("0 new or changed, 0 removed"),
+        "{resynced}"
+    );
+}
+
+#[tokio::test]
+async fn contacts_commands_name_unknown_accounts() {
+    let setup = Setup::new();
+    let error = setup
+        .run(&["contacts", "sync"])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("contacts add"), "{error}");
+    let error = setup
+        .run(&["contacts", "sync", "--account", "nope"])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("no contacts account nope"), "{error}");
+}
+
+#[tokio::test]
+async fn a_contacts_account_needs_an_https_url() {
+    use_mock_keyring();
+    let setup = Setup::new();
+    setup
+        .run(&[
+            "contacts",
+            "add",
+            "plain",
+            "--url",
+            "http://cloud.example.invalid/",
+            "--username",
+            "ada",
+        ])
+        .await
+        .expect("contacts add");
+    let error = setup
+        .run(&["contacts", "sync"])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("https://"), "{error}");
 }

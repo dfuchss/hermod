@@ -36,6 +36,18 @@ impl StoreHandle {
             .await
     }
 
+    /// Runs `task` on the calling thread; only for setup before anything else uses the store.
+    pub(crate) fn run_now<Output>(
+        &self,
+        task: impl FnOnce(&mut Store) -> Result<Output, hermod_store::Error>,
+    ) -> Result<Output, Error> {
+        let mut guard = self
+            .0
+            .lock()
+            .map_err(|_| Error::StoreTask("an earlier store task panicked".to_owned()))?;
+        Ok(task(&mut guard)?)
+    }
+
     pub(crate) async fn run<Output: Send + 'static>(
         &self,
         task: impl FnOnce(&mut Store) -> Result<Output, hermod_store::Error> + Send + 'static,

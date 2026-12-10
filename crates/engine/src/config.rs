@@ -182,11 +182,55 @@ impl AccountConfig {
     }
 }
 
-/// Contents of the accounts file: `[[account]]` tables.
+/// A `CardDAV` server (e.g. Nextcloud) of a contacts account. It logs in with HTTP Basic
+/// authentication; for Nextcloud, use an app password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardDavServer {
+    /// `https://` only: the server (discovered through `/.well-known/carddav`), the DAV root
+    /// (e.g. `https://cloud.example.org/remote.php/dav`) or an address book home.
+    pub url: String,
+    pub username: String,
+}
+
+/// Where a contacts account's address books are: `[contacts.carddav]`. Other kinds of
+/// server (e.g. Microsoft Graph) would be further variants with their own backend.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContactsServer {
+    #[serde(rename = "carddav")]
+    CardDav(CardDavServer),
+}
+
+/// A contacts account (`[[contacts]]`): its address books are synced for recipient
+/// autocomplete. Its id is unique among all accounts, mail and contacts, and names its
+/// password in the keyring.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactsAccountConfig {
+    pub id: AccountId,
+    #[serde(flatten)]
+    pub server: ContactsServer,
+}
+
+impl ContactsAccountConfig {
+    pub fn username(&self) -> &str {
+        match &self.server {
+            ContactsServer::CardDav(server) => &server.username,
+        }
+    }
+
+    pub fn url(&self) -> &str {
+        match &self.server {
+            ContactsServer::CardDav(server) => &server.url,
+        }
+    }
+}
+
+/// Contents of the accounts file: `[[account]]` (mail) and `[[contacts]]` tables.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default, rename = "account")]
     pub accounts: Vec<AccountConfig>,
+    #[serde(default, rename = "contacts", skip_serializing_if = "Vec::is_empty")]
+    pub contacts: Vec<ContactsAccountConfig>,
 }
 
 impl Config {
@@ -212,11 +256,27 @@ impl Config {
     }
 
     pub fn add_account(&mut self, account: AccountConfig) -> Result<(), Error> {
-        if self.account(&account.id).is_some() {
-            return Err(Error::DuplicateAccount(account.id.to_string()));
-        }
+        self.check_new_id(&account.id)?;
         self.accounts.push(account);
         Ok(())
+    }
+
+    pub fn add_contacts_account(&mut self, account: ContactsAccountConfig) -> Result<(), Error> {
+        self.check_new_id(&account.id)?;
+        self.contacts.push(account);
+        Ok(())
+    }
+
+    /// Mail and contacts accounts share the id space: an id names one keyring entry.
+    fn check_new_id(&self, id: &AccountId) -> Result<(), Error> {
+        if self.account(id).is_some() || self.contacts_account(id).is_some() {
+            return Err(Error::DuplicateAccount(id.to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn contacts_account(&self, id: &AccountId) -> Option<&ContactsAccountConfig> {
+        self.contacts.iter().find(|account| &account.id == id)
     }
 
     pub fn account(&self, id: &AccountId) -> Option<&AccountConfig> {
@@ -287,6 +347,7 @@ mod tests {
         });
         let config = Config {
             accounts: vec![account("work"), sending],
+            ..Config::default()
         };
         config.save(&path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
@@ -327,6 +388,7 @@ mod tests {
         });
         let config = Config {
             accounts: vec![account("work"), pop],
+            ..Config::default()
         };
         config.save(&path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
@@ -347,6 +409,35 @@ mod tests {
         assert!(server.leave_on_server);
         assert_eq!(server.delete_after_days, None);
         assert!(!server.delete_when_deleted_locally);
+    }
+
+    #[test]
+    fn contacts_accounts_round_trip_and_share_the_id_space() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("accounts.toml");
+        let mut config = Config::default();
+        config.add_account(account("work")).unwrap();
+        let cloud = ContactsAccountConfig {
+            id: AccountId::new("cloud").unwrap(),
+            server: ContactsServer::CardDav(CardDavServer {
+                url: "https://cloud.example.org/remote.php/dav".to_owned(),
+                username: "ada".to_owned(),
+            }),
+        };
+        config.add_contacts_account(cloud.clone()).unwrap();
+        config.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[[contacts]]"), "{text}");
+        assert!(text.contains("[contacts.carddav]"), "{text}");
+        assert_eq!(Config::load(&path).unwrap(), config);
+
+        let mut clash = cloud;
+        clash.id = AccountId::new("work").unwrap();
+        assert!(matches!(
+            config.add_contacts_account(clash),
+            Err(Error::DuplicateAccount(id)) if id == "work"
+        ));
+        assert!(config.add_account(account("cloud")).is_err());
     }
 
     #[test]

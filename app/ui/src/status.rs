@@ -1,6 +1,6 @@
 //! The sync status line: what the engine's events say about each account.
 
-use hermod_protocol::{EngineEvent, SyncCounts};
+use hermod_protocol::{ContactCounts, EngineEvent, SyncCounts};
 use std::collections::BTreeMap;
 
 /// Tally seen in the running or last sync of an account.
@@ -9,6 +9,8 @@ pub(crate) struct Tally {
     pub new_messages: u32,
     pub flag_changes: u32,
     pub removed: u32,
+    /// New, changed or removed contacts (contacts accounts).
+    pub contacts: u32,
 }
 
 impl Tally {
@@ -16,6 +18,10 @@ impl Tally {
         self.new_messages += counts.new_messages;
         self.flag_changes += counts.flag_changes;
         self.removed += counts.removed;
+    }
+
+    fn add_contacts(&mut self, counts: ContactCounts) {
+        self.contacts += counts.changed + counts.removed;
     }
 }
 
@@ -45,14 +51,25 @@ pub(crate) fn apply(status: &mut SyncStatus, event: &EngineEvent) {
                 changes.add(*counts);
             }
         }
-        EngineEvent::SyncFinished { account } => {
+        EngineEvent::ContactsSynced {
+            account, counts, ..
+        } => {
+            let entry = status
+                .entry(account.clone())
+                .or_insert(AccountStatus::Syncing(Tally::default()));
+            if let AccountStatus::Syncing(changes) = entry {
+                changes.add_contacts(*counts);
+            }
+        }
+        EngineEvent::SyncFinished { account } | EngineEvent::ContactsSyncFinished { account } => {
             let changes = match status.get(account) {
                 Some(AccountStatus::Syncing(changes)) => *changes,
                 _ => Tally::default(),
             };
             status.insert(account.clone(), AccountStatus::Synced(changes));
         }
-        EngineEvent::SyncFailed { account, error } => {
+        EngineEvent::SyncFailed { account, error }
+        | EngineEvent::ContactsSyncFailed { account, error } => {
             status.insert(account.clone(), AccountStatus::Failed(error.clone()));
         }
         EngineEvent::IdleFailed { account, error } => {
@@ -74,6 +91,7 @@ fn describe_tally(changes: Tally) -> String {
         (changes.new_messages, "new"),
         (changes.flag_changes, "changed"),
         (changes.removed, "removed"),
+        (changes.contacts, "contacts updated"),
     ]
     .into_iter()
     .filter(|(count, _)| *count > 0)

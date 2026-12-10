@@ -8,16 +8,21 @@
 //! and APPEND need `UIDPLUS`, `UNCHANGEDSINCE` fails on messages changed after it, STOREs
 //! can be refused. SMTP submissions are recorded; the server can go offline (connecting and sending fail).
 //! A POP3 maildrop ([`FakeServer::pop`], see [`FakePopServer`]) serves POP3 accounts.
+//! Contacts accounts get the real `CardDAV` backend, allowed to use plain HTTP to this machine,
+//! for a [`FakeDavServer`] the test starts; their password comes from
+//! [`FakeServer::contacts_passwords`], else from the keyring.
 #![allow(
     clippy::unused_async_trait_impl,
     reason = "the fake answers from memory, but implements the async session trait"
 )]
 
-use crate::config::AccountConfig;
-use crate::connector::Connector;
+use crate::config::{AccountConfig, ContactsAccountConfig};
+use crate::connector::{CheckedLogin, Connector, PasswordSource, carddav_backend, password_for};
 use crate::error::Error;
 pub use crate::fake_pop::{FakePopServer, FakePopSession, Stall};
 use crate::operations::OutgoingMail;
+pub use hermod_dav::fake::FakeDavServer;
+use hermod_dav::{CardDavBackend, Transport};
 use hermod_imap::{
     ChangeDetection, FlagAction, FlagFetch, Flags, IdleOutcome, ImapError, ImapSession,
     KnownMailboxState, MailboxInfo, MailboxStatus, MessageFlags, ModSeq, RawMessage,
@@ -45,6 +50,7 @@ pub struct FakeServer {
     state: Arc<Mutex<ServerState>>,
     changes: Arc<Notify>,
     pop: FakePopServer,
+    contacts_passwords: Arc<Mutex<Option<Arc<dyn PasswordSource>>>>,
 }
 
 struct ServerState {
@@ -149,9 +155,19 @@ impl FakeServer {
             })),
             changes: Arc::new(Notify::new()),
             pop: FakePopServer::default(),
+            contacts_passwords: Arc::default(),
         };
         server.add_mailbox("INBOX");
         server
+    }
+
+    /// Contacts accounts take their passwords from `source` (as the real connector does)
+    /// instead of the keyring.
+    pub fn contacts_passwords(&self, source: Arc<dyn PasswordSource>) {
+        *self
+            .contacts_passwords
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(source);
     }
 
     /// The POP3 maildrop that POP3 accounts download from.
@@ -338,6 +354,28 @@ pub struct FakeConnector(pub FakeServer);
 impl Connector for FakeConnector {
     type Session = FakeSession;
     type Pop = FakePopSession;
+    type Contacts = CheckedLogin<CardDavBackend>;
+
+    async fn connect_contacts(
+        &self,
+        account: &ContactsAccountConfig,
+    ) -> Result<Self::Contacts, Error> {
+        let source = self
+            .0
+            .contacts_passwords
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .unwrap_or_else(|| Arc::new(KeyringPasswords));
+        let password = password_for(&source, &account.id).await?;
+        let backend = carddav_backend(account, password.clone(), Transport::PlainLoopback)?;
+        Ok(CheckedLogin::new(
+            backend,
+            source,
+            account.id.clone(),
+            password,
+        ))
+    }
 
     async fn connect(&self, _account: &AccountConfig) -> Result<FakeSession, Error> {
         if !self.0.state().imap_reachable() {
@@ -365,6 +403,20 @@ impl Connector for FakeConnector {
         state.sent_mail.push(mail.clone());
         Ok(())
     }
+}
+
+/// Passwords from the keyring (the tests' mock store); a missing one fails.
+struct KeyringPasswords;
+
+impl PasswordSource for KeyringPasswords {
+    fn password(&self, account: &hermod_core::AccountId) -> Result<String, Error> {
+        crate::secrets::load_password(account)?.ok_or_else(|| Error::Password {
+            account: account.to_string(),
+            reason: "the keyring has none".to_owned(),
+        })
+    }
+
+    fn rejected(&self, _account: &hermod_core::AccountId, _password: &str) {}
 }
 
 /// One connection to a [`FakeServer`].

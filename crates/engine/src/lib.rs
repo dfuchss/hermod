@@ -8,13 +8,19 @@
 //! POP3 accounts download into local mailboxes instead (see `pop.rs`): no IDLE, polling only,
 //! and changes of their mail never go to a server.
 //!
+//! Contacts accounts (`CardDAV` now, behind the backend-neutral trait of `hermod-core`) have
+//! an actor of their own that syncs their address books into the store (see `contacts.rs`);
+//! the store's prefix search over them and over stored mail suggests recipients.
+//!
 //! IMAP and POP3 connections come from a [`Connector`]: [`TlsConnector`] for real servers,
 //! the fakes in [`fake`] (feature `fake`) for tests.
 
 mod actor;
+mod address_book;
 mod changes;
 mod config;
 mod connector;
+mod contacts;
 mod crypto;
 mod dto;
 mod engine;
@@ -31,19 +37,23 @@ pub mod secrets;
 mod security;
 mod store_handle;
 mod sync;
+mod vcard;
 
 pub use config::{
-    AccountConfig, Config, ConnectionSecurity, ImapServer, Incoming, OpenPgpSettings, Paths,
-    PopServer, Sender, SmtpServer,
+    AccountConfig, CardDavServer, Config, ConnectionSecurity, ContactsAccountConfig,
+    ContactsServer, ImapServer, Incoming, OpenPgpSettings, Paths, PopServer, Sender, SmtpServer,
 };
-pub use connector::{Connector, PasswordSource, PopMaildrop, TlsConnector};
+pub use connector::{CheckedLogin, Connector, PasswordSource, PopMaildrop, TlsConnector};
 pub use crypto::Protection;
 pub use engine::{Engine, EngineSettings, FailedDraft, SendOptions};
 pub use error::Error;
+pub use hermod_core::contacts::{AddressBookId, ContactId, ContactsError};
 pub use hermod_core::{AccountId, MessageId};
 pub use hermod_gpg::{GpgBackend, PassphrasePrompt};
 pub use hermod_protocol::{
-    AccountSummary, DisplayMessage, EngineEvent, FailedMail, MailboxSummary, MessageSummary,
+    AccountSummary, AddressBookSummary, ContactCounts, ContactsAccountSummary, DisplayMessage,
+    EngineEvent, FailedMail, MailboxSummary, MessageSummary, RecipientSuggestion, SuggestionSource,
     SyncCounts,
 };
+pub use hermod_store::StoredContact;
 pub use operations::OutgoingMail;

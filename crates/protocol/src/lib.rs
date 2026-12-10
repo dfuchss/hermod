@@ -2,9 +2,14 @@
 
 use serde::{Deserialize, Serialize};
 
+mod contacts;
 mod crypto;
 mod mail;
 
+pub use contacts::{
+    AddedContactsAccount, AddressBookSummary, ContactCounts, ContactsAccountSummary,
+    NewContactsAccount, RecipientSuggestion, SuggestionSource,
+};
 pub use crypto::{
     EncryptionSummary, FoundKey, MessageSecurity, RecipientKey, RecipientKeyState,
     RecipientKeyStatus, SenderCrypto, SignatureLevel, SignatureSummary,
