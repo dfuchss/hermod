@@ -36,6 +36,8 @@ pub mod event {
     pub const ENGINE: &str = "engine";
     /// An account needs its password (payload: the account id): the keyring has none.
     pub const PASSWORD_NEEDED: &str = "password-needed";
+    /// Engine events were dropped (the UI fell behind): the UI reloads what it shows.
+    pub const RESYNC: &str = "resync";
 }
 
 /// Name and version of the running app, shown by the UI.

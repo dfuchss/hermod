@@ -62,6 +62,10 @@ fn connect(ui: Ui) {
                 ui.request_password(account);
             })
             .await?;
+            tauri::listen(event::RESYNC, move |(): ()| {
+                leptos::task::spawn_local(ui.resync());
+            })
+            .await?;
             tauri::listen(event::COMPOSE_REQUEST, move |(): ()| {
                 leptos::task::spawn_local(ui.open_compose_requests());
             })

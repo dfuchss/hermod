@@ -1,8 +1,8 @@
 //! Every event the backend sends to the UI goes through here. The event names are constants in
 //! `hermod-protocol`, shared with the UI.
 //!
-//! A UI that misses an event only shows stale data; the backend never depends on delivery, so
-//! emit errors are ignored.
+//! The backend never depends on delivery, so emit errors are ignored. A UI that fell behind
+//! (lagged broadcast receiver) is told to reload through `resync`.
 
 use hermod_engine::AccountId;
 use hermod_protocol::{EngineEvent, event};
@@ -19,6 +19,11 @@ pub(crate) fn password_needed(app: &AppHandle, account: &AccountId) {
     let _ = app.emit(event::PASSWORD_NEEDED, account.to_string());
 }
 
+/// `resync`: engine events were lost, so the UI must reload its visible state.
+fn resync(app: &AppHandle) {
+    let _ = app.emit(event::RESYNC, ());
+}
+
 /// Forwards every engine event as `engine` until the engine is gone.
 pub(crate) async fn forward_engine_events(
     app: AppHandle,
@@ -29,8 +34,8 @@ pub(crate) async fn forward_engine_events(
             Ok(engine_event) => {
                 let _ = app.emit(event::ENGINE, engine_event);
             }
-            // Missed progress only delays the status line until the next event.
-            Err(RecvError::Lagged(_)) => {}
+            // Events were dropped: the UI cannot know what changed and reloads what it shows.
+            Err(RecvError::Lagged(_)) => resync(&app),
             Err(RecvError::Closed) => return,
         }
     }

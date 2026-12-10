@@ -104,6 +104,7 @@ fn with_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
 
 /// Opens the engine, forwards its events to the UI and starts syncing.
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    window::create_main(app)?;
     let state = AppState::open(app.handle())?;
     let engine_events = state.engine.subscribe();
     let notify_events = state.engine.subscribe();
@@ -144,4 +145,37 @@ fn shut_down_engine(app: &tauri::AppHandle) {
         SHUTDOWN_TIMEOUT,
         state.engine.shutdown(),
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    /// `build.rs` declares the commands for the capabilities; a handler missing there could
+    /// not be granted (and one only there would be dead). Both lists must match.
+    #[test]
+    fn command_manifest_matches_the_handler() {
+        let names = |text: &str, marker: &str, end: char| -> Vec<String> {
+            let mut names: Vec<String> = text
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix(marker))
+                .map(|rest| rest.trim_end_matches([end, ',']).to_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let identifiers = |names: Vec<String>| -> Vec<String> {
+            names
+                .into_iter()
+                .filter(|name| name.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+                .collect()
+        };
+        let handler = identifiers(names(include_str!("lib.rs"), "commands::", ','));
+        let manifest = identifiers(names(include_str!("../build.rs"), "\"", '"'));
+        assert!(handler.len() > 10);
+        assert_eq!(handler, manifest);
+        let capability = include_str!("../capabilities/main.json");
+        for command in &handler {
+            let permission = format!("\"allow-{}\"", command.replace('_', "-"));
+            assert!(capability.contains(&permission), "{permission} not granted");
+        }
+    }
 }

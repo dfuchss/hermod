@@ -259,6 +259,15 @@ impl Ui {
         }
     }
 
+    /// Reloads what is visible after engine events were lost: accounts, failed mail, calendars
+    /// and the mailboxes, and the open mailbox's message list.
+    pub(crate) async fn resync(self) {
+        self.load_accounts().await;
+        if let Some(open) = self.mailbox.get_untracked() {
+            self.load_mailboxes(&open.account, true).await;
+        }
+    }
+
     /// Loads the mailboxes of an account; opens its INBOX if nothing is open yet. With
     /// `changed`, the open mailbox of this account is loaded again too.
     pub(crate) async fn load_mailboxes(self, account: &str, changed: bool) {
