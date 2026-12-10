@@ -471,16 +471,18 @@ pub(crate) fn apply_protected_headers(
     Some(summary)
 }
 
-/// The `recipients` gossip may be about: all but the `excluded` addresses.
+/// The `recipients` gossip may be about: all but the `excluded` addresses, compared as
+/// Autocrypt keys them ([`hermod_mime::canonical_address`], so `bücher.example` is
+/// `xn--bcher-kva.example`).
 fn gossip_recipients(recipients: &[String], excluded: &[String]) -> Vec<String> {
+    let excluded: Vec<String> = excluded
+        .iter()
+        .filter_map(|address| hermod_mime::canonical_address(address))
+        .collect();
     recipients
         .iter()
-        .filter(|recipient| {
-            !excluded
-                .iter()
-                .any(|address| address.trim().eq_ignore_ascii_case(recipient.trim()))
-        })
-        .cloned()
+        .filter_map(|recipient| hermod_mime::canonical_address(recipient))
+        .filter(|recipient| !excluded.contains(recipient))
         .collect()
 }
 
@@ -516,6 +518,16 @@ mod tests {
         assert_eq!(
             gossip_recipients(&recipients, &excluded),
             ["carol@example.org"]
+        );
+        // The sender's domain spelled in Unicode once and as A-label once is still the sender.
+        let recipients = [
+            "bob@xn--bcher-kva.example".to_owned(),
+            "carol@b\u{fc}cher.example".to_owned(),
+        ];
+        let excluded = ["Bob@B\u{fc}cher.example".to_owned()];
+        assert_eq!(
+            gossip_recipients(&recipients, &excluded),
+            ["carol@xn--bcher-kva.example"]
         );
     }
 }
