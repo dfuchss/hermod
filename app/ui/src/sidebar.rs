@@ -213,7 +213,12 @@ fn Account(account: AccountSummary) -> impl IntoView {
             <button
                 class="account-header"
                 title=tooltip
-                on:contextmenu=move |event| actions.open_menu(&event, menu_account.clone(), None)
+                aria-haspopup="menu"
+                on:contextmenu={
+                    let account = menu_account.clone();
+                    move |event| actions.open_menu(&event, account.clone(), None)
+                }
+                on:keydown=move |event| actions.open_menu_from_key(&event, menu_account.clone(), None)
                 aria-expanded=move || expanded.get().to_string()
                 on:click=move |_| expanded.update(|open| *open = !*open)
             >
@@ -375,8 +380,16 @@ fn Entry(entry: TreeEntry) -> impl IntoView {
                     style=indent
                     title=title
                     on:click=move |_| ui.open_mailbox(&mailbox)
-                    on:contextmenu=move |event| {
-                        actions.open_menu(&event, menu_mailbox.account.clone(), Some(menu_mailbox.clone()));
+                    aria-haspopup="menu"
+                    on:contextmenu={
+                        let mailbox = menu_mailbox.clone();
+                        move |event| {
+                            actions.open_menu(&event, mailbox.account.clone(), Some(mailbox.clone()));
+                        }
+                    }
+                    on:keydown=move |event| {
+                        actions
+                            .open_menu_from_key(&event, menu_mailbox.account.clone(), Some(menu_mailbox.clone()));
                     }
                     on:dragover=move |event| {
                         if folders::dragging() {

@@ -7,15 +7,20 @@ use crate::dialog::Modal;
 use crate::state::Ui;
 use crate::triage::{self, Triage};
 use hermod_protocol::MailboxSummary;
+use leptos::html;
 use leptos::prelude::*;
 use leptos_icons::Icon;
 use std::cell::RefCell;
+use wasm_bindgen::{JsCast, JsValue};
+use web_sys::{HtmlElement, KeyboardEvent, MouseEvent};
 
 /// The open context menu and folder dialog; provided by the sidebar.
 #[derive(Clone, Copy)]
 pub(crate) struct FolderActions {
     menu: RwSignal<Option<Menu>>,
     dialog: RwSignal<Option<FolderDialog>>,
+    /// The item the menu was opened from; Escape gives it the focus back.
+    opener: StoredValue<Option<HtmlElement>, LocalStorage>,
 }
 
 impl FolderActions {
@@ -23,30 +28,76 @@ impl FolderActions {
         Self {
             menu: RwSignal::new(None),
             dialog: RwSignal::new(None),
+            opener: StoredValue::new_local(None),
         }
     }
 
     /// Opens the menu of `mailbox` (None: of the account) where the pointer is.
     pub(crate) fn open_menu(
         self,
-        event: &web_sys::MouseEvent,
+        event: &MouseEvent,
         account: String,
         mailbox: Option<MailboxSummary>,
     ) {
         event.prevent_default();
-        self.menu.set(Some(Menu {
-            x: event.client_x(),
-            y: event.client_y(),
+        let menu = Menu {
+            x: f64::from(event.client_x()),
+            y: f64::from(event.client_y()),
             account,
             mailbox,
-        }));
+        };
+        self.show(menu, current_element(event.current_target()));
+    }
+
+    /// Opens the menu from the keyboard (Shift+F10 or the context menu key on the focused
+    /// item), below that item.
+    pub(crate) fn open_menu_from_key(
+        self,
+        event: &KeyboardEvent,
+        account: String,
+        mailbox: Option<MailboxSummary>,
+    ) {
+        let key = event.key();
+        if key != "ContextMenu" && !(key == "F10" && event.shift_key()) {
+            return;
+        }
+        event.prevent_default();
+        let Some(opener) = current_element(event.current_target()) else {
+            return;
+        };
+        let rect = opener.get_bounding_client_rect();
+        let menu = Menu {
+            x: rect.left() + 24.0,
+            y: rect.bottom(),
+            account,
+            mailbox,
+        };
+        self.show(menu, Some(opener));
+    }
+
+    fn show(self, menu: Menu, opener: Option<HtmlElement>) {
+        self.opener.set_value(opener);
+        self.menu.set(Some(menu));
+    }
+
+    /// Closes the menu; `restore_focus` gives the item it came from the focus back.
+    fn close_menu(self, restore_focus: bool) {
+        self.menu.set(None);
+        if restore_focus && let Some(opener) = self.opener.get_value() {
+            let _ = opener.focus();
+        }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The element a handler is attached to.
+fn current_element(target: Option<web_sys::EventTarget>) -> Option<HtmlElement> {
+    target?.dyn_into().ok()
+}
+
+#[derive(Debug, Clone, PartialEq)]
 struct Menu {
-    x: i32,
-    y: i32,
+    x: f64,
+    y: f64,
     account: String,
     mailbox: Option<MailboxSummary>,
 }
@@ -159,7 +210,7 @@ pub(crate) fn drag_ended() {
 #[component]
 pub(crate) fn FolderMenu() -> impl IntoView {
     let actions = expect_context::<FolderActions>();
-    let close = move || actions.menu.set(None);
+    let close = move || actions.close_menu(false);
     view! {
         <Show when=move || actions.menu.with(Option::is_some)>
             <div class="menu-backdrop" on:click=move |_| close() on:contextmenu=move |event| { event.prevent_default(); close(); }></div>
@@ -176,8 +227,18 @@ fn MenuItems() -> impl IntoView {
         return ().into_any();
     };
     let style = format!("left: {}px; top: {}px", menu.x, menu.y);
+    let node = NodeRef::<html::Div>::new();
+    // The first entry gets the focus once the menu is in the page.
+    Effect::new(move |_| {
+        if let Some(first) = node
+            .get()
+            .and_then(|menu| entries(&menu).into_iter().next())
+        {
+            let _ = first.focus();
+        }
+    });
     let open = move |dialog: FolderDialog| {
-        actions.menu.set(None);
+        actions.close_menu(false);
         actions.dialog.set(Some(dialog));
     };
     let create = FolderDialog::Create {
@@ -202,14 +263,74 @@ fn MenuItems() -> impl IntoView {
         }
     });
     view! {
-        <div class="context-menu" role="menu" style=style>
-            <button role="menuitem" autofocus on:click=move |_| open(create.clone())>
+        <div
+            class="context-menu"
+            role="menu"
+            aria-label="Folder actions"
+            style=style
+            node_ref=node
+            on:keydown=move |event| menu_key(actions, &event)
+        >
+            <button role="menuitem" on:click=move |_| open(create.clone())>
                 <Icon icon=icondata::LuFolderPlus />{create_label}
             </button>
             {changes}
         </div>
     }
     .into_any()
+}
+
+/// The enabled entries of a menu, in order.
+fn entries(menu: &HtmlElement) -> Vec<HtmlElement> {
+    let Ok(found) = menu.query_selector_all("[role=menuitem]:not(:disabled)") else {
+        return Vec::new();
+    };
+    (0..found.length())
+        .filter_map(|index| found.item(index)?.dyn_into().ok())
+        .collect()
+}
+
+/// Where an arrow key moves from the entry at `current` (None: none focused) among `count`
+/// entries, wrapping around.
+fn step(current: Option<usize>, count: usize, forward: bool) -> usize {
+    match (current, forward) {
+        (Some(index), true) => (index + 1) % count,
+        (Some(index), false) => (index + count - 1) % count,
+        (None, true) => 0,
+        (None, false) => count - 1,
+    }
+}
+
+/// Keys in the open menu: arrows, Home and End move between the entries, Escape closes the
+/// menu and gives the item the focus back; Enter presses the focused entry (a button). No key
+/// reaches the shortcuts behind the menu.
+fn menu_key(actions: FolderActions, event: &KeyboardEvent) {
+    event.stop_propagation();
+    let Some(menu) = current_element(event.current_target()) else {
+        return;
+    };
+    let entries = entries(&menu);
+    if entries.is_empty() {
+        return;
+    }
+    let focused = event.target().map(JsValue::from);
+    let current = entries
+        .iter()
+        .position(|entry| focused.as_ref() == Some(JsValue::from(entry.clone())).as_ref());
+    let target = match event.key().as_str() {
+        "ArrowDown" => step(current, entries.len(), true),
+        "ArrowUp" => step(current, entries.len(), false),
+        "Home" => 0,
+        "End" => entries.len() - 1,
+        "Escape" | "Tab" => {
+            event.prevent_default();
+            actions.close_menu(true);
+            return;
+        }
+        _ => return,
+    };
+    event.prevent_default();
+    let _ = entries[target].focus();
 }
 
 #[component]
@@ -406,5 +527,14 @@ mod tests {
         assert_eq!(parent_of(&all[3], &all), Some(3));
         assert_eq!(parent_of(&all[2], &all), None);
         assert_eq!(leaf(&all[3]), "Q3");
+    }
+
+    #[test]
+    fn arrows_wrap_around_the_menu_entries() {
+        assert_eq!(step(Some(0), 3, true), 1);
+        assert_eq!(step(Some(2), 3, true), 0);
+        assert_eq!(step(Some(0), 3, false), 2);
+        assert_eq!(step(None, 3, true), 0);
+        assert_eq!(step(None, 3, false), 2);
     }
 }
