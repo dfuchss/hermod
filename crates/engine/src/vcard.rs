@@ -7,7 +7,7 @@ use crate::address_book::is_single_address;
 use calcard::common::{Data, PartialDateTime};
 use calcard::vcard::{
     VCard, VCardEntry, VCardParameter, VCardParameterName, VCardParameterValue, VCardProperty,
-    VCardType, VCardValue,
+    VCardType, VCardValue, VCardVersion,
 };
 use hermod_protocol::{ContactCard, LabeledValue, PostalAddress};
 use hermod_store::ContactFields;
@@ -253,7 +253,8 @@ pub(crate) fn new_card(card: &ContactCard) -> Result<String, String> {
 /// `text` with the fields of `card` written into it: a field the user did not change keeps its
 /// property as it was, and every property the editor does not show stays.
 pub(crate) fn edit_card(text: &str, card: &ContactCard) -> Result<String, String> {
-    let mut parsed = VCard::parse(text).map_err(|_| "the contact is no valid vCard".to_owned())?;
+    let original = VCard::parse(text).map_err(|_| "the contact is no valid vCard".to_owned())?;
+    let mut parsed = original.clone();
     let before = card_of(&parsed);
     let mut card = card.clone();
     card.formatted_name = shown_name(&card);
@@ -302,7 +303,77 @@ pub(crate) fn edit_card(text: &str, card: &ContactCard) -> Result<String, String
         let value = (!card.note.trim().is_empty()).then(|| text_value(card.note.trim()));
         set_single(&mut parsed, VCardProperty::Note, value);
     }
-    Ok(parsed.to_string())
+    Ok(write_card(text, &original, &parsed))
+}
+
+/// The edited card as text: a property left as it was keeps its original lines (folding,
+/// escaping and parameter spelling), and only changed or new ones are written by calcard,
+/// which would otherwise rewrite every line (it escapes the comma of a vCard 4 photo `data:`
+/// URI and adds CHARSET to vCard 3 lines with non-ASCII text). If the lines of `text` cannot
+/// be matched with the parsed entries one to one, calcard writes the whole card.
+fn write_card(text: &str, original: &VCard, edited: &VCard) -> String {
+    let frame = |entry: &&VCardEntry| {
+        matches!(
+            entry.name,
+            VCardProperty::Begin | VCardProperty::End | VCardProperty::Version
+        )
+    };
+    let known: Vec<&VCardEntry> = original.entries.iter().filter(|e| !frame(e)).collect();
+    let lines = content_lines(text);
+    let matched = lines.len() == known.len()
+        && lines
+            .iter()
+            .zip(&known)
+            .all(|(line, entry)| line_name(line).eq_ignore_ascii_case(entry.name.as_str()));
+    if !matched {
+        return edited.to_string();
+    }
+    let version = edited.version().unwrap_or_default();
+    let is_v4 = matches!(version, VCardVersion::V4_0);
+    let mut used = vec![false; known.len()];
+    let mut out = format!("BEGIN:VCARD\r\nVERSION:{version}\r\n");
+    for entry in edited.entries.iter().filter(|entry| !frame(entry)) {
+        match (0..known.len()).find(|&index| !used[index] && known[index] == entry) {
+            Some(index) => {
+                used[index] = true;
+                out.push_str(&lines[index]);
+            }
+            None => {
+                let _ = entry.write_to(&mut out, is_v4);
+            }
+        }
+    }
+    out.push_str("END:VCARD\r\n");
+    out
+}
+
+/// The content lines of the card between BEGIN and END (without VERSION), each with its
+/// folded continuation lines and CRLF line ends.
+fn content_lines(text: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)) {
+        if line.starts_with([' ', '\t']) {
+            if let Some(last) = lines.last_mut() {
+                last.push_str(line);
+                last.push_str("\r\n");
+            }
+        } else if !line.is_empty() {
+            lines.push(format!("{line}\r\n"));
+        }
+    }
+    lines.retain(|line| {
+        let name = line_name(line);
+        !["BEGIN", "END", "VERSION"]
+            .iter()
+            .any(|frame| name.eq_ignore_ascii_case(frame))
+    });
+    lines
+}
+
+/// The property name of a content line, without its group.
+fn line_name(line: &str) -> &str {
+    let name = line.split([';', ':']).next().unwrap_or_default();
+    name.rsplit_once('.').map_or(name, |(_, name)| name)
 }
 
 /// FN as given; else the given and family names, the organization or the first address.
@@ -638,6 +709,54 @@ mod editing {
         // Nothing changed: the same text comes back (as calcard writes it).
         let unchanged = edit_card(&text, &read).expect("unchanged");
         assert_eq!(card(&unchanged).map(|(card, _)| card), Some(read));
+    }
+
+    #[test]
+    fn an_edit_keeps_the_lines_of_untouched_properties_as_they_were() {
+        let v4 = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:urn:uuid:y\r\nFN:Ann\r\n\
+            EMAIL;PREF=1;TYPE=work:a@example.invalid\r\n\
+            PHOTO:data:image/png;base64,iVBORw0KGgo=\r\n\
+            TEL;VALUE=uri;TYPE=\"voice,cell\":tel:+1-555\r\nEND:VCARD\r\n";
+        let (mut edited, _) = card(v4).expect("card");
+        edited.note = "Met at the boathouse".to_owned();
+        let text = edit_card(v4, &edited).expect("edited");
+        for kept in [
+            "PHOTO:data:image/png;base64,iVBORw0KGgo=\r\n",
+            "TEL;VALUE=uri;TYPE=\"voice,cell\":tel:+1-555\r\n",
+            "EMAIL;PREF=1;TYPE=work:a@example.invalid\r\n",
+            "VERSION:4.0\r\n",
+        ] {
+            assert!(text.contains(kept), "{kept} changed:\n{text}");
+        }
+        assert!(text.contains("NOTE:Met at the boathouse\r\n"), "{text}");
+        assert!(
+            card(&text).and_then(|(_, photo)| photo).is_some(),
+            "{text}"
+        );
+
+        let v3 = "BEGIN:VCARD\nVERSION:3.0\nUID:x\nFN:Jürgen Müller\nN:Müller;Jürgen;;;\n\
+            item1.EMAIL;type=INTERNET;type=pref:a@example.invalid\nitem1.X-ABLabel:Other\n\
+            PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgK\n \
+            DBQNDAsLDBkSEx8hIiMkJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3\n\
+            NOTE:Grüße\\, ünïcödé\nREV:2024-01-01T00:00:00Z\nEND:VCARD\n";
+        let (mut edited, _) = card(v3).expect("card");
+        edited.emails[0].value = "b@example.invalid".to_owned();
+        let text = edit_card(v3, &edited).expect("edited");
+        for kept in [
+            "FN:Jürgen Müller\r\n",
+            "N:Müller;Jürgen;;;\r\n",
+            "item1.X-ABLabel:Other\r\n",
+            "PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgK\r\n \
+             DBQNDAsLDBkSEx8hIiMkJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3\r\n",
+            "NOTE:Grüße\\, ünïcödé\r\n",
+            "REV:2024-01-01T00:00:00Z\r\n",
+            "VERSION:3.0\r\n",
+        ] {
+            assert!(text.contains(kept), "{kept} changed:\n{text}");
+        }
+        assert!(text.contains("item1.EMAIL;"), "{text}");
+        assert!(text.contains(":b@example.invalid\r\n"), "{text}");
+        assert!(!text.contains("a@example.invalid"), "{text}");
     }
 
     #[test]
