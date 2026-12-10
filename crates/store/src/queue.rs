@@ -2,10 +2,11 @@
 //! id order. The store keeps kind, target and JSON payload as the engine wrote them; it only
 //! knows the order, the batches and the holds.
 //!
-//! The replay asks for the head of the queue ([`Store::next_operation`], one indexed row, not
-//! the whole queue) and the rest of its batch ([`Store::batch_operations`]). A head that is
+//! The replay asks for the head of the queue ([`Store::start_next_operation`], one indexed row,
+//! not the whole queue) and the rest of its batch ([`Store::batch_operations`]). A head that is
 //! held (`not_before` in the future, the undo window) holds back the account's queue behind it,
-//! so changes of one message never overtake each other.
+//! so changes of one message never overtake each other. A due head starts its batch (its holds
+//! are cleared) in the same transaction, which is what makes undo and replay exclusive.
 
 use crate::{Error, Store};
 use hermod_core::AccountId;
@@ -29,6 +30,17 @@ pub struct QueuedOperation {
     pub payload: String,
     /// Unix milliseconds before which it is not replayed; 0: at once.
     pub not_before: i64,
+}
+
+/// The head of an account's queue as the replay finds it ([`Store::start_next_operation`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NextOperation {
+    /// Nothing is queued.
+    Empty,
+    /// The head is held until then (Unix milliseconds).
+    Held(i64),
+    /// The head is due; its batch has started and can no longer be undone.
+    Due(QueuedOperation),
 }
 
 /// A change to queue.
@@ -114,6 +126,31 @@ impl Store {
             ))?
             .query_row([account.to_string()], operation_from_row)
             .optional()?)
+    }
+
+    /// The head of the account's queue for replaying it at `now` (Unix milliseconds). A due
+    /// head starts its batch in the same transaction: the batch's holds are cleared, so an undo
+    /// ([`Store::take_held_operations`]) refuses it from then on, whatever clock it read.
+    pub fn start_next_operation(
+        &self,
+        account: &AccountId,
+        now: i64,
+    ) -> Result<NextOperation, Error> {
+        self.atomically(|store| {
+            let Some(mut head) = store.next_operation(account)? else {
+                return Ok(NextOperation::Empty);
+            };
+            if head.not_before > now {
+                return Ok(NextOperation::Held(head.not_before));
+            }
+            store.connection.execute(
+                "UPDATE operations SET not_before = 0
+                 WHERE batch = ?1 AND not_before != 0 AND not_before <= ?2",
+                params![head.batch.0, now],
+            )?;
+            head.not_before = 0;
+            Ok(NextOperation::Due(head))
+        })
     }
 
     /// Up to `limit` changes of `kind` in the batch, oldest first.
@@ -311,6 +348,40 @@ mod tests {
             ..operation("bad", None, 0)
         };
         assert!(store.enqueue_operation(&account, batch, &bad).is_err());
+    }
+
+    #[test]
+    fn a_started_batch_cannot_be_undone_whatever_clock_the_undo_read() {
+        let (_directory, store, account) = setup();
+        assert_eq!(
+            store.start_next_operation(&account, 0).unwrap(),
+            NextOperation::Empty
+        );
+        let held = store.new_batch().unwrap();
+        for message in ["message:1", "message:2"] {
+            store
+                .enqueue_operation(&account, held, &operation("move", Some(message), 5_000))
+                .unwrap();
+        }
+        assert_eq!(
+            store.start_next_operation(&account, 4_999).unwrap(),
+            NextOperation::Held(5_000)
+        );
+        let NextOperation::Due(started) = store.start_next_operation(&account, 5_000).unwrap()
+        else {
+            panic!("the head is due");
+        };
+        assert_eq!((started.batch, started.not_before), (held, 0));
+        // The undo read its clock before the replay started the batch.
+        assert_eq!(store.take_held_operations(held, 4_000).unwrap(), None);
+        assert_eq!(store.count_operations(&account).unwrap(), 2);
+        assert!(
+            store
+                .batch_operations(held, "move", 10)
+                .unwrap()
+                .iter()
+                .all(|op| op.not_before == 0)
+        );
     }
 
     #[test]

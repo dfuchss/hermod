@@ -17,7 +17,7 @@ use crate::operations::{
 use hermod_core::{Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
 use hermod_imap::{ChangeDetection, FlagAction, ImapSession, MailboxStatus, UidSet};
 use hermod_protocol::EngineEvent;
-use hermod_store::{QueuedOperation, Store};
+use hermod_store::{NextOperation, QueuedOperation, Store};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// At most this many messages go into one command.
@@ -31,23 +31,22 @@ pub(crate) async fn replay_queue<C: Connector>(
 ) -> Result<Option<i64>, Error> {
     loop {
         let account = context.account.id.clone();
-        let Some(head) = context
-            .store
-            .run(move |store| store.next_operation(&account))
-            .await?
-        else {
-            return Ok(None);
-        };
-        if head.not_before > now_millis() {
-            return Ok(Some(head.not_before));
-        }
         let detection = session.change_detection();
-        let steps = match context
+        // Starting the head's batch and reading it are one store task: an undo either took the
+        // batch back before, or finds it started.
+        let next = context
             .store
-            .try_run(move |store| gather(store, head, detection))
-            .await
-        {
-            Ok(steps) => steps,
+            .try_run(
+                move |store| match store.start_next_operation(&account, now_millis())? {
+                    NextOperation::Empty => Ok(Err(None)),
+                    NextOperation::Held(until) => Ok(Err(Some(until))),
+                    NextOperation::Due(head) => gather(store, head, detection).map(Ok),
+                },
+            )
+            .await;
+        let steps = match next {
+            Ok(Ok(steps)) => steps,
+            Ok(Err(held)) => return Ok(held),
             Err(error @ Error::BadQueueEntry(_)) => {
                 report(context, &error);
                 continue;

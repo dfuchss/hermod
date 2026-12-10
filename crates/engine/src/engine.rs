@@ -500,11 +500,10 @@ impl<C: Connector> Engine<C> {
     /// server, and the messages show where they were. Too late once any of it is due (local
     /// mail of a POP3 account is changed at once and cannot be undone this way).
     pub async fn undo(&self, action: ActionId) -> Result<(), Error> {
-        let now = now_millis();
         let undone = self
             .store
             .try_run(move |store| {
-                let Some(taken) = store.take_held_operations(Batch(action.0), now)? else {
+                let Some(taken) = store.take_held_operations(Batch(action.0), now_millis())? else {
                     return Ok(false);
                 };
                 for queued in taken {

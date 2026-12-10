@@ -98,10 +98,9 @@ impl<C: Connector> Engine<C> {
     /// the draft it was built from (encrypted mail as unprotected text: it is protected again
     /// when sent). Too late once the window closed.
     pub async fn undo_send(&self, action: ActionId) -> Result<FailedDraft, Error> {
-        let now = now_millis();
         let taken = self
             .store
-            .run(move |store| store.take_held_outgoing(Batch(action.0), now))
+            .run(move |store| store.take_held_outgoing(Batch(action.0), now_millis()))
             .await?
             .ok_or(Error::TooLateToUndo)?;
         // The visible copy (the one kept in Sent) carries every recipient but the Bcc ones of

@@ -40,7 +40,7 @@ pub use local::{PopOrigin, PopRecord};
 pub use outbox::{
     DurableBlob, NewOutgoing, OutboxState, OutgoingEntry, ServerCopy, StoredDraft, TakenOutgoing,
 };
-pub use queue::{Batch, NewOperation, QueuedOperation};
+pub use queue::{Batch, NewOperation, NextOperation, QueuedOperation};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
