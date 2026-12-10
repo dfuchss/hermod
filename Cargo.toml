@@ -91,6 +91,14 @@ windows-native-keyring-store = "1"
 zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 
 # Smaller release binaries; panic stays unwind.
+# Keep target/ small: line tables are enough for backtraces in our own crates, and
+# dependencies need no debug info at all. Full debug info made target/ grow past 50 GiB.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = true
 codegen-units = 1
