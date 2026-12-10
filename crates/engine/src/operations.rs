@@ -148,8 +148,13 @@ pub(crate) enum Operation {
         to: String,
         delimiter: Option<char>,
     },
-    /// Delete the mailbox on the server, then here (its messages were moved out before).
-    DeleteMailbox { mailbox: MailboxId },
+    /// Delete the mailbox on the server, then here (its messages were moved out before:
+    /// `trashed` to Trash, so a refused delete can move them back).
+    DeleteMailbox {
+        mailbox: MailboxId,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        trashed: Vec<MessageId>,
+    },
 }
 
 impl Operation {
@@ -189,7 +194,7 @@ impl Operation {
             Self::DeleteCopy { .. } => None,
             Self::CreateMailbox { mailbox }
             | Self::RenameMailbox { mailbox, .. }
-            | Self::DeleteMailbox { mailbox } => Some(crate::folders::mailbox_key(*mailbox)),
+            | Self::DeleteMailbox { mailbox, .. } => Some(crate::folders::mailbox_key(*mailbox)),
             _ => self
                 .message_target()
                 .map(|target| message_key(target.message)),
@@ -460,7 +465,9 @@ pub(crate) fn revert_locally(store: &Store, operation: &Operation) {
         Operation::Delete { target } => {
             let _ = store.set_hidden(target.message, false);
         }
-        Operation::CreateMailbox { .. } | Operation::RenameMailbox { .. } => {
+        Operation::CreateMailbox { .. }
+        | Operation::RenameMailbox { .. }
+        | Operation::DeleteMailbox { .. } => {
             crate::folders::revert(store, operation);
         }
         _ => {}

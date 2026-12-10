@@ -335,3 +335,34 @@ async fn a_refused_rename_is_reported_and_taken_back() {
     assert_eq!(setup.pending().await, 0);
     setup.engine.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_folder_with_new_mail_on_the_server_is_not_deleted_and_its_mail_comes_back() {
+    let setup = Setup::new(&["keep"], &["Lists"]).await;
+    let message = setup.message("INBOX", "keep").await;
+    let lists = setup.mailbox("Lists").await;
+    setup.engine.move_message(message, lists).await.unwrap();
+    setup.sync().await;
+    let mut events = setup.engine.subscribe();
+
+    setup.engine.delete_mailbox(lists).await.unwrap();
+    // Mail arrives in the folder before the delete reaches the server.
+    setup.server.deliver("Lists", &mail("late"));
+    setup.sync().await;
+
+    let mut reported = false;
+    while let Ok(event) = events.try_recv() {
+        reported |= matches!(event, EngineEvent::OperationFailed { .. });
+    }
+    assert!(reported);
+    assert!(setup.server.mailbox_names().contains(&"Lists".to_owned()));
+    assert!(setup.names().await.contains(&"Lists".to_owned()));
+    // The message moved to Trash for the delete is moved back.
+    setup.sync().await;
+    assert_eq!(setup.server.uids("Lists").len(), 2);
+    assert!(setup.server.uids("Trash").is_empty());
+    assert_eq!(setup.message("Lists", "keep").await, message);
+    setup.message("Lists", "late").await;
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}

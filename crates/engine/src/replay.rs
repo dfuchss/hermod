@@ -299,7 +299,7 @@ async fn replay_steps<C: Connector>(
         (_, Operation::RenameMailbox { from, to, .. }) => {
             crate::folders::replay_rename::<C>(session, from, to).await
         }
-        (_, Operation::DeleteMailbox { mailbox }) => {
+        (_, Operation::DeleteMailbox { mailbox, .. }) => {
             crate::folders::replay_delete(session, context, *mailbox).await
         }
         (GroupKey::Move { copied: true, .. }, _) => {

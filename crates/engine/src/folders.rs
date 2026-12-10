@@ -17,10 +17,10 @@ use crate::actor::ActorContext;
 use crate::connector::Connector;
 use crate::engine::Engine;
 use crate::error::Error;
-use crate::operations::{Operation, Queueing};
+use crate::operations::{MailboxRole, Operation, Queueing};
 use crate::store_handle::StoreHandle;
 use hermod_core::{AccountId, MailboxId, MessageId};
-use hermod_imap::ImapSession;
+use hermod_imap::{ImapSession, UidSet};
 use hermod_store::{Store, StoredMailbox};
 use std::collections::HashSet;
 
@@ -270,16 +270,23 @@ impl Folders {
             store.remove_mailbox(mailbox)?;
             return Ok(());
         }
+        let has_trash = MailboxRole::Trash.find(store, &self.account)?.is_some();
         store.atomically(|store| {
             let batch = store.new_batch()?;
             let queueing = Queueing {
                 batch,
                 not_before: 0,
             };
-            for message in messages {
-                crate::operations::delete_message(store, message, queueing)?;
+            for message in &messages {
+                crate::operations::delete_message(store, *message, queueing)?;
             }
-            Operation::DeleteMailbox { mailbox }.enqueue(store, &self.account, batch, 0)?;
+            let trashed = if has_trash { messages } else { Vec::new() };
+            Operation::DeleteMailbox { mailbox, trashed }.enqueue(
+                store,
+                &self.account,
+                batch,
+                0,
+            )?;
             Ok(())
         })
     }
@@ -413,7 +420,7 @@ fn account_delimiter(mailboxes: &[StoredMailbox]) -> Option<char> {
 fn pending_deletes(store: &Store, account: &AccountId) -> Result<HashSet<MailboxId>, Error> {
     let mut deleted = HashSet::new();
     for queued in store.operations_of_kinds(account, &[DELETE_MAILBOX])? {
-        if let Ok(Operation::DeleteMailbox { mailbox }) = Operation::parse(&queued) {
+        if let Ok(Operation::DeleteMailbox { mailbox, .. }) = Operation::parse(&queued) {
             deleted.insert(mailbox);
         }
     }
@@ -550,13 +557,23 @@ pub(crate) async fn replay_rename<C: Connector>(
 }
 
 /// Replays a queued delete, then drops the mailbox here. One the server no longer has counts
-/// as deleted.
+/// as deleted. One that received mail since the delete was queued (its messages were moved
+/// out before, in the same batch) is refused: DELETE would destroy that mail.
 pub(crate) async fn replay_delete<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
     mailbox: MailboxId,
 ) -> Result<(), Error> {
-    if let Some(name) = crate::replay::mailbox_name(context, mailbox).await?
+    let name = crate::replay::mailbox_name(context, mailbox).await?;
+    if let Some(name) = &name
+        && holds_mail(session, name).await?
+    {
+        return Err(Error::Folder(format!(
+            "“{}” received new mail on the server, so it was not deleted",
+            hermod_imap::display_mailbox_name(name)
+        )));
+    }
+    if let Some(name) = name
         && let Err(error) = session.delete_mailbox(&name).await
     {
         let error = Error::from(error);
@@ -571,6 +588,32 @@ pub(crate) async fn replay_delete<C: Connector>(
         .await
 }
 
+/// Whether the mailbox holds messages not marked `\Deleted` (moves without UIDPLUS leave
+/// those). A mailbox that cannot be selected holds none here: DELETE decides about it. INBOX is
+/// selected again afterwards, so the mailbox is not deleted while selected.
+async fn holds_mail(session: &mut impl ImapSession, name: &str) -> Result<bool, Error> {
+    let status = match session.select(name).await {
+        Ok(status) => status,
+        Err(error) => {
+            let error = Error::from(error);
+            return if error.is_transient() {
+                Err(error)
+            } else {
+                Ok(false)
+            };
+        }
+    };
+    let holds = status.message_count > 0
+        && session
+            .fetch_flags(&UidSet::all(), None)
+            .await?
+            .messages
+            .iter()
+            .any(|message| !message.flags.contains("\\Deleted"));
+    session.select("INBOX").await?;
+    Ok(holds)
+}
+
 async fn listed(session: &mut impl ImapSession, name: &str) -> Result<bool, Error> {
     Ok(session
         .list_mailboxes()
@@ -580,7 +623,8 @@ async fn listed(session: &mut impl ImapSession, name: &str) -> Result<bool, Erro
 }
 
 /// Takes a refused folder change back here: a created folder goes, a renamed one gets its old
-/// name back (a deleted one shows again by itself once its change is dropped).
+/// name back. A deleted one shows again by itself once its change is dropped; the messages
+/// the delete moved to Trash are moved back.
 pub(crate) fn revert(store: &Store, operation: &Operation) {
     // Best effort: the row may be gone, or the old name taken meanwhile.
     match operation {
@@ -600,8 +644,37 @@ pub(crate) fn revert(store: &Store, operation: &Operation) {
                 let _ = store.rename_mailboxes(&account, outer, from, *delimiter);
             }
         }
+        Operation::DeleteMailbox { mailbox, trashed } => {
+            let _ = restore_trashed(store, *mailbox, trashed);
+        }
         _ => {}
     }
+}
+
+/// Moves the messages a refused folder delete moved to Trash back into the folder (queued like
+/// any move). Those no longer listed in Trash (moved on or deleted since) stay where they are.
+fn restore_trashed(store: &Store, mailbox: MailboxId, trashed: &[MessageId]) -> Result<(), Error> {
+    let Some((account, _)) = store.mailbox(mailbox)? else {
+        return Ok(());
+    };
+    let Some(trash) = MailboxRole::Trash.find(store, &account)? else {
+        return Ok(());
+    };
+    store.atomically(|store| {
+        let queueing = Queueing {
+            batch: store.new_batch()?,
+            not_before: 0,
+        };
+        for message in trashed {
+            let in_trash = store.message_state(*message).is_ok_and(|state| {
+                state.pending_mailbox.is_none() && state.location.mailbox == trash.id
+            });
+            if in_trash {
+                crate::operations::move_message(store, *message, mailbox, queueing)?;
+            }
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
