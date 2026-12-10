@@ -387,6 +387,11 @@ async fn suggestions_come_from_contacts_first_then_from_stored_mail() {
         "grace.vcf",
         &vcard("grace", "Grace Hopper", "grace@navy.example.invalid"),
     );
+    // The same person once more (e.g. imported twice): suggested once.
+    setup.put(
+        "grace-copy.vcf",
+        &vcard("grace-copy", "Grace Hopper", "grace@navy.example.invalid"),
+    );
     setup.sync().await;
     setup.mail.deliver(
         "INBOX",

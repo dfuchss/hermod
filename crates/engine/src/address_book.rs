@@ -198,7 +198,14 @@ impl<C: Connector> Engine<C> {
         query: &str,
         limit: usize,
     ) -> Result<Vec<RecipientSuggestion>, Error> {
-        let mut suggestions = self.search_contacts(query, limit).await?;
+        // The same address may be in several contacts or address books: shown once.
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut suggestions: Vec<RecipientSuggestion> = self
+            .search_contacts(query, limit)
+            .await?
+            .into_iter()
+            .filter(|suggestion| seen.insert(suggestion.email.to_lowercase()))
+            .collect();
         if suggestions.len() >= limit {
             return Ok(suggestions);
         }
@@ -208,10 +215,6 @@ impl<C: Connector> Engine<C> {
             .store
             .run(move |store| store.correspondent_headers(&owned_query, MAIL_SUGGESTION_MESSAGES))
             .await?;
-        let mut seen: HashSet<String> = suggestions
-            .iter()
-            .map(|suggestion| suggestion.email.to_lowercase())
-            .collect();
         for mailbox in headers
             .iter()
             .flat_map(|header| hermod_mime::parse_mailboxes(header))
