@@ -312,6 +312,39 @@ pub(crate) fn dirty_remote_ids(
     Ok(dirty)
 }
 
+/// The address books and calendars (store ids) with waiting changes of their items: a sync
+/// keeps them even when the server no longer lists them, until the user has seen what became
+/// of the changes (the replay parks them, as the server has no such item any more).
+pub(crate) fn collections_with_changes(
+    store: &Store,
+    account: &AccountId,
+) -> Result<(HashSet<AddressBookId>, HashSet<CalendarId>), Error> {
+    let (mut books, mut calendars) = (HashSet::new(), HashSet::new());
+    for (_, change, payload) in queued(store, account)? {
+        match change {
+            Change::Save(Item::Contact(id)) => {
+                if let Ok(contact) = store.contact(id) {
+                    books.insert(contact.address_book);
+                }
+            }
+            Change::Save(Item::Event(id)) => {
+                if let Ok(event) = store.event(id) {
+                    calendars.insert(event.calendar);
+                }
+            }
+            Change::Delete(item) => {
+                if let Some(deleted) = payload.deleted {
+                    match item {
+                        Item::Contact(_) => books.insert(AddressBookId(deleted.collection)),
+                        Item::Event(_) => calendars.insert(CalendarId(deleted.collection)),
+                    };
+                }
+            }
+        }
+    }
+    Ok((books, calendars))
+}
+
 /// A stored item to send, as the replay needs it.
 #[derive(Debug, Clone)]
 pub(crate) struct Sending {
@@ -527,6 +560,12 @@ pub(crate) fn resolve(
             .ok_or_else(|| Error::DavChange("this change is no longer waiting".to_owned()))?;
         let change = Change::of(&operation)
             .ok_or_else(|| Error::DavChange("this change cannot be settled here".to_owned()))?;
+        if let Change::Save(item) = change
+            && stored_text(store, item).is_none()
+        {
+            // The item is gone here (its address book or calendar went): nothing to settle.
+            return Ok(store.remove_operation(operation.id)?);
+        }
         let mut payload = payload(&operation)?;
         let problem = payload.problem.take().ok_or_else(|| {
             Error::DavChange("this change waits for the server, not for you".to_owned())
@@ -920,7 +959,7 @@ mod tests {
             title: "Eve",
         };
         queue_delete(&store, &deletion).expect("delete here");
-        assert!(queued(&store, &sending.account).expect("queued").is_empty());
+        assert_eq!(queued(&store, &sending.account).expect("queued").len(), 0);
         let saved = RemoteItem {
             id: "/books/main/eve.vcf".to_owned(),
             version: "\"1\"".to_owned(),

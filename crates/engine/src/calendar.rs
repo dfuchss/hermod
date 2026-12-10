@@ -73,7 +73,16 @@ pub(crate) async fn sync_calendars<C: Connector>(
     let calendars = discovered.calendars.clone();
     context
         .store
-        .run(move |store| store.remove_calendars_except(&account, &listed))
+        .try_run(move |store| {
+            let (_, waiting) = dav_queue::collections_with_changes(store, &account)?;
+            let mut kept = listed;
+            for calendar in store.calendars(&account)? {
+                if waiting.contains(&calendar.id) {
+                    kept.push(calendar.remote_id);
+                }
+            }
+            Ok(store.remove_calendars_except(&account, &kept)?)
+        })
         .await?;
     let mut failures = Failures::default();
     for calendar in calendars {

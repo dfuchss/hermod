@@ -50,7 +50,16 @@ pub(crate) async fn sync_address_books<C: Connector>(
     let books = discovered.books.clone();
     context
         .store
-        .run(move |store| store.remove_address_books_except(&account, &listed))
+        .try_run(move |store| {
+            let (waiting, _) = dav_queue::collections_with_changes(store, &account)?;
+            let mut kept = listed;
+            for book in store.address_books(&account)? {
+                if waiting.contains(&book.id) {
+                    kept.push(book.remote_id);
+                }
+            }
+            Ok(store.remove_address_books_except(&account, &kept)?)
+        })
         .await?;
     let mut failures = Failures::default();
     for book in books {
