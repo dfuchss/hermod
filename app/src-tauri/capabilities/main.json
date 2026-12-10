@@ -29,6 +29,7 @@
     "allow-set-flags",
     "allow-move-messages",
     "allow-delete-messages",
+    "allow-delete-plan",
     "allow-archive-messages",
     "allow-junk-messages",
     "allow-undo-action",

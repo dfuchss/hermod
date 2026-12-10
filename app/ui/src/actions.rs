@@ -449,21 +449,21 @@ fn MoveChoices() -> impl IntoView {
 }
 
 /// Asks before deleting for good what cannot be undone (local mail of a POP3 account in its
-/// Trash, or any Trash with the undo window off).
+/// Trash, or any Trash with the undo window off), wherever the list found it.
 #[component]
 pub(crate) fn ConfirmDelete() -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let close = move || ui.close_dialog(|dialog| matches!(dialog, Dialog::ConfirmDelete(_)));
+    let close = move || ui.close_dialog(|dialog| matches!(dialog, Dialog::ConfirmDelete(..)));
     let count = move || {
         ui.dialog().with(|dialog| match dialog {
-            Some(Dialog::ConfirmDelete(ids)) => ids.len(),
+            Some(Dialog::ConfirmDelete(ids, _)) => ids.len(),
             _ => 0,
         })
     };
     let confirm = move |_| {
-        if let Some(Dialog::ConfirmDelete(ids)) = ui.dialog().get_untracked() {
+        if let Some(Dialog::ConfirmDelete(ids, outcome)) = ui.dialog().get_untracked() {
             ui.dialog().set(None);
-            triage::run(ui, Triage::Delete, ids);
+            triage::run(ui, Triage::Delete, ids, outcome);
         }
     };
     view! {
@@ -473,7 +473,7 @@ pub(crate) fn ConfirmDelete() -> impl IntoView {
                     <div class="dialog-icon warning"><Icon icon=icondata::LuTrash2 /></div>
                     <div>
                         <h3>{move || if count() == 1 { "Delete this message for good?".to_owned() } else { format!("Delete {} messages for good?", count()) }}</h3>
-                        <p>"They are in Trash already. Deleting them here removes them for good; this cannot be undone."</p>
+                        <p>"Mail that is in Trash already is removed for good when deleted again; this cannot be undone."</p>
                     </div>
                 </div>
                 <div class="dialog-actions">

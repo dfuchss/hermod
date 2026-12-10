@@ -53,6 +53,19 @@ pub(crate) async fn delete_messages<C: Connector>(
         .map_err(|error| plain(&error))
 }
 
+/// What deleting the messages would do: how many go for good, and how many of those no undo
+/// brings back (the UI asks first then).
+pub(crate) async fn delete_plan<C: Connector>(
+    engine: &Engine<C>,
+    messages: &[i64],
+) -> CommandResult<(usize, usize)> {
+    engine
+        .delete_plan(&ids(messages))
+        .await
+        .map(|plan| (plan.for_good, plan.irreversible))
+        .map_err(|error| plain(&error))
+}
+
 pub(crate) async fn archive_messages<C: Connector>(
     engine: &Engine<C>,
     messages: &[i64],
@@ -216,6 +229,17 @@ mod tests {
                 .unwrap_err()
                 .starts_with("too late")
         );
+        engine.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_delete_plan_counts_mail_deleted_for_good() {
+        let (_directory, engine) = setup().await;
+        let inbox = engine.mailbox_named(&work(), "INBOX").await.unwrap();
+        let all = message_ids(&engine, inbox.0).await.unwrap();
+        // No Trash on this server: deleting is for good, but held for the undo window.
+        assert_eq!(delete_plan(&engine, &all).await.unwrap(), (3, 0));
+        assert!(delete_plan(&engine, &[9999]).await.is_err());
         engine.shutdown().await;
     }
 

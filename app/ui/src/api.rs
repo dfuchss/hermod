@@ -169,6 +169,11 @@ pub(crate) async fn delete_messages(ids: &[i64]) -> Result<i64, String> {
     call("delete_messages", MessagesArgument { ids }).await
 }
 
+/// What deleting the messages would do: (deleted for good, of those beyond undo).
+pub(crate) async fn delete_plan(ids: &[i64]) -> Result<(usize, usize), String> {
+    call("delete_plan", MessagesArgument { ids }).await
+}
+
 /// Moves messages to the Archive mailbox of their account as one action.
 pub(crate) async fn archive_messages(ids: &[i64]) -> Result<i64, String> {
     call("archive_messages", MessagesArgument { ids }).await

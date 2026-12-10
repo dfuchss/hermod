@@ -26,6 +26,7 @@ const COMMANDS: &[&str] = &[
     "set_flags",
     "move_messages",
     "delete_messages",
+    "delete_plan",
     "archive_messages",
     "junk_messages",
     "undo_action",

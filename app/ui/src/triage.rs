@@ -121,33 +121,30 @@ fn role_mailbox(ui: Ui, account: &str, role: Role) -> Option<i64> {
     })
 }
 
-/// Deleting deletes for good: the open mailbox is the account's Trash.
-fn delete_is_permanent(ui: Ui) -> bool {
-    let Some(open) = ui.mailbox.get_untracked() else {
-        return false;
-    };
-    open_account(ui).is_some()
-        && ui.mailboxes.with_untracked(|all| {
-            all.get(&open.account)
-                .is_some_and(|mailboxes| roles::is(mailboxes, open.id, Role::Trash))
-        })
+/// How a delete ends, as the engine's delete plan says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DeleteOutcome {
+    /// Every message is deleted for good (none goes to Trash).
+    pub permanent: bool,
+    /// Undo can bring all of them back.
+    pub undoable: bool,
 }
 
-/// Whether deleting for good can be undone: IMAP holds the expunge for the undo window, a
-/// POP3 account's local mail is gone at once.
-fn permanent_delete_undoable(ui: Ui) -> bool {
-    let pop3 = open_account(ui).is_some_and(|account| {
-        ui.accounts.with_untracked(|accounts| {
-            accounts
-                .iter()
-                .any(|known| known.id == account && known.pop3)
-        })
-    });
-    !pop3
-        && !ui
-            .backend()
-            .with_untracked(|backend| backend.undo_window)
-            .is_zero()
+impl DeleteOutcome {
+    /// Of `count` messages, `for_good` are deleted for good, `irreversible` of them beyond
+    /// undo: then the user is asked first.
+    pub(crate) fn of_plan(count: usize, for_good: usize, irreversible: usize) -> Self {
+        Self {
+            permanent: for_good > 0 && for_good == count,
+            undoable: irreversible == 0,
+        }
+    }
+
+    /// What anything but a delete does: a move that can be undone.
+    const MOVE: Self = Self {
+        permanent: false,
+        undoable: true,
+    };
 }
 
 /// The selected messages in list order, or `fallback` (the reader's message) without a
@@ -164,16 +161,27 @@ pub(crate) fn selected_or(ui: Ui, fallback: Option<i64>) -> Vec<i64> {
     }
 }
 
-/// Runs `triage` on `ids`, asking first if it deletes for good without a way back.
+/// Runs `triage` on `ids`; a delete asks the engine first what it would do and asks the user
+/// before deleting for good without a way back (a search may list mail of any Trash).
 pub(crate) fn request(ui: Ui, triage: Triage, ids: Vec<i64>) {
     if ids.is_empty() {
         return;
     }
-    if triage == Triage::Delete && delete_is_permanent(ui) && !permanent_delete_undoable(ui) {
-        ui.dialog().set(Some(Dialog::ConfirmDelete(ids)));
+    if triage != Triage::Delete {
+        run(ui, triage, ids, DeleteOutcome::MOVE);
         return;
     }
-    run(ui, triage, ids);
+    leptos::task::spawn_local(async move {
+        let Some((for_good, irreversible)) = ui.report(api::delete_plan(&ids).await) else {
+            return;
+        };
+        let outcome = DeleteOutcome::of_plan(ids.len(), for_good, irreversible);
+        if outcome.undoable {
+            run(ui, Triage::Delete, ids, outcome);
+        } else {
+            ui.dialog().set(Some(Dialog::ConfirmDelete(ids, outcome)));
+        }
+    });
 }
 
 /// Opens the move dialog for `ids`.
@@ -184,10 +192,12 @@ pub(crate) fn request_move(ui: Ui, ids: Vec<i64>, account: Option<String>, from:
     }
 }
 
-/// Runs `triage` on `ids` now.
-pub(crate) fn run(ui: Ui, triage: Triage, ids: Vec<i64>) {
-    let permanent = triage == Triage::Delete && delete_is_permanent(ui);
-    let undoable = !permanent || permanent_delete_undoable(ui);
+/// Runs `triage` on `ids` now; `outcome` says how a delete ends.
+pub(crate) fn run(ui: Ui, triage: Triage, ids: Vec<i64>, outcome: DeleteOutcome) {
+    let DeleteOutcome {
+        permanent,
+        undoable,
+    } = outcome;
     let destination = match triage {
         Triage::Move(mailbox) => Some(mailbox),
         Triage::NotJunk => {
@@ -395,6 +405,17 @@ pub(crate) fn run_toast_action(ui: Ui, action: ToastAction) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_delete_asks_first_only_when_some_mail_is_gone_for_good() {
+        let to_trash = DeleteOutcome::of_plan(3, 0, 0);
+        assert!(!to_trash.permanent && to_trash.undoable);
+        let held = DeleteOutcome::of_plan(2, 2, 0);
+        assert!(held.permanent && held.undoable);
+        // A search hit in a POP3 Trash among others: asked, and worded as a move.
+        let mixed = DeleteOutcome::of_plan(3, 1, 1);
+        assert!(!mixed.permanent && !mixed.undoable);
+    }
 
     #[test]
     fn confirmations_name_the_action_and_the_count() {

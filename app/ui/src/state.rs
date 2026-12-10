@@ -87,8 +87,8 @@ pub(crate) struct ListData {
 /// The dialogs of triage; one at a time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Dialog {
-    /// Asks before deleting these messages for good.
-    ConfirmDelete(Vec<i64>),
+    /// Asks before deleting these messages for good, beyond undo.
+    ConfirmDelete(Vec<i64>, crate::triage::DeleteOutcome),
     Move(crate::triage::MoveRequest),
     /// Every keyboard shortcut.
     Shortcuts,

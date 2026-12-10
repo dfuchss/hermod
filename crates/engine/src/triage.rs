@@ -34,6 +34,16 @@ impl LocalMoves {
     }
 }
 
+/// What deleting messages would do ([`Engine::delete_plan`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DeletePlan {
+    /// Messages deleted for good: in Trash already, or their account has none.
+    pub for_good: usize,
+    /// Of those, the ones no undo can bring back: local mail of POP3 accounts (purged at
+    /// once), or any with the undo window off.
+    pub irreversible: usize,
+}
+
 /// The account's mailbox for `role`, for the account `message` is in.
 fn role_mailbox(store: &Store, message: MessageId, role: MailboxRole) -> Result<MailboxId, Error> {
     let account = store.message_location(message)?.account;
@@ -81,6 +91,33 @@ impl<C: Connector> Engine<C> {
             },
         )
         .await
+    }
+
+    /// What [`Self::delete_messages`] would do with `messages`, so the user is asked before
+    /// mail is deleted for good without a way back, wherever it is listed (a search mixes
+    /// mailboxes and accounts).
+    pub async fn delete_plan(&self, messages: &[MessageId]) -> Result<DeletePlan, Error> {
+        let local_accounts = self.local_accounts();
+        let no_undo = self.settings.undo_window.is_zero();
+        let messages = messages.to_vec();
+        self.store
+            .try_run(move |store| {
+                let mut plan = DeletePlan::default();
+                for message in messages {
+                    let state = store.message_state(message)?;
+                    let account = state.location.account;
+                    let listed_in = state.pending_mailbox.unwrap_or(state.location.mailbox);
+                    let trash = MailboxRole::Trash.find(store, &account)?;
+                    if trash.is_none_or(|trash| trash.id == listed_in) {
+                        plan.for_good += 1;
+                        if no_undo || local_accounts.contains(&account) {
+                            plan.irreversible += 1;
+                        }
+                    }
+                }
+                Ok::<_, Error>(plan)
+            })
+            .await
     }
 
     /// Remembers where local mail was before `action` moved it, for the undo window.

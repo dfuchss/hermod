@@ -275,6 +275,15 @@ pub(crate) async fn delete_messages(
     result
 }
 
+/// What deleting the messages would do: (deleted for good, of those beyond undo).
+#[tauri::command]
+pub(crate) async fn delete_plan(
+    state: State<'_, AppState>,
+    ids: Vec<i64>,
+) -> CommandResult<(usize, usize)> {
+    triage::delete_plan(&state.engine, &ids).await
+}
+
 /// Moves messages to the Archive mailbox of their account as one action.
 #[tauri::command]
 pub(crate) async fn archive_messages(

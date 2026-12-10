@@ -84,3 +84,4 @@ pub use hermod_protocol::{
 };
 pub use hermod_store::{StoredContact, StoredEvent};
 pub use operations::OutgoingMail;
+pub use triage::DeletePlan;

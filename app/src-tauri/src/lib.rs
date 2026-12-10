@@ -60,6 +60,7 @@ pub fn run() {
             commands::set_flags,
             commands::move_messages,
             commands::delete_messages,
+            commands::delete_plan,
             commands::archive_messages,
             commands::junk_messages,
             commands::undo_action,

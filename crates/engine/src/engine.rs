@@ -578,14 +578,7 @@ impl<C: Connector> Engine<C> {
         + Send
         + 'static,
     ) -> Result<ActionId, Error> {
-        let local_accounts: Vec<AccountId> = self
-            .accounts
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .filter(|account| account.pop3().is_some())
-            .map(|account| account.id.clone())
-            .collect();
+        let local_accounts = self.local_accounts();
         let messages = messages.to_vec();
         let (batch, queued, moved) = self
             .store
@@ -628,6 +621,17 @@ impl<C: Connector> Engine<C> {
             self.replay_soon(&account).await?;
         }
         Ok(action)
+    }
+
+    /// The POP3 accounts, whose mail is local and changed at once.
+    pub(crate) fn local_accounts(&self) -> Vec<AccountId> {
+        self.accounts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|account| account.pop3().is_some())
+            .map(|account| account.id.clone())
+            .collect()
     }
 
     /// When changes made now are due: after the undo window.

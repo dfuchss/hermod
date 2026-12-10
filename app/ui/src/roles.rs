@@ -1,5 +1,5 @@
 //! The mailboxes actions move mail to, found as the engine finds them: by RFC 6154 special use,
-//! else by a common name. The UI uses this to enable Archive and Junk and to word Delete.
+//! else by a common name. The UI uses this to enable Archive and Junk.
 
 use hermod_protocol::MailboxSummary;
 
@@ -8,7 +8,6 @@ pub(crate) enum Role {
     Inbox,
     Archive,
     Junk,
-    Trash,
 }
 
 impl Role {
@@ -17,7 +16,6 @@ impl Role {
             Self::Inbox => None,
             Self::Archive => Some("\\Archive"),
             Self::Junk => Some("\\Junk"),
-            Self::Trash => Some("\\Trash"),
         }
     }
 
@@ -27,7 +25,6 @@ impl Role {
             Self::Inbox => &["INBOX"],
             Self::Archive => &["Archive", "Archives", "Archiv"],
             Self::Junk => &["Junk", "Spam", "Junk E-mail", "Junk Email"],
-            Self::Trash => &["Trash"],
         }
     }
 
@@ -78,11 +75,6 @@ fn unprefixed(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-/// Whether `mailbox` is the account's mailbox with `role`.
-pub(crate) fn is(mailboxes: &[MailboxSummary], mailbox: i64, role: Role) -> bool {
-    find(mailboxes, role).is_some_and(|found| found.id == mailbox)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,9 +106,6 @@ mod tests {
         );
         assert_eq!(find(&mailboxes, Role::Junk).map(|found| found.id), Some(4));
         assert_eq!(find(&mailboxes, Role::Inbox).map(|found| found.id), Some(1));
-        assert!(find(&mailboxes, Role::Trash).is_none());
-        assert!(is(&mailboxes, 4, Role::Junk));
-        assert!(!is(&mailboxes, 2, Role::Archive));
     }
 
     #[test]
@@ -125,14 +114,18 @@ mod tests {
             mailbox(1, "INBOX", None),
             mailbox(2, "Archiv", None),
             mailbox(3, "INBOX.Junk E-mail", None),
-            mailbox(4, "[Gmail]/Trash", None),
+            mailbox(4, "[Gmail]/Spam", None),
         ];
         assert_eq!(
             find(&mailboxes, Role::Archive).map(|found| found.id),
             Some(2)
         );
-        assert_eq!(find(&mailboxes, Role::Junk).map(|found| found.id), Some(3));
-        assert_eq!(find(&mailboxes, Role::Trash).map(|found| found.id), Some(4));
+        assert_eq!(
+            find(&mailboxes[..3], Role::Junk).map(|found| found.id),
+            Some(3)
+        );
+        // Spam comes before Junk E-mail in the list of names.
+        assert_eq!(find(&mailboxes, Role::Junk).map(|found| found.id), Some(4));
         assert_eq!(find(&mailboxes, Role::Inbox).map(|found| found.id), Some(1));
     }
 }

@@ -830,3 +830,51 @@ async fn a_bulk_action_that_fails_for_one_message_changes_no_local_mail() {
     assert_eq!(subjects(&engine, "Trash").await, Vec::<String>::new());
     assert_eq!(engine.pending_operations(&work).await.unwrap(), 0);
 }
+
+#[tokio::test]
+async fn the_delete_plan_names_what_cannot_be_undone_in_any_mailbox() {
+    let directory = TempDir::new().unwrap();
+    let server = FakeServer::new(PLAIN);
+    server.deliver("INBOX", &mail("imap"));
+    deliver(&server.pop(), &["inbox", "trash"]);
+    let work = AccountId::new("work").unwrap();
+    let mut imap = account(|_| {});
+    imap.id = work.clone();
+    imap.incoming = Incoming::Imap(ImapServer {
+        host: "imap.example.org".to_owned(),
+        port: 993,
+        security: ConnectionSecurity::Tls,
+        username: "me".to_owned(),
+    });
+    let settings = EngineSettings {
+        undo_window: std::time::Duration::from_hours(1),
+        ..EngineSettings::default()
+    };
+    let engine = Engine::open(
+        directory.path(),
+        vec![account(|_| {}), imap],
+        FakeConnector(server.clone()),
+        settings,
+    )
+    .unwrap();
+    engine.sync(&account_id()).await.unwrap();
+    engine.sync(&work).await.unwrap();
+    let trashed = message(&engine, "INBOX", "trash").await;
+    engine.delete_messages(&[trashed]).await.unwrap();
+    let inbox = message(&engine, "INBOX", "inbox").await;
+    // The IMAP account has no Trash: its mail goes for good, but held for the undo window.
+    let imap = MessageId(engine.messages_named(&work, "INBOX", 0, 10).await.unwrap()[0].id);
+
+    let plan = engine.delete_plan(&[inbox, trashed, imap]).await.unwrap();
+    assert_eq!(
+        plan,
+        hermod_engine::DeletePlan {
+            for_good: 2,
+            irreversible: 1
+        }
+    );
+    assert_eq!(
+        engine.delete_plan(&[inbox]).await.unwrap(),
+        hermod_engine::DeletePlan::default()
+    );
+}
