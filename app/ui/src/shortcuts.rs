@@ -170,13 +170,31 @@ pub(crate) fn command(key: &str) -> Option<Command> {
         .filter(|command| *command != Command::List)
 }
 
+/// The key as the shortcut table spells it: a letter is upper case exactly when Shift is
+/// held, so Caps Lock never turns `r` (Reply) into `R` (Reply all). Other keys (`!`, `?`)
+/// stay as the layout produced them: `KeyboardEvent.key` is the typed character on any
+/// layout, where `code` would be the US key position.
+pub(crate) fn shortcut_key(key: &str, shift: bool) -> String {
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(letter), None) if letter.is_ascii_alphabetic() => {
+            if shift {
+                letter.to_ascii_uppercase().to_string()
+            } else {
+                letter.to_ascii_lowercase().to_string()
+            }
+        }
+        _ => key.to_owned(),
+    }
+}
+
 /// App-wide keys, outside text fields, dialogs and the compose window.
 pub(crate) fn handle(ui: Ui) {
     let _keys = window_event_listener(leptos::ev::keydown, move |event| {
         if !keys::is_plain_shortcut(&event) || keys::in_compose(&event) {
             return;
         }
-        let handled = match command(&event.key()) {
+        let handled = match command(&shortcut_key(&event.key(), event.shift_key())) {
             Some(Command::Press(name)) => keys::click_shortcut(name),
             Some(Command::Focus(selector)) => keys::focus(selector),
             Some(Command::Help) => {
@@ -257,6 +275,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn caps_lock_does_not_change_the_meaning_of_a_letter() {
+        assert_eq!(
+            command(&shortcut_key("R", false)),
+            Some(Command::Press("r"))
+        );
+        assert_eq!(command(&shortcut_key("R", true)), Some(Command::Press("R")));
+        assert_eq!(
+            command(&shortcut_key("E", false)),
+            Some(Command::Press("e"))
+        );
+        assert_eq!(shortcut_key("!", true), "!");
+        assert_eq!(shortcut_key("Delete", false), "Delete");
     }
 
     #[test]

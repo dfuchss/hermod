@@ -302,7 +302,8 @@ fn navigate_with_keys(ui: Ui, container: NodeRef<html::Div>) {
         if !keys::is_plain_shortcut(&event) {
             return;
         }
-        let step = match event.key().as_str() {
+        let key = crate::shortcuts::shortcut_key(&event.key(), event.shift_key());
+        let step = match key.as_str() {
             "Escape" => {
                 if clear_selection(ui) {
                     event.prevent_default();
