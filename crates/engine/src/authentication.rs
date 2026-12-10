@@ -42,6 +42,9 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 const CACHE_LIMIT: usize = 4096;
 /// The longest an answer is kept, whatever its TTL.
 const MAX_TTL: Duration = Duration::from_hours(6);
+/// The longest an answer that a name does not exist is kept (its SOA minimum, but no longer):
+/// a DKIM key or DMARC record missing for a moment must not stay missing for hours.
+const MAX_NEGATIVE_TTL: Duration = Duration::from_mins(15);
 
 /// The DKIM/DMARC checker: `mail-auth` with a DNS resolver and a cache.
 pub struct MailAuthenticator {
@@ -80,7 +83,7 @@ impl MailAuthenticator {
     fn with_resolver(config: ResolverConfig, options: ResolverOpts) -> Result<Self, Error> {
         let authenticator = mail_auth::MessageAuthenticator::new(config, options)
             .map_err(|error| Error::Authentication(error.to_string()))?
-            .with_max_negative_ttl(MAX_TTL);
+            .with_max_negative_ttl(MAX_NEGATIVE_TTL);
         Ok(Self {
             authenticator,
             cache: DnsCaches::default(),
@@ -442,25 +445,11 @@ impl DnsCache for DnsCaches {
 mod tests {
     use super::*;
     use mail_auth::hickory_resolver::config::{ConnectionConfig, NameServerConfig};
+    use mail_auth::hickory_resolver::proto::op::{Message, OpCode};
+    use mail_auth::hickory_resolver::proto::rr::rdata::SOA;
+    use mail_auth::hickory_resolver::proto::rr::{Name, RData, Record};
 
-    /// The DKIM and the DMARC lookups share one time limit: each alone fits into it, both
-    /// together do not.
-    #[tokio::test]
-    async fn the_whole_check_has_one_time_limit() {
-        // A local name server that never answers (no network).
-        let silent = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind");
-        let mut connection = ConnectionConfig::udp();
-        connection.port = silent.local_addr().expect("address").port();
-        let server = NameServerConfig::new(IpAddr::V4(Ipv4Addr::LOCALHOST), true, vec![connection]);
-        let mut options = ResolverOpts::default();
-        options.timeout = Duration::from_millis(300);
-        options.attempts = 1;
-        let mut authenticator = MailAuthenticator::with_resolver(
-            ResolverConfig::from_parts(None, Vec::new(), vec![server]),
-            options,
-        )
-        .expect("authenticator");
-        authenticator.check_timeout = Duration::from_millis(900);
+    fn signed_message() -> String {
         let key = mail_auth::crypto::Ed25519Key::generate_pkcs8()
             .and_then(|pkcs8| mail_auth::crypto::Ed25519Key::from_pkcs8_der(&pkcs8))
             .expect("key");
@@ -471,10 +460,80 @@ mod tests {
             .headers(["From", "Subject"])
             .sign(message.as_bytes())
             .expect("sign");
-        let raw = format!(
+        format!(
             "{}{message}",
             mail_auth::headers::HeaderWriter::to_header(&signature)
-        );
+        )
+    }
+
+    fn resolver_at(socket: &std::net::UdpSocket, timeout: Duration) -> MailAuthenticator {
+        let mut connection = ConnectionConfig::udp();
+        connection.port = socket.local_addr().expect("address").port();
+        let server = NameServerConfig::new(IpAddr::V4(Ipv4Addr::LOCALHOST), true, vec![connection]);
+        let mut options = ResolverOpts::default();
+        options.timeout = timeout;
+        options.attempts = 1;
+        MailAuthenticator::with_resolver(
+            ResolverConfig::from_parts(None, Vec::new(), vec![server]),
+            options,
+        )
+        .expect("authenticator")
+    }
+
+    /// A local name server that answers every query with NXDOMAIN and an SOA whose TTL and
+    /// minimum are a day.
+    fn nxdomain_server(socket: &std::net::UdpSocket) {
+        let mut buffer = [0_u8; 512];
+        while let Ok((length, peer)) = socket.recv_from(&mut buffer) {
+            let Ok(query) = Message::from_vec(&buffer[..length]) else {
+                continue;
+            };
+            let mut answer = Message::response(query.metadata.id, OpCode::Query);
+            answer.metadata.recursion_desired = query.metadata.recursion_desired;
+            answer.metadata.recursion_available = true;
+            answer.metadata.response_code = ResponseCode::NXDomain;
+            for question in query.queries {
+                answer.add_query(question);
+            }
+            let zone = Name::from_ascii("example.com.").expect("name");
+            let soa = SOA::new(zone.clone(), zone.clone(), 1, 3600, 600, 86400, 86400);
+            answer.add_authority(Record::from_rdata(zone, 86400, RData::SOA(soa)));
+            let _ = socket.send_to(&answer.to_vec().expect("encode"), peer);
+        }
+    }
+
+    /// A name that does not exist is believed for at most [`MAX_NEGATIVE_TTL`], however long
+    /// its zone's SOA says.
+    #[tokio::test]
+    async fn a_missing_name_is_cached_briefly() {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind");
+        let authenticator = resolver_at(&socket, Duration::from_secs(2));
+        std::thread::spawn(move || nxdomain_server(&socket));
+        let started = Instant::now();
+        let check = authenticator
+            .check(signed_message().as_bytes())
+            .await
+            .expect("final");
+        assert_eq!(check.signatures[0].outcome, DkimOutcome::PermError);
+        let cache = authenticator
+            .cache
+            .txt
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (_, expires) = cache.get("ed._domainkey.example.com.").expect("cached");
+        assert!(*expires <= started + MAX_NEGATIVE_TTL + Duration::from_secs(5));
+    }
+
+    /// The DKIM and the DMARC lookups share one time limit: each alone fits into it, both
+    /// together do not.
+    #[tokio::test]
+    async fn the_whole_check_has_one_time_limit() {
+        // A local name server that never answers (no network).
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind");
+        let mut authenticator = resolver_at(&silent, Duration::from_millis(300));
+        authenticator.check_timeout = Duration::from_millis(900);
+        let raw = signed_message();
         let started = Instant::now();
         let result = authenticator.check(raw.as_bytes()).await;
         assert_eq!(result, Err("the DNS lookups timed out".to_owned()));
