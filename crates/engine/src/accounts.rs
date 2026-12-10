@@ -2,7 +2,7 @@
 //! accounts; updating or removing an account stops its actor, and removing one also deletes its
 //! stored data, its blobs and its keyring entry.
 
-use crate::config::{AccountConfig, Config, DavAccountConfig, Notifications};
+use crate::config::{AccountConfig, Config, DavAccountConfig, Preferences};
 use crate::connector::Connector;
 use crate::engine::{Engine, EngineSettings};
 use crate::error::Error;
@@ -15,7 +15,7 @@ use std::sync::PoisonError;
 pub(crate) struct ConfigFile {
     path: PathBuf,
     /// Not the engine's business, kept as read so a save does not lose it.
-    notifications: Notifications,
+    preferences: Preferences,
     /// Saves one at a time, so an older snapshot never overwrites a newer one.
     saving: tokio::sync::Mutex<()>,
 }
@@ -31,19 +31,20 @@ impl<C: Connector> Engine<C> {
         settings: EngineSettings,
     ) -> Result<Self, Error> {
         let config = Config::load(config_file)?;
+        let preferences = config.preferences();
         Ok(Self::open(data_dir, config.accounts, connector, settings)?
             .with_dav_accounts(config.dav)?
-            .keeping_config_file(config_file.to_owned(), config.notifications))
+            .keeping_config_file(config_file.to_owned(), preferences))
     }
 
     /// Keeps `path` in step with the accounts from now on (see [`Self::from_config_file`]);
-    /// for engines opened with accounts from elsewhere (the demo). `notifications` is written
+    /// for engines opened with accounts from elsewhere (the demo). `preferences` are written
     /// along unchanged.
     #[must_use]
-    pub fn keeping_config_file(mut self, path: PathBuf, notifications: Notifications) -> Self {
+    pub fn keeping_config_file(mut self, path: PathBuf, preferences: Preferences) -> Self {
         self.config_file = Some(ConfigFile {
             path,
-            notifications,
+            preferences,
             saving: tokio::sync::Mutex::new(()),
         });
         self
@@ -51,6 +52,10 @@ impl<C: Connector> Engine<C> {
 
     /// The configuration as the engine has it now.
     pub fn config(&self) -> Config {
+        let preferences = self
+            .config_file
+            .as_ref()
+            .map_or_else(Preferences::default, |file| file.preferences);
         Config {
             accounts: self.account_configs(),
             dav: self
@@ -58,10 +63,8 @@ impl<C: Connector> Engine<C> {
                 .read()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone(),
-            notifications: self
-                .config_file
-                .as_ref()
-                .map_or_else(Notifications::default, |file| file.notifications),
+            notifications: preferences.notifications,
+            undo: preferences.undo,
         }
     }
 

@@ -629,3 +629,89 @@ async fn draft_saves_coalesce_into_one_server_copy() {
     assert_eq!(setup.pending().await, 0);
     setup.engine.shutdown().await;
 }
+
+#[tokio::test]
+async fn archive_and_junk_find_their_mailbox_by_special_use_or_by_name() {
+    let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &["a", "b", "c"], Duration::ZERO).await;
+    // The Junk mailbox is only known by its special use; Archive (in Setup) only by its name.
+    setup
+        .server
+        .add_special_mailbox("Bulk Mail", SpecialUse::Junk);
+    setup.sync().await;
+    let messages = setup.inbox().await;
+
+    setup.engine.archive_messages(&messages[..1]).await.unwrap();
+    setup.engine.junk_messages(&messages[1..2]).await.unwrap();
+    assert_eq!(setup.listed("Archive").await.len(), 1);
+    assert_eq!(setup.listed("Bulk Mail").await.len(), 1);
+    setup.sync().await;
+    assert_eq!(setup.server.uids("Archive").len(), 1);
+    assert_eq!(setup.server.uids("Bulk Mail").len(), 1);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn archive_without_an_archive_mailbox_changes_nothing() {
+    let directory = TempDir::new().expect("temp dir");
+    let server = FakeServer::new(CONDSTORE_MOVE_UIDPLUS);
+    server.deliver("INBOX", &mail("a"));
+    let engine = open(directory.path(), &server, EngineSettings::default());
+    engine.sync(&account_id()).await.unwrap();
+    let message = engine
+        .messages_named(&account_id(), "INBOX", 0, 10)
+        .await
+        .unwrap()[0]
+        .id;
+
+    let refused = engine.junk_messages(&[MessageId(message)]).await;
+    assert!(
+        matches!(refused, Err(Error::NoRoleMailbox { role: "Junk", .. })),
+        "{refused:?}"
+    );
+    assert_eq!(engine.pending_operations(&account_id()).await.unwrap(), 0);
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn one_undo_takes_back_a_whole_bulk_archive() {
+    let setup = Setup::new(
+        CONDSTORE_MOVE_UIDPLUS,
+        &["a", "b", "c"],
+        Duration::from_hours(1),
+    )
+    .await;
+    let messages = setup.inbox().await;
+
+    let action = setup.engine.archive_messages(&messages).await.unwrap();
+    assert_eq!(setup.listed("Archive").await, ["a", "b", "c"]);
+    assert_eq!(setup.pending().await, 3);
+
+    setup.engine.undo(action).await.unwrap();
+    assert_eq!(setup.listed("INBOX").await, ["a", "b", "c"]);
+    assert_eq!(setup.pending().await, 0);
+    setup.sync().await;
+    assert_eq!(setup.server.uids("Archive"), []);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn deleting_for_good_in_trash_is_held_and_can_be_undone() {
+    let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &["a"], Duration::from_hours(1)).await;
+    setup.server.add_special_mailbox("Trash", SpecialUse::Trash);
+    setup.sync().await;
+    let message = setup.inbox().await[0];
+    let trash = setup
+        .engine
+        .mailbox_named(&account_id(), "Trash")
+        .await
+        .unwrap();
+    setup.engine.move_messages(&[message], trash).await.unwrap();
+    // Still held in Trash: deleting there now deletes for good, which waits as well.
+    let deleted = setup.engine.delete_messages(&[message]).await.unwrap();
+    assert_eq!(setup.listed("Trash").await, Vec::<String>::new());
+
+    setup.engine.undo(deleted).await.unwrap();
+    assert_eq!(setup.listed("Trash").await, ["a"]);
+    setup.engine.shutdown().await;
+}

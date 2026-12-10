@@ -55,13 +55,14 @@ pub mod secrets;
 mod security;
 mod store_handle;
 mod sync;
+mod triage;
 mod vcard;
 
 pub use authentication::MailAuthenticator;
 pub use config::{
     AccountConfig, AuthenticationSettings, AutocryptMode, Config, ConnectionSecurity,
     DavAccountConfig, ImapServer, Incoming, Notifications, OpenPgpSettings, Paths, PopServer,
-    Sender, SmimeSettings, SmtpServer,
+    Preferences, Sender, SmimeSettings, SmtpServer, Undo,
 };
 pub use connector::{CheckedLogin, Connector, PasswordSource, PopMaildrop, TlsConnector};
 pub use crypto::Protection;

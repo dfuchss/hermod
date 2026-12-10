@@ -109,6 +109,8 @@ pub struct Engine<C: Connector> {
     /// Accounts being updated or removed: no actor starts for them meanwhile (changed under
     /// the lock of `actors` or `dav_actors`, read under it too).
     pub(crate) paused: std::sync::Mutex<std::collections::HashSet<AccountId>>,
+    /// Moves of local (POP3) mail that [`Self::undo`] can still take back.
+    pub(crate) local_moves: std::sync::Mutex<crate::triage::LocalMoves>,
 }
 
 impl<C: Connector> Engine<C> {
@@ -138,6 +140,7 @@ impl<C: Connector> Engine<C> {
             watched: std::sync::Mutex::default(),
             lifecycle: Mutex::new(()),
             paused: std::sync::Mutex::default(),
+            local_moves: std::sync::Mutex::default(),
         })
     }
 
@@ -545,35 +548,11 @@ impl<C: Connector> Engine<C> {
         .await
     }
 
-    /// Takes back a move or delete while the undo window holds it: nothing reaches the
-    /// server, and the messages show where they were. Too late once any of it is due (local
-    /// mail of a POP3 account is changed at once and cannot be undone this way).
-    pub async fn undo(&self, action: ActionId) -> Result<(), Error> {
-        let undone = self
-            .store
-            .try_run(move |store| {
-                let Some(taken) = store.take_held_operations(Batch(action.0), now_millis())? else {
-                    return Ok(false);
-                };
-                for queued in taken {
-                    if let Ok(operation) = operations::Operation::parse(&queued) {
-                        operations::revert_locally(store, &operation);
-                    }
-                }
-                Ok::<_, Error>(true)
-            })
-            .await?;
-        if undone {
-            Ok(())
-        } else {
-            Err(Error::TooLateToUndo)
-        }
-    }
-
     /// Applies a change to every message: `local` at once to local mail of POP3 accounts
-    /// (durably, message by message), `remote` to the others in one transaction and one batch
-    /// (it returns the account whose queue grew); then asks those accounts to replay.
-    async fn mutate(
+    /// (durably, message by message; a move is remembered for [`Self::undo`] during the undo
+    /// window), `remote` to the others in one transaction and one batch (it returns the account
+    /// whose queue grew); then asks those accounts to replay.
+    pub(crate) async fn mutate(
         &self,
         messages: &[MessageId],
         local: impl Fn(&mut hermod_store::Store, MessageId) -> Result<(), Error> + Send + 'static,
@@ -590,13 +569,20 @@ impl<C: Connector> Engine<C> {
             .map(|account| account.id.clone())
             .collect();
         let messages = messages.to_vec();
-        let (batch, queued) = self
+        let (batch, queued, moved) = self
             .store
             .try_run(move |store| {
                 let mut on_server = Vec::new();
+                let mut moved = Vec::new();
                 for message in messages {
-                    if local_accounts.contains(&store.message_location(message)?.account) {
+                    let before = store.message_location(message)?;
+                    if local_accounts.contains(&before.account) {
                         local(store, message)?;
+                        if let Ok(after) = store.message_location(message)
+                            && after.mailbox != before.mailbox
+                        {
+                            moved.push((message, before.mailbox));
+                        }
                     } else {
                         on_server.push(message);
                     }
@@ -610,14 +596,16 @@ impl<C: Connector> Engine<C> {
                             queued.push(account);
                         }
                     }
-                    Ok::<_, Error>((batch, queued))
+                    Ok::<_, Error>((batch, queued, moved))
                 })
             })
             .await?;
+        let action = ActionId(batch.0);
+        self.remember_local_moves(action, moved);
         for account in queued {
             self.replay_soon(&account).await?;
         }
-        Ok(ActionId(batch.0))
+        Ok(action)
     }
 
     /// When changes made now are due: after the undo window.

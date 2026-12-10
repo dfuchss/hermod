@@ -146,6 +146,7 @@ async fn local_mailboxes_exist_before_the_first_poll() {
             ("Archive".to_owned(), Some("\\Archive".to_owned())),
             ("Drafts".to_owned(), Some("\\Drafts".to_owned())),
             ("INBOX".to_owned(), None),
+            ("Junk".to_owned(), Some("\\Junk".to_owned())),
             ("Sent".to_owned(), Some("\\Sent".to_owned())),
             ("Trash".to_owned(), Some("\\Trash".to_owned())),
         ]
@@ -505,6 +506,55 @@ async fn local_changes_stay_local() {
         "deleted mail is not fetched again"
     );
     assert_eq!(subjects(engine, "INBOX").await, ["flag"]);
+}
+
+#[tokio::test]
+async fn local_archive_junk_and_delete_can_be_undone_in_the_window() {
+    let directory = TempDir::new().expect("temp dir");
+    let server = FakeServer::new(PLAIN);
+    let pop = server.pop();
+    let settings = EngineSettings {
+        undo_window: std::time::Duration::from_hours(1),
+        ..EngineSettings::default()
+    };
+    let engine = Engine::open(
+        directory.path(),
+        vec![account(|_| {})],
+        FakeConnector(server.clone()),
+        settings,
+    )
+    .expect("open engine");
+    deliver(&pop, &["archive", "junk", "trash"]);
+    engine.sync(&account_id()).await.unwrap();
+
+    let archived = engine
+        .archive_messages(&[message(&engine, "INBOX", "archive").await])
+        .await
+        .unwrap();
+    let junked = engine
+        .junk_messages(&[message(&engine, "INBOX", "junk").await])
+        .await
+        .unwrap();
+    let trashed = engine
+        .delete_messages(&[message(&engine, "INBOX", "trash").await])
+        .await
+        .unwrap();
+    assert_eq!(subjects(&engine, "Archive").await, ["archive"]);
+    assert_eq!(subjects(&engine, "Junk").await, ["junk"]);
+    assert_eq!(subjects(&engine, "Trash").await, ["trash"]);
+    assert!(subjects(&engine, "INBOX").await.is_empty());
+
+    for action in [archived, junked, trashed] {
+        engine.undo(action).await.unwrap();
+    }
+    assert_eq!(
+        subjects(&engine, "INBOX").await,
+        ["archive", "junk", "trash"]
+    );
+    assert!(matches!(
+        engine.undo(archived).await,
+        Err(Error::TooLateToUndo)
+    ));
 }
 
 #[tokio::test]

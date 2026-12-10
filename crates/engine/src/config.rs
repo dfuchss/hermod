@@ -310,6 +310,44 @@ pub struct Config {
     pub dav: Vec<DavAccountConfig>,
     #[serde(default)]
     pub notifications: Notifications,
+    #[serde(default)]
+    pub undo: Undo,
+}
+
+/// The settings of the accounts file that are not accounts: the engine writes them back as
+/// they were read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Preferences {
+    pub notifications: Notifications,
+    pub undo: Undo,
+}
+
+/// The `[undo]` table: how long moves, deletes and sent mail wait before they reach the server,
+/// so they can be undone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Undo {
+    /// Seconds (default 10; 0 sends changes at once and leaves nothing to undo).
+    #[serde(default = "undo_seconds_by_default")]
+    pub seconds: u64,
+}
+
+impl Undo {
+    /// The window for [`crate::EngineSettings::undo_window`].
+    pub fn window(self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.seconds)
+    }
+}
+
+impl Default for Undo {
+    fn default() -> Self {
+        Self {
+            seconds: undo_seconds_by_default(),
+        }
+    }
+}
+
+fn undo_seconds_by_default() -> u64 {
+    10
 }
 
 /// The `[notifications]` table: desktop notifications of new mail.
@@ -333,6 +371,14 @@ fn enabled_by_default() -> bool {
 }
 
 impl Config {
+    /// Everything but the accounts.
+    pub fn preferences(&self) -> Preferences {
+        Preferences {
+            notifications: self.notifications,
+            undo: self.undo,
+        }
+    }
+
     /// Reads the file; a missing file is an empty configuration.
     pub fn load(path: &Path) -> Result<Self, Error> {
         let text = match fs::read_to_string(path) {
@@ -544,6 +590,16 @@ mod tests {
         assert!(text.contains("[account.imap]"), "{text}");
         assert_eq!(Config::load(&path).unwrap(), config);
         assert_eq!(config.accounts[1].host(), "pop.example.org");
+    }
+
+    #[test]
+    fn undo_waits_ten_seconds_unless_set() {
+        assert_eq!(
+            Config::default().undo.window(),
+            std::time::Duration::from_secs(10)
+        );
+        let config: Config = toml::from_str("[undo]\nseconds = 0\n").unwrap();
+        assert!(config.undo.window().is_zero());
     }
 
     #[test]

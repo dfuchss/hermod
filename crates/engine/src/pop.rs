@@ -24,12 +24,13 @@ use hermod_store::{Envelope, NewMessage, OutboxState, PopOrigin, PopRecord, Stor
 use std::collections::{HashMap, HashSet};
 
 /// The local mailboxes of a POP3 account: name and special use.
-const LOCAL_MAILBOXES: [(&str, Option<&str>); 5] = [
+const LOCAL_MAILBOXES: [(&str, Option<&str>); 6] = [
     ("INBOX", None),
     ("Sent", Some("\\Sent")),
     ("Drafts", Some("\\Drafts")),
     ("Trash", Some("\\Trash")),
     ("Archive", Some("\\Archive")),
+    ("Junk", Some("\\Junk")),
 ];
 
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;

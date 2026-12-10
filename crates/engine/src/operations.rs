@@ -228,12 +228,14 @@ pub(crate) fn now_millis() -> i64 {
         })
 }
 
-/// The special use Hermod looks for, and the name it falls back to without one.
+/// The special use Hermod looks for, and the names it falls back to without one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MailboxRole {
     Trash,
     Sent,
     Drafts,
+    Archive,
+    Junk,
 }
 
 impl MailboxRole {
@@ -242,15 +244,25 @@ impl MailboxRole {
             Self::Trash => "\\Trash",
             Self::Sent => "\\Sent",
             Self::Drafts => "\\Drafts",
+            Self::Archive => "\\Archive",
+            Self::Junk => "\\Junk",
         }
     }
 
-    fn fallback_name(self) -> &'static str {
+    /// Names the mailbox has on servers that do not mark it (RFC 6154), most common first.
+    fn fallback_names(self) -> &'static [&'static str] {
         match self {
-            Self::Trash => "Trash",
-            Self::Sent => "Sent",
-            Self::Drafts => "Drafts",
+            Self::Trash => &["Trash"],
+            Self::Sent => &["Sent"],
+            Self::Drafts => &["Drafts"],
+            Self::Archive => &["Archive"],
+            Self::Junk => &["Junk", "Spam"],
         }
+    }
+
+    /// The name the user knows the mailbox by.
+    pub(crate) fn label(self) -> &'static str {
+        self.fallback_names()[0]
     }
 
     /// The account's mailbox with this special use, else one named like it.
@@ -267,9 +279,11 @@ impl MailboxRole {
                 .is_some_and(|special_use| special_use.eq_ignore_ascii_case(self.special_use()))
         });
         let by_name = || {
-            mailboxes
-                .iter()
-                .position(|mailbox| mailbox.name.eq_ignore_ascii_case(self.fallback_name()))
+            self.fallback_names().iter().find_map(|name| {
+                mailboxes
+                    .iter()
+                    .position(|mailbox| mailbox.name.eq_ignore_ascii_case(name))
+            })
         };
         Ok(by_use
             .or_else(by_name)

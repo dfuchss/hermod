@@ -25,6 +25,8 @@ pub(crate) struct AppState {
     pub passwords: Arc<SessionPasswords>,
     /// Show desktop notifications for new mail (`[notifications]` in the accounts file).
     pub notifications: bool,
+    /// How long changes and sent mail can be undone (`[undo]` in the accounts file).
+    pub undo_window: std::time::Duration,
 }
 
 impl AppState {
@@ -88,14 +90,14 @@ impl AppState {
         crypto: Backends,
     ) -> Result<Self, hermod_engine::Error> {
         let notifications = config.notifications.enabled;
-        let mut engine = Engine::open(
-            &paths.data_dir,
-            config.accounts,
-            connector,
-            EngineSettings::default(),
-        )?
-        .with_dav_accounts(config.dav)?
-        .keeping_config_file(paths.config_file, config.notifications);
+        let preferences = config.preferences();
+        let settings = EngineSettings {
+            undo_window: preferences.undo.window(),
+            ..EngineSettings::default()
+        };
+        let mut engine = Engine::open(&paths.data_dir, config.accounts, connector, settings)?
+            .with_dav_accounts(config.dav)?
+            .keeping_config_file(paths.config_file, preferences);
         if let Some(backend) = crypto.openpgp {
             engine = engine.with_crypto(backend);
         }
@@ -111,6 +113,7 @@ impl AppState {
             engine,
             passwords,
             notifications,
+            undo_window: preferences.undo.window(),
         })
     }
 }
