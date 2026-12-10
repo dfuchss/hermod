@@ -89,6 +89,14 @@ pub struct RawMessage {
     pub bytes: Vec<u8>,
 }
 
+/// The size of one message as the server reports it (`RFC822.SIZE`), before downloading it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MessageSize {
+    pub uid: Uid,
+    /// Bytes of the whole message.
+    pub size: u32,
+}
+
 /// Why an IDLE wait ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdleOutcome {

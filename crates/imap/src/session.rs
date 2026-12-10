@@ -4,16 +4,17 @@ use crate::activity::{Activity, Watched, within};
 use crate::capabilities::{AuthMethod, ChangeDetection, ServerCapabilities};
 use crate::commands::{
     append_command, create_command, delete_command, examine_command, fetch_flags_command,
-    fetch_raw_command, rename_command, select_command, store_command, transfer_command,
+    fetch_raw_command, fetch_sizes_command, rename_command, select_command, store_command,
+    transfer_command,
 };
 use crate::error::{ImapError, Result};
 use crate::responses::{
     appended_uid, apply_to_flag_fetch, apply_to_mailbox_status, apply_to_store_outcome,
-    capability_names, copied_uids, mailbox_info, raw_message,
+    capability_names, copied_uids, mailbox_info, message_size, raw_message,
 };
 use crate::types::{
-    FlagAction, FlagFetch, IdleOutcome, KnownMailboxState, MailboxInfo, MailboxStatus, ModSeq,
-    RawMessage, StoreOutcome, Uid,
+    FlagAction, FlagFetch, IdleOutcome, KnownMailboxState, MailboxInfo, MailboxStatus, MessageSize,
+    ModSeq, RawMessage, StoreOutcome, Uid,
 };
 use crate::uid_set::UidSet;
 use async_imap::extensions::idle::IdleResponse;
@@ -54,6 +55,13 @@ pub trait ImapSession: Send {
         uids: &UidSet,
         changed_since: Option<ModSeq>,
     ) -> impl Future<Output = Result<FlagFetch>> + Send;
+
+    /// The sizes (`RFC822.SIZE`) of the given messages in the open mailbox, to plan
+    /// downloads in batches of bounded size.
+    fn fetch_sizes(
+        &mut self,
+        uids: &UidSet,
+    ) -> impl Future<Output = Result<Vec<MessageSize>>> + Send;
 
     /// The complete raw messages; batch large sets with [`UidSet::batches`].
     fn fetch_raw(&mut self, uids: &UidSet) -> impl Future<Output = Result<Vec<RawMessage>>> + Send;
@@ -277,6 +285,15 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
         })
         .await?;
         Ok(flag_fetch)
+    }
+
+    async fn fetch_sizes(&mut self, uids: &UidSet) -> Result<Vec<MessageSize>> {
+        let mut sizes = Vec::new();
+        self.run_command_with(&fetch_sizes_command(uids), |response| {
+            sizes.extend(message_size(response));
+        })
+        .await?;
+        Ok(sizes)
     }
 
     async fn fetch_raw(&mut self, uids: &UidSet) -> Result<Vec<RawMessage>> {

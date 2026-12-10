@@ -23,6 +23,6 @@ pub use mailbox_name::{display_mailbox_name, encode_mailbox_name};
 pub use session::{AsyncImapSession, Credentials, Greeting, ImapSession, Transport};
 pub use types::{
     FlagAction, FlagFetch, Flags, IdleOutcome, KnownMailboxState, MailboxInfo, MailboxStatus,
-    MessageFlags, ModSeq, RawMessage, SpecialUse, StoreOutcome, Uid, UidValidity,
+    MessageFlags, MessageSize, ModSeq, RawMessage, SpecialUse, StoreOutcome, Uid, UidValidity,
 };
 pub use uid_set::UidSet;

@@ -1,8 +1,8 @@
 //! Turns parsed server responses (imap-proto) into the domain types.
 
 use crate::types::{
-    FlagFetch, MailboxInfo, MailboxStatus, MessageFlags, ModSeq, RawMessage, SpecialUse,
-    StoreOutcome, Uid, UidValidity,
+    FlagFetch, MailboxInfo, MailboxStatus, MessageFlags, MessageSize, ModSeq, RawMessage,
+    SpecialUse, StoreOutcome, Uid, UidValidity,
 };
 use async_imap::imap_proto::rfc4315::UidSetMember;
 use async_imap::imap_proto::{
@@ -197,6 +197,19 @@ pub(crate) fn raw_message(response: &Response<'_>) -> Option<RawMessage> {
         internal_date,
         bytes,
     })
+}
+
+/// The size in a `FETCH (UID RFC822.SIZE)` response; None for other responses.
+pub(crate) fn message_size(response: &Response<'_>) -> Option<MessageSize> {
+    let Response::Fetch(_, attributes) = response else {
+        return None;
+    };
+    let uid = fetched_uid(attributes)?;
+    let size = attributes.iter().find_map(|attribute| match attribute {
+        AttributeValue::Rfc822Size(size) => Some(*size),
+        _ => None,
+    })?;
+    Some(MessageSize { uid, size })
 }
 
 /// Parses an IMAP `date-time` such as `17-Jul-1996 02:44:25 -0700` (the day may be
@@ -418,6 +431,20 @@ mod tests {
             &parse(b"A8 OK [MODIFIED 1:4294967295] Conditional STORE failed\r\n"),
         );
         assert_eq!(huge.modified.len(), MAX_EXPANDED);
+    }
+
+    #[test]
+    fn message_size_from_size_fetch() {
+        let response = parse(b"* 3 FETCH (UID 12 RFC822.SIZE 4711)\r\n");
+        assert_eq!(
+            message_size(&response),
+            Some(MessageSize {
+                uid: Uid(12),
+                size: 4711
+            })
+        );
+        let flags = parse(b"* 3 FETCH (UID 12 FLAGS (\\Seen))\r\n");
+        assert_eq!(message_size(&flags), None);
     }
 
     #[test]

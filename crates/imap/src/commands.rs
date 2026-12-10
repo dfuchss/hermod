@@ -65,6 +65,12 @@ pub(crate) fn fetch_raw_command(uids: &UidSet) -> String {
     format!("UID FETCH {uids} (UID INTERNALDATE BODY.PEEK[])")
 }
 
+/// `UID FETCH <set> (UID RFC822.SIZE)`: how large the messages are, to download them in
+/// batches of bounded size.
+pub(crate) fn fetch_sizes_command(uids: &UidSet) -> String {
+    format!("UID FETCH {uids} (UID RFC822.SIZE)")
+}
+
 /// `SELECT` (read-write, for changes). Plain: CONDSTORE is enabled by `UNCHANGEDSINCE` itself.
 pub(crate) fn select_command(mailbox: &str) -> Result<String> {
     Ok(format!("SELECT {}", quote_mailbox_name(mailbox)?))
@@ -283,6 +289,15 @@ mod tests {
             r#"APPEND "Sent" (\Seen) {120}"#
         );
         assert_eq!(select_command("INBOX").unwrap(), r#"SELECT "INBOX""#);
+    }
+
+    #[test]
+    fn fetch_sizes_asks_for_sizes_only() {
+        let uids = UidSet::from_uids(&[Uid(4), Uid(9)]).unwrap();
+        assert_eq!(
+            fetch_sizes_command(&uids),
+            "UID FETCH 4,9 (UID RFC822.SIZE)"
+        );
     }
 
     #[test]
