@@ -60,11 +60,18 @@ impl Signer {
 
     /// `message` with a DKIM signature by `domain`.
     fn sign(&self, domain: &str, message: &str) -> String {
+        self.sign_with_length(domain, message, false)
+    }
+
+    /// `message` with a DKIM signature by `domain`, with the signed body length (`l=`) if
+    /// `body_length`.
+    fn sign_with_length(&self, domain: &str, message: &str, body_length: bool) -> String {
         let key = Ed25519Key::from_pkcs8_der(&self.pkcs8).expect("key");
         let signature = DkimSigner::from_key(key)
             .domain(domain)
             .selector("ed")
             .headers(["From", "To", "Subject", "Date"])
+            .body_length(body_length)
             .sign(message.as_bytes())
             .expect("sign");
         format!("{}{message}", signature.to_header())
@@ -205,6 +212,53 @@ async fn a_signature_by_another_domain_does_not_align() {
     let dmarc = check.dmarc.expect("DMARC");
     assert_eq!(dmarc.outcome, DmarcOutcome::Fail);
     assert_eq!(dmarc.policy, DmarcPolicy::Reject);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_body_length_signature_never_passes_nor_counts_for_dmarc() {
+    let signer = Signer::new();
+    let setup = Setup::new(&signer, true).await;
+    let with_length = signer.sign_with_length(
+        "example.com",
+        &message("billing@example.com", "Pay 10 EUR."),
+        true,
+    );
+    assert!(with_length.contains(" l="), "{with_length}");
+    // With `l=`, anyone may append text the signature does not cover.
+    for raw in [
+        with_length.clone(),
+        format!("{with_length}Pay to IBAN XX00 instead.\r\n"),
+    ] {
+        let check = setup.check(&raw).await;
+        assert_eq!(check.signatures.len(), 1);
+        assert_eq!(
+            check.signatures[0].outcome,
+            DkimOutcome::Neutral,
+            "{check:?}"
+        );
+        assert!(!check.signatures[0].aligned);
+        assert_eq!(check.dmarc.expect("DMARC").outcome, DmarcOutcome::Fail);
+    }
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn of_several_signatures_the_aligned_one_is_marked() {
+    let signer = Signer::new();
+    let setup = Setup::new(&signer, true).await;
+    let raw = signer.sign(
+        "example.com",
+        &signer.sign("other.net", &message("billing@example.com", "Pay 10 EUR.")),
+    );
+    let check = setup.check(&raw).await;
+    let marks: Vec<(&str, bool)> = check
+        .signatures
+        .iter()
+        .map(|signature| (signature.domain.as_str(), signature.aligned))
+        .collect();
+    assert_eq!(marks, [("example.com", true), ("other.net", false)]);
+    assert_eq!(check.dmarc.expect("DMARC").outcome, DmarcOutcome::Pass);
     setup.engine.shutdown().await;
 }
 

@@ -6,8 +6,8 @@
 use crate::api;
 use crate::state::Ui;
 use hermod_protocol::{
-    DkimOutcome, DmarcOutcome, DmarcPolicy, DmarcSummary, DomainCheck, DomainVerification,
-    MessageAuthentication, ServerAuthentication,
+    DkimOutcome, DkimSignatureResult, DmarcOutcome, DmarcPolicy, DmarcSummary, DomainCheck,
+    DomainVerification, MessageAuthentication, ServerAuthentication,
 };
 use leptos::prelude::*;
 use leptos_icons::Icon;
@@ -112,11 +112,12 @@ fn own_chip(verification: &DomainVerification, expanded: RwSignal<bool>) -> Opti
 type ChipParts = (&'static str, icondata::Icon, String, String);
 
 fn checked_chip(check: &DomainCheck) -> ChipParts {
-    let passing = check
-        .signatures
-        .iter()
-        .find(|signature| signature.outcome == DkimOutcome::Pass);
-    match (&check.dmarc, passing) {
+    let passing = |aligned: bool| {
+        check.signatures.iter().find(|signature| {
+            signature.outcome == DkimOutcome::Pass && signature.aligned == aligned
+        })
+    };
+    match (&check.dmarc, passing(true)) {
         (Some(dmarc), _) if dmarc.outcome == DmarcOutcome::Pass => (
             "domain-chip pass",
             icondata::LuBadgeCheck,
@@ -136,21 +137,39 @@ fn checked_chip(check: &DomainCheck) -> ChipParts {
                 dmarc.domain
             ),
         ),
+        // No DMARC policy to apply, but the sender's own domain signed it.
         (_, Some(signature)) => (
             "domain-chip neutral",
             icondata::LuBadge,
             format!("Signed by {}", signature.domain),
+            format!(
+                "A valid DKIM signature of the sender's domain {} covers this message. This \
+                 vouches for the domain, not for the person.",
+                signature.domain
+            ),
+        ),
+        (_, None) => other_chip(check, passing(false)),
+    }
+}
+
+/// The chip without DMARC verdict and without a valid signature of the sender's domain.
+fn other_chip(check: &DomainCheck, foreign: Option<&DkimSignatureResult>) -> ChipParts {
+    match foreign {
+        Some(signature) => (
+            "domain-chip neutral",
+            icondata::LuBadge,
+            format!("Signed by {}", signature.domain),
             "A valid DKIM signature of another domain than the sender's: it vouches for that \
-             domain only."
+             domain only, not for the sender."
                 .to_owned(),
         ),
-        (_, None) if check.signatures.is_empty() => (
+        None if check.signatures.is_empty() => (
             "domain-chip neutral",
             icondata::LuBadge,
             "No domain signature".to_owned(),
             "The message carries no DKIM signature.".to_owned(),
         ),
-        (_, None) => (
+        None => (
             "domain-chip fail",
             icondata::LuBadgeX,
             "Broken domain signature".to_owned(),
@@ -285,10 +304,10 @@ fn dmarc_warning(dmarc: DmarcSummary) -> Option<AnyView> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermod_protocol::DkimSignatureResult;
 
     fn signature(domain: &str, outcome: DkimOutcome) -> DkimSignatureResult {
         DkimSignatureResult {
+            aligned: domain == "example.com",
             domain: domain.to_owned(),
             outcome,
             reason: None,
@@ -320,6 +339,18 @@ mod tests {
             dmarc: Some(dmarc(DmarcOutcome::None, DmarcPolicy::None)),
         };
         assert_eq!(checked_chip(&foreign).2, "Signed by mailer.net");
+
+        // Without a DMARC policy, the sender's own signature is named, not a foreign one.
+        let both = DomainCheck {
+            signatures: vec![
+                signature("mailer.net", DkimOutcome::Pass),
+                signature("example.com", DkimOutcome::Pass),
+            ],
+            dmarc: Some(dmarc(DmarcOutcome::None, DmarcPolicy::None)),
+        };
+        let (_, _, label, tooltip) = checked_chip(&both);
+        assert_eq!(label, "Signed by example.com");
+        assert!(tooltip.contains("sender's domain example.com"), "{tooltip}");
 
         let broken = DomainCheck {
             signatures: vec![signature("example.com", DkimOutcome::Fail)],

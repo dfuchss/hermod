@@ -118,6 +118,8 @@ impl MailAuthenticator {
             return Ok(DomainCheck::default());
         };
         let parameters = Parameters::new(&message).with_cache(&self.cache);
+        // `parse` is strict: a signature with a body length (`l=`), which would let anyone
+        // append unsigned text, is an error (neutral) and never counts for DMARC.
         let dkim = tokio::time::timeout(CHECK_TIMEOUT, self.authenticator.verify_dkim(parameters))
             .await
             .map_err(|_| "the DNS lookups timed out".to_owned())?;
@@ -132,10 +134,14 @@ impl MailAuthenticator {
         )
         .await
         .map_err(|_| "the DNS lookups timed out".to_owned())?;
+        let from_domain = dmarc.domain().to_ascii_lowercase();
         let check = DomainCheck {
-            signatures: dkim.iter().map(signature_result).collect(),
-            dmarc: (!dmarc.domain().is_empty()).then(|| DmarcSummary {
-                domain: dmarc.domain().to_owned(),
+            signatures: dkim
+                .iter()
+                .map(|output| signature_result(output, &from_domain))
+                .collect(),
+            dmarc: (!from_domain.is_empty()).then(|| DmarcSummary {
+                domain: from_domain.clone(),
                 outcome: dmarc_outcome(&dmarc.result()),
                 policy: match dmarc.policy() {
                     mail_auth::dmarc::Policy::Reject => DmarcPolicy::Reject,
@@ -151,7 +157,18 @@ impl MailAuthenticator {
     }
 }
 
-fn signature_result(output: &DkimOutput<'_>) -> DkimSignatureResult {
+/// Whether the signing domain `domain` is the From domain or below it (relaxed alignment
+/// without the public suffix list: a signature by a parent domain is not counted as aligned
+/// here, DMARC decides that).
+fn aligned(domain: &str, from_domain: &str) -> bool {
+    !from_domain.is_empty()
+        && (domain == from_domain
+            || domain
+                .strip_suffix(from_domain)
+                .is_some_and(|prefix| prefix.ends_with('.')))
+}
+
+fn signature_result(output: &DkimOutput<'_>, from_domain: &str) -> DkimSignatureResult {
     let (outcome, reason) = match output.result() {
         DkimResult::Pass => (DkimOutcome::Pass, None),
         // A changed signed body is as broken as a failing signature, for the reader.
@@ -164,10 +181,12 @@ fn signature_result(output: &DkimOutput<'_>) -> DkimSignatureResult {
         DkimResult::PermError(error) => (DkimOutcome::PermError, Some(error)),
         DkimResult::None => (DkimOutcome::PermError, None),
     };
+    let domain = output
+        .signature()
+        .map_or_else(String::new, |signature| signature.d.to_ascii_lowercase());
     DkimSignatureResult {
-        domain: output
-            .signature()
-            .map_or_else(String::new, |signature| signature.d.to_ascii_lowercase()),
+        aligned: aligned(&domain, from_domain),
+        domain,
         outcome,
         reason: reason.map(ToString::to_string),
     }

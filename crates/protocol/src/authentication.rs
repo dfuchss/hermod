@@ -26,6 +26,10 @@ pub enum DkimOutcome {
 pub struct DkimSignatureResult {
     /// The signing domain (`d=`).
     pub domain: String,
+    /// The signing domain is the From domain or one below it: this signature speaks for the
+    /// sender's domain.
+    #[serde(default)]
+    pub aligned: bool,
     pub outcome: DkimOutcome,
     /// Why it did not pass, for people.
     #[serde(default)]
