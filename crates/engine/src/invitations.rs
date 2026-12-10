@@ -266,6 +266,16 @@ impl<C: Connector> Engine<C> {
         response: InvitationResponse,
     ) -> Result<(), Error> {
         let invitation = &found.scheduling.calendar;
+        // Only the organizer may change the event: anyone else could take over any event
+        // in the calendar by its UID.
+        let organizer = imip::organizer(invitation).map(|person| person.email);
+        if organizer.is_none()
+            || organizer != imip::organizer(&stored.object).map(|person| person.email)
+        {
+            return Err(refused(
+                "the invitation does not come from the organizer of the event in your calendar",
+            ));
+        }
         let stored_sequence = imip::sequence(&stored.object);
         if stored_sequence > imip::sequence(invitation) {
             return Err(refused(

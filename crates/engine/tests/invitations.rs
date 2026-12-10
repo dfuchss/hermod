@@ -501,3 +501,30 @@ async fn line_breaks_in_the_summary_or_the_organizers_name_stay_out_of_the_reply
         "{headers}"
     );
 }
+
+#[tokio::test]
+async fn an_invitation_from_someone_else_cannot_take_over_an_event_by_its_uid() {
+    let setup = Setup::new().await;
+    let href = setup.dav.put(
+        &setup.calendar,
+        "planning.ics",
+        &event(None, 1, "olga@example.invalid", ""),
+    );
+    let hijack = event(Some("REQUEST"), 5, "mallory@example.invalid", "")
+        .replace("Room 1", "Somewhere else");
+    let message = setup
+        .receive_imip("mallory@example.invalid", "Hijack", "REQUEST", &hijack)
+        .await;
+    let refused = setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None)
+        .await;
+    assert!(matches!(refused, Err(Error::Invitation(_))), "{refused:?}");
+    let kept = setup.dav.data(&href).expect("still there");
+    assert!(
+        kept.contains("Room 1") && !kept.contains("mallory"),
+        "{kept}"
+    );
+    setup.engine.sync(&work()).await.expect("sync");
+    assert!(setup.mail.sent_mail().is_empty(), "no reply was queued");
+}
