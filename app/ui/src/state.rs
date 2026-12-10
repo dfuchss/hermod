@@ -198,6 +198,82 @@ impl Ui {
     }
 }
 
+/// The signals of password prompts and the add-account dialog.
+#[derive(Clone, Copy)]
+struct AccountPrompts {
+    password_requests: RwSignal<Vec<String>>,
+    password_postponed: RwSignal<Vec<String>>,
+    adding_account: RwSignal<bool>,
+}
+
+impl Ui {
+    /// Accounts waiting for the user to type their password.
+    pub(crate) fn password_requests(self) -> RwSignal<Vec<String>> {
+        self.account_prompts.get_value().password_requests
+    }
+
+    /// Accounts whose password request the user put off ("Later"); the sidebar offers to
+    /// enter it.
+    pub(crate) fn password_postponed(self) -> RwSignal<Vec<String>> {
+        self.account_prompts.get_value().password_postponed
+    }
+
+    /// The add-account dialog is open.
+    pub(crate) fn adding_account(self) -> RwSignal<bool> {
+        self.account_prompts.get_value().adding_account
+    }
+}
+
+/// The signals of the agenda and the contacts view.
+#[derive(Clone, Copy)]
+struct DavViews {
+    calendar_open: RwSignal<bool>,
+    calendars: RwSignal<Vec<CalendarSummary>>,
+    calendar_revision: RwSignal<u32>,
+    contacts_open: RwSignal<bool>,
+    address_books: RwSignal<Vec<AddressBookSummary>>,
+    contact_prefill: RwSignal<Option<ContactCard>>,
+    dav_revision: RwSignal<u32>,
+}
+
+impl Ui {
+    /// The agenda is shown instead of the message list and the reader.
+    pub(crate) fn calendar_open(self) -> RwSignal<bool> {
+        self.dav.get_value().calendar_open
+    }
+
+    /// The synced calendars of the DAV accounts.
+    pub(crate) fn calendars(self) -> RwSignal<Vec<CalendarSummary>> {
+        self.dav.get_value().calendars
+    }
+
+    /// Bumped when a sync or an answer changed a calendar, so the agenda loads again.
+    pub(crate) fn calendar_revision(self) -> RwSignal<u32> {
+        self.dav.get_value().calendar_revision
+    }
+
+    /// The contacts view is shown instead of the message list and the reader.
+    pub(crate) fn contacts_open(self) -> RwSignal<bool> {
+        self.dav.get_value().contacts_open
+    }
+
+    /// The synced address books of the DAV accounts.
+    pub(crate) fn address_books(self) -> RwSignal<Vec<AddressBookSummary>> {
+        self.dav.get_value().address_books
+    }
+
+    /// A new contact to open in the editor (e.g. "Add sender to contacts").
+    pub(crate) fn contact_prefill(self) -> RwSignal<Option<ContactCard>> {
+        self.dav.get_value().contact_prefill
+    }
+
+    /// Bumped when contacts or events changed (a sync, saved or refused changes), so the
+    /// contacts view and the list of changes waiting for the user load again.
+    pub(crate) fn dav_revision(self) -> RwSignal<u32> {
+        self.dav.get_value().dav_revision
+    }
+}
+
 /// How long confirmations and hints stay.
 const NOTICE_DURATION: Duration = Duration::from_secs(5);
 
@@ -218,12 +294,8 @@ pub(crate) struct Ui {
     /// The list's selection, the toasts, the sync status and what triage needs (behind one
     /// handle, so `Ui` stays small to copy).
     triage: StoredValue<TriageState>,
-    /// Accounts waiting for the user to type their password.
-    pub password_requests: RwSignal<Vec<String>>,
-    /// Accounts whose password request the user put off ("Later"); the sidebar offers to
-    /// enter it.
-    pub password_postponed: RwSignal<Vec<String>>,
-    pub adding_account: RwSignal<bool>,
+    /// Password prompts and the add-account dialog (behind one handle, like `triage`).
+    account_prompts: StoredValue<AccountPrompts>,
     /// A draft to open in a compose window of its own; the main window opens it and sets
     /// this back to None ([`crate::compose::ComposeOpener`]).
     pub compose: RwSignal<Option<ComposeDraft>>,
@@ -231,21 +303,8 @@ pub(crate) struct Ui {
     pub drafts_revision: RwSignal<u32>,
     /// Outgoing mail the SMTP server refused, waiting for the user.
     pub failed_mail: RwSignal<Vec<FailedMail>>,
-    /// The agenda is shown instead of the message list and the reader.
-    pub calendar_open: RwSignal<bool>,
-    /// The synced calendars of the DAV accounts.
-    pub calendars: RwSignal<Vec<CalendarSummary>>,
-    /// Bumped when a sync or an answer changed a calendar, so the agenda loads again.
-    pub calendar_revision: RwSignal<u32>,
-    /// The contacts view is shown instead of the message list and the reader.
-    pub contacts_open: RwSignal<bool>,
-    /// The synced address books of the DAV accounts.
-    pub address_books: RwSignal<Vec<AddressBookSummary>>,
-    /// A new contact to open in the editor (e.g. "Add sender to contacts").
-    pub contact_prefill: RwSignal<Option<ContactCard>>,
-    /// Bumped when contacts or events changed (a sync, saved or refused changes), so the
-    /// contacts view and the list of changes waiting for the user load again.
-    pub dav_revision: RwSignal<u32>,
+    /// The agenda, the contacts view and what they show (behind one handle).
+    dav: StoredValue<DavViews>,
 }
 
 impl Ui {
@@ -266,19 +325,23 @@ impl Ui {
                 backend: RwSignal::new(Backend::default()),
                 sync: RwSignal::new(SyncStatus::new()),
             }),
-            password_requests: RwSignal::new(Vec::new()),
-            password_postponed: RwSignal::new(Vec::new()),
-            adding_account: RwSignal::new(false),
+            account_prompts: StoredValue::new(AccountPrompts {
+                password_requests: RwSignal::new(Vec::new()),
+                password_postponed: RwSignal::new(Vec::new()),
+                adding_account: RwSignal::new(false),
+            }),
             compose: RwSignal::new(None),
             drafts_revision: RwSignal::new(0),
             failed_mail: RwSignal::new(Vec::new()),
-            calendar_open: RwSignal::new(false),
-            calendars: RwSignal::new(Vec::new()),
-            calendar_revision: RwSignal::new(0),
-            contacts_open: RwSignal::new(false),
-            address_books: RwSignal::new(Vec::new()),
-            contact_prefill: RwSignal::new(None),
-            dav_revision: RwSignal::new(0),
+            dav: StoredValue::new(DavViews {
+                calendar_open: RwSignal::new(false),
+                calendars: RwSignal::new(Vec::new()),
+                calendar_revision: RwSignal::new(0),
+                contacts_open: RwSignal::new(false),
+                address_books: RwSignal::new(Vec::new()),
+                contact_prefill: RwSignal::new(None),
+                dav_revision: RwSignal::new(0),
+            }),
         }
     }
 
@@ -343,8 +406,8 @@ impl Ui {
     }
 
     pub(crate) fn open_mailbox(self, mailbox: &MailboxSummary) {
-        self.calendar_open.set(false);
-        self.contacts_open.set(false);
+        self.calendar_open().set(false);
+        self.contacts_open().set(false);
         self.query.set(String::new());
         self.message.set(None);
         self.selection().set(Selection::default());
@@ -410,9 +473,9 @@ impl Ui {
     }
 
     pub(crate) fn request_password(self, account: String) {
-        self.password_postponed
+        self.password_postponed()
             .update(|postponed| postponed.retain(|waiting| *waiting != account));
-        self.password_requests.update(|requests| {
+        self.password_requests().update(|requests| {
             if !requests.contains(&account) {
                 requests.push(account);
             }
@@ -422,9 +485,9 @@ impl Ui {
     /// Puts off the password request of `account`; [`Self::resume_password_requests`] asks
     /// again.
     pub(crate) fn postpone_password(self, account: &str) {
-        self.password_requests
+        self.password_requests()
             .update(|requests| requests.retain(|request| request != account));
-        self.password_postponed.update(|postponed| {
+        self.password_postponed().update(|postponed| {
             if !postponed.iter().any(|waiting| waiting == account) {
                 postponed.push(account.to_owned());
             }
@@ -433,7 +496,7 @@ impl Ui {
 
     /// Asks again for every password the user put off.
     pub(crate) fn resume_password_requests(self) {
-        for account in self.password_postponed.get_untracked() {
+        for account in self.password_postponed().get_untracked() {
             self.request_password(account);
         }
     }
@@ -448,18 +511,18 @@ impl Ui {
     /// Loads the calendars and address books and makes the agenda and contacts load again.
     pub(crate) async fn load_calendars(self) {
         if let Some(calendars) = self.report(api::list_calendars().await) {
-            self.calendars.set(calendars);
+            self.calendars().set(calendars);
         }
         if let Some(accounts) = self.report(crate::dav_api::list_dav_accounts().await) {
-            self.address_books.set(
+            self.address_books().set(
                 accounts
                     .into_iter()
                     .flat_map(|account| account.address_books)
                     .collect(),
             );
         }
-        self.calendar_revision.update(|revision| *revision += 1);
-        self.dav_revision.update(|revision| *revision += 1);
+        self.calendar_revision().update(|revision| *revision += 1);
+        self.dav_revision().update(|revision| *revision += 1);
     }
 
     /// Loads every account and its mailboxes.
@@ -733,11 +796,14 @@ mod tests {
         ui.request_password("home".to_owned());
 
         ui.postpone_password("work");
-        assert_eq!(ui.password_requests.get_untracked(), ["home"]);
-        assert_eq!(ui.password_postponed.get_untracked(), ["work"]);
+        assert_eq!(ui.password_requests().get_untracked(), ["home"]);
+        assert_eq!(ui.password_postponed().get_untracked(), ["work"]);
 
         ui.resume_password_requests();
-        assert_eq!(ui.password_requests.get_untracked(), ["home", "work"]);
-        assert_eq!(ui.password_postponed.get_untracked(), Vec::<String>::new());
+        assert_eq!(ui.password_requests().get_untracked(), ["home", "work"]);
+        assert_eq!(
+            ui.password_postponed().get_untracked(),
+            Vec::<String>::new()
+        );
     }
 }

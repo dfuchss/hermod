@@ -13,7 +13,7 @@ use leptos_icons::Icon;
 pub(crate) fn ConflictBanner() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let conflicts = LocalResource::new(move || {
-        ui.dav_revision.track();
+        ui.dav_revision().track();
         // A failure to list them must not hide the view below.
         async move { dav_api::dav_conflicts().await.unwrap_or_default() }
     });

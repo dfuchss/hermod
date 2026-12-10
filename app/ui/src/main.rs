@@ -181,7 +181,7 @@ fn Welcome() -> impl IntoView {
                 "on this computer, so you can read and search even when you are offline."
             </p>
             <div class="welcome-actions">
-                <button class="primary" on:click=move |_| ui.adding_account.set(true)>
+                <button class="primary" on:click=move |_| ui.adding_account().set(true)>
                     <Icon icon=icondata::LuUserPlus />
                     "Add account"
                 </button>
@@ -211,9 +211,9 @@ fn App() -> impl IntoView {
                         <main class="panes">
                             <Sidebar />
                             <Show when=move || !settings.open.get() fallback=|| view! { <settings::SettingsView /> }>
-                            <Show when=move || !ui.contacts_open.get() fallback=|| view! { <contacts::Contacts /> }>
+                            <Show when=move || !ui.contacts_open().get() fallback=|| view! { <contacts::Contacts /> }>
                             <Show
-                                when=move || ui.calendar_open.get()
+                                when=move || ui.calendar_open().get()
                                 fallback=|| {
                                     view! {
                                         <section class="list-pane" aria-label="Message list">

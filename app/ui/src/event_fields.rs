@@ -57,6 +57,15 @@ pub(crate) struct DraftForm {
     end_time: RwSignal<String>,
     /// Empty: floating time.
     time_zone: RwSignal<String>,
+    /// The repeat rule's fields (behind one handle, so the form stays small to copy).
+    repeat: StoredValue<RepeatForm>,
+    /// `none` or minutes.
+    reminder: RwSignal<String>,
+}
+
+/// The repeat rule's fields of [`DraftForm`].
+#[derive(Clone, Copy)]
+struct RepeatForm {
     /// `none`, `custom` (a rule the editor cannot show, kept), `daily`, `weekly`, ….
     frequency: RwSignal<String>,
     interval: RwSignal<String>,
@@ -65,8 +74,6 @@ pub(crate) struct DraftForm {
     end_kind: RwSignal<String>,
     until: RwSignal<String>,
     count: RwSignal<String>,
-    /// `none` or minutes.
-    reminder: RwSignal<String>,
 }
 
 fn split(text: &str) -> (String, String) {
@@ -86,6 +93,10 @@ fn frequency_name(frequency: Frequency) -> &'static str {
 }
 
 impl DraftForm {
+    fn rule(self) -> RepeatForm {
+        self.repeat.get_value()
+    }
+
     pub(crate) fn new(draft: &EventDraft) -> Self {
         let (start_date, start_time) = split(&draft.start);
         let (end_date, end_time) = split(&draft.end);
@@ -119,12 +130,16 @@ impl DraftForm {
                 end_time
             }),
             time_zone: RwSignal::new(draft.time_zone.clone().unwrap_or_default()),
-            frequency: RwSignal::new(frequency.to_owned()),
-            interval: RwSignal::new(repeat.map_or(1, |repeat| repeat.interval).to_string()),
-            weekdays: RwSignal::new(repeat.map_or_else(Vec::new, |repeat| repeat.weekdays.clone())),
-            end_kind: RwSignal::new(end_kind.to_owned()),
-            until: RwSignal::new(until),
-            count: RwSignal::new(count),
+            repeat: StoredValue::new(RepeatForm {
+                frequency: RwSignal::new(frequency.to_owned()),
+                interval: RwSignal::new(repeat.map_or(1, |repeat| repeat.interval).to_string()),
+                weekdays: RwSignal::new(
+                    repeat.map_or_else(Vec::new, |repeat| repeat.weekdays.clone()),
+                ),
+                end_kind: RwSignal::new(end_kind.to_owned()),
+                until: RwSignal::new(until),
+                count: RwSignal::new(count),
+            }),
             reminder: RwSignal::new(
                 draft
                     .reminder_minutes
@@ -156,7 +171,7 @@ impl DraftForm {
             )
         };
         check_span(all_day, &start, &end)?;
-        let frequency = self.frequency.get_untracked();
+        let frequency = self.rule().frequency.get_untracked();
         Ok(EventDraft {
             calendar: self.calendar.get_untracked(),
             summary: self.summary.get_untracked().trim().to_owned(),
@@ -174,7 +189,7 @@ impl DraftForm {
     }
 
     fn repeat(self) -> Result<Option<Repeat>, String> {
-        let frequency = match self.frequency.get_untracked().as_str() {
+        let frequency = match self.rule().frequency.get_untracked().as_str() {
             "daily" => Frequency::Daily,
             "weekly" => Frequency::Weekly,
             "monthly" => Frequency::Monthly,
@@ -182,6 +197,7 @@ impl DraftForm {
             _ => return Ok(None),
         };
         let interval: u32 = self
+            .rule()
             .interval
             .get_untracked()
             .trim()
@@ -189,15 +205,16 @@ impl DraftForm {
             .ok()
             .filter(|interval| (1..=999).contains(interval))
             .ok_or("Repeat every 1 to 999 days, weeks, months or years.")?;
-        let end = match self.end_kind.get_untracked().as_str() {
+        let end = match self.rule().end_kind.get_untracked().as_str() {
             "until" => {
-                let day = self.until.get_untracked();
+                let day = self.rule().until.get_untracked();
                 day.parse::<Date>()
                     .map_err(|_| "Pick the last day of the repetition.".to_owned())?;
                 RepeatEnd::Until(day)
             }
             "count" => RepeatEnd::Count(
-                self.count
+                self.rule()
+                    .count
                     .get_untracked()
                     .trim()
                     .parse()
@@ -208,7 +225,7 @@ impl DraftForm {
             _ => RepeatEnd::Never,
         };
         let weekdays = if frequency == Frequency::Weekly {
-            self.weekdays.get_untracked()
+            self.rule().weekdays.get_untracked()
         } else {
             Vec::new()
         };
@@ -383,7 +400,7 @@ fn ZoneChoice(zone: RwSignal<String>) -> impl IntoView {
 
 #[component]
 pub(crate) fn RepeatFields(form: DraftForm) -> impl IntoView {
-    let frequency = form.frequency;
+    let frequency = form.rule().frequency;
     let current = frequency.get_untracked();
     let custom = current == "custom";
     let option = move |value: &'static str, label: &'static str| {
@@ -412,19 +429,19 @@ pub(crate) fn RepeatFields(form: DraftForm) -> impl IntoView {
 
 #[component]
 fn RepeatDetails(form: DraftForm) -> impl IntoView {
-    let unit = move || match form.frequency.get().as_str() {
+    let unit = move || match form.rule().frequency.get().as_str() {
         "daily" => "days",
         "weekly" => "weeks",
         "monthly" => "months",
         _ => "years",
     };
-    let end_kind = form.end_kind;
+    let end_kind = form.rule().end_kind;
     let current = end_kind.get_untracked();
     view! {
         <div class="repeat-details">
-            <label class="inline-field">"Every" <input class="narrow" type="number" min="1" max="999" bind:value=form.interval /> {unit}</label>
-            <Show when=move || form.frequency.get() == "weekly">
-                <WeekdayChoice weekdays=form.weekdays />
+            <label class="inline-field">"Every" <input class="narrow" type="number" min="1" max="999" bind:value=form.rule().interval /> {unit}</label>
+            <Show when=move || form.rule().frequency.get() == "weekly">
+                <WeekdayChoice weekdays=form.rule().weekdays />
             </Show>
             <div class="inline-field">
                 "Ends"
@@ -434,10 +451,10 @@ fn RepeatDetails(form: DraftForm) -> impl IntoView {
                     <option value="count" selected=current == "count">"After"</option>
                 </select>
                 <Show when=move || end_kind.get() == "until">
-                    <input type="date" aria-label="Last day" bind:value=form.until />
+                    <input type="date" aria-label="Last day" bind:value=form.rule().until />
                 </Show>
                 <Show when=move || end_kind.get() == "count">
-                    <input class="narrow" type="number" min="1" max="999" aria-label="Occurrences" bind:value=form.count />
+                    <input class="narrow" type="number" min="1" max="999" aria-label="Occurrences" bind:value=form.rule().count />
                     "times"
                 </Show>
             </div>

@@ -65,7 +65,7 @@ impl View {
     /// The agenda's keys; true if the key was one.
     fn handle_key(self, ui: Ui, key: &str) -> bool {
         match key {
-            "Escape" => ui.calendar_open.set(false),
+            "Escape" => ui.calendar_open().set(false),
             "j" | "ArrowRight" => self.step(true),
             "k" | "ArrowLeft" => self.step(false),
             "t" => self.anchor.set(today()),
@@ -115,7 +115,7 @@ pub(crate) fn Agenda() -> impl IntoView {
     };
     let items = LocalResource::new(move || {
         let (first, days) = view.range();
-        ui.calendar_revision.track();
+        ui.calendar_revision().track();
         async move { api::agenda(query_for(first, days, offset)).await }
     });
     let keys = window_event_listener(leptos::ev::keydown, move |event| {
@@ -186,7 +186,7 @@ fn AgendaToolbar(view: View) -> impl IntoView {
             <span class="spacer" />
             <ul class="calendar-legend" aria-label="Calendars">
                 {move || {
-                    ui.calendars
+                    ui.calendars()
                         .get()
                         .into_iter()
                         .map(|calendar| {
@@ -210,7 +210,7 @@ fn AgendaToolbar(view: View) -> impl IntoView {
                 class="primary"
                 data-shortcut="n"
                 title="New event (N)"
-                disabled=move || ui.calendars.with(|calendars| calendars.iter().all(|calendar| calendar.read_only))
+                disabled=move || ui.calendars().with(|calendars| calendars.iter().all(|calendar| calendar.read_only))
                 on:click=move |_| create_at(ui, today(), None)
             >
                 <Icon icon=icondata::LuPlus />

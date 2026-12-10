@@ -20,7 +20,7 @@ pub(crate) async fn open_view(ui: Ui) {
     };
     match view.as_str() {
         "compose" => compose_reply(ui).await,
-        "add-account" => ui.adding_account.set(true),
+        "add-account" => ui.adding_account().set(true),
         "add-pop3" => add_pop3(ui).await,
         "pop3" => open_pop3_inbox(ui).await,
         "signed" | "unverified" | "tampered" | "encrypted" | "locked" => {
@@ -158,7 +158,7 @@ async fn open_subject(ui: Ui, subject: &str) {
 
 /// The add-account dialog set to POP3.
 async fn add_pop3(ui: Ui) {
-    ui.adding_account.set(true);
+    ui.adding_account().set(true);
     TimeoutFuture::new(300).await;
     click("button[data-protocol=\"pop3\"]");
 }
@@ -193,7 +193,7 @@ async fn open_calendar(ui: Ui, week: bool) {
     wait_for_messages(ui).await;
     for _ in 0..SYNC_POLLS {
         if ui
-            .calendars
+            .calendars()
             .with_untracked(|calendars| !calendars.is_empty())
         {
             break;
@@ -201,7 +201,7 @@ async fn open_calendar(ui: Ui, week: bool) {
         TimeoutFuture::new(POLL_MILLISECONDS).await;
         ui.load_calendars().await;
     }
-    ui.calendar_open.set(true);
+    ui.calendar_open().set(true);
     if week {
         TimeoutFuture::new(300).await;
         press("w");

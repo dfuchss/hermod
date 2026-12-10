@@ -7,6 +7,3 @@ allow-unwrap-in-tests = true
 allow-print-in-tests = true
 # Protocol names written as their RFCs spell them; ".." keeps clippy's defaults.
 doc-valid-idents = ["CardDAV", "CalDAV", "WebDAV", "vCard", "vCards", ".."]
-# The UI's state (`Ui`, form models) is a Copy bundle of arena signal handles, passed by value
-# as Leptos does; 16 bytes per signal would otherwise cap it at 16 signals.
-pass-by-value-size-limit = 512

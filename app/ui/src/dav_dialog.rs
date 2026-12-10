@@ -35,7 +35,7 @@ pub(crate) fn DavAccountForm(contacts: RwSignal<bool>) -> impl IntoView {
             match api::add_dav_account(&account).await {
                 Ok(added) => {
                     ui.notify(NoticeKind::Success, added_text(&added));
-                    ui.adding_account.set(false);
+                    ui.adding_account().set(false);
                 }
                 Err(message) => error.set(Some(message)),
             }
@@ -57,7 +57,7 @@ pub(crate) fn DavAccountForm(contacts: RwSignal<bool>) -> impl IntoView {
             <SyncChoices sync_contacts sync_calendars />
             <FormError error />
             <div class="dialog-actions">
-                <button type="button" on:click=move |_| ui.adding_account.set(false)>"Cancel"</button>
+                <button type="button" on:click=move |_| ui.adding_account().set(false)>"Cancel"</button>
                 <button
                     type="submit"
                     class="primary"

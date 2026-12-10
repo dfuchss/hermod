@@ -261,7 +261,7 @@ fn Answer(invitation: Invitation, message: i64, revision: RwSignal<u32>) -> impl
     let stored = invitation.stored.is_some();
     // A new event goes to the chosen calendar (the first by default).
     let chosen = RwSignal::new(
-        ui.calendars
+        ui.calendars()
             .with_untracked(|calendars| calendars.first().map(|calendar| calendar.id)),
     );
     let answer = move |response: InvitationResponse| {
@@ -303,7 +303,7 @@ fn Answer(invitation: Invitation, message: i64, revision: RwSignal<u32>) -> impl
             {button(InvitationResponse::Accept, Participation::Accepted, "Accept", icondata::LuCheck)}
             {button(InvitationResponse::Tentative, Participation::Tentative, "Maybe", icondata::LuCircleHelp)}
             {button(InvitationResponse::Decline, Participation::Declined, "Decline", icondata::LuX)}
-            <Show when=move || !stored && ui.calendars.with(|calendars| calendars.len() > 1)>
+            <Show when=move || !stored && ui.calendars().with(|calendars| calendars.len() > 1)>
                 <CalendarPicker chosen />
             </Show>
         </div>
@@ -321,7 +321,7 @@ fn CalendarPicker(chosen: RwSignal<Option<i64>>) -> impl IntoView {
                 on:change=move |event| chosen.set(event_target_value(&event).parse().ok())
             >
                 {move || {
-                    ui.calendars
+                    ui.calendars()
                         .get()
                         .into_iter()
                         .map(|calendar| {

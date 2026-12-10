@@ -61,7 +61,7 @@ impl ContactsView {
 
     /// Opens the editor for a new contact (prefilled with `card`) in the first writable book.
     pub(crate) fn create(self, ui: Ui, card: ContactCard) {
-        let book = ui.address_books.with_untracked(|books| {
+        let book = ui.address_books().with_untracked(|books| {
             books
                 .iter()
                 .find(|book| !book.read_only)
@@ -86,7 +86,7 @@ impl ContactsView {
             return false;
         }
         match key {
-            "Escape" => ui.contacts_open.set(false),
+            "Escape" => ui.contacts_open().set(false),
             "j" | "ArrowDown" => self.step(true),
             "k" | "ArrowUp" => self.step(false),
             "e" | "Enter" => return keys::click_shortcut("edit-contact"),
@@ -114,8 +114,8 @@ pub(crate) fn Contacts() -> impl IntoView {
     provide_context(view);
     // "Add sender to contacts" opens the editor prefilled.
     Effect::new(move |_| {
-        if let Some(card) = ui.contact_prefill.get() {
-            ui.contact_prefill.set(None);
+        if let Some(card) = ui.contact_prefill().get() {
+            ui.contact_prefill().set(None);
             view.create(ui, card);
         }
     });
@@ -148,7 +148,7 @@ fn ContactsToolbar() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let view = expect_context::<ContactsView>();
     let writable = move || {
-        ui.address_books
+        ui.address_books()
             .with(|books| books.iter().any(|book| !book.read_only))
     };
     view! {
@@ -221,7 +221,7 @@ fn ContactList() -> impl IntoView {
     let view = expect_context::<ContactsView>();
     let entries = LocalResource::new(move || {
         let query = view.query.get();
-        ui.dav_revision.track();
+        ui.dav_revision().track();
         async move { dav_api::list_contacts(&query).await }
     });
     view! {
@@ -305,7 +305,7 @@ fn ContactCardView() -> impl IntoView {
     let view = expect_context::<ContactsView>();
     let details = LocalResource::new(move || {
         let selected = view.selected.get();
-        ui.dav_revision.track();
+        ui.dav_revision().track();
         async move {
             match selected {
                 Some(id) => dav_api::contact_details(id).await.map(Some),
@@ -530,7 +530,7 @@ fn ConfirmDeleteContact() -> impl IntoView {
                     NoticeKind::Success,
                     format!("{} deleted", sheet_name(&details.card)),
                 );
-                ui.dav_revision.update(|revision| *revision += 1);
+                ui.dav_revision().update(|revision| *revision += 1);
             }
         });
     };
@@ -561,7 +561,7 @@ pub(crate) fn AddSenderButton(name: String, address: Option<String>) -> impl Int
     let lookup = address.clone();
     let known = LocalResource::new(move || {
         let address = lookup.clone();
-        ui.dav_revision.track();
+        ui.dav_revision().track();
         async move {
             let Some(address) = address else {
                 return true;
@@ -579,7 +579,7 @@ pub(crate) fn AddSenderButton(name: String, address: Option<String>) -> impl Int
         }
     });
     let writable = move || {
-        ui.address_books
+        ui.address_books()
             .with(|books| books.iter().any(|book| !book.read_only))
     };
     let add = move |_| {
@@ -599,9 +599,9 @@ pub(crate) fn AddSenderButton(name: String, address: Option<String>) -> impl Int
             ..ContactCard::default()
         };
         ui.message.set(None);
-        ui.calendar_open.set(false);
-        ui.contact_prefill.set(Some(card));
-        ui.contacts_open.set(true);
+        ui.calendar_open().set(false);
+        ui.contact_prefill().set(Some(card));
+        ui.contacts_open().set(true);
     };
     view! {
         <Show when=move || writable() && known.get() == Some(false)>

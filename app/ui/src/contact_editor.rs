@@ -221,7 +221,7 @@ pub(crate) fn ContactEditor(editing: Editing) -> impl IntoView {
                     ui.notify(NoticeKind::Success, "Contact saved");
                     view.editing.set(None);
                     view.select(saved);
-                    ui.dav_revision.update(|revision| *revision += 1);
+                    ui.dav_revision().update(|revision| *revision += 1);
                 }
                 Err(message) => error.set(Some(crate::errors::readable(&message).text)),
             }
@@ -267,7 +267,7 @@ fn BookChoice(book: RwSignal<i64>) -> impl IntoView {
                     book.set(id);
                 }
             }>
-                {move || ui.address_books.get().into_iter().filter(|candidate| !candidate.read_only).map(|candidate| {
+                {move || ui.address_books().get().into_iter().filter(|candidate| !candidate.read_only).map(|candidate| {
                     let selected = candidate.id == book.get_untracked();
                     view! { <option value=candidate.id.to_string() selected=selected>{candidate.name}</option> }
                 }).collect_view()}

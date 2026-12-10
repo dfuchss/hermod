@@ -88,7 +88,7 @@ pub(crate) fn AddAccountDialog() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let contacts = RwSignal::new(false);
     view! {
-        <Modal open=ui.adding_account on_close=move || ui.adding_account.set(false)>
+        <Modal open=ui.adding_account() on_close=move || ui.adding_account().set(false)>
             <Show
                 when=move || contacts.get()
                 fallback=move || view! { <AccountForm contacts/> }
@@ -184,7 +184,7 @@ fn AccountForm(contacts: RwSignal<bool>) -> impl IntoView {
                         );
                     }
                     ui.accounts.update(|accounts| accounts.push(added.account));
-                    ui.adding_account.set(false);
+                    ui.adding_account().set(false);
                 }
                 Err(message) => error.set(Some(message)),
             }
@@ -280,7 +280,7 @@ fn AccountForm(contacts: RwSignal<bool>) -> impl IntoView {
                     })
             }}
             <div class="dialog-actions">
-                <button type="button" on:click=move |_| ui.adding_account.set(false)>"Cancel"</button>
+                <button type="button" on:click=move |_| ui.adding_account().set(false)>"Cancel"</button>
                 <button type="submit" class="primary" disabled=busy>
                     {move || if busy.get() { "Adding…" } else { "Add account" }}
                 </button>

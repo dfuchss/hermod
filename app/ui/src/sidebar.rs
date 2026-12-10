@@ -119,9 +119,9 @@ fn InsecureNotice() -> impl IntoView {
 #[component]
 fn CalendarEntry() -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let active = move || ui.calendar_open.get();
+    let active = move || ui.calendar_open().get();
     view! {
-        <Show when=move || ui.calendars.with(|calendars| !calendars.is_empty())>
+        <Show when=move || ui.calendars().with(|calendars| !calendars.is_empty())>
             <button
                 class="entry calendar-entry"
                 class:active=active
@@ -130,8 +130,8 @@ fn CalendarEntry() -> impl IntoView {
                 title="Calendar (A)"
                 on:click=move |_| {
                     ui.message.set(None);
-                    ui.contacts_open.set(false);
-                    ui.calendar_open.set(true);
+                    ui.contacts_open().set(false);
+                    ui.calendar_open().set(true);
                 }
             >
                 <Icon icon=icondata::LuCalendarDays />
@@ -145,9 +145,9 @@ fn CalendarEntry() -> impl IntoView {
 #[component]
 fn ContactsEntry() -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let active = move || ui.contacts_open.get();
+    let active = move || ui.contacts_open().get();
     view! {
-        <Show when=move || ui.address_books.with(|books| !books.is_empty())>
+        <Show when=move || ui.address_books().with(|books| !books.is_empty())>
             <button
                 class="entry calendar-entry"
                 class:active=active
@@ -156,8 +156,8 @@ fn ContactsEntry() -> impl IntoView {
                 title="Contacts (P)"
                 on:click=move |_| {
                     ui.message.set(None);
-                    ui.calendar_open.set(false);
-                    ui.contacts_open.set(true);
+                    ui.calendar_open().set(false);
+                    ui.contacts_open().set(true);
                 }
             >
                 <Icon icon=icondata::LuContact />
@@ -461,7 +461,7 @@ fn SidebarFooter() -> impl IntoView {
     view! {
         <footer class="sidebar-footer">
             {move || {
-                let waiting = ui.password_postponed.get();
+                let waiting = ui.password_postponed().get();
                 (!waiting.is_empty()).then(|| {
                     let label = format!("Enter the password of {}", waiting.join(", "));
                     view! {
@@ -516,7 +516,7 @@ fn SidebarFooter() -> impl IntoView {
                 class="icon-button tooltip-above"
                 aria-label="Add account"
                 data-tooltip="Add account"
-                on:click=move |_| ui.adding_account.set(true)
+                on:click=move |_| ui.adding_account().set(true)
             >
                 <Icon icon=icondata::LuUserPlus />
             </button>

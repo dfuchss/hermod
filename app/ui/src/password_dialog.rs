@@ -12,7 +12,7 @@ use leptos_icons::Icon;
 pub(crate) fn PasswordDialog() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let account = Memo::new(move |_| {
-        ui.password_requests
+        ui.password_requests()
             .with(|requests| requests.first().cloned())
     });
     let dismiss = move || {
@@ -40,7 +40,7 @@ fn PasswordForm(account: String) -> impl IntoView {
         let typed = password.get_untracked();
         leptos::task::spawn_local(async move {
             ui.report(api::provide_password(&account, &typed).await);
-            ui.password_requests
+            ui.password_requests()
                 .update(|requests| requests.retain(|request| *request != account));
         });
     };

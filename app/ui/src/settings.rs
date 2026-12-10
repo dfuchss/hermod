@@ -326,7 +326,7 @@ fn AccountsSection() -> impl IntoView {
     view! {
         <h2>"Accounts"</h2>
         <div class="settings-group">{mail_rows}{dav_rows}</div>
-        <button type="button" class="settings-add" on:click=move |_| ui.adding_account.set(true)>
+        <button type="button" class="settings-add" on:click=move |_| ui.adding_account().set(true)>
             <Icon icon=icondata::LuUserPlus />"Add account"
         </button>
         <AccountTaskDialog task dav />

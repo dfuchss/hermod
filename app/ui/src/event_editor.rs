@@ -46,7 +46,7 @@ impl EventEditor {
 
     /// Opens the editor for a new event in the first writable calendar.
     pub(crate) fn create(self, ui: Ui, start: &str, end: &str) {
-        let calendar = ui.calendars.with_untracked(|calendars| {
+        let calendar = ui.calendars().with_untracked(|calendars| {
             calendars
                 .iter()
                 .find(|calendar| !calendar.read_only)
@@ -226,7 +226,7 @@ fn CalendarChoice(calendar: RwSignal<i64>, locked: bool) -> impl IntoView {
                     calendar.set(id);
                 }
             }>
-                {move || ui.calendars.get().into_iter()
+                {move || ui.calendars().get().into_iter()
                     .filter(|candidate| !candidate.read_only || candidate.id == calendar.get_untracked())
                     .map(|candidate| {
                         let selected = candidate.id == calendar.get_untracked();
