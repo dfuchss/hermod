@@ -31,7 +31,7 @@ impl<C: Connector> Engine<C> {
         Ok(self)
     }
 
-    /// Adds a DAV account while running; saving it to the accounts file is the caller's job.
+    /// Adds a DAV account while running, and to the accounts file if the engine has one.
     pub async fn add_dav_account(&self, account: DavAccountConfig) -> Result<(), Error> {
         if self.account(&account.id).is_ok() || self.dav_account(&account.id).is_ok() {
             return Err(Error::DuplicateAccount(account.id.to_string()));
@@ -40,15 +40,32 @@ impl<C: Connector> Engine<C> {
         self.store
             .run(move |store| register(store, &registered))
             .await?;
+        let id = account.id.clone();
+        {
+            let mut accounts = self
+                .dav_accounts
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            if accounts.iter().any(|known| known.id == account.id) {
+                return Err(Error::DuplicateAccount(account.id.to_string()));
+            }
+            accounts.push(account);
+        }
+        if let Err(error) = self.save_config().await {
+            self.forget_dav_account(&id);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Drops the DAV account from the running list (not from the store or the file).
+    pub(crate) fn forget_dav_account(&self, id: &AccountId) -> Option<DavAccountConfig> {
         let mut accounts = self
             .dav_accounts
             .write()
             .unwrap_or_else(PoisonError::into_inner);
-        if accounts.iter().any(|known| known.id == account.id) {
-            return Err(Error::DuplicateAccount(account.id.to_string()));
-        }
-        accounts.push(account);
-        Ok(())
+        let index = accounts.iter().position(|account| &account.id == id)?;
+        Some(accounts.remove(index))
     }
 
     /// The DAV accounts with their synced address books.
@@ -91,7 +108,12 @@ impl<C: Connector> Engine<C> {
 
     /// Syncs the DAV account on the poll interval until [`Engine::shutdown`].
     pub async fn watch_dav(&self, account: &AccountId) -> Result<(), Error> {
-        self.send_dav_command(account, DavCommand::Watch).await
+        self.send_dav_command(account, DavCommand::Watch).await?;
+        self.watched
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(account.clone());
+        Ok(())
     }
 
     /// The ids of the DAV accounts.
@@ -149,7 +171,10 @@ impl<C: Connector> Engine<C> {
 
 /// Stores the DAV account and removes what it no longer syncs: its address books with their
 /// contacts if contacts are switched off, its calendars with their events if calendars are.
-fn register(store: &mut Store, account: &DavAccountConfig) -> Result<(), hermod_store::Error> {
+pub(crate) fn register(
+    store: &mut Store,
+    account: &DavAccountConfig,
+) -> Result<(), hermod_store::Error> {
     store.upsert_account(&account.id)?;
     if !account.contacts {
         store.remove_address_books_except(&account.id, &[])?;

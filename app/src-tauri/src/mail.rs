@@ -3,9 +3,9 @@
 
 use crate::passwords::SessionPasswords;
 use hermod_engine::{
-    AccountConfig, AccountId, Config, ConnectionSecurity, Connector, Engine, FailedDraft,
-    ImapServer, Incoming, MailboxId, MessageId, PassphrasePrompt, PopServer, Protection,
-    SendOptions, Sender, SmtpServer, secrets,
+    AccountConfig, AccountId, ConnectionSecurity, Connector, Engine, FailedDraft, ImapServer,
+    Incoming, MailboxId, MessageId, PassphrasePrompt, PopServer, Protection, SendOptions, Sender,
+    SmtpServer, secrets,
 };
 use hermod_mime::{Draft, OutgoingAttachment, format_mailboxes, parse_mailboxes};
 use hermod_protocol::{
@@ -13,7 +13,6 @@ use hermod_protocol::{
     FailedMail, FoundKey, MailboxSummary, MessageSummary, NewAccount, ProtectionScheme,
     RecipientKeyStatus, ReplyKind, SchemeChoice, SenderCrypto,
 };
-use std::path::Path;
 
 pub(crate) type CommandResult<T> = Result<T, String>;
 
@@ -386,30 +385,80 @@ fn draft_of(compose: ComposeDraft) -> Draft {
     }
 }
 
-/// Saves the account to the accounts file and its password to the keyring (or, without one,
-/// for this session), and adds it to the running engine.
+/// Adds the account to the running engine (which saves the accounts file) and its password to
+/// the keyring (or, without one, for this session).
 pub(crate) async fn add_account<C: Connector>(
     engine: &Engine<C>,
-    config_file: &Path,
     passwords: &SessionPasswords,
     new: NewAccount,
 ) -> CommandResult<AddedAccount> {
     let account = account_config(&new)?;
-    let mut config = Config::load(config_file).map_err(|error| error.to_string())?;
-    config
-        .add_account(account.clone())
-        .map_err(|error| error.to_string())?;
     engine
         .add_account(account.clone())
         .await
         .map_err(|error| error.to_string())?;
-    config
-        .save(config_file)
+    let keyring_error = keep_password(passwords, &account.id, new.password);
+    account_added(engine, &account, keyring_error)
+}
+
+/// Changes the settings of the account `new.id` (an empty password keeps the stored one); its
+/// `OpenPGP` and S/MIME settings stay as they are.
+pub(crate) async fn update_account<C: Connector>(
+    engine: &Engine<C>,
+    passwords: &SessionPasswords,
+    new: NewAccount,
+) -> CommandResult<AddedAccount> {
+    let mut account = account_config(&new)?;
+    let current = engine
+        .config()
+        .accounts
+        .into_iter()
+        .find(|known| known.id == account.id)
+        .ok_or_else(|| format!("no account {}", account.id))?;
+    account.openpgp = current.openpgp;
+    account.smime = current.smime;
+    let keyring_error = if new.password.is_empty() {
+        None
+    } else {
+        keep_password(passwords, &account.id, new.password)
+    };
+    engine
+        .update_account(account.clone())
+        .await
         .map_err(|error| error.to_string())?;
-    let keyring_error = secrets::save_password(&account.id, &new.password)
+    account_added(engine, &account, keyring_error)
+}
+
+/// Removes the (mail or DAV) account with everything stored for it and its password.
+pub(crate) async fn remove_account<C: Connector>(
+    engine: &Engine<C>,
+    passwords: &SessionPasswords,
+    id: &str,
+) -> CommandResult<()> {
+    let id = account_id(id)?;
+    let removed = engine.remove_account(&id).await;
+    passwords.forget(&id);
+    removed.map_err(|error| error.to_string())
+}
+
+/// Stores the password in the keyring and for this session; the keyring's error, if any.
+pub(crate) fn keep_password(
+    passwords: &SessionPasswords,
+    account: &AccountId,
+    password: String,
+) -> Option<String> {
+    let keyring_error = secrets::save_password(account, &password)
         .err()
         .map(|error| error.to_string());
-    passwords.remember(account.id.clone(), new.password);
+    passwords.remember(account.clone(), password);
+    keyring_error
+}
+
+fn account_added<C: Connector>(
+    engine: &Engine<C>,
+    account: &AccountConfig,
+    keyring_error: Option<String>,
+) -> CommandResult<AddedAccount> {
     let summary = engine
         .accounts()
         .into_iter()
@@ -482,8 +531,8 @@ fn non_empty(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermod_engine::EngineSettings;
     use hermod_engine::fake::{FakeConnector, FakeServer, PLAIN};
+    use hermod_engine::{Config, EngineSettings};
     use tempfile::TempDir;
 
     fn mail(subject: &str) -> Vec<u8> {
@@ -523,9 +572,9 @@ mod tests {
             crate::passwords::use_mock_keyring();
             let directory = TempDir::new().unwrap();
             let server = FakeServer::new(PLAIN);
-            let engine = Engine::open(
+            let engine = Engine::from_config_file(
                 &directory.path().join("data"),
-                Vec::new(),
+                &directory.path().join("accounts.toml"),
                 FakeConnector(server.clone()),
                 EngineSettings::default(),
             )
@@ -543,7 +592,7 @@ mod tests {
         }
 
         async fn add(&self, new: NewAccount) -> CommandResult<AddedAccount> {
-            add_account(&self.engine, &self.config_file(), &self.passwords, new).await
+            add_account(&self.engine, &self.passwords, new).await
         }
     }
 
@@ -600,6 +649,44 @@ mod tests {
     async fn work_inbox<C: Connector>(engine: &Engine<C>) -> i64 {
         let work = account_id("work").unwrap();
         engine.mailbox_named(&work, "INBOX").await.unwrap().0
+    }
+
+    #[tokio::test]
+    async fn an_account_is_updated_and_removed_through_the_engine() {
+        let setup = Setup::new();
+        setup.add(new_account()).await.unwrap();
+        let work = account_id("work").unwrap();
+
+        let mut changed = new_account();
+        changed.display_name = "Me".to_owned();
+        changed.password = String::new();
+        update_account(&setup.engine, &setup.passwords, changed)
+            .await
+            .unwrap();
+        let saved = Config::load(&setup.config_file()).unwrap();
+        assert_eq!(
+            saved.accounts[0].sender.as_ref().unwrap().name.as_deref(),
+            Some("Me")
+        );
+        assert_eq!(
+            secrets::load_password(&work).unwrap().as_deref(),
+            Some("secret"),
+            "an empty password keeps the stored one"
+        );
+
+        remove_account(&setup.engine, &setup.passwords, "work")
+            .await
+            .unwrap();
+        let saved = Config::load(&setup.config_file()).expect("test setup");
+        assert_eq!(saved.accounts.len(), 0);
+        assert_eq!(secrets::load_password(&work).unwrap(), None);
+        assert_eq!(setup.engine.accounts().len(), 0);
+        assert!(
+            remove_account(&setup.engine, &setup.passwords, "work")
+                .await
+                .is_err()
+        );
+        setup.engine.shutdown().await;
     }
 
     #[tokio::test]

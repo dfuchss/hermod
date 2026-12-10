@@ -40,10 +40,30 @@ pub(crate) async fn add_account(
     account: NewAccount,
 ) -> CommandResult<AddedAccount> {
     let state = app.state::<AppState>();
-    let added =
-        mail::add_account(&state.engine, &state.config_file, &state.passwords, account).await?;
+    let added = mail::add_account(&state.engine, &state.passwords, account).await?;
     watch_later(app.clone(), added.account.id.clone());
     Ok(added)
+}
+
+/// Changes the settings of a mail account (its id stays); it reconnects with them.
+#[tauri::command]
+pub(crate) async fn update_account(
+    state: State<'_, AppState>,
+    account: NewAccount,
+) -> CommandResult<AddedAccount> {
+    mail::update_account(&state.engine, &state.passwords, account).await
+}
+
+/// Removes a mail or DAV account with its stored mail, contacts and calendars and its password.
+#[tauri::command]
+pub(crate) async fn remove_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> CommandResult<()> {
+    let result = mail::remove_account(&state.engine, &state.passwords, &id).await;
+    crate::badge::refresh_later(&app);
+    result
 }
 
 /// The DAV accounts with their synced address books and calendars.
@@ -65,11 +85,18 @@ pub(crate) async fn add_dav_account(
     account: NewDavAccount,
 ) -> CommandResult<AddedDavAccount> {
     let state = app.state::<AppState>();
-    let added =
-        crate::dav::add_dav_account(&state.engine, &state.config_file, &state.passwords, account)
-            .await?;
+    let added = crate::dav::add_dav_account(&state.engine, &state.passwords, account).await?;
     watch_later(app.clone(), added.account.id.clone());
     Ok(added)
+}
+
+/// Changes the settings of a DAV account (its id stays).
+#[tauri::command]
+pub(crate) async fn update_dav_account(
+    state: State<'_, AppState>,
+    account: NewDavAccount,
+) -> CommandResult<AddedDavAccount> {
+    crate::dav::update_dav_account(&state.engine, &state.passwords, account).await
 }
 
 /// The synced calendars of every DAV account.

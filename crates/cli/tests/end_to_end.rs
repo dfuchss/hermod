@@ -166,6 +166,62 @@ async fn add_sync_read_offline_search_and_reset() {
 }
 
 #[tokio::test]
+async fn an_account_is_updated_and_removed_with_its_data_and_password() {
+    use_mock_keyring();
+    let setup = Setup::new();
+    let add = [
+        "account",
+        "add",
+        "leaving",
+        "--host",
+        "imap.example.org",
+        "--username",
+        "me",
+    ];
+    setup.run(&add).await.expect("account add");
+    setup
+        .server
+        .deliver("INBOX", &mail("Kept", "until removed"));
+    setup.run(&["sync"]).await.expect("sync");
+
+    let updated = setup
+        .run(&[
+            "account",
+            "update",
+            "leaving",
+            "--host",
+            "imap.example.org",
+            "--username",
+            "me",
+            "--port",
+            "1993",
+        ])
+        .await
+        .expect("account update");
+    assert!(updated.contains("Updated account leaving."), "{updated}");
+    let accounts = setup.run(&["account", "list"]).await.expect("account list");
+    assert!(accounts.contains("me@imap.example.org:1993"), "{accounts}");
+    let listed = setup.run(&["list", "INBOX"]).await.expect("list");
+    assert!(
+        listed.contains("Kept"),
+        "same server: the mail stays\n{listed}"
+    );
+
+    let removed = setup
+        .run(&["account", "remove", "leaving"])
+        .await
+        .expect("account remove");
+    assert!(removed.contains("Removed account leaving"), "{removed}");
+    let account = AccountId::new("leaving").expect("valid account id");
+    assert_eq!(
+        secrets::load_password(&account).expect("keyring read"),
+        None
+    );
+    let accounts = setup.run(&["account", "list"]).await.expect("account list");
+    assert!(!accounts.contains("leaving"), "{accounts}");
+}
+
+#[tokio::test]
 async fn commands_without_accounts_explain_what_to_do() {
     let setup = Setup::new();
     let error = setup.run(&["sync"]).await.unwrap_err().to_string();

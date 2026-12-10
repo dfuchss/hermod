@@ -38,6 +38,13 @@ impl SessionPasswords {
         typed.insert(account, password);
     }
 
+    /// Forgets everything about a removed account.
+    pub(crate) fn forget(&self, account: &AccountId) {
+        lock(&self.typed).remove(account);
+        lock(&self.missing).remove(account);
+        lock(&self.rejected).remove(account);
+    }
+
     /// Records that the account waits for the user; tells the UI once (not on every retry).
     fn ask_for(&self, account: &AccountId) {
         if lock(&self.missing).insert(account.clone()) {

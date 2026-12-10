@@ -142,6 +142,39 @@ pub(crate) fn message(
     Ok(())
 }
 
+fn connection(
+    out: &mut dyn Write,
+    account: &str,
+    state: hermod_engine::ConnectionState,
+    retry_seconds: Option<u64>,
+) -> io::Result<()> {
+    match retry_seconds {
+        Some(seconds) => writeln!(out, "{account}: {state:?}, retrying in {seconds} s"),
+        None => writeln!(out, "{account}: {state:?}"),
+    }
+}
+
+fn mailbox_synced(
+    out: &mut dyn Write,
+    account: &str,
+    mailbox: &str,
+    counts: &hermod_engine::SyncCounts,
+) -> io::Result<()> {
+    let reset = if counts.reset {
+        " (UIDVALIDITY changed: reset and downloaded again)"
+    } else {
+        ""
+    };
+    writeln!(
+        out,
+        "{account}: {}: {} new, {} flag changes, {} removed{reset}",
+        one_line(mailbox),
+        counts.new_messages,
+        counts.flag_changes,
+        counts.removed
+    )
+}
+
 pub(crate) fn event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> {
     match event {
         EngineEvent::SyncStarted { .. }
@@ -151,24 +184,15 @@ pub(crate) fn event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> 
             account,
             mailbox,
             counts,
-        } => {
-            let reset = if counts.reset {
-                " (UIDVALIDITY changed: reset and downloaded again)"
-            } else {
-                ""
-            };
-            writeln!(
-                out,
-                "{account}: {}: {} new, {} flag changes, {} removed{reset}",
-                one_line(mailbox),
-                counts.new_messages,
-                counts.flag_changes,
-                counts.removed
-            )
-        }
+        } => mailbox_synced(out, account, mailbox, counts),
         EngineEvent::SyncFailed { account, error } => {
             writeln!(out, "{account}: sync failed: {}", one_line(error))
         }
+        EngineEvent::ConnectionChanged {
+            account,
+            state,
+            retry_seconds,
+        } => connection(out, account, *state, *retry_seconds),
         EngineEvent::IdleFailed { account, error } => {
             writeln!(
                 out,

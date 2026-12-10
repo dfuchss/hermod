@@ -6,6 +6,7 @@ use hermod_core::AccountId;
 use hermod_imap::{Security, ServerAddress};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Directory name under the platform config and data directories; the Tauri identifier, so
@@ -282,12 +283,53 @@ impl Config {
     }
 
     /// Writes the file, creating its directory.
+    /// Writes the file atomically: a temporary file next to it, synced, then renamed over it,
+    /// so a crash leaves the old or the new file, never a torn one.
     pub fn save(&self, path: &Path) -> Result<(), Error> {
         let text = toml::to_string(self).map_err(|error| config_error(path, &error))?;
-        if let Some(directory) = path.parent() {
-            fs::create_dir_all(directory).map_err(|error| config_error(directory, &error))?;
-        }
-        fs::write(path, text).map_err(|error| config_error(path, &error))
+        let directory = match path.parent() {
+            Some(directory) if !directory.as_os_str().is_empty() => directory,
+            _ => Path::new("."),
+        };
+        fs::create_dir_all(directory).map_err(|error| config_error(directory, &error))?;
+        let mut file = tempfile::NamedTempFile::new_in(directory)
+            .map_err(|error| config_error(path, &error))?;
+        file.write_all(text.as_bytes())
+            .and_then(|()| file.as_file().sync_all())
+            .map_err(|error| config_error(path, &error))?;
+        file.persist(path)
+            .map_err(|error| config_error(path, &error.error))?;
+        Ok(())
+    }
+
+    /// Replaces the mail account with the same id (ids never change).
+    pub fn update_account(&mut self, account: AccountConfig) -> Result<(), Error> {
+        let slot = self
+            .accounts
+            .iter_mut()
+            .find(|known| known.id == account.id)
+            .ok_or_else(|| Error::UnknownAccount(account.id.to_string()))?;
+        *slot = account;
+        Ok(())
+    }
+
+    /// Replaces the DAV account with the same id (ids never change).
+    pub fn update_dav_account(&mut self, account: DavAccountConfig) -> Result<(), Error> {
+        let slot = self
+            .dav
+            .iter_mut()
+            .find(|known| known.id == account.id)
+            .ok_or_else(|| Error::UnknownAccount(account.id.to_string()))?;
+        *slot = account;
+        Ok(())
+    }
+
+    /// Removes the mail or DAV account `id`; false if there is none.
+    pub fn remove_account(&mut self, id: &AccountId) -> bool {
+        let before = self.accounts.len() + self.dav.len();
+        self.accounts.retain(|account| &account.id != id);
+        self.dav.retain(|account| &account.id != id);
+        self.accounts.len() + self.dav.len() < before
     }
 
     pub fn add_account(&mut self, account: AccountConfig) -> Result<(), Error> {
@@ -512,5 +554,59 @@ mod tests {
         fs::write(&path, "[[account]]\nid = 3").unwrap();
         let error = Config::load(&path).unwrap_err().to_string();
         assert!(error.contains("accounts.toml"), "{error}");
+    }
+
+    #[test]
+    fn saving_replaces_the_file_atomically_and_leaves_no_temporary_file() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("nested/accounts.toml");
+        let mut config = Config::default();
+        config.add_account(account("work")).unwrap();
+        config.save(&path).unwrap();
+        config.add_account(account("home")).unwrap();
+        config.save(&path).unwrap();
+
+        assert_eq!(Config::load(&path).unwrap(), config);
+        let files: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(files, ["accounts.toml"]);
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_old_file() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("accounts.toml");
+        let mut config = Config::default();
+        config.add_account(account("work")).unwrap();
+        config.save(&path).unwrap();
+        // The target is a directory now: the rename fails, the old content stays readable
+        // elsewhere, and no temporary file is left behind.
+        let blocked = directory.path().join("blocked");
+        fs::create_dir_all(blocked.join("accounts.toml")).unwrap();
+        assert!(config.save(&blocked.join("accounts.toml")).is_err());
+        assert_eq!(fs::read_dir(&blocked).unwrap().count(), 1);
+        assert_eq!(Config::load(&path).unwrap(), config);
+    }
+
+    #[test]
+    fn accounts_are_updated_and_removed_by_id() {
+        let mut config = Config::default();
+        config.add_account(account("work")).unwrap();
+        let mut changed = account("work");
+        changed.sender = Some(Sender {
+            name: None,
+            email: "new@example.org".to_owned(),
+        });
+        config.update_account(changed.clone()).unwrap();
+        assert_eq!(config.accounts, [changed]);
+        assert!(matches!(
+            config.update_account(account("other")),
+            Err(Error::UnknownAccount(_))
+        ));
+        assert!(config.remove_account(&AccountId::new("work").unwrap()));
+        assert!(!config.remove_account(&AccountId::new("work").unwrap()));
+        assert_eq!(config.accounts.len(), 0);
     }
 }

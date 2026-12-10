@@ -2,39 +2,54 @@
 //! suggestions of the compose window. Generic over the connector, so tests run against the
 //! fake servers.
 
-use crate::mail::{CommandResult, account_id};
+use crate::mail::{CommandResult, account_id, keep_password};
 use crate::passwords::SessionPasswords;
-use hermod_engine::{Config, Connector, DavAccountConfig, Engine, secrets};
+use hermod_engine::{Connector, DavAccountConfig, Engine};
 use hermod_protocol::{AddedDavAccount, NewDavAccount, RecipientSuggestion};
-use std::path::Path;
 
 /// At most this many suggestions per query.
 const MAX_SUGGESTIONS: usize = 8;
 
-/// Saves the DAV account to the accounts file and its password to the keyring (or, without
-/// one, for this session), and adds it to the running engine.
+/// Adds the DAV account to the running engine (which saves the accounts file) and its
+/// password to the keyring (or, without one, for this session).
 pub(crate) async fn add_dav_account<C: Connector>(
     engine: &Engine<C>,
-    config_file: &Path,
     passwords: &SessionPasswords,
     new: NewDavAccount,
 ) -> CommandResult<AddedDavAccount> {
     let account = dav_config(&new)?;
-    let mut config = Config::load(config_file).map_err(|error| error.to_string())?;
-    config
-        .add_dav_account(account.clone())
-        .map_err(|error| error.to_string())?;
     engine
         .add_dav_account(account.clone())
         .await
         .map_err(|error| error.to_string())?;
-    config
-        .save(config_file)
+    let keyring_error = keep_password(passwords, &account.id, new.password);
+    dav_account_added(engine, &account, keyring_error).await
+}
+
+/// Changes the settings of the DAV account `new.id` (an empty password keeps the stored one).
+pub(crate) async fn update_dav_account<C: Connector>(
+    engine: &Engine<C>,
+    passwords: &SessionPasswords,
+    new: NewDavAccount,
+) -> CommandResult<AddedDavAccount> {
+    let account = dav_config(&new)?;
+    let keyring_error = if new.password.is_empty() {
+        None
+    } else {
+        keep_password(passwords, &account.id, new.password)
+    };
+    engine
+        .update_dav_account(account.clone())
+        .await
         .map_err(|error| error.to_string())?;
-    let keyring_error = secrets::save_password(&account.id, &new.password)
-        .err()
-        .map(|error| error.to_string());
-    passwords.remember(account.id.clone(), new.password);
+    dav_account_added(engine, &account, keyring_error).await
+}
+
+async fn dav_account_added<C: Connector>(
+    engine: &Engine<C>,
+    account: &DavAccountConfig,
+    keyring_error: Option<String>,
+) -> CommandResult<AddedDavAccount> {
     let summary = engine
         .dav_accounts()
         .await
@@ -92,7 +107,7 @@ pub(crate) async fn suggest_recipients<C: Connector>(
 mod tests {
     use super::*;
     use hermod_engine::fake::{FakeConnector, FakeServer, PLAIN};
-    use hermod_engine::{AccountId, EngineSettings};
+    use hermod_engine::{AccountId, EngineSettings, secrets};
     use tempfile::TempDir;
 
     fn new_account(url: &str) -> NewDavAccount {
@@ -107,9 +122,9 @@ mod tests {
     }
 
     fn engine(directory: &TempDir) -> Engine<FakeConnector> {
-        Engine::open(
+        Engine::from_config_file(
             &directory.path().join("data"),
-            Vec::new(),
+            &directory.path().join("accounts.toml"),
             FakeConnector(FakeServer::new(PLAIN)),
             EngineSettings::default(),
         )
@@ -123,14 +138,9 @@ mod tests {
         let engine = engine(&directory);
         let config_file = directory.path().join("accounts.toml");
         let passwords = SessionPasswords::new(|_| {});
-        let added = add_dav_account(
-            &engine,
-            &config_file,
-            &passwords,
-            new_account("cloud.example.invalid"),
-        )
-        .await
-        .unwrap();
+        let added = add_dav_account(&engine, &passwords, new_account("cloud.example.invalid"))
+            .await
+            .unwrap();
         assert_eq!(added.account.id, "cloud");
         assert_eq!(added.account.url, "https://cloud.example.invalid");
         let text = std::fs::read_to_string(&config_file).unwrap();
@@ -144,7 +154,6 @@ mod tests {
         assert!(
             add_dav_account(
                 &engine,
-                &config_file,
                 &passwords,
                 new_account("https://other.example.invalid")
             )
@@ -158,7 +167,6 @@ mod tests {
         let directory = TempDir::new().unwrap();
         let error = add_dav_account(
             &engine(&directory),
-            &directory.path().join("accounts.toml"),
             &SessionPasswords::new(|_| {}),
             new_account("http://cloud.example.invalid"),
         )
@@ -173,14 +181,9 @@ mod tests {
         let mut nothing = new_account("https://cloud.example.invalid");
         nothing.contacts = false;
         nothing.calendars = false;
-        let error = add_dav_account(
-            &engine(&directory),
-            &directory.path().join("accounts.toml"),
-            &SessionPasswords::new(|_| {}),
-            nothing,
-        )
-        .await
-        .unwrap_err();
+        let error = add_dav_account(&engine(&directory), &SessionPasswords::new(|_| {}), nothing)
+            .await
+            .unwrap_err();
         assert!(error.contains("contacts, calendars or both"), "{error}");
     }
 

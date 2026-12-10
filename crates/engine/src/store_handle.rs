@@ -7,7 +7,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 /// Records the account in the store; a POP3 account gets its local mailboxes.
-fn register_account(store: &Store, account: &AccountConfig) -> Result<(), hermod_store::Error> {
+pub(crate) fn register_account(
+    store: &Store,
+    account: &AccountConfig,
+) -> Result<(), hermod_store::Error> {
     store.upsert_account(&account.id)?;
     if account.pop3().is_some() {
         crate::pop::create_local_mailboxes(store, &account.id)?;

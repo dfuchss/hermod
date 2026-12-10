@@ -96,7 +96,8 @@ pub(crate) fn apply(status: &mut SyncStatus, event: &EngineEvent) {
         }
         // Shown as notices (state.rs), not as sync status; a failed collection also fails the
         // account's sync at its end, naming it.
-        EngineEvent::CollectionSyncFailed { .. }
+        EngineEvent::ConnectionChanged { .. }
+        | EngineEvent::CollectionSyncFailed { .. }
         | EngineEvent::OperationFailed { .. }
         | EngineEvent::DownloadFailed { .. }
         | EngineEvent::MessageSent { .. }

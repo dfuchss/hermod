@@ -5,7 +5,6 @@ use crate::passwords::SessionPasswords;
 use hermod_engine::{Config, Engine, EngineSettings, GpgBackend, GpgsmBackend, Paths};
 #[cfg(not(feature = "demo"))]
 use hermod_engine::{TlsConnector, secrets};
-use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::AppHandle;
 
@@ -24,7 +23,6 @@ struct Backends {
 pub(crate) struct AppState {
     pub engine: Engine<AppConnector>,
     pub passwords: Arc<SessionPasswords>,
-    pub config_file: PathBuf,
     /// Show desktop notifications for new mail (`[notifications]` in the accounts file).
     pub notifications: bool,
 }
@@ -55,7 +53,7 @@ impl AppState {
     pub(crate) fn open(app: &AppHandle) -> Result<Self, hermod_engine::Error> {
         if !crate::demo::enabled() {
             return Err(hermod_engine::Error::Config {
-                path: PathBuf::from("HERMOD_DEMO"),
+                path: std::path::PathBuf::from("HERMOD_DEMO"),
                 reason: "this build has the demo feature; start it with HERMOD_DEMO=1".to_owned(),
             });
         }
@@ -96,7 +94,8 @@ impl AppState {
             connector,
             EngineSettings::default(),
         )?
-        .with_dav_accounts(config.dav)?;
+        .with_dav_accounts(config.dav)?
+        .keeping_config_file(paths.config_file, config.notifications);
         if let Some(backend) = crypto.openpgp {
             engine = engine.with_crypto(backend);
         }
@@ -106,7 +105,6 @@ impl AppState {
         Ok(Self {
             engine,
             passwords,
-            config_file: paths.config_file,
             notifications,
         })
     }

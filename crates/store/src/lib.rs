@@ -242,6 +242,15 @@ impl Store {
         migrations::fingerprint(&self.connection)
     }
 
+    /// Deletes the account and everything stored for it (mailboxes, messages, queued changes,
+    /// outgoing mail, drafts, address books, calendars). Its blobs become candidates for
+    /// [`Self::gc_blobs`].
+    pub fn remove_account(&self, account: &AccountId) -> Result<(), Error> {
+        self.connection
+            .execute("DELETE FROM accounts WHERE id = ?1", [account.to_string()])?;
+        Ok(())
+    }
+
     pub fn upsert_account(&self, account: &AccountId) -> Result<(), Error> {
         self.connection.execute(
             "INSERT INTO accounts (id) VALUES (?1) ON CONFLICT DO NOTHING",

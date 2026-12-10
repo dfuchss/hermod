@@ -16,6 +16,7 @@
 //! IMAP and POP3 connections come from a [`Connector`]: [`TlsConnector`] for real servers,
 //! the fakes in [`fake`] (feature `fake`) for tests.
 
+mod accounts;
 mod actor;
 pub mod address_book;
 mod agenda;
@@ -70,10 +71,10 @@ pub use hermod_core::{AccountId, MailboxId, MessageId};
 pub use hermod_gpg::{GpgBackend, GpgsmBackend, PassphrasePrompt, RevocationChecks};
 pub use hermod_protocol::{
     AccountSummary, AddressBookSummary, AgendaItem, AgendaQuery, CalendarSummary, CancelAction,
-    DavAccountSummary, DisplayMessage, EngineEvent, EventStatus, EventTime, FailedMail, Invitation,
-    InvitationMethod, InvitationResponse, ItemCounts, MailboxSummary, MessageSummary,
-    Participation, Person, ProtectionScheme, RecipientSuggestion, Recurrence, SchemeChoice,
-    StoredCopy, SuggestionSource, SyncCounts,
+    ConnectionState, DavAccountSummary, DisplayMessage, EngineEvent, EventStatus, EventTime,
+    FailedMail, Invitation, InvitationMethod, InvitationResponse, ItemCounts, MailboxSummary,
+    MessageSummary, Participation, Person, ProtectionScheme, RecipientSuggestion, Recurrence,
+    SchemeChoice, StoredCopy, SuggestionSource, SyncCounts,
 };
 pub use hermod_store::{StoredContact, StoredEvent};
 pub use operations::OutgoingMail;

@@ -45,6 +45,9 @@
     "allow-password-requests",
     "allow-provide-password",
     "allow-demo-view",
-    "allow-take-compose-requests"
+    "allow-take-compose-requests",
+    "allow-update-account",
+    "allow-remove-account",
+    "allow-update-dav-account"
   ]
 }

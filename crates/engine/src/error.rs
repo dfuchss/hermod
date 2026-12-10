@@ -108,6 +108,15 @@ pub enum Error {
 impl Error {
     /// Whether retrying later may succeed (the network, the server or the store had a
     /// problem), as opposed to the server refusing this particular change.
+    /// The server refused the credentials.
+    pub(crate) fn is_authentication_failure(&self) -> bool {
+        match self {
+            Self::Imap(hermod_imap::ImapError::Login(_)) => true,
+            Self::Pop(error) => error.is_authentication_failure(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn is_transient(&self) -> bool {
         match self {
             Self::Imap(error) => !matches!(

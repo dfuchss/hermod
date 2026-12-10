@@ -259,6 +259,18 @@ pub struct NewMailItem {
     pub subject: String,
 }
 
+/// How an account's connection to its server is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConnectionState {
+    Online,
+    Connecting,
+    /// Unreachable; tried again after a pause that grows with each failure.
+    Offline,
+    /// The server refused the credentials; not tried again until they change.
+    AuthFailed,
+}
+
 /// Progress of the sync engine, broadcast to the UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -286,6 +298,14 @@ pub enum EngineEvent {
     SyncFailed {
         account: String,
         error: String,
+    },
+    /// The account's connection changed state. `retry_seconds`: when an offline connection is
+    /// tried again.
+    ConnectionChanged {
+        account: String,
+        state: ConnectionState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_seconds: Option<u64>,
     },
     /// The IDLE connection failed; it reconnects after a pause, polling continues meanwhile.
     IdleFailed {

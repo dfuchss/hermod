@@ -87,7 +87,7 @@ pub struct Engine<C: Connector> {
     pub(crate) store: StoreHandle,
     pub(crate) events: broadcast::Sender<EngineEvent>,
     pub(crate) settings: EngineSettings,
-    actors: Mutex<HashMap<AccountId, ActorHandle>>,
+    pub(crate) actors: Mutex<HashMap<AccountId, ActorHandle>>,
     pub(crate) dav_actors: Mutex<HashMap<AccountId, DavHandle>>,
     /// gpg for `OpenPGP` signing, encryption and their checks; `None` if it is not installed.
     pub(crate) openpgp: Option<GpgBackend>,
@@ -95,6 +95,11 @@ pub struct Engine<C: Connector> {
     pub(crate) smime: Option<GpgsmBackend>,
     /// Keys found on the network for the user to confirm.
     pub(crate) located_keys: std::sync::Mutex<crate::located::LocatedKeys>,
+    /// The accounts file the engine keeps in step with its accounts, if it was opened from one
+    /// ([`Engine::from_config_file`]).
+    pub(crate) config_file: Option<crate::accounts::ConfigFile>,
+    /// Accounts (mail and DAV) the caller asked to watch: watched again after an update.
+    pub(crate) watched: std::sync::Mutex<std::collections::HashSet<AccountId>>,
 }
 
 impl<C: Connector> Engine<C> {
@@ -118,6 +123,8 @@ impl<C: Connector> Engine<C> {
             openpgp: None,
             smime: None,
             located_keys: std::sync::Mutex::default(),
+            config_file: None,
+            watched: std::sync::Mutex::default(),
         })
     }
 
@@ -150,21 +157,64 @@ impl<C: Connector> Engine<C> {
             .collect()
     }
 
-    /// Adds an account while running; saving it to the accounts file is the caller's job.
+    /// Adds an account while running, and to the accounts file if the engine has one.
     pub async fn add_account(&self, account: AccountConfig) -> Result<(), Error> {
         if self.account(&account.id).is_ok() || self.dav_account(&account.id).is_ok() {
             return Err(Error::DuplicateAccount(account.id.to_string()));
         }
         self.store.add_account(&account).await?;
+        let id = account.id.clone();
+        {
+            let mut accounts = self
+                .accounts
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            if accounts.iter().any(|known| known.id == account.id) {
+                return Err(Error::DuplicateAccount(account.id.to_string()));
+            }
+            accounts.push(account);
+        }
+        if let Err(error) = self.save_config().await {
+            self.forget_account(&id);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Drops the mail account from the running list (not from the store or the file).
+    pub(crate) fn forget_account(&self, id: &AccountId) -> Option<AccountConfig> {
         let mut accounts = self
             .accounts
             .write()
             .unwrap_or_else(PoisonError::into_inner);
-        if accounts.iter().any(|known| known.id == account.id) {
-            return Err(Error::DuplicateAccount(account.id.to_string()));
-        }
-        accounts.push(account);
-        Ok(())
+        let index = accounts.iter().position(|account| &account.id == id)?;
+        Some(accounts.remove(index))
+    }
+
+    /// Puts a forgotten mail account back in the running list.
+    pub(crate) fn restore_account(&self, account: AccountConfig) {
+        self.accounts
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(account);
+    }
+
+    /// Puts `account` in the place of the mail account with its id; returns the old one.
+    pub(crate) fn replace_account(&self, account: AccountConfig) -> Option<AccountConfig> {
+        let mut accounts = self
+            .accounts
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let slot = accounts.iter_mut().find(|known| known.id == account.id)?;
+        Some(std::mem::replace(slot, account))
+    }
+
+    /// The mail accounts as configured.
+    pub(crate) fn account_configs(&self) -> Vec<AccountConfig> {
+        self.accounts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Syncs every mailbox of the account once; progress also goes out as events.
@@ -179,7 +229,12 @@ impl<C: Connector> Engine<C> {
     /// Keeps the account in sync in the background (IDLE on INBOX, polling for the rest)
     /// until [`Engine::shutdown`] or the engine is dropped.
     pub async fn watch(&self, account: &AccountId) -> Result<(), Error> {
-        self.send_command(account, Command::Watch).await
+        self.send_command(account, Command::Watch).await?;
+        self.watched
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(account.clone());
+        Ok(())
     }
 
     /// Stops every actor and waits until their connections are logged out.
@@ -733,6 +788,7 @@ impl<C: Connector> Engine<C> {
                 store: self.store.clone(),
                 events: self.events.clone(),
                 settings: self.settings,
+                connection: Arc::default(),
             })
         });
         Ok(actor.commands.clone())

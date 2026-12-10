@@ -21,9 +21,9 @@ pub use crypto::{
 pub use dav::{AddedDavAccount, DavAccountSummary, ItemCounts, NewDavAccount};
 
 pub use mail::{
-    AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, ComposeRequest, DisplayMessage,
-    DraftAttachment, DraftOrigin, EngineEvent, FailedMail, MailboxSummary, MessageSummary,
-    NewAccount, NewMailItem, PopOptions, ReplyKind, SyncCounts,
+    AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, ComposeRequest, ConnectionState,
+    DisplayMessage, DraftAttachment, DraftOrigin, EngineEvent, FailedMail, MailboxSummary,
+    MessageSummary, NewAccount, NewMailItem, PopOptions, ReplyKind, SyncCounts,
 };
 
 /// Names of the events the backend sends to the UI.

@@ -43,6 +43,9 @@ const COMMANDS: &[&str] = &[
     "provide_password",
     "demo_view",
     "take_compose_requests",
+    "update_account",
+    "remove_account",
+    "update_dav_account",
 ];
 
 fn main() {

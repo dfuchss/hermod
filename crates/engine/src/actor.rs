@@ -18,9 +18,10 @@ use crate::store_handle::StoreHandle;
 use crate::sync;
 use hermod_core::MessageId;
 use hermod_imap::{IdleOutcome, ImapSession};
-use hermod_protocol::EngineEvent;
+use hermod_protocol::{ConnectionState, EngineEvent};
 use hermod_store::MessageLocation;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
@@ -59,6 +60,8 @@ pub(crate) struct ActorContext<C: Connector> {
     pub(crate) store: StoreHandle,
     pub(crate) events: broadcast::Sender<EngineEvent>,
     pub(crate) settings: EngineSettings,
+    /// The last connection state reported, shared with the IDLE task.
+    pub(crate) connection: Arc<std::sync::Mutex<Option<ConnectionState>>>,
 }
 
 impl<C: Connector> Clone for ActorContext<C> {
@@ -69,6 +72,7 @@ impl<C: Connector> Clone for ActorContext<C> {
             store: self.store.clone(),
             events: self.events.clone(),
             settings: self.settings,
+            connection: Arc::clone(&self.connection),
         }
     }
 }
@@ -99,6 +103,49 @@ impl<C: Connector> ActorContext<C> {
     fn account_name(&self) -> String {
         self.account.id.to_string()
     }
+
+    /// Reports the connection state if it changed (or a retry is announced).
+    pub(crate) fn set_connection(&self, state: ConnectionState, retry: Option<Duration>) {
+        let changed = {
+            let mut current = self
+                .connection
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changed = *current != Some(state);
+            *current = Some(state);
+            changed
+        };
+        if changed || retry.is_some() {
+            self.emit(EngineEvent::ConnectionChanged {
+                account: self.account_name(),
+                state,
+                retry_seconds: retry.map(|retry| retry.as_secs()),
+            });
+        }
+    }
+
+    /// The state a failed connection leaves the account in.
+    fn failed_state(error: &Error) -> ConnectionState {
+        if error.is_authentication_failure() {
+            ConnectionState::AuthFailed
+        } else {
+            ConnectionState::Offline
+        }
+    }
+}
+
+/// The pause before reconnecting after `failures` failures in a row: the first delay doubled
+/// each time up to the maximum, then a random part of up to half of it taken off (so accounts
+/// and clients do not retry in lockstep).
+pub(crate) fn backoff(settings: &EngineSettings, failures: u32) -> Duration {
+    let factor = 1_u32.checked_shl(failures).unwrap_or(u32::MAX);
+    let full = settings
+        .reconnect_delay
+        .saturating_mul(factor)
+        .min(settings.max_reconnect_delay);
+    let random = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), failures);
+    let fraction = f64::from(u16::try_from(random % 1_000).unwrap_or(0)) / 1_000.0;
+    full.saturating_sub((full / 2).mul_f64(fraction))
 }
 
 pub(crate) fn spawn<C: Connector>(context: ActorContext<C>) -> ActorHandle {
@@ -314,24 +361,45 @@ async fn ensure_session<'slot, C: Connector>(
     slot: &'slot mut Option<C::Session>,
     context: &ActorContext<C>,
 ) -> Result<&'slot mut C::Session, Error> {
-    let session = match slot.take() {
-        Some(session) => session,
-        None => context.connector.connect(&context.account).await?,
-    };
-    Ok(slot.insert(session))
+    if let Some(session) = slot.take() {
+        return Ok(slot.insert(session));
+    }
+    context.set_connection(ConnectionState::Connecting, None);
+    match context.connector.connect(&context.account).await {
+        Ok(session) => {
+            context.set_connection(ConnectionState::Online, None);
+            Ok(slot.insert(session))
+        }
+        Err(error) => {
+            context.set_connection(ActorContext::<C>::failed_state(&error), None);
+            Err(error)
+        }
+    }
 }
 
 /// Keeps an IDLE connection on INBOX until the actor is gone; reconnects after failures.
+/// The pause grows with each failure in a row (see [`backoff`]); refused credentials wait the
+/// longest pause.
 async fn watch_inbox<C: Connector>(context: ActorContext<C>, commands: mpsc::WeakSender<Command>) {
+    let mut failures = 0;
     loop {
-        match idle_on_inbox(&context, &commands).await {
+        let error = match idle_on_inbox(&context, &commands, &mut failures).await {
             Ok(()) => return,
-            Err(error) => context.emit(EngineEvent::IdleFailed {
-                account: context.account_name(),
-                error: error.to_string(),
-            }),
-        }
-        tokio::time::sleep(context.settings.reconnect_delay).await;
+            Err(error) => error,
+        };
+        context.emit(EngineEvent::IdleFailed {
+            account: context.account_name(),
+            error: error.to_string(),
+        });
+        let state = ActorContext::<C>::failed_state(&error);
+        let delay = if state == ConnectionState::AuthFailed {
+            context.settings.max_reconnect_delay
+        } else {
+            backoff(&context.settings, failures)
+        };
+        failures = failures.saturating_add(1);
+        context.set_connection(state, Some(delay));
+        tokio::time::sleep(delay).await;
     }
 }
 
@@ -340,8 +408,12 @@ async fn watch_inbox<C: Connector>(context: ActorContext<C>, commands: mpsc::Wea
 async fn idle_on_inbox<C: Connector>(
     context: &ActorContext<C>,
     commands: &mpsc::WeakSender<Command>,
+    failures: &mut u32,
 ) -> Result<(), Error> {
+    context.set_connection(ConnectionState::Connecting, None);
     let mut session = context.connector.connect(&context.account).await?;
+    context.set_connection(ConnectionState::Online, None);
+    *failures = 0;
     if !session.capabilities().supports_idle() {
         return Ok(());
     }
@@ -363,5 +435,29 @@ async fn sleep_until(deadline: Option<tokio::time::Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconnect_pauses_double_with_jitter_up_to_the_maximum() {
+        let settings = EngineSettings {
+            reconnect_delay: Duration::from_secs(4),
+            max_reconnect_delay: Duration::from_secs(60),
+            ..EngineSettings::default()
+        };
+        for (failures, full) in [(0, 4), (1, 8), (2, 16), (3, 32), (4, 60), (40, 60)] {
+            let full = Duration::from_secs(full);
+            for _ in 0..20 {
+                let delay = backoff(&settings, failures);
+                assert!(delay <= full && delay >= full / 2, "{failures}: {delay:?}");
+            }
+        }
+        let spread: std::collections::HashSet<Duration> =
+            (0..20).map(|_| backoff(&settings, 3)).collect();
+        assert!(spread.len() > 1, "jittered");
     }
 }

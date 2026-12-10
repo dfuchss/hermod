@@ -107,6 +107,11 @@ pub enum AccountCommand {
     Add(NewAccount),
     /// List the configured accounts
     List,
+    /// Change the incoming server of an account (its id, password, sender and SMTP settings
+    /// stay); the store starts over if it now points at another server or user
+    Update(NewAccount),
+    /// Remove a mail or DAV account with everything stored for it and its keyring password
+    Remove { id: String },
 }
 
 /// The arguments of `account add`.
@@ -220,13 +225,12 @@ pub async fn run<C: Connector>(
             smime::run(cli.gnupg_home.as_deref(), command, console.out).await
         }
         command => {
-            let mut engine = Engine::open(
+            let mut engine = Engine::from_config_file(
                 &paths.data_dir,
-                config.accounts.clone(),
+                &paths.config_file,
                 connector,
                 EngineSettings::default(),
-            )?
-            .with_dav_accounts(config.dav.clone())?;
+            )?;
             // Without gpg or gpgsm, signatures of that scheme are reported as not checkable.
             if let Ok(backend) = GpgBackend::discover(None, cli.gnupg_home.clone()) {
                 engine = engine.with_crypto(backend);
@@ -291,8 +295,37 @@ async fn run_engine_command<C: Connector>(
                 .map_err(|error| CliError::Usage(format!("invalid account: {error}")))?;
             smime::verify(engine, &file, account.as_ref(), out).await
         }
-        Command::Account(_) | Command::Smime(_) => Ok(()),
+        Command::Account(command) => account_command(engine, config, command, out).await,
+        Command::Smime(_) => Ok(()),
     }
+}
+
+/// `account update` and `account remove`, which go through the engine.
+async fn account_command<C: Connector>(
+    engine: &Engine<C>,
+    config: &Config,
+    command: AccountCommand,
+    out: &mut dyn Write,
+) -> Result<(), CliError> {
+    match command {
+        AccountCommand::Update(new) => {
+            let id = AccountId::new(&new.id).map_err(|error| CliError::Usage(error.to_string()))?;
+            let mut account = config
+                .account(&id)
+                .cloned()
+                .ok_or_else(|| CliError::Usage(format!("no mail account {id}")))?;
+            account.incoming = new.incoming();
+            engine.update_account(account).await?;
+            writeln!(out, "Updated account {id}.")?;
+        }
+        AccountCommand::Remove { id } => {
+            let id = AccountId::new(id).map_err(|error| CliError::Usage(error.to_string()))?;
+            engine.remove_account(&id).await?;
+            writeln!(out, "Removed account {id} and its stored data.")?;
+        }
+        AccountCommand::Add(_) | AccountCommand::List => {}
+    }
+    Ok(())
 }
 
 fn resolve_paths(cli: &Cli) -> Result<Paths, CliError> {
