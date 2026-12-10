@@ -120,9 +120,10 @@ pub fn body_part(draft: &Draft) -> MimePart<'_> {
 }
 
 pub(crate) fn body_part_with(draft: &Draft, encoding: TextEncoding) -> MimePart<'_> {
-    let plain = text_part("text/plain", draft.body_markdown.as_str().into(), encoding);
-    let text = if draft.html_alternative {
-        let html = markdown_to_html(&draft.body_markdown);
+    let body = unix_line_endings(&draft.body_markdown);
+    let html = draft.html_alternative.then(|| markdown_to_html(&body));
+    let plain = text_part("text/plain", body, encoding);
+    let text = if let Some(html) = html {
         let html = text_part("text/html", html.into(), encoding);
         multipart("multipart/alternative", vec![plain, html])
     } else {
@@ -153,13 +154,28 @@ fn text_part<'x>(
     text: Cow<'x, str>,
     encoding: TextEncoding,
 ) -> MimePart<'x> {
+    // Control characters do not travel as 7bit or 8bit text (RFC 5322 forbids NUL and bare
+    // CR, relays drop or rewrite them), which would also break a signature over them.
+    let has_controls = text
+        .chars()
+        .any(|character| character.is_control() && !matches!(character, '\n' | '\t'));
     match encoding {
-        TextEncoding::Automatic => MimePart::new(content_type, text),
-        TextEncoding::Base64 => MimePart::new(
+        TextEncoding::Automatic if !has_controls => MimePart::new(content_type, text),
+        TextEncoding::Automatic | TextEncoding::Base64 => MimePart::new(
             content_type,
             BodyPart::Text(base64_lines(text.as_bytes()).into()),
         )
         .transfer_encoding("base64"),
+    }
+}
+
+/// `text` with LF line endings only: CRLF and a bare CR (old Mac files, pasted text) both
+/// become one LF, which is written as CRLF.
+fn unix_line_endings(text: &str) -> Cow<'_, str> {
+    if text.contains('\r') {
+        text.replace("\r\n", "\n").replace('\r', "\n").into()
+    } else {
+        text.into()
     }
 }
 

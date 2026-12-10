@@ -262,3 +262,30 @@ fn every_from_mailbox_counts_as_a_sender() {
         2
     );
 }
+
+/// Bare CR and other control characters do not survive mail transport as 7bit text (and a
+/// line starting with `From ` could hide behind a bare CR): line endings are normalised and
+/// text with control characters is base64, so what is signed is what arrives.
+#[test]
+fn control_characters_and_bare_carriage_returns_are_not_signed_as_plain_text() {
+    let draft = draft("Hi,\rFrom a bare CR line\r\nwith a NUL \0 and a bell \u{7}.\r");
+    let (signable, message) = signed_message(&draft);
+    assert_transport_safe(&message);
+    for (index, &byte) in signable.iter().enumerate() {
+        let line_end = byte == b'\r' && signable.get(index + 1) == Some(&b'\n');
+        let allowed = line_end || byte == b'\n' || byte == b'\t' || (0x20..0x7f).contains(&byte);
+        assert!(allowed, "byte {byte:#04x} at {index}");
+    }
+    assert!(!has_from_line(&signable));
+    assert!(has_from_line(b"a\rFrom b"));
+    let structure = pgp_structure(&message);
+    assert_eq!(structure.signed.expect("signed").signed, signable);
+    let shown = display(&message);
+    assert!(
+        shown
+            .body_text
+            .starts_with("Hi,\nFrom a bare CR line\nwith a NUL \0 and a bell \u{7}."),
+        "{:?}",
+        shown.body_text
+    );
+}

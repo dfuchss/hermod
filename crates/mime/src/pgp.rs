@@ -32,9 +32,12 @@ pub fn signable_body(draft: &Draft) -> Vec<u8> {
     }
 }
 
-/// Whether a line of `bytes` starts with `From `.
+/// Whether a line of `bytes` starts with `From `; a bare CR counts as a line end too.
 pub fn has_from_line(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"From ") || bytes.windows(6).any(|window| window == b"\nFrom ")
+    bytes.starts_with(b"From ")
+        || bytes
+            .windows(6)
+            .any(|window| window == b"\nFrom " || window == b"\rFrom ")
 }
 
 /// The `multipart/signed` entity of `signed` (the exact bytes the signature was made over) and
