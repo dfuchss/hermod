@@ -49,6 +49,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
                 "New message"
             </button>
             <div class="mailbox-nav">
+                <CalendarEntry />
                 <For
                     each=move || ui.accounts.get()
                     key=|account| account.id.clone()
@@ -57,6 +58,31 @@ pub(crate) fn Sidebar() -> impl IntoView {
             </div>
             <SidebarFooter />
         </nav>
+    }
+}
+
+/// Opens the agenda; there once a DAV account has synced calendars.
+#[component]
+fn CalendarEntry() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let active = move || ui.calendar_open.get();
+    view! {
+        <Show when=move || ui.calendars.with(|calendars| !calendars.is_empty())>
+            <button
+                class="entry calendar-entry"
+                class:active=active
+                aria-current=move || active().then_some("page")
+                data-shortcut="a"
+                title="Calendar (A)"
+                on:click=move |_| {
+                    ui.message.set(None);
+                    ui.calendar_open.set(true);
+                }
+            >
+                <Icon icon=icondata::LuCalendarDays />
+                <span class="label ellipsis">"Calendar"</span>
+            </button>
+        </Show>
     }
 }
 

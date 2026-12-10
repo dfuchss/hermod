@@ -28,24 +28,19 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
-            let state = AppState::open(app.handle())?;
-            let engine_events = state.engine.subscribe();
-            app.manage(state);
-            tauri::async_runtime::spawn(events::forward_engine_events(
-                app.handle().clone(),
-                engine_events,
-            ));
-            commands::watch_all(app.handle());
-            events::app_ready(app.handle());
-            Ok(())
-        })
+        .setup(setup)
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::list_accounts,
             commands::add_account,
             commands::list_dav_accounts,
             commands::add_dav_account,
+            commands::list_calendars,
+            commands::agenda,
+            commands::get_invitation,
+            commands::respond_to_invitation,
+            commands::apply_cancellation,
+            commands::apply_reply,
             commands::suggest_recipients,
             commands::list_mailboxes,
             commands::list_messages,
@@ -81,6 +76,20 @@ pub fn run() {
                 demo_pgp::shut_down();
             }
         });
+}
+
+/// Opens the engine, forwards its events to the UI and starts syncing.
+fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let state = AppState::open(app.handle())?;
+    let engine_events = state.engine.subscribe();
+    app.manage(state);
+    tauri::async_runtime::spawn(events::forward_engine_events(
+        app.handle().clone(),
+        engine_events,
+    ));
+    commands::watch_all(app.handle());
+    events::app_ready(app.handle());
+    Ok(())
 }
 
 /// Logs the IMAP connections out; a slow or unreachable server must not keep the app open.

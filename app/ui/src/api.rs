@@ -2,8 +2,9 @@
 
 use crate::tauri::call;
 use hermod_protocol::{
-    AccountSummary, AddedAccount, AddedDavAccount, AppInfo, ComposeDraft, DisplayMessage,
-    FailedMail, FoundKey, MailboxSummary, MessageSummary, NewAccount, NewDavAccount,
+    AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery, AppInfo,
+    CalendarSummary, CancelAction, ComposeDraft, DisplayMessage, FailedMail, FoundKey, Invitation,
+    InvitationResponse, MailboxSummary, MessageSummary, NewAccount, NewDavAccount,
     RecipientKeyStatus, RecipientSuggestion, ReplyKind, SenderCrypto,
 };
 use serde::Serialize;
@@ -274,4 +275,69 @@ pub(crate) async fn import_recipient_key(address: &str, fingerprint: &str) -> Re
         },
     )
     .await
+}
+
+pub(crate) async fn list_calendars() -> Result<Vec<CalendarSummary>, String> {
+    call("list_calendars", ()).await
+}
+
+#[derive(Serialize)]
+struct AgendaArguments {
+    query: AgendaQuery,
+}
+
+/// The event occurrences in the query's range, by start.
+pub(crate) async fn agenda(query: AgendaQuery) -> Result<Vec<AgendaItem>, String> {
+    call("agenda", AgendaArguments { query }).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InvitationArguments {
+    id: i64,
+    utc_offset: i32,
+}
+
+/// The invitation, cancellation or reply in the message, if any.
+pub(crate) async fn get_invitation(id: i64, utc_offset: i32) -> Result<Option<Invitation>, String> {
+    call("get_invitation", InvitationArguments { id, utc_offset }).await
+}
+
+#[derive(Serialize)]
+struct RespondArguments {
+    id: i64,
+    response: InvitationResponse,
+    calendar: Option<i64>,
+}
+
+pub(crate) async fn respond_to_invitation(
+    id: i64,
+    response: InvitationResponse,
+    calendar: Option<i64>,
+) -> Result<(), String> {
+    let arguments = RespondArguments {
+        id,
+        response,
+        calendar,
+    };
+    call("respond_to_invitation", arguments).await
+}
+
+#[derive(Serialize)]
+struct CancellationArguments {
+    id: i64,
+    action: CancelAction,
+}
+
+pub(crate) async fn apply_cancellation(id: i64, action: CancelAction) -> Result<(), String> {
+    call("apply_cancellation", CancellationArguments { id, action }).await
+}
+
+#[derive(Serialize)]
+struct IdArgument {
+    id: i64,
+}
+
+pub(crate) async fn apply_reply(id: i64) -> Result<(), String> {
+    call("apply_reply", IdArgument { id }).await
 }

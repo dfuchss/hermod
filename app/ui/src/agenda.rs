@@ -1,0 +1,387 @@
+//! The agenda in place of the message list and the reader: the coming two weeks by day, or a
+//! week as a time grid, in the calendars' colours. Keyboard: `J`/`→` next, `K`/`←` previous,
+//! `T` today, `W` week, `L` list, Escape back to the mail (while the agenda is open).
+
+use crate::api;
+use crate::calendar_time::{
+    DAY, Placed, by_day, day_label, lanes, local_day, query_for, range_label, safe_color,
+    time_label, week_start,
+};
+use crate::format;
+use crate::keys;
+use crate::state::Ui;
+use hermod_protocol::{AgendaItem, EventStatus};
+use leptos::prelude::*;
+use leptos_icons::Icon;
+
+/// Days the list shows.
+const LIST_DAYS: i64 = 14;
+/// Height of an hour in the week grid, in pixels (`--hour-h` in the stylesheet).
+const HOUR_HEIGHT: i64 = 44;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    List,
+    Week,
+}
+
+fn offset(utc: i64) -> i32 {
+    format::local_offset_seconds(utc)
+}
+
+fn today() -> i64 {
+    local_day(format::now_seconds(), offset)
+}
+
+/// What the agenda shows: its mode and the day it is anchored at.
+#[derive(Clone, Copy)]
+struct View {
+    mode: RwSignal<Mode>,
+    anchor: RwSignal<i64>,
+}
+
+impl View {
+    /// The first day shown and the number of days.
+    fn range(self) -> (i64, i64) {
+        match self.mode.get() {
+            Mode::List => (self.anchor.get(), LIST_DAYS),
+            Mode::Week => (week_start(self.anchor.get()), 7),
+        }
+    }
+
+    fn step(self, forward: bool) {
+        let days = match self.mode.get_untracked() {
+            Mode::List => LIST_DAYS,
+            Mode::Week => 7,
+        };
+        self.anchor
+            .update(|anchor| *anchor += if forward { days } else { -days });
+    }
+
+    /// The agenda's keys; true if the key was one.
+    fn handle_key(self, ui: Ui, key: &str) -> bool {
+        match key {
+            "Escape" => ui.calendar_open.set(false),
+            "j" | "ArrowRight" => self.step(true),
+            "k" | "ArrowLeft" => self.step(false),
+            "t" => self.anchor.set(today()),
+            "w" => self.mode.set(Mode::Week),
+            "l" => self.mode.set(Mode::List),
+            _ => return false,
+        }
+        true
+    }
+}
+
+#[component]
+pub(crate) fn Agenda() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let view = View {
+        mode: RwSignal::new(Mode::List),
+        anchor: RwSignal::new(today()),
+    };
+    let items = LocalResource::new(move || {
+        let (first, days) = view.range();
+        ui.calendar_revision.track();
+        async move { api::agenda(query_for(first, days, offset)).await }
+    });
+    let keys = window_event_listener(leptos::ev::keydown, move |event| {
+        if keys::is_plain_shortcut(&event) && view.handle_key(ui, &event.key()) {
+            event.prevent_default();
+        }
+    });
+    on_cleanup(move || keys.remove());
+    view! {
+        <section class="agenda" aria-label="Calendar">
+            <AgendaToolbar view />
+            <Transition fallback=|| view! { <div class="agenda-body" /> }>
+                {move || {
+                    items
+                        .get()
+                        .map(|loaded| match loaded {
+                            Ok(items) => {
+                                let placed: Vec<Placed> = items
+                                    .into_iter()
+                                    .map(|item| Placed::new(item, offset))
+                                    .collect();
+                                let (first, days) = view.range();
+                                match view.mode.get() {
+                                    Mode::List => view! { <AgendaList placed first days /> }.into_any(),
+                                    Mode::Week => view! { <WeekGrid placed first /> }.into_any(),
+                                }
+                            }
+                            Err(error) => view! { <p class="reader-error">{error}</p> }.into_any(),
+                        })
+                }}
+            </Transition>
+        </section>
+    }
+}
+
+#[component]
+fn AgendaToolbar(view: View) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let title = move || {
+        let (first, days) = view.range();
+        range_label(first, days)
+    };
+    let mode_button = move |mode: Mode, label: &'static str, key: &'static str| {
+        view! {
+            <button
+                aria-pressed=move || (view.mode.get() == mode).to_string()
+                title=format!("{label} ({})", key.to_uppercase())
+                on:click=move |_| view.mode.set(mode)
+            >
+                {label}
+            </button>
+        }
+    };
+    view! {
+        <header class="agenda-toolbar">
+            <button on:click=move |_| view.anchor.set(today()) title="Today (T)">"Today"</button>
+            <div class="agenda-steps">
+                <button class="icon-button" aria-label="Previous" data-tooltip="Previous (K)" on:click=move |_| view.step(false)>
+                    <Icon icon=icondata::LuChevronLeft />
+                </button>
+                <button class="icon-button" aria-label="Next" data-tooltip="Next (J)" on:click=move |_| view.step(true)>
+                    <Icon icon=icondata::LuChevronRight />
+                </button>
+            </div>
+            <h1 class="agenda-title tabular">{title}</h1>
+            <span class="spacer" />
+            <ul class="calendar-legend" aria-label="Calendars">
+                {move || {
+                    ui.calendars
+                        .get()
+                        .into_iter()
+                        .map(|calendar| {
+                            let style = safe_color(calendar.color.as_deref())
+                                .map(|color| format!("--calendar-color: {color}"));
+                            view! {
+                                <li style=style title=calendar.account.clone()>
+                                    <span class="calendar-dot" aria-hidden="true" />
+                                    {calendar.name}
+                                </li>
+                            }
+                        })
+                        .collect_view()
+                }}
+            </ul>
+            <div class="segmented" role="group" aria-label="View">
+                {mode_button(Mode::List, "List", "l")}
+                {mode_button(Mode::Week, "Week", "w")}
+            </div>
+        </header>
+    }
+}
+
+/// The style of an item: its calendar colour.
+fn color_style(item: &AgendaItem) -> Option<String> {
+    safe_color(item.color.as_deref()).map(|color| format!("--calendar-color: {color}"))
+}
+
+fn status_class(item: &AgendaItem) -> &'static str {
+    match item.status {
+        EventStatus::Confirmed => "",
+        EventStatus::Tentative => " tentative",
+        EventStatus::Cancelled => " cancelled",
+    }
+}
+
+/// A tooltip with everything about the item.
+fn details(placed: &Placed, day: i64) -> String {
+    let item = &placed.item;
+    let mut lines = vec![
+        item.summary
+            .clone()
+            .unwrap_or_else(|| "(no title)".to_owned()),
+        time_label(placed, day),
+    ];
+    lines.extend(item.location.clone());
+    lines.push(item.calendar_name.clone());
+    match item.status {
+        EventStatus::Confirmed => {}
+        EventStatus::Tentative => lines.push("Tentative".to_owned()),
+        EventStatus::Cancelled => lines.push("Cancelled".to_owned()),
+    }
+    lines.join("\n")
+}
+
+#[component]
+fn AgendaList(placed: Vec<Placed>, first: i64, days: i64) -> impl IntoView {
+    let today = today();
+    let grouped = by_day(&placed, first, days);
+    if grouped.is_empty() {
+        return view! {
+            <div class="agenda-body">
+                <div class="empty-state">
+                    <Icon icon=icondata::LuCalendarCheck />
+                    <h2>"Nothing planned"</h2>
+                    <p>"No events in these days. Use J and K to look further."</p>
+                </div>
+            </div>
+        }
+        .into_any();
+    }
+    view! {
+        <div class="agenda-body agenda-list">
+            {grouped
+                .into_iter()
+                .map(|(day, items)| {
+                    let (name, date) = day_label(day, today);
+                    view! {
+                        <section class="agenda-day" class:today=day == today>
+                            <h2 class="agenda-day-head">
+                                <span class="agenda-day-name">{name}</span>
+                                <span class="agenda-day-date">{date}</span>
+                            </h2>
+                            <ul class="agenda-items">
+                                {items.into_iter().map(|placed| view! { <AgendaRow placed day /> }).collect_view()}
+                            </ul>
+                        </section>
+                    }
+                })
+                .collect_view()}
+        </div>
+    }
+    .into_any()
+}
+
+#[component]
+fn AgendaRow(placed: Placed, day: i64) -> impl IntoView {
+    let class = format!("agenda-item{}", status_class(&placed.item));
+    let title = details(&placed, day);
+    let time = time_label(&placed, day);
+    let item = placed.item;
+    let style = color_style(&item);
+    view! {
+        <li class=class style=style title=title tabindex="0">
+            <span class="agenda-time tabular">{time}</span>
+            <span class="calendar-bar" aria-hidden="true" />
+            <span class="agenda-text">
+                <span class="agenda-summary ellipsis">
+                    {item.summary.unwrap_or_else(|| "(no title)".to_owned())}
+                </span>
+                <span class="agenda-meta ellipsis">
+                    {item.location.map(|location| view! {
+                        <span class="agenda-location"><Icon icon=icondata::LuMapPin />{location}</span>
+                    })}
+                    <span class="agenda-calendar">{item.calendar_name}</span>
+                </span>
+            </span>
+            {match item.status {
+                EventStatus::Confirmed => None,
+                EventStatus::Tentative => Some(view! { <span class="agenda-tag">"Tentative"</span> }),
+                EventStatus::Cancelled => Some(view! { <span class="agenda-tag">"Cancelled"</span> }),
+            }}
+        </li>
+    }
+}
+
+#[component]
+fn WeekGrid(placed: Vec<Placed>, first: i64) -> impl IntoView {
+    let today = today();
+    let scroller = NodeRef::<leptos::html::Div>::new();
+    // Opens at 07:00.
+    Effect::new(move |_| {
+        if let Some(element) = scroller.get() {
+            element.set_scroll_top(i32::try_from(7 * HOUR_HEIGHT).unwrap_or_default());
+        }
+    });
+    let days: Vec<i64> = (first..first + 7).collect();
+    let columns = days.clone();
+    let all_day = days.clone();
+    let placed_all_day = placed.clone();
+    view! {
+        <div class="agenda-body week">
+            <div class="week-head">
+                <span class="week-gutter" />
+                {days.into_iter().map(|day| {
+                    let (name, _) = day_label(day, i64::MIN);
+                    view! {
+                        <div class="week-day-head" class:today=day == today>
+                            <span>{name.chars().take(3).collect::<String>()}</span>
+                            <span class="week-day-number tabular">{crate::calendar_time::format_local(day * DAY, "%-d")}</span>
+                        </div>
+                    }
+                }).collect_view()}
+            </div>
+            <div class="week-all-day">
+                <span class="week-gutter muted">"all day"</span>
+                {all_day.into_iter().map(|day| {
+                    let chips: Vec<Placed> = placed_all_day
+                        .iter()
+                        .filter(|item| item.on(day) && (item.item.all_day || item.end - item.start >= DAY))
+                        .cloned()
+                        .collect();
+                    view! {
+                        <div class="week-all-day-cell">
+                            {chips.into_iter().map(|placed| {
+                                let class = format!("week-chip{}", status_class(&placed.item));
+                                view! {
+                                    <div class=class style=color_style(&placed.item) title=details(&placed, day)>
+                                        <span class="ellipsis">{placed.item.summary.clone().unwrap_or_default()}</span>
+                                    </div>
+                                }
+                            }).collect_view()}
+                        </div>
+                    }
+                }).collect_view()}
+            </div>
+            <div class="week-scroll" node_ref=scroller>
+                <div class="week-grid">
+                    <div class="week-hours">
+                        {(1..24).map(|hour| view! {
+                            <span class="week-hour tabular" style=format!("top: {}px", hour * HOUR_HEIGHT)>
+                                {format!("{hour:02}:00")}
+                            </span>
+                        }).collect_view()}
+                    </div>
+                    {columns.into_iter().map(|day| view! { <WeekColumn placed=placed.clone() day today /> }).collect_view()}
+                </div>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+fn WeekColumn(placed: Vec<Placed>, day: i64, today: i64) -> impl IntoView {
+    let timed: Vec<Placed> = placed
+        .into_iter()
+        .filter(|item| item.on(day) && !item.item.all_day && item.end - item.start < DAY)
+        .collect();
+    let spans: Vec<(i64, i64)> = timed.iter().map(|item| item.minutes_on(day)).collect();
+    let (assigned, lane_count) = lanes(&spans);
+    let now_line = (day == today).then(|| {
+        let now = format::now_seconds();
+        let minutes = (now + i64::from(offset(now)) - day * DAY) / 60;
+        format!("top: {}px", minutes * HOUR_HEIGHT / 60)
+    });
+    view! {
+        <div class="week-column" class:today=day == today>
+            {now_line.map(|style| view! { <div class="week-now" style=style aria-hidden="true" /> })}
+            {timed
+                .into_iter()
+                .zip(spans)
+                .zip(assigned)
+                .map(|((placed, (start, end)), lane)| {
+                    let height = ((end - start) * HOUR_HEIGHT / 60).max(18);
+                    let width = 100.0 / f64::from(u32::try_from(lane_count).unwrap_or(1));
+                    let style = format!(
+                        "top: {}px; height: {height}px; left: {}%; width: {width}%;{}",
+                        start * HOUR_HEIGHT / 60,
+                        width * f64::from(u32::try_from(lane).unwrap_or(0)),
+                        color_style(&placed.item).map_or_default(|style| format!(" {style}")),
+                    );
+                    let class = format!("week-event{}", status_class(&placed.item));
+                    view! {
+                        <div class=class style=style title=details(&placed, day) tabindex="0">
+                            <span class="week-event-title">{placed.item.summary.clone().unwrap_or_else(|| "(no title)".to_owned())}</span>
+                            <span class="week-event-time tabular">{time_label(&placed, day)}</span>
+                        </div>
+                    }
+                })
+                .collect_view()}
+        </div>
+    }
+}

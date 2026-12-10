@@ -7,12 +7,15 @@
 #![allow(clippy::needless_pass_by_value)]
 
 mod account_dialog;
+mod agenda;
 mod api;
+mod calendar_time;
 mod compose;
 mod dav_dialog;
 mod demo;
 mod dialog;
 mod format;
+mod invitation;
 mod keys;
 mod links;
 mod message_list;
@@ -242,8 +245,8 @@ fn Welcome() -> impl IntoView {
     }
 }
 
-/// App-wide keys: `c` compose, `r` reply, Delete/Backspace delete, `/` search. They press the
-/// buttons that carry the same action (`data-shortcut`).
+/// App-wide keys: `c` compose, `r` reply, Delete/Backspace delete, `/` search, `a` the
+/// calendar. They press the buttons that carry the same action (`data-shortcut`).
 fn handle_shortcuts() {
     let _keys = window_event_listener(leptos::ev::keydown, move |event| {
         if !keys::is_plain_shortcut(&event) {
@@ -252,6 +255,7 @@ fn handle_shortcuts() {
         let handled = match event.key().as_str() {
             "c" => keys::click_shortcut("c"),
             "r" => keys::click_shortcut("r"),
+            "a" => keys::click_shortcut("a"),
             "Delete" | "Backspace" => keys::click_shortcut("Delete"),
             "/" => keys::focus("#search"),
             _ => false,
@@ -273,19 +277,28 @@ fn App() -> impl IntoView {
         <div class="app">
             <Show
                 when=welcome
-                fallback=|| {
+                fallback=move || {
                     view! {
                         <main class="panes">
                             <Sidebar />
-                            <section class="list-pane" aria-label="Message list">
-                                <header class="list-header">
-                                    <SearchBox />
-                                    <ListTitle />
-                                    <outbox::FailedMailBanners />
-                                </header>
-                                <MessageList />
-                            </section>
-                            <Reader />
+                            <Show
+                                when=move || ui.calendar_open.get()
+                                fallback=|| {
+                                    view! {
+                                        <section class="list-pane" aria-label="Message list">
+                                            <header class="list-header">
+                                                <SearchBox />
+                                                <ListTitle />
+                                                <outbox::FailedMailBanners />
+                                            </header>
+                                            <MessageList />
+                                        </section>
+                                        <Reader />
+                                    }
+                                }
+                            >
+                                <agenda::Agenda />
+                            </Show>
                         </main>
                     }
                 }

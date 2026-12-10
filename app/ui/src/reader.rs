@@ -187,6 +187,7 @@ fn Message(message: DisplayMessage) -> impl IntoView {
                     </div>
                 </div>
                 <SecurityStatus security=message.security message=message.id />
+                <crate::invitation::InvitationCard message=message.id />
                 <Attachments attachments=message.attachments />
                 <MessageBody text=message.body_text html=message.sanitized_html />
             </article>

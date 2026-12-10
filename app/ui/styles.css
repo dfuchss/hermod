@@ -804,3 +804,173 @@ button.security-chip.invalid:hover:not(:disabled) { background: color-mix(in srg
 /* Add-account dialog: mail or contacts */
 .segmented.account-kind { align-self: flex-start; }
 .segmented.account-kind button { display: inline-flex; align-items: center; gap: 6px; min-width: 96px; justify-content: center; }
+
+/* ---------------------------------------------------------------- Calendar */
+/* Calendar colours come from the server (checked #rrggbb) as --calendar-color; text stays in
+   the theme's colours, the calendar colour only marks bars, dots and tinted backgrounds. */
+.calendar-entry { margin-bottom: var(--space-3); }
+.calendar-dot {
+  width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0;
+  background: var(--calendar-color, var(--steel));
+}
+
+.agenda {
+  grid-column: 2 / -1; display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  background: var(--surface-reader); --hour-h: 44px;
+}
+.agenda-toolbar {
+  flex-shrink: 0; display: flex; align-items: center; gap: var(--space-2);
+  height: calc(var(--toolbar-h) + 8px); padding: 0 var(--space-5);
+  border-bottom: 1px solid var(--line); background: var(--surface-list);
+}
+.agenda-steps { display: flex; }
+.agenda-title { font-size: var(--text-lg); font-weight: var(--weight-semibold); letter-spacing: -.01em; margin-left: var(--space-1); }
+.calendar-legend {
+  list-style: none; margin: 0 var(--space-3) 0 0; padding: 0; display: flex; flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3); font-size: var(--text-sm); color: var(--text-secondary);
+}
+.calendar-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.agenda-body { flex: 1; min-height: 0; overflow-y: auto; }
+.agenda-body .empty-state svg { width: 36px; height: 36px; color: var(--text-tertiary); }
+
+/* List of days */
+.agenda-list { padding: var(--space-2) var(--space-5) var(--space-10); }
+.agenda-day { max-width: 880px; margin: 0 auto; }
+.agenda-day-head {
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: baseline; gap: var(--space-2);
+  padding: var(--space-4) 0 var(--space-2); background: var(--surface-reader);
+  font-size: var(--text-base); font-weight: var(--weight-semibold);
+}
+.agenda-day-date { color: var(--text-tertiary); font-weight: var(--weight-regular); font-size: var(--text-sm); }
+.agenda-day.today .agenda-day-name { color: var(--accent-text); }
+.agenda-items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.agenda-item {
+  display: grid; grid-template-columns: 116px 4px minmax(0, 1fr) auto; align-items: center;
+  gap: var(--space-3); min-height: 48px; padding: 6px var(--space-3); border-radius: var(--radius-md);
+  transition: background-color var(--duration-fast) var(--ease);
+}
+.agenda-item:hover, .agenda-item:focus-visible {
+  background: color-mix(in srgb, var(--calendar-color, var(--steel)), transparent 90%);
+}
+.agenda-time { color: var(--text-secondary); font-size: var(--text-sm); }
+.calendar-bar { align-self: stretch; border-radius: 2px; background: var(--calendar-color, var(--steel)); }
+.agenda-text { display: flex; flex-direction: column; min-width: 0; line-height: var(--leading-tight); gap: 3px; }
+.agenda-summary { font-size: var(--text-base); font-weight: var(--weight-medium); }
+.agenda-meta { display: flex; gap: var(--space-3); color: var(--text-tertiary); font-size: var(--text-sm); }
+.agenda-location { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.agenda-location svg { width: 12px; height: 12px; }
+.agenda-tag {
+  padding: 2px 8px; border-radius: var(--radius-pill); background: var(--surface-sunken);
+  color: var(--text-tertiary); font-size: var(--text-xs); font-weight: var(--weight-medium);
+}
+.agenda-item.tentative .calendar-bar {
+  background: repeating-linear-gradient(180deg, var(--calendar-color, var(--steel)) 0 4px, transparent 4px 7px);
+}
+.agenda-item.cancelled .agenda-summary { text-decoration: line-through; color: var(--text-tertiary); }
+.agenda-item.cancelled .calendar-bar { opacity: .4; }
+
+/* Week grid */
+.agenda-body.week { display: flex; flex-direction: column; overflow: hidden; }
+.week-head, .week-all-day, .week-grid {
+  display: grid; grid-template-columns: 56px repeat(7, minmax(0, 1fr));
+}
+.week-head { flex-shrink: 0; border-bottom: 1px solid var(--line); }
+.week-day-head {
+  display: flex; flex-direction: column; align-items: center; padding: var(--space-2) 0;
+  color: var(--text-tertiary); font-size: var(--text-xs); font-weight: var(--weight-semibold);
+  text-transform: uppercase; letter-spacing: .05em;
+}
+.week-day-number { font-size: var(--text-lg); color: var(--text); letter-spacing: 0; text-transform: none; }
+.week-day-head.today .week-day-number {
+  color: var(--text-on-accent); background: var(--accent); border-radius: var(--radius-pill);
+  min-width: 30px; text-align: center;
+}
+.week-gutter { font-size: var(--text-xs); padding: var(--space-1); text-align: right; }
+.week-all-day { flex-shrink: 0; border-bottom: 1px solid var(--line); min-height: 28px; }
+.week-all-day-cell { display: flex; flex-direction: column; gap: 2px; padding: 3px; border-left: 1px solid var(--line-subtle); min-width: 0; }
+.week-chip {
+  padding: 1px 6px; border-radius: var(--radius-sm); font-size: var(--text-xs); font-weight: var(--weight-medium);
+  background: color-mix(in srgb, var(--calendar-color, var(--steel)), transparent 78%);
+  border-left: 3px solid var(--calendar-color, var(--steel)); display: flex; min-width: 0;
+}
+.week-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.week-grid { position: relative; height: calc(24 * var(--hour-h)); }
+.week-hours { position: relative; }
+.week-hour {
+  position: absolute; right: var(--space-2); transform: translateY(-50%);
+  color: var(--text-tertiary); font-size: var(--text-xs);
+}
+.week-column {
+  position: relative; border-left: 1px solid var(--line-subtle);
+  background-image: linear-gradient(to bottom, var(--line-subtle) 1px, transparent 1px);
+  background-size: 100% var(--hour-h);
+}
+.week-column.today { background-color: color-mix(in srgb, var(--accent-soft), transparent 55%); }
+.week-now { position: absolute; left: 0; right: 0; height: 2px; background: var(--danger); z-index: 2; }
+.week-now::before {
+  content: ""; position: absolute; left: -4px; top: -3px; width: 8px; height: 8px;
+  border-radius: 50%; background: var(--danger);
+}
+.week-event {
+  position: absolute; overflow: hidden; padding: 3px 6px; margin: 0 2px;
+  border-radius: var(--radius-sm); border-left: 3px solid var(--calendar-color, var(--steel));
+  background: color-mix(in srgb, var(--calendar-color, var(--steel)), var(--surface-reader) 80%);
+  display: flex; flex-direction: column; gap: 1px; line-height: var(--leading-tight);
+  font-size: var(--text-xs); box-shadow: var(--shadow-sm);
+}
+.week-event:focus-visible { z-index: 3; }
+.week-event-title { font-weight: var(--weight-semibold); overflow: hidden; text-overflow: ellipsis; }
+.week-event-time { color: var(--text-secondary); }
+.week-event.tentative, .week-chip.tentative { border-left-style: dashed; }
+.week-event.cancelled, .week-chip.cancelled { opacity: .55; text-decoration: line-through; }
+
+/* Invitation card in the reader */
+.invitation {
+  margin-top: var(--space-4); max-width: var(--reading-width); padding: var(--space-4);
+  border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-raised);
+  box-shadow: var(--shadow-sm); display: flex; flex-direction: column; gap: var(--space-3);
+}
+.invitation-head { display: flex; align-items: center; gap: var(--space-3); }
+.invitation-icon {
+  width: 38px; height: 38px; border-radius: var(--radius-md); display: grid; place-items: center;
+  background: var(--accent-soft); color: var(--accent-text); flex-shrink: 0;
+}
+.invitation-icon svg { width: 20px; height: 20px; }
+.invitation.cancelled .invitation-icon { background: var(--danger-soft); color: var(--danger); }
+.invitation-title { flex: 1; min-width: 0; }
+.invitation-kind {
+  font-size: var(--text-xs); font-weight: var(--weight-semibold); text-transform: uppercase;
+  letter-spacing: .06em; color: var(--text-tertiary);
+}
+.invitation-title h3 { font-size: var(--text-lg); font-weight: var(--weight-semibold); line-height: var(--leading-tight); }
+.invitation.cancelled .invitation-title h3 { text-decoration: line-through; color: var(--text-secondary); }
+.invitation-chip {
+  padding: 2px 8px; border-radius: var(--radius-pill); background: var(--surface-sunken);
+  color: var(--text-secondary); font-size: var(--text-xs); font-weight: var(--weight-medium);
+}
+.invitation-facts { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.invitation-fact { display: flex; align-items: flex-start; gap: var(--space-2); }
+.invitation-fact dt { display: flex; color: var(--text-tertiary); padding-top: 1px; }
+.invitation-fact dt svg { width: 15px; height: 15px; }
+.invitation-fact dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.invitation-conflicts {
+  padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: var(--warning-soft);
+  font-size: var(--text-sm);
+}
+.invitation-conflicts-label { display: flex; align-items: center; gap: 6px; color: var(--warning); font-weight: var(--weight-semibold); }
+.invitation-conflicts-label svg { width: 14px; height: 14px; }
+.invitation-conflicts ul { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.invitation-conflicts li { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.invitation-conflicts li .muted { margin-left: auto; flex-shrink: 0; }
+.invitation-warning {
+  display: flex; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--radius-md);
+  background: var(--danger-soft); color: var(--text); font-size: var(--text-sm);
+}
+.invitation-warning svg { width: 16px; height: 16px; color: var(--danger); margin-top: 1px; }
+.invitation-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.invitation-actions button[aria-pressed="true"]:not(.primary) {
+  border-color: var(--steel); background: var(--accent-soft); color: var(--accent-text);
+}
+.invitation-actions button.primary[aria-pressed="true"] { box-shadow: 0 0 0 3px var(--accent-soft); }
+.invitation-calendar { display: inline-flex; align-items: center; gap: var(--space-2); margin-left: auto; font-size: var(--text-sm); }
+.invitation-note { color: var(--text-tertiary); font-size: var(--text-sm); }

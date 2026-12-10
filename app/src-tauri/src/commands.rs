@@ -8,9 +8,11 @@
 
 use crate::mail::{self, CommandResult, Page, account_id};
 use crate::state::AppState;
+use hermod_engine::{CalendarId, MessageId};
 use hermod_protocol::{
-    AccountSummary, AddedAccount, AddedDavAccount, AppInfo, ComposeDraft, DavAccountSummary,
-    DisplayMessage, FailedMail, FoundKey, MailboxSummary, MessageSummary, NewAccount,
+    AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery, AppInfo,
+    CalendarSummary, CancelAction, ComposeDraft, DavAccountSummary, DisplayMessage, FailedMail,
+    FoundKey, Invitation, InvitationResponse, MailboxSummary, MessageSummary, NewAccount,
     NewDavAccount, RecipientKeyStatus, RecipientSuggestion, ReplyKind, SenderCrypto,
 };
 use tauri::{AppHandle, Manager, State};
@@ -67,6 +69,84 @@ pub(crate) async fn add_dav_account(
             .await?;
     watch_later(app.clone(), added.account.id.clone());
     Ok(added)
+}
+
+/// The synced calendars of every DAV account.
+#[tauri::command]
+pub(crate) async fn list_calendars(
+    state: State<'_, AppState>,
+) -> CommandResult<Vec<CalendarSummary>> {
+    state
+        .engine
+        .calendars()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The event occurrences in the query's range, by start.
+#[tauri::command]
+pub(crate) async fn agenda(
+    state: State<'_, AppState>,
+    query: AgendaQuery,
+) -> CommandResult<Vec<AgendaItem>> {
+    state
+        .engine
+        .agenda(query)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The invitation, cancellation or reply in a message, if it has one.
+#[tauri::command]
+pub(crate) async fn get_invitation(
+    state: State<'_, AppState>,
+    id: i64,
+    utc_offset: i32,
+) -> CommandResult<Option<Invitation>> {
+    state
+        .engine
+        .invitation(MessageId(id), utc_offset)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Answers the invitation in a message (only on the user's click).
+#[tauri::command]
+pub(crate) async fn respond_to_invitation(
+    state: State<'_, AppState>,
+    id: i64,
+    response: InvitationResponse,
+    calendar: Option<i64>,
+) -> CommandResult<()> {
+    state
+        .engine
+        .respond_to_invitation(MessageId(id), response, calendar.map(CalendarId))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Applies the cancellation in a message to the user's calendar (only on the user's click).
+#[tauri::command]
+pub(crate) async fn apply_cancellation(
+    state: State<'_, AppState>,
+    id: i64,
+    action: CancelAction,
+) -> CommandResult<()> {
+    state
+        .engine
+        .apply_cancellation(MessageId(id), action)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Applies an attendee's reply in a message to the user's event (only on the user's click).
+#[tauri::command]
+pub(crate) async fn apply_reply(state: State<'_, AppState>, id: i64) -> CommandResult<()> {
+    state
+        .engine
+        .apply_reply(MessageId(id))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Recipients for what was typed into To, Cc or Bcc.

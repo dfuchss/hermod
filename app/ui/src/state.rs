@@ -2,7 +2,9 @@
 
 use crate::api;
 use crate::status::{self, SyncStatus};
-use hermod_protocol::{AccountSummary, ComposeDraft, EngineEvent, FailedMail, MailboxSummary};
+use hermod_protocol::{
+    AccountSummary, CalendarSummary, ComposeDraft, EngineEvent, FailedMail, MailboxSummary,
+};
 use leptos::prelude::*;
 use std::collections::HashMap;
 
@@ -88,6 +90,12 @@ pub(crate) struct Ui {
     pub compose: RwSignal<Option<ComposeDraft>>,
     /// Outgoing mail the SMTP server refused, waiting for the user.
     pub failed_mail: RwSignal<Vec<FailedMail>>,
+    /// The agenda is shown instead of the message list and the reader.
+    pub calendar_open: RwSignal<bool>,
+    /// The synced calendars of the DAV accounts.
+    pub calendars: RwSignal<Vec<CalendarSummary>>,
+    /// Bumped when a sync or an answer changed a calendar, so the agenda loads again.
+    pub calendar_revision: RwSignal<u32>,
 }
 
 impl Ui {
@@ -106,6 +114,9 @@ impl Ui {
             adding_account: RwSignal::new(false),
             compose: RwSignal::new(None),
             failed_mail: RwSignal::new(Vec::new()),
+            calendar_open: RwSignal::new(false),
+            calendars: RwSignal::new(Vec::new()),
+            calendar_revision: RwSignal::new(0),
         }
     }
 
@@ -127,6 +138,7 @@ impl Ui {
     }
 
     pub(crate) fn open_mailbox(self, mailbox: &MailboxSummary) {
+        self.calendar_open.set(false);
         self.query.set(String::new());
         self.message.set(None);
         self.mailbox.set(Some(OpenMailbox::of(mailbox)));
@@ -194,6 +206,14 @@ impl Ui {
         }
     }
 
+    /// Loads the calendars and makes the agenda load again.
+    pub(crate) async fn load_calendars(self) {
+        if let Some(calendars) = self.report(api::list_calendars().await) {
+            self.calendars.set(calendars);
+        }
+        self.calendar_revision.update(|revision| *revision += 1);
+    }
+
     /// Loads every account and its mailboxes.
     pub(crate) async fn load_accounts(self) {
         let Some(accounts) = self.report(api::list_accounts().await) else {
@@ -202,6 +222,7 @@ impl Ui {
         self.accounts.set(accounts.clone());
         self.accounts_loaded.set(true);
         self.load_failed_mail().await;
+        self.load_calendars().await;
         for account in accounts {
             self.load_mailboxes(&account.id, false).await;
         }
@@ -257,6 +278,12 @@ impl Ui {
                 (changed && open).then_some((account, true))
             }
             EngineEvent::SyncFinished { account } => Some((account, false)),
+            EngineEvent::CalendarSynced { counts, .. } => {
+                if counts.changed + counts.removed > 0 || counts.reset {
+                    leptos::task::spawn_local(self.load_calendars());
+                }
+                None
+            }
             EngineEvent::OperationFailed { account, error } => {
                 self.notify(
                     NoticeKind::Error,
