@@ -255,8 +255,9 @@ impl MailboxRole {
             Self::Trash => &["Trash"],
             Self::Sent => &["Sent"],
             Self::Drafts => &["Drafts"],
-            Self::Archive => &["Archive"],
-            Self::Junk => &["Junk", "Spam"],
+            Self::Archive => &["Archive", "Archives", "Archiv"],
+            // Outlook and Exchange say "Junk E-mail" (older versions "Junk Email").
+            Self::Junk => &["Junk", "Spam", "Junk E-mail", "Junk Email"],
         }
     }
 
@@ -280,15 +281,36 @@ impl MailboxRole {
         });
         let by_name = || {
             self.fallback_names().iter().find_map(|name| {
-                mailboxes
+                let exact = mailboxes
                     .iter()
-                    .position(|mailbox| mailbox.name.eq_ignore_ascii_case(name))
+                    .position(|mailbox| mailbox.name.eq_ignore_ascii_case(name));
+                exact.or_else(|| {
+                    mailboxes
+                        .iter()
+                        .position(|mailbox| unprefixed(&mailbox.name).eq_ignore_ascii_case(name))
+                })
             })
         };
         Ok(by_use
             .or_else(by_name)
             .map(|index| mailboxes[index].clone()))
     }
+}
+
+/// Prefixes servers put before the folders of a role: Courier and some Dovecot setups keep
+/// every folder under INBOX, Gmail its own under `[Gmail]` (`[Google Mail]` in some countries).
+const ROLE_PREFIXES: [&str; 4] = ["INBOX.", "INBOX/", "[Gmail]/", "[Google Mail]/"];
+
+/// The name without one of [`ROLE_PREFIXES`] (`INBOX.Junk` is `Junk`).
+fn unprefixed(name: &str) -> &str {
+    ROLE_PREFIXES
+        .iter()
+        .find_map(|prefix| {
+            name.get(..prefix.len())
+                .filter(|head| head.eq_ignore_ascii_case(prefix))
+                .map(|_| &name[prefix.len()..])
+        })
+        .unwrap_or(name)
 }
 
 /// Sets or clears `flag` locally and queues it in `batch`; merges into a queued flag change of

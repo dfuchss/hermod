@@ -25,8 +25,8 @@ impl Role {
     fn names(self) -> &'static [&'static str] {
         match self {
             Self::Inbox => &["INBOX"],
-            Self::Archive => &["Archive"],
-            Self::Junk => &["Junk", "Spam"],
+            Self::Archive => &["Archive", "Archives", "Archiv"],
+            Self::Junk => &["Junk", "Spam", "Junk E-mail", "Junk Email"],
             Self::Trash => &["Trash"],
         }
     }
@@ -52,11 +52,30 @@ pub(crate) fn find(mailboxes: &[MailboxSummary], role: Role) -> Option<&MailboxS
     });
     by_use.or_else(|| {
         role.names().iter().find_map(|name| {
-            mailboxes
+            let exact = mailboxes
                 .iter()
-                .find(|mailbox| mailbox.name.eq_ignore_ascii_case(name))
+                .find(|mailbox| mailbox.name.eq_ignore_ascii_case(name));
+            exact.or_else(|| {
+                mailboxes
+                    .iter()
+                    .find(|mailbox| unprefixed(&mailbox.name).eq_ignore_ascii_case(name))
+            })
         })
     })
+}
+
+/// Prefixes the engine skips too: folders under INBOX (Courier) or `[Gmail]`.
+const PREFIXES: [&str; 4] = ["INBOX.", "INBOX/", "[Gmail]/", "[Google Mail]/"];
+
+fn unprefixed(name: &str) -> &str {
+    PREFIXES
+        .iter()
+        .find_map(|prefix| {
+            name.get(..prefix.len())
+                .filter(|head| head.eq_ignore_ascii_case(prefix))
+                .map(|_| &name[prefix.len()..])
+        })
+        .unwrap_or(name)
 }
 
 /// Whether `mailbox` is the account's mailbox with `role`.
@@ -98,5 +117,22 @@ mod tests {
         assert!(find(&mailboxes, Role::Trash).is_none());
         assert!(is(&mailboxes, 4, Role::Junk));
         assert!(!is(&mailboxes, 2, Role::Archive));
+    }
+
+    #[test]
+    fn localized_and_prefixed_names_are_found_as_the_engine_finds_them() {
+        let mailboxes = [
+            mailbox(1, "INBOX", None),
+            mailbox(2, "Archiv", None),
+            mailbox(3, "INBOX.Junk E-mail", None),
+            mailbox(4, "[Gmail]/Trash", None),
+        ];
+        assert_eq!(
+            find(&mailboxes, Role::Archive).map(|found| found.id),
+            Some(2)
+        );
+        assert_eq!(find(&mailboxes, Role::Junk).map(|found| found.id), Some(3));
+        assert_eq!(find(&mailboxes, Role::Trash).map(|found| found.id), Some(4));
+        assert_eq!(find(&mailboxes, Role::Inbox).map(|found| found.id), Some(1));
     }
 }

@@ -715,3 +715,29 @@ async fn deleting_for_good_in_trash_is_held_and_can_be_undone() {
     assert_eq!(setup.listed("Trash").await, ["a"]);
     setup.engine.shutdown().await;
 }
+
+#[tokio::test]
+async fn archive_and_junk_find_localized_and_prefixed_names() {
+    let directory = TempDir::new().expect("temp dir");
+    let server = FakeServer::new(CONDSTORE_MOVE_UIDPLUS);
+    server.add_mailbox("Archiv");
+    server.add_mailbox("INBOX.Junk E-mail");
+    server.deliver("INBOX", &mail("a"));
+    server.deliver("INBOX", &mail("b"));
+    let engine = open(directory.path(), &server, EngineSettings::default());
+    engine.sync(&account_id()).await.unwrap();
+    let messages: Vec<MessageId> = engine
+        .messages_named(&account_id(), "INBOX", 0, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|message| MessageId(message.id))
+        .collect();
+
+    engine.archive_messages(&messages[..1]).await.unwrap();
+    engine.junk_messages(&messages[1..]).await.unwrap();
+    engine.sync(&account_id()).await.unwrap();
+    assert_eq!(server.uids("Archiv").len(), 1);
+    assert_eq!(server.uids("INBOX.Junk E-mail").len(), 1);
+    engine.shutdown().await;
+}
