@@ -399,15 +399,21 @@ impl<C: Connector> Engine<C> {
             reason: "the composed message is not 7-bit".to_owned(),
             permanent: true,
         })?;
+        let original = match options.original {
+            Some((message, kind)) => Some(OriginalMark::new(
+                message,
+                kind,
+                self.is_local_original(message).await?,
+            )),
+            None => None,
+        };
         let operation = Operation::Send {
             mail: OutgoingMail {
                 envelope_from: composed.envelope_from,
                 recipients: composed.recipients,
                 raw,
             },
-            original: options
-                .original
-                .map(|(message, kind)| OriginalMark::new(message, kind)),
+            original,
         };
         let queue_account = account.clone();
         self.store
@@ -570,6 +576,15 @@ impl<C: Connector> Engine<C> {
             .run(move |store| store.message_location(message))
             .await?;
         Ok(self.account(&location.account)?.pop3().is_some())
+    }
+
+    /// Whether the message a sent mail answers or forwards is local mail; false if it is gone
+    /// (it is not marked then).
+    async fn is_local_original(&self, message: MessageId) -> Result<bool, Error> {
+        match self.is_local(message).await {
+            Err(Error::Store(hermod_store::Error::UnknownMessage(_))) => Ok(false),
+            other => other,
+        }
     }
 
     async fn raw_message(&self, message: MessageId) -> Result<Vec<u8>, Error> {

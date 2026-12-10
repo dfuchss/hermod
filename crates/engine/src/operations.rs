@@ -21,6 +21,10 @@ pub struct OutgoingMail {
 pub(crate) struct OriginalMark {
     pub(crate) message: MessageId,
     pub(crate) flag: String,
+    /// The original is local mail of a POP3 account (which need not be the sending account):
+    /// the flag is only set in the store, nothing is queued for a server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) local: bool,
 }
 
 impl OriginalMark {
@@ -33,7 +37,7 @@ impl OriginalMark {
         }
     }
 
-    pub(crate) fn new(message: MessageId, kind: hermod_mime::ReplyKind) -> Self {
+    pub(crate) fn new(message: MessageId, kind: hermod_mime::ReplyKind, local: bool) -> Self {
         let flag = match kind {
             hermod_mime::ReplyKind::Reply | hermod_mime::ReplyKind::ReplyAll => "\\Answered",
             hermod_mime::ReplyKind::Forward => "$Forwarded",
@@ -41,13 +45,14 @@ impl OriginalMark {
         Self {
             message,
             flag: flag.to_owned(),
+            local,
         }
     }
 
-    /// Sets the flag locally and queues it like a change by the user (only sets it on `local`
+    /// Sets the flag locally and queues it like a change by the user (only sets it on local
     /// mail of a POP3 account); nothing if the original is gone meanwhile.
-    pub(crate) fn apply(&self, store: &mut Store, local: bool) -> Result<(), Error> {
-        let result = if local {
+    pub(crate) fn apply(&self, store: &mut Store) -> Result<(), Error> {
+        let result = if self.local {
             crate::pop::set_flag(store, self.message, &self.flag, true)
         } else {
             change_flag(store, self.message, &self.flag, true).map(drop)

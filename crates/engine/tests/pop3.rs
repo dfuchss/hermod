@@ -4,8 +4,8 @@
 
 use hermod_engine::fake::{FakeConnector, FakePopServer, FakeServer, PLAIN, Stall};
 use hermod_engine::{
-    AccountConfig, AccountId, ConnectionSecurity, Engine, EngineSettings, Error, Incoming,
-    MessageId, PasswordSource, PopServer, SendOptions, Sender, SmtpServer,
+    AccountConfig, AccountId, ConnectionSecurity, Engine, EngineSettings, Error, ImapServer,
+    Incoming, MessageId, PasswordSource, PopServer, SendOptions, Sender, SmtpServer,
 };
 use hermod_mime::{Draft, Mailbox};
 use std::path::Path;
@@ -600,6 +600,72 @@ async fn a_crash_after_sending_keeps_the_sent_copy_without_sending_again() {
             .await
             .unwrap(),
         0
+    );
+}
+
+/// Sends a reply to `original` from `from`.
+async fn reply(engine: &Engine<FakeConnector>, from: &AccountId, original: MessageId) {
+    let draft = Draft {
+        to: vec![Mailbox {
+            name: None,
+            email: "alice@example.org".to_owned(),
+        }],
+        subject: "Re: hello".to_owned(),
+        body_markdown: "hi".to_owned(),
+        ..Draft::default()
+    };
+    let options = SendOptions {
+        original: Some((original, hermod_mime::ReplyKind::Reply)),
+        ..SendOptions::default()
+    };
+    engine.send(from, draft, options).await.expect("queue the reply");
+}
+
+#[tokio::test]
+async fn replies_across_imap_and_pop3_accounts_mark_the_original_in_its_own_account() {
+    let directory = TempDir::new().unwrap();
+    let server = FakeServer::new(PLAIN);
+    let imap_uid = server.deliver("INBOX", &mail("imap"));
+    deliver(&server.pop(), &["pop"]);
+    let work = AccountId::new("work").unwrap();
+    let mut imap = account(|_| {});
+    imap.id = work.clone();
+    imap.incoming = Incoming::Imap(ImapServer {
+        host: "imap.example.org".to_owned(),
+        port: 993,
+        security: ConnectionSecurity::Tls,
+        username: "me".to_owned(),
+    });
+    let engine = Engine::open(
+        directory.path(),
+        vec![account(|_| {}), imap],
+        FakeConnector(server.clone()),
+        EngineSettings::default(),
+    )
+    .unwrap();
+    engine.sync(&account_id()).await.unwrap();
+    engine.sync(&work).await.unwrap();
+    let pop_original = message(&engine, "INBOX", "pop").await;
+    let imap_original = MessageId(engine.messages(&work, "INBOX", 0, 10).await.unwrap()[0].id);
+
+    reply(&engine, &work, pop_original).await;
+    reply(&engine, &account_id(), imap_original).await;
+    for _ in 0..2 {
+        engine.sync(&account_id()).await.unwrap();
+        engine.sync(&work).await.unwrap();
+    }
+
+    assert_eq!(server.sent_mail().len(), 2);
+    assert_eq!(
+        engine.message(pop_original).await.unwrap().flags,
+        ["\\Answered"]
+    );
+    assert_eq!(engine.pending_operations(&account_id()).await.unwrap(), 0);
+    assert_eq!(engine.pending_operations(&work).await.unwrap(), 0);
+    assert_eq!(
+        server.flags("INBOX", imap_uid),
+        Some(vec!["\\Answered".to_owned()]),
+        "the IMAP server heard of it"
     );
 }
 
