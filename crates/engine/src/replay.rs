@@ -265,6 +265,14 @@ async fn select_existing<C: Connector>(
     Ok(exists.then_some(status))
 }
 
+fn one(uid: Uid) -> Result<UidSet, Error> {
+    Ok(UidSet::from_uids(&[uid]).ok_or(hermod_imap::ImapError::ConnectionClosed)?)
+}
+
+fn first_target(mapping: &[(Uid, Uid)]) -> Option<Uid> {
+    mapping.first().map(|(_, target)| *target)
+}
+
 async fn current_flags(
     session: &mut impl ImapSession,
     uid: Uid,
@@ -306,7 +314,7 @@ async fn replay_flags<C: Connector>(
             continue;
         }
         let outcome = match session
-            .store_flags(target.uid, action, &flags, condition)
+            .store_flags(&one(target.uid)?, action, &flags, condition)
             .await
         {
             Ok(outcome) => outcome,
@@ -320,7 +328,7 @@ async fn replay_flags<C: Connector>(
                 return Err(error);
             }
         };
-        if outcome.conflict {
+        if !outcome.modified.is_empty() {
             return refresh_flags(session, context, target).await;
         }
         if let Some((flags, modseq)) = reported_flags(&outcome.updated, target.uid) {
@@ -411,10 +419,18 @@ async fn replay_move<C: Connector>(
         return Ok(());
     }
     if session.capabilities().supports_move() {
-        let new_uid = session.move_message(target.uid, destination).await?;
+        let new_uid = first_target(
+            &session
+                .move_messages(&one(target.uid)?, destination)
+                .await?,
+        );
         return record_move(context, step, new_uid, true).await;
     }
-    let new_uid = session.copy_message(target.uid, destination).await?;
+    let new_uid = first_target(
+        &session
+            .copy_messages(&one(target.uid)?, destination)
+            .await?,
+    );
     // Recorded before the original is deleted, so a retry (e.g. after the connection broke)
     // does not copy it a second time.
     let copied = Operation::CopiedMove {
@@ -549,13 +565,14 @@ async fn replay_delete<C: Connector>(
 /// Sets `\Deleted` and expunges the message if the server has UIDPLUS; true if expunged.
 async fn mark_deleted(session: &mut impl ImapSession, uid: Uid) -> Result<bool, Error> {
     let deleted = ["\\Deleted".to_owned()];
+    let uids = one(uid)?;
     session
-        .store_flags(uid, FlagAction::Add, &deleted, None)
+        .store_flags(&uids, FlagAction::Add, &deleted, None)
         .await?;
     if !session.capabilities().supports_uidplus() {
         return Ok(false);
     }
-    session.expunge_message(uid).await?;
+    session.expunge_messages(&uids).await?;
     Ok(true)
 }
 

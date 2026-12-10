@@ -108,9 +108,9 @@ pub enum FlagAction {
 /// What the server answered to a STORE.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StoreOutcome {
-    /// The new flags (and modseq with CONDSTORE) the server reported for the message.
+    /// The new flags (and modseq with CONDSTORE) the server reported for the messages.
     pub updated: Vec<MessageFlags>,
-    /// The `UNCHANGEDSINCE` condition failed (RFC 7162 `MODIFIED`): the message changed on the
-    /// server since that modseq and nothing was stored.
-    pub conflict: bool,
+    /// The messages whose `UNCHANGEDSINCE` condition failed (RFC 7162 `MODIFIED`): they
+    /// changed on the server since that modseq and nothing was stored for them.
+    pub modified: Vec<Uid>,
 }

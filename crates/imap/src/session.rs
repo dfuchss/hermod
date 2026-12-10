@@ -9,7 +9,7 @@ use crate::commands::{
 use crate::error::{ImapError, Result};
 use crate::responses::{
     appended_uid, apply_to_flag_fetch, apply_to_mailbox_status, apply_to_store_outcome,
-    capability_names, copied_uid, mailbox_info, raw_message,
+    capability_names, copied_uids, mailbox_info, raw_message,
 };
 use crate::types::{
     FlagAction, FlagFetch, IdleOutcome, KnownMailboxState, MailboxInfo, MailboxStatus, ModSeq,
@@ -61,34 +61,35 @@ pub trait ImapSession: Send {
     /// Opens a mailbox read-write, for the changes below.
     fn select(&mut self, mailbox: &str) -> impl Future<Output = Result<MailboxStatus>> + Send;
 
-    /// Adds or removes flags of one message in the selected mailbox; with `unchanged_since`
-    /// only if the message did not change on the server after that modseq (CONDSTORE).
+    /// Adds or removes flags of messages in the selected mailbox; with `unchanged_since` only
+    /// of those that did not change on the server after that modseq (CONDSTORE; the others are
+    /// [`StoreOutcome::modified`]).
     fn store_flags(
         &mut self,
-        uid: Uid,
+        uids: &UidSet,
         action: FlagAction,
         flags: &[String],
         unchanged_since: Option<ModSeq>,
     ) -> impl Future<Output = Result<StoreOutcome>> + Send;
 
-    /// Copies one message of the selected mailbox to `target`; its new UID if the server has
-    /// UIDPLUS.
-    fn copy_message(
+    /// Copies messages of the selected mailbox to `target`; with UIDPLUS the new UID of each
+    /// as (source UID, target UID).
+    fn copy_messages(
         &mut self,
-        uid: Uid,
+        uids: &UidSet,
         target: &str,
-    ) -> impl Future<Output = Result<Option<Uid>>> + Send;
+    ) -> impl Future<Output = Result<Vec<(Uid, Uid)>>> + Send;
 
-    /// Moves one message of the selected mailbox to `target` (needs MOVE); its new UID if the
-    /// server has UIDPLUS.
-    fn move_message(
+    /// Moves messages of the selected mailbox to `target` (needs MOVE); with UIDPLUS the new
+    /// UID of each as (source UID, target UID).
+    fn move_messages(
         &mut self,
-        uid: Uid,
+        uids: &UidSet,
         target: &str,
-    ) -> impl Future<Output = Result<Option<Uid>>> + Send;
+    ) -> impl Future<Output = Result<Vec<(Uid, Uid)>>> + Send;
 
-    /// Expunges one `\Deleted` message of the selected mailbox (`UID EXPUNGE`, needs UIDPLUS).
-    fn expunge_message(&mut self, uid: Uid) -> impl Future<Output = Result<()>> + Send;
+    /// Expunges `\Deleted` messages of the selected mailbox (`UID EXPUNGE`, needs UIDPLUS).
+    fn expunge_messages(&mut self, uids: &UidSet) -> impl Future<Output = Result<()>> + Send;
 
     /// Appends `message` byte for byte to `mailbox` with `flags`; its UID if the server has
     /// UIDPLUS.
@@ -205,14 +206,19 @@ impl<Stream: Transport> AsyncImapSession<Stream> {
         self.forget_after_timeout(result)
     }
 
-    /// `UID COPY` or `UID MOVE` of one message; the COPYUID target UID if reported.
-    async fn transfer(&mut self, verb: &str, uid: Uid, target: &str) -> Result<Option<Uid>> {
-        let mut target_uid = None;
-        self.run_command_with(&transfer_command(verb, uid, target)?, |response| {
-            target_uid = target_uid.or(copied_uid(response));
+    /// `UID COPY` or `UID MOVE` of messages; the COPYUID mapping if reported.
+    async fn transfer(
+        &mut self,
+        verb: &str,
+        uids: &UidSet,
+        target: &str,
+    ) -> Result<Vec<(Uid, Uid)>> {
+        let mut mapping = Vec::new();
+        self.run_command_with(&transfer_command(verb, uids, target)?, |response| {
+            mapping.extend(copied_uids(response));
         })
         .await?;
-        Ok(target_uid)
+        Ok(mapping)
     }
 }
 
@@ -284,12 +290,12 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
 
     async fn store_flags(
         &mut self,
-        uid: Uid,
+        uids: &UidSet,
         action: FlagAction,
         flags: &[String],
         unchanged_since: Option<ModSeq>,
     ) -> Result<StoreOutcome> {
-        let command = store_command(uid, action, flags, unchanged_since)?;
+        let command = store_command(uids, action, flags, unchanged_since)?;
         let mut outcome = StoreOutcome::default();
         self.run_command_with(&command, |response| {
             apply_to_store_outcome(&mut outcome, response);
@@ -298,16 +304,16 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
         Ok(outcome)
     }
 
-    async fn copy_message(&mut self, uid: Uid, target: &str) -> Result<Option<Uid>> {
-        self.transfer("COPY", uid, target).await
+    async fn copy_messages(&mut self, uids: &UidSet, target: &str) -> Result<Vec<(Uid, Uid)>> {
+        self.transfer("COPY", uids, target).await
     }
 
-    async fn move_message(&mut self, uid: Uid, target: &str) -> Result<Option<Uid>> {
-        self.transfer("MOVE", uid, target).await
+    async fn move_messages(&mut self, uids: &UidSet, target: &str) -> Result<Vec<(Uid, Uid)>> {
+        self.transfer("MOVE", uids, target).await
     }
 
-    async fn expunge_message(&mut self, uid: Uid) -> Result<()> {
-        self.run_command_with(&format!("UID EXPUNGE {uid}"), |_| {})
+    async fn expunge_messages(&mut self, uids: &UidSet) -> Result<()> {
+        self.run_command_with(&format!("UID EXPUNGE {uids}"), |_| {})
             .await
     }
 

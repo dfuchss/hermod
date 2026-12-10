@@ -252,28 +252,30 @@ async fn store_move_copy_expunge_and_append() {
     let status = session.select("INBOX").await.unwrap();
     assert_eq!(status.uid_validity, Some(UidValidity(9)));
     let seen = ["\\Seen".to_owned()];
+    let four = UidSet::from_uids(&[Uid(4)]).unwrap();
+    let five = UidSet::from_uids(&[Uid(5)]).unwrap();
     let conflict = session
-        .store_flags(Uid(4), FlagAction::Add, &seen, Some(ModSeq(100)))
+        .store_flags(&four, FlagAction::Add, &seen, Some(ModSeq(100)))
         .await
         .unwrap();
-    assert!(conflict.conflict);
+    assert_eq!(conflict.modified, [Uid(4)]);
     let flagged = ["\\Flagged".to_owned()];
     let stored = session
-        .store_flags(Uid(4), FlagAction::Remove, &flagged, Some(ModSeq(130)))
+        .store_flags(&four, FlagAction::Remove, &flagged, Some(ModSeq(130)))
         .await
         .unwrap();
-    assert!(!stored.conflict);
+    assert_eq!(stored.modified, []);
     assert_eq!(stored.updated[0].modseq, Some(ModSeq(131)));
 
     assert_eq!(
-        session.move_message(Uid(4), "Trash").await.unwrap(),
-        Some(Uid(12))
+        session.move_messages(&four, "Trash").await.unwrap(),
+        [(Uid(4), Uid(12))]
     );
     assert_eq!(
-        session.copy_message(Uid(5), "Archive").await.unwrap(),
-        Some(Uid(3))
+        session.copy_messages(&five, "Archive").await.unwrap(),
+        [(Uid(5), Uid(3))]
     );
-    session.expunge_message(Uid(5)).await.unwrap();
+    session.expunge_messages(&five).await.unwrap();
     let message = b"Subject: hi\r\n\r\n.body";
     assert_eq!(message.len(), 20);
     let appended = session.append("Sent", &seen, message).await.unwrap();

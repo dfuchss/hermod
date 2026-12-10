@@ -60,6 +60,9 @@ struct ServerState {
     downloaded_messages: usize,
     full_flag_listings: usize,
     store_commands: usize,
+    /// UID MOVE and UID COPY commands.
+    transfer_commands: usize,
+    expunge_commands: usize,
     reachable: Reachable,
     reject_mail: bool,
     refuse_flag_changes: bool,
@@ -158,6 +161,8 @@ impl FakeServer {
                 downloaded_messages: 0,
                 full_flag_listings: 0,
                 store_commands: 0,
+                transfer_commands: 0,
+                expunge_commands: 0,
                 reachable: Reachable::Both,
                 reject_mail: false,
                 refuse_flag_changes: false,
@@ -256,6 +261,16 @@ impl FakeServer {
     /// How many STORE commands sessions sent.
     pub fn store_commands(&self) -> usize {
         self.state().store_commands
+    }
+
+    /// How many UID MOVE and UID COPY commands sessions sent.
+    pub fn transfer_commands(&self) -> usize {
+        self.state().transfer_commands
+    }
+
+    /// How many UID EXPUNGE commands sessions sent.
+    pub fn expunge_commands(&self) -> usize {
+        self.state().expunge_commands
     }
 
     /// The UIDs in a mailbox, ascending.
@@ -607,7 +622,7 @@ impl ImapSession for FakeSession {
                 .messages
                 .iter()
                 .filter(|(uid, message)| {
-                    set_contains(uids, **uid) && since.is_none_or(|since| message.modseq > since.0)
+                    uids.contains(**uid) && since.is_none_or(|since| message.modseq > since.0)
                 })
                 .map(|(uid, message)| self.message_flags(*uid, message))
                 .collect(),
@@ -623,7 +638,7 @@ impl ImapSession for FakeSession {
             mailbox
                 .messages
                 .iter()
-                .filter(|(uid, _)| set_contains(uids, **uid))
+                .filter(|(uid, _)| uids.contains(**uid))
                 .map(|(uid, message)| RawMessage {
                     uid: *uid,
                     internal_date: Some(message.received),
@@ -646,7 +661,7 @@ impl ImapSession for FakeSession {
 
     async fn store_flags(
         &mut self,
-        uid: Uid,
+        uids: &UidSet,
         action: FlagAction,
         flags: &[String],
         unchanged_since: Option<ModSeq>,
@@ -660,74 +675,109 @@ impl ImapSession for FakeSession {
         }
         let uses_modseq = self.uses_modseq();
         self.change_selected("STORE", |mailbox| {
-            let modseq = mailbox.highest_modseq + 1;
-            let Some(message) = mailbox.messages.get_mut(&uid) else {
-                return Ok(StoreOutcome::default());
-            };
-            if unchanged_since.is_some_and(|since| message.modseq > since.0) {
-                return Ok(StoreOutcome {
-                    conflict: true,
-                    ..StoreOutcome::default()
+            let mut outcome = StoreOutcome::default();
+            for (uid, message) in &mut mailbox.messages {
+                if !uids.contains(*uid) {
+                    continue;
+                }
+                if unchanged_since.is_some_and(|since| message.modseq > since.0) {
+                    outcome.modified.push(*uid);
+                    continue;
+                }
+                for flag in flags {
+                    message.flags.set(flag, action == FlagAction::Add);
+                }
+                mailbox.highest_modseq += 1;
+                message.modseq = mailbox.highest_modseq;
+                outcome.updated.push(MessageFlags {
+                    uid: *uid,
+                    flags: message.flags.clone(),
+                    modseq: uses_modseq.then_some(ModSeq(message.modseq)),
                 });
             }
-            for flag in flags {
-                message.flags.set(flag, action == FlagAction::Add);
-            }
-            message.modseq = modseq;
-            let updated = MessageFlags {
-                uid,
-                flags: message.flags.clone(),
-                modseq: uses_modseq.then_some(ModSeq(modseq)),
-            };
-            mailbox.highest_modseq = modseq;
-            Ok(StoreOutcome {
-                updated: vec![updated],
-                conflict: false,
-            })
+            Ok(outcome)
         })
     }
 
-    async fn copy_message(&mut self, uid: Uid, target: &str) -> Result<Option<Uid>, ImapError> {
-        let copy = self.change_selected("COPY", |mailbox| {
-            mailbox
+    async fn copy_messages(
+        &mut self,
+        uids: &UidSet,
+        target: &str,
+    ) -> Result<Vec<(Uid, Uid)>, ImapError> {
+        self.server.state().transfer_commands += 1;
+        let copies = self.change_selected("COPY", |mailbox| {
+            Ok(mailbox
                 .messages
-                .get(&uid)
-                .map(|message| (message.raw.clone(), message.flags.clone(), message.received))
-                .ok_or_else(|| command_failed("COPY", "no such message"))
+                .iter()
+                .filter(|(uid, _)| uids.contains(**uid))
+                .map(|(uid, message)| {
+                    let copy = (message.raw.clone(), message.flags.clone(), message.received);
+                    (*uid, copy)
+                })
+                .collect::<Vec<_>>())
         })?;
-        let new_uid = self.add_to(target, copy.0, copy.1, Some(copy.2))?;
+        let mut mapping = Vec::new();
+        for (uid, (raw, flags, received)) in copies {
+            mapping.extend(
+                self.add_to(target, raw, flags, Some(received))?
+                    .map(|new| (uid, new)),
+            );
+        }
         let mut state = self.server.state();
         if std::mem::take(&mut state.break_after_copy) {
             state.reachable = Reachable::Neither;
         }
-        Ok(new_uid)
+        Ok(mapping)
     }
 
-    async fn move_message(&mut self, uid: Uid, target: &str) -> Result<Option<Uid>, ImapError> {
+    async fn move_messages(
+        &mut self,
+        uids: &UidSet,
+        target: &str,
+    ) -> Result<Vec<(Uid, Uid)>, ImapError> {
         if !self.capabilities.supports_move() {
             return Err(command_failed("MOVE", "unknown command"));
         }
         if !self.server.state().mailboxes.contains_key(target) {
             return Err(command_failed("MOVE", "[TRYCREATE] no such mailbox"));
         }
+        self.server.state().transfer_commands += 1;
         let moved = self.change_selected("MOVE", |mailbox| {
-            mailbox
-                .remove(uid)
-                .ok_or_else(|| command_failed("MOVE", "no such message"))
+            let chosen: Vec<Uid> = mailbox
+                .messages
+                .keys()
+                .copied()
+                .filter(|uid| uids.contains(*uid))
+                .collect();
+            Ok(chosen
+                .into_iter()
+                .filter_map(|uid| mailbox.remove(uid).map(|message| (uid, message)))
+                .collect::<Vec<_>>())
         })?;
-        self.add_to(target, moved.raw, moved.flags, Some(moved.received))
+        let mut mapping = Vec::new();
+        for (uid, message) in moved {
+            let new_uid =
+                self.add_to(target, message.raw, message.flags, Some(message.received))?;
+            mapping.extend(new_uid.map(|new| (uid, new)));
+        }
+        Ok(mapping)
     }
 
-    async fn expunge_message(&mut self, uid: Uid) -> Result<(), ImapError> {
+    async fn expunge_messages(&mut self, uids: &UidSet) -> Result<(), ImapError> {
         if !self.capabilities.supports_uidplus() {
             return Err(command_failed("UID EXPUNGE", "unknown command"));
         }
+        self.server.state().expunge_commands += 1;
         self.change_selected("UID EXPUNGE", |mailbox| {
-            if mailbox
+            let deleted: Vec<Uid> = mailbox
                 .messages
-                .get(&uid)
-                .is_some_and(|message| message.flags.contains("\\Deleted"))
-            {
+                .iter()
+                .filter(|(uid, message)| {
+                    uids.contains(**uid) && message.flags.contains("\\Deleted")
+                })
+                .map(|(uid, _)| *uid)
+                .collect();
+            for uid in deleted {
                 mailbox.remove(uid);
             }
             Ok(())
@@ -770,21 +820,6 @@ fn vanished_since(mailbox: &FakeMailbox, modseq: ModSeq) -> Vec<std::ops::RangeI
         .filter(|(_, expunged_at)| *expunged_at > modseq.0)
         .map(|(uid, _)| *uid..=*uid)
         .collect()
-}
-
-/// Whether the wire-form UID set (`1:4,7,9:*`) contains `uid`.
-fn set_contains(uids: &UidSet, uid: Uid) -> bool {
-    let bound = |text: &str| {
-        if text == "*" {
-            Some(u32::MAX)
-        } else {
-            text.parse().ok()
-        }
-    };
-    uids.as_str().split(',').any(|item| {
-        let (start, end) = item.split_once(':').unwrap_or((item, item));
-        matches!((bound(start), bound(end)), (Some(start), Some(end)) if (start..=end).contains(&uid.0))
-    })
 }
 
 fn command_failed(command: &str, reason: &str) -> ImapError {

@@ -54,6 +54,26 @@ impl UidSet {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Whether the set contains `uid` (`*` counts as the largest UID).
+    pub fn contains(&self, uid: Uid) -> bool {
+        self.0.split(',').any(|item| {
+            let (start, end) = item.split_once(':').unwrap_or((item, item));
+            match (bound(start), bound(end)) {
+                (Some(start), Some(end)) => (start.min(end)..=start.max(end)).contains(&uid.0),
+                _ => false,
+            }
+        })
+    }
+}
+
+/// One end of a range in wire form; `*` is the largest UID.
+fn bound(text: &str) -> Option<u32> {
+    if text == "*" {
+        Some(u32::MAX)
+    } else {
+        text.parse().ok()
+    }
 }
 
 impl fmt::Display for UidSet {
@@ -82,6 +102,15 @@ mod tests {
     fn compresses_consecutive_uids_into_ranges() {
         let set = UidSet::from_uids(&uids(&[7, 1, 2, 3, 9, 10, 4, 12])).unwrap();
         assert_eq!(set.as_str(), "1:4,7,9:10,12");
+    }
+
+    #[test]
+    fn contains_members_of_ranges_and_open_ends() {
+        let set = UidSet::from_uids(&uids(&[1, 2, 3, 7])).unwrap();
+        assert!(set.contains(Uid(2)) && set.contains(Uid(7)));
+        assert!(!set.contains(Uid(4)) && !set.contains(Uid(8)));
+        assert!(UidSet::starting_at(Uid(5)).contains(Uid(900)));
+        assert!(!UidSet::starting_at(Uid(5)).contains(Uid(4)));
     }
 
     #[test]

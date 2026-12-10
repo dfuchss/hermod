@@ -2,7 +2,7 @@
 
 use crate::capabilities::ChangeDetection;
 use crate::error::{ImapError, Result};
-use crate::types::{FlagAction, KnownMailboxState, ModSeq, Uid};
+use crate::types::{FlagAction, KnownMailboxState, ModSeq};
 use crate::uid_set::UidSet;
 
 /// Quotes a mailbox name as an IMAP quoted string. Names come from LIST, so they are already
@@ -70,10 +70,10 @@ pub(crate) fn select_command(mailbox: &str) -> Result<String> {
     Ok(format!("SELECT {}", quote_mailbox_name(mailbox)?))
 }
 
-/// `UID STORE <uid> [(UNCHANGEDSINCE <modseq>)] +FLAGS|-FLAGS (<flags>)`. Not `.SILENT`: the
+/// `UID STORE <uids> [(UNCHANGEDSINCE <modseq>)] +FLAGS|-FLAGS (<flags>)`. Not `.SILENT`: the
 /// answer carries the new flags (and modseq) the caller records.
 pub(crate) fn store_command(
-    uid: Uid,
+    uids: &UidSet,
     action: FlagAction,
     flags: &[String],
     unchanged_since: Option<ModSeq>,
@@ -87,13 +87,13 @@ pub(crate) fn store_command(
         FlagAction::Remove => '-',
     };
     Ok(format!(
-        "UID STORE {uid}{condition} {sign}FLAGS {flag_list}"
+        "UID STORE {uids}{condition} {sign}FLAGS {flag_list}"
     ))
 }
 
-/// `UID COPY <uid> <mailbox>` or `UID MOVE <uid> <mailbox>`.
-pub(crate) fn transfer_command(verb: &str, uid: Uid, target: &str) -> Result<String> {
-    Ok(format!("UID {verb} {uid} {}", quote_mailbox_name(target)?))
+/// `UID COPY <uids> <mailbox>` or `UID MOVE <uids> <mailbox>`.
+pub(crate) fn transfer_command(verb: &str, uids: &UidSet, target: &str) -> Result<String> {
+    Ok(format!("UID {verb} {uids} {}", quote_mailbox_name(target)?))
 }
 
 /// `APPEND <mailbox> (<flags>) {<length>}`; the message follows as a synchronizing literal.
@@ -207,16 +207,21 @@ mod tests {
         values.iter().map(|value| (*value).to_owned()).collect()
     }
 
+    fn one(uid: u32) -> UidSet {
+        UidSet::from_uids(&[Uid(uid)]).unwrap()
+    }
+
     #[test]
     fn store_with_and_without_condition() {
         let flags = strings(&["\\Seen", "$Label1"]);
         assert_eq!(
-            store_command(Uid(5), FlagAction::Add, &flags, None).unwrap(),
+            store_command(&one(5), FlagAction::Add, &flags, None).unwrap(),
             "UID STORE 5 +FLAGS (\\Seen $Label1)"
         );
+        let several = UidSet::from_uids(&[Uid(5), Uid(6), Uid(9)]).unwrap();
         assert_eq!(
-            store_command(Uid(5), FlagAction::Remove, &flags[..1], Some(ModSeq(12))).unwrap(),
-            "UID STORE 5 (UNCHANGEDSINCE 12) -FLAGS (\\Seen)"
+            store_command(&several, FlagAction::Remove, &flags[..1], Some(ModSeq(12))).unwrap(),
+            "UID STORE 5:6,9 (UNCHANGEDSINCE 12) -FLAGS (\\Seen)"
         );
     }
 
@@ -225,7 +230,7 @@ mod tests {
         for bad in ["", "\\", "two words", "\\Seen)\r\nA1 LOGOUT", "{5}", "x\\y"] {
             assert!(
                 matches!(
-                    store_command(Uid(1), FlagAction::Add, &strings(&[bad]), None),
+                    store_command(&one(1), FlagAction::Add, &strings(&[bad]), None),
                     Err(ImapError::InvalidFlag(_))
                 ),
                 "{bad:?}"
@@ -236,7 +241,7 @@ mod tests {
     #[test]
     fn copy_move_and_append() {
         assert_eq!(
-            transfer_command("MOVE", Uid(9), "Trash").unwrap(),
+            transfer_command("MOVE", &one(9), "Trash").unwrap(),
             r#"UID MOVE 9 "Trash""#
         );
         assert_eq!(

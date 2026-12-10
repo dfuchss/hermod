@@ -47,8 +47,8 @@ pub(crate) fn apply_to_flag_fetch(flag_fetch: &mut FlagFetch, response: &Respons
 }
 
 /// Records one response of a STORE: the new flags, or the `MODIFIED` code of a failed
-/// `UNCHANGEDSINCE`. imap-proto does not know that code, so it arrives as the text of the
-/// tagged OK (or an untagged OK).
+/// `UNCHANGEDSINCE` with the UIDs it failed for. imap-proto does not know that code, so it
+/// arrives as the text of the tagged OK (or an untagged OK).
 pub(crate) fn apply_to_store_outcome(outcome: &mut StoreOutcome, response: &Response<'_>) {
     match response {
         Response::Fetch(_, attributes) => outcome.updated.extend(message_flags(attributes)),
@@ -62,23 +62,43 @@ pub(crate) fn apply_to_store_outcome(outcome: &mut StoreOutcome, response: &Resp
             outcome: response_outcome,
         } => {
             let text = response_outcome.information.as_deref().unwrap_or_default();
-            if text
-                .get(..10)
-                .is_some_and(|code| code.eq_ignore_ascii_case("[MODIFIED "))
-            {
-                outcome.conflict = true;
-            }
+            outcome.modified.extend(modified_uids(text));
         }
         _ => {}
     }
 }
 
-/// The UID a copied or moved message got in the target mailbox (UIDPLUS `COPYUID`, in the
-/// tagged OK of COPY or an untagged OK before the expunges of MOVE).
-pub(crate) fn copied_uid(response: &Response<'_>) -> Option<Uid> {
-    match response_code(response)? {
-        ResponseCode::CopyUid(_, _, targets) => first_uid(targets),
-        _ => None,
+/// The UIDs of a `[MODIFIED <set>]` response code at the start of `text`.
+fn modified_uids(text: &str) -> Vec<Uid> {
+    let Some(rest) = text
+        .get(..10)
+        .filter(|code| code.eq_ignore_ascii_case("[MODIFIED "))
+        .and_then(|_| text.get(10..))
+    else {
+        return Vec::new();
+    };
+    let set = rest.split(']').next().unwrap_or_default();
+    set.split(',')
+        .filter_map(|item| {
+            let (start, end) = item.split_once(':').unwrap_or((item, item));
+            let (start, end) = (
+                start.trim().parse::<u32>().ok()?,
+                end.trim().parse::<u32>().ok()?,
+            );
+            Some((start.min(end)..=start.max(end)).map(Uid))
+        })
+        .flatten()
+        .collect()
+}
+
+/// Where copied or moved messages went (UIDPLUS `COPYUID`, in the tagged OK of COPY or an
+/// untagged OK before the expunges of MOVE): (source UID, target UID) in the server's order.
+pub(crate) fn copied_uids(response: &Response<'_>) -> Vec<(Uid, Uid)> {
+    match response_code(response) {
+        Some(ResponseCode::CopyUid(_, sources, targets)) => {
+            expand(sources).into_iter().zip(expand(targets)).collect()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -105,6 +125,18 @@ fn response_code<'response>(
         } => outcome.code.as_ref(),
         _ => None,
     }
+}
+
+/// Every UID of a UIDPLUS set, in its order.
+fn expand(members: &[UidSetMember]) -> Vec<Uid> {
+    members
+        .iter()
+        .flat_map(|member| match member {
+            UidSetMember::Uid(uid) => *uid..=*uid,
+            UidSetMember::UidRange(range) => range.clone(),
+        })
+        .map(Uid)
+        .collect()
 }
 
 fn first_uid(members: &[UidSetMember]) -> Option<Uid> {
@@ -317,12 +349,19 @@ mod tests {
     #[test]
     fn copy_and_append_uids_from_uidplus_codes() {
         let copied = parse(b"A3 OK [COPYUID 38505 304,319:320 3956:3958] Done\r\n");
-        assert_eq!(copied_uid(&copied), Some(Uid(3956)));
+        assert_eq!(
+            copied_uids(&copied),
+            [
+                (Uid(304), Uid(3956)),
+                (Uid(319), Uid(3957)),
+                (Uid(320), Uid(3958))
+            ]
+        );
         let moved = parse(b"* OK [COPYUID 432432 42 7] Moved\r\n");
-        assert_eq!(copied_uid(&moved), Some(Uid(7)));
+        assert_eq!(copied_uids(&moved), [(Uid(42), Uid(7))]);
         let appended = parse(b"A4 OK [APPENDUID 38505 3955] APPEND completed\r\n");
         assert_eq!(appended_uid(&appended), Some(Uid(3955)));
-        assert_eq!(copied_uid(&appended), None);
+        assert_eq!(copied_uids(&appended), []);
         assert_eq!(appended_uid(&parse(b"A5 OK done\r\n")), None);
     }
 
@@ -334,13 +373,13 @@ mod tests {
             &parse(b"* 4 FETCH (UID 9 FLAGS (\\Seen) MODSEQ (320))\r\n"),
         );
         apply_to_store_outcome(&mut outcome, &parse(b"A6 OK Store completed\r\n"));
-        assert!(!outcome.conflict);
+        assert_eq!(outcome.modified, []);
         assert_eq!(outcome.updated[0].modseq, Some(ModSeq(320)));
         apply_to_store_outcome(
             &mut outcome,
-            &parse(b"A7 OK [MODIFIED 9] Conditional STORE failed\r\n"),
+            &parse(b"A7 OK [MODIFIED 9,12:13] Conditional STORE failed\r\n"),
         );
-        assert!(outcome.conflict);
+        assert_eq!(outcome.modified, [Uid(9), Uid(12), Uid(13)]);
     }
 
     #[test]
