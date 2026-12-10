@@ -1,5 +1,6 @@
 //! Core types of Hermod: IDs, configuration and errors.
 
+pub mod contacts;
 mod mail;
 
 pub use mail::{Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};

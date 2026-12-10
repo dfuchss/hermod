@@ -1,0 +1,267 @@
+//! The CardDAV backend through libdav against the in-process fake server: discovery, sync with
+//! and without `sync-collection`, invalid tokens, and changes guarded by `ETag`s.
+
+use hermod_core::contacts::{Changes, ContactsBackend, ContactsError, ItemVersion};
+use hermod_dav::fake::FakeDavServer;
+use hermod_dav::{CardDavBackend, Credentials, Transport};
+
+fn credentials(password: &str) -> Credentials {
+    Credentials {
+        username: "ada".to_owned(),
+        password: password.to_owned(),
+    }
+}
+
+fn vcard(uid: &str, name: &str, email: &str) -> String {
+    format!(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:{name}\r\nEMAIL:{email}\r\nEND:VCARD\r\n"
+    )
+}
+
+fn backend(url: &str) -> CardDavBackend {
+    CardDavBackend::new(url, &credentials("secret"), Transport::PlainLoopback).expect("backend")
+}
+
+fn sorted_ids(items: &[ItemVersion]) -> Vec<String> {
+    let mut ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
+    ids.sort();
+    ids
+}
+
+#[tokio::test]
+async fn discovery_from_the_server_root_follows_the_well_known_redirect() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    server.add_address_book("work", "Work & Clients");
+    let mut backend = backend(&server.url());
+    let books = backend.address_books().await.expect("address books");
+    let names: Vec<Option<String>> = books.iter().map(|book| book.display_name.clone()).collect();
+    assert_eq!(
+        names,
+        vec![
+            Some("Contacts".to_owned()),
+            Some("Work & Clients".to_owned())
+        ]
+    );
+    assert!(
+        server
+            .requests()
+            .iter()
+            .any(|request| request == "GET /.well-known/carddav"),
+        "{:?}",
+        server.requests()
+    );
+}
+
+#[tokio::test]
+async fn a_wrong_password_is_reported_as_such() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    let mut backend = CardDavBackend::new(
+        &server.dav_url(),
+        &credentials("wrong"),
+        Transport::PlainLoopback,
+    )
+    .expect("backend");
+    assert_eq!(
+        backend.address_books().await,
+        Err(ContactsError::Unauthorized)
+    );
+}
+
+#[tokio::test]
+async fn plain_http_is_refused_without_the_loopback_allowance() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    assert!(matches!(
+        CardDavBackend::new(&server.dav_url(), &credentials("secret"), Transport::Tls),
+        Err(ContactsError::Configuration(_))
+    ));
+}
+
+#[tokio::test]
+async fn sync_collection_lists_everything_first_then_only_changes() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    let book = backend(&server.dav_url())
+        .address_books()
+        .await
+        .expect("address books")[0]
+        .id
+        .clone();
+    let ann = server.put(
+        &book,
+        "ann.vcf",
+        &vcard("ann", "Ann", "ann@example.invalid"),
+    );
+    let bob = server.put(
+        &book,
+        "bob.vcf",
+        &vcard("bob", "Bob", "bob@example.invalid"),
+    );
+    let mut backend = backend(&server.dav_url());
+    backend.address_books().await.expect("address books");
+
+    let first = backend.changes(&book, None).await.expect("first sync");
+    let Changes::Complete(all) = &first.changes else {
+        panic!("a first sync lists everything: {first:?}");
+    };
+    assert_eq!(sorted_ids(all), vec![ann.clone(), bob.clone()]);
+    let token = first.token.expect("a sync token");
+
+    server.put(
+        &book,
+        "ann.vcf",
+        &vcard("ann", "Ann B.", "ann@example.invalid"),
+    );
+    server.remove(&bob);
+    let carl = server.put(
+        &book,
+        "carl.vcf",
+        &vcard("carl", "Carl", "carl@example.invalid"),
+    );
+    let next = backend.changes(&book, Some(&token)).await.expect("delta");
+    let Changes::Delta { changed, deleted } = &next.changes else {
+        panic!("a delta: {next:?}");
+    };
+    assert_eq!(sorted_ids(changed), vec![ann.clone(), carl.clone()]);
+    assert_eq!(deleted, &vec![bob]);
+
+    let fetched = backend
+        .fetch(&book, &[ann.clone(), "/gone.vcf".to_owned()])
+        .await
+        .expect("fetch");
+    assert_eq!(fetched.len(), 1);
+    assert!(
+        fetched[0].vcard.contains("FN:Ann B.\r\n"),
+        "{}",
+        fetched[0].vcard
+    );
+    assert_eq!(fetched[0].id, ann);
+}
+
+#[tokio::test]
+async fn an_invalidated_token_is_reported_so_the_caller_starts_over() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    let mut backend = backend(&server.dav_url());
+    let book = backend.address_books().await.expect("books")[0].id.clone();
+    let token = backend
+        .changes(&book, None)
+        .await
+        .expect("first sync")
+        .token
+        .expect("token");
+    server.invalidate_sync_tokens();
+    assert_eq!(
+        backend.changes(&book, Some(&token)).await,
+        Err(ContactsError::InvalidSyncToken)
+    );
+    assert!(backend.changes(&book, None).await.is_ok());
+}
+
+#[tokio::test]
+async fn without_sync_collection_every_etag_is_listed() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    server.set_sync_collection(false);
+    let mut backend = backend(&server.dav_url());
+    let book = backend.address_books().await.expect("books")[0].id.clone();
+    let ann = server.put(
+        &book,
+        "ann.vcf",
+        &vcard("ann", "Ann", "ann@example.invalid"),
+    );
+    let set = backend.changes(&book, None).await.expect("listing");
+    assert_eq!(set.token, None);
+    let Changes::Complete(items) = set.changes else {
+        panic!("a complete listing");
+    };
+    assert_eq!(sorted_ids(&items), vec![ann]);
+    assert!(items[0].version.starts_with("\"etag-"), "{items:?}");
+    assert!(
+        !server
+            .requests()
+            .iter()
+            .any(|request| request.ends_with("sync-collection")),
+        "{:?}",
+        server.requests()
+    );
+}
+
+#[tokio::test]
+async fn changes_based_on_an_old_version_are_refused() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    let mut backend = backend(&server.dav_url());
+    let book = backend.address_books().await.expect("books")[0].id.clone();
+    let created = backend
+        .create(
+            &book,
+            "urn:uuid:dee",
+            &vcard("urn:uuid:dee", "Dee", "dee@example.invalid"),
+        )
+        .await
+        .expect("create");
+    assert!(created.id.ends_with("/urn-uuid-dee.vcf"), "{}", created.id);
+    assert_eq!(
+        backend
+            .create(&book, "urn:uuid:dee", &vcard("x", "X", "x@example.invalid"))
+            .await,
+        Err(ContactsError::Conflict)
+    );
+
+    // Someone else changes it: the old version no longer updates or deletes it.
+    server.put(
+        &book,
+        "urn-uuid-dee.vcf",
+        &vcard("urn:uuid:dee", "Dee (theirs)", "dee@example.invalid"),
+    );
+    let stale = ItemVersion {
+        id: created.id.clone(),
+        version: created.version.clone(),
+    };
+    let mine = vcard("urn:uuid:dee", "Dee (mine)", "dee@example.invalid");
+    assert_eq!(
+        backend.update(&book, &stale, &mine).await,
+        Err(ContactsError::Conflict)
+    );
+    assert_eq!(
+        backend.delete(&book, &stale).await,
+        Err(ContactsError::Conflict)
+    );
+    assert!(server.vcard(&created.id).expect("kept").contains("theirs"));
+}
+
+#[tokio::test]
+async fn changes_based_on_the_current_version_go_through() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    let mut backend = backend(&server.dav_url());
+    let book = backend.address_books().await.expect("books")[0].id.clone();
+    let href = server.put(
+        &book,
+        "dee.vcf",
+        &vcard("dee", "Dee", "dee@example.invalid"),
+    );
+    let current = backend
+        .fetch(&book, std::slice::from_ref(&href))
+        .await
+        .expect("fetch")[0]
+        .clone();
+    // Without an ETag in the answer, the item is fetched again.
+    server.set_etag_on_put(false);
+    let current = ItemVersion {
+        id: current.id,
+        version: current.version,
+    };
+    let mine = vcard("dee", "Dee (mine)", "dee@example.invalid");
+    let updated = backend
+        .update(&book, &current, &mine)
+        .await
+        .expect("update");
+    assert!(updated.vcard.contains("Dee (mine)"));
+    assert_ne!(updated.version, current.version);
+    let latest = ItemVersion {
+        id: updated.id,
+        version: updated.version,
+    };
+    backend.delete(&book, &latest).await.expect("delete");
+    assert_eq!(server.hrefs(&book), Vec::<String>::new());
+    assert_eq!(
+        backend.delete(&book, &latest).await,
+        Err(ContactsError::NotFound)
+    );
+}

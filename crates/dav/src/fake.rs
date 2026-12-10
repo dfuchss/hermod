@@ -1,0 +1,614 @@
+//! An in-process CardDAV server for tests (feature `fake`), shaped like Nextcloud: a
+//! `/.well-known/carddav` redirect to `/remote.php/dav/`, the user's principal, an address book
+//! home with address books, `sync-collection` (RFC 6578) with tokens that can be invalidated,
+//! `addressbook-multiget`, and PUT/DELETE with `If-Match` / `If-None-Match` (412 on a
+//! mismatch). It checks HTTP Basic credentials and can drop `sync-collection` support (clients
+//! then compare `ETag`s) or the `ETag` header of PUT answers. Tests change the address books
+//! directly, as another client would.
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use http::{Method, Request, Response, StatusCode};
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Bytes, Incoming};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::fmt::Write as _;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tokio::net::TcpListener;
+
+const DAV_ROOT: &str = "/remote.php/dav/";
+const TOKEN_PREFIX: &str = "http://hermod.invalid/sync/";
+
+/// A running fake server; clones share its state. It serves until the tokio runtime ends.
+#[derive(Clone)]
+pub struct FakeDavServer {
+    state: Arc<Mutex<DavState>>,
+    address: SocketAddr,
+}
+
+struct DavState {
+    username: String,
+    password: String,
+    sync_collection: bool,
+    etag_on_put: bool,
+    /// Bumped by every change; sync tokens name a revision.
+    revision: u64,
+    /// Tokens of earlier revisions are refused (invalidated).
+    oldest_valid: u64,
+    etags: u64,
+    books: BTreeMap<String, Book>,
+    requests: Vec<String>,
+}
+
+#[derive(Default)]
+struct Book {
+    display_name: String,
+    items: BTreeMap<String, Item>,
+    /// The revision of the last change (or deletion) of each href.
+    changed_at: BTreeMap<String, u64>,
+}
+
+struct Item {
+    data: String,
+    etag: String,
+}
+
+impl DavState {
+    fn principal(&self) -> String {
+        format!("{DAV_ROOT}principals/users/{}/", self.username)
+    }
+
+    fn home(&self) -> String {
+        format!("{DAV_ROOT}addressbooks/users/{}/", self.username)
+    }
+
+    fn next_etag(&mut self) -> String {
+        self.etags += 1;
+        format!("\"etag-{}\"", self.etags)
+    }
+
+    /// The address book an item href is in, and the item's href.
+    fn book_of(&mut self, href: &str) -> Option<&mut Book> {
+        let (book, _) = href.trim_end_matches('/').rsplit_once('/')?;
+        self.books.get_mut(&format!("{book}/"))
+    }
+
+    /// Stores `data` at `href`; returns the new `ETag`.
+    fn write(&mut self, href: &str, data: &str) -> Option<String> {
+        let etag = self.next_etag();
+        self.revision += 1;
+        let revision = self.revision;
+        let book = self.book_of(href)?;
+        book.items.insert(
+            href.to_owned(),
+            Item {
+                data: data.to_owned(),
+                etag: etag.clone(),
+            },
+        );
+        book.changed_at.insert(href.to_owned(), revision);
+        Some(etag)
+    }
+
+    fn remove(&mut self, href: &str) -> bool {
+        self.revision += 1;
+        let revision = self.revision;
+        let Some(book) = self.book_of(href) else {
+            return false;
+        };
+        let removed = book.items.remove(href).is_some();
+        book.changed_at.insert(href.to_owned(), revision);
+        removed
+    }
+
+    fn item(&self, href: &str) -> Option<&Item> {
+        self.books.values().find_map(|book| book.items.get(href))
+    }
+}
+
+impl FakeDavServer {
+    /// Starts a server on a free port of 127.0.0.1 for the user `username`, with one empty
+    /// address book `contacts` ("Contacts").
+    pub async fn start(username: &str, password: &str) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap_or_else(|error| panic!("binding the fake CardDAV server: {error}"));
+        let address = listener
+            .local_addr()
+            .unwrap_or_else(|error| panic!("address of the fake CardDAV server: {error}"));
+        let server = Self {
+            state: Arc::new(Mutex::new(DavState {
+                username: username.to_owned(),
+                password: password.to_owned(),
+                sync_collection: true,
+                etag_on_put: true,
+                revision: 0,
+                oldest_valid: 0,
+                etags: 0,
+                books: BTreeMap::new(),
+                requests: Vec::new(),
+            })),
+            address,
+        };
+        server.add_address_book("contacts", "Contacts");
+        tokio::spawn(serve(listener, server.clone()));
+        server
+    }
+
+    /// The server root (discovery goes through `/.well-known/carddav`).
+    pub fn url(&self) -> String {
+        format!("http://{}/", self.address)
+    }
+
+    /// The DAV root, as a Nextcloud user would enter it.
+    pub fn dav_url(&self) -> String {
+        format!("http://{}{DAV_ROOT}", self.address)
+    }
+
+    /// Adds an address book; returns its href.
+    pub fn add_address_book(&self, name: &str, display_name: &str) -> String {
+        let mut state = self.state();
+        let href = format!("{}{name}/", state.home());
+        state.books.insert(
+            href.clone(),
+            Book {
+                display_name: display_name.to_owned(),
+                ..Book::default()
+            },
+        );
+        href
+    }
+
+    /// Removes an address book with its items.
+    pub fn remove_address_book(&self, href: &str) {
+        self.state().books.remove(href);
+    }
+
+    /// Creates or replaces an item as another client would; returns its href.
+    pub fn put(&self, book: &str, name: &str, vcard: &str) -> String {
+        let href = format!("{book}{name}");
+        self.state()
+            .write(&href, vcard)
+            .unwrap_or_else(|| panic!("no address book {book}"));
+        href
+    }
+
+    /// Deletes an item as another client would.
+    pub fn remove(&self, href: &str) {
+        self.state().remove(href);
+    }
+
+    /// The stored vCard of an item.
+    pub fn vcard(&self, href: &str) -> Option<String> {
+        self.state().item(href).map(|item| item.data.clone())
+    }
+
+    /// The hrefs of an address book's items.
+    pub fn hrefs(&self, book: &str) -> Vec<String> {
+        self.state()
+            .books
+            .get(book)
+            .map_or_else(Vec::new, |book| book.items.keys().cloned().collect())
+    }
+
+    /// Without it, address books announce no `sync-collection` and the report fails.
+    pub fn set_sync_collection(&self, supported: bool) {
+        self.state().sync_collection = supported;
+    }
+
+    /// Every sync token handed out so far is refused from now on.
+    pub fn invalidate_sync_tokens(&self) {
+        let mut state = self.state();
+        state.revision += 1;
+        state.oldest_valid = state.revision;
+    }
+
+    /// Without it, PUT answers carry no `ETag` (as when a server changed the data).
+    pub fn set_etag_on_put(&self, send: bool) {
+        self.state().etag_on_put = send;
+    }
+
+    /// Only this password is accepted from now on.
+    pub fn set_password(&self, password: &str) {
+        password.clone_into(&mut self.state().password);
+    }
+
+    /// The requests so far, as `METHOD path` (REPORTs with their report name).
+    pub fn requests(&self) -> Vec<String> {
+        self.state().requests.clone()
+    }
+
+    fn state(&self) -> MutexGuard<'_, DavState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+async fn serve(listener: TcpListener, server: FakeDavServer) {
+    while let Ok((stream, _)) = listener.accept().await {
+        let server = server.clone();
+        tokio::spawn(async move {
+            let service = service_fn(move |request| {
+                let server = server.clone();
+                async move { Ok::<_, Infallible>(server.answer(request).await) }
+            });
+            // A client that goes away mid-request is no failure of the server.
+            let _ = http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+        });
+    }
+}
+
+/// What a handler needs of a request.
+struct Call {
+    method: Method,
+    path: String,
+    depth: Option<String>,
+    if_match: Option<String>,
+    if_none_match: Option<String>,
+    body: String,
+}
+
+impl FakeDavServer {
+    async fn answer(&self, request: Request<Incoming>) -> Response<Full<Bytes>> {
+        let header = |name: &str| {
+            request
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        };
+        let authorization = header("authorization");
+        let mut call = Call {
+            method: request.method().clone(),
+            path: request.uri().path().to_owned(),
+            depth: header("depth"),
+            if_match: header("if-match"),
+            if_none_match: header("if-none-match"),
+            body: String::new(),
+        };
+        let Ok(body) = request.into_body().collect().await else {
+            return status(StatusCode::BAD_REQUEST);
+        };
+        call.body = String::from_utf8_lossy(&body.to_bytes()).into_owned();
+        let mut state = self.state();
+        state.requests.push(describe(&call));
+        if call.path == "/.well-known/carddav" {
+            return redirect(DAV_ROOT);
+        }
+        if !authorized(&state, authorization.as_deref()) {
+            return unauthorized();
+        }
+        route(&mut state, &call)
+    }
+}
+
+fn describe(call: &Call) -> String {
+    let report = if call.method.as_str() == "REPORT" {
+        root_name(&call.body).map(|name| format!(" {name}"))
+    } else {
+        None
+    };
+    format!(
+        "{} {}{}",
+        call.method,
+        call.path,
+        report.unwrap_or_default()
+    )
+}
+
+fn authorized(state: &DavState, header: Option<&str>) -> bool {
+    let expected = STANDARD.encode(format!("{}:{}", state.username, state.password));
+    header
+        .and_then(|value| value.strip_prefix("Basic "))
+        .is_some_and(|token| token == expected)
+}
+
+fn route(state: &mut DavState, call: &Call) -> Response<Full<Bytes>> {
+    match call.method.as_str() {
+        "PROPFIND" => propfind(state, call),
+        "REPORT" => report(state, call),
+        "PUT" => put(state, call),
+        "DELETE" => delete(state, call),
+        "GET" if call.path.starts_with(DAV_ROOT) => status(StatusCode::OK),
+        _ => status(StatusCode::METHOD_NOT_ALLOWED),
+    }
+}
+
+fn propfind(state: &DavState, call: &Call) -> Response<Full<Bytes>> {
+    let wanted = requested_properties(&call.body);
+    let asks = |name: &str| wanted.iter().any(|property| property == name);
+    if !call.path.starts_with(DAV_ROOT) {
+        return status(StatusCode::NOT_FOUND);
+    }
+    if asks("current-user-principal") {
+        let property = format!(
+            "<d:current-user-principal><d:href>{}</d:href></d:current-user-principal>",
+            state.principal()
+        );
+        return multistatus(&found(&call.path, &property));
+    }
+    if call.path == state.principal() && asks("addressbook-home-set") {
+        let property = format!(
+            "<card:addressbook-home-set><d:href>{}</d:href></card:addressbook-home-set>",
+            state.home()
+        );
+        return multistatus(&found(&call.path, &property));
+    }
+    if call.path == state.home() && call.depth.as_deref() == Some("1") {
+        return multistatus(&home_listing(state));
+    }
+    match state.books.get(&call.path) {
+        Some(book) if call.depth.as_deref() == Some("1") => {
+            multistatus(&book_listing(&call.path, book))
+        }
+        _ => status(StatusCode::NOT_FOUND),
+    }
+}
+
+fn home_listing(state: &DavState) -> String {
+    let reports = if state.sync_collection {
+        "<d:supported-report-set><d:supported-report><d:report><d:sync-collection/></d:report>\
+         </d:supported-report></d:supported-report-set>"
+    } else {
+        "<d:supported-report-set/>"
+    };
+    let mut listing = found(
+        &state.home(),
+        "<d:resourcetype><d:collection/></d:resourcetype>",
+    );
+    for (href, book) in &state.books {
+        let properties = format!(
+            "<d:resourcetype><d:collection/><card:addressbook/></d:resourcetype>\
+             <d:displayname>{}</d:displayname>{reports}",
+            escape(&book.display_name)
+        );
+        listing.push_str(&found(href, &properties));
+    }
+    listing
+}
+
+fn book_listing(href: &str, book: &Book) -> String {
+    let mut listing = found(
+        href,
+        "<d:resourcetype><d:collection/><card:addressbook/></d:resourcetype>",
+    );
+    for (item_href, item) in &book.items {
+        let properties = format!(
+            "<d:resourcetype/><d:getcontenttype>text/vcard; charset=utf-8</d:getcontenttype>\
+             <d:getetag>{}</d:getetag>",
+            escape(&item.etag)
+        );
+        listing.push_str(&found(item_href, &properties));
+    }
+    listing
+}
+
+fn report(state: &DavState, call: &Call) -> Response<Full<Bytes>> {
+    let Some(book) = state.books.get(&call.path) else {
+        return status(StatusCode::NOT_FOUND);
+    };
+    match root_name(&call.body).as_deref() {
+        Some("sync-collection") if state.sync_collection => sync_report(state, book, &call.body),
+        Some("addressbook-multiget") => multiget(book, &call.body),
+        _ => status(StatusCode::NOT_IMPLEMENTED),
+    }
+}
+
+fn sync_report(state: &DavState, book: &Book, body: &str) -> Response<Full<Bytes>> {
+    let token = element_texts(body, "sync-token")
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    let since = if token.is_empty() {
+        None
+    } else {
+        match token
+            .strip_prefix(TOKEN_PREFIX)
+            .and_then(|revision| revision.parse::<u64>().ok())
+        {
+            Some(revision) if revision >= state.oldest_valid && revision <= state.revision => {
+                Some(revision)
+            }
+            _ => return invalid_sync_token(),
+        }
+    };
+    let mut responses = String::new();
+    for (href, changed_at) in &book.changed_at {
+        if since.is_some_and(|since| *changed_at <= since) {
+            continue;
+        }
+        match book.items.get(href) {
+            Some(item) => {
+                let etag = format!("<d:getetag>{}</d:getetag>", escape(&item.etag));
+                responses.push_str(&found(href, &etag));
+            }
+            // A first sync lists only what exists.
+            None if since.is_some() => {
+                let _ = write!(
+                    responses,
+                    "<d:response><d:href>{}</d:href><d:status>HTTP/1.1 404 Not Found</d:status></d:response>",
+                    escape(href)
+                );
+            }
+            None => {}
+        }
+    }
+    let _ = write!(
+        responses,
+        "<d:sync-token>{TOKEN_PREFIX}{}</d:sync-token>",
+        state.revision
+    );
+    multistatus(&responses)
+}
+
+fn multiget(book: &Book, body: &str) -> Response<Full<Bytes>> {
+    let mut responses = String::new();
+    for href in element_texts(body, "href") {
+        match book.items.get(&href) {
+            Some(item) => {
+                let properties = format!(
+                    "<d:getetag>{}</d:getetag><card:address-data>{}</card:address-data>",
+                    escape(&item.etag),
+                    escape(&item.data)
+                );
+                responses.push_str(&found(&href, &properties));
+            }
+            None => {
+                let _ = write!(
+                    responses,
+                    "<d:response><d:href>{}</d:href><d:status>HTTP/1.1 404 Not Found</d:status></d:response>",
+                    escape(&href)
+                );
+            }
+        }
+    }
+    multistatus(&responses)
+}
+
+fn put(state: &mut DavState, call: &Call) -> Response<Full<Bytes>> {
+    if state.book_of(&call.path).is_none() {
+        return status(StatusCode::CONFLICT);
+    }
+    let current = state.item(&call.path).map(|item| item.etag.clone());
+    if let Some(refused) = precondition(current.as_deref(), call) {
+        return refused;
+    }
+    let Some(etag) = state.write(&call.path, &call.body) else {
+        return status(StatusCode::CONFLICT);
+    };
+    let code = if current.is_some() {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::CREATED
+    };
+    let mut response = status(code);
+    if state.etag_on_put
+        && let Ok(value) = etag.parse()
+    {
+        response.headers_mut().insert(http::header::ETAG, value);
+    }
+    response
+}
+
+fn delete(state: &mut DavState, call: &Call) -> Response<Full<Bytes>> {
+    let Some(current) = state.item(&call.path).map(|item| item.etag.clone()) else {
+        return status(StatusCode::NOT_FOUND);
+    };
+    if let Some(refused) = precondition(Some(&current), call) {
+        return refused;
+    }
+    state.remove(&call.path);
+    status(StatusCode::NO_CONTENT)
+}
+
+/// 412 if `If-Match` or `If-None-Match: *` does not hold for an item at `current`.
+fn precondition(current: Option<&str>, call: &Call) -> Option<Response<Full<Bytes>>> {
+    let matches = match (&call.if_match, &call.if_none_match) {
+        (Some(expected), _) => current == Some(expected.as_str()),
+        (None, Some(any)) if any == "*" => current.is_none(),
+        _ => true,
+    };
+    (!matches).then(|| status(StatusCode::PRECONDITION_FAILED))
+}
+
+fn found(href: &str, properties: &str) -> String {
+    format!(
+        "<d:response><d:href>{}</d:href><d:propstat><d:prop>{properties}</d:prop>\
+         <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
+        escape(href)
+    )
+}
+
+fn multistatus(responses: &str) -> Response<Full<Bytes>> {
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+         <d:multistatus xmlns:d=\"DAV:\" xmlns:card=\"urn:ietf:params:xml:ns:carddav\">\
+         {responses}</d:multistatus>"
+    );
+    xml(StatusCode::MULTI_STATUS, body)
+}
+
+fn invalid_sync_token() -> Response<Full<Bytes>> {
+    xml(
+        StatusCode::FORBIDDEN,
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+         <d:error xmlns:d=\"DAV:\"><d:valid-sync-token/></d:error>"
+            .to_owned(),
+    )
+}
+
+fn xml(code: StatusCode, body: String) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::from(body)));
+    *response.status_mut() = code;
+    response.headers_mut().insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/xml; charset=utf-8"),
+    );
+    response
+}
+
+fn status(code: StatusCode) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::new()));
+    *response.status_mut() = code;
+    response
+}
+
+fn redirect(location: &str) -> Response<Full<Bytes>> {
+    let mut response = status(StatusCode::MOVED_PERMANENTLY);
+    if let Ok(value) = location.parse() {
+        response.headers_mut().insert(http::header::LOCATION, value);
+    }
+    response
+}
+
+fn unauthorized() -> Response<Full<Bytes>> {
+    let mut response = status(StatusCode::UNAUTHORIZED);
+    response.headers_mut().insert(
+        http::header::WWW_AUTHENTICATE,
+        http::HeaderValue::from_static("Basic realm=\"fake\""),
+    );
+    response
+}
+
+fn root_name(body: &str) -> Option<String> {
+    let document = roxmltree::Document::parse(body).ok()?;
+    Some(document.root_element().tag_name().name().to_owned())
+}
+
+/// The local names of the properties a PROPFIND asks for.
+fn requested_properties(body: &str) -> Vec<String> {
+    let Ok(document) = roxmltree::Document::parse(body) else {
+        return Vec::new();
+    };
+    document
+        .descendants()
+        .filter(|node| node.tag_name().name() == "prop")
+        .flat_map(|prop| prop.children().filter(roxmltree::Node::is_element))
+        .map(|property| property.tag_name().name().to_owned())
+        .collect()
+}
+
+/// The texts of every element with this local name.
+fn element_texts(body: &str, name: &str) -> Vec<String> {
+    let Ok(document) = roxmltree::Document::parse(body) else {
+        return Vec::new();
+    };
+    document
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == name)
+        .map(|node| node.text().unwrap_or_default().trim().to_owned())
+        .collect()
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}

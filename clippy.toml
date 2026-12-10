@@ -5,3 +5,5 @@ too-many-arguments-threshold = 5
 # Tests may unwrap and print; production code may not (`unwrap_used`, `print_*`).
 allow-unwrap-in-tests = true
 allow-print-in-tests = true
+# Protocol names written as their RFCs spell them; ".." keeps clippy's defaults.
+doc-valid-idents = ["CardDAV", "CalDAV", "WebDAV", "vCard", "vCards", ".."]

@@ -8,6 +8,7 @@ members = [
     "crates/mime",
     "crates/smtp",
     "crates/pop",
+    "crates/dav",
     "crates/engine",
     "crates/gpg",
     "crates/cli",
@@ -23,6 +24,7 @@ default-members = [
     "crates/mime",
     "crates/smtp",
     "crates/pop",
+    "crates/dav",
     "crates/engine",
     "crates/gpg",
     "crates/cli",
@@ -48,6 +50,7 @@ hermod-smtp = { path = "crates/smtp" }
 hermod-engine = { path = "crates/engine" }
 hermod-gpg = { path = "crates/gpg" }
 hermod-pop = { path = "crates/pop" }
+hermod-dav = { path = "crates/dav" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_with = { version = "3", features = ["base64"] }
@@ -77,6 +80,15 @@ mail-builder = { version = "2", default-features = false }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1-rustls", "rustls-platform-verifier", "aws-lc-rs"] }
 smtp-proto = "0.2"
+# Pre-1.0 APIs that break between minor releases: pinned to exact versions.
+libdav = "=0.12.0"
+http = "1"
+http-body-util = "0.1"
+hyper = "1"
+hyper-util = "0.1"
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "tls12"] }
+tower-service = "0.3"
+roxmltree = "0.21"
 ammonia = "4"
 mime = "0.3"
 proptest = "1"
