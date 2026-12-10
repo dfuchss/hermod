@@ -99,4 +99,50 @@ mod tests {
         }
         assert!(!clean(r#"<blockquote cite="https://x.example/">q</blockquote>"#).contains("cite"));
     }
+
+    #[test]
+    fn nothing_else_can_navigate_submit_or_load() {
+        for hostile in [
+            r#"<form action="https://evil.example/"><input name="p"><button>Go</button></form>"#,
+            r#"<meta http-equiv="refresh" content="0;url=https://evil.example/">"#,
+            r#"<base href="https://evil.example/">"#,
+            r#"<map><area href="https://evil.example/" shape="rect"></map>"#,
+            r#"<svg><a href="https://evil.example/"><text>x</text></a></svg>"#,
+            r#"<svg><a xlink:href="https://evil.example/">x</a></svg>"#,
+            r#"<p style="background:url(https://evil.example/t.gif)">x</p>"#,
+            r#"<div background="https://evil.example/t.gif">x</div>"#,
+            r#"<img src="x" onerror="alert(1)">"#,
+            r#"<iframe src="https://evil.example/"></iframe>"#,
+            r#"<link rel="stylesheet" href="https://evil.example/s.css">"#,
+            r#"<video poster="https://evil.example/p.gif"></video>"#,
+            r#"<a href="https://a.example/" ping="https://evil.example/">x</a>"#,
+            r#"<style>@import url(https://evil.example/s.css)</style>"#,
+        ] {
+            let cleaned = clean(hostile);
+            for marker in [
+                "evil", "<form", "<meta", "<base", "<svg", "style", "onerror",
+            ] {
+                assert!(!cleaned.contains(marker), "{hostile}: {cleaned}");
+            }
+        }
+    }
+
+    #[test]
+    fn hidden_scripts_in_link_targets_are_dropped() {
+        for hostile in [
+            "java&#x09;script:alert(1)",
+            "java\tscript:alert(1)",
+            "&#x20;javascript:alert(1)",
+            "\u{1}javascript:alert(1)",
+            "JaVaScRiPt:alert(1)",
+            "jav&#x0A;ascript:alert(1)",
+            "&#106;avascript:alert(1)",
+            "vbscript:msgbox(1)",
+            " https://example.org/",
+            "ht&#x09;tps://example.org/",
+        ] {
+            let cleaned = clean(&format!(r#"<a href="{hostile}">x</a>"#));
+            assert!(!cleaned.contains("href"), "{hostile}: {cleaned}");
+        }
+    }
 }

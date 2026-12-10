@@ -217,4 +217,23 @@ mod tests {
         let cleaned = crate::sanitize::sanitize_html(&html, inline_images(&message));
         assert_eq!(cleaned.matches("data:").count(), 1000);
     }
+
+    #[test]
+    fn deeply_nested_parts_neither_crash_nor_hide_the_budget() {
+        let depth = 5000;
+        let mut raw = String::from("From: a@example.org\r\n");
+        for level in 0..depth {
+            raw.push_str(&format!(
+                "Content-Type: multipart/related; boundary=b{level}\r\n\r\n--b{level}\r\n"
+            ));
+        }
+        raw.push_str("Content-Type: text/html\r\n\r\n<img src=\"cid:a@x\">\r\n");
+        let shown = crate::display(raw.as_bytes());
+        assert!(
+            shown
+                .sanitized_html
+                .is_none_or(|html| !html.contains("src")),
+            "an image that is not there is not shown"
+        );
+    }
 }
