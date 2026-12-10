@@ -33,6 +33,7 @@ impl<C: Connector> Engine<C> {
 
     /// Adds a DAV account while running, and to the accounts file if the engine has one.
     pub async fn add_dav_account(&self, account: DavAccountConfig) -> Result<(), Error> {
+        let _lifecycle = self.lifecycle.lock().await;
         if self.account(&account.id).is_ok() || self.dav_account(&account.id).is_ok() {
             return Err(Error::DuplicateAccount(account.id.to_string()));
         }
@@ -156,6 +157,9 @@ impl<C: Connector> Engine<C> {
     async fn dav_commands(&self, account: &AccountId) -> Result<mpsc::Sender<DavCommand>, Error> {
         let config = self.dav_account(account)?;
         let mut actors = self.dav_actors.lock().await;
+        if self.is_paused(account) {
+            return Err(Error::ActorStopped(account.to_string()));
+        }
         let actor = actors.entry(account.clone()).or_insert_with(|| {
             dav_actor::spawn(DavContext {
                 account: config,

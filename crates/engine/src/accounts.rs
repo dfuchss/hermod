@@ -85,6 +85,7 @@ impl<C: Connector> Engine<C> {
     /// mail, which may be on no server any more. The protocol cannot change: that would make
     /// the stored mail the wrong kind (local mail synced against an IMAP server, say).
     pub async fn update_account(&self, account: AccountConfig) -> Result<(), Error> {
+        let _lifecycle = self.lifecycle.lock().await;
         let id = account.id.clone();
         let old = self.account(&id)?;
         match (old.pop3().is_some(), account.pop3().is_some()) {
@@ -93,7 +94,23 @@ impl<C: Connector> Engine<C> {
             _ => {}
         }
         let other_server = account.pop3().is_none() && server_user(&old) != server_user(&account);
-        let watched = self.stop_actor(&id).await;
+        let watched = self.pause_actor(&id).await;
+        let result = self.apply_update(account, old, other_server).await;
+        self.resume_actor(&id);
+        // Watched again with the new settings, or with the old ones if they stay.
+        if watched {
+            self.watch(&id).await?;
+        }
+        result
+    }
+
+    /// The part of [`Self::update_account`] that runs while no actor of the account does.
+    async fn apply_update(
+        &self,
+        account: AccountConfig,
+        old: AccountConfig,
+        other_server: bool,
+    ) -> Result<(), Error> {
         self.replace_account(account.clone());
         if let Err(error) = self.save_config().await {
             self.replace_account(old);
@@ -108,20 +125,32 @@ impl<C: Connector> Engine<C> {
                 crate::store_handle::register_account(store, &account)?;
                 Ok::<_, Error>(())
             })
-            .await?;
-        if watched {
-            self.watch(&id).await?;
-        }
-        Ok(())
+            .await
     }
 
     /// Changes the settings of DAV account `account.id` (ids never change), like
     /// [`Self::update_account`]; collections switched off are removed from the store.
     pub async fn update_dav_account(&self, account: DavAccountConfig) -> Result<(), Error> {
+        let _lifecycle = self.lifecycle.lock().await;
         let id = account.id.clone();
         let old = self.dav_account(&id)?;
         let other_server = (&old.url, &old.username) != (&account.url, &account.username);
-        let watched = self.stop_actor(&id).await;
+        let watched = self.pause_actor(&id).await;
+        let result = self.apply_dav_update(account, old, other_server).await;
+        self.resume_actor(&id);
+        if watched {
+            self.watch_dav(&id).await?;
+        }
+        result
+    }
+
+    /// The part of [`Self::update_dav_account`] that runs while no actor of the account does.
+    async fn apply_dav_update(
+        &self,
+        account: DavAccountConfig,
+        old: DavAccountConfig,
+        other_server: bool,
+    ) -> Result<(), Error> {
         let replace = |account: DavAccountConfig| {
             let mut accounts = self
                 .dav_accounts
@@ -144,11 +173,7 @@ impl<C: Connector> Engine<C> {
                 crate::dav::register(store, &account)?;
                 Ok::<_, Error>(())
             })
-            .await?;
-        if watched {
-            self.watch_dav(&id).await?;
-        }
-        Ok(())
+            .await
     }
 
     /// Removes the mail or DAV account `id`: its actor stops, it leaves the accounts file, and
@@ -156,16 +181,33 @@ impl<C: Connector> Engine<C> {
     /// calendars), its blobs and its keyring password are deleted. An error deleting the
     /// password is reported after everything else is done.
     pub async fn remove_account(&self, id: &AccountId) -> Result<(), Error> {
+        let _lifecycle = self.lifecycle.lock().await;
         if self.account(id).is_err() && self.dav_account(id).is_err() {
             return Err(Error::UnknownAccount(id.to_string()));
         }
-        self.stop_actor(id).await;
+        // Paused (before it is forgotten, so no sync slips in between) until its data is gone:
+        // no actor writes to the rows deleted below.
+        let watched = self.pause_actor(id).await;
         let mail = self.forget_account(id);
         let dav = self.forget_dav_account(id);
         if let Err(error) = self.save_config().await {
+            let is_dav = dav.is_some();
             self.restore(mail, dav);
+            self.resume_actor(id);
+            if watched && is_dav {
+                self.watch_dav(id).await?;
+            } else if watched {
+                self.watch(id).await?;
+            }
             return Err(error);
         }
+        let result = self.delete_account_data(id).await;
+        self.resume_actor(id);
+        result
+    }
+
+    /// The part of [`Self::remove_account`] after the accounts file was saved without it.
+    async fn delete_account_data(&self, id: &AccountId) -> Result<(), Error> {
         let removed = id.clone();
         self.store
             .try_run(move |store| {
@@ -193,15 +235,24 @@ impl<C: Connector> Engine<C> {
         }
     }
 
-    /// Stops the (mail or DAV) actor of the account and waits for it; returns whether the
-    /// account was watched (it is not any more).
-    async fn stop_actor(&self, id: &AccountId) -> bool {
-        let actor = self.actors.lock().await.remove(id);
+    /// Stops the (mail or DAV) actor of the account and waits for it, and keeps another from
+    /// starting until [`Self::resume_actor`]; returns whether the account was watched (it is
+    /// not any more).
+    async fn pause_actor(&self, id: &AccountId) -> bool {
+        let actor = {
+            let mut actors = self.actors.lock().await;
+            self.paused_accounts().insert(id.clone());
+            actors.remove(id)
+        };
+        let dav = {
+            let mut actors = self.dav_actors.lock().await;
+            self.paused_accounts().insert(id.clone());
+            actors.remove(id)
+        };
         if let Some(actor) = actor {
             drop(actor.commands);
             let _ = actor.task.await;
         }
-        let dav = self.dav_actors.lock().await.remove(id);
         if let Some(actor) = dav {
             drop(actor.commands);
             let _ = actor.task.await;
@@ -211,9 +262,76 @@ impl<C: Connector> Engine<C> {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(id)
     }
+
+    /// Lets actors of the account start again.
+    fn resume_actor(&self, id: &AccountId) {
+        self.paused_accounts().remove(id);
+    }
+
+    /// Whether the account's actors are paused ([`Self::pause_actor`]).
+    pub(crate) fn is_paused(&self, id: &AccountId) -> bool {
+        self.paused_accounts().contains(id)
+    }
+
+    fn paused_accounts(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<AccountId>> {
+        self.paused.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Whose mail the account's server copy is: the server and the user.
 fn server_user(account: &AccountConfig) -> (&str, &str) {
     (account.host(), account.username())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::config::{AccountConfig, ImapServer, Incoming};
+    use crate::fake::{FakeConnector, FakeServer, PLAIN};
+    use crate::{ConnectionSecurity, Engine, EngineSettings, Error};
+    use hermod_core::AccountId;
+
+    fn account() -> AccountConfig {
+        AccountConfig {
+            id: AccountId::new("work").expect("test setup"),
+            incoming: Incoming::Imap(ImapServer {
+                host: "imap.example.org".to_owned(),
+                port: 993,
+                security: ConnectionSecurity::Tls,
+                username: "me".to_owned(),
+            }),
+            openpgp: crate::OpenPgpSettings::default(),
+            smime: crate::SmimeSettings::default(),
+            authentication: crate::AuthenticationSettings::default(),
+            smtp: None,
+            sender: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn no_actor_starts_for_an_account_while_it_changes() {
+        let directory = tempfile::TempDir::new().expect("test setup");
+        let engine = Engine::open(
+            directory.path(),
+            vec![account()],
+            FakeConnector(FakeServer::new(PLAIN)),
+            EngineSettings::default(),
+        )
+        .expect("test setup");
+        let id = account().id;
+        engine.watch(&id).await.expect("test step");
+
+        // What an update or removal does first: a sync asked for meanwhile starts no actor
+        // that could write while the account's rows change.
+        assert!(engine.pause_actor(&id).await, "it was watched");
+        assert!(engine.actors.lock().await.is_empty());
+        assert!(matches!(
+            engine.sync(&id).await,
+            Err(Error::ActorStopped(_))
+        ));
+        assert!(engine.actors.lock().await.is_empty());
+
+        engine.resume_actor(&id);
+        engine.sync(&id).await.expect("test step");
+        engine.shutdown().await;
+    }
 }

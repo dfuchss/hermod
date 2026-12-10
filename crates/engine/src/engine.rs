@@ -104,6 +104,11 @@ pub struct Engine<C: Connector> {
     pub(crate) config_file: Option<crate::accounts::ConfigFile>,
     /// Accounts (mail and DAV) the caller asked to watch: watched again after an update.
     pub(crate) watched: std::sync::Mutex<std::collections::HashSet<AccountId>>,
+    /// Held while an account is added, updated or removed: one change at a time.
+    pub(crate) lifecycle: Mutex<()>,
+    /// Accounts being updated or removed: no actor starts for them meanwhile (changed under
+    /// the lock of `actors` or `dav_actors`, read under it too).
+    pub(crate) paused: std::sync::Mutex<std::collections::HashSet<AccountId>>,
 }
 
 impl<C: Connector> Engine<C> {
@@ -131,6 +136,8 @@ impl<C: Connector> Engine<C> {
             authenticator: None,
             config_file: None,
             watched: std::sync::Mutex::default(),
+            lifecycle: Mutex::new(()),
+            paused: std::sync::Mutex::default(),
         })
     }
 
@@ -176,6 +183,7 @@ impl<C: Connector> Engine<C> {
 
     /// Adds an account while running, and to the accounts file if the engine has one.
     pub async fn add_account(&self, account: AccountConfig) -> Result<(), Error> {
+        let _lifecycle = self.lifecycle.lock().await;
         if self.account(&account.id).is_ok() || self.dav_account(&account.id).is_ok() {
             return Err(Error::DuplicateAccount(account.id.to_string()));
         }
@@ -803,6 +811,9 @@ impl<C: Connector> Engine<C> {
     async fn actor_commands(&self, account: &AccountId) -> Result<mpsc::Sender<Command>, Error> {
         let account_config = self.account(account)?;
         let mut actors = self.actors.lock().await;
+        if self.is_paused(account) {
+            return Err(Error::ActorStopped(account.to_string()));
+        }
         let actor = actors.entry(account.clone()).or_insert_with(|| {
             actor::spawn(ActorContext {
                 account: account_config,
