@@ -14,7 +14,7 @@ use crate::actor::ActorContext;
 use crate::config::PopServer;
 use crate::connector::{Connector, PopMaildrop};
 use crate::error::Error;
-use crate::operations::{MailboxRole, mailbox_named};
+use crate::operations::{MailboxRole, Operation, mailbox_named};
 use crate::sync::unix_now;
 use hermod_core::{AccountId, Flags, MailboxId, MessageId, Uid};
 use hermod_pop::PopError;
@@ -323,17 +323,35 @@ pub(crate) fn delete_message(store: &mut Store, message: MessageId) -> Result<()
     Ok(())
 }
 
-/// Keeps sent mail in the local Sent mailbox, read.
-pub(crate) fn keep_sent_copy(
+/// Keeps the mail sent from a POP3 account in its local Sent mailbox, read: one copy for each
+/// queued [`Operation::AppendToSent`], which is removed in the same transaction (so a crash
+/// neither loses the copy nor keeps it twice).
+pub(crate) async fn keep_sent_copies<C: Connector>(context: &ActorContext<C>) -> Result<(), Error> {
+    let account = context.account.id.clone();
+    context
+        .store
+        .try_run(move |store| {
+            for queued in store.queued_operations(&account)? {
+                if let Ok(Operation::AppendToSent { mail }) = Operation::parse(&queued) {
+                    keep_sent_copy(store, &account, queued.id, mail.raw.as_bytes())?;
+                }
+            }
+            Ok(())
+        })
+        .await
+}
+
+fn keep_sent_copy(
     store: &mut Store,
     account: &AccountId,
+    operation: i64,
     raw: &[u8],
 ) -> Result<(), Error> {
     let sent = MailboxRole::Sent
         .find(store, account)?
         .ok_or_else(|| Error::NoSentMailbox(account.to_string()))?;
     let message = LocalMessage::new(raw.to_vec(), ["\\Seen"].into_iter().collect(), unix_now());
-    store.insert_local_message(sent.id, &message.as_new_message())?;
+    store.insert_local_message_for_operation(sent.id, &message.as_new_message(), operation)?;
     Ok(())
 }
 

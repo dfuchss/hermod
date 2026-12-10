@@ -119,6 +119,25 @@ impl Store {
         self.durably(|transaction| insert_local_row(transaction, mailbox, message, &hash))
     }
 
+    /// Like [`Store::insert_local_message`], and removes the queued `operation` that asked
+    /// for the message in the same transaction: a crash keeps either both or neither. None,
+    /// and nothing stored, if the operation is gone (done before).
+    pub fn insert_local_message_for_operation(
+        &mut self,
+        mailbox: MailboxId,
+        message: &NewMessage<'_>,
+        operation: i64,
+    ) -> Result<Option<MessageId>, Error> {
+        let hash = self.blobs.write_durable(message.raw)?;
+        self.durably(|transaction| {
+            let removed = transaction.execute("DELETE FROM op_queue WHERE id = ?1", [operation])?;
+            if removed == 0 {
+                return Ok(None);
+            }
+            insert_local_row(transaction, mailbox, message, &hash).map(Some)
+        })
+    }
+
     /// Moves a message to another local mailbox, at once and for good.
     pub fn move_local_message(
         &mut self,
@@ -321,6 +340,26 @@ mod tests {
             .unwrap();
         assert!(second.is_some_and(|second| second != first));
         assert_eq!(store.raw_message(first).unwrap(), b"one");
+    }
+
+    #[test]
+    fn a_copy_for_an_operation_is_kept_once() {
+        let (_directory, mut store, account, inbox, _) = setup();
+        let operation = store
+            .enqueue_operation(&account, "append-to-sent", "{}")
+            .unwrap();
+        let kept = store
+            .insert_local_message_for_operation(inbox, &message(b"sent"), operation)
+            .unwrap();
+        assert!(kept.is_some());
+        assert_eq!(store.count_operations(&account).unwrap(), 0);
+        assert_eq!(
+            store
+                .insert_local_message_for_operation(inbox, &message(b"sent"), operation)
+                .unwrap(),
+            None
+        );
+        assert_eq!(store.list_messages(inbox, 0, 10).unwrap().len(), 1);
     }
 
     #[test]

@@ -23,6 +23,16 @@ use std::collections::BTreeMap;
 /// a message the SMTP server refuses for good is parked as failed mail and reported, never
 /// dropped.
 pub(crate) async fn send_outbox<C: Connector>(context: &ActorContext<C>) -> Result<(), Error> {
+    let result = send_queued_mail(context).await;
+    if context.account.pop3().is_some() {
+        // A POP3 account keeps its Sent mail here; there is no server to append to.
+        crate::pop::keep_sent_copies(context).await?;
+    }
+    result
+}
+
+/// Submits the queued outgoing mail; stops at the first transient failure.
+async fn send_queued_mail<C: Connector>(context: &ActorContext<C>) -> Result<(), Error> {
     let account = context.account.id.clone();
     let outbox: Vec<(i64, OutgoingMail, Option<OriginalMark>)> = context
         .store
@@ -558,19 +568,13 @@ async fn send<C: Connector>(
     original: Option<OriginalMark>,
 ) -> Result<(), Error> {
     context.connector.send_mail(&context.account, mail).await?;
-    let mail = mail.clone();
+    // A POP3 account does the APPEND to its local Sent ([`send_outbox`]).
+    let next = Operation::AppendToSent { mail: mail.clone() };
     let local = context.account.pop3().is_some();
-    let account = context.account.id.clone();
     context
         .store
         .try_run(move |store| {
-            if local {
-                // A POP3 account keeps its Sent mail here; there is no server to append to.
-                crate::pop::keep_sent_copy(store, &account, mail.raw.as_bytes())?;
-                store.remove_operation(id)?;
-            } else {
-                Operation::AppendToSent { mail }.replace(store, id)?;
-            }
+            next.replace(store, id)?;
             original.map_or(Ok(()), |original| original.apply(store, local))
         })
         .await?;

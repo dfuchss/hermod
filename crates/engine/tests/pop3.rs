@@ -560,6 +560,50 @@ async fn sent_mail_is_kept_in_the_local_sent_mailbox() {
 }
 
 #[tokio::test]
+async fn a_crash_after_sending_keeps_the_sent_copy_without_sending_again() {
+    let setup = Setup::new(|_| {});
+    setup.server.set_offline(true);
+    let draft = Draft {
+        to: vec![Mailbox {
+            name: None,
+            email: "alice@example.org".to_owned(),
+        }],
+        subject: "postcard".to_owned(),
+        body_markdown: "hello".to_owned(),
+        ..Draft::default()
+    };
+    setup
+        .engine
+        .send(&account_id(), draft, SendOptions::default())
+        .await
+        .unwrap();
+    // The SMTP server took it, then the process died before the copy was kept in Sent.
+    let index = rusqlite::Connection::open(setup.directory.path().join("index.sqlite")).unwrap();
+    let changed = index
+        .execute(
+            "UPDATE op_queue SET kind = 'append-to-sent',
+                 payload = json_set(payload, '$.kind', 'append-to-sent')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    setup.server.set_offline(false);
+    setup.sync().await;
+    setup.sync().await;
+
+    assert_eq!(setup.server.sent_mail().len(), 0, "not sent again");
+    assert_eq!(subjects(&setup.engine, "Sent").await, ["postcard"]);
+    assert_eq!(
+        setup
+            .engine
+            .pending_operations(&account_id())
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
 async fn watching_polls_on_the_interval() {
     tokio::time::pause();
     let directory = TempDir::new().unwrap();
