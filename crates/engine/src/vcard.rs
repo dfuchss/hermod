@@ -503,25 +503,24 @@ fn set_name(card: &mut VCard, given: &str, family: &str) {
         .entries
         .iter()
         .position(|entry| entry.name == VCardProperty::N);
-    let mut parts = position
-        .map(|index| match card.entries[index].values.as_slice() {
+    let mut parts: Vec<String> = position.map_or_else(Vec::new, |index| {
+        match card.entries[index].values.as_slice() {
             [VCardValue::Component(parts)] => parts.clone(),
             values => values.iter().map(value_text).collect(),
-        })
-        .unwrap_or_default();
+        }
+    });
     parts.resize(5.max(parts.len()), String::new());
     family.trim().clone_into(&mut parts[0]);
     given.trim().clone_into(&mut parts[1]);
     // One value per component, as the parser reads N (a single list value would be written
     // with commas, which separate the values of one component).
     let values: Vec<VCardValue> = parts.into_iter().map(VCardValue::Text).collect();
-    match position {
-        Some(index) => card.entries[index].values = values,
-        None => {
-            let mut entry = VCardEntry::new(VCardProperty::N);
-            entry.values = values;
-            insert(card, entry);
-        }
+    if let Some(index) = position {
+        card.entries[index].values = values;
+    } else {
+        let mut entry = VCardEntry::new(VCardProperty::N);
+        entry.values = values;
+        insert(card, entry);
     }
 }
 
