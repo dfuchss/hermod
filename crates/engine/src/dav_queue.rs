@@ -686,10 +686,10 @@ fn forget_version(store: &Store, change: Change, payload: &Payload) -> Result<()
             if let Some(deleted) = &payload.deleted {
                 match item {
                     Item::Contact(_) => {
-                        store.set_sync_token(AddressBookId(deleted.collection), None)?
+                        store.set_sync_token(AddressBookId(deleted.collection), None)?;
                     }
                     Item::Event(_) => {
-                        store.set_calendar_sync_token(CalendarId(deleted.collection), None)?
+                        store.set_calendar_sync_token(CalendarId(deleted.collection), None)?;
                     }
                 }
             }
