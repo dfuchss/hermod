@@ -391,6 +391,9 @@ select { padding-right: var(--space-2); }
 .search svg { position: absolute; left: 10px; width: 15px; height: 15px; color: var(--text-tertiary); pointer-events: none; }
 .search input { width: 100%; padding-left: 32px; background: var(--surface-sunken); border-color: var(--line); }
 .search input:focus-visible { background: var(--surface-raised); }
+.search input[aria-invalid="true"] { border-color: var(--danger); }
+.search-error { margin: var(--space-1) 0 0; font-size: var(--text-sm); color: var(--danger); }
+.search-error[hidden] { display: none; }
 .search kbd { position: absolute; right: 8px; pointer-events: none; }
 .search input:focus ~ kbd, .search input:not(:placeholder-shown) ~ kbd { display: none; }
 .search-bar {

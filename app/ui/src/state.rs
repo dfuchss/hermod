@@ -287,6 +287,8 @@ pub(crate) struct Ui {
     pub mailbox: RwSignal<Option<OpenMailbox>>,
     /// The search query of the list; empty shows the mailbox.
     pub query: RwSignal<String>,
+    /// Why the query cannot run (too long, too many words), shown at the search box.
+    pub search_error: RwSignal<Option<String>>,
     /// Where a search looks and how it sorts.
     pub search: RwSignal<SearchOptions>,
     /// The message open in the reader: the selected one while exactly one is selected.
@@ -315,6 +317,7 @@ impl Ui {
             mailboxes: RwSignal::new(HashMap::new()),
             mailbox: RwSignal::new(None),
             query: RwSignal::new(String::new()),
+            search_error: RwSignal::new(None),
             search: RwSignal::new(SearchOptions::default()),
             message: RwSignal::new(None),
             triage: StoredValue::new(TriageState {

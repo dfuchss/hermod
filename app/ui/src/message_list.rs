@@ -127,6 +127,7 @@ impl Loading {
         self.generation.set_value(generation);
         self.more.set_value(false);
         let source = self.source.get_untracked();
+        let searching = matches!(source, Some(ListSource::Search(_)));
         // A reload (after a change) lists again as many hits as were shown.
         let shown = ui.list().with_untracked(|list| list.order.len());
         leptos::task::spawn_local(async move {
@@ -148,7 +149,7 @@ impl Loading {
             if self.generation.get_value() != generation {
                 return;
             }
-            let Some(ids) = ui.report(ids) else {
+            let Some(ids) = settle(ui, searching, ids) else {
                 return;
             };
             ui.selection()
@@ -235,6 +236,27 @@ impl Loading {
                     }
                 }
             });
+        }
+    }
+}
+
+/// The ids a load gave. A refused search query is shown at the search box (and lists nothing),
+/// any other failure as a toast.
+fn settle(ui: Ui, searching: bool, ids: Result<Vec<i64>, String>) -> Option<Vec<i64>> {
+    if !searching {
+        ui.search_error.set(None);
+        return ui.report(ids);
+    }
+    match ids {
+        Ok(ids) => {
+            ui.search_error.set(None);
+            Some(ids)
+        }
+        Err(error) => {
+            ui.search_error
+                .set(Some(crate::errors::search_message(&error)));
+            ui.list().update(|list| list.order.clear());
+            None
         }
     }
 }

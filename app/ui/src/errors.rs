@@ -44,6 +44,21 @@ const PASSWORD_HINTS: [&str; 4] = [
     "login failed",
 ];
 
+/// The reason a search failed, for the line under the search box.
+pub(crate) fn search_message(raw: &str) -> String {
+    let raw = raw.trim();
+    let reason = raw.strip_prefix("invalid search: ").unwrap_or(raw);
+    let mut chars = reason.chars();
+    chars.next().map_or_else(String::new, |first| {
+        let text = first.to_uppercase().chain(chars).collect::<String>();
+        if text.ends_with('.') {
+            text
+        } else {
+            format!("{text}.")
+        }
+    })
+}
+
 /// The readable form of an error message.
 pub(crate) fn readable(raw: &str) -> Readable {
     let raw = raw.trim();
@@ -156,6 +171,15 @@ pub(crate) fn sentence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_errors_read_as_a_sentence_without_their_prefix() {
+        assert_eq!(
+            search_message("invalid search: the search is too long (600 characters; at most 500)"),
+            "The search is too long (600 characters; at most 500)."
+        );
+        assert_eq!(search_message(""), "");
+    }
 
     #[test]
     fn known_errors_become_sentences_with_a_kind() {

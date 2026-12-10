@@ -542,3 +542,21 @@ fn best_matches_come_as_one_page() {
         .expect("further");
     assert_eq!(further.messages, []);
 }
+
+#[test]
+fn oversized_searches_fail_with_an_error_instead_of_running() {
+    let fixture = fixture();
+    let long = SearchCriteria {
+        subject: vec!["x".repeat(600)],
+        ..SearchCriteria::default()
+    };
+    let error = fixture.store.search_messages(&long, None, 10).unwrap_err();
+    assert!(error.to_string().contains("too long"), "{error}");
+    let many = SearchCriteria {
+        terms: (0..40).map(|number| format!("w{number}")).collect(),
+        ..SearchCriteria::default()
+    };
+    let error = fixture.store.search_messages(&many, None, 10).unwrap_err();
+    assert!(error.to_string().contains("too many words"), "{error}");
+    assert!(fixture.store.search(&"a ".repeat(40), 10).is_err());
+}

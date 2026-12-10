@@ -78,6 +78,9 @@ pub enum Error {
          delete that directory (the mail is fetched again) and start Hermod again"
     )]
     SchemaMismatch(PathBuf),
+    /// A search the store refuses to run, and why (too long, too many terms).
+    #[error("invalid search: {0}")]
+    InvalidSearch(String),
     #[error("invalid blob hash {0:?}")]
     InvalidBlobHash(String),
     /// The blob is gone or damaged (it is not synced to disk); fetch the message again.

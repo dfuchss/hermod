@@ -41,6 +41,8 @@ pub(crate) fn SearchBox() -> impl IntoView {
                 placeholder="Search mail"
                 aria-label="Search mail"
                 title=SYNTAX
+                aria-invalid=move || ui.search_error.with(Option::is_some).to_string()
+                aria-describedby="search-error"
                 bind:value=typed
                 // Clearing the box (also with its × button) goes back to the mailbox.
                 on:input=move |event| {
@@ -63,6 +65,9 @@ pub(crate) fn SearchBox() -> impl IntoView {
             />
             <kbd aria-hidden="true">"/"</kbd>
         </form>
+        <p id="search-error" class="search-error" role="alert" hidden=move || ui.search_error.with(Option::is_none)>
+            {move || ui.search_error.get()}
+        </p>
         <SearchBar />
     }
 }

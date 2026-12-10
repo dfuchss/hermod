@@ -15,6 +15,11 @@ use crate::{Error, MessageSummary, SUMMARY_COLUMNS, Store, summary_from_row};
 use hermod_core::{AccountId, MailboxId, MessageId};
 use rusqlite::types::Value;
 
+/// The most characters of search text (all words and filter values together) a search takes.
+const MAX_SEARCH_CHARS: usize = 500;
+/// The most words of search text a search takes; every one is a term FTS5 must intersect.
+const MAX_SEARCH_TERMS: usize = 32;
+
 /// Where a search looks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum SearchScope {
@@ -89,6 +94,26 @@ pub struct SearchHits {
     pub messages: Vec<MessageSummary>,
     /// Where the next page starts; None if this is the last one.
     pub next: Option<SearchCursor>,
+}
+
+/// Refuses text that is too long or has too many words, before it reaches FTS5.
+fn check_size<'a>(texts: impl IntoIterator<Item = &'a str>) -> Result<(), Error> {
+    let (mut chars, mut words) = (0_usize, 0_usize);
+    for text in texts {
+        chars = chars.saturating_add(text.chars().count());
+        words = words.saturating_add(text.split_whitespace().count());
+    }
+    if chars > MAX_SEARCH_CHARS {
+        return Err(Error::InvalidSearch(format!(
+            "the search is too long ({chars} characters; at most {MAX_SEARCH_CHARS})"
+        )));
+    }
+    if words > MAX_SEARCH_TERMS {
+        return Err(Error::InvalidSearch(format!(
+            "the search has too many words ({words}; at most {MAX_SEARCH_TERMS})"
+        )));
+    }
+    Ok(())
 }
 
 /// Turns free user input into a safe FTS5 query: every word becomes a quoted prefix phrase
@@ -179,6 +204,7 @@ impl Store {
     /// best matches first. Every word of `query` must match (as a prefix); FTS5 syntax in it is
     /// taken literally.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<MessageId>, Error> {
+        check_size([query])?;
         let Some(fts_query) = fts_query(query) else {
             return Ok(Vec::new());
         };
@@ -203,6 +229,17 @@ impl Store {
         cursor: Option<&SearchCursor>,
         limit: usize,
     ) -> Result<SearchHits, Error> {
+        check_size(
+            [
+                &criteria.terms,
+                &criteria.from,
+                &criteria.to,
+                &criteria.subject,
+            ]
+            .into_iter()
+            .flatten()
+            .map(String::as_str),
+        )?;
         let text = match_expression(criteria);
         let filtered = criteria.has_attachment
             || criteria.unread
@@ -321,6 +358,21 @@ fn cut_page<Key: Copy>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_searches_are_refused_with_a_clear_error() {
+        let words = |count: usize| SearchCriteria {
+            terms: vec!["a ".repeat(count)],
+            ..SearchCriteria::default()
+        };
+        assert!(check_size(words(MAX_SEARCH_TERMS).terms.iter().map(String::as_str)).is_ok());
+        let too_many = words(MAX_SEARCH_TERMS + 1);
+        let error = check_size(too_many.terms.iter().map(String::as_str)).unwrap_err();
+        assert!(error.to_string().contains("too many words"), "{error}");
+        let long = "x".repeat(MAX_SEARCH_CHARS + 1);
+        let error = check_size([long.as_str()]).unwrap_err();
+        assert!(error.to_string().contains("too long"), "{error}");
+    }
 
     #[test]
     fn words_become_quoted_prefix_phrases() {
