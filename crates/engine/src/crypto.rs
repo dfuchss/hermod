@@ -181,7 +181,8 @@ impl<C: Connector> Engine<C> {
     }
 
     /// Looks up keys for `address` on the network (WKD, then the keyserver) without importing
-    /// them; [`Self::import_recipient_key`] imports one the user confirmed.
+    /// them; [`Self::import_recipient_key`] imports one the user confirmed. Only keys usable
+    /// for the address are offered.
     pub async fn locate_recipient_key(&self, address: &str) -> Result<Vec<FoundKey>, Error> {
         let found = self.backend()?.locate_external(address).await?;
         let mut located = self
@@ -190,24 +191,13 @@ impl<C: Connector> Engine<C> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(found
             .into_iter()
-            .map(|external| {
-                located.insert(external.key.fingerprint.clone(), external.armored);
-                FoundKey {
-                    user_ids: external
-                        .key
-                        .user_ids_for(address)
-                        .map(|user_id| user_id.text.clone())
-                        .collect(),
-                    fingerprint: external.key.fingerprint,
-                    created: external.key.created,
-                    expires: external.key.expires,
-                }
-            })
+            .filter_map(|external| located.remember(address, external))
             .collect())
     }
 
-    /// Imports a key [`Self::locate_recipient_key`] found (only those, never key material from
-    /// elsewhere) and pins it for `address`: the user has just confirmed it.
+    /// Imports a key [`Self::locate_recipient_key`] found for this very address (only those,
+    /// never key material from elsewhere or a key found for someone else) and pins it for
+    /// `address`: the user has just confirmed it.
     pub async fn import_recipient_key(
         &self,
         address: &str,
@@ -217,7 +207,7 @@ impl<C: Connector> Engine<C> {
             .located_keys
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(fingerprint)
+            .take(address, fingerprint)
             .ok_or_else(|| Error::UnknownFoundKey(address.to_owned()))?;
         self.backend()?.import(&armored).await?;
         self.pin_recipient_key(address, fingerprint).await

@@ -72,8 +72,8 @@ pub struct Engine<C: Connector> {
     actors: Mutex<HashMap<AccountId, ActorHandle>>,
     /// gpg for signing, encryption and their checks; `None` if it is not installed.
     pub(crate) crypto: Option<GpgBackend>,
-    /// Keys found on the network for the user to confirm, by fingerprint (armored).
-    pub(crate) located_keys: std::sync::Mutex<HashMap<String, Vec<u8>>>,
+    /// Keys found on the network for the user to confirm.
+    pub(crate) located_keys: std::sync::Mutex<crate::located::LocatedKeys>,
 }
 
 impl<C: Connector> Engine<C> {
@@ -93,7 +93,7 @@ impl<C: Connector> Engine<C> {
             settings,
             actors: Mutex::new(HashMap::new()),
             crypto: None,
-            located_keys: std::sync::Mutex::new(HashMap::new()),
+            located_keys: std::sync::Mutex::default(),
         })
     }
 

@@ -414,6 +414,26 @@ async fn a_second_from_mailbox_before_the_signer_is_not_green() {
     setup.engine.shutdown().await;
 }
 
+/// The import command takes no key material: a fingerprint the engine did not itself find for
+/// that address on the network is refused (a compromised UI cannot bring keys in).
+#[tokio::test]
+async fn only_a_key_located_for_the_address_can_be_imported() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let dave = setup.home.import_foreign_key("Dave <dave@example.org>");
+    for address in [BOB, "dave@example.org"] {
+        let refused = setup.engine.import_recipient_key(address, &dave).await;
+        assert!(
+            matches!(refused, Err(Error::UnknownFoundKey(_))),
+            "{refused:?}"
+        );
+    }
+    let keys = setup.engine.recipient_keys(&[BOB.to_owned()]).await;
+    assert_eq!(keys.expect("keys")[0].state, RecipientKeyState::Missing);
+    setup.engine.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_changed_recipient_key_blocks_sending_until_confirmed() {
     let Some(setup) = Setup::new().await else {
