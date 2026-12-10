@@ -101,6 +101,7 @@ impl Setup {
             username: "ada".to_owned(),
             contacts: false,
             calendars: true,
+            insecure_plain_loopback: false,
         };
         let engine = Engine::open(
             directory.path(),
@@ -382,6 +383,7 @@ fn open_with(
         username: "ada".to_owned(),
         contacts,
         calendars,
+        insecure_plain_loopback: false,
     }])
     .expect("DAV accounts")
 }

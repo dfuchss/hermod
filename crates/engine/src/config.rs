@@ -21,6 +21,12 @@ pub enum ConnectionSecurity {
     Tls,
     /// STARTTLS on a plain connection (IMAP port 143, SMTP 587).
     StartTls,
+    /// No TLS at all (`security = "insecure-plain-loopback"`), only to a host whose every
+    /// address is a loopback address; any other host is refused before a byte is sent. For
+    /// local test servers (`scripts/dev-servers.sh`): only the accounts file sets it, never the
+    /// app, and the app marks such accounts as insecure local test connections.
+    #[serde(rename = "insecure-plain-loopback")]
+    InsecurePlainLoopback,
 }
 
 /// The IMAP server of an account.
@@ -40,6 +46,7 @@ impl ImapServer {
             security: match self.security {
                 ConnectionSecurity::Tls => Security::ImplicitTls,
                 ConnectionSecurity::StartTls => Security::StartTls,
+                ConnectionSecurity::InsecurePlainLoopback => Security::InsecurePlainLoopback,
             },
         }
     }
@@ -75,6 +82,9 @@ impl PopServer {
         match self.security {
             ConnectionSecurity::Tls => hermod_pop::Security::Tls,
             ConnectionSecurity::StartTls => hermod_pop::Security::StartTls,
+            ConnectionSecurity::InsecurePlainLoopback => {
+                hermod_pop::Security::InsecurePlainLoopback
+            }
         }
     }
 }
@@ -108,6 +118,9 @@ impl SmtpServer {
             security: match self.security {
                 ConnectionSecurity::Tls => hermod_smtp::Security::ImplicitTls,
                 ConnectionSecurity::StartTls => hermod_smtp::Security::StartTls,
+                ConnectionSecurity::InsecurePlainLoopback => {
+                    hermod_smtp::Security::InsecurePlainLoopback
+                }
             },
         }
     }
@@ -275,6 +288,18 @@ impl AccountConfig {
             Incoming::Pop3(server) => &server.host,
         }
     }
+
+    /// Whether a server of the account is reached without TLS (an insecure local test
+    /// connection, [`ConnectionSecurity::InsecurePlainLoopback`]).
+    pub fn insecure_local_test(&self) -> bool {
+        let incoming = match &self.incoming {
+            Incoming::Imap(server) => server.security,
+            Incoming::Pop3(server) => server.security,
+        };
+        std::iter::once(incoming)
+            .chain(self.smtp.as_ref().map(|smtp| smtp.security))
+            .any(|security| security == ConnectionSecurity::InsecurePlainLoopback)
+    }
 }
 
 /// A DAV account (`[[dav]]`, e.g. Nextcloud): its address books (`CardDAV`) are synced for
@@ -295,6 +320,11 @@ pub struct DavAccountConfig {
     /// Sync the calendars.
     #[serde(default = "enabled")]
     pub calendars: bool,
+    /// Also plain `http://` to this computer (`localhost`, `127.0.0.1`, `::1`): for local
+    /// test servers (`scripts/dev-servers.sh`). Only the accounts file sets it, never the app,
+    /// and the app marks such accounts as insecure local test connections.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub insecure_plain_loopback: bool,
 }
 
 fn enabled() -> bool {
@@ -636,6 +666,7 @@ mod tests {
             username: "ada".to_owned(),
             contacts: true,
             calendars: false,
+            insecure_plain_loopback: false,
         };
         config.add_dav_account(cloud.clone()).unwrap();
         config.save(&path).unwrap();
@@ -661,6 +692,38 @@ mod tests {
         .unwrap();
         assert!(config.dav[0].contacts);
         assert!(config.dav[0].calendars);
+    }
+
+    #[test]
+    fn plain_connections_need_the_explicit_key() {
+        let config: Config = toml::from_str(
+            "[[account]]\nid = \"local\"\n[account.imap]\nhost = \"127.0.0.1\"\nport = 10143\n\
+             security = \"insecure-plain-loopback\"\nusername = \"me\"\n\
+             [[dav]]\nid = \"cloud\"\nurl = \"http://127.0.0.1:10080\"\nusername = \"ada\"\n\
+             insecure_plain_loopback = true\n",
+        )
+        .unwrap();
+        let local = &config.accounts[0];
+        assert!(local.insecure_local_test());
+        let Incoming::Imap(imap) = &local.incoming else {
+            panic!("an IMAP account");
+        };
+        assert_eq!(imap.address().security, Security::InsecurePlainLoopback);
+        assert!(config.dav[0].insecure_plain_loopback);
+        assert!(!account("work").insecure_local_test());
+        // The key is written back as read, and never appears unless set.
+        let text = toml::to_string(&config).unwrap();
+        assert!(text.contains("\"insecure-plain-loopback\""), "{text}");
+        let mut secure = Config::default();
+        secure.add_account(account("work")).unwrap();
+        assert!(!toml::to_string(&secure).unwrap().contains("insecure"));
+        assert!(
+            toml::from_str::<Config>(
+                "[[account]]\nid = \"x\"\n[account.imap]\n\
+             host = \"h\"\nport = 1\nsecurity = \"plain\"\nusername = \"u\"\n"
+            )
+            .is_err()
+        );
     }
 
     #[test]

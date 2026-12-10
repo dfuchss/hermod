@@ -167,6 +167,7 @@ mod tests {
             sender: sender.map(str::to_owned),
             sender_name: None,
             pop3: false,
+            insecure_local_test: false,
         }
     }
 

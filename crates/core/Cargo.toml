@@ -17,10 +17,12 @@ test-roots = ["dep:rustls-platform-verifier", "dep:tokio-rustls"]
 rustls-platform-verifier = { workspace = true, optional = true }
 serde.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["net"] }
 tokio-rustls = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

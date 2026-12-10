@@ -3,6 +3,7 @@
 pub mod calendar;
 pub mod collections;
 pub mod contacts;
+pub mod loopback;
 mod mail;
 #[cfg(feature = "test-roots")]
 pub mod test_roots;

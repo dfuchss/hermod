@@ -15,6 +15,9 @@ pub enum PopError {
     Tls(String),
     #[error("invalid server name {0:?}")]
     InvalidServerName(String),
+    /// A plain connection without TLS to a host that is not this computer.
+    #[error(transparent)]
+    NotLoopback(#[from] hermod_core::loopback::LoopbackError),
     /// `-ERR` to USER or PASS, or any `-ERR [AUTH]` (RFC 3206).
     #[error("the server refused the login: {0}")]
     AuthenticationFailed(String),

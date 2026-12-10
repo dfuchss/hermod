@@ -3,7 +3,8 @@
 //! [`send`] hands the message bytes to `lettre`'s `send_raw` unchanged (a signed message must
 //! not be re-encoded); `lettre` only dot-stuffs them on the wire, which the server undoes. TLS is
 //! rustls with the operating system's certificate verifier (`rustls-platform-verifier`), like
-//! `hermod-imap`; there is no unencrypted mode. Credentials come from the caller.
+//! `hermod-imap`; the only unencrypted mode is [`Security::InsecurePlainLoopback`], to this
+//! computer only. Credentials come from the caller.
 
 use lettre::address::{Address, AddressError, Envelope};
 use lettre::transport::smtp::authentication::{Credentials, Mechanism};
@@ -21,6 +22,9 @@ pub enum Security {
     StartTls,
     /// TLS from the first byte (usually port 465).
     ImplicitTls,
+    /// No TLS at all, and only if the host resolves to loopback addresses only (see
+    /// `hermod_core::loopback`): for local test servers, set explicitly per account.
+    InsecurePlainLoopback,
 }
 
 /// An SMTP submission server.
@@ -56,6 +60,11 @@ pub enum SmtpError {
     },
     #[error("the message has no recipients")]
     NoRecipients,
+    /// A plain connection without TLS to a host that is not this computer.
+    #[error(transparent)]
+    NotLoopback(#[from] hermod_core::loopback::LoopbackError),
+    #[error("{0} has no address to connect to")]
+    Unreachable(String),
     #[error("SMTP: {0}")]
     Smtp(#[from] lettre::transport::smtp::Error),
 }
@@ -66,7 +75,8 @@ impl SmtpError {
     /// credentials are not permanent: the mail can go once the user typed the right password.
     pub fn is_permanent(&self) -> bool {
         match self {
-            Self::InvalidAddress { .. } | Self::NoRecipients => true,
+            Self::InvalidAddress { .. } | Self::NoRecipients | Self::NotLoopback(_) => true,
+            Self::Unreachable(_) => false,
             Self::Smtp(error) => {
                 (error.is_permanent() && !self.refused_credentials()) || self.tls_failed()
             }
@@ -94,6 +104,20 @@ impl SmtpError {
                 .any(is_rustls)
     }
 
+    /// Whether nobody listened at the address (nothing was sent).
+    fn connection_refused(&self) -> bool {
+        let Self::Smtp(error) = self else {
+            return false;
+        };
+        std::iter::successors(std::error::Error::source(error), |source| source.source()).any(
+            |source| {
+                source
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused)
+            },
+        )
+    }
+
     /// Whether the server refused the login (535, RFC 4954).
     pub fn refused_credentials(&self) -> bool {
         matches!(self, Self::Smtp(error)
@@ -110,8 +134,32 @@ pub async fn send(
     raw_message: &[u8],
 ) -> Result<(), SmtpError> {
     let envelope = envelope(envelope_from, recipients)?;
-    let transport = transport(server, credentials)?;
+    if server.security == Security::InsecurePlainLoopback {
+        return send_plain_loopback(server, credentials, &envelope, raw_message).await;
+    }
+    let transport = transport(server, &server.host, credentials)?;
     deliver(&transport, &envelope, raw_message).await
+}
+
+/// Sends without TLS once every address of the host is known to be a loopback address:
+/// `lettre` gets the checked addresses as IP literals, one after the other while they refuse
+/// the connection, so it never resolves the name again (which could then point elsewhere).
+async fn send_plain_loopback(
+    server: &SmtpServer,
+    credentials: &SmtpCredentials,
+    envelope: &Envelope,
+    raw_message: &[u8],
+) -> Result<(), SmtpError> {
+    let addresses = hermod_core::loopback::resolve_loopback(&server.host, server.port).await?;
+    let mut outcome = Err(SmtpError::Unreachable(server.host.clone()));
+    for address in addresses {
+        let transport = transport(server, &address.ip().to_string(), credentials)?;
+        outcome = deliver(&transport, envelope, raw_message).await;
+        if !outcome.as_ref().is_err_and(SmtpError::connection_refused) {
+            break;
+        }
+    }
+    outcome
 }
 
 /// The SMTP envelope: `MAIL FROM` and one `RCPT TO` per recipient.
@@ -136,17 +184,20 @@ fn parse_address(address: &str) -> Result<Address, SmtpError> {
         })
 }
 
+/// The transport to `host` (the server's name, or with
+/// [`Security::InsecurePlainLoopback`] one of its checked addresses).
 fn transport(
     server: &SmtpServer,
+    host: &str,
     credentials: &SmtpCredentials,
 ) -> Result<AsyncSmtpTransport<Tokio1Executor>, SmtpError> {
-    let parameters = tls_parameters(&server.host)?;
     let tls = match server.security {
-        Security::StartTls => Tls::Required(parameters),
-        Security::ImplicitTls => Tls::Wrapper(parameters),
+        Security::StartTls => Tls::Required(tls_parameters(&server.host)?),
+        Security::ImplicitTls => Tls::Wrapper(tls_parameters(&server.host)?),
+        Security::InsecurePlainLoopback => Tls::None,
     };
     Ok(
-        AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(server.host.as_str())
+        AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host)
             .port(server.port)
             .tls(tls)
             .credentials(Credentials::new(

@@ -5,7 +5,7 @@ use crate::api;
 use crate::state::{Connection, NoticeKind, Ui};
 use crate::status::{self, AccountStatus};
 use crate::tree::{TreeEntry, mailbox_tree};
-use hermod_protocol::{AccountSummary, ConnectionState, MailboxSummary};
+use hermod_protocol::{AccountSummary, ConnectionState, DavAccountSummary, MailboxSummary};
 use icondata::Icon as IconData;
 use leptos::prelude::*;
 use leptos_icons::Icon;
@@ -54,6 +54,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
                 <Icon icon=icondata::LuSquarePen />
                 "New message"
             </button>
+            <InsecureNotice />
             <div class="mailbox-nav">
                 <CalendarEntry />
                 <For
@@ -64,6 +65,49 @@ pub(crate) fn Sidebar() -> impl IntoView {
             </div>
             <SidebarFooter />
         </nav>
+    }
+}
+
+/// What an insecure local test connection is.
+const INSECURE_HINT: &str = "Insecure local test connection: the accounts file lets this \
+    account reach its servers without TLS, on this computer only (local test servers).";
+
+/// A warning above the accounts while any account (mail or DAV) is an insecure local test
+/// connection; there is no way to set one up in the app.
+#[component]
+fn InsecureNotice() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let dav = LocalResource::new(|| {
+        crate::tauri::call::<Vec<DavAccountSummary>>("list_dav_accounts", ())
+    });
+    let names = move || {
+        let mut names: Vec<String> = ui.accounts.with(|accounts| {
+            accounts
+                .iter()
+                .filter(|account| account.insecure_local_test)
+                .map(|account| account.id.clone())
+                .collect()
+        });
+        if let Some(Ok(accounts)) = dav.get() {
+            names.extend(
+                accounts
+                    .into_iter()
+                    .filter(|account| account.insecure_local_test)
+                    .map(|account| account.id),
+            );
+        }
+        names
+    };
+    move || {
+        let names = names();
+        (!names.is_empty()).then(|| {
+            view! {
+                <div class="insecure-notice" role="status" title=INSECURE_HINT>
+                    <Icon icon=icondata::LuShieldOff />
+                    <span>"Insecure local test connection: " {names.join(", ")}</span>
+                </div>
+            }
+        })
     }
 }
 
@@ -122,6 +166,7 @@ fn Account(account: AccountSummary) -> impl IntoView {
             .with(|backend| backend.pending.get(&pending_id).copied().unwrap_or(0))
     });
     let pop3 = account.pop3;
+    let insecure = account.insecure_local_test;
     let tooltip = if pop3 {
         format!(
             "{}@{} (POP3: mail is downloaded; its folders are on this computer only)",
@@ -156,6 +201,9 @@ fn Account(account: AccountSummary) -> impl IntoView {
                 </Show>
                 <Show when=move || pop3>
                     <span class="account-tag">"POP3"</span>
+                </Show>
+                <Show when=move || insecure>
+                    <span class="account-tag insecure" title=INSECURE_HINT>"NO TLS"</span>
                 </Show>
                 // Collapsed, the account still shows its unread mail.
                 <Show when=show_unread>

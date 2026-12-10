@@ -18,6 +18,10 @@ pub struct DavAccountSummary {
     pub address_books: Vec<AddressBookSummary>,
     /// The synced calendars; empty before the first sync.
     pub calendars: Vec<CalendarSummary>,
+    /// Plain HTTP to this computer is allowed (set in the accounts file for local test
+    /// servers): the UI marks the account as an insecure local test connection.
+    #[serde(default)]
+    pub insecure_local_test: bool,
 }
 
 /// The add-DAV-account form of the UI. `Debug` leaves the password out.

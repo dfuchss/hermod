@@ -1022,6 +1022,7 @@ mod tests {
             sender: Some("robin@example.org".to_owned()),
             sender_name: Some("Robin Hale".to_owned()),
             pop3: false,
+            insecure_local_test: false,
         };
         assert_eq!(
             identity(&account).as_deref(),

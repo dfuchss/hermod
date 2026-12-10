@@ -140,6 +140,7 @@ impl Error {
                 error,
                 hermod_imap::ImapError::CommandFailed { .. }
                     | hermod_imap::ImapError::Tls(_)
+                    | hermod_imap::ImapError::NotLoopback(_)
                     | hermod_imap::ImapError::InvalidFlag(_)
                     | hermod_imap::ImapError::InvalidMailboxName
             ),

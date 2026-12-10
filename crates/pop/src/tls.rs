@@ -6,7 +6,7 @@ use crate::session::Transport;
 use socket2::{SockRef, TcpKeepalive};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, ToSocketAddrs};
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
@@ -18,9 +18,10 @@ use tokio_rustls::rustls::pki_types::ServerName;
 const KEEPALIVE_TIME: Duration = Duration::from_mins(1);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 
-/// Opens a TCP connection to `host:port` with TCP keepalive on, failing after `limit`.
-pub(crate) async fn connect_tcp(host: &str, port: u16, limit: Duration) -> Result<TcpStream> {
-    let tcp = timeout(limit, TcpStream::connect((host, port)))
+/// Opens a TCP connection to `address` (e.g. `(host, port)`) with TCP keepalive on, failing
+/// after `limit`.
+pub(crate) async fn connect_tcp(address: impl ToSocketAddrs, limit: Duration) -> Result<TcpStream> {
+    let tcp = timeout(limit, TcpStream::connect(address))
         .await
         .map_err(|_| PopError::Timeout(limit))??;
     let keepalive = TcpKeepalive::new()

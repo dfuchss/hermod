@@ -91,6 +91,7 @@ impl<C: Connector> Engine<C> {
                 sync_calendars: account.calendars,
                 address_books: books.into_iter().map(address_book_summary).collect(),
                 calendars: calendars.into_iter().map(calendar_summary).collect(),
+                insecure_local_test: account.insecure_plain_loopback,
             });
         }
         Ok(summaries)

@@ -10,6 +10,9 @@ pub enum ImapError {
     Tls(String),
     #[error("invalid server name {0:?}")]
     InvalidServerName(String),
+    /// A plain connection without TLS to a host that is not this computer. Not transient.
+    #[error(transparent)]
+    NotLoopback(#[from] hermod_core::loopback::LoopbackError),
     #[error("the server offers no usable login method (LOGINDISABLED without AUTH=PLAIN)")]
     NoUsableAuthMethod,
     /// The server refused the credentials (a NO without a code saying it was not about them).

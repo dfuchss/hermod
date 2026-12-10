@@ -57,13 +57,16 @@ impl Pace {
 pub(crate) trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Transport for T {}
 
-/// How to secure the connection. There is deliberately no plaintext option.
+/// How to secure the connection. Plain text is offered only to this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Security {
     /// TLS from the first byte (port 995).
     Tls,
     /// Plain connection upgraded with `STLS` before logging in (port 110).
     StartTls,
+    /// No TLS at all, and only if the host resolves to loopback addresses only (see
+    /// `hermod_core::loopback`): for local test servers, set explicitly per account.
+    InsecurePlainLoopback,
 }
 
 /// User name and password. The password is redacted in `Debug` output.
@@ -137,15 +140,23 @@ impl PopSession {
         security: Security,
         inactivity: Duration,
     ) -> Result<Self> {
-        let tcp = connect_tcp(host, port, inactivity).await?;
         match security {
             Security::Tls => {
+                let tcp = connect_tcp((host, port), inactivity).await?;
                 let tls = upgrade_to_tls(tcp, host, inactivity).await?;
                 let mut session = Self::new(tls, inactivity).await?;
                 session.secured = true;
                 Ok(session)
             }
-            Security::StartTls => Self::new(tcp, inactivity).await?.start_tls(host).await,
+            Security::StartTls => {
+                let tcp = connect_tcp((host, port), inactivity).await?;
+                Self::new(tcp, inactivity).await?.start_tls(host).await
+            }
+            Security::InsecurePlainLoopback => {
+                let addresses = hermod_core::loopback::resolve_loopback(host, port).await?;
+                let tcp = connect_tcp(addresses.as_slice(), inactivity).await?;
+                Self::new(tcp, inactivity).await
+            }
         }
     }
 

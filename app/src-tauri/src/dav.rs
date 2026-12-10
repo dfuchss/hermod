@@ -90,6 +90,7 @@ fn dav_config(new: &NewDavAccount) -> CommandResult<DavAccountConfig> {
         username: username.to_owned(),
         contacts: new.contacts,
         calendars: new.calendars,
+        insecure_plain_loopback: false,
     })
 }
 

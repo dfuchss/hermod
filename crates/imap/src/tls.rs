@@ -4,7 +4,7 @@ use crate::error::{ImapError, Result};
 use socket2::{SockRef, TcpKeepalive};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, ToSocketAddrs};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::ClientConfig;
@@ -15,9 +15,9 @@ use tokio_rustls::rustls::pki_types::ServerName;
 const KEEPALIVE_TIME: Duration = Duration::from_mins(1);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 
-/// Opens a TCP connection to `host:port` with TCP keepalive on.
-pub(crate) async fn connect_tcp(host: &str, port: u16) -> Result<TcpStream> {
-    let tcp = TcpStream::connect((host, port)).await?;
+/// Opens a TCP connection to `address` (e.g. `(host, port)`) with TCP keepalive on.
+pub(crate) async fn connect_tcp(address: impl ToSocketAddrs) -> Result<TcpStream> {
+    let tcp = TcpStream::connect(address).await?;
     let keepalive = TcpKeepalive::new()
         .with_time(KEEPALIVE_TIME)
         .with_interval(KEEPALIVE_INTERVAL);
@@ -91,7 +91,7 @@ mod tests {
             let _ = stream.flush().await;
             tokio::time::sleep(Duration::from_secs(1)).await;
         });
-        let tcp = connect_tcp("127.0.0.1", port).await.unwrap();
+        let tcp = connect_tcp(("127.0.0.1", port)).await.unwrap();
 
         let error = upgrade_to_tls(tcp, "localhost").await.unwrap_err();
 

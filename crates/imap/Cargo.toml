@@ -27,6 +27,7 @@ socket2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "io-util", "time"] }
 tokio-rustls.workspace = true
+tokio-util.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

@@ -10,10 +10,10 @@ description.workspace = true
 
 [features]
 # Test only: trust the extra roots of `hermod_core::test_roots` (see there).
-test-roots = ["dep:hermod-core", "hermod-core/test-roots"]
+test-roots = ["hermod-core/test-roots"]
 
 [dependencies]
-hermod-core = { workspace = true, optional = true }
+hermod-core.workspace = true
 rustls-platform-verifier.workspace = true
 socket2.workspace = true
 thiserror.workspace = true

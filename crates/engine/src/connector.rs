@@ -287,6 +287,15 @@ pub(crate) fn judge_pop_login<Session>(
     }
 }
 
+/// HTTPS only, unless the accounts file explicitly allows plain HTTP to this computer.
+fn dav_transport(account: &DavAccountConfig) -> Transport {
+    if account.insecure_plain_loopback {
+        Transport::PlainLoopback
+    } else {
+        Transport::Tls
+    }
+}
+
 impl Connector for TlsConnector {
     type Session = TlsImapSession;
     type Pop = PopSession;
@@ -294,14 +303,14 @@ impl Connector for TlsConnector {
     type Calendars = CheckedLogin<CalDavBackend>;
 
     async fn connect_contacts(&self, account: &DavAccountConfig) -> Result<Self::Contacts, Error> {
-        checked_dav_backend(&self.passwords, account, Transport::Tls).await
+        checked_dav_backend(&self.passwords, account, dav_transport(account)).await
     }
 
     async fn connect_calendars(
         &self,
         account: &DavAccountConfig,
     ) -> Result<Self::Calendars, Error> {
-        checked_dav_backend(&self.passwords, account, Transport::Tls).await
+        checked_dav_backend(&self.passwords, account, dav_transport(account)).await
     }
 
     async fn connect(&self, account: &AccountConfig) -> Result<TlsImapSession, Error> {

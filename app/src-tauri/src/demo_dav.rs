@@ -64,6 +64,7 @@ pub(crate) fn start(now: i64) -> Result<DemoDav, Error> {
         username: USERNAME.to_owned(),
         contacts: true,
         calendars: true,
+        insecure_plain_loopback: false,
     };
     Ok(DemoDav { server, account })
 }

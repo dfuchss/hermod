@@ -328,6 +328,7 @@ fn contacts_engine(server: &DavServer, data: &TempDir) -> Engine<FakeConnector> 
         username: USER.to_owned(),
         contacts: true,
         calendars: false,
+        insecure_plain_loopback: false,
     };
     Engine::open(
         data.path(),

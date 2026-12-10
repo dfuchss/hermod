@@ -87,7 +87,8 @@ async fn start_server() -> (u16, Arc<Mutex<Received>>) {
                     b"250 queued\r\n"
                 } else {
                     match requests.ingest(&mut bytes) {
-                        Ok(Request::Ehlo { .. }) => b"250 localhost\r\n",
+                        Ok(Request::Ehlo { .. }) => b"250-localhost\r\n250 AUTH PLAIN\r\n",
+                        Ok(Request::Auth { .. }) => b"235 accepted\r\n",
                         Ok(Request::Mail { from }) => {
                             record.lock().unwrap().from = from.address.into_owned();
                             b"250 ok\r\n"
@@ -133,7 +134,7 @@ async fn failed_tls_handshake_is_permanent() {
         username: "ada".to_owned(),
         password: "secret".to_owned(),
     };
-    let transport = transport(&server, &credentials).unwrap();
+    let transport = transport(&server, &server.host, &credentials).unwrap();
     let envelope = envelope("ada@example.org", &strings(&["bob@example.com"])).unwrap();
 
     let error = deliver(&transport, &envelope, b"Subject: x\r\n\r\nx\r\n")
@@ -225,7 +226,7 @@ fn tls_transport_builds_with_the_platform_verifier() {
             port: 587,
             security,
         };
-        assert!(transport(&server, &credentials).is_ok());
+        assert!(transport(&server, &server.host, &credentials).is_ok());
     }
 }
 
@@ -234,4 +235,59 @@ fn refused_addresses_are_permanent() {
     assert!(SmtpError::NoRecipients.is_permanent());
     let invalid = envelope("not an address", &strings(&["bob@example.com"])).unwrap_err();
     assert!(invalid.is_permanent());
+}
+
+/// The explicit plain mode sends without TLS to this computer, trying each checked address.
+#[tokio::test]
+async fn plain_loopback_sends_to_this_computer() {
+    let (port, received) = start_server().await;
+    let server = SmtpServer {
+        host: "localhost".to_owned(),
+        port,
+        security: Security::InsecurePlainLoopback,
+    };
+    let credentials = SmtpCredentials {
+        username: "ada".to_owned(),
+        password: "secret".to_owned(),
+    };
+    send(
+        &server,
+        &credentials,
+        "ada@example.org",
+        &strings(&["bob@example.com"]),
+        b"Subject: plain\r\n\r\nhello\r\n",
+    )
+    .await
+    .unwrap();
+    assert_eq!(received.lock().unwrap().from, "ada@example.org");
+}
+
+/// Hosts that are not (only) this computer never get a connection, and that is final.
+#[tokio::test]
+async fn plain_mode_refuses_other_hosts() {
+    let credentials = SmtpCredentials {
+        username: "ada".to_owned(),
+        password: "secret".to_owned(),
+    };
+    for host in ["192.0.2.1", "0.0.0.0", "::ffff:127.0.0.1", "2001:db8::1"] {
+        let server = SmtpServer {
+            host: host.to_owned(),
+            port: 587,
+            security: Security::InsecurePlainLoopback,
+        };
+        let error = send(
+            &server,
+            &credentials,
+            "ada@example.org",
+            &strings(&["bob@example.com"]),
+            b"x",
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, SmtpError::NotLoopback(_)),
+            "{host}: {error}"
+        );
+        assert!(error.is_permanent());
+    }
 }

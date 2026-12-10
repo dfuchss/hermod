@@ -190,6 +190,8 @@ impl<K: Kind> DavBackend<K> {
             .map_err(from_context_path)?;
         match found {
             Some(context) if context != base => {
+                // A redirect to plain HTTP must stay on this computer, as the URL had to.
+                checked_url(&context.to_string(), Transport::PlainLoopback)?;
                 self.client.base_url = context;
                 Ok(true)
             }

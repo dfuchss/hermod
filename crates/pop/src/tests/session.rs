@@ -419,3 +419,26 @@ async fn malformed_uidl_listings_are_rejected() {
         [(1, "abc".to_owned()), (2, "d~!".to_owned())]
     );
 }
+
+/// The explicit plain mode reaches a server on this computer (trying `localhost`'s addresses
+/// in turn) and logs in without TLS.
+#[tokio::test]
+async fn plain_loopback_logs_in_on_this_computer() -> TestResult {
+    let port = Fake::default().listen().await;
+    let mut session =
+        PopSession::connect("localhost", port, Security::InsecurePlainLoopback, PATIENCE).await?;
+    session.login(&credentials("secret")).await?;
+    Ok(())
+}
+
+/// Other hosts never get a connection in plain mode, and that is final.
+#[tokio::test]
+async fn plain_mode_refuses_other_hosts() {
+    for host in ["192.0.2.1", "0.0.0.0", "::", "::ffff:127.0.0.1", "fe80::1"] {
+        let error = PopSession::connect(host, 110, Security::InsecurePlainLoopback, PATIENCE)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, PopError::NotLoopback(_)), "{host}: {error}");
+        assert!(!error.is_transient());
+    }
+}

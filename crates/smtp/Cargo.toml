@@ -13,12 +13,13 @@ description.workspace = true
 # `cargo test -p hermod-smtp --features it -- --ignored`.
 it = []
 # Test only: trust the extra roots of `hermod_core::test_roots` (see there).
-test-roots = ["dep:hermod-core", "hermod-core/test-roots"]
+test-roots = ["hermod-core/test-roots"]
 
 [dependencies]
-hermod-core = { workspace = true, optional = true }
+hermod-core.workspace = true
 lettre.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "time"] }
 tokio-rustls.workspace = true
 
 [dev-dependencies]

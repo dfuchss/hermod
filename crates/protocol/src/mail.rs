@@ -23,6 +23,10 @@ pub struct AccountSummary {
     /// Mail comes by POP3 into mailboxes that live only on this machine.
     #[serde(default)]
     pub pop3: bool,
+    /// A server is reached without TLS, on this computer only (set in the accounts file for
+    /// local test servers): the UI marks the account as an insecure local test connection.
+    #[serde(default)]
+    pub insecure_local_test: bool,
 }
 
 /// What happens to the mail on a POP3 server (see the engine's `PopServer`).

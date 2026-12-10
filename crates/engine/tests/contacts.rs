@@ -73,6 +73,7 @@ impl Setup {
             username: "ada".to_owned(),
             contacts: true,
             calendars: false,
+            insecure_plain_loopback: false,
         };
         let engine = Engine::open(
             directory.path(),
@@ -511,6 +512,7 @@ async fn contacts_account_ids_must_be_unique_in_the_accounts_file() {
         username: "ada".to_owned(),
         contacts: true,
         calendars: true,
+        insecure_plain_loopback: false,
     };
     let opened = Engine::open(
         directory.path(),
