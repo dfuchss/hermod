@@ -43,6 +43,8 @@ struct DavState {
     etags: u64,
     books: BTreeMap<String, Book>,
     requests: Vec<String>,
+    /// Items `addressbook-multiget` answers with this status instead of their data.
+    refused: BTreeMap<String, StatusCode>,
 }
 
 #[derive(Default)]
@@ -132,6 +134,7 @@ impl FakeDavServer {
                 etags: 0,
                 books: BTreeMap::new(),
                 requests: Vec::new(),
+                refused: BTreeMap::new(),
             })),
             address,
         };
@@ -197,6 +200,11 @@ impl FakeDavServer {
             },
         );
         book.changed_at.insert(href.to_owned(), revision);
+    }
+
+    /// From now on `addressbook-multiget` answers `status` for the item instead of its data.
+    pub fn refuse_fetch(&self, href: &str, status: StatusCode) {
+        self.state().refused.insert(href.to_owned(), status);
     }
 
     /// Deletes an item as another client would.
@@ -416,7 +424,7 @@ fn report(state: &DavState, call: &Call) -> Response<Full<Bytes>> {
     };
     match root_name(&call.body).as_deref() {
         Some("sync-collection") if state.sync_collection => sync_report(state, book, &call.body),
-        Some("addressbook-multiget") => multiget(book, &call.body),
+        Some("addressbook-multiget") => multiget(state, book, &call.body),
         _ => status(StatusCode::NOT_IMPLEMENTED),
     }
 }
@@ -468,9 +476,17 @@ fn sync_report(state: &DavState, book: &Book, body: &str) -> Response<Full<Bytes
     multistatus(&responses)
 }
 
-fn multiget(book: &Book, body: &str) -> Response<Full<Bytes>> {
+fn multiget(state: &DavState, book: &Book, body: &str) -> Response<Full<Bytes>> {
     let mut responses = String::new();
     for href in element_texts(body, "href") {
+        if let Some(refused) = state.refused.get(&href) {
+            let _ = write!(
+                responses,
+                "<d:response><d:href>{}</d:href><d:status>HTTP/1.1 {refused}</d:status></d:response>",
+                escape(&href)
+            );
+            continue;
+        }
         match book.items.get(&href) {
             Some(item) => {
                 let properties = format!(

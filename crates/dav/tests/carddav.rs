@@ -304,3 +304,29 @@ async fn items_listed_outside_the_address_book_are_ignored() {
     let fetched = backend.fetch(&book, &hostile).await.expect("fetch");
     assert!(fetched.is_empty(), "{fetched:?}");
 }
+
+#[tokio::test]
+async fn an_item_the_server_fails_to_deliver_is_no_deleted_item() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    let mut backend = backend(&server.dav_url());
+    let book = backend.address_books().await.expect("address books")[0]
+        .id
+        .clone();
+    let ann = server.put(
+        &book,
+        "ann.vcf",
+        &vcard("ann", "Ann", "ann@example.invalid"),
+    );
+    let gone = format!("{book}gone.vcf");
+
+    server.refuse_fetch(&ann, http::StatusCode::SERVICE_UNAVAILABLE);
+    let error = backend
+        .fetch(&book, &[ann.clone(), gone.clone()])
+        .await
+        .expect_err("a failed item fails the fetch");
+    assert!(error.is_transient(), "{error:?}");
+
+    server.refuse_fetch(&ann, http::StatusCode::GONE);
+    let fetched = backend.fetch(&book, &[ann, gone]).await.expect("fetch");
+    assert!(fetched.is_empty(), "{fetched:?}");
+}

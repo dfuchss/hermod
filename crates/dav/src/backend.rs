@@ -271,13 +271,18 @@ async fn timed<Output>(future: impl Future<Output = Output>) -> Result<Output, C
         .map_err(|_| ContactsError::Unavailable("the server did not answer in time".to_owned()))
 }
 
-fn remote_item(resource: FetchedResource) -> Option<RemoteItem> {
-    let content = resource.content.ok()?;
-    Some(RemoteItem {
-        id: resource.href,
-        version: content.etag,
-        vcard: content.data,
-    })
+/// The fetched item; None if it is gone. Any other status per item fails the fetch: the
+/// item exists (it was listed), and leaving it out would drop the stored copy.
+fn remote_item(resource: FetchedResource) -> Result<Option<RemoteItem>, ContactsError> {
+    match resource.content {
+        Ok(content) => Ok(Some(RemoteItem {
+            id: resource.href,
+            version: content.etag,
+            vcard: content.data,
+        })),
+        Err(StatusCode::NOT_FOUND | StatusCode::GONE) => Ok(None),
+        Err(status) => Err(from_status(status)),
+    }
 }
 
 impl ContactsBackend for CardDavBackend {
@@ -335,16 +340,13 @@ impl ContactsBackend for CardDavBackend {
             let response = timed(self.client.request(request))
                 .await?
                 .map_err(from_webdav)?;
-            items.extend(
-                response
-                    .resources
-                    .into_iter()
-                    // Only what was asked for: no other items slipped into the answer.
-                    .filter(|resource| {
-                        batch.contains(&resource.href) && is_member(book, &resource.href)
-                    })
-                    .filter_map(remote_item),
-            );
+            // Only what was asked for: no other items slipped into the answer.
+            let asked = response.resources.into_iter().filter(|resource| {
+                batch.contains(&resource.href) && is_member(book, &resource.href)
+            });
+            for resource in asked {
+                items.extend(remote_item(resource)?);
+            }
         }
         Ok(items)
     }
