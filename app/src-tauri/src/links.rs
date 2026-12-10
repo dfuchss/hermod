@@ -423,6 +423,16 @@ mod tests {
         ] {
             assert_eq!(clicked_link(&Url::parse(other).unwrap()), None, "{other}");
         }
+        // Neither the target nor the text can add a parameter of their own.
+        for (target, text) in [
+            ("https://good.example/?a=1&u=https://evil.example/", "x"),
+            ("https://good.example/#&u=https://evil.example/", "x"),
+            ("https://good.example/", "x&u=https://evil.example/&t=y"),
+            ("https://good.example/", "x#&u=https://evil.example/"),
+        ] {
+            let link = clicked_link(&Url::parse(&routed(&base, target, text)).unwrap()).unwrap();
+            assert_eq!((link.target.as_str(), link.text.as_str()), (target, text));
+        }
         let elsewhere = format!("{base}other?u=https://evil.example/");
         assert_eq!(clicked_link(&Url::parse(&elsewhere).unwrap()), None);
         // A routed link carries no target the reader would not open: it is checked again.
