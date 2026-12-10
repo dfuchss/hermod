@@ -19,6 +19,7 @@ fn account(incoming: Incoming) -> AccountConfig {
         incoming,
         openpgp: hermod_engine::OpenPgpSettings::default(),
         smime: hermod_engine::SmimeSettings::default(),
+        authentication: hermod_engine::AuthenticationSettings::default(),
         smtp: None,
         sender: None,
     }

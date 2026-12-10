@@ -10,9 +10,10 @@
 use hermod_gpg::{
     CryptoBackend, GpgError, PassphrasePrompt, RecipientRequest, Resolution, SignatureVerdict,
 };
-use hermod_mime::{SignedData, Wrapped, WrappedKind};
+use hermod_mime::{ProtectedHeaders, SignedData, Wrapped, WrappedKind};
 use hermod_protocol::{
-    EncryptionSummary, MessageSecurity, ProtectionScheme, SignatureLevel, SignatureSummary,
+    EncryptionSummary, FromMismatch, HeaderProtectionSummary, MessageSecurity, ProtectionScheme,
+    SignatureLevel, SignatureSummary,
 };
 
 use crate::config::AccountConfig;
@@ -22,12 +23,32 @@ use crate::error::Error;
 use crate::schemes::SchemeBackend;
 use crate::security::{failed_check, locked_reason, signature_summary};
 
-/// The verdict of a message and, if it was unwrapped, its content prepared for the reader.
-type Checked = (MessageSecurity, Option<hermod_mime::DisplayMessage>);
+/// The verdict of a message and what the reader may show of it.
+pub(crate) struct Checked {
+    pub(crate) security: MessageSecurity,
+    /// The unwrapped content prepared for the reader, if it was unwrapped.
+    pub(crate) shown: Option<hermod_mime::DisplayMessage>,
+    /// Protected headers (RFC 9788) that may be shown: of decrypted content, or covered by a
+    /// signature that holds.
+    pub(crate) protected: Option<ProtectedHeaders>,
+}
 
-/// What a message carries: who sent it and which account's policy checks it.
+impl Checked {
+    fn plain(security: MessageSecurity) -> Self {
+        Self {
+            security,
+            shown: None,
+            protected: None,
+        }
+    }
+}
+
+/// What a message carries: who sent it and to whom, when, and which account's policy checks
+/// it.
 struct Origin<'a> {
     senders: Vec<String>,
+    recipients: Vec<String>,
+    date: Option<i64>,
     config: Option<&'a AccountConfig>,
 }
 
@@ -44,13 +65,23 @@ impl<C: Connector> Engine<C> {
         let structure = hermod_mime::security_structure(raw);
         let origin = Origin {
             senders: hermod_mime::sender_addresses(raw),
+            recipients: hermod_mime::recipient_addresses(raw),
+            date: hermod_mime::index_fields(raw).envelope.date,
             config,
         };
         if let Some(wrapped) = structure.wrapped {
             return self.unwrap_for_reader(&wrapped, &origin, prompt).await;
         }
+        let mut protected = None;
         let signature = match structure.signed {
-            Some(signed) => Some(self.check_signature(&signed, &origin).await),
+            Some(signed) => {
+                let summary = self.check_signature(&signed, &origin).await;
+                // Only a signature over the whole message that holds protects its headers.
+                if signed.covers_whole_message && summary.valid {
+                    protected = hermod_mime::protected_headers(&signed.signed);
+                }
+                Some(summary)
+            }
             None => None,
         };
         let encryption = if structure.encrypted_elsewhere {
@@ -58,14 +89,15 @@ impl<C: Connector> Engine<C> {
         } else {
             EncryptionSummary::None
         };
-        Ok((
-            MessageSecurity {
+        Ok(Checked {
+            security: MessageSecurity {
                 encryption_scheme: None,
                 signature,
                 encryption,
             },
-            None,
-        ))
+            shown: None,
+            protected,
+        })
     }
 
     /// The verdict of the message `raw` (e.g. a `.eml` file) as the reader would show it, with
@@ -76,10 +108,10 @@ impl<C: Connector> Engine<C> {
         account: Option<&hermod_core::AccountId>,
     ) -> Result<MessageSecurity, Error> {
         let config = account.map(|account| self.account(account)).transpose()?;
-        let (security, _) = self
+        let checked = self
             .message_security(raw, PassphrasePrompt::Never, config.as_ref())
             .await?;
-        Ok(security)
+        Ok(checked.security)
     }
 
     async fn unwrap_for_reader(
@@ -96,7 +128,7 @@ impl<C: Connector> Engine<C> {
             // No smime-type: signed-data if gpgsm verifies it, else try to decrypt it.
             WrappedKind::SmimeUnknown => {
                 match self.opaque_for_reader(&wrapped.data, origin).await {
-                    Ok(checked) if checked.1.is_some() => Ok(checked),
+                    Ok(checked) if checked.shown.is_some() => Ok(checked),
                     _ => self.decrypt_for_reader(wrapped, origin, prompt).await,
                 }
             }
@@ -107,14 +139,11 @@ impl<C: Connector> Engine<C> {
     /// no content if gpgsm found no signature.
     async fn opaque_for_reader(&self, data: &[u8], origin: &Origin<'_>) -> Result<Checked, Error> {
         let not_unwrapped = |signature| {
-            Ok((
-                MessageSecurity {
-                    encryption_scheme: None,
-                    signature: Some(signature),
-                    encryption: EncryptionSummary::None,
-                },
-                None,
-            ))
+            Ok(Checked::plain(MessageSecurity {
+                encryption_scheme: None,
+                signature: Some(signature),
+                encryption: EncryptionSummary::None,
+            }))
         };
         let Ok(SchemeBackend::Smime(backend)) =
             self.scheme_backend(ProtectionScheme::Smime, origin.config)
@@ -135,12 +164,20 @@ impl<C: Connector> Engine<C> {
         // The signed content is the whole message (its headers are the outer ones).
         let summary = signature_summary(ProtectionScheme::Smime, &verdicts, &origin.senders, true);
         self.pin_verified_signer(&summary, &origin.senders).await;
+        let protected = summary
+            .valid
+            .then(|| hermod_mime::protected_headers(&signed_content))
+            .flatten();
         let security = MessageSecurity {
             encryption_scheme: None,
             signature: Some(summary),
             encryption: EncryptionSummary::None,
         };
-        Ok((security, Some(display(signed_content).await?)))
+        Ok(Checked {
+            security,
+            shown: Some(display(signed_content).await?),
+            protected,
+        })
     }
 
     async fn check_signature(&self, signed: &SignedData, origin: &Origin<'_>) -> SignatureSummary {
@@ -184,24 +221,45 @@ impl<C: Connector> Engine<C> {
         };
         let backend = match self.scheme_backend(scheme, origin.config) {
             Ok(backend) => backend,
-            Err(error) => return Ok((locked(error.to_string(), false), None)),
+            Err(error) => return Ok(Checked::plain(locked(error.to_string(), false))),
         };
         let decrypted = match backend.decrypt(&wrapped.data, prompt).await {
             Ok(decrypted) => decrypted,
             Err(error) => {
                 let needs_passphrase = error == GpgError::PassphraseNeeded;
-                return Ok((locked(locked_reason(&error), needs_passphrase), None));
+                return Ok(Checked::plain(locked(
+                    locked_reason(&error),
+                    needs_passphrase,
+                )));
             }
         };
         let (signature, shown) = self
             .inner_signature(scheme, decrypted.plaintext, &decrypted.signatures, origin)
             .await?;
+        let payload = hermod_mime::payload_of(&shown).into_owned();
+        // Decrypted, so its headers are the sender's, signed or not (RFC 9788, 4.3.1).
+        let protected = hermod_mime::protected_headers(&payload);
+        if scheme == ProtectionScheme::OpenPgp
+            && signature
+                .as_ref()
+                .is_some_and(|signature| signature.valid && signature.sender.is_some())
+        {
+            let recipients = protected
+                .as_ref()
+                .map_or(&origin.recipients, |protected| &protected.recipients);
+            let date = origin.date.unwrap_or_else(crate::sync::unix_now);
+            self.record_gossip(&payload, recipients, date).await;
+        }
         let security = MessageSecurity {
             encryption_scheme: Some(scheme),
             signature,
             encryption: EncryptionSummary::Decrypted,
         };
-        Ok((security, Some(display(shown).await?)))
+        Ok(Checked {
+            security,
+            shown: Some(display(shown).await?),
+            protected,
+        })
     }
 
     /// The signature of decrypted content and the content to show: a `multipart/signed`
@@ -295,4 +353,73 @@ async fn display(content: Vec<u8>) -> Result<hermod_mime::DisplayMessage, Error>
     tokio::task::spawn_blocking(move || hermod_mime::display(&content))
         .await
         .map_err(|error| Error::StoreTask(error.to_string()))
+}
+
+/// Shows the protected headers of `checked` in `shown` (the outer message prepared for the
+/// reader) instead of the outer ones and says how they differ. On a `From` mismatch the outer
+/// `From` stays (RFC 9788, 4.4): the signature verdict and the server's checks are about it.
+pub(crate) fn apply_protected_headers(
+    shown: &mut hermod_mime::DisplayMessage,
+    checked: &Checked,
+    outer_senders: &[String],
+) -> Option<HeaderProtectionSummary> {
+    let protected = checked.protected.as_ref()?;
+    let decrypted = checked.security.encryption == EncryptionSummary::Decrypted;
+    let encrypted = decrypted && protected.protection == hermod_mime::HeaderProtection::Cipher;
+    let inner = &protected.envelope;
+    let outer = shown.headers.clone();
+    let mut summary = HeaderProtectionSummary {
+        encrypted,
+        signed: checked
+            .security
+            .signature
+            .as_ref()
+            .is_some_and(|signature| signature.valid),
+        from_mismatch: None,
+        changed: Vec::new(),
+    };
+    if same_addresses(&protected.senders, outer_senders) {
+        shown.headers.from.clone_from(&inner.from);
+    } else {
+        summary.from_mismatch = Some(FromMismatch {
+            outer: outer.from.clone().unwrap_or_default(),
+            protected: inner.from.clone().unwrap_or_default(),
+        });
+    }
+    let obscured = outer.subject.as_deref() == Some(hermod_mime::OBSCURED_SUBJECT);
+    let fields = [
+        (
+            "Subject",
+            &outer.subject,
+            &inner.subject,
+            encrypted && obscured,
+        ),
+        ("To", &outer.to, &inner.to, false),
+        ("Cc", &outer.cc, &inner.cc, false),
+    ];
+    for (name, outer_value, inner_value, expected) in fields {
+        let differs =
+            outer_value.as_deref().map(str::trim) != inner_value.as_deref().map(str::trim);
+        if differs && !expected {
+            summary.changed.push(name.to_owned());
+        }
+    }
+    shown.headers.subject.clone_from(&inner.subject);
+    shown.headers.to.clone_from(&inner.to);
+    shown.headers.cc.clone_from(&inner.cc);
+    Some(summary)
+}
+
+/// The same addresses, compared case-insensitively and in any order.
+fn same_addresses(left: &[String], right: &[String]) -> bool {
+    let normalized = |addresses: &[String]| {
+        let mut all: Vec<String> = addresses
+            .iter()
+            .map(|address| address.trim().to_lowercase())
+            .collect();
+        all.sort();
+        all.dedup();
+        all
+    };
+    normalized(left) == normalized(right)
 }

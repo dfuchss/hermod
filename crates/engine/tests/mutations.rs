@@ -27,6 +27,7 @@ fn account() -> AccountConfig {
         }),
         openpgp: hermod_engine::OpenPgpSettings::default(),
         smime: hermod_engine::SmimeSettings::default(),
+        authentication: hermod_engine::AuthenticationSettings::default(),
         smtp: Some(SmtpServer {
             host: "smtp.example.org".to_owned(),
             port: 587,

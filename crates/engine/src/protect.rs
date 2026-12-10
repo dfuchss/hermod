@@ -1,13 +1,15 @@
 //! Signing and encrypting outgoing mail, for both schemes: the MIME wrappers are hermod-mime's
 //! (PGP/MIME, S/MIME), the crypto is gpg's or gpgsm's.
 //!
-//! Rules: sign, then encrypt the signed entity (RFC 3156 6.1, RFC 8551 3.7). Bcc recipients
+//! Rules: sign, then encrypt the signed entity (RFC 3156 6.1, RFC 8551 3.7); the signed or
+//! encrypted entity carries the message's header fields (RFC 9788), and an encrypted
+//! message's outer subject is `[...]`. Bcc recipients
 //! stay hidden: `OpenPGP` encrypts to them without key IDs; S/MIME (CMS names every
 //! recipient's certificate) sends each of them a copy of their own, encrypted to them and the
 //! sender only, and Sent keeps the copy for the visible recipients.
 
 use hermod_gpg::{CryptoBackend, EncryptRequest, Fingerprint, PassphrasePrompt, Resolution};
-use hermod_mime::Draft;
+use hermod_mime::{ComposedMessage, Draft, HeaderProtection, MessageIdentity, OuterHeaders};
 use hermod_protocol::ProtectionScheme;
 
 use crate::config::AccountConfig;
@@ -37,15 +39,61 @@ struct EncryptionKeys {
     hidden: Vec<(String, Fingerprint)>,
     /// Addresses used without a pin so far, pinned once the message is encrypted.
     new_pins: Vec<(String, Fingerprint)>,
+    /// Keydata of Autocrypt keys among the recipients' (in no keyring).
+    autocrypt: Vec<Vec<u8>>,
 }
 
 impl<C: Connector> Engine<C> {
-    /// The signed and/or encrypted copies of `draft`. gpg or gpgsm may ask for the passphrase:
-    /// the user is sending right now.
-    pub(crate) async fn protected_copies(
+    /// The messages to queue for `draft` (built as `composed`, which fixed its identity), each
+    /// with whether it stays out of Sent: one, or for S/MIME with Bcc one per Bcc recipient.
+    /// They carry the account's `Autocrypt` header; protected ones also protected headers.
+    pub(crate) async fn outgoing_messages(
         &self,
         config: &AccountConfig,
         draft: &Draft,
+        composed: &ComposedMessage,
+        protection: Protection,
+    ) -> Result<Vec<(ComposedMessage, bool)>, Error> {
+        let identity = MessageIdentity {
+            message_id: composed.message_id.clone(),
+            date: composed.date,
+        };
+        let autocrypt = self.own_autocrypt_header(config).await;
+        let header_protection = protection.is_protected().then_some(if protection.encrypt {
+            HeaderProtection::Cipher
+        } else {
+            HeaderProtection::Clear
+        });
+        let headers = OuterHeaders {
+            identity: &identity,
+            protection: header_protection,
+            autocrypt: autocrypt.as_deref(),
+        };
+        let copies = if protection.is_protected() {
+            self.protected_copies(config, draft, &identity, protection)
+                .await?
+        } else {
+            vec![everyone(hermod_mime::plain_body(draft))]
+        };
+        copies
+            .into_iter()
+            .map(|copy| {
+                let recipients = copy
+                    .recipients
+                    .unwrap_or_else(|| composed.recipients.clone());
+                let message = hermod_mime::compose_copy(draft, &copy.body, &headers, recipients)?;
+                Ok((message, !copy.sent_copy))
+            })
+            .collect()
+    }
+
+    /// The signed and/or encrypted copies of `draft`. gpg or gpgsm may ask for the passphrase:
+    /// the user is sending right now.
+    async fn protected_copies(
+        &self,
+        config: &AccountConfig,
+        draft: &Draft,
+        identity: &MessageIdentity,
         protection: Protection,
     ) -> Result<Vec<ProtectedCopy>, Error> {
         let backend = self.scheme_backend(protection.scheme, Some(config))?;
@@ -59,7 +107,12 @@ impl<C: Connector> Engine<C> {
         } else {
             None
         };
-        let mut body = hermod_mime::signable_body(draft);
+        let header_protection = if protection.encrypt {
+            HeaderProtection::Cipher
+        } else {
+            HeaderProtection::Clear
+        };
+        let mut body = hermod_mime::protected_body(draft, identity, header_protection);
         if protection.sign {
             let signature = backend
                 .sign_detached(&body, &own_key, PassphrasePrompt::Allow)
@@ -108,7 +161,13 @@ impl<C: Connector> Engine<C> {
             signer: None,
             prompt: PassphrasePrompt::Allow,
         };
-        let ciphertext = backend.encrypt(body, &request).await?;
+        let ciphertext = match backend {
+            SchemeBackend::OpenPgp(gpg) if !keys.autocrypt.is_empty() => {
+                gpg.encrypt_with_keys(body, &request, &keys.autocrypt)
+                    .await?
+            }
+            _ => backend.encrypt(body, &request).await?,
+        };
         Ok(hermod_mime::encrypted_body(&ciphertext))
     }
 
@@ -180,19 +239,21 @@ impl<C: Connector> Engine<C> {
             .collect();
         let all: Vec<String> = visible.iter().chain(&hidden).cloned().collect();
         let requests = self.recipient_requests(backend.scheme(), &all).await?;
-        let resolutions = backend.resolve_recipients(&requests).await?;
+        let resolved = self.resolve_keys(backend, &requests).await?;
         let mut keys = EncryptionKeys {
             own: own_key,
             visible: Vec::new(),
             hidden: Vec::new(),
             new_pins: Vec::new(),
+            autocrypt: Vec::new(),
         };
         let mut problems = Vec::new();
-        for (request, resolution) in requests.iter().zip(resolutions) {
+        for (request, resolution) in requests.iter().zip(resolved) {
             let Resolution::Resolved(key) = resolution.resolution else {
                 problems.push(problem_text(&request.address, &resolution.resolution));
                 continue;
             };
+            keys.autocrypt.extend(resolution.keydata);
             if request.pinned.is_none() {
                 keys.new_pins
                     .push((request.address.clone(), key.fingerprint.clone()));

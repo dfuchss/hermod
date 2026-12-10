@@ -37,7 +37,7 @@ const DIRMNGR_CONFIG: &str = "dirmngr.conf";
 
 /// Whether a run may go to the network (key lookups).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Network {
+pub(crate) enum Network {
     Forbidden,
     Allowed,
 }
@@ -122,7 +122,7 @@ impl GpgBackend {
 
 /// Runs gpg with Hermod's fixed options: never interactive on the terminal, UTF-8 output, no
 /// key import from signatures, no network unless `network` allows it, and no pinentry when `prompt` forbids it.
-async fn run_gpg(
+pub(crate) async fn run_gpg(
     runner: &ProcessRunner,
     arguments: Vec<OsString>,
     stdin: &[u8],
@@ -157,7 +157,7 @@ async fn run_gpg(
     runner.run_within(all_arguments, stdin, limit).await
 }
 
-fn arguments(texts: &[&str]) -> Vec<OsString> {
+pub(crate) fn arguments(texts: &[&str]) -> Vec<OsString> {
     texts.iter().map(OsString::from).collect()
 }
 
@@ -196,7 +196,7 @@ async fn list_keys_with(
     Ok(keys)
 }
 
-fn validated_email(email: &str) -> Result<&str, GpgError> {
+pub(crate) fn validated_email(email: &str) -> Result<&str, GpgError> {
     let trimmed = email.trim();
     let valid = !trimmed.starts_with('-') && email_of_user_id(trimmed).as_deref() == Some(trimmed);
     if valid {

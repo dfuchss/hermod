@@ -73,6 +73,7 @@ fn openpgp_summary(
             .or_else(|| Some(verdict.key_id.clone()).filter(|id| !id.is_empty())),
         created: verdict.created,
         certificate: None,
+        valid: holds(verdict, level),
     }
 }
 
@@ -107,7 +108,17 @@ fn smime_summary(
             issuer: verdict.issuer.clone(),
             revocation_checked: verdict.revocation_checked,
         }),
+        valid: holds(verdict, level),
     }
+}
+
+/// The signature itself is good (the signed data is unchanged), whatever the trust in the key.
+fn holds(verdict: &SignatureVerdict, level: SignatureLevel) -> bool {
+    level != SignatureLevel::Invalid
+        && matches!(
+            verdict.status,
+            SignatureStatus::Good | SignatureStatus::ExpiredKey | SignatureStatus::ExpiredSignature
+        )
 }
 
 /// Where the signer's certificate chain stands, from gpgsm's verdict.
@@ -288,6 +299,7 @@ pub(crate) fn failed_check(scheme: ProtectionScheme, error: &GpgError) -> Signat
         fingerprint: None,
         created: None,
         certificate: None,
+        valid: false,
     }
 }
 

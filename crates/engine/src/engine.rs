@@ -95,6 +95,10 @@ pub struct Engine<C: Connector> {
     pub(crate) smime: Option<GpgsmBackend>,
     /// Keys found on the network for the user to confirm.
     pub(crate) located_keys: std::sync::Mutex<crate::located::LocatedKeys>,
+    /// Autocrypt keydata gpg has read already.
+    pub(crate) parsed_keys: std::sync::Mutex<crate::autocrypt::ParsedKeys>,
+    /// DKIM/DMARC checks of received mail; `None`: not checked.
+    pub(crate) authenticator: Option<Arc<crate::authentication::MailAuthenticator>>,
     /// The accounts file the engine keeps in step with its accounts, if it was opened from one
     /// ([`Engine::from_config_file`]).
     pub(crate) config_file: Option<crate::accounts::ConfigFile>,
@@ -123,6 +127,8 @@ impl<C: Connector> Engine<C> {
             openpgp: None,
             smime: None,
             located_keys: std::sync::Mutex::default(),
+            parsed_keys: std::sync::Mutex::default(),
+            authenticator: None,
             config_file: None,
             watched: std::sync::Mutex::default(),
         })
@@ -140,6 +146,17 @@ impl<C: Connector> Engine<C> {
     #[must_use]
     pub fn with_smime(mut self, backend: GpgsmBackend) -> Self {
         self.smime = Some(backend);
+        self
+    }
+
+    /// Checks DKIM and DMARC of received mail with `authenticator` (for accounts that have
+    /// it on); without it, only the own server's `Authentication-Results` are shown.
+    #[must_use]
+    pub fn with_authentication(
+        mut self,
+        authenticator: crate::authentication::MailAuthenticator,
+    ) -> Self {
+        self.authenticator = Some(Arc::new(authenticator));
         self
     }
 
@@ -363,25 +380,44 @@ impl<C: Connector> Engine<C> {
             })
             .await?;
         let config = self.account(&state.location.account).ok();
-        let (security, decrypted) = self.message_security(&raw, prompt, config.as_ref()).await?;
+        let checked = self.message_security(&raw, prompt, config.as_ref()).await?;
+        let authentication = self
+            .known_authentication(message, &raw, config.as_ref())
+            .await?;
+        let outer_senders = hermod_mime::sender_addresses(&raw);
         let mut shown = tokio::task::spawn_blocking(move || hermod_mime::display(&raw))
             .await
             .map_err(|error| Error::StoreTask(error.to_string()))?;
-        match decrypted {
+        match &checked.shown {
             // Only the decrypted entity is shown: nothing around it (EFAIL).
             Some(inner) => {
-                shown.body_text = inner.body_text;
-                shown.sanitized_html = inner.sanitized_html;
-                shown.attachments = inner.attachments;
+                shown.body_text.clone_from(&inner.body_text);
+                shown.sanitized_html.clone_from(&inner.sanitized_html);
+                shown.attachments.clone_from(&inner.attachments);
             }
-            None if matches!(security.encryption, EncryptionSummary::Locked { .. }) => {
+            None if matches!(
+                checked.security.encryption,
+                EncryptionSummary::Locked { .. }
+            ) =>
+            {
                 shown.body_text.clear();
                 shown.sanitized_html = None;
                 shown.attachments.clear();
             }
             None => {}
         }
-        Ok(dto::display_message(message, state, shown, security))
+        let header_protection =
+            crate::incoming::apply_protected_headers(&mut shown, &checked, &outer_senders);
+        Ok(dto::display_message(
+            message,
+            state,
+            shown,
+            dto::Verdicts {
+                security: checked.security,
+                header_protection,
+                authentication,
+            },
+        ))
     }
 
     /// A draft answering or forwarding the message, from the account it is in.
@@ -623,26 +659,12 @@ impl<C: Connector> Engine<C> {
             name: sender.name.clone(),
             email: sender.email.clone(),
         });
-        // Checked before anything is signed, so gpg is not asked in vain.
+        // Checked before anything is signed, so gpg is not asked in vain; every copy carries
+        // its Message-ID and Date.
         let composed = hermod_mime::compose(&draft)?;
-        if !options.protection.is_protected() {
-            return self
-                .enqueue_copies(account, vec![(composed, false)], options, replaces_failed)
-                .await;
-        }
-        let copies = self
-            .protected_copies(&config, &draft, options.protection)
+        let messages = self
+            .outgoing_messages(&config, &draft, &composed, options.protection)
             .await?;
-        let mut messages = Vec::new();
-        for copy in copies {
-            // Every copy carries the Message-ID of the message.
-            let recipients = copy
-                .recipients
-                .unwrap_or_else(|| composed.recipients.clone());
-            let message =
-                hermod_mime::compose_copy(&draft, &copy.body, &composed.message_id, recipients)?;
-            messages.push((message, !copy.sent_copy));
-        }
         self.enqueue_copies(account, messages, options, replaces_failed)
             .await
     }

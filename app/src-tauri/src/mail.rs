@@ -9,9 +9,9 @@ use hermod_engine::{
 };
 use hermod_mime::{Draft, OutgoingAttachment, format_mailboxes, parse_mailboxes};
 use hermod_protocol::{
-    AddedAccount, ComposeDraft, DisplayMessage, DraftAttachment, DraftOrigin, EncryptionSummary,
-    FailedMail, FoundKey, MailboxSummary, MessageSummary, NewAccount, ProtectionScheme,
-    RecipientKeyStatus, ReplyKind, SchemeChoice, SenderCrypto,
+    AddedAccount, AutocryptAdvice, ComposeDraft, DisplayMessage, DraftAttachment, DraftOrigin,
+    EncryptionSummary, FailedMail, FoundKey, MailboxSummary, MessageAuthentication, MessageSummary,
+    NewAccount, ProtectionScheme, RecipientKeyStatus, ReplyKind, SchemeChoice, SenderCrypto,
 };
 
 pub(crate) type CommandResult<T> = Result<T, String>;
@@ -76,6 +76,17 @@ pub(crate) async fn message<C: Connector>(
         .map_err(|error| error.to_string())
 }
 
+/// The DKIM/DMARC check of a message, made now if it was not made before.
+pub(crate) async fn check_message_authentication<C: Connector>(
+    engine: &Engine<C>,
+    id: i64,
+) -> CommandResult<MessageAuthentication> {
+    engine
+        .verify_domain(MessageId(id))
+        .await
+        .map_err(|error| error.to_string())
+}
+
 /// The message decrypted because the user asked for it: gpg may ask for the passphrase.
 pub(crate) async fn decrypt_message<C: Connector>(
     engine: &Engine<C>,
@@ -121,6 +132,22 @@ pub(crate) async fn recipient_keys<C: Connector>(
     }
     engine
         .recipient_keys(scheme, &addresses)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// What Autocrypt suggests for a message from `account` to the address lists.
+pub(crate) async fn autocrypt_advice<C: Connector>(
+    engine: &Engine<C>,
+    account: &str,
+    address_lists: &[String],
+) -> CommandResult<AutocryptAdvice> {
+    let addresses = addresses_of(address_lists);
+    if addresses.is_empty() {
+        return Ok(AutocryptAdvice::default());
+    }
+    engine
+        .autocrypt_advice(&account_id(account)?, &addresses)
         .await
         .map_err(|error| error.to_string())
 }
@@ -402,7 +429,7 @@ pub(crate) async fn add_account<C: Connector>(
 }
 
 /// Changes the settings of the account `new.id` (an empty password keeps the stored one); its
-/// `OpenPGP` and S/MIME settings stay as they are.
+/// `OpenPGP`, S/MIME and authentication settings stay as they are.
 pub(crate) async fn update_account<C: Connector>(
     engine: &Engine<C>,
     passwords: &SessionPasswords,
@@ -417,6 +444,7 @@ pub(crate) async fn update_account<C: Connector>(
         .ok_or_else(|| format!("no account {}", account.id))?;
     account.openpgp = current.openpgp;
     account.smime = current.smime;
+    account.authentication = current.authentication;
     let keyring_error = if new.password.is_empty() {
         None
     } else {
@@ -502,6 +530,7 @@ fn account_config(new: &NewAccount) -> CommandResult<AccountConfig> {
         incoming,
         openpgp: hermod_engine::OpenPgpSettings::default(),
         smime: hermod_engine::SmimeSettings::default(),
+        authentication: hermod_engine::AuthenticationSettings::default(),
         smtp: non_empty(&new.smtp_host).map(|smtp_host| SmtpServer {
             host: smtp_host,
             port: new.smtp_port,

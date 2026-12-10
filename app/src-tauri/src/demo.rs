@@ -220,6 +220,7 @@ fn demo_accounts() -> Vec<AccountConfig> {
         }),
         openpgp: hermod_engine::OpenPgpSettings::default(),
         smime: hermod_engine::SmimeSettings::default(),
+        authentication: hermod_engine::AuthenticationSettings::default(),
         smtp: Some(SmtpServer {
             host: format!("smtp.{host}"),
             port: 465,
@@ -264,6 +265,7 @@ fn pop_account() -> AccountConfig {
         }),
         openpgp: hermod_engine::OpenPgpSettings::default(),
         smime: hermod_engine::SmimeSettings::default(),
+        authentication: hermod_engine::AuthenticationSettings::default(),
         smtp: Some(SmtpServer {
             host: "smtp.heathermail.example".to_owned(),
             port: 465,

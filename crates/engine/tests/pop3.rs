@@ -43,6 +43,7 @@ fn account(options: impl FnOnce(&mut PopServer)) -> AccountConfig {
         }),
         openpgp: hermod_engine::OpenPgpSettings::default(),
         smime: hermod_engine::SmimeSettings::default(),
+        authentication: hermod_engine::AuthenticationSettings::default(),
     }
 }
 

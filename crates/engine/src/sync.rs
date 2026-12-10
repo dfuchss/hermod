@@ -296,6 +296,9 @@ async fn download_new(
                     .map(PreparedMessage::as_new_message)
                     .collect();
                 let ids = store.insert_messages(mailbox_id, &messages)?;
+                for message in &prepared {
+                    message.record_sighting(store)?;
+                }
                 Ok(ids
                     .into_iter()
                     .zip(&prepared)
@@ -318,6 +321,8 @@ struct PreparedMessage {
     envelope: Envelope,
     body_text: String,
     has_attachments: bool,
+    /// The sender's Autocrypt state the message shows, if it counts for Autocrypt.
+    sighting: Option<hermod_mime::AutocryptSighting>,
 }
 
 impl PreparedMessage {
@@ -338,7 +343,19 @@ impl PreparedMessage {
             },
             body_text: fields.body_text,
             has_attachments: fields.has_attachments,
+            sighting: hermod_mime::autocrypt_sighting(&raw.bytes),
             raw,
+        }
+    }
+
+    fn record_sighting(&self, store: &hermod_store::Store) -> Result<(), hermod_store::Error> {
+        match &self.sighting {
+            Some(sighting) => crate::autocrypt::record_sighting(
+                store,
+                sighting,
+                self.raw.internal_date.unwrap_or_else(unix_now),
+            ),
+            None => Ok(()),
         }
     }
 

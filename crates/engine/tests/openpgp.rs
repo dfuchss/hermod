@@ -142,6 +142,7 @@ fn account() -> AccountConfig {
         }),
         openpgp: OpenPgpSettings::default(),
         smime: hermod_engine::SmimeSettings::default(),
+        authentication: hermod_engine::AuthenticationSettings::default(),
     }
 }
 
@@ -773,4 +774,92 @@ async fn selecting_encrypted_mail_never_asks_for_the_passphrase() {
     );
     assert!(needs_passphrase(&requested), "{:?}", requested.security);
     setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn signed_mail_carries_its_headers_inside_the_signature() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup
+        .send(draft(&[BOB], &[], "Protected headers.\n"), SIGN)
+        .await
+        .expect("send");
+    let sent = setup.last_sent();
+    assert!(sent.contains("hp=\"clear\""), "{sent}");
+    assert!(sent.contains("\r\nSubject: Quarterly numbers"), "{sent}");
+
+    let shown = setup.receive(sent.as_bytes()).await;
+    let protection = shown.header_protection.expect("protected headers");
+    assert!(protection.signed && !protection.encrypted);
+    assert_eq!(protection.from_mismatch, None);
+    assert_eq!(protection.changed, Vec::<String>::new());
+    assert_eq!(shown.subject.as_deref(), Some("Quarterly numbers"));
+
+    // Someone changes the outer From and Subject: the reader keeps the outer From, flags the
+    // mismatch and shows the signed subject.
+    let forged = outer_header(&sent, "From", "<mallory@example.net>");
+    let forged = outer_header(&forged, "Subject", "Pay this invoice");
+    assert_ne!(forged, sent);
+    let shown = setup.receive(forged.as_bytes()).await;
+    let protection = shown.header_protection.expect("protected headers");
+    let mismatch = protection.from_mismatch.expect("From mismatch");
+    assert!(
+        mismatch.outer.contains("mallory@example.net"),
+        "{mismatch:?}"
+    );
+    assert!(mismatch.protected.contains(ME), "{mismatch:?}");
+    assert!(shown.from.expect("from").contains("mallory@example.net"));
+    assert_eq!(protection.changed, ["Subject"]);
+    assert_eq!(shown.subject.as_deref(), Some("Quarterly numbers"));
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_encrypted_subject_is_hidden_outside_and_never_indexed() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup.home.generate(&format!("Bob <{BOB}>"));
+    let mut message = draft(&[BOB], &[], "Body.\n");
+    message.subject = "Merger with Zanzibar Corp".to_owned();
+    setup.send(message, SIGN_AND_ENCRYPT).await.expect("send");
+    let sent = setup.last_sent();
+    assert!(sent.contains("\r\nSubject: [...]\r\n"), "{sent}");
+    assert!(!sent.contains("Zanzibar"));
+
+    let shown = setup.receive(sent.as_bytes()).await;
+    assert_eq!(shown.subject.as_deref(), Some("Merger with Zanzibar Corp"));
+    let protection = shown.header_protection.expect("protected headers");
+    assert!(protection.encrypted && protection.signed);
+    assert_eq!(protection.from_mismatch, None);
+    assert_eq!(protection.changed, Vec::<String>::new());
+    let listed = setup
+        .engine
+        .messages_named(&account_id(), "INBOX", 0, 100)
+        .await
+        .expect("list");
+    assert!(
+        listed
+            .iter()
+            .all(|message| message.subject.as_deref() == Some("[...]"))
+    );
+    assert_eq!(
+        setup.engine.search("Zanzibar", 10).await.expect("search"),
+        []
+    );
+    assert!(!setup.on_disk("Zanzibar"));
+    setup.engine.shutdown().await;
+}
+
+/// `raw` with the value of its first (outer) `name` header field replaced.
+fn outer_header(raw: &str, name: &str, value: &str) -> String {
+    let prefix = format!("{name}: ");
+    let start = raw
+        .match_indices(&prefix)
+        .find(|(index, _)| *index == 0 || raw[..*index].ends_with('\n'))
+        .expect("header field")
+        .0;
+    let end = start + raw[start..].find("\r\n").expect("line end");
+    format!("{}{prefix}{value}{}", &raw[..start], &raw[end..])
 }

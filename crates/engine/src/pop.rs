@@ -249,6 +249,9 @@ async fn store_download<C: Connector>(
             };
             let stored =
                 store.insert_pop_message(&account, inbox, origin, &message.as_new_message())?;
+            if let Some(sighting) = hermod_mime::autocrypt_sighting(&message.raw) {
+                crate::autocrypt::record_sighting(store, &sighting, downloaded_at)?;
+            }
             Ok(stored.and_then(|id| news::item(id, &message.flags, &message.envelope)))
         })
         .await

@@ -12,8 +12,8 @@ use hermod_gpg::{
     CryptoBackend, Fingerprint, GpgsmBackend, Key, RecipientRequest, Resolution, usable_keys,
 };
 use hermod_protocol::{
-    FoundKey, ProtectionScheme, RecipientKey, RecipientKeyState, RecipientKeyStatus, SchemeChoice,
-    SenderCrypto,
+    FoundKey, KeySource, ProtectionScheme, RecipientKey, RecipientKeyState, RecipientKeyStatus,
+    SchemeChoice, SenderCrypto,
 };
 
 use crate::config::AccountConfig;
@@ -168,12 +168,13 @@ impl<C: Connector> Engine<C> {
     ) -> Result<Vec<RecipientKeyStatus>, Error> {
         let backend = self.scheme_backend(scheme, None)?;
         let requests = self.recipient_requests(scheme, addresses).await?;
-        let resolutions = backend.resolve_recipients(&requests).await?;
-        Ok(resolutions
+        let resolved = self.resolve_keys(&backend, &requests).await?;
+        Ok(requests
             .into_iter()
-            .map(|resolution| RecipientKeyStatus {
-                address: resolution.address,
-                state: key_state(resolution.resolution),
+            .zip(resolved)
+            .map(|(request, key)| RecipientKeyStatus {
+                address: request.address,
+                state: key_state(key.resolution, key.source),
             })
             .collect())
     }
@@ -219,10 +220,13 @@ impl<C: Connector> Engine<C> {
             // Only certificates whose chain gpgsm validates can be recipients.
             keys.retain(|key| key.validity.is_verified());
         }
-        if !usable_keys(&keys, address)
+        let in_keyring = usable_keys(&keys, address)
             .iter()
-            .any(|key| key.fingerprint == fingerprint)
-        {
+            .any(|key| key.fingerprint == fingerprint);
+        let from_autocrypt = !in_keyring
+            && scheme == ProtectionScheme::OpenPgp
+            && self.is_autocrypt_key(address, &fingerprint).await?;
+        if !in_keyring && !from_autocrypt {
             return Err(Error::UnusableKey {
                 address: address.to_owned(),
                 fingerprint: fingerprint.to_string(),
@@ -287,12 +291,12 @@ impl<C: Connector> Engine<C> {
             return Ok(HashSet::new());
         };
         let requests = self.recipient_requests(scheme, addresses).await?;
-        Ok(backend
-            .resolve_recipients(&requests)
-            .await?
+        let resolved = self.resolve_keys(&backend, &requests).await?;
+        Ok(requests
             .into_iter()
-            .filter(|resolution| resolution.resolution != Resolution::NoKey)
-            .map(|resolution| resolution.address.to_lowercase())
+            .zip(resolved)
+            .filter(|(_, key)| key.resolution != Resolution::NoKey)
+            .map(|(request, _)| request.address.to_lowercase())
             .collect())
     }
 
@@ -389,15 +393,17 @@ fn own_key_problem(scheme: ProtectionScheme, email: &str, count: usize) -> Strin
     }
 }
 
-fn recipient_key(key: &hermod_gpg::RecipientKey) -> RecipientKey {
+fn recipient_key(key: &hermod_gpg::RecipientKey, source: KeySource) -> RecipientKey {
     RecipientKey {
         fingerprint: key.fingerprint.to_string(),
-        verified: key.verified,
+        verified: key.verified && source == KeySource::Keyring,
         created: key.created,
+        source,
     }
 }
 
-fn key_state(resolution: Resolution) -> RecipientKeyState {
+fn key_state(resolution: Resolution, source: KeySource) -> RecipientKeyState {
+    let recipient_key = |key: &hermod_gpg::RecipientKey| recipient_key(key, source);
     match resolution {
         Resolution::Resolved(key) => RecipientKeyState::Ready {
             key: recipient_key(&key),

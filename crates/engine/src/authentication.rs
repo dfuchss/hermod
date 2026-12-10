@@ -1,0 +1,416 @@
+//! Domain authentication of received mail: DKIM signatures checked over the exact stored
+//! bytes and DMARC alignment of the From domain (`mail-auth`), plus the
+//! `Authentication-Results` of the account's own receiving server.
+//!
+//! Rules: opening a message never waits for DNS (the reader shows "checking…" and asks for
+//! [`Engine::verify_domain`]); a final result is stored per message bytes, a temporary DNS
+//! failure is not; lookups go through a cache with the records' TTLs and a timeout; the check
+//! is a per-account setting (on by default), as the lookups tell the resolver which domains
+//! send mail here. `Authentication-Results` claimed by any other server are never shown.
+
+use std::borrow::Borrow;
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use hermod_core::MessageId;
+use hermod_protocol::{
+    DkimOutcome, DkimSignatureResult, DmarcOutcome, DmarcPolicy, DmarcSummary, DomainCheck,
+    DomainVerification, MessageAuthentication, ServerAuthentication,
+};
+use mail_auth::dmarc::verify::DmarcParameters;
+use mail_auth::dns::TxtRecordParser;
+use mail_auth::hickory_resolver::config::{ResolverConfig, ResolverOpts};
+use mail_auth::hickory_resolver::proto::op::ResponseCode;
+use mail_auth::{
+    AuthenticatedMessage, DkimOutput, DkimResult, DmarcResult, DnsCache, DnsError, Mx, Negative,
+    Parameters, RecordSet, ResolverCache, SpfOutput, TxtRecord,
+};
+
+use crate::config::AccountConfig;
+use crate::connector::Connector;
+use crate::engine::Engine;
+use crate::error::Error;
+
+/// How long one whole check (every lookup of it) may take.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long one DNS query may take.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Cached answers per record type; the cache starts over when it is full.
+const CACHE_LIMIT: usize = 4096;
+/// The longest an answer is kept, whatever its TTL.
+const MAX_TTL: Duration = Duration::from_hours(6);
+
+/// The DKIM/DMARC checker: `mail-auth` with a DNS resolver and a cache.
+pub struct MailAuthenticator {
+    authenticator: mail_auth::MessageAuthenticator,
+    cache: DnsCaches,
+}
+
+impl std::fmt::Debug for MailAuthenticator {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("MailAuthenticator")
+    }
+}
+
+impl MailAuthenticator {
+    /// Uses the system's resolver (`/etc/resolv.conf`, the Windows registry).
+    pub fn system() -> Result<Self, Error> {
+        let (config, mut options) = mail_auth::hickory_resolver::system_conf::read_system_conf()
+            .map_err(|error| Error::Authentication(error.to_string()))?;
+        options.timeout = QUERY_TIMEOUT;
+        options.attempts = 2;
+        Self::with_resolver(config, options)
+    }
+
+    /// Without any name server: only what the cache holds is known (tests put records there
+    /// with [`Self::with_txt_record`]), every other lookup fails at once. Never touches the
+    /// network.
+    pub fn offline() -> Result<Self, Error> {
+        Self::with_resolver(
+            ResolverConfig::from_parts(None, Vec::new(), Vec::new()),
+            ResolverOpts::default(),
+        )
+    }
+
+    fn with_resolver(config: ResolverConfig, options: ResolverOpts) -> Result<Self, Error> {
+        let authenticator = mail_auth::MessageAuthenticator::new(config, options)
+            .map_err(|error| Error::Authentication(error.to_string()))?
+            .with_max_negative_ttl(MAX_TTL);
+        Ok(Self {
+            authenticator,
+            cache: DnsCaches::default(),
+        })
+    }
+
+    /// Puts the TXT record `value` (a DKIM key `v=DKIM1; ...` or a DMARC policy
+    /// `v=DMARC1; ...`) for `name` into the cache, or with `None` the answer that `name` does
+    /// not exist; it stays for an hour.
+    pub fn with_txt_record(self, name: &str, value: Option<&str>) -> Result<Self, Error> {
+        let record = match value {
+            None => TxtRecord::Error(mail_auth::Error::Dns(DnsError::RecordNotFound(
+                ResponseCode::NXDomain,
+            ))),
+            Some(value) if value.trim_start().starts_with("v=DMARC1") => {
+                mail_auth::dmarc::DmarcRecord::parse(value.as_bytes())
+                    .map(TxtRecord::from)
+                    .map_err(|error| Error::Authentication(error.to_string()))?
+            }
+            Some(value) => mail_auth::dkim::DomainKey::parse(value.as_bytes())
+                .map(TxtRecord::from)
+                .map_err(|error| Error::Authentication(error.to_string()))?,
+        };
+        let key = fqdn(name);
+        self.cache.txt.insert(
+            key.into_boxed_str(),
+            record,
+            Instant::now() + Duration::from_hours(1),
+        );
+        Ok(self)
+    }
+
+    /// Checks the DKIM signatures of `raw` and DMARC for its From domain; an error (why, for
+    /// people) when a temporary failure (timeout, DNS unreachable) left the result open.
+    async fn check(&self, raw: &[u8]) -> Result<DomainCheck, String> {
+        let Some(message) = AuthenticatedMessage::parse(raw) else {
+            return Ok(DomainCheck::default());
+        };
+        let parameters = Parameters::new(&message).with_cache(&self.cache);
+        let dkim = tokio::time::timeout(CHECK_TIMEOUT, self.authenticator.verify_dkim(parameters))
+            .await
+            .map_err(|_| "the DNS lookups timed out".to_owned())?;
+        // A mail client does not know the IP address the mail came from, so SPF stays out:
+        // DMARC can only pass through an aligned DKIM signature here.
+        let spf = SpfOutput::new(String::new());
+        let dmarc_parameters = Parameters::new(DmarcParameters::new(&message, &dkim, "", &spf))
+            .with_cache(&self.cache);
+        let dmarc = tokio::time::timeout(
+            CHECK_TIMEOUT,
+            self.authenticator.verify_dmarc(dmarc_parameters),
+        )
+        .await
+        .map_err(|_| "the DNS lookups timed out".to_owned())?;
+        let check = DomainCheck {
+            signatures: dkim.iter().map(signature_result).collect(),
+            dmarc: (!dmarc.domain().is_empty()).then(|| DmarcSummary {
+                domain: dmarc.domain().to_owned(),
+                outcome: dmarc_outcome(&dmarc.result()),
+                policy: match dmarc.policy() {
+                    mail_auth::dmarc::Policy::Reject => DmarcPolicy::Reject,
+                    mail_auth::dmarc::Policy::Quarantine => DmarcPolicy::Quarantine,
+                    _ => DmarcPolicy::None,
+                },
+            }),
+        };
+        if let Some(reason) = temporary_failure(&check) {
+            return Err(reason);
+        }
+        Ok(check)
+    }
+}
+
+fn signature_result(output: &DkimOutput<'_>) -> DkimSignatureResult {
+    let (outcome, reason) = match output.result() {
+        DkimResult::Pass => (DkimOutcome::Pass, None),
+        // A changed signed body is as broken as a failing signature, for the reader.
+        DkimResult::Fail(error)
+        | DkimResult::Neutral(
+            error @ mail_auth::Error::Dkim(mail_auth::dkim::DkimError::BodyHashMismatch),
+        ) => (DkimOutcome::Fail, Some(error)),
+        DkimResult::Neutral(error) => (DkimOutcome::Neutral, Some(error)),
+        DkimResult::TempError(error) => (DkimOutcome::TempError, Some(error)),
+        DkimResult::PermError(error) => (DkimOutcome::PermError, Some(error)),
+        DkimResult::None => (DkimOutcome::PermError, None),
+    };
+    DkimSignatureResult {
+        domain: output
+            .signature()
+            .map_or_else(String::new, |signature| signature.d.to_ascii_lowercase()),
+        outcome,
+        reason: reason.map(ToString::to_string),
+    }
+}
+
+fn dmarc_outcome(result: &DmarcResult) -> DmarcOutcome {
+    match result {
+        DmarcResult::Pass => DmarcOutcome::Pass,
+        DmarcResult::Fail(_) => DmarcOutcome::Fail,
+        DmarcResult::TempError(_) => DmarcOutcome::TempError,
+        DmarcResult::PermError(_) => DmarcOutcome::PermError,
+        DmarcResult::None => DmarcOutcome::None,
+    }
+}
+
+/// Why `check` is not final (a lookup failed for now), for people; `None` if it is final.
+fn temporary_failure(check: &DomainCheck) -> Option<String> {
+    let dkim = check
+        .signatures
+        .iter()
+        .find(|signature| signature.outcome == DkimOutcome::TempError)
+        .map(|signature| {
+            format!(
+                "the DKIM key of {} could not be looked up ({})",
+                signature.domain,
+                signature.reason.as_deref().unwrap_or("no reason given")
+            )
+        });
+    dkim.or_else(|| {
+        check
+            .dmarc
+            .as_ref()
+            .filter(|dmarc| dmarc.outcome == DmarcOutcome::TempError)
+            .map(|dmarc| {
+                format!(
+                    "the DMARC policy of {} could not be looked up",
+                    dmarc.domain
+                )
+            })
+    })
+}
+
+fn fqdn(name: &str) -> String {
+    let mut name = name.trim().to_ascii_lowercase();
+    if !name.ends_with('.') {
+        name.push('.');
+    }
+    name
+}
+
+/// Whether `authserv_id` names the account's own receiving server: the configured id, else
+/// the incoming server's host or another host in its parent domain (`mx.example.org` for
+/// `imap.example.org`).
+pub(crate) fn is_own_server(config: &AccountConfig, authserv_id: &str) -> bool {
+    let id = authserv_id
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if let Some(configured) = &config.authentication.authserv_id {
+        return id == configured.trim().trim_end_matches('.').to_ascii_lowercase();
+    }
+    let host = config
+        .host()
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if id == host {
+        return true;
+    }
+    match host.split_once('.') {
+        Some((_, parent)) if parent.contains('.') => id.ends_with(&format!(".{parent}")),
+        _ => false,
+    }
+}
+
+/// The results the account's own server added: the topmost `Authentication-Results` field
+/// with its authserv-id (a server removes fields that claim its id from incoming mail, so one
+/// further down may be forged).
+pub(crate) fn server_results(raw: &[u8], config: &AccountConfig) -> Option<ServerAuthentication> {
+    let own = hermod_mime::authentication_results(raw)
+        .into_iter()
+        .find(|results| is_own_server(config, &results.authserv_id))?;
+    let result = |method: &str| own.result(method).map(str::to_owned);
+    Some(ServerAuthentication {
+        spf: result("spf"),
+        dkim: result("dkim"),
+        dmarc: result("dmarc"),
+        authserv_id: own.authserv_id,
+    })
+}
+
+impl<C: Connector> Engine<C> {
+    /// What the reader shows at once: the stored DKIM/DMARC result (or that it is pending or
+    /// off) and the own server's results. Never does DNS.
+    pub(crate) async fn known_authentication(
+        &self,
+        message: MessageId,
+        raw: &[u8],
+        config: Option<&AccountConfig>,
+    ) -> Result<MessageAuthentication, Error> {
+        let server = config.and_then(|config| server_results(raw, config));
+        let enabled = self.authenticator.is_some()
+            && config.is_some_and(|config| config.authentication.check_dkim);
+        let verification = if enabled {
+            match self.stored_check(message).await? {
+                Some(check) => DomainVerification::Checked { check },
+                None => DomainVerification::Pending,
+            }
+        } else {
+            DomainVerification::Off
+        };
+        Ok(MessageAuthentication {
+            verification,
+            server,
+        })
+    }
+
+    async fn stored_check(&self, message: MessageId) -> Result<Option<DomainCheck>, Error> {
+        let stored = self
+            .store
+            .run(move |store| store.message_authentication(message))
+            .await?;
+        Ok(stored.and_then(|json| serde_json::from_str(&json).ok()))
+    }
+
+    /// Checks DKIM and DMARC of a stored message with DNS (unless done before or turned off
+    /// for its account) and keeps a final result. Takes up to a few seconds: the reader calls
+    /// it after showing the message.
+    pub async fn verify_domain(&self, message: MessageId) -> Result<MessageAuthentication, Error> {
+        let raw = self.raw_message(message).await?;
+        let account = self
+            .store
+            .run(move |store| store.message_location(message))
+            .await?
+            .account;
+        let config = self.account(&account).ok();
+        let known = self
+            .known_authentication(message, &raw, config.as_ref())
+            .await?;
+        let (DomainVerification::Pending, Some(authenticator)) =
+            (&known.verification, &self.authenticator)
+        else {
+            return Ok(known);
+        };
+        let verification = match authenticator.check(&raw).await {
+            Ok(check) => {
+                let json = serde_json::to_string(&check)
+                    .map_err(|error| Error::Authentication(error.to_string()))?;
+                self.store
+                    .run(move |store| store.set_message_authentication(message, &json))
+                    .await?;
+                DomainVerification::Checked { check }
+            }
+            Err(reason) => DomainVerification::Failed { reason },
+        };
+        Ok(MessageAuthentication {
+            verification,
+            ..known
+        })
+    }
+}
+
+/// One record type's cache: answers until their TTL (at most [`MAX_TTL`]) passes.
+struct MapCache<K, V>(Mutex<HashMap<K, (V, Instant)>>);
+
+impl<K, V> Default for MapCache<K, V> {
+    fn default() -> Self {
+        Self(Mutex::new(HashMap::new()))
+    }
+}
+
+impl<K: Hash + Eq, V: Clone> ResolverCache<K, V> for MapCache<K, V> {
+    fn get<Q>(&self, name: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        let map = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (value, expires) = map.get(name)?;
+        (*expires > Instant::now()).then(|| value.clone())
+    }
+
+    fn remove<Q>(&self, name: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(name)
+            .map(|(value, _)| value)
+    }
+
+    fn insert(&self, key: K, value: V, valid_until: Instant) {
+        let mut map = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if map.len() >= CACHE_LIMIT {
+            map.clear();
+        }
+        let valid_until = valid_until.min(Instant::now() + MAX_TTL);
+        map.insert(key, (value, valid_until));
+    }
+}
+
+type Answer<T> = Result<RecordSet<T>, Negative>;
+
+/// The caches of the lookups DKIM and DMARC make (TXT, and A for DMARC's `np` check).
+#[derive(Default)]
+struct DnsCaches {
+    txt: MapCache<Box<str>, TxtRecord>,
+    ipv4: MapCache<Box<str>, Answer<Ipv4Addr>>,
+}
+
+impl DnsCache for DnsCaches {
+    type Txt = MapCache<Box<str>, TxtRecord>;
+    type Mx = MapCache<Box<str>, Answer<Mx>>;
+    type Ipv4 = MapCache<Box<str>, Answer<Ipv4Addr>>;
+    type Ipv6 = MapCache<Box<str>, Answer<Ipv6Addr>>;
+    type Ptr = MapCache<IpAddr, Answer<Box<str>>>;
+
+    fn txt(&self) -> Option<&Self::Txt> {
+        Some(&self.txt)
+    }
+
+    fn mx(&self) -> Option<&Self::Mx> {
+        None
+    }
+
+    fn ipv4(&self) -> Option<&Self::Ipv4> {
+        Some(&self.ipv4)
+    }
+
+    fn ipv6(&self) -> Option<&Self::Ipv6> {
+        None
+    }
+
+    fn ptr(&self) -> Option<&Self::Ptr> {
+        None
+    }
+}

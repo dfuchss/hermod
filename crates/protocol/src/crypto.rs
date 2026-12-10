@@ -94,6 +94,10 @@ pub struct SignatureSummary {
     /// S/MIME only: the signer's certificate chain and revocation state.
     #[serde(default)]
     pub certificate: Option<CertificateStatus>,
+    /// The signature itself holds (the signed data is unchanged), whatever the trust in the
+    /// key: what protected headers need to be shown as signed.
+    #[serde(default)]
+    pub valid: bool,
 }
 
 /// Whether and how a message was encrypted.
@@ -131,14 +135,81 @@ pub struct MessageSecurity {
     pub encryption: EncryptionSummary,
 }
 
+/// Where a recipient's key comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeySource {
+    /// The user's keyring (or certificate store).
+    #[default]
+    Keyring,
+    /// The recipient's own `Autocrypt` header: opportunistic, never verified.
+    Autocrypt,
+    /// `Autocrypt-Gossip` about the recipient in someone's encrypted mail: opportunistic.
+    Gossip,
+}
+
 /// A key that can encrypt to a recipient.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecipientKey {
     pub fingerprint: String,
-    /// The key is verified (gpg trusts that it belongs to the address).
+    /// The key is verified (gpg trusts that it belongs to the address); never for Autocrypt
+    /// keys.
     pub verified: bool,
     /// Creation time, Unix seconds.
     pub created: Option<i64>,
+    #[serde(default)]
+    pub source: KeySource,
+}
+
+/// What Autocrypt (Level 1) recommends for a message to some recipients; the compose window
+/// shows it as a suggestion and never switches encryption on by itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AutocryptRecommendation {
+    /// Some recipient has no key: encryption is not possible.
+    #[default]
+    Disable,
+    /// Possible, but a key may be outdated or only gossiped: better not by default.
+    Discourage,
+    /// Every recipient has a current key.
+    Available,
+    /// Every recipient (and the account) prefers encryption: suggest it.
+    Encrypt,
+}
+
+/// The Autocrypt recommendation and the recipients that hold it back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutocryptAdvice {
+    pub recommendation: AutocryptRecommendation,
+    /// Recipients without any key.
+    pub without_key: Vec<String>,
+    /// Recipients whose Autocrypt key is old or only gossiped.
+    pub uncertain: Vec<String>,
+}
+
+/// Both `From` values of a message whose protected `From` differs from its outer one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FromMismatch {
+    pub outer: String,
+    pub protected: String,
+}
+
+/// Protected header fields (RFC 9788) the reader shows instead of the outer ones.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeaderProtectionSummary {
+    /// The fields were encrypted (`hp="cipher"`): the outer ones were obscured.
+    pub encrypted: bool,
+    /// A valid signature covers them.
+    pub signed: bool,
+    /// The outer `From` differs from the protected one (RFC 9788, 4.4): the reader shows the
+    /// outer one as the sender (the one the signature verdict and the server's checks are
+    /// about) and warns with both.
+    #[serde(default)]
+    pub from_mismatch: Option<FromMismatch>,
+    /// Other fields whose outer value differs (`Subject`, `To`, `Cc`), e.g. a list tag added
+    /// in transit; not for an encrypted message's obscured subject.
+    #[serde(default)]
+    pub changed: Vec<String>,
 }
 
 /// The encryption key situation of one recipient address.

@@ -911,6 +911,7 @@ mod tests {
                 fingerprint: "AB".repeat(20),
                 verified: false,
                 created: None,
+                source: hermod_protocol::KeySource::Keyring,
             },
         };
         assert_eq!(

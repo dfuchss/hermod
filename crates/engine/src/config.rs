@@ -135,6 +135,67 @@ pub struct OpenPgpSettings {
     /// New messages start encrypted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub encrypt_by_default: bool,
+    /// Autocrypt (`autocrypt = "off" | "on" | "mutual"`, default on).
+    #[serde(default)]
+    pub autocrypt: AutocryptMode,
+}
+
+/// Whether an account takes part in Autocrypt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AutocryptMode {
+    /// No `Autocrypt` header in outgoing mail.
+    Off,
+    /// Outgoing mail carries the own key in an `Autocrypt` header, and the keys in other
+    /// people's headers are used (opportunistically, never verified) for addresses without a
+    /// key in the keyring.
+    #[default]
+    On,
+    /// As `On`, and tells others to encrypt to this account by default
+    /// (`prefer-encrypt=mutual`); the compose window then suggests encryption when every
+    /// recipient says so too.
+    Mutual,
+}
+
+impl AutocryptMode {
+    /// Autocrypt is on.
+    pub fn enabled(self) -> bool {
+        self != Self::Off
+    }
+
+    /// The account prefers encrypted mail (`prefer-encrypt=mutual`).
+    pub fn mutual(self) -> bool {
+        self == Self::Mutual
+    }
+}
+
+/// How received mail's sending domain is checked (`[account.authentication]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthenticationSettings {
+    /// Check DKIM signatures and DMARC of received mail (default: on). The DNS lookups tell
+    /// the resolver which domains send mail here, as for every mail client that checks DKIM.
+    #[serde(default = "enabled")]
+    pub check_dkim: bool,
+    /// The authserv-id of the account's own receiving server: only its
+    /// `Authentication-Results` are shown. Without it, the incoming server's host name and
+    /// other hosts in its parent domain count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authserv_id: Option<String>,
+}
+
+impl Default for AuthenticationSettings {
+    fn default() -> Self {
+        Self {
+            check_dkim: true,
+            authserv_id: None,
+        }
+    }
+}
+
+impl AuthenticationSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl OpenPgpSettings {
@@ -186,6 +247,8 @@ pub struct AccountConfig {
     pub openpgp: OpenPgpSettings,
     #[serde(default, skip_serializing_if = "SmimeSettings::is_default")]
     pub smime: SmimeSettings,
+    #[serde(default, skip_serializing_if = "AuthenticationSettings::is_default")]
+    pub authentication: AuthenticationSettings,
 }
 
 impl AccountConfig {
@@ -403,6 +466,7 @@ mod tests {
             }),
             openpgp: OpenPgpSettings::default(),
             smime: SmimeSettings::default(),
+            authentication: AuthenticationSettings::default(),
             smtp: None,
             sender: None,
         }

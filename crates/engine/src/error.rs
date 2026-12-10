@@ -79,6 +79,8 @@ pub enum Error {
     NoCrypto(hermod_protocol::ProtectionScheme),
     #[error("{0}")]
     OwnKey(String),
+    #[error("DKIM/DMARC check: {0}")]
+    Authentication(String),
     #[error("encryption keys need your attention: {0}")]
     RecipientKeys(String),
     #[error("{fingerprint} is not a usable key for {address}")]

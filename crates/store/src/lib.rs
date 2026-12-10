@@ -18,6 +18,7 @@
 //! the same version and refuses a store that differs ([`Error::SchemaMismatch`]): until the
 //! freeze, an edited baseline means the data directory is recreated (the mail is fetched again).
 
+mod autocrypt;
 mod blobs;
 mod calendar;
 mod contacts;
@@ -28,6 +29,7 @@ mod pins;
 mod queue;
 mod search;
 
+pub use autocrypt::{AutocryptKey, AutocryptPeer};
 use blobs::BlobStore;
 pub use calendar::{
     AgendaEntry, AgendaRange, EventChanges, NewEvent, Occurrence, StoredCalendar, StoredEvent,

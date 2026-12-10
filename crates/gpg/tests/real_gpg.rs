@@ -541,3 +541,62 @@ async fn verifying_never_imports_a_key_embedded_in_the_signature() {
     let keys = reader.backend().list_keys(false).await.expect("list keys");
     assert_eq!(keys.len(), 0, "{keys:?}");
 }
+
+#[tokio::test]
+async fn autocrypt_keydata_is_read_without_importing_it() {
+    let (Some(alice_home), Some(bob_home)) = (TestHome::new(), TestHome::new()) else {
+        return;
+    };
+    let bob = bob_home.generate_key(BOB, "");
+    bob_home.gpg(&["--quick-add-uid", bob.as_str(), "Other <other@example.org>"]);
+    let keydata = bob_home
+        .backend()
+        .export_autocrypt_key(&bob, BOB)
+        .await
+        .unwrap();
+    assert!(!keydata.starts_with(b"-----"), "binary, not armored");
+
+    let backend = alice_home.backend();
+    let shown = backend.show_keys(&keydata).await.unwrap();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].fingerprint, bob.as_str());
+    // Minimal: only the user ID for the address, and a usable encryption subkey.
+    assert_eq!(shown[0].user_ids.len(), 1, "{:?}", shown[0].user_ids);
+    assert_eq!(shown[0].user_ids[0].email, BOB);
+    assert!(shown[0].can_encrypt);
+    // Nothing was imported.
+    assert_eq!(backend.list_keys(false).await.unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn encrypting_to_keydata_leaves_the_keyring_alone() {
+    let (Some(alice_home), Some(bob_home)) = (TestHome::new(), TestHome::new()) else {
+        return;
+    };
+    let alice = alice_home.generate_key(ALICE, "");
+    let bob = bob_home.generate_key(BOB, "");
+    let keydata = bob_home
+        .backend()
+        .export_autocrypt_key(&bob, BOB)
+        .await
+        .unwrap();
+    let backend = alice_home.backend();
+    let ciphertext = backend
+        .encrypt_with_keys(MESSAGE, &encrypt_request(&bob, &alice, None), &[keydata])
+        .await
+        .unwrap();
+    let keys = backend.list_keys(false).await.unwrap();
+    assert_eq!(keys.len(), 1, "only Alice's own key");
+    // Bob and Alice can both read it.
+    let decrypted = bob_home
+        .backend()
+        .decrypt(&ciphertext, PassphrasePrompt::Never)
+        .await
+        .unwrap();
+    assert_eq!(decrypted.plaintext, MESSAGE);
+    let own = backend
+        .decrypt(&ciphertext, PassphrasePrompt::Never)
+        .await
+        .unwrap();
+    assert_eq!(own.plaintext, MESSAGE);
+}

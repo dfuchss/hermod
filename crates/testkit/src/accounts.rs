@@ -75,6 +75,7 @@ fn account(server: &MailServer, user: &str, incoming: Incoming) -> AccountConfig
         }),
         openpgp: OpenPgpSettings::default(),
         smime: hermod_engine::SmimeSettings::default(),
+        authentication: hermod_engine::AuthenticationSettings::default(),
     }
 }
 

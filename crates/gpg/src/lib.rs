@@ -5,6 +5,7 @@
 //! (S/MIME) implement it on the same [`ProcessRunner`] and status parser. `GnuPG` 2.4 or newer
 //! is required.
 
+mod autocrypt;
 mod backend;
 mod discovery;
 mod error;

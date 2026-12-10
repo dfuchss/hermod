@@ -20,6 +20,8 @@ mod accounts;
 mod actor;
 pub mod address_book;
 mod agenda;
+mod authentication;
+mod autocrypt;
 mod calendar;
 mod changes;
 mod collection_sync;
@@ -55,9 +57,11 @@ mod store_handle;
 mod sync;
 mod vcard;
 
+pub use authentication::MailAuthenticator;
 pub use config::{
-    AccountConfig, Config, ConnectionSecurity, DavAccountConfig, ImapServer, Incoming,
-    Notifications, OpenPgpSettings, Paths, PopServer, Sender, SmimeSettings, SmtpServer,
+    AccountConfig, AuthenticationSettings, AutocryptMode, Config, ConnectionSecurity,
+    DavAccountConfig, ImapServer, Incoming, Notifications, OpenPgpSettings, Paths, PopServer,
+    Sender, SmimeSettings, SmtpServer,
 };
 pub use connector::{CheckedLogin, Connector, PasswordSource, PopMaildrop, TlsConnector};
 pub use crypto::Protection;

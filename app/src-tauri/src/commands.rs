@@ -11,10 +11,10 @@ use crate::state::AppState;
 use hermod_engine::{CalendarId, MessageId};
 use hermod_protocol::{
     AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery, AppInfo,
-    CalendarSummary, CancelAction, ComposeDraft, DavAccountSummary, DisplayMessage, FailedMail,
-    FoundKey, Invitation, InvitationResponse, MailboxSummary, MessageSummary, NewAccount,
-    NewDavAccount, ProtectionScheme, RecipientKeyStatus, RecipientSuggestion, ReplyKind,
-    SchemeChoice, SenderCrypto,
+    AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, DavAccountSummary,
+    DisplayMessage, FailedMail, FoundKey, Invitation, InvitationResponse, MailboxSummary,
+    MessageAuthentication, MessageSummary, NewAccount, NewDavAccount, ProtectionScheme,
+    RecipientKeyStatus, RecipientSuggestion, ReplyKind, SchemeChoice, SenderCrypto,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -213,6 +213,16 @@ pub(crate) async fn get_message(
     mail::message(&state.engine, id).await
 }
 
+/// Checks the DKIM signatures and DMARC of a message's sending domain with DNS (the reader
+/// asks after showing it; the result is kept).
+#[tauri::command]
+pub(crate) async fn check_message_authentication(
+    state: State<'_, AppState>,
+    id: i64,
+) -> CommandResult<MessageAuthentication> {
+    mail::check_message_authentication(&state.engine, id).await
+}
+
 /// Decrypts a message the user asked to decrypt; gpg may ask for the passphrase.
 #[tauri::command]
 pub(crate) async fn decrypt_message(
@@ -300,6 +310,17 @@ pub(crate) async fn recipient_keys(
     addresses: Vec<String>,
 ) -> CommandResult<Vec<RecipientKeyStatus>> {
     mail::recipient_keys(&state.engine, scheme, &addresses).await
+}
+
+/// What Autocrypt suggests for a message from `account` to the address lists (a suggestion
+/// the compose window shows; never applied by itself).
+#[tauri::command]
+pub(crate) async fn autocrypt_advice(
+    state: State<'_, AppState>,
+    account: String,
+    addresses: Vec<String>,
+) -> CommandResult<AutocryptAdvice> {
+    mail::autocrypt_advice(&state.engine, &account, &addresses).await
 }
 
 /// Whether the recipients decide the scheme (`OpenPGP` or S/MIME), or the user must.

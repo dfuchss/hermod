@@ -2,19 +2,25 @@
 
 use serde::{Deserialize, Serialize};
 
+mod authentication;
 mod calendar;
 mod contacts;
 mod crypto;
 mod dav;
 mod mail;
 
+pub use authentication::{
+    DkimOutcome, DkimSignatureResult, DmarcOutcome, DmarcPolicy, DmarcSummary, DomainCheck,
+    DomainVerification, MessageAuthentication, ServerAuthentication,
+};
 pub use calendar::{
     AgendaItem, AgendaQuery, CalendarSummary, CancelAction, EventStatus, EventTime, Invitation,
     InvitationMethod, InvitationResponse, Participation, Person, Recurrence, StoredCopy,
 };
 pub use contacts::{AddressBookSummary, RecipientSuggestion, SuggestionSource};
 pub use crypto::{
-    CertificateChain, CertificateStatus, EncryptionSummary, FoundKey, MessageSecurity,
+    AutocryptAdvice, AutocryptRecommendation, CertificateChain, CertificateStatus,
+    EncryptionSummary, FoundKey, FromMismatch, HeaderProtectionSummary, KeySource, MessageSecurity,
     ProtectionScheme, RecipientKey, RecipientKeyState, RecipientKeyStatus, SchemeChoice,
     SenderCrypto, SignatureLevel, SignatureSummary,
 };
@@ -23,7 +29,7 @@ pub use dav::{AddedDavAccount, DavAccountSummary, ItemCounts, NewDavAccount};
 pub use mail::{
     AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, ComposeRequest, ConnectionState,
     DisplayMessage, DraftAttachment, DraftOrigin, EngineEvent, FailedMail, MailboxSummary,
-    MessageSummary, NewAccount, NewMailItem, PopOptions, ReplyKind, SyncCounts,
+    MessageSummary, NewAccount, NewMailItem, OBSCURED_SUBJECT, PopOptions, ReplyKind, SyncCounts,
 };
 
 /// Names of the events the backend sends to the UI.

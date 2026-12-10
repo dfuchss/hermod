@@ -5,6 +5,10 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The outer subject of a message whose header fields are encrypted (RFC 9788, `hcp_baseline`):
+/// the list shows it as a placeholder, the reader the decrypted subject.
+pub const OBSCURED_SUBJECT: &str = "[...]";
+
 /// A configured account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountSummary {
@@ -156,6 +160,12 @@ pub struct DisplayMessage {
     pub attachments: Vec<AttachmentSummary>,
     /// Signature and encryption of the message.
     pub security: crate::MessageSecurity,
+    /// Set when subject, sender and recipients above are the protected ones (RFC 9788).
+    #[serde(default)]
+    pub header_protection: Option<crate::HeaderProtectionSummary>,
+    /// DKIM/DMARC of the sending domain, apart from the signature of the person.
+    #[serde(default)]
+    pub authentication: crate::MessageAuthentication,
 }
 
 /// What a new draft is based on.

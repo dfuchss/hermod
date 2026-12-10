@@ -29,6 +29,7 @@ hermod-protocol.workspace = true
 hermod-smtp.workspace = true
 hermod-store.workspace = true
 keyring-core.workspace = true
+mail-auth.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -48,6 +49,7 @@ zbus-secret-service-keyring-store.workspace = true
 workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 http.workspace = true
 rusqlite.workspace = true
 hermod-mime.workspace = true

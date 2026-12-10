@@ -47,11 +47,18 @@ pub(crate) fn message_summary(message: hermod_store::MessageSummary) -> MessageS
     }
 }
 
+/// What the engine found out about a message beyond its content.
+pub(crate) struct Verdicts {
+    pub(crate) security: MessageSecurity,
+    pub(crate) header_protection: Option<hermod_protocol::HeaderProtectionSummary>,
+    pub(crate) authentication: hermod_protocol::MessageAuthentication,
+}
+
 pub(crate) fn display_message(
     id: MessageId,
     state: MessageState,
     message: hermod_mime::DisplayMessage,
-    security: MessageSecurity,
+    verdicts: Verdicts,
 ) -> DisplayMessage {
     let headers = message.headers;
     DisplayMessage {
@@ -75,6 +82,8 @@ pub(crate) fn display_message(
                 size: attachment.size,
             })
             .collect(),
-        security,
+        security: verdicts.security,
+        header_protection: verdicts.header_protection,
+        authentication: verdicts.authentication,
     }
 }

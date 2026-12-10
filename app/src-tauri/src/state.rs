@@ -102,6 +102,11 @@ impl AppState {
         if let Some(backend) = crypto.smime {
             engine = engine.with_smime(backend);
         }
+        // Without a usable system resolver, DKIM/DMARC stay unchecked; the server's results
+        // are still shown.
+        if let Ok(authenticator) = hermod_engine::MailAuthenticator::system() {
+            engine = engine.with_authentication(authenticator);
+        }
         Ok(Self {
             engine,
             passwords,

@@ -309,3 +309,33 @@ CREATE TRIGGER drafts_revision_blob_candidate AFTER UPDATE OF blob_hash ON draft
 WHEN old.blob_hash IS NOT new.blob_hash BEGIN
     INSERT OR IGNORE INTO blob_candidates (hash) VALUES (old.blob_hash);
 END;
+
+-- Autocrypt Level 1 peers: what the mail of each address (lowercase) said about its OpenPGP key.
+-- The keys stay here (public keydata, an opportunistic key source), never in a keyring.
+-- Timestamps are Unix seconds (a message's effective date: its Date, never in the future).
+CREATE TABLE autocrypt_peers (
+    address TEXT PRIMARY KEY NOT NULL,
+    -- The newest mail from the address, with or without an Autocrypt header.
+    last_seen INTEGER NOT NULL,
+    -- The newest mail with a valid Autocrypt header, and what that header said.
+    autocrypt_timestamp INTEGER,
+    keydata BLOB,
+    prefer_encrypt_mutual INTEGER NOT NULL DEFAULT 0,
+    -- The newest Autocrypt-Gossip about the address in verified encrypted mail.
+    gossip_timestamp INTEGER,
+    gossip_keydata BLOB
+) STRICT;
+
+-- DKIM and DMARC results of received mail (the engine's JSON), checked once with DNS and kept
+-- per stored message bytes: a key rotated later must not turn an old pass into a fail. Never
+-- anything decrypted.
+CREATE TABLE message_authentication (
+    blob_hash TEXT PRIMARY KEY NOT NULL,
+    result TEXT NOT NULL CHECK (json_valid(result)),
+    checked_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER messages_leave_authentication AFTER DELETE ON messages
+WHEN NOT EXISTS (SELECT 1 FROM messages WHERE blob_hash = old.blob_hash) BEGIN
+    DELETE FROM message_authentication WHERE blob_hash = old.blob_hash;
+END;

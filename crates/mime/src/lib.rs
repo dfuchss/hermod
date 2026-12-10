@@ -7,12 +7,15 @@
 //! the `mail-parser` message including every part's byte offsets.
 
 mod address;
+mod auth_results;
+mod autocrypt;
 mod body;
 mod compose;
 mod encrypted;
 mod imip;
 mod nesting;
 mod pgp;
+mod protected;
 mod reply;
 mod sanitize;
 mod security;
@@ -20,14 +23,24 @@ mod smime;
 
 use mail_parser::{Message, MessageParser, MessagePart};
 
+pub use auth_results::{AuthResults, authentication_results, parse_auth_results};
+pub use autocrypt::{
+    AutocryptHeader, AutocryptSighting, autocrypt_gossip, autocrypt_header_value,
+    autocrypt_sighting, parse_autocrypt_header,
+};
 pub use compose::{
-    ComposeError, ComposedMessage, Draft, Mailbox, OutgoingAttachment, body_part, compose,
-    compose_copy, compose_draft, compose_with_body,
+    ComposeError, ComposedMessage, Draft, Mailbox, MessageIdentity, OuterHeaders,
+    OutgoingAttachment, body_part, compose, compose_copy, compose_draft, compose_with_body,
+    plain_body,
 };
 pub use imip::{CalendarPart, calendar_parts, compose_with_calendar};
 pub use mail_builder;
 pub use mail_parser;
 pub use pgp::{encrypted_body, has_from_line, signable_body, signed_body, to_crlf};
+pub use protected::{
+    HeaderProtection, OBSCURED_SUBJECT, ProtectedHeaders, payload_of, protected_body,
+    protected_headers,
+};
 pub use reply::{ReplyKind, draft_of_sent, format_mailboxes, parse_mailboxes, reply_draft};
 pub use security::{SecurityStructure, SignedData, Wrapped, WrappedKind, security_structure};
 pub use smime::{smime_enveloped_body, smime_signed_body};
@@ -124,9 +137,26 @@ fn is_signature(mime_type: &str) -> bool {
 /// signer against: its address, or an empty string for a mailbox without one. Group members
 /// count too. A signature can vouch for the sender only if there is exactly one.
 pub fn sender_addresses(raw: &[u8]) -> Vec<String> {
-    let Some(message) = parse(raw) else {
-        return Vec::new();
-    };
+    parse(raw).map_or_else(Vec::new, |message| from_addresses(&message))
+}
+
+/// The `To` and `Cc` addresses of `raw`.
+pub fn recipient_addresses(raw: &[u8]) -> Vec<String> {
+    parse(raw).map_or_else(Vec::new, |message| to_and_cc(&message))
+}
+
+fn to_and_cc(message: &Message<'_>) -> Vec<String> {
+    let headers = message.headers();
+    headers
+        .all_to()
+        .chain(headers.all_cc())
+        .flat_map(|list| list.mailboxes().collect::<Vec<_>>())
+        .filter_map(|mailbox| mailbox.address().map(|address| address.trim().to_owned()))
+        .filter(|address| !address.is_empty())
+        .collect()
+}
+
+fn from_addresses(message: &Message<'_>) -> Vec<String> {
     message
         .headers()
         .all_from()

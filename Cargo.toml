@@ -81,6 +81,9 @@ winreg = "0.56"
 rusqlite_migration = "2.9"
 encodify = "1"
 mail-parser = "1.0"
+# DKIM and DMARC of received mail; aws-lc-rs as everywhere else, the system's DNS resolver
+# (hickory), no DNS-over-TLS root store of its own.
+mail-auth = { version = "0.17", default-features = false, features = ["aws-lc-rs", "dns-hickory"] }
 html2text = "0.17"
 mail-builder = { version = "2", default-features = false }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

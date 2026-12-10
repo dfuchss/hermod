@@ -14,6 +14,7 @@ use base64::Engine as _;
 use mail_builder::MessageBuilder;
 use mail_builder::headers::address::Address;
 use mail_builder::headers::content_type::ContentType;
+use mail_builder::headers::date::Date;
 use mail_builder::headers::message_id::MessageId;
 use mail_builder::headers::raw::Raw;
 use mail_builder::mime::{BodyPart, MimePart, make_boundary};
@@ -60,6 +61,8 @@ pub struct Draft {
 pub struct ComposedMessage {
     /// Without angle brackets.
     pub message_id: String,
+    /// The `Date` header, Unix seconds.
+    pub date: i64,
     pub envelope_from: String,
     /// To, Cc and Bcc addresses, each once.
     pub recipients: Vec<String>,
@@ -77,9 +80,30 @@ pub enum ComposeError {
     NoRecipients,
 }
 
+/// The identity of one message, the same in its outer header and in its protected headers
+/// (RFC 9788): every copy of a message carries it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageIdentity {
+    /// Without angle brackets.
+    pub message_id: String,
+    /// Unix seconds.
+    pub date: i64,
+}
+
+/// What the outer header of a copy carries besides the draft's fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OuterHeaders<'a> {
+    pub identity: &'a MessageIdentity,
+    /// The body carries protected headers of this kind; with [`HeaderProtection::Cipher`] the
+    /// outer `Subject` is obscured (`[...]`, RFC 9788 `hcp_baseline`).
+    pub protection: Option<crate::HeaderProtection>,
+    /// The value of an `Autocrypt` header (see [`crate::autocrypt_header_value`]).
+    pub autocrypt: Option<&'a str>,
+}
+
 /// Builds the message for `draft`; `Bcc` goes into [`ComposedMessage::recipients`] only.
 pub fn compose(draft: &Draft) -> Result<ComposedMessage, ComposeError> {
-    compose_with_body(draft, &write_part(body_part(draft)))
+    compose_with_body(draft, &plain_body(draft))
 }
 
 /// Builds the message for `draft` with `body` (a complete MIME entity: its `Content-*` headers,
@@ -92,32 +116,57 @@ pub fn compose_with_body(draft: &Draft, body: &[u8]) -> Result<ComposedMessage, 
     if recipients.is_empty() {
         return Err(ComposeError::NoRecipients);
     }
-    let message_id = format!("{}@{domain}", make_boundary("."));
-    compose_copy(draft, body, &message_id, recipients)
+    let identity = MessageIdentity {
+        message_id: format!("{}@{domain}", make_boundary(".")),
+        date: unix_now(),
+    };
+    let headers = OuterHeaders {
+        identity: &identity,
+        protection: None,
+        autocrypt: None,
+    };
+    compose_copy(draft, body, &headers, recipients)
 }
 
-/// Another copy of the message `message_id` of `draft` with `body`, sent only to `recipients`
-/// (S/MIME sends each Bcc recipient a copy encrypted to them alone).
+/// A copy of the message `headers.identity` of `draft` with `body` (built for these
+/// `headers`), sent only to `recipients` (S/MIME sends each Bcc recipient a copy encrypted to
+/// them alone).
 pub fn compose_copy(
     draft: &Draft,
     body: &[u8],
-    message_id: &str,
+    headers: &OuterHeaders<'_>,
     recipients: Vec<String>,
 ) -> Result<ComposedMessage, ComposeError> {
     let from = draft.from.as_ref().ok_or(ComposeError::MissingSender)?;
     if recipients.is_empty() {
         return Err(ComposeError::NoRecipients);
     }
+    let subject = match headers.protection {
+        Some(crate::HeaderProtection::Cipher) => crate::protected::OBSCURED_SUBJECT,
+        _ => draft.subject.as_str(),
+    };
+    let mut builder = message_headers(draft, from, headers.identity, subject);
+    if let Some(autocrypt) = headers.autocrypt {
+        builder = builder.header("Autocrypt", Raw::new(autocrypt));
+    }
     let mut bytes = Vec::new();
-    message_headers(draft, from, message_id)
-        .body(MimePart::raw(body))
-        .serialize(&mut bytes);
+    builder.body(MimePart::raw(body)).serialize(&mut bytes);
     Ok(ComposedMessage {
-        message_id: message_id.to_owned(),
+        message_id: headers.identity.message_id.clone(),
+        date: headers.identity.date,
         envelope_from: from.email.clone(),
         recipients,
         bytes,
     })
+}
+
+/// Now, Unix seconds.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
 }
 
 /// The bytes of a draft as kept in a Drafts mailbox: like [`compose`], but recipients may still
@@ -125,7 +174,11 @@ pub fn compose_copy(
 /// `message_id` across saves.
 pub fn compose_draft(draft: &Draft, message_id: &str) -> Result<Vec<u8>, ComposeError> {
     let from = draft.from.as_ref().ok_or(ComposeError::MissingSender)?;
-    let mut headers = message_headers(draft, from, message_id);
+    let identity = MessageIdentity {
+        message_id: message_id.to_owned(),
+        date: unix_now(),
+    };
+    let mut headers = message_headers(draft, from, &identity, &draft.subject);
     if !draft.bcc.is_empty() {
         headers = headers.bcc(address_list(&draft.bcc));
     }
@@ -143,6 +196,11 @@ pub(crate) enum TextEncoding {
     Automatic,
     /// Every part base64, so no line of the written body can start with `From ` (RFC 3156).
     Base64,
+}
+
+/// The written body of an unprotected message from `draft` (for [`compose_copy`]).
+pub fn plain_body(draft: &Draft) -> Vec<u8> {
+    write_part(body_part(draft))
 }
 
 /// The MIME body of `draft` with its `Content-*` headers: the part a PGP/MIME signature covers.
@@ -264,15 +322,18 @@ pub(crate) fn multipart<'x>(content_type: &'x str, parts: Vec<MimePart<'x>>) -> 
     )
 }
 
-fn message_headers<'x>(
+/// The header of a message (or the protected headers of its body, RFC 9788) with `subject`.
+pub(crate) fn message_headers<'x>(
     draft: &'x Draft,
     from: &'x Mailbox,
-    message_id: &str,
+    identity: &MessageIdentity,
+    subject: &'x str,
 ) -> MessageBuilder<'x> {
     let mut builder = MessageBuilder::new()
         .from(address(from))
-        .subject(draft.subject.as_str())
-        .message_id(message_id.to_owned())
+        .subject(subject)
+        .date(Date::new(identity.date))
+        .message_id(identity.message_id.clone())
         .header(
             "User-Agent",
             Raw::new(concat!("Hermod/", env!("CARGO_PKG_VERSION"))),

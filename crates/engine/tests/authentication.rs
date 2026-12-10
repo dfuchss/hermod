@@ -1,0 +1,240 @@
+//! DKIM and DMARC of received mail with `mail-auth` and NO network: the DNS records live in
+//! the authenticator's cache, its resolver has no name server. Plus which
+//! `Authentication-Results` the reader may show.
+
+use base64::Engine as _;
+use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakeConnector, FakeServer};
+use hermod_engine::{
+    AccountConfig, AccountId, AuthenticationSettings, ConnectionSecurity, Engine, EngineSettings,
+    ImapServer, Incoming, MailAuthenticator, MessageId, OpenPgpSettings, PassphrasePrompt,
+};
+use hermod_protocol::{
+    DkimOutcome, DmarcOutcome, DmarcPolicy, DomainCheck, DomainVerification, MessageAuthentication,
+};
+use mail_auth::crypto::Ed25519Key;
+use mail_auth::dkim::DkimSigner;
+use mail_auth::headers::HeaderWriter;
+use tempfile::TempDir;
+
+fn account_id() -> AccountId {
+    AccountId::new("work").expect("valid account id")
+}
+
+fn account(check_dkim: bool) -> AccountConfig {
+    AccountConfig {
+        id: account_id(),
+        incoming: Incoming::Imap(ImapServer {
+            host: "imap.example.org".to_owned(),
+            port: 993,
+            security: ConnectionSecurity::Tls,
+            username: "me@example.org".to_owned(),
+        }),
+        smtp: None,
+        sender: None,
+        openpgp: OpenPgpSettings::default(),
+        smime: hermod_engine::SmimeSettings::default(),
+        authentication: AuthenticationSettings {
+            check_dkim,
+            authserv_id: None,
+        },
+    }
+}
+
+/// The signing key of `example.com` and `other.net` (selector `ed`).
+struct Signer {
+    pkcs8: Vec<u8>,
+}
+
+impl Signer {
+    fn new() -> Self {
+        Self {
+            pkcs8: Ed25519Key::generate_pkcs8().expect("key"),
+        }
+    }
+
+    fn record(&self) -> String {
+        let key = Ed25519Key::from_pkcs8_der(&self.pkcs8).expect("key");
+        let public = base64::engine::general_purpose::STANDARD.encode(key.public_key());
+        format!("v=DKIM1; k=ed25519; p={public}")
+    }
+
+    /// `message` with a DKIM signature by `domain`.
+    fn sign(&self, domain: &str, message: &str) -> String {
+        let key = Ed25519Key::from_pkcs8_der(&self.pkcs8).expect("key");
+        let signature = DkimSigner::from_key(key)
+            .domain(domain)
+            .selector("ed")
+            .headers(["From", "To", "Subject", "Date"])
+            .sign(message.as_bytes())
+            .expect("sign");
+        format!("{}{message}", signature.to_header())
+    }
+}
+
+struct Setup {
+    _directory: TempDir,
+    server: FakeServer,
+    engine: Engine<FakeConnector>,
+}
+
+impl Setup {
+    async fn new(signer: &Signer, check_dkim: bool) -> Self {
+        let record = signer.record();
+        let authenticator = MailAuthenticator::offline()
+            .and_then(|it| it.with_txt_record("ed._domainkey.example.com", Some(&record)))
+            .and_then(|it| it.with_txt_record("ed._domainkey.other.net", Some(&record)))
+            .and_then(|it| it.with_txt_record("_dmarc.example.com", Some("v=DMARC1; p=reject")))
+            // DMARC walks up the tree (RFC 9989): `com` has no policy.
+            .and_then(|it| it.with_txt_record("_dmarc.com", None))
+            .expect("authenticator");
+        let directory = TempDir::new().expect("temp dir");
+        let server = FakeServer::new(CONDSTORE_MOVE_UIDPLUS);
+        let engine = Engine::open(
+            directory.path(),
+            vec![account(check_dkim)],
+            FakeConnector(server.clone()),
+            EngineSettings::default(),
+        )
+        .expect("open engine")
+        .with_authentication(authenticator);
+        engine.sync(&account_id()).await.expect("first sync");
+        Self {
+            _directory: directory,
+            server,
+            engine,
+        }
+    }
+
+    async fn deliver(&self, raw: &str) -> MessageId {
+        self.server.deliver("INBOX", raw.as_bytes());
+        self.engine.sync(&account_id()).await.expect("sync");
+        let id = self
+            .engine
+            .messages_named(&account_id(), "INBOX", 0, 100)
+            .await
+            .expect("list")
+            .into_iter()
+            .map(|message| message.id)
+            .max()
+            .expect("delivered");
+        MessageId(id)
+    }
+
+    async fn shown(&self, id: MessageId) -> MessageAuthentication {
+        self.engine
+            .open_message(id, PassphrasePrompt::Never)
+            .await
+            .expect("open")
+            .authentication
+    }
+
+    /// Opens `raw` (never waiting for DNS), then checks it as the reader does afterwards.
+    async fn check(&self, raw: &str) -> DomainCheck {
+        let id = self.deliver(raw).await;
+        assert_eq!(
+            self.shown(id).await.verification,
+            DomainVerification::Pending
+        );
+        let checked = self.engine.verify_domain(id).await.expect("verify");
+        let DomainVerification::Checked { check } = checked.verification else {
+            panic!("not checked: {checked:?}");
+        };
+        // Stored: the reader shows it at once from now on.
+        assert_eq!(
+            self.shown(id).await.verification,
+            DomainVerification::Checked {
+                check: check.clone()
+            }
+        );
+        check
+    }
+}
+
+fn message(from: &str, body: &str) -> String {
+    format!(
+        "From: <{from}>\r\nTo: <me@example.org>\r\nSubject: Invoice\r\n\
+         Date: Mon, 7 Dec 2026 10:00:00 +0000\r\nMessage-ID: <{}@example.com>\r\n\r\n{body}\r\n",
+        body.len()
+    )
+}
+
+#[tokio::test]
+async fn a_valid_aligned_signature_passes_dkim_and_dmarc() {
+    let signer = Signer::new();
+    let setup = Setup::new(&signer, true).await;
+    let raw = signer.sign(
+        "example.com",
+        &message("billing@example.com", "Pay 10 EUR."),
+    );
+    let check = setup.check(&raw).await;
+    assert_eq!(check.signatures.len(), 1);
+    assert_eq!(check.signatures[0].domain, "example.com");
+    assert_eq!(check.signatures[0].outcome, DkimOutcome::Pass);
+    let dmarc = check.dmarc.expect("DMARC");
+    assert_eq!(dmarc.domain, "example.com");
+    assert_eq!(dmarc.outcome, DmarcOutcome::Pass);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_changed_body_fails_dkim_and_dmarc_with_its_policy() {
+    let signer = Signer::new();
+    let setup = Setup::new(&signer, true).await;
+    let raw = signer
+        .sign(
+            "example.com",
+            &message("billing@example.com", "Pay 10 EUR."),
+        )
+        .replace("Pay 10 EUR.", "Pay 99 EUR.");
+    let check = setup.check(&raw).await;
+    assert_eq!(check.signatures[0].outcome, DkimOutcome::Fail);
+    let dmarc = check.dmarc.expect("DMARC");
+    assert_eq!(dmarc.outcome, DmarcOutcome::Fail);
+    assert_eq!(dmarc.policy, DmarcPolicy::Reject);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_signature_by_another_domain_does_not_align() {
+    let signer = Signer::new();
+    let setup = Setup::new(&signer, true).await;
+    let raw = signer.sign("other.net", &message("billing@example.com", "Pay 10 EUR."));
+    let check = setup.check(&raw).await;
+    assert_eq!(check.signatures[0].domain, "other.net");
+    assert_eq!(check.signatures[0].outcome, DkimOutcome::Pass);
+    let dmarc = check.dmarc.expect("DMARC");
+    assert_eq!(dmarc.outcome, DmarcOutcome::Fail);
+    assert_eq!(dmarc.policy, DmarcPolicy::Reject);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn only_the_own_servers_authentication_results_are_shown() {
+    let signer = Signer::new();
+    let setup = Setup::new(&signer, false).await;
+    let foreign = format!(
+        "Authentication-Results: mx.attacker.example; dkim=pass; dmarc=pass\r\n{}",
+        message("billing@example.com", "Forged results.")
+    );
+    let id = setup.deliver(&foreign).await;
+    let shown = setup.shown(id).await;
+    assert_eq!(shown.server, None);
+    // The setting is off: nothing is checked, not even on request.
+    assert_eq!(shown.verification, DomainVerification::Off);
+    let checked = setup.engine.verify_domain(id).await.expect("verify");
+    assert_eq!(checked.verification, DomainVerification::Off);
+
+    let own = format!(
+        "Authentication-Results: mx.example.org;\r\n spf=pass smtp.mailfrom=example.com;\r\n \
+         dkim=pass header.d=example.com; dmarc=pass (p=reject) header.from=example.com\r\n\
+         Authentication-Results: mx.example.org; dkim=fail\r\n{}",
+        message("billing@example.com", "Real results.")
+    );
+    let id = setup.deliver(&own).await;
+    let server = setup.shown(id).await.server.expect("own server's results");
+    assert_eq!(server.authserv_id, "mx.example.org");
+    assert_eq!(server.spf.as_deref(), Some("pass"));
+    assert_eq!(server.dkim.as_deref(), Some("pass"));
+    assert_eq!(server.dmarc.as_deref(), Some("pass"));
+    setup.engine.shutdown().await;
+}
