@@ -124,8 +124,10 @@ zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] 
 # Smaller release binaries; panic stays unwind.
 # Keep target/ small: line tables are enough for backtraces in our own crates, and
 # dependencies need no debug info at all. Full debug info made target/ grow past 50 GiB.
+# Incremental caches alone reached 19 GiB with several feature sets, so they are off.
 [profile.dev]
 debug = "line-tables-only"
+incremental = false
 
 [profile.dev.package."*"]
 debug = false
