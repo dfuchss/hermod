@@ -27,6 +27,9 @@ const INVITED: &str = "You were invited to this event; only its organizer can ch
 /// Why a change is refused for the user's event with attendees.
 const ATTENDEES: &str = "This event has attendees, and Hermod cannot send them updates yet; \
      change it in another calendar app so they are told.";
+/// Why a deletion is refused for the user's event with attendees.
+const ATTENDEES_DELETE: &str = "This event has attendees, and Hermod cannot send them a \
+     cancellation yet; delete it in another calendar app so they are told.";
 
 /// A stored event with its calendar and parsed object.
 struct Loaded {
@@ -219,6 +222,18 @@ impl<C: Connector> Engine<C> {
             calendar,
             object,
         })
+    }
+
+    /// Refuses deleting the user's own event with other attendees: they would not be told.
+    /// An event that cannot be read is no one's invitation and may go.
+    pub(crate) async fn check_deletable(&self, event: EventId) -> Result<(), Error> {
+        let Ok(loaded) = self.load_event(event).await else {
+            return Ok(());
+        };
+        if locked(&loaded, &self.all_own_addresses()) == Some(ATTENDEES) {
+            return Err(Error::DavChange(ATTENDEES_DELETE.to_owned()));
+        }
+        Ok(())
     }
 
     fn check_editable(&self, loaded: &Loaded) -> Result<(), Error> {

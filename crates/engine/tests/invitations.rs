@@ -714,4 +714,11 @@ async fn my_event_with_attendees_is_locked_until_hermod_can_notify_them() {
         .await
         .unwrap_err();
     assert!(matches!(refused, Error::DavChange(_)), "{refused}");
+    // Deleting it would not tell them either.
+    let refused = setup.engine.delete_event(event).await.unwrap_err();
+    assert!(
+        matches!(&refused, Error::DavChange(reason) if reason.contains("cancellation")),
+        "{refused}"
+    );
+    assert!(setup.engine.event(event).await.is_ok());
 }

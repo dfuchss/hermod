@@ -101,13 +101,7 @@ impl<C: Connector> Engine<C> {
                         }
                         None => store.insert_event(calendar.id, &new)?,
                     };
-                    dav_queue::queue_save(
-                        store,
-                        &calendar.account,
-                        Item::Event(id),
-                        &title,
-                        None,
-                    )?;
+                    dav_queue::queue_save(store, &calendar.account, Item::Event(id), &title, None)?;
                     Ok((calendar.account.clone(), id))
                 })
             })
@@ -118,7 +112,9 @@ impl<C: Connector> Engine<C> {
 
     /// Deletes the event here at once and on the server when the account's waiting changes
     /// are replayed (if the server still has the stored version; else the user chooses).
+    /// The user's own event with other attendees is refused: Hermod cannot tell them.
     pub async fn delete_event(&self, event: EventId) -> Result<(), Error> {
+        self.check_deletable(event).await?;
         let accounts = self.dav_account_ids();
         let account = self
             .store
