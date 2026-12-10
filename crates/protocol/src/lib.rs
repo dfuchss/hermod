@@ -9,6 +9,7 @@ mod crypto;
 mod dav;
 mod mail;
 mod reader;
+mod search;
 
 pub use authentication::{
     DkimOutcome, DkimSignatureResult, DmarcOutcome, DmarcPolicy, DmarcSummary, DomainCheck,
@@ -34,6 +35,9 @@ pub use mail::{
     OBSCURED_SUBJECT, PopOptions, ReplyKind, SyncCounts,
 };
 pub use reader::{HtmlPreference, HtmlScope};
+pub use search::{
+    ParsedQuery, SearchDate, SearchFilter, SearchPage, SearchRequest, SearchScope, SearchSort,
+};
 
 /// Names of the events the backend sends to the UI.
 pub mod event {

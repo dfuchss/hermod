@@ -46,6 +46,7 @@ pub use outbox::{
 };
 pub use preferences::HtmlScope;
 pub use queue::{Batch, NewOperation, NextOperation, QueuedOperation};
+pub use search::{SearchCriteria, SearchCursor, SearchHits, SearchOrder, SearchScope};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -748,24 +749,6 @@ impl Store {
             .optional()?
             .ok_or(Error::UnknownMessage(message))?;
         self.blobs.read(&hash)
-    }
-
-    /// Full-text search over subject, sender, recipients and body (hidden messages left out);
-    /// best matches first. Every
-    /// word of `query` must match (as a prefix); FTS5 syntax in it is taken literally.
-    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<MessageId>, Error> {
-        let Some(fts_query) = search::fts_query(query) else {
-            return Ok(Vec::new());
-        };
-        let mut statement = self.connection.prepare_cached(
-            "SELECT rowid FROM message_search WHERE message_search MATCH ?1
-             AND rowid NOT IN (SELECT id FROM messages WHERE hidden = 1)
-             ORDER BY rank LIMIT ?2",
-        )?;
-        let ids = statement
-            .query_map(params![fts_query, limit], |row| row.get(0).map(MessageId))?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(ids)
     }
 
     /// Deletes blobs no message, outgoing mail or draft references any more; returns how many.
