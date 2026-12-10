@@ -1,11 +1,13 @@
 //! Demo mode (cargo feature `demo`, started with `HERMOD_DEMO=1`): fictional accounts on the
-//! engine's in-memory fake IMAP server, for screenshots and trying the UI. It uses a throwaway
+//! engine's in-memory fake IMAP server (and one POP3 account on its fake POP3 maildrop), for
+//! screenshots and trying the UI. It uses a throwaway
 //! data directory and config file and a mock keyring, so the real configuration, mail store and
 //! OS keyring are never read or written. Sending "succeeds" without leaving the process.
 //!
 //! Environment (only read in demo mode):
 //! - `HERMOD_DEMO_VIEW`: what the UI shows first: `inbox` (default), `reader`, `html`,
-//!   `compose`, `add-account`, `welcome` (no accounts), `outbox` (a message the SMTP
+//!   `compose`, `add-account`, `add-pop3` (the form set to POP3), `pop3` (the POP3 account's
+//!   local Inbox), `welcome` (no accounts), `outbox` (a message the SMTP
 //!   server refused), the `OpenPGP` states `signed`, `unverified`, `tampered`, `encrypted`,
 //!   `locked` (decrypted on request; the passphrase is `hermod-demo`), or the encrypted draft
 //!   `compose-encrypted` and its `key-changed` dialog. Signed and encrypted demo mail is made
@@ -18,7 +20,7 @@ use crate::demo_pgp::DemoGpg;
 use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakePopSession, FakeServer, FakeSession};
 use hermod_engine::{
     AccountConfig, AccountId, ConnectionSecurity, Connector, Error, ImapServer, Incoming,
-    OutgoingMail, Paths, Sender, SmtpServer,
+    OutgoingMail, Paths, PopServer, Sender, SmtpServer,
 };
 use hermod_imap::SpecialUse;
 use mail_builder::MessageBuilder;
@@ -117,7 +119,11 @@ pub(crate) fn setup() -> Result<DemoSetup, Error> {
         let now = unix_now();
         for account in demo_accounts() {
             let server = FakeServer::new(CONDSTORE_MOVE_UIDPLUS);
-            seed(&server, &account.id, now, gpg.as_ref());
+            if account.pop3().is_some() {
+                seed_pop(&server, now);
+            } else {
+                seed(&server, &account.id, now, gpg.as_ref());
+            }
             servers.insert(account.id.to_string(), server);
             accounts.push(account);
         }
@@ -198,7 +204,36 @@ fn demo_accounts() -> Vec<AccountConfig> {
             "Robin Vale",
             "robin.vale@fjordmail.example",
         ),
+        pop_account(),
     ]
+}
+
+/// An old-style provider mailbox, fetched by POP3 into local folders.
+fn pop_account() -> AccountConfig {
+    let email = "robin.vale@heathermail.example";
+    AccountConfig {
+        id: AccountId::new("Club").unwrap_or_else(|_| unreachable!("demo ids are not empty")),
+        incoming: Incoming::Pop3(PopServer {
+            host: "pop.heathermail.example".to_owned(),
+            port: 995,
+            security: ConnectionSecurity::Tls,
+            username: email.to_owned(),
+            leave_on_server: true,
+            delete_after_days: Some(14),
+            delete_when_deleted_locally: true,
+        }),
+        openpgp: hermod_engine::OpenPgpSettings::default(),
+        smtp: Some(SmtpServer {
+            host: "smtp.heathermail.example".to_owned(),
+            port: 465,
+            security: ConnectionSecurity::Tls,
+            username: email.to_owned(),
+        }),
+        sender: Some(Sender {
+            name: Some("Robin Vale".to_owned()),
+            email: email.to_owned(),
+        }),
+    }
 }
 
 /// One seeded message: who sent it, what it says and how it is flagged.
@@ -270,6 +305,16 @@ fn seed(server: &FakeServer, account: &AccountId, now: i64, gpg: Option<&DemoGpg
         if !flags.is_empty() {
             server.set_flags(mail.mailbox, uid, &flags);
         }
+    }
+}
+
+/// Puts the POP3 account's mail into its maildrop, oldest first; the first poll downloads it.
+fn seed_pop(server: &FakeServer, now: i64) {
+    let me = ("Robin Vale", "robin.vale@heathermail.example");
+    let mut mails = club_mails();
+    mails.sort_by_key(|mail| std::cmp::Reverse(mail.minutes_ago));
+    for mail in mails {
+        server.pop().deliver(&build(&mail, me, now, None));
     }
 }
 
@@ -798,6 +843,55 @@ fn personal_mails() -> Vec<DemoMail> {
             true,
             Plain,
             "As promised: the fish soup recipe from grandma's notebook."
+        ),
+    ]
+}
+
+fn club_mails() -> Vec<DemoMail> {
+    use Kind::{Newsletter, Plain};
+    vec![
+        mail!(
+            "INBOX",
+            ("Fjordside Rowing Club", "captain@fjordside-rowing.example"),
+            "Saturday crew list and the new boat",
+            50,
+            false,
+            false,
+            Plain,
+            "Hello rowers,\n\nSaturday's outing starts at 08:00 sharp from the north jetty. The new coxed four arrived on Wednesday; Robin, you are in seat three.\n\nBring a warm layer, the forecast says 4 degrees and a light easterly.\n\nSee you on the water,\nAstrid"
+        ),
+        mail!(
+            "INBOX",
+            ("Heathermail", "news@heathermail.example"),
+            "Your mailbox in December: more space, same address",
+            5 * HOUR,
+            false,
+            false,
+            Newsletter,
+            "HEATHERMAIL · DECEMBER NEWS\n\nYour mailbox now holds 10 GB.\n\nNothing to do on your side: POP3 and SMTP settings stay the same."
+        ),
+        mail!(
+            "INBOX",
+            ("Oskar Lund", "oskar.lund@heathermail.example"),
+            "Photos from the regatta",
+            DAY + 2 * HOUR,
+            false,
+            false,
+            Plain,
+            "Hi Robin,\n\nthe photos from last weekend are up in the club album. The one of the finish line is my favourite; we were 0.4 seconds ahead!\n\nOskar"
+        ),
+        mail!(
+            "INBOX",
+            (
+                "Fjordside Rowing Club",
+                "treasurer@fjordside-rowing.example"
+            ),
+            "Membership fee 2027",
+            3 * DAY,
+            false,
+            false,
+            Plain,
+            "Dear members,\n\nthe annual fee for 2027 stays at 180 EUR. Please transfer it by 31 January; the details are on the club website.\n\nThank you,\nMalin, treasurer"
         ),
     ]
 }

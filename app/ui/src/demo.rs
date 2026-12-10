@@ -34,30 +34,17 @@ pub(crate) async fn open_view(ui: Ui) {
             });
         }
         "add-account" => ui.adding_account.set(true),
+        "add-pop3" => {
+            ui.adding_account.set(true);
+            TimeoutFuture::new(300).await;
+            click("button[data-protocol=\"pop3\"]");
+        }
+        "pop3" => open_pop3_inbox(ui).await,
         "signed" | "unverified" | "tampered" | "encrypted" | "locked" => {
             open_subject(ui, security_example(&view)).await;
         }
         "compose-encrypted" | "key-changed" => compose_encrypted(ui, view == "key-changed").await,
-        "outbox" => {
-            wait_for_messages(ui).await;
-            select_first(ui).await;
-            let Some(account) = ui.accounts.with_untracked(|accounts| {
-                accounts
-                    .iter()
-                    .find(|account| account.sender.is_some())
-                    .map(|account| account.id.clone())
-            }) else {
-                return;
-            };
-            let draft = ComposeDraft {
-                account,
-                to: "Tobias Okafor <t.okafor@larkspur.example>".to_owned(),
-                subject: "Fire escape widths for the north wing".to_owned(),
-                body_markdown: COMPOSE_TEXT.to_owned(),
-                ..ComposeDraft::default()
-            };
-            ui.report(api::send_message(&draft).await);
-        }
+        "outbox" => send_refused(ui).await,
         "html" => {
             wait_for_messages(ui).await;
             open_mailbox(ui, "Personal");
@@ -71,6 +58,28 @@ pub(crate) async fn open_view(ui: Ui) {
         }
         _ => {}
     }
+}
+
+/// Sends a message the demo's SMTP server refuses, so the outbox shows it.
+async fn send_refused(ui: Ui) {
+    wait_for_messages(ui).await;
+    select_first(ui).await;
+    let Some(account) = ui.accounts.with_untracked(|accounts| {
+        accounts
+            .iter()
+            .find(|account| account.sender.is_some())
+            .map(|account| account.id.clone())
+    }) else {
+        return;
+    };
+    let draft = ComposeDraft {
+        account,
+        to: "Tobias Okafor <t.okafor@larkspur.example>".to_owned(),
+        subject: "Fire escape widths for the north wing".to_owned(),
+        body_markdown: COMPOSE_TEXT.to_owned(),
+        ..ComposeDraft::default()
+    };
+    ui.report(api::send_message(&draft).await);
 }
 
 const COMPOSE_TEXT: &str = "Hi Mara,\n\nthanks for revision 4, the stair core works much better \
@@ -157,6 +166,15 @@ fn open_mailbox(ui: Ui, account: &str) {
     if let Some(inbox) = inbox {
         ui.open_mailbox(&inbox);
     }
+}
+
+/// Opens the POP3 account's local Inbox and its first message.
+async fn open_pop3_inbox(ui: Ui) {
+    wait_for_messages(ui).await;
+    // The first poll of the POP3 account may still run.
+    TimeoutFuture::new(800).await;
+    open_mailbox(ui, "Club");
+    select_first(ui).await;
 }
 
 /// Selects the first message as the `j` key does.
