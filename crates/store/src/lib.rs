@@ -276,9 +276,10 @@ impl Store {
     /// A read-only connection to the same store, for queries that must not wait behind the
     /// writer (listing, reading, searching). It sees every transaction committed before each
     /// of its queries. Only open it from a store that [`Self::open`] migrated: it neither
-    /// migrates nor checks the schema itself. Blobs it reads may be collected meanwhile
-    /// ([`Self::gc_blobs`] only deletes those no row references); reading one then fails with
-    /// [`Error::MissingBlob`], as for a damaged blob.
+    /// migrates nor checks the schema itself. Blob collection only deletes blobs no row
+    /// references (all blob writes, row changes and collections run on the one writer), so the
+    /// blob of a message that exists is never taken; only a reader racing the removal of the
+    /// message itself can get [`Error::MissingBlob`], as for a damaged blob.
     pub fn reader(&self) -> Result<Self, Error> {
         let connection = Connection::open_with_flags(
             self.data_dir.join("index.sqlite"),

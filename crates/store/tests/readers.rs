@@ -80,3 +80,31 @@ fn readers_keep_the_store_locked_for_other_processes() {
     drop(reader);
     assert!(Store::open(data_dir.path()).is_ok());
 }
+
+#[test]
+fn collecting_blobs_never_takes_one_an_existing_message_reads() {
+    let data_dir = TempDir::new().unwrap();
+    let mut store = Store::open(data_dir.path()).unwrap();
+    let account = AccountId::new("private").unwrap();
+    store.upsert_account(&account).unwrap();
+    let inbox = store.upsert_mailbox(&account, "INBOX", None).unwrap();
+    let archive = store.upsert_mailbox(&account, "Archive", None).unwrap();
+    let raw: &[u8] = b"Subject: same\r\n\r\nsame bytes";
+    let kept = store.insert_message(archive, &message(1, raw)).unwrap();
+    let reader = store.reader().unwrap();
+
+    // The same bytes come and go in INBOX again and again; every collection runs while the
+    // reader reads the Archive copy, which still exists.
+    for uid in 1..=20 {
+        store.insert_message(inbox, &message(uid, raw)).unwrap();
+        assert_eq!(store.remove_messages(inbox, &[Uid(uid)]).unwrap(), 1);
+        store.gc_blobs().unwrap();
+        assert_eq!(reader.raw_message(kept).unwrap(), raw);
+    }
+    store.sweep_blobs().unwrap();
+    assert_eq!(reader.raw_message(kept).unwrap(), raw);
+    // Once its last message is gone, the blob goes too.
+    assert_eq!(store.remove_messages(archive, &[Uid(1)]).unwrap(), 1);
+    store.gc_blobs().unwrap();
+    assert!(reader.raw_message(kept).is_err());
+}
