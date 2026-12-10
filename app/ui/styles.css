@@ -802,8 +802,8 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent-ri
   font-size: var(--text-md); text-align: left; justify-content: flex-start;
 }
 .context-menu button svg { width: 15px; height: 15px; color: var(--text-tertiary); }
-.context-menu button:hover:not(:disabled), .context-menu button:focus { background: var(--surface-hover); }
-.context-menu button:focus { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
+.context-menu button:hover:not(:disabled), .context-menu button:focus-visible { background: var(--surface-hover); }
+.context-menu button:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
 .context-menu button:disabled { opacity: .45; }
 .context-menu .danger-text svg { color: var(--danger); }
 .entry.drop-over { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
