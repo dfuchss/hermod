@@ -26,7 +26,7 @@ mod smime;
 
 use mail_parser::{Message, MessageParser, MessagePart};
 
-pub use attachments::{Attachment, attachment, attachments, is_encrypted};
+pub use attachments::{Attachment, attachment, attachments, is_encrypted, visible_file_name};
 pub use auth_results::{AuthResults, parse_auth_results, topmost_authentication_results};
 pub use autocrypt::{
     AutocryptHeader, AutocryptSighting, autocrypt_gossip, autocrypt_header_value,
@@ -238,7 +238,7 @@ pub(crate) fn attachment_info(part: MessagePart<'_>) -> AttachmentInfo {
     );
     AttachmentInfo {
         part: part.id(),
-        filename: part.attachment_name().map(str::to_owned),
+        filename: part.attachment_name().map(visible_file_name),
         mime_type,
         size: part.decoded_len(),
     }

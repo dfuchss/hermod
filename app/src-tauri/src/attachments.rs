@@ -354,15 +354,14 @@ fn split_extension(name: &str) -> (&str, &str) {
 
 /// One plain file name for an attachment named `name` (the sender's) of type `mime_type`:
 /// no path (separators and characters Windows forbids become `_`), no control or invisible
-/// formatting characters (a right-to-left override can make `exe.pdf` of `fdp.exe`), no
+/// formatting characters (a right-to-left override can make `exe.pdf` of `fdp.exe`) and one
+/// space for each run of spaces ([`hermod_mime::visible_file_name`]), no
 /// leading dots (hidden files, `..`), no trailing dots or spaces (Windows drops them, which
 /// can reveal another extension), no reserved device name, at most [`MAX_NAME_BYTES`] with
 /// its extension kept. Without a usable name: `attachment` and an extension for the type.
 pub(crate) fn safe_file_name(name: Option<&str>, mime_type: &str) -> String {
-    let cleaned: String = name
-        .unwrap_or_default()
+    let cleaned: String = hermod_mime::visible_file_name(name.unwrap_or_default())
         .chars()
-        .filter(|character| !is_invisible(*character))
         .map(|character| match character {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
             other => other,
@@ -384,20 +383,6 @@ pub(crate) fn safe_file_name(name: Option<&str>, mime_type: &str) -> String {
         named
     };
     shortened(&named)
-}
-
-/// Control characters and the invisible ones that change how a name reads: bidirectional
-/// overrides and marks, zero-width characters.
-fn is_invisible(character: char) -> bool {
-    character.is_control()
-        || matches!(
-            character,
-            '\u{061c}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{2069}'
-                | '\u{feff}'
-        )
 }
 
 fn is_reserved_on_windows(stem: &str) -> bool {
@@ -492,6 +477,12 @@ mod tests {
         assert_eq!(safe("tab\u{85}.txt"), "tab.txt");
         // Windows drops trailing dots and spaces, which would leave ".exe".
         assert_eq!(safe("setup.exe. . "), "setup.exe");
+        // A wide gap cannot push the real extension out of sight.
+        assert_eq!(
+            safe("invoice.pdf\u{3000}\u{2003}    .exe"),
+            "invoice.pdf .exe"
+        );
+        assert_eq!(safe("tag\u{e0041}\u{2064}.txt"), "tag.txt");
     }
 
     #[test]
