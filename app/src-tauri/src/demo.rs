@@ -385,7 +385,7 @@ fn build(mail: &DemoMail, me: (&str, &str), now: i64, gpg: Option<&DemoGpg>) -> 
         (Kind::Signed | Kind::Tampered | Kind::Encrypted | Kind::Locked, Some(body)) => {
             builder.body(MimePart::raw(body))
         }
-        (Kind::Newsletter, _) => builder.text_body(mail.body).html_body(NEWSLETTER_HTML),
+        (Kind::Newsletter, _) => builder.body(newsletter_body(mail.body)),
         (Kind::WithAttachments, _) => builder
             .text_body(mail.body)
             .attachment("application/pdf", "Atlas-floor-plan-rev4.pdf", demo_pdf())
@@ -435,6 +435,47 @@ fn protected_body(gpg: &DemoGpg, mail: &DemoMail, sender: &str) -> Option<Vec<u8
     }
 }
 
+/// A newsletter as clubs send it: text, and HTML with an inline banner (`cid:`) and links;
+/// the GPX file of the routes attached.
+fn newsletter_body(text: &str) -> MimePart<'_> {
+    MimePart::new(
+        "multipart/mixed",
+        vec![
+            MimePart::new(
+                "multipart/alternative",
+                vec![
+                    MimePart::new("text/plain", text),
+                    MimePart::new(
+                        "multipart/related",
+                        vec![
+                            MimePart::new("text/html", NEWSLETTER_HTML),
+                            MimePart::new(
+                                "image/png",
+                                include_bytes!("../demo/tidewater-banner.png").as_slice(),
+                            )
+                            .inline()
+                            .cid(NEWSLETTER_BANNER),
+                        ],
+                    ),
+                ],
+            ),
+            MimePart::new("application/gpx+xml", NEWSLETTER_ROUTES).attachment("winter-routes.gpx"),
+        ],
+    )
+}
+
+/// The Content-ID of the newsletter's banner.
+const NEWSLETTER_BANNER: &str = "banner@tidewater-bikes.example";
+
+const NEWSLETTER_ROUTES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="Tidewater Bikes" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk><name>Lighthouse loop</name><trkseg>
+    <trkpt lat="59.9127" lon="10.7461"/><trkpt lat="59.9035" lon="10.7212"/>
+    <trkpt lat="59.8952" lon="10.7398"/><trkpt lat="59.9127" lon="10.7461"/>
+  </trkseg></trk>
+</gpx>
+"#;
+
 /// Bytes that only need a plausible size for the attachment chips.
 fn demo_pdf() -> Vec<u8> {
     let mut bytes = b"%PDF-1.4\n% Hermod demo attachment\n".to_vec();
@@ -451,6 +492,7 @@ fn demo_png() -> Vec<u8> {
 const NEWSLETTER_HTML: &str = r#"<!doctype html><html><body style="margin:0;background:#f4f1ea;font-family:Georgia,serif;color:#222">
 <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px">
 <table width="560" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:8px">
+<tr><td><img src="cid:banner@tidewater-bikes.example" width="560" height="140" alt="Coastal hills at sunrise"></td></tr>
 <tr><td style="padding:28px 32px 8px;border-bottom:3px solid #2f6f5e">
 <p style="margin:0;font:600 12px/1.4 Helvetica,Arial,sans-serif;letter-spacing:.12em;color:#2f6f5e">THE TIDEWATER DISPATCH · ISSUE 48</p>
 <h1 style="margin:8px 0 12px;font-size:28px;line-height:1.2">Winter routes worth the cold</h1></td></tr>
@@ -462,7 +504,8 @@ const NEWSLETTER_HTML: &str = r#"<!doctype html><html><body style="margin:0;back
 <h2 style="font-size:20px;margin:24px 0 8px">2. Pine ridge climb · 61 km</h2>
 <p>Two long climbs with views over the bay. Bring a second layer for the descent.</p>
 <p style="margin:28px 0"><a href="https://tidewater-bikes.example/routes" style="background:#2f6f5e;color:#fff;padding:12px 20px;border-radius:6px;text-decoration:none;font-family:Helvetica,Arial,sans-serif">See all routes</a></p>
-<p style="font-size:13px;color:#666">You receive this because you joined the Tidewater Bikes club. Unsubscribe any time.</p>
+<p>The routes are attached as a GPX file for your bike computer. Questions? Write to <a href="mailto:dispatch@tidewater-bikes.example">dispatch@tidewater-bikes.example</a>.</p>
+<p style="font-size:13px;color:#666">You receive this because you joined the Tidewater Bikes club. Unsubscribe any time at <a href="https://click.mailtrack.example/u/48?r=robin">tidewater-bikes.example/unsubscribe</a>.</p>
 </td></tr></table></td></tr></table></body></html>"#;
 
 macro_rules! mail {
@@ -984,5 +1027,32 @@ mod tests {
         assert_eq!(parts[0].method.as_deref(), Some("REQUEST"));
         assert!(parts[0].text.contains("mailto:robin@larkspur.example\r\n"));
         assert!(parts[0].text.contains("DTSTART:19700102T150000\r\n"));
+    }
+
+    #[test]
+    fn the_demo_newsletter_has_an_inline_banner_links_and_a_file() {
+        let mails = personal_mails();
+        let Some(newsletter) = mails.iter().find(|mail| mail.kind == Kind::Newsletter) else {
+            panic!("the personal mail has a newsletter");
+        };
+        let raw = build(
+            newsletter,
+            ("Robin Vale", "robin@fjordmail.example"),
+            0,
+            None,
+        );
+        let shown = hermod_mime::display(&raw);
+        let html = shown.sanitized_html.unwrap_or_default();
+        assert!(
+            html.contains("<img src=\"data:image/png;base64,iVBORw0KGgo"),
+            "{html:.400}"
+        );
+        assert!(html.contains("href=\"https://click.mailtrack.example/u/48?r=robin\""));
+        let files: Vec<_> = shown
+            .attachments
+            .iter()
+            .filter_map(|file| file.filename.as_deref())
+            .collect();
+        assert_eq!(files, ["winter-routes.gpx"]);
     }
 }
