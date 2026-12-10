@@ -5,13 +5,16 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hermod_core::contacts::ContactsError;
 use http::header::{AUTHORIZATION, HeaderValue};
-use http::{Request, Uri};
+use http::{Request, Response, Uri};
+use http_body_util::Limited;
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use rustls_platform_verifier::ConfigVerifierExt;
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio_rustls::rustls::ClientConfig;
@@ -21,6 +24,10 @@ use tower_service::Service;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Idle time before the first TCP keepalive probe.
 const KEEPALIVE: Duration = Duration::from_mins(1);
+/// The largest answer read from the server: `libdav` keeps a whole answer in memory, so a
+/// hostile or broken server must not be able to send an endless one. Generous for 100
+/// vCards with photos per `addressbook-multiget`.
+pub(crate) const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
 /// How the server is reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +57,7 @@ impl fmt::Debug for Credentials {
 }
 
 /// The client `libdav` sends its requests with.
-pub(crate) type DavHttpClient = BasicAuth<Client<HttpsConnector<HttpConnector>, String>>;
+pub(crate) type DavHttpClient = BasicAuth<BodyLimit<Client<HttpsConnector<HttpConnector>, String>>>;
 
 /// Checks that `url` may be used with `transport`: HTTPS, or plain HTTP to this machine only
 /// with [`Transport::PlainLoopback`].
@@ -92,7 +99,13 @@ pub(crate) fn http_client(
         Transport::PlainLoopback => builder.https_or_http().enable_http1().wrap_connector(http),
     };
     let client = Client::builder(TokioExecutor::new()).build(connector);
-    BasicAuth::new(client, credentials)
+    BasicAuth::new(
+        BodyLimit {
+            inner: client,
+            limit: MAX_RESPONSE_BYTES,
+        },
+        credentials,
+    )
 }
 
 /// Adds an `Authorization: Basic` header to every request (the middleware pattern `libdav`
@@ -139,6 +152,37 @@ where
     }
 }
 
+/// Fails reading an answer body once it grows beyond `limit` bytes (see
+/// [`MAX_RESPONSE_BYTES`]).
+#[derive(Clone)]
+pub(crate) struct BodyLimit<S> {
+    inner: S,
+    limit: usize,
+}
+
+impl<S, Body, Answer> Service<Request<Body>> for BodyLimit<S>
+where
+    S: Service<Request<Body>, Response = Response<Answer>>,
+    S::Future: Send + 'static,
+{
+    type Response = Response<Limited<Answer>>;
+    type Error = S::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, S::Error>> + Send>>;
+
+    fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(context)
+    }
+
+    fn call(&mut self, request: Request<Body>) -> Self::Future {
+        let limit = self.limit;
+        let answer = self.inner.call(request);
+        Box::pin(async move {
+            let response = answer.await?;
+            Ok(response.map(|body| Limited::new(body, limit)))
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,6 +197,61 @@ mod tests {
         assert!(checked_url("http://[::1]:9/", Transport::PlainLoopback).is_ok());
         assert!(checked_url("http://cloud.example.org/", Transport::PlainLoopback).is_err());
         assert!(checked_url("not a url", Transport::Tls).is_err());
+    }
+
+    #[tokio::test]
+    async fn answers_beyond_the_limit_are_not_read() {
+        use http_body_util::{BodyExt, Full};
+        use hyper::body::Bytes;
+        use std::convert::Infallible;
+
+        let server = tower_service_fn(|_| {
+            std::future::ready(Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(
+                vec![b'x'; 2048],
+            )))))
+        });
+        let mut small = BodyLimit {
+            inner: server.clone(),
+            limit: 1024,
+        };
+        let answer = small.call(Request::new(String::new())).await.unwrap();
+        let error = answer.into_body().collect().await.unwrap_err();
+        assert!(error.is::<http_body_util::LengthLimitError>());
+        let mut large = BodyLimit {
+            inner: server,
+            limit: 4096,
+        };
+        let answer = large.call(Request::new(String::new())).await.unwrap();
+        assert_eq!(
+            answer.into_body().collect().await.unwrap().to_bytes().len(),
+            2048
+        );
+    }
+
+    /// A service from a closure, for the middleware tests.
+    fn tower_service_fn<F>(function: F) -> ServiceFn<F> {
+        ServiceFn(function)
+    }
+
+    #[derive(Clone)]
+    struct ServiceFn<F>(F);
+
+    impl<F, Future, Answer, Error> Service<Request<String>> for ServiceFn<F>
+    where
+        F: FnMut(Request<String>) -> Future,
+        Future: std::future::Future<Output = Result<Answer, Error>>,
+    {
+        type Response = Answer;
+        type Error = Error;
+        type Future = Future;
+
+        fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, request: Request<String>) -> Future {
+            (self.0)(request)
+        }
     }
 
     #[test]

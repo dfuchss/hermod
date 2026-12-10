@@ -10,12 +10,13 @@ description.workspace = true
 
 [features]
 # An in-process fake CardDAV server (`hermod_dav::fake`) for tests of the backend and its users.
-fake = ["hyper/server", "hyper-util/server", "tokio/net", "tokio/rt", "tokio/sync", "dep:roxmltree", "dep:http-body-util"]
+fake = ["hyper/server", "hyper-util/server", "tokio/net", "tokio/rt", "tokio/sync", "dep:roxmltree"]
 
 [dependencies]
 base64.workspace = true
 hermod-core.workspace = true
 http.workspace = true
+http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-rustls.workspace = true
 hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
@@ -25,7 +26,6 @@ rustls-platform-verifier.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tokio-rustls.workspace = true
 tower-service.workspace = true
-http-body-util = { workspace = true, optional = true }
 
 [dev-dependencies]
 hermod-dav = { path = ".", features = ["fake"] }
