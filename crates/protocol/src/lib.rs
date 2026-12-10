@@ -43,6 +43,9 @@ pub mod event {
     /// (`close_compose`). The payload is the window's label: a page listening to any target
     /// hears the event sent to every other window too, and must ignore those.
     pub const COMPOSE_CLOSE: &str = "compose-close";
+    /// To the main window: a compose window that edited refused mail closed; the refused mail
+    /// shows again unless it was sent.
+    pub const FAILED_MAIL_CHANGED: &str = "failed-mail-changed";
     /// A draft was saved, discarded or taken over: the Drafts list loads again.
     pub const DRAFTS_CHANGED: &str = "drafts-changed";
     /// An [`EngineEvent`](crate::EngineEvent) of the sync engine.

@@ -446,10 +446,17 @@ pub(crate) async fn import_recipient_key(
     mail::import_recipient_key(&state.engine, &address, &fingerprint).await
 }
 
-/// Outgoing mail the SMTP server refused, to retry, edit or discard.
+/// Outgoing mail the SMTP server refused, to retry, edit or discard; not the mail being edited
+/// in a compose window.
 #[tauri::command]
-pub(crate) async fn failed_mail(state: State<'_, AppState>) -> CommandResult<Vec<FailedMail>> {
-    mail::failed_mail(&state.engine).await
+pub(crate) async fn failed_mail(
+    state: State<'_, AppState>,
+    windows: State<'_, crate::compose::ComposeWindows>,
+) -> CommandResult<Vec<FailedMail>> {
+    let mut failed = mail::failed_mail(&state.engine).await?;
+    let editing = windows.failed_being_edited();
+    failed.retain(|mail| !editing.contains(&mail.id));
+    Ok(failed)
 }
 
 #[tauri::command]

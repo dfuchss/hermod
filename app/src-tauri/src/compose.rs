@@ -45,6 +45,9 @@ struct Registry {
     opening: HashMap<String, ComposeOpen>,
     /// Windows whose page was asked to save and close.
     closing: HashSet<String>,
+    /// Windows that edit refused mail, and its outbox id: the main window shows no banner
+    /// for it meanwhile, so it cannot be retried or discarded besides.
+    editing_failed: HashMap<String, i64>,
 }
 
 /// Where a draft is to be written.
@@ -73,6 +76,11 @@ impl Registry {
         }
         self.next += 1;
         let label = format!("{LABEL_PREFIX}{}", self.next);
+        if let ComposeOpen::New(draft) = &open
+            && let Some(failed) = draft.replaces_failed
+        {
+            self.editing_failed.insert(label.clone(), failed);
+        }
         self.opening.insert(label.clone(), open);
         Placement::New(label)
     }
@@ -110,13 +118,20 @@ impl Registry {
         self.closing.insert(label.to_owned())
     }
 
-    fn remove(&mut self, label: &str) {
+    /// Removes the window; returns whether it edited refused mail.
+    fn remove(&mut self, label: &str) -> bool {
         self.opening.remove(label);
         self.closing.remove(label);
+        self.editing_failed.remove(label).is_some()
     }
 }
 
 impl ComposeWindows {
+    /// The refused mail being edited in a compose window.
+    pub(crate) fn failed_being_edited(&self) -> HashSet<i64> {
+        self.with(|registry| registry.editing_failed.values().copied().collect())
+    }
+
     fn with<T>(&self, action: impl FnOnce(&mut Registry) -> T) -> T {
         action(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -138,7 +153,7 @@ pub(crate) fn open(app: &AppHandle, open: ComposeOpen) -> CommandResult<()> {
             "{MAX_WINDOWS} messages are open already: send, save or close one first"
         )),
         Placement::New(label) => build(app, &label).map_err(|error| {
-            windows.with(|registry| registry.remove(&label));
+            let _ = windows.with(|registry| registry.remove(&label));
             format!("the compose window did not open: {error}")
         }),
     }
@@ -162,9 +177,13 @@ fn build(app: &AppHandle, label: &str) -> Result<(), Box<dyn std::error::Error>>
             }
         }
         WindowEvent::Destroyed => {
-            handle
+            let edited_failed = handle
                 .state::<ComposeWindows>()
                 .with(|registry| registry.remove(&label));
+            if edited_failed {
+                // Unless it was sent, the refused mail shows in the main window again.
+                let _ = handle.emit_to("main", event::FAILED_MAIL_CHANGED, ());
+            }
         }
         _ => {}
     });
@@ -424,7 +443,7 @@ mod tests {
             Placement::Open(label)
         );
 
-        registry.remove("compose-1");
+        let _ = registry.remove("compose-1");
         assert_eq!(
             registry.place(ComposeOpen::Saved(7)),
             Placement::New("compose-4".to_owned())
@@ -468,8 +487,35 @@ mod tests {
             registry.place(ComposeOpen::Saved(1)),
             Placement::Open("compose-1".to_owned())
         );
-        registry.remove("compose-2");
+        let _ = registry.remove("compose-2");
         assert!(matches!(registry.place(new_message()), Placement::New(_)));
+    }
+
+    /// Refused mail being edited is known until its window is gone, also once the edit was
+    /// saved as a draft.
+    #[test]
+    fn refused_mail_being_edited_is_known_until_its_window_closes() {
+        let mut registry = Registry::default();
+        let edit = ComposeOpen::New(Box::new(ComposeDraft {
+            replaces_failed: Some(4),
+            ..ComposeDraft::default()
+        }));
+        let Placement::New(label) = registry.place(edit) else {
+            panic!("a new window");
+        };
+        registry.place(new_message());
+        registry.saved(&label, 9);
+        assert_eq!(
+            registry
+                .editing_failed
+                .values()
+                .copied()
+                .collect::<Vec<_>>(),
+            [4]
+        );
+        assert!(!registry.remove("compose-2"));
+        assert!(registry.remove(&label));
+        assert!(registry.editing_failed.is_empty());
     }
 
     /// The first close asks the page to save; a second one closes even if the page hangs.
@@ -491,7 +537,7 @@ mod tests {
             Placement::Open(label)
         );
 
-        registry.remove("compose-1");
+        let _ = registry.remove("compose-1");
         assert!(registry.close_via_page("compose-1"));
     }
 }

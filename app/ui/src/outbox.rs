@@ -2,8 +2,9 @@
 //! edits or discards it, so a refused message is never lost silently.
 
 use crate::api;
+use crate::compose_api;
 use crate::state::Ui;
-use hermod_protocol::FailedMail;
+use hermod_protocol::{ComposeOpen, FailedMail};
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
@@ -20,22 +21,14 @@ pub(crate) fn failed_title(mail: &FailedMail) -> String {
     }
 }
 
-/// One banner per refused message, with Retry, Edit and Discard; none for the one being
-/// edited, so it cannot be retried besides.
+/// One banner per refused message, with Retry, Edit and Discard; the backend leaves out the
+/// one being edited in a compose window, so it cannot be retried besides.
 #[component]
 pub(crate) fn FailedMailBanners() -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let shown = move || {
-        let editing = ui
-            .compose
-            .with(|draft| draft.as_ref().and_then(|draft| draft.replaces_failed));
-        let mut failed = ui.failed_mail.get();
-        failed.retain(|mail| Some(mail.id) != editing);
-        failed
-    };
     view! {
         <For
-            each=shown
+            each=move || ui.failed_mail.get()
             key=|mail| mail.id
             children=move |mail| view! { <FailedMailBanner mail /> }
         />
@@ -54,9 +47,13 @@ fn FailedMailBanner(mail: FailedMail) -> impl IntoView {
             let result = match action {
                 "retry" => api::retry_failed_mail(id).await,
                 "discard" => api::discard_failed_mail(id).await,
-                _ => api::failed_mail_draft(id).await.map(|draft| {
-                    ui.compose.set(Some(draft));
-                }),
+                // Opened before the list reloads, so the banner of the mail goes.
+                _ => match api::failed_mail_draft(id).await {
+                    Ok(draft) => {
+                        compose_api::open_compose(&ComposeOpen::New(Box::new(draft))).await
+                    }
+                    Err(message) => Err(message),
+                },
             };
             ui.report(result);
             ui.load_failed_mail().await;

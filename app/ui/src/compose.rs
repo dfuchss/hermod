@@ -55,6 +55,10 @@ pub(crate) async fn listen(ui: Ui) -> Result<(), String> {
         ui.drafts_revision.update(|revision| *revision += 1);
     })
     .await?;
+    crate::tauri::listen(event::FAILED_MAIL_CHANGED, move |(): ()| {
+        leptos::task::spawn_local(ui.load_failed_mail());
+    })
+    .await?;
     crate::tauri::listen(event::MAIL_QUEUED, move |action: i64| {
         crate::triage::sent(ui, action);
         // An edit of refused mail replaced it.
