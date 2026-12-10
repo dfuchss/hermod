@@ -269,9 +269,10 @@ async fn a_held_move_is_replayed_when_its_hold_ends() {
         .await
         .unwrap();
     setup.engine.move_message(message, archive).await.unwrap();
-    // The actor wakes up when the hold ends, without a sync.
+    // The actor wakes up when the hold ends, without a sync. The server has moved it a moment
+    // before the replay records that: waited for both.
     for _ in 0..100 {
-        if setup.server.uids("Archive").len() == 1 {
+        if setup.server.uids("Archive").len() == 1 && setup.pending().await == 0 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
