@@ -13,31 +13,47 @@ pub(crate) fn create_main(app: &tauri::App) -> Result<(), Box<dyn std::error::Er
         .iter()
         .find(|window| window.label == "main")
         .ok_or("tauri.conf.json has no main window")?;
-    let dev_url = if cfg!(debug_assertions) {
-        app.config().build.dev_url.clone()
-    } else {
-        None
-    };
+    let mut origins = vec![app_origin(config.use_https_scheme)?];
+    // Only a build that loads the dev server (no `custom-protocol`) may show it; a bundled
+    // debug build must not.
+    if tauri::is_dev() {
+        origins.extend(app.config().build.dev_url.clone());
+    }
     WebviewWindowBuilder::from_config(app, config)?
-        .on_navigation(move |url| navigation_allowed(url, dev_url.as_ref()))
+        .on_navigation(move |url| navigation_allowed(url, &origins))
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .build()?;
     Ok(())
 }
 
-/// Whether the main window may navigate to `url`: the app's own origin (`tauri://localhost`,
-/// `http(s)://tauri.localhost`), the dev server in debug builds, and the empty documents the
-/// mail iframe (`srcdoc`) is made of. Everything else is denied.
-fn navigation_allowed(url: &Url, dev_url: Option<&Url>) -> bool {
-    match url.scheme() {
-        "tauri" => url.host_str() == Some("localhost"),
-        "http" | "https" => {
-            url.host_str() == Some("tauri.localhost")
-                || dev_url.is_some_and(|dev| url.origin() == dev.origin())
+/// The origin the webview serves the bundled app from: `tauri://localhost`, on Windows and
+/// Android `http://tauri.localhost` (`https` with `useHttpsScheme`). The other scheme and any
+/// other port go to the network, where `tauri.localhost` is a loopback address.
+fn app_origin(use_https_scheme: bool) -> Result<Url, url::ParseError> {
+    let origin = if cfg!(any(windows, target_os = "android")) {
+        if use_https_scheme {
+            "https://tauri.localhost/"
+        } else {
+            "http://tauri.localhost/"
         }
-        "about" => matches!(url.as_str(), "about:blank" | "about:srcdoc"),
-        _ => false,
+    } else {
+        "tauri://localhost/"
+    };
+    Url::parse(origin)
+}
+
+/// Whether the main window may navigate to `url`: one of `origins` (scheme, host and port all
+/// equal) or the empty documents the mail iframe (`srcdoc`) is made of. Everything else is
+/// denied.
+fn navigation_allowed(url: &Url, origins: &[Url]) -> bool {
+    if url.scheme() == "about" {
+        return matches!(url.as_str(), "about:blank" | "about:srcdoc");
     }
+    origins.iter().any(|origin| {
+        url.scheme() == origin.scheme()
+            && url.host_str() == origin.host_str()
+            && url.port_or_known_default() == origin.port_or_known_default()
+    })
 }
 
 /// Shows, un-minimizes and focuses the main window (a second launch, a `mailto:` link).
@@ -55,44 +71,77 @@ pub(crate) fn focus_main(app: &AppHandle) {
 mod tests {
     use super::*;
 
-    fn allowed(url: &str, dev: Option<&str>) -> bool {
-        let dev = dev.map(|dev| Url::parse(dev).unwrap());
-        navigation_allowed(&Url::parse(url).unwrap(), dev.as_ref())
+    fn allowed(url: &str, origins: &[&str]) -> bool {
+        let origins: Vec<Url> = origins
+            .iter()
+            .map(|origin| Url::parse(origin).unwrap())
+            .collect();
+        navigation_allowed(&Url::parse(url).unwrap(), &origins)
     }
 
     #[test]
     fn only_the_apps_own_origin_is_shown() {
+        let app = ["tauri://localhost/"];
         for own in [
             "tauri://localhost/",
             "tauri://localhost/index.html",
-            "http://tauri.localhost/",
-            "https://tauri.localhost/x",
+            "TAURI://localhost/",
             "about:blank",
             "about:srcdoc",
         ] {
-            assert!(allowed(own, None), "{own}");
+            assert!(allowed(own, &app), "{own}");
         }
         for foreign in [
             "https://example.org/",
             "http://localhost:1420/",
-            "http://tauri.localhost.evil.org/",
+            "http://tauri.localhost/",
+            "tauri://localhost:8080/",
+            // The host of a custom scheme is opaque and kept as written; denied to be safe.
+            "tauri://LOCALHOST/",
             "tauri://evil/",
+            "tauri://localhost.evil.org/",
             "file:///etc/passwd",
             "javascript:alert(1)",
             "data:text/html,x",
+            "blob:tauri://localhost/x",
             "mailto:a@example.org",
             "about:config",
+            "about:blank#x",
         ] {
-            assert!(!allowed(foreign, None), "{foreign}");
+            assert!(!allowed(foreign, &app), "{foreign}");
+        }
+    }
+
+    /// On Windows only the configured scheme on the default port is served by the webview;
+    /// the other scheme or another port reaches whatever listens on loopback.
+    #[test]
+    fn the_windows_origin_needs_its_scheme_and_port() {
+        let app = ["http://tauri.localhost/"];
+        assert!(allowed("http://tauri.localhost/index.html", &app));
+        assert!(allowed("http://tauri%2Elocalhost/", &app));
+        assert!(allowed("http://tauri.localhost:80/", &app));
+        for foreign in [
+            "https://tauri.localhost/",
+            "http://tauri.localhost:8080/",
+            "http://tauri.localhost.evil.org/",
+            "http://tauri.localhost@evil.org/",
+        ] {
+            assert!(!allowed(foreign, &app), "{foreign}");
         }
     }
 
     #[test]
     fn the_dev_server_is_allowed_only_with_its_url() {
-        let dev = Some("http://localhost:1420");
-        assert!(allowed("http://localhost:1420/index.html", dev));
-        assert!(!allowed("http://localhost:1421/", dev));
-        assert!(!allowed("http://127.0.0.1:1420/", dev));
-        assert!(!allowed("https://localhost:1420/", dev));
+        let dev = ["tauri://localhost/", "http://localhost:1420"];
+        assert!(allowed("http://localhost:1420/index.html", &dev));
+        assert!(!allowed("http://localhost:1421/", &dev));
+        assert!(!allowed("http://127.0.0.1:1420/", &dev));
+        assert!(!allowed("https://localhost:1420/", &dev));
+    }
+
+    #[test]
+    fn the_app_origin_parses() {
+        assert!(app_origin(false).is_ok());
+        assert!(app_origin(true).is_ok());
     }
 }
