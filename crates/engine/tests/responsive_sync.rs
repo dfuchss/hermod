@@ -148,6 +148,25 @@ async fn new_mail_comes_newest_first_in_batches_of_bounded_size() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_understating_sizes_cannot_make_a_batch_hold_more_than_its_bytes() {
+    let server = FakeServer::new(QRESYNC);
+    // Five messages of 3 MiB the server says are 1 byte each: planned as one batch, but a
+    // fetch keeps at most 8 MiB (two of them) and the rest are fetched again one by one.
+    server.set_reported_size(Some(1));
+    let body = "x".repeat(3 * 1024 * 1024);
+    for index in 1..=5 {
+        server.deliver("INBOX", &mail(&format!("large-{index}"), &body));
+    }
+    let data_dir = TempDir::new().unwrap();
+    let engine = open_engine(&server, &data_dir);
+    engine.sync(&account_id()).await.unwrap();
+
+    let kept: Vec<usize> = server.raw_fetches().iter().map(Vec::len).collect();
+    assert_eq!(kept, [2, 1, 1, 1], "{kept:?}");
+    assert_eq!(inbox_ids(&engine).await.len(), 5);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn inbox_is_synced_before_the_other_mailboxes() {
     let server = FakeServer::new(QRESYNC);
     server.add_mailbox("Archive");

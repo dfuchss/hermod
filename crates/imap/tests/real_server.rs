@@ -62,7 +62,7 @@ async fn lists_examines_and_fetches_inbox() {
         .map(|message| message.uid)
         .collect();
     for batch in UidSet::batches(&first_uids, 2) {
-        let messages = session.fetch_raw(&batch).await.unwrap();
+        let messages = session.fetch_raw(&batch, usize::MAX).await.unwrap();
         assert!(messages.iter().all(|message| !message.bytes.is_empty()));
     }
 

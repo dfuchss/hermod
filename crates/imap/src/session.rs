@@ -63,8 +63,14 @@ pub trait ImapSession: Send {
         uids: &UidSet,
     ) -> impl Future<Output = Result<Vec<MessageSize>>> + Send;
 
-    /// The complete raw messages; batch large sets with [`UidSet::batches`].
-    fn fetch_raw(&mut self, uids: &UidSet) -> impl Future<Output = Result<Vec<RawMessage>>> + Send;
+    /// The complete raw messages, in the order the server sends them, until they hold
+    /// `max_bytes` (the first always): the server may send more than its `RFC822.SIZE` said,
+    /// so the rest of the answer is read but dropped, and the caller asks for it again.
+    fn fetch_raw(
+        &mut self,
+        uids: &UidSet,
+        max_bytes: usize,
+    ) -> impl Future<Output = Result<Vec<RawMessage>>> + Send;
 
     /// Opens a mailbox read-write, for the changes below.
     fn select(&mut self, mailbox: &str) -> impl Future<Output = Result<MailboxStatus>> + Send;
@@ -296,10 +302,19 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
         Ok(sizes)
     }
 
-    async fn fetch_raw(&mut self, uids: &UidSet) -> Result<Vec<RawMessage>> {
+    async fn fetch_raw(&mut self, uids: &UidSet, max_bytes: usize) -> Result<Vec<RawMessage>> {
         let mut messages = Vec::new();
+        let mut kept = 0_usize;
+        let mut full = false;
         self.run_command_with(&fetch_raw_command(uids), |response| {
-            messages.extend(raw_message(response));
+            let Some(message) = raw_message(response) else {
+                return;
+            };
+            kept = kept.saturating_add(message.bytes.len());
+            full |= !messages.is_empty() && kept > max_bytes;
+            if !full {
+                messages.push(message);
+            }
         })
         .await?;
         Ok(messages)

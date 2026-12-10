@@ -16,13 +16,16 @@ use hermod_imap::{
 };
 use hermod_protocol::{NewMailItem, SyncCounts};
 use hermod_store::{Envelope, MessageLocation, NewMessage, SyncState};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The most message bytes (by `RFC822.SIZE`) per `UID FETCH` of full bodies: one batch is one
 /// step of the sync, so commands of the user wait at most for one batch. A larger message
 /// goes alone.
 pub(crate) const BATCH_BYTES: u64 = 8 * 1024 * 1024;
+/// The most message bytes one `UID FETCH` keeps however many the server sends (it may send
+/// more than its `RFC822.SIZE` said): what does not fit is fetched again, one by one.
+const FETCH_BYTES: usize = 8 * 1024 * 1024;
 /// The most messages per batch, however small they are.
 pub(crate) const BATCH_MESSAGES: usize = 200;
 /// The size assumed for a message the server reported none for.
@@ -252,7 +255,8 @@ pub(crate) async fn download_batch(
     let Some(set) = UidSet::from_uids(&batch) else {
         return Ok(());
     };
-    let fetched = session.fetch_raw(&set).await?;
+    let fetched = session.fetch_raw(&set, FETCH_BYTES).await?;
+    requeue_dropped(sync, &batch, &fetched);
     let flags: BTreeMap<Uid, Flags> = batch
         .iter()
         .filter_map(|uid| Some((*uid, sync.new.get(uid)?.clone())))
@@ -268,6 +272,19 @@ pub(crate) async fn download_batch(
     let news = store_prepared(store, sync.target, prepared, sync.previous_sync).await?;
     sync.news.extend(news);
     Ok(())
+}
+
+/// Puts the messages of `batch` that the fetch dropped (over [`FETCH_BYTES`]) back in front,
+/// each alone and newest first; one fetched alone is always kept, and one the server no
+/// longer has is then simply not there.
+fn requeue_dropped(sync: &mut MailboxSync, batch: &[Uid], fetched: &[RawMessage]) {
+    if batch.len() < 2 {
+        return;
+    }
+    let kept: HashSet<Uid> = fetched.iter().map(|message| message.uid).collect();
+    for uid in batch.iter().rev().filter(|uid| !kept.contains(uid)) {
+        sync.batches.push_front(vec![*uid]);
+    }
 }
 
 /// Records the server state the mailbox is now in step with; what the sync changed.
@@ -308,7 +325,7 @@ pub(crate) async fn refetch_message(
     }
     let uid = location.uid;
     let uids = UidSet::from_uids(&[uid]).ok_or(Error::MessageGone(message))?;
-    let fetched = session.fetch_raw(&uids).await?;
+    let fetched = session.fetch_raw(&uids, FETCH_BYTES).await?;
     let Some(raw) = fetched.into_iter().find(|raw| raw.uid == uid) else {
         store
             .run(move |store| store.remove_messages(mailbox_id, &[uid]))

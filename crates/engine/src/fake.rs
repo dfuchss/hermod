@@ -62,6 +62,8 @@ struct ServerState {
     raw_fetches: Vec<Vec<Uid>>,
     /// How long each `UID FETCH` of full messages takes (a slow server).
     fetch_delay: Duration,
+    /// The `RFC822.SIZE` reported for every message instead of its own (a server that lies).
+    reported_size: Option<u32>,
     full_flag_listings: usize,
     store_commands: usize,
     /// UID MOVE and UID COPY commands.
@@ -165,6 +167,7 @@ impl FakeServer {
                 downloaded_messages: 0,
                 raw_fetches: Vec::new(),
                 fetch_delay: Duration::ZERO,
+                reported_size: None,
                 full_flag_listings: 0,
                 store_commands: 0,
                 transfer_commands: 0,
@@ -383,6 +386,11 @@ impl FakeServer {
     }
 
     /// Makes every download of full messages take `delay`, as a slow server or connection.
+    /// Reports `size` as every message's `RFC822.SIZE` from now on (None: the real one).
+    pub fn set_reported_size(&self, size: Option<u32>) {
+        self.state().reported_size = size;
+    }
+
     pub fn set_fetch_delay(&self, delay: Duration) {
         self.state().fetch_delay = delay;
     }
@@ -655,6 +663,7 @@ impl ImapSession for FakeSession {
     }
 
     async fn fetch_sizes(&mut self, uids: &UidSet) -> Result<Vec<MessageSize>, ImapError> {
+        let reported = self.server.state().reported_size;
         self.selected(|mailbox| {
             mailbox
                 .messages
@@ -662,13 +671,18 @@ impl ImapSession for FakeSession {
                 .filter(|(uid, _)| uids.contains(**uid))
                 .map(|(uid, message)| MessageSize {
                     uid: *uid,
-                    size: u32::try_from(message.raw.len()).unwrap_or(u32::MAX),
+                    size: reported
+                        .unwrap_or_else(|| u32::try_from(message.raw.len()).unwrap_or(u32::MAX)),
                 })
                 .collect()
         })
     }
 
-    async fn fetch_raw(&mut self, uids: &UidSet) -> Result<Vec<RawMessage>, ImapError> {
+    async fn fetch_raw(
+        &mut self,
+        uids: &UidSet,
+        max_bytes: usize,
+    ) -> Result<Vec<RawMessage>, ImapError> {
         let delay = self.server.state().fetch_delay;
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
@@ -685,6 +699,16 @@ impl ImapSession for FakeSession {
                 })
                 .collect::<Vec<_>>()
         })?;
+        let mut kept = 0_usize;
+        let messages: Vec<RawMessage> = messages
+            .into_iter()
+            .enumerate()
+            .take_while(|(index, message)| {
+                kept = kept.saturating_add(message.bytes.len());
+                *index == 0 || kept <= max_bytes
+            })
+            .map(|(_, message)| message)
+            .collect();
         let mut state = self.server.state();
         state.downloaded_messages += messages.len();
         state

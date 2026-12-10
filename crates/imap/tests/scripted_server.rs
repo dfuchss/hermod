@@ -200,7 +200,7 @@ async fn qresync_examine_fetch_and_logout() {
     );
 
     let uids = UidSet::from_uids(&[Uid(7)]).unwrap();
-    let messages = session.fetch_raw(&uids).await.unwrap();
+    let messages = session.fetch_raw(&uids, usize::MAX).await.unwrap();
     assert_eq!(
         messages,
         [RawMessage {
@@ -335,7 +335,7 @@ async fn slow_but_steady_answers_do_not_time_out() {
     let started = tokio::time::Instant::now();
 
     let fetched = session
-        .fetch_raw(&UidSet::from_uids(&[Uid(7)]).expect("uids"))
+        .fetch_raw(&UidSet::from_uids(&[Uid(7)]).expect("uids"), usize::MAX)
         .await
         .expect("slow fetch");
     assert_eq!(fetched[0].bytes, b"Subject: x\n0123456789abcdefghij");
