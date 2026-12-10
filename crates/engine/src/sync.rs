@@ -31,6 +31,29 @@ pub(crate) async fn selectable_mailboxes(
     Ok(mailboxes)
 }
 
+/// Stores the account's mailboxes if it has none yet (a new account, or one pointed at another
+/// server): the replay before its first sync needs them, e.g. to find Drafts and Sent.
+pub(crate) async fn learn_mailboxes(
+    session: &mut impl ImapSession,
+    store: &StoreHandle,
+    account: &AccountId,
+) -> Result<(), Error> {
+    let stored = account.clone();
+    let known = store
+        .run(move |store| {
+            store
+                .mailboxes(&stored)
+                .map(|mailboxes| !mailboxes.is_empty())
+        })
+        .await?;
+    if !known {
+        for mailbox in selectable_mailboxes(session).await? {
+            open_mailbox(store, account, &mailbox).await?;
+        }
+    }
+    Ok(())
+}
+
 /// Removes the stored mailboxes the server no longer lists; returns how many.
 pub(crate) async fn remove_deleted_mailboxes(
     store: &StoreHandle,

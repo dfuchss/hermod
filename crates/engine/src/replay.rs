@@ -29,6 +29,7 @@ pub(crate) async fn replay_queue<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
 ) -> Result<Option<i64>, Error> {
+    crate::sync::learn_mailboxes(session, &context.store, &context.account.id).await?;
     loop {
         let account = context.account.id.clone();
         let detection = session.change_detection();

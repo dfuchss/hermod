@@ -508,6 +508,36 @@ async fn the_draft_of_mail_stays_until_the_mail_is_sent() {
 }
 
 #[tokio::test]
+async fn a_draft_and_a_sent_copy_before_the_first_sync_reach_the_server() {
+    let directory = TempDir::new().expect("temp dir");
+    let server = FakeServer::new(PLAIN_UIDPLUS);
+    server.add_special_mailbox("Sent", SpecialUse::Sent);
+    server.add_special_mailbox("Drafts", SpecialUse::Drafts);
+    let engine = open(directory.path(), &server, EngineSettings::default());
+    engine
+        .save_draft(&account_id(), None, draft("early"), SendOptions::default())
+        .await
+        .unwrap();
+    engine
+        .send(&account_id(), draft("sent early"), SendOptions::default())
+        .await
+        .unwrap();
+    engine.sync(&account_id()).await.unwrap();
+    assert_eq!(
+        server.uids("Drafts").len(),
+        1,
+        "the draft's save was not dropped"
+    );
+    assert_eq!(
+        server.uids("Sent").len(),
+        1,
+        "the Sent copy was not dropped"
+    );
+    assert_eq!(engine.pending_operations(&account_id()).await.unwrap(), 0);
+    engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn draft_saves_coalesce_into_one_server_copy() {
     let setup = Setup::new(PLAIN_UIDPLUS, &[], Duration::ZERO).await;
     setup.server.set_offline(true);
