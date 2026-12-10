@@ -14,6 +14,10 @@ pub struct OutgoingMail {
     pub recipients: Vec<String>,
     /// The RFC 5322 message. Composed mail is 7-bit ASCII, so a string holds it byte for byte.
     pub raw: String,
+    /// Not kept in Sent once sent: an extra copy of a message, e.g. the S/MIME copy for a Bcc
+    /// recipient (Sent keeps the copy for the visible recipients).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_sent_copy: bool,
 }
 
 /// The flag a sent reply (`\\Answered`) or forward (`$Forwarded`) sets on its original.
@@ -379,6 +383,7 @@ mod tests {
                 envelope_from: "me@example.org".to_owned(),
                 recipients: vec!["you@example.org".to_owned()],
                 raw: "Subject: x\r\n\r\ny\r\n".to_owned(),
+                skip_sent_copy: false,
             },
             original: None,
         };

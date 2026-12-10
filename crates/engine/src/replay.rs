@@ -569,11 +569,14 @@ async fn send<C: Connector>(
 ) -> Result<(), Error> {
     context.connector.send_mail(&context.account, mail).await?;
     // A POP3 account does the APPEND to its local Sent ([`send_outbox`]).
-    let next = Operation::AppendToSent { mail: mail.clone() };
+    let next = (!mail.skip_sent_copy).then(|| Operation::AppendToSent { mail: mail.clone() });
     context
         .store
         .try_run(move |store| {
-            next.replace(store, id)?;
+            match next {
+                Some(next) => next.replace(store, id)?,
+                None => store.remove_operation(id)?,
+            }
             original.map_or(Ok(()), |original| original.apply(store))
         })
         .await?;

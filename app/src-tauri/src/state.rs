@@ -2,7 +2,7 @@
 
 use crate::events;
 use crate::passwords::SessionPasswords;
-use hermod_engine::{Config, Engine, EngineSettings, GpgBackend, Paths};
+use hermod_engine::{Config, Engine, EngineSettings, GpgBackend, GpgsmBackend, Paths};
 #[cfg(not(feature = "demo"))]
 use hermod_engine::{TlsConnector, secrets};
 use std::path::PathBuf;
@@ -14,6 +14,12 @@ use tauri::AppHandle;
 pub(crate) type AppConnector = TlsConnector;
 #[cfg(feature = "demo")]
 pub(crate) type AppConnector = crate::demo::DemoConnector;
+
+/// gpg and gpgsm, each if installed.
+struct Backends {
+    openpgp: Option<GpgBackend>,
+    smime: Option<GpgsmBackend>,
+}
 
 pub(crate) struct AppState {
     pub engine: Engine<AppConnector>,
@@ -32,8 +38,12 @@ impl AppState {
         let config = Config::load(&paths.config_file)?;
         let passwords = session_passwords(app);
         let connector = TlsConnector::new(Arc::clone(&passwords) as _);
-        // Without gpg, mail is neither signed nor encrypted; the UI says why.
-        let crypto = GpgBackend::discover(None, None).ok();
+        // Without gpg (gpgsm), mail is neither signed nor encrypted with OpenPGP (S/MIME);
+        // the UI says why.
+        let crypto = Backends {
+            openpgp: GpgBackend::discover(None, None).ok(),
+            smime: GpgsmBackend::discover(None, None).ok(),
+        };
         Self::with(paths, config, connector, passwords, crypto)
     }
 
@@ -54,13 +64,18 @@ impl AppState {
             demo.config,
             demo.connector,
             session_passwords(app),
-            demo.crypto,
+            Backends {
+                openpgp: demo.crypto,
+                smime: None,
+            },
         )?;
         for (address, fingerprint) in demo.pins {
             // Only the key-changed example is missing without it.
-            let _ = tauri::async_runtime::block_on(
-                state.engine.pin_recipient_key(&address, &fingerprint),
-            );
+            let _ = tauri::async_runtime::block_on(state.engine.pin_recipient_key(
+                hermod_engine::ProtectionScheme::OpenPgp,
+                &address,
+                &fingerprint,
+            ));
         }
         Ok(state)
     }
@@ -70,7 +85,7 @@ impl AppState {
         config: Config,
         connector: AppConnector,
         passwords: Arc<SessionPasswords>,
-        crypto: Option<GpgBackend>,
+        crypto: Backends,
     ) -> Result<Self, hermod_engine::Error> {
         let mut engine = Engine::open(
             &paths.data_dir,
@@ -79,8 +94,11 @@ impl AppState {
             EngineSettings::default(),
         )?
         .with_dav_accounts(config.dav)?;
-        if let Some(backend) = crypto {
+        if let Some(backend) = crypto.openpgp {
             engine = engine.with_crypto(backend);
+        }
+        if let Some(backend) = crypto.smime {
+            engine = engine.with_smime(backend);
         }
         Ok(Self {
             engine,

@@ -42,6 +42,7 @@ fn account(options: impl FnOnce(&mut PopServer)) -> AccountConfig {
             email: "me@example.org".to_owned(),
         }),
         openpgp: hermod_engine::OpenPgpSettings::default(),
+        smime: hermod_engine::SmimeSettings::default(),
     }
 }
 

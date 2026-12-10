@@ -13,7 +13,8 @@ use hermod_protocol::{
     AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery, AppInfo,
     CalendarSummary, CancelAction, ComposeDraft, DavAccountSummary, DisplayMessage, FailedMail,
     FoundKey, Invitation, InvitationResponse, MailboxSummary, MessageSummary, NewAccount,
-    NewDavAccount, RecipientKeyStatus, RecipientSuggestion, ReplyKind, SenderCrypto,
+    NewDavAccount, ProtectionScheme, RecipientKeyStatus, RecipientSuggestion, ReplyKind,
+    SchemeChoice, SenderCrypto,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -241,32 +242,47 @@ pub(crate) async fn send_message(
     mail::send(&state.engine, draft).await
 }
 
-/// The sending account's own key and its signing and encryption defaults.
+/// The sending account's own key (`OpenPGP`) or certificate (S/MIME) and its signing and
+/// encryption defaults.
 #[tauri::command]
 pub(crate) async fn sender_crypto(
     state: State<'_, AppState>,
     account: String,
+    scheme: ProtectionScheme,
 ) -> CommandResult<SenderCrypto> {
-    mail::sender_crypto(&state.engine, &account).await
+    mail::sender_crypto(&state.engine, &account, scheme).await
 }
 
-/// The encryption key of every recipient in the address lists (To, Cc, Bcc as typed).
+/// The encryption key or certificate in `scheme` of every recipient in the address lists
+/// (To, Cc, Bcc as typed).
 #[tauri::command]
 pub(crate) async fn recipient_keys(
     state: State<'_, AppState>,
+    scheme: ProtectionScheme,
     addresses: Vec<String>,
 ) -> CommandResult<Vec<RecipientKeyStatus>> {
-    mail::recipient_keys(&state.engine, &addresses).await
+    mail::recipient_keys(&state.engine, scheme, &addresses).await
 }
 
-/// Uses this key for the address from now on (the user confirmed or chose it).
+/// Whether the recipients decide the scheme (`OpenPGP` or S/MIME), or the user must.
+#[tauri::command]
+pub(crate) async fn scheme_choice(
+    state: State<'_, AppState>,
+    account: String,
+    addresses: Vec<String>,
+) -> CommandResult<SchemeChoice> {
+    mail::scheme_choice(&state.engine, &account, &addresses).await
+}
+
+/// Uses this key or certificate for the address from now on (the user confirmed or chose it).
 #[tauri::command]
 pub(crate) async fn pin_recipient_key(
     state: State<'_, AppState>,
+    scheme: ProtectionScheme,
     address: String,
     fingerprint: String,
 ) -> CommandResult<()> {
-    mail::pin_recipient_key(&state.engine, &address, &fingerprint).await
+    mail::pin_recipient_key(&state.engine, scheme, &address, &fingerprint).await
 }
 
 /// Looks up keys for the address on the network; nothing is imported yet.

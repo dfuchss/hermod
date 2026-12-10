@@ -1,7 +1,64 @@
-//! `OpenPGP` state for the UI: the security verdict of a message, the sender's signing key and
-//! the encryption key of each recipient.
+//! Signing and encryption state for the UI, for both protection schemes (`OpenPGP` and
+//! S/MIME): the security verdict of a message, the sender's own key or certificate and the
+//! encryption key or certificate of each recipient.
 
 use serde::{Deserialize, Serialize};
+
+/// How mail is signed and encrypted. Key sources (keyring, Autocrypt, certificates from signed
+/// mail) belong to a scheme; they are not schemes of their own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProtectionScheme {
+    /// PGP/MIME (RFC 3156) through gpg.
+    #[default]
+    #[serde(rename = "openpgp")]
+    OpenPgp,
+    /// S/MIME (RFC 8551) through gpgsm.
+    #[serde(rename = "smime")]
+    Smime,
+}
+
+impl ProtectionScheme {
+    /// The scheme's name for people.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OpenPgp => "OpenPGP",
+            Self::Smime => "S/MIME",
+        }
+    }
+
+    /// The scheme's identifier in files and the store: `openpgp` or `smime`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::OpenPgp => "openpgp",
+            Self::Smime => "smime",
+        }
+    }
+}
+
+/// Where the signer's S/MIME certificate stands: gpgsm's chain validation against the trustlist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CertificateChain {
+    /// The chain leads to a root in the trustlist.
+    Trusted,
+    /// The chain does not lead to a trusted root (unknown CA, missing issuer).
+    Untrusted,
+    Expired,
+    Revoked,
+    /// Not checked: the signature itself is broken or could not be checked.
+    Unchecked,
+}
+
+/// What the reader shows about the signer's S/MIME certificate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CertificateStatus {
+    pub chain: CertificateChain,
+    /// The certificate's issuer (distinguished name).
+    pub issuer: Option<String>,
+    /// The certificate was checked for revocation (CRL); false with revocation checks off,
+    /// which is the default.
+    pub revocation_checked: bool,
+}
 
 /// How far a signature can be trusted; the reader colours it green, yellow or red.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,6 +76,8 @@ pub enum SignatureLevel {
 /// The signature of a message as the reader shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignatureSummary {
+    #[serde(default)]
+    pub scheme: ProtectionScheme,
     pub level: SignatureLevel,
     /// Why it has this level, in one sentence for people.
     pub reason: String,
@@ -32,6 +91,9 @@ pub struct SignatureSummary {
     pub fingerprint: Option<String>,
     /// When the signature was made, Unix seconds.
     pub created: Option<i64>,
+    /// S/MIME only: the signer's certificate chain and revocation state.
+    #[serde(default)]
+    pub certificate: Option<CertificateStatus>,
 }
 
 /// Whether and how a message was encrypted.
@@ -53,13 +115,17 @@ pub enum EncryptionSummary {
         needs_passphrase: bool,
     },
     /// Contains encrypted content Hermod does not decrypt automatically: an encrypted part
-    /// inside other content, inline PGP or S/MIME (EFAIL protection).
+    /// inside other content, or inline PGP (EFAIL protection).
     NotAutomatic,
 }
 
-/// The `OpenPGP` verdict of a message.
+/// The security verdict of a message.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageSecurity {
+    /// The scheme of the encryption, if the message is encrypted as a whole (the signature
+    /// carries its own scheme).
+    #[serde(default)]
+    pub encryption_scheme: Option<ProtectionScheme>,
     /// `None` if the message is not signed.
     pub signature: Option<SignatureSummary>,
     pub encryption: EncryptionSummary,
@@ -109,10 +175,12 @@ pub struct FoundKey {
     pub expires: Option<i64>,
 }
 
-/// What the compose window needs to sign and encrypt for an account.
+/// What the compose window needs to sign and encrypt for an account with one scheme.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SenderCrypto {
-    /// The sender's own key (signs, and encrypted copies stay readable with it).
+    #[serde(default)]
+    pub scheme: ProtectionScheme,
+    /// The sender's own key or certificate (signs, and encrypted copies stay readable with it).
     pub key: Option<String>,
     /// Its user ID for the sender address.
     pub user_id: Option<String>,
@@ -120,4 +188,22 @@ pub struct SenderCrypto {
     pub encrypt_by_default: bool,
     /// Why signing and encrypting are not possible (no gpg, no key, ...).
     pub problem: Option<String>,
+}
+
+/// Which scheme to use for a message to these recipients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum SchemeChoice {
+    /// Use this scheme: `automatic` when the recipients' keys decided it, else the account's
+    /// default (every recipient has both kinds, or none).
+    Use {
+        scheme: ProtectionScheme,
+        automatic: bool,
+    },
+    /// Some recipients have only an `OpenPGP` key and others only an S/MIME certificate:
+    /// Hermod does not guess, the user chooses.
+    Ask {
+        openpgp_only: Vec<String>,
+        smime_only: Vec<String>,
+    },
 }

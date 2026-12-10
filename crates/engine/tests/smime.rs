@@ -1,0 +1,681 @@
+//! S/MIME end to end: compose, sign and encrypt, send through the fake server, fetch it back,
+//! verify and decrypt, with real gpgsm and the fictional test PKI of hermod-gpg's fixtures, in a
+//! throwaway `GNUPGHOME` (never the user's keybox; its agent is stopped on drop). Skipped when
+//! gpgsm is not installed.
+#![cfg(unix)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakeConnector, FakeServer};
+use hermod_engine::{
+    AccountConfig, AccountId, ConnectionSecurity, Engine, EngineSettings, Error, GpgBackend,
+    GpgsmBackend, ImapServer, Incoming, MessageId, OpenPgpSettings, PassphrasePrompt, Protection,
+    ProtectionScheme, SchemeChoice, SendOptions, Sender, SmimeSettings, SmtpServer,
+};
+use hermod_gpg::CryptoBackend;
+use hermod_imap::SpecialUse;
+use hermod_mime::{Draft, Mailbox};
+use hermod_protocol::{
+    CertificateChain, DisplayMessage, EncryptionSummary, RecipientKeyState, SignatureLevel,
+};
+use tempfile::TempDir;
+
+const OWNER: &str = "owner@example.invalid";
+const ALICE: &str = "alice@example.invalid";
+const MALLORY: &str = "mallory@example.invalid";
+const SECRET: &str = "ZEBRA-42 is the secret";
+
+const SIGN: Protection = Protection {
+    scheme: ProtectionScheme::Smime,
+    sign: true,
+    encrypt: false,
+};
+const ENCRYPT: Protection = Protection {
+    scheme: ProtectionScheme::Smime,
+    sign: false,
+    encrypt: true,
+};
+const SIGN_AND_ENCRYPT: Protection = Protection {
+    scheme: ProtectionScheme::Smime,
+    sign: true,
+    encrypt: true,
+};
+
+fn fixture(name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gpg/tests/fixtures/smime");
+    std::fs::read(path.join(name)).expect("fixture")
+}
+
+/// A temporary `GnuPG` home with the test root trusted and the owner's PKCS#12 imported; its
+/// pinentry answers with the fixtures' passphrase. Daemons stopped on drop.
+struct Home {
+    gpgsm: PathBuf,
+    directory: TempDir,
+}
+
+impl Home {
+    async fn new() -> Option<Self> {
+        let gpgsm = hermod_gpg::find_gpgsm(None, &hermod_gpg::SystemEnvironment)?;
+        // Short path: gpg-agent's socket path must stay below ~104 bytes on macOS.
+        let directory = tempfile::Builder::new()
+            .prefix("hs")
+            .tempdir_in("/tmp")
+            .expect("temporary GnuPG home");
+        let home = Self { gpgsm, directory };
+        home.answer_passphrase_prompts();
+        let root = home.backend().import(&fixture("root.pem")).await.ok()?;
+        let trustlist = format!("{} S\n", root.fingerprints[0]);
+        std::fs::write(home.path().join("trustlist.txt"), trustlist).expect("trustlist");
+        home.import("intermediate.pem").await;
+        home.backend()
+            .import_pkcs12(&fixture("owner.p12"), PassphrasePrompt::Allow)
+            .await
+            .expect("PKCS#12 import");
+        Some(home)
+    }
+
+    fn path(&self) -> &Path {
+        self.directory.path()
+    }
+
+    fn backend(&self) -> GpgsmBackend {
+        GpgsmBackend::discover(Some(&self.gpgsm), Some(self.path().to_path_buf()))
+            .expect("gpgsm backend")
+    }
+
+    fn answer_passphrase_prompts(&self) {
+        let pinentry = self.path().join("pinentry.sh");
+        let script = "#!/bin/sh\necho 'OK ready'\nwhile read -r line; do\n  case \"$line\" in\n    \
+                      GETPIN*) echo 'D hermod-test'; echo OK;;\n    BYE*) echo OK; exit 0;;\n    \
+                      *) echo OK;;\n  esac\ndone\n";
+        std::fs::write(&pinentry, script).expect("pinentry script");
+        std::fs::set_permissions(&pinentry, std::fs::Permissions::from_mode(0o700))
+            .expect("executable");
+        let configuration = format!("pinentry-program {}\n", pinentry.display());
+        std::fs::write(self.path().join("gpg-agent.conf"), configuration).expect("agent conf");
+    }
+
+    /// Imports a certificate fixture; returns its fingerprint.
+    async fn import(&self, name: &str) -> String {
+        let summary = self.backend().import(&fixture(name)).await.expect("import");
+        summary.fingerprints[0].clone()
+    }
+
+    fn gpgconf(&self, arguments: &[&str]) {
+        let _ = Command::new(self.gpgsm.with_file_name("gpgconf"))
+            .arg("--homedir")
+            .arg(self.path())
+            .args(arguments)
+            .status();
+    }
+
+    fn delete(&self, fingerprint: &str) {
+        let status = Command::new(&self.gpgsm)
+            .arg("--homedir")
+            .arg(self.path())
+            .args(["--batch", "--yes", "--delete-keys", fingerprint])
+            .status()
+            .expect("gpgsm runs");
+        assert!(status.success());
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        self.gpgconf(&["--kill", "all"]);
+    }
+}
+
+fn account_id() -> AccountId {
+    AccountId::new("work").expect("valid account id")
+}
+
+fn account() -> AccountConfig {
+    AccountConfig {
+        id: account_id(),
+        incoming: Incoming::Imap(ImapServer {
+            host: "imap.example.invalid".to_owned(),
+            port: 993,
+            security: ConnectionSecurity::Tls,
+            username: OWNER.to_owned(),
+        }),
+        smtp: Some(SmtpServer {
+            host: "smtp.example.invalid".to_owned(),
+            port: 587,
+            security: ConnectionSecurity::StartTls,
+            username: OWNER.to_owned(),
+        }),
+        sender: Some(Sender {
+            name: Some("Owner".to_owned()),
+            email: OWNER.to_owned(),
+        }),
+        openpgp: OpenPgpSettings::default(),
+        smime: SmimeSettings {
+            preferred: true,
+            ..SmimeSettings::default()
+        },
+    }
+}
+
+struct Setup {
+    directory: TempDir,
+    server: FakeServer,
+    engine: Engine<FakeConnector>,
+    home: Home,
+}
+
+impl Setup {
+    async fn new() -> Option<Self> {
+        Self::with_openpgp(None).await
+    }
+
+    /// `None` (test skipped) without gpgsm.
+    async fn with_openpgp(openpgp: Option<GpgBackend>) -> Option<Self> {
+        let home = Home::new().await?;
+        let directory = TempDir::new().expect("temp dir");
+        let server = FakeServer::new(CONDSTORE_MOVE_UIDPLUS);
+        server.add_special_mailbox("Sent", SpecialUse::Sent);
+        let mut engine = Engine::open(
+            directory.path(),
+            vec![account()],
+            FakeConnector(server.clone()),
+            EngineSettings::default(),
+        )
+        .expect("open engine")
+        .with_smime(home.backend());
+        if let Some(openpgp) = openpgp {
+            engine = engine.with_crypto(openpgp);
+        }
+        engine.sync(&account_id()).await.expect("first sync");
+        Some(Self {
+            directory,
+            server,
+            engine,
+            home,
+        })
+    }
+
+    async fn send(&self, draft: Draft, protection: Protection) -> Result<(), Error> {
+        let options = SendOptions {
+            original: None,
+            protection,
+        };
+        self.engine.send(&account_id(), draft, options).await?;
+        self.engine.sync(&account_id()).await.expect("sync");
+        Ok(())
+    }
+
+    fn last_sent(&self) -> String {
+        let sent = self.server.sent_mail();
+        sent.last().expect("sent mail").raw.clone()
+    }
+
+    async fn deliver(&self, raw: &[u8]) -> MessageId {
+        self.server.deliver("INBOX", raw);
+        self.engine.sync(&account_id()).await.expect("sync");
+        self.engine
+            .messages(&account_id(), "INBOX", 0, 100)
+            .await
+            .expect("list")
+            .into_iter()
+            .map(|message| MessageId(message.id))
+            .max_by_key(|id| id.0)
+            .expect("delivered message")
+    }
+
+    /// Delivers `raw` to INBOX and opens it as the reader does (never asking).
+    async fn receive(&self, raw: &[u8]) -> DisplayMessage {
+        let id = self.deliver(raw).await;
+        self.open(id, PassphrasePrompt::Never).await
+    }
+
+    async fn open(&self, id: MessageId, prompt: PassphrasePrompt) -> DisplayMessage {
+        self.engine
+            .open_message(id, prompt)
+            .await
+            .expect("open message")
+    }
+
+    async fn sent_folder_count(&self) -> usize {
+        self.engine
+            .messages(&account_id(), "Sent", 0, 100)
+            .await
+            .expect("Sent")
+            .len()
+    }
+
+    async fn state_of(&self, address: &str) -> RecipientKeyState {
+        let keys = self
+            .engine
+            .recipient_keys(ProtectionScheme::Smime, &[address.to_owned()])
+            .await
+            .expect("recipient keys");
+        keys[0].state.clone()
+    }
+
+    /// Whether any file of the data directory (index, WAL, blobs) contains `marker`.
+    fn on_disk(&self, marker: &str) -> bool {
+        files(self.directory.path()).into_iter().any(|file| {
+            std::fs::read(&file).is_ok_and(|bytes| {
+                bytes
+                    .windows(marker.len())
+                    .any(|window| window == marker.as_bytes())
+            })
+        })
+    }
+}
+
+fn files(directory: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(directory).expect("read dir").flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
+
+fn draft(to: &[&str], bcc: &[&str], body: &str) -> Draft {
+    let mailboxes = |addresses: &[&str]| -> Vec<Mailbox> {
+        addresses
+            .iter()
+            .map(|address| Mailbox {
+                name: None,
+                email: (*address).to_owned(),
+            })
+            .collect()
+    };
+    Draft {
+        to: mailboxes(to),
+        bcc: mailboxes(bcc),
+        subject: "Quarterly numbers".to_owned(),
+        body_markdown: body.to_owned(),
+        ..Draft::default()
+    }
+}
+
+#[tokio::test]
+async fn a_signed_message_verifies_and_tampering_breaks_it() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup
+        .send(draft(&[ALICE], &[], "Signed by the owner.\n"), SIGN)
+        .await
+        .expect("send");
+    let sent = setup.last_sent();
+    assert!(sent.contains("application/pkcs7-signature"), "{sent}");
+    assert!(sent.contains("micalg=\"sha-256\""), "{sent}");
+
+    let shown = setup.receive(sent.as_bytes()).await;
+    let signature = shown.security.signature.expect("signature");
+    assert_eq!(signature.scheme, ProtectionScheme::Smime);
+    assert_eq!(
+        signature.level,
+        SignatureLevel::Verified,
+        "{}",
+        signature.reason
+    );
+    assert_eq!(signature.sender.as_deref(), Some(OWNER));
+    let certificate = signature.certificate.expect("certificate status");
+    assert_eq!(certificate.chain, CertificateChain::Trusted);
+    assert!(!certificate.revocation_checked);
+    assert!(
+        certificate
+            .issuer
+            .is_some_and(|issuer| issuer.contains("Intermediate"))
+    );
+    assert!(shown.body_text.contains("Signed by the owner."));
+
+    let tampered = sent.replace("Signed by the owner.", "Signed by the 0wner.");
+    let shown = setup.receive(tampered.as_bytes()).await;
+    let signature = shown.security.signature.expect("signature");
+    assert_eq!(
+        signature.level,
+        SignatureLevel::Invalid,
+        "{}",
+        signature.reason
+    );
+}
+
+#[tokio::test]
+async fn sign_and_encrypt_round_trips_without_plaintext_on_disk() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup.home.import("alice.pem").await;
+    setup
+        .send(draft(&[ALICE], &[], SECRET), SIGN_AND_ENCRYPT)
+        .await
+        .expect("send");
+    let sent = setup.last_sent();
+    assert!(sent.contains("smime-type=\"enveloped-data\""), "{sent}");
+    assert!(!sent.contains("ZEBRA"));
+
+    // The owner reads the copy (encrypted to the owner too).
+    let shown = setup.receive(sent.as_bytes()).await;
+    assert_eq!(shown.security.encryption, EncryptionSummary::Decrypted);
+    assert_eq!(
+        shown.security.encryption_scheme,
+        Some(ProtectionScheme::Smime)
+    );
+    let signature = shown.security.signature.expect("inner signature");
+    assert_eq!(
+        signature.level,
+        SignatureLevel::Verified,
+        "{}",
+        signature.reason
+    );
+    assert!(shown.body_text.contains("ZEBRA-42"), "{}", shown.body_text);
+    assert!(!setup.on_disk("ZEBRA-42"));
+    // The recipient's certificate is pinned once used.
+    assert!(matches!(
+        setup.state_of(ALICE).await,
+        RecipientKeyState::Ready { .. }
+    ));
+
+    let only_encrypted = draft(&[ALICE], &[], "Encrypted only, ZEBRA-43.\n");
+    setup.send(only_encrypted, ENCRYPT).await.expect("send");
+    let shown = setup.receive(setup.last_sent().as_bytes()).await;
+    assert_eq!(shown.security.encryption, EncryptionSummary::Decrypted);
+    assert_eq!(shown.security.signature, None);
+    assert!(!setup.on_disk("ZEBRA-43"));
+}
+
+#[tokio::test]
+async fn bcc_recipients_get_their_own_copy() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup.home.import("alice.pem").await;
+    setup.home.import("wrong-email.pem").await;
+    setup
+        .send(draft(&[ALICE], &[MALLORY], SECRET), SIGN_AND_ENCRYPT)
+        .await
+        .expect("send");
+    let sent = setup.server.sent_mail();
+    assert_eq!(sent.len(), 2);
+    let (visible, hidden) = (&sent[0], &sent[1]);
+    assert_eq!(visible.recipients, vec![ALICE.to_owned()]);
+    assert_eq!(hidden.recipients, vec![MALLORY.to_owned()]);
+    for copy in [visible, hidden] {
+        assert!(!copy.raw.contains("mallory"), "{}", copy.raw);
+        assert!(!copy.raw.contains("Bcc"), "{}", copy.raw);
+    }
+    let message_id = |raw: &str| {
+        raw.lines()
+            .find(|line| line.starts_with("Message-ID:"))
+            .map(str::to_owned)
+    };
+    assert_eq!(message_id(&visible.raw), message_id(&hidden.raw));
+    // Each copy is encrypted to its recipients and the owner only.
+    let enveloped = |raw: &str| {
+        hermod_mime::security_structure(raw.as_bytes())
+            .wrapped
+            .expect("enveloped")
+            .data
+    };
+    for copy in [visible, hidden] {
+        let decrypted = setup
+            .home
+            .backend()
+            .decrypt(&enveloped(&copy.raw), PassphrasePrompt::Never)
+            .await
+            .expect("owner decrypts");
+        assert_eq!(
+            decrypted.encrypted_to.len(),
+            2,
+            "{:?}",
+            decrypted.encrypted_to
+        );
+    }
+    // Sent keeps one copy: the one for the visible recipients.
+    assert_eq!(setup.sent_folder_count().await, 1);
+}
+
+#[tokio::test]
+async fn signatures_from_other_clients_get_honest_verdicts() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let verdict = |shown: DisplayMessage| shown.security.signature.expect("signature");
+
+    let good = verdict(setup.receive(&fixture("alice-signed.eml")).await);
+    assert_eq!(good.level, SignatureLevel::Verified, "{}", good.reason);
+    // Its certificate came with the signature and is pinned for Alice now.
+    assert!(matches!(
+        setup.state_of(ALICE).await,
+        RecipientKeyState::Ready { .. }
+    ));
+
+    let x_form = String::from_utf8(fixture("alice-signed.eml"))
+        .expect("ASCII")
+        .replace(
+            "application/pkcs7-signature",
+            "application/x-pkcs7-signature",
+        );
+    let x_form = verdict(setup.receive(x_form.as_bytes()).await);
+    assert_eq!(x_form.level, SignatureLevel::Verified, "{}", x_form.reason);
+
+    let wrong_email = verdict(setup.receive(&fixture("wrong-email.eml")).await);
+    assert_eq!(wrong_email.level, SignatureLevel::Warning);
+    assert!(
+        wrong_email.reason.contains("sender"),
+        "{}",
+        wrong_email.reason
+    );
+
+    let untrusted = verdict(setup.receive(&fixture("untrusted-ca.eml")).await);
+    assert_eq!(
+        untrusted.level,
+        SignatureLevel::Warning,
+        "{}",
+        untrusted.reason
+    );
+    let chain = |summary: &hermod_protocol::SignatureSummary| {
+        summary.certificate.as_ref().expect("certificate").chain
+    };
+    assert_eq!(chain(&untrusted), CertificateChain::Untrusted);
+
+    let expired = verdict(setup.receive(&fixture("expired.eml")).await);
+    assert_eq!(expired.level, SignatureLevel::Warning, "{}", expired.reason);
+    assert_eq!(chain(&expired), CertificateChain::Expired);
+
+    let opaque = setup.receive(&fixture("opaque-signed.eml")).await;
+    assert!(
+        opaque.body_text.contains("a fictional signed test message"),
+        "{}",
+        opaque.body_text
+    );
+    let opaque = verdict(opaque);
+    assert_eq!(opaque.level, SignatureLevel::Verified, "{}", opaque.reason);
+}
+
+#[tokio::test]
+async fn decrypts_mail_encrypted_by_openssl() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    for name in ["openssl-enveloped.eml", "openssl-authenveloped.eml"] {
+        let id = setup.deliver(&fixture(name)).await;
+        let shown = setup.open(id, PassphrasePrompt::Allow).await;
+        assert_eq!(
+            shown.security.encryption,
+            EncryptionSummary::Decrypted,
+            "{name}"
+        );
+        assert!(shown.body_text.contains("fictional encrypted"), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn the_passphrase_is_only_asked_for_on_request() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup
+        .send(draft(&[OWNER], &[], "To myself.\n"), ENCRYPT)
+        .await
+        .expect("send");
+    // The agent forgets the cached passphrase.
+    setup.home.gpgconf(&["--kill", "gpg-agent"]);
+    let id = setup.deliver(setup.last_sent().as_bytes()).await;
+    let shown = setup.open(id, PassphrasePrompt::Never).await;
+    assert_eq!(
+        shown.security.encryption,
+        EncryptionSummary::Locked {
+            reason: "It is encrypted to your key, whose passphrase is needed to decrypt it."
+                .to_owned(),
+            needs_passphrase: true,
+        }
+    );
+    assert_eq!(shown.body_text, "");
+    let shown = setup.open(id, PassphrasePrompt::Allow).await;
+    assert_eq!(shown.security.encryption, EncryptionSummary::Decrypted);
+    assert!(shown.body_text.contains("To myself."));
+}
+
+#[tokio::test]
+async fn a_changed_certificate_blocks_sending_until_confirmed() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let old = setup.home.import("alice.pem").await;
+    setup
+        .send(draft(&[ALICE], &[], "First.\n"), ENCRYPT)
+        .await
+        .expect("send");
+    // Alice's old certificate is gone, a new one is there.
+    setup.home.delete(&old);
+    let new = setup.home.import("alice-renewed.pem").await;
+    let RecipientKeyState::Changed {
+        pinned, candidate, ..
+    } = setup.state_of(ALICE).await
+    else {
+        panic!("expected a changed certificate");
+    };
+    assert_eq!(pinned, old);
+    assert_eq!(candidate.fingerprint, new);
+    let refused = setup.send(draft(&[ALICE], &[], "Second.\n"), ENCRYPT).await;
+    assert!(
+        matches!(refused, Err(Error::RecipientKeys(_))),
+        "{refused:?}"
+    );
+    assert_eq!(setup.server.sent_mail().len(), 1);
+
+    setup
+        .engine
+        .pin_recipient_key(ProtectionScheme::Smime, ALICE, &new)
+        .await
+        .expect("confirm");
+    setup
+        .send(draft(&[ALICE], &[], "Second.\n"), ENCRYPT)
+        .await
+        .expect("send after confirming");
+    assert_eq!(setup.server.sent_mail().len(), 2);
+}
+
+#[tokio::test]
+async fn a_certificate_of_an_untrusted_ca_is_no_recipient() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup.home.import("rogue-alice.pem").await;
+    assert_eq!(setup.state_of(ALICE).await, RecipientKeyState::Missing);
+}
+
+/// A gpg home with one `OpenPGP` key for `address` (no passphrase); stopped on drop.
+struct GpgHome {
+    gpg: PathBuf,
+    directory: TempDir,
+}
+
+impl GpgHome {
+    fn new(address: &str) -> Option<Self> {
+        let gpg = hermod_gpg::find_gpg(None, &hermod_gpg::SystemEnvironment)?;
+        let directory = tempfile::Builder::new()
+            .prefix("hg")
+            .tempdir_in("/tmp")
+            .expect("temporary GnuPG home");
+        let status = Command::new(&gpg)
+            .arg("--homedir")
+            .arg(directory.path())
+            .args(["--batch", "--passphrase", "", "--pinentry-mode", "loopback"])
+            .args(["--quick-gen-key", address, "default", "default", "never"])
+            .status()
+            .expect("gpg runs");
+        assert!(status.success());
+        Some(Self { gpg, directory })
+    }
+
+    fn backend(&self) -> GpgBackend {
+        GpgBackend::discover(Some(&self.gpg), Some(self.directory.path().to_path_buf()))
+            .expect("gpg backend")
+    }
+}
+
+impl Drop for GpgHome {
+    fn drop(&mut self) {
+        let _ = Command::new(self.gpg.with_file_name("gpgconf"))
+            .arg("--homedir")
+            .arg(self.directory.path())
+            .args(["--kill", "all"])
+            .status();
+    }
+}
+
+#[tokio::test]
+async fn mixed_recipients_make_the_user_choose_the_scheme() {
+    const BOB: &str = "bob@example.invalid";
+    let Some(gpg_home) = GpgHome::new(BOB) else {
+        return;
+    };
+    let Some(setup) = Setup::with_openpgp(Some(gpg_home.backend())).await else {
+        return;
+    };
+    setup.home.import("alice.pem").await;
+    let choice = |addresses: &[&str]| {
+        let addresses: Vec<String> = addresses.iter().map(|&a| a.to_owned()).collect();
+        let engine = &setup.engine;
+        async move {
+            engine
+                .scheme_choice(&account_id(), &addresses)
+                .await
+                .expect("choice")
+        }
+    };
+    assert_eq!(
+        choice(&[ALICE, BOB]).await,
+        SchemeChoice::Ask {
+            openpgp_only: vec![BOB.to_owned()],
+            smime_only: vec![ALICE.to_owned()],
+        }
+    );
+    assert_eq!(
+        choice(&[BOB]).await,
+        SchemeChoice::Use {
+            scheme: ProtectionScheme::OpenPgp,
+            automatic: true,
+        }
+    );
+    assert_eq!(
+        choice(&[ALICE]).await,
+        SchemeChoice::Use {
+            scheme: ProtectionScheme::Smime,
+            automatic: true,
+        }
+    );
+    // Nobody with a key: the account's preference.
+    assert_eq!(
+        choice(&["nobody@example.invalid"]).await,
+        SchemeChoice::Use {
+            scheme: ProtectionScheme::Smime,
+            automatic: false,
+        }
+    );
+}

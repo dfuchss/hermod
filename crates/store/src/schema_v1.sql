@@ -76,12 +76,15 @@ CREATE TABLE op_queue (
     attempts INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
--- The OpenPGP key used for a recipient address (pinned when first used or confirmed by the
--- user): a different key for the address is only used after the user confirmed it.
+-- The key (OpenPGP) or certificate (S/MIME) used for a recipient address, per protection
+-- scheme (pinned when first used, confirmed by the user, or for S/MIME when a signature by it
+-- was verified): a different one for the address is only used after the user confirmed it.
 CREATE TABLE recipient_keys (
-    address TEXT PRIMARY KEY NOT NULL,
+    address TEXT NOT NULL,
+    scheme TEXT NOT NULL CHECK (scheme IN ('openpgp', 'smime')),
     fingerprint TEXT NOT NULL,
-    pinned_at INTEGER NOT NULL DEFAULT (unixepoch())
+    pinned_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    PRIMARY KEY (address, scheme)
 ) STRICT;
 
 -- POP3: every message Hermod stored from a POP3 server, by the server's unique id (UIDL). The

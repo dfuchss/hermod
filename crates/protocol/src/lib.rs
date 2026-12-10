@@ -14,8 +14,9 @@ pub use calendar::{
 };
 pub use contacts::{AddressBookSummary, RecipientSuggestion, SuggestionSource};
 pub use crypto::{
-    EncryptionSummary, FoundKey, MessageSecurity, RecipientKey, RecipientKeyState,
-    RecipientKeyStatus, SenderCrypto, SignatureLevel, SignatureSummary,
+    CertificateChain, CertificateStatus, EncryptionSummary, FoundKey, MessageSecurity,
+    ProtectionScheme, RecipientKey, RecipientKeyState, RecipientKeyStatus, SchemeChoice,
+    SenderCrypto, SignatureLevel, SignatureSummary,
 };
 pub use dav::{AddedDavAccount, DavAccountSummary, ItemCounts, NewDavAccount};
 

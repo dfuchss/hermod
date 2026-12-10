@@ -142,6 +142,35 @@ impl OpenPgpSettings {
     }
 }
 
+/// S/MIME settings of an account (`[account.smime]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmimeSettings {
+    /// Fingerprint of the own certificate that signs (and that encrypted mail is also encrypted
+    /// to); without it, the only usable certificate with a secret key for the sender address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<String>,
+    /// New messages use S/MIME rather than `OpenPGP` (when the recipients do not decide it).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preferred: bool,
+    /// New messages start signed (when S/MIME is used).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sign_by_default: bool,
+    /// New messages start encrypted (when S/MIME is used).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub encrypt_by_default: bool,
+    /// Whether certificates are checked for revocation: `offline` (the default; verdicts say
+    /// "revocation not checked") or `online` (CRLs fetched by dirmngr, which tells the CA whose
+    /// mail is read and can be slow).
+    #[serde(default)]
+    pub revocation: hermod_gpg::RevocationChecks,
+}
+
+impl SmimeSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// One mail account. Without `smtp` and `sender` it can read mail but not send it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountConfig {
@@ -154,6 +183,8 @@ pub struct AccountConfig {
     pub sender: Option<Sender>,
     #[serde(default, skip_serializing_if = "OpenPgpSettings::is_default")]
     pub openpgp: OpenPgpSettings,
+    #[serde(default, skip_serializing_if = "SmimeSettings::is_default")]
+    pub smime: SmimeSettings,
 }
 
 impl AccountConfig {
@@ -329,6 +360,7 @@ mod tests {
                 username: "me@example.org".to_owned(),
             }),
             openpgp: OpenPgpSettings::default(),
+            smime: SmimeSettings::default(),
             smtp: None,
             sender: None,
         }

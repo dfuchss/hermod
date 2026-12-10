@@ -53,6 +53,7 @@ fn mail_account() -> AccountConfig {
             email: "ada@example.invalid".to_owned(),
         }),
         openpgp: hermod_engine::OpenPgpSettings::default(),
+        smime: hermod_engine::SmimeSettings::default(),
     }
 }
 

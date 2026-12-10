@@ -3,7 +3,7 @@
 //!
 //! Parsing is done by `mail-parser`; this crate only picks fields and bodies out of it. It
 //! never panics on malformed input and is independent of `hermod-store` (the engine maps
-//! [`Envelope`] onto the store's type). For signature work (M3) use [`parse`], which exposes
+//! [`Envelope`] onto the store's type). For signature work use [`parse`], which exposes
 //! the `mail-parser` message including every part's byte offsets.
 
 mod address;
@@ -15,21 +15,22 @@ mod nesting;
 mod pgp;
 mod reply;
 mod sanitize;
+mod security;
+mod smime;
 
 use mail_parser::{Message, MessageParser, MessagePart};
 
 pub use compose::{
     ComposeError, ComposedMessage, Draft, Mailbox, OutgoingAttachment, body_part, compose,
-    compose_with_body,
+    compose_copy, compose_with_body,
 };
 pub use imip::{CalendarPart, calendar_parts, compose_with_calendar};
 pub use mail_builder;
 pub use mail_parser;
-pub use pgp::{
-    PgpStructure, SignedData, encrypted_body, has_from_line, pgp_structure, signable_body,
-    signed_body, to_crlf,
-};
+pub use pgp::{encrypted_body, has_from_line, signable_body, signed_body, to_crlf};
 pub use reply::{ReplyKind, draft_of_sent, format_mailboxes, parse_mailboxes, reply_draft};
+pub use security::{SecurityStructure, SignedData, Wrapped, WrappedKind, security_structure};
+pub use smime::{smime_enveloped_body, smime_signed_body};
 
 /// Header fields of one message; the same shape as the store's envelope.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

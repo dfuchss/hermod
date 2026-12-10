@@ -93,12 +93,27 @@ pub fn compose_with_body(draft: &Draft, body: &[u8]) -> Result<ComposedMessage, 
         return Err(ComposeError::NoRecipients);
     }
     let message_id = format!("{}@{domain}", make_boundary("."));
+    compose_copy(draft, body, &message_id, recipients)
+}
+
+/// Another copy of the message `message_id` of `draft` with `body`, sent only to `recipients`
+/// (S/MIME sends each Bcc recipient a copy encrypted to them alone).
+pub fn compose_copy(
+    draft: &Draft,
+    body: &[u8],
+    message_id: &str,
+    recipients: Vec<String>,
+) -> Result<ComposedMessage, ComposeError> {
+    let from = draft.from.as_ref().ok_or(ComposeError::MissingSender)?;
+    if recipients.is_empty() {
+        return Err(ComposeError::NoRecipients);
+    }
     let mut bytes = Vec::new();
-    message_headers(draft, from, &message_id)
+    message_headers(draft, from, message_id)
         .body(MimePart::raw(body))
         .serialize(&mut bytes);
     Ok(ComposedMessage {
-        message_id,
+        message_id: message_id.to_owned(),
         envelope_from: from.email.clone(),
         recipients,
         bytes,
@@ -197,7 +212,7 @@ pub(crate) fn unix_line_endings(text: &str) -> Cow<'_, str> {
 }
 
 /// Base64 in lines of 76 characters, CRLF between them (RFC 2045).
-fn base64_lines(data: &[u8]) -> String {
+pub(crate) fn base64_lines(data: &[u8]) -> String {
     let encoded = base64::engine::general_purpose::STANDARD.encode(data);
     let lines: Vec<&str> = encoded
         .as_bytes()

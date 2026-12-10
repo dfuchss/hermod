@@ -1,13 +1,15 @@
-//! Signing and encryption in the compose window: the Sign and Encrypt toggles, the key of each
-//! recipient, and the dialog that settles a changed, ambiguous or missing key. Sending stays
-//! blocked until every recipient has a key the user accepted.
+//! Signing and encryption in the compose window: the scheme (`OpenPGP` or S/MIME, chosen by
+//! the recipients' keys where they agree), the Sign and Encrypt toggles, the key or certificate
+//! of each recipient, and the dialog that settles a changed, ambiguous or missing one. Sending
+//! stays blocked until every recipient has a key the user accepted.
 
 use crate::api;
 use crate::dialog::Modal;
 use crate::format;
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{
-    FoundKey, RecipientKey, RecipientKeyState, RecipientKeyStatus, SenderCrypto,
+    FoundKey, ProtectionScheme, RecipientKey, RecipientKeyState, RecipientKeyStatus, SchemeChoice,
+    SenderCrypto,
 };
 use icondata::Icon as IconData;
 use leptos::prelude::*;
@@ -16,6 +18,12 @@ use leptos_icons::Icon;
 /// Sign and encrypt state of one compose form.
 #[derive(Clone, Copy)]
 pub(crate) struct Protection {
+    /// `OpenPGP` or S/MIME.
+    pub scheme: RwSignal<ProtectionScheme>,
+    /// The user picked the scheme: the recipients no longer change it.
+    scheme_picked: RwSignal<bool>,
+    /// What the recipients' keys say about the scheme; `None` while unknown.
+    pub choice: RwSignal<Option<SchemeChoice>>,
     pub sign: RwSignal<bool>,
     pub encrypt: RwSignal<bool>,
     /// The sending account's key; `None` while loading.
@@ -32,8 +40,12 @@ pub(crate) struct Protection {
 }
 
 impl Protection {
-    pub(crate) fn new(sign: bool, encrypt: bool) -> Self {
+    /// `picked`: the scheme is the user's (an edit of refused mail), not the recipients'.
+    pub(crate) fn new(scheme: ProtectionScheme, picked: bool, sign: bool, encrypt: bool) -> Self {
         Self {
+            scheme: RwSignal::new(scheme),
+            scheme_picked: RwSignal::new(picked),
+            choice: RwSignal::new(None),
             sign: RwSignal::new(sign),
             encrypt: RwSignal::new(encrypt),
             sender: RwSignal::new(None),
@@ -48,6 +60,46 @@ impl Protection {
         self.revision.update(|revision| *revision += 1);
     }
 
+    /// The user picks `scheme`; the recipients' keys no longer change it.
+    fn pick(self, scheme: ProtectionScheme) {
+        self.scheme_picked.set(true);
+        self.scheme.set(scheme);
+    }
+
+    /// Whether the recipients need the user to pick a scheme first.
+    fn must_pick(self) -> bool {
+        !self.scheme_picked.get()
+            && self
+                .choice
+                .with(|choice| matches!(choice, Some(SchemeChoice::Ask { .. })))
+    }
+
+    /// Asks which scheme the recipients' keys call for whenever the account or the addresses
+    /// change, and follows it unless the user picked one.
+    pub(crate) fn watch_scheme(
+        self,
+        account: impl Fn() -> String + 'static,
+        address_lists: impl Fn() -> Vec<String> + 'static,
+    ) {
+        Effect::new(move |_| {
+            self.revision.track();
+            let account = account();
+            let lists = address_lists();
+            leptos::task::spawn_local(async move {
+                let Ok(choice) = api::scheme_choice(&account, &lists).await else {
+                    return;
+                };
+                if let SchemeChoice::Use { scheme, .. } = choice
+                    && !self.scheme_picked.get_untracked()
+                    && self.scheme.get_untracked() != scheme
+                {
+                    self.scheme.set(scheme);
+                }
+                self.choice.set(Some(choice));
+            });
+        });
+    }
+
     /// Loads the account's key; `apply_defaults` turns signing and encryption on as the
     /// account wants. Nothing here ever turns them off: if the key has a problem, what was
     /// asked for stays on and blocks sending, so no message meant to be encrypted (a reply to
@@ -58,7 +110,7 @@ impl Protection {
             .update(|count| *count = count.wrapping_add(1));
         let request = self.sender_requests.get_untracked();
         leptos::task::spawn_local(async move {
-            let crypto = api::sender_crypto(&account)
+            let crypto = api::sender_crypto(&account, self.scheme.get_untracked())
                 .await
                 .unwrap_or_else(|error| SenderCrypto {
                     problem: Some(error),
@@ -79,14 +131,20 @@ impl Protection {
     pub(crate) fn watch_keys(self, address_lists: impl Fn() -> Vec<String> + 'static) {
         Effect::new(move |_| {
             self.revision.track();
+            let scheme = self.scheme.get();
             if !self.encrypt.get() {
                 return;
             }
             let lists = address_lists();
             self.keys.set(None);
             leptos::task::spawn_local(async move {
-                let keys = api::recipient_keys(&lists).await.unwrap_or_default();
-                self.keys.set(Some(keys));
+                let keys = api::recipient_keys(scheme, &lists)
+                    .await
+                    .unwrap_or_default();
+                // A lookup for the scheme the user just left is not shown.
+                if self.scheme.get_untracked() == scheme {
+                    self.keys.set(Some(keys));
+                }
             });
         });
     }
@@ -94,6 +152,9 @@ impl Protection {
     /// Why the message cannot be sent as it is, if it cannot.
     pub(crate) fn blocked(self) -> Option<&'static str> {
         let wanted = (self.sign.get(), self.encrypt.get());
+        if wanted.1 && self.must_pick() {
+            return Some("Choose OpenPGP or S/MIME above.");
+        }
         self.sender.with(|sender| {
             self.keys
                 .with(|keys| block(wanted, sender.as_ref(), keys.as_deref()))
@@ -146,7 +207,10 @@ fn block(
     match sender {
         None => return Some("Checking your key…"),
         Some(sender) if sender.problem.is_some() => {
-            return Some("OpenPGP is not available, see above.");
+            return Some(match sender.scheme {
+                ProtectionScheme::OpenPgp => "OpenPGP is not available, see above.",
+                ProtectionScheme::Smime => "S/MIME is not available, see above.",
+            });
         }
         Some(_) => {}
     }
@@ -181,14 +245,19 @@ pub(crate) fn ProtectionToggles(protection: Protection) -> impl IntoView {
         Some(problem) => format!("Not available: {problem}"),
         None => what.to_owned(),
     };
+    let own = move || match protection.scheme.get() {
+        ProtectionScheme::OpenPgp => "Sign with your OpenPGP key",
+        ProtectionScheme::Smime => "Sign with your S/MIME certificate",
+    };
     view! {
-        <div class="protection-toggles" role="group" aria-label="OpenPGP">
+        <div class="protection-toggles" role="group" aria-label="Signing and encryption">
+            <SchemeSwitch protection />
             <button
                 type="button"
                 class="toggle-chip sign"
                 aria-pressed=move || protection.sign.get().to_string()
                 disabled=move || unavailable(protection.sign.get())
-                data-tooltip=move || tooltip("Sign with your OpenPGP key", protection.sign.get())
+                data-tooltip=move || tooltip(own(), protection.sign.get())
                 on:click=move |_| protection.sign.update(|sign| *sign = !*sign)
             >
                 <Icon icon=icondata::LuSignature />
@@ -215,16 +284,127 @@ pub(crate) fn ProtectionToggles(protection: Protection) -> impl IntoView {
     }
 }
 
+/// `OpenPGP` or S/MIME: follows the recipients' keys until the user picks one.
+#[component]
+fn SchemeSwitch(protection: Protection) -> impl IntoView {
+    let automatic = move || {
+        !protection.scheme_picked.get()
+            && protection.choice.with(|choice| {
+                matches!(
+                    choice,
+                    Some(SchemeChoice::Use {
+                        automatic: true,
+                        ..
+                    })
+                )
+            })
+    };
+    let option = move |scheme: ProtectionScheme| {
+        let tooltip = move || {
+            let selected = protection.scheme.get() == scheme;
+            match scheme {
+                _ if selected && automatic() => {
+                    format!(
+                        "{}: chosen because the recipients' keys are {}",
+                        scheme.label(),
+                        scheme.label()
+                    )
+                }
+                ProtectionScheme::OpenPgp => {
+                    "OpenPGP (PGP/MIME): keys you verify yourself".to_owned()
+                }
+                ProtectionScheme::Smime => "S/MIME: certificates issued by a CA".to_owned(),
+            }
+        };
+        view! {
+            <button
+                type="button"
+                aria-pressed=move || (protection.scheme.get() == scheme).to_string()
+                data-tooltip=tooltip
+                on:click=move |_| protection.pick(scheme)
+            >
+                {scheme.label()}
+            </button>
+        }
+    };
+    view! {
+        <div class="segmented scheme-switch" class:automatic=automatic role="group" aria-label="Scheme">
+            {option(ProtectionScheme::OpenPgp)}
+            {option(ProtectionScheme::Smime)}
+        </div>
+    }
+}
+
+/// Recipients that only have an `OpenPGP` key and others that only have an S/MIME certificate:
+/// one message cannot be both, so the user picks (the others cannot read it).
+#[component]
+fn SchemeQuestion(protection: Protection) -> impl IntoView {
+    let question = move || {
+        if !protection.encrypt.get() || !protection.must_pick() {
+            return None;
+        }
+        let Some(SchemeChoice::Ask {
+            openpgp_only,
+            smime_only,
+        }) = protection.choice.get()
+        else {
+            return None;
+        };
+        Some(view! {
+            <div class="banner scheme-question" role="alert">
+                <Icon icon=icondata::LuSplit />
+                <div class="banner-text">
+                    <strong>"The recipients use different encryption"</strong>
+                    <p>{format!("OpenPGP key only: {}.", openpgp_only.join(", "))}</p>
+                    <p>{format!("S/MIME certificate only: {}.", smime_only.join(", "))}</p>
+                    <p>"A message is encrypted with one of them; the other recipients cannot read                         it. Choose one, or send two messages."</p>
+                    <div class="banner-actions">
+                        <button type="button" class="small" on:click=move |_| protection.pick(ProtectionScheme::OpenPgp)>
+                            "Use OpenPGP"
+                        </button>
+                        <button type="button" class="small" on:click=move |_| protection.pick(ProtectionScheme::Smime)>
+                            "Use S/MIME"
+                        </button>
+                    </div>
+                </div>
+            </div>
+        })
+    };
+    view! { {question} }
+}
+
+/// "key" or "certificate".
+fn noun(scheme: ProtectionScheme) -> &'static str {
+    match scheme {
+        ProtectionScheme::OpenPgp => "key",
+        ProtectionScheme::Smime => "certificate",
+    }
+}
+
 /// The recipients' keys while encryption is on, with the dialog for keys that need the user.
 #[component]
 pub(crate) fn RecipientKeys(protection: Protection, has_bcc: Signal<bool>) -> impl IntoView {
+    let scheme = move || protection.scheme.get();
+    let bcc_hint = move || match scheme() {
+        ProtectionScheme::OpenPgp => {
+            "Bcc recipients are encrypted to anonymously: the others can \
+                                      see that hidden recipients exist, but not who they are."
+        }
+        ProtectionScheme::Smime => {
+            "Each Bcc recipient gets a copy of their own, encrypted only to \
+                                    them: the others cannot tell that it exists."
+        }
+    };
     view! {
+        <SchemeQuestion protection />
         <ProtectionProblem protection />
-        <Show when=move || protection.encrypt.get() && protection.problem().is_none()>
+        <Show when=move || {
+            protection.encrypt.get() && protection.problem().is_none() && !protection.must_pick()
+        }>
             <section class="recipient-keys" aria-label="Encryption keys">
                 <header>
                     <Icon icon=icondata::LuLock />
-                    <span>"Encrypted for these keys and yours"</span>
+                    <span>{move || format!("{} · encrypted for these {}s and yours", scheme().label(), noun(scheme()))}</span>
                     <span class="spacer"></span>
                     <span class="hint">"The subject is not encrypted."</span>
                 </header>
@@ -233,16 +413,13 @@ pub(crate) fn RecipientKeys(protection: Protection, has_bcc: Signal<bool>) -> im
                         None => view! { <li class="key-row loading">"Looking up keys…"</li> }.into_any(),
                         Some(keys) => keys
                             .into_iter()
-                            .map(|status| view! { <KeyRow status protection /> })
+                            .map(|status| view! { <KeyRow status scheme=scheme() protection /> })
                             .collect_view()
                             .into_any(),
                     }}
                 </ul>
                 <Show when=move || has_bcc.get()>
-                    <p class="hint">
-                        "Bcc recipients are encrypted to anonymously: the others can see that \
-                         hidden recipients exist, but not who they are."
-                    </p>
+                    <p class="hint">{bcc_hint}</p>
                 </Show>
             </section>
         </Show>
@@ -278,8 +455,12 @@ fn ProtectionProblem(protection: Protection) -> impl IntoView {
 
 /// One recipient: address, key state and the action that settles it.
 #[component]
-fn KeyRow(status: RecipientKeyStatus, protection: Protection) -> impl IntoView {
-    let (class, icon, label, detail, action) = describe(&status.state);
+fn KeyRow(
+    status: RecipientKeyStatus,
+    scheme: ProtectionScheme,
+    protection: Protection,
+) -> impl IntoView {
+    let (class, icon, label, detail, action) = describe(&status.state, scheme);
     let review = StoredValue::new(status.clone());
     view! {
         <li class=format!("key-row {class}")>
@@ -308,12 +489,15 @@ type RowParts = (
     Option<&'static str>,
 );
 
-fn describe(state: &RecipientKeyState) -> RowParts {
+fn describe(state: &RecipientKeyState, scheme: ProtectionScheme) -> RowParts {
+    let smime = scheme == ProtectionScheme::Smime;
+    let pick = |openpgp, certificate| if smime { certificate } else { openpgp };
     match state {
-        RecipientKeyState::Ready { key } if key.verified => (
+        // An S/MIME certificate is only offered with a chain to a trusted CA.
+        RecipientKeyState::Ready { key } if key.verified || smime => (
             "ready verified",
             icondata::LuShieldCheck,
-            "Verified key",
+            pick("Verified key", "Valid certificate"),
             Some(short_fingerprint(&key.fingerprint)),
             None,
         ),
@@ -327,17 +511,18 @@ fn describe(state: &RecipientKeyState) -> RowParts {
         RecipientKeyState::Changed { .. } => (
             "changed",
             icondata::LuTriangleAlert,
-            "Key changed",
+            pick("Key changed", "Certificate changed"),
             None,
             Some("Review"),
         ),
         RecipientKeyState::Ambiguous { candidates } => (
             "ambiguous",
             icondata::LuKeyRound,
-            if candidates.len() == 2 {
-                "Two keys"
-            } else {
-                "Several keys"
+            match (candidates.len(), smime) {
+                (2, false) => "Two keys",
+                (_, false) => "Several keys",
+                (2, true) => "Two certificates",
+                (_, true) => "Several certificates",
             },
             None,
             Some("Choose"),
@@ -345,9 +530,9 @@ fn describe(state: &RecipientKeyState) -> RowParts {
         RecipientKeyState::Missing => (
             "missing",
             icondata::LuKeyRound,
-            "No key",
+            pick("No key", "No certificate"),
             None,
-            Some("Look up"),
+            Some(pick("Look up", "How to get it")),
         ),
     }
 }
@@ -367,6 +552,7 @@ fn KeyDialog(protection: Protection) -> impl IntoView {
         <Modal open on_close=close class="key-dialog">
             {move || protection.reviewing.get().map(|status| {
                 let address = status.address.clone();
+                let smime = protection.scheme.get_untracked() == ProtectionScheme::Smime;
                 match status.state {
                     RecipientKeyState::Changed { pinned, pinned_still_usable, candidate } => view! {
                         <ChangedKey address pinned pinned_still_usable candidate protection />
@@ -374,6 +560,9 @@ fn KeyDialog(protection: Protection) -> impl IntoView {
                     RecipientKeyState::Ambiguous { candidates } => view! {
                         <ChooseKey address candidates protection />
                     }.into_any(),
+                    RecipientKeyState::Missing if smime => {
+                        view! { <NoCertificate address protection /> }.into_any()
+                    }
                     RecipientKeyState::Missing => view! { <FindKey address protection /> }.into_any(),
                     RecipientKeyState::Ready { .. } => ().into_any(),
                 }
@@ -384,16 +573,20 @@ fn KeyDialog(protection: Protection) -> impl IntoView {
 
 /// Pins `fingerprint` for `address`, closes the dialog and looks the keys up again.
 fn use_key(ui: Ui, protection: Protection, address: String, fingerprint: String, import: bool) {
+    let scheme = protection.scheme.get_untracked();
     leptos::task::spawn_local(async move {
         let result = if import {
             api::import_recipient_key(&address, &fingerprint).await
         } else {
-            api::pin_recipient_key(&address, &fingerprint).await
+            api::pin_recipient_key(scheme, &address, &fingerprint).await
         };
         if ui.report(result).is_some() {
             ui.notify(
                 NoticeKind::Success,
-                format!("Hermod now encrypts to this key for {address}."),
+                format!(
+                    "Hermod now encrypts to this {} for {address}.",
+                    noun(scheme)
+                ),
             );
             protection.reviewing.set(None);
             protection.refresh_keys();
@@ -435,26 +628,39 @@ fn ChangedKey(
     } else {
         "No longer usable"
     };
+    let thing = noun(protection.scheme.get_untracked());
+    let advice = match protection.scheme.get_untracked() {
+        ProtectionScheme::OpenPgp => {
+            "A new key can mean that the recipient replaced theirs — or \
+             that someone wants to read your mail. Compare the new fingerprint with the recipient \
+             (in person or by phone) before you trust it."
+        }
+        ProtectionScheme::Smime => {
+            "A new certificate usually means a renewal — but a CA you \
+             trust may also have issued one to someone else. Compare the new fingerprint with the \
+             recipient (in person or by phone) before you trust it."
+        }
+    };
     view! {
         <div class="dialog-body">
             <DialogHeader
                 icon=icondata::LuTriangleAlert
-                title=format!("The key of {address} changed")
-                text="Hermod encrypted to another key for this address before."
+                title=format!("The {thing} of {address} changed")
+                text=if thing == "key" {
+                    "Hermod encrypted to another key for this address before."
+                } else {
+                    "Hermod encrypted to another certificate for this address before."
+                }
                 warning=true
             />
-            <p class="dialog-text">
-                "A new key can mean that the recipient replaced theirs — or that someone wants to \
-                 read your mail. Compare the new fingerprint with the recipient (in person or by \
-                 phone) before you trust it."
-            </p>
+            <p class="dialog-text">{advice}</p>
             <div class="key-compare">
                 <div class="key-card old">
                     <span class="key-card-label">"Used until now"</span>
                     <span class="fingerprint">{format::fingerprint(&pinned)}</span>
                     <span class="key-card-meta">{old_state}</span>
                 </div>
-                <KeyCard key=candidate label="New key" />
+                <KeyCard key=candidate label=if thing == "key" { "New key" } else { "New certificate" } />
             </div>
             <div class="dialog-actions">
                 <button type="button" on:click=move |_| protection.reviewing.set(None)>"Cancel"</button>
@@ -463,7 +669,7 @@ fn ChangedKey(
                     class="primary"
                     on:click=move |_| use_key(ui, protection, target.get_value(), fingerprint.get_value(), false)
                 >
-                    "Trust the new key"
+                    {format!("Trust the new {thing}")}
                 </button>
             </div>
         </div>
@@ -582,6 +788,39 @@ fn FindKey(address: String, protection: Protection) -> impl IntoView {
     }
 }
 
+/// S/MIME has no lookup by address: certificates come with signed mail or as files.
+#[component]
+fn NoCertificate(address: String, protection: Protection) -> impl IntoView {
+    view! {
+        <div class="dialog-body">
+            <DialogHeader
+                icon=icondata::LuKeyRound
+                title=format!("No certificate for {address}")
+                text="Without the recipient's S/MIME certificate, Hermod cannot encrypt to them."
+            />
+            <ol class="dialog-steps">
+                <li>"Ask them for a signed message: once its signature is verified, Hermod uses \
+                     the certificate that came with it."</li>
+                <li>"Or import their certificate file: "<code>"hermod-cli smime import cert.pem"</code></li>
+                <li>"Only certificates issued by a CA you trust can be used."</li>
+            </ol>
+            <div class="dialog-actions">
+                <button
+                    type="button"
+                    on:click=move |_| {
+                        protection.reviewing.set(None);
+                        protection.refresh_keys();
+                    }
+                >
+                    <Icon icon=icondata::LuRefreshCw />
+                    "Check again"
+                </button>
+                <button type="button" class="primary" on:click=move |_| protection.reviewing.set(None)>"Close"</button>
+            </div>
+        </div>
+    }
+}
+
 #[component]
 fn FoundKeys(
     result: Result<Vec<FoundKey>, String>,
@@ -645,6 +884,33 @@ mod tests {
         assert!(block((false, true), None, Some(&[])).is_some());
         // Only the user turning both off lets the message go.
         assert_eq!(block((false, false), Some(&broken()), None), None);
+    }
+
+    #[test]
+    fn smime_rows_speak_of_certificates() {
+        let missing = describe(&RecipientKeyState::Missing, ProtectionScheme::Smime);
+        assert_eq!(
+            (missing.2, missing.4),
+            ("No certificate", Some("How to get it"))
+        );
+        let missing = describe(&RecipientKeyState::Missing, ProtectionScheme::OpenPgp);
+        assert_eq!((missing.2, missing.4), ("No key", Some("Look up")));
+        // Only chain-valid certificates are offered, so a ready one is valid.
+        let ready = RecipientKeyState::Ready {
+            key: RecipientKey {
+                fingerprint: "AB".repeat(20),
+                verified: false,
+                created: None,
+            },
+        };
+        assert_eq!(
+            describe(&ready, ProtectionScheme::Smime).2,
+            "Valid certificate"
+        );
+        assert_eq!(
+            describe(&ready, ProtectionScheme::OpenPgp).2,
+            "Unverified key"
+        );
     }
 
     #[test]

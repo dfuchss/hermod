@@ -666,8 +666,28 @@ button.security-chip.invalid:hover:not(:disabled) { background: color-mix(in srg
 .key-facts dd { color: var(--text-secondary); margin: 0; overflow-wrap: anywhere; }
 .fingerprint { font-family: var(--font-mono); font-size: var(--text-sm); letter-spacing: .02em; }
 
-/* ---------------------------------------------------------------- OpenPGP: compose */
-.protection-toggles { display: inline-flex; gap: 6px; margin-left: var(--space-1); }
+/* ---------------------------------------------------------------- OpenPGP and S/MIME: compose */
+.protection-toggles { display: inline-flex; align-items: center; gap: 6px; margin-left: var(--space-1); }
+.scheme-switch { border-radius: var(--radius-pill); }
+.scheme-switch button { height: 22px; padding: 0 10px; border-radius: var(--radius-pill); font-size: var(--text-xs); font-weight: var(--weight-medium); letter-spacing: .01em; }
+.scheme-switch button[aria-pressed="true"] { color: var(--accent-text); }
+/* Chosen by the recipients' keys: a quiet dot says so. */
+.scheme-switch.automatic button[aria-pressed="true"]::after {
+  content: ""; display: inline-block; width: 5px; height: 5px; margin-left: 5px; border-radius: 50%;
+  background: var(--success); vertical-align: middle;
+}
+.scheme-question { margin-bottom: var(--space-2); max-width: none; }
+.scheme-question p + p { margin-top: 2px; }
+.dialog-steps { margin: 0 0 var(--space-3); padding-left: 1.3em; display: flex; flex-direction: column; gap: 6px; color: var(--text-secondary); font-size: var(--text-sm); }
+.dialog-steps code { font-family: var(--font-mono); font-size: var(--text-xs); padding: 1px 5px; border-radius: var(--radius-sm); background: var(--surface-sunken); }
+.scheme-tag {
+  display: inline-flex; align-items: center; height: 16px; padding: 0 6px; margin-left: 2px; border-radius: var(--radius-pill);
+  font-size: 10px; font-weight: var(--weight-semibold); letter-spacing: .04em; text-transform: uppercase;
+  background: color-mix(in srgb, currentColor, transparent 88%); color: inherit; opacity: .9;
+}
+.key-facts .fact-good { color: var(--success); }
+.key-facts .fact-warning { color: var(--warning); }
+.key-facts .fact-bad { color: var(--danger); }
 .toggle-chip {
   height: 28px; padding: 0 var(--space-3) 0 10px; border-radius: var(--radius-pill); gap: 6px;
   font-size: var(--text-sm); color: var(--text-secondary); background: transparent; box-shadow: none;

@@ -37,12 +37,15 @@ pub mod fake;
 mod fake_pop;
 mod ical;
 mod imip;
+mod incoming;
 mod invitations;
 mod located;
 mod news;
 mod operations;
 mod pop;
+mod protect;
 mod replay;
+mod schemes;
 pub mod secrets;
 mod security;
 mod store_handle;
@@ -51,7 +54,7 @@ mod vcard;
 
 pub use config::{
     AccountConfig, Config, ConnectionSecurity, DavAccountConfig, ImapServer, Incoming,
-    Notifications, OpenPgpSettings, Paths, PopServer, Sender, SmtpServer,
+    Notifications, OpenPgpSettings, Paths, PopServer, Sender, SmimeSettings, SmtpServer,
 };
 pub use connector::{CheckedLogin, Connector, PasswordSource, PopMaildrop, TlsConnector};
 pub use crypto::Protection;
@@ -61,13 +64,13 @@ pub use hermod_core::calendar::{CalendarId, EventId};
 pub use hermod_core::collections::BackendError;
 pub use hermod_core::contacts::{AddressBookId, ContactId};
 pub use hermod_core::{AccountId, MessageId};
-pub use hermod_gpg::{GpgBackend, PassphrasePrompt};
+pub use hermod_gpg::{GpgBackend, GpgsmBackend, PassphrasePrompt, RevocationChecks};
 pub use hermod_protocol::{
     AccountSummary, AddressBookSummary, AgendaItem, AgendaQuery, CalendarSummary, CancelAction,
     DavAccountSummary, DisplayMessage, EngineEvent, EventStatus, EventTime, FailedMail, Invitation,
     InvitationMethod, InvitationResponse, ItemCounts, MailboxSummary, MessageSummary,
-    Participation, Person, RecipientSuggestion, Recurrence, StoredCopy, SuggestionSource,
-    SyncCounts,
+    Participation, Person, ProtectionScheme, RecipientSuggestion, Recurrence, SchemeChoice,
+    StoredCopy, SuggestionSource, SyncCounts,
 };
 pub use hermod_store::{StoredContact, StoredEvent};
 pub use operations::OutgoingMail;

@@ -16,6 +16,22 @@ pub struct QueuedOperation {
 }
 
 impl Store {
+    /// Runs `task` in one transaction: everything it changes is kept, or nothing (e.g. all
+    /// copies of an outgoing message are queued together). `task` must not open a transaction
+    /// of its own.
+    pub fn atomically<Output, Failure: From<Error>>(
+        &self,
+        task: impl FnOnce(&Self) -> Result<Output, Failure>,
+    ) -> Result<Output, Failure> {
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(Error::from)?;
+        let output = task(self)?;
+        transaction.commit().map_err(Error::from)?;
+        Ok(output)
+    }
+
     /// Appends a change to the account's queue; returns its id.
     pub fn enqueue_operation(
         &self,

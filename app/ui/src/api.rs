@@ -5,7 +5,8 @@ use hermod_protocol::{
     AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery, AppInfo,
     CalendarSummary, CancelAction, ComposeDraft, DisplayMessage, FailedMail, FoundKey, Invitation,
     InvitationResponse, MailboxSummary, MessageSummary, NewAccount, NewDavAccount,
-    RecipientKeyStatus, RecipientSuggestion, ReplyKind, SenderCrypto,
+    ProtectionScheme, RecipientKeyStatus, RecipientSuggestion, ReplyKind, SchemeChoice,
+    SenderCrypto,
 };
 use serde::Serialize;
 
@@ -220,21 +221,56 @@ pub(crate) async fn demo_view() -> Result<Option<String>, String> {
     call("demo_view", ()).await
 }
 
-/// The account's own key and its signing and encryption defaults.
-pub(crate) async fn sender_crypto(account: &str) -> Result<SenderCrypto, String> {
-    call("sender_crypto", AccountArgument { account }).await
+#[derive(Serialize)]
+struct SenderCryptoArguments<'a> {
+    account: &'a str,
+    scheme: ProtectionScheme,
+}
+
+/// The account's own key (`OpenPGP`) or certificate (S/MIME) and its signing and encryption
+/// defaults.
+pub(crate) async fn sender_crypto(
+    account: &str,
+    scheme: ProtectionScheme,
+) -> Result<SenderCrypto, String> {
+    call("sender_crypto", SenderCryptoArguments { account, scheme }).await
 }
 
 #[derive(Serialize)]
-struct AddressListsArgument<'a> {
+struct RecipientKeysArguments<'a> {
+    scheme: ProtectionScheme,
     addresses: &'a [String],
 }
 
-/// The encryption key of every recipient in the address lists (To, Cc, Bcc as typed).
+/// The encryption key or certificate in `scheme` of every recipient in the address lists
+/// (To, Cc, Bcc as typed).
 pub(crate) async fn recipient_keys(
+    scheme: ProtectionScheme,
     addresses: &[String],
 ) -> Result<Vec<RecipientKeyStatus>, String> {
-    call("recipient_keys", AddressListsArgument { addresses }).await
+    call(
+        "recipient_keys",
+        RecipientKeysArguments { scheme, addresses },
+    )
+    .await
+}
+
+#[derive(Serialize)]
+struct SchemeChoiceArguments<'a> {
+    account: &'a str,
+    addresses: &'a [String],
+}
+
+/// Whether the recipients decide between `OpenPGP` and S/MIME, or the user must.
+pub(crate) async fn scheme_choice(
+    account: &str,
+    addresses: &[String],
+) -> Result<SchemeChoice, String> {
+    call(
+        "scheme_choice",
+        SchemeChoiceArguments { account, addresses },
+    )
+    .await
 }
 
 #[derive(Serialize)]
@@ -243,11 +279,23 @@ struct RecipientKeyArguments<'a> {
     fingerprint: &'a str,
 }
 
-/// Uses this key for the address from now on.
-pub(crate) async fn pin_recipient_key(address: &str, fingerprint: &str) -> Result<(), String> {
+#[derive(Serialize)]
+struct PinArguments<'a> {
+    scheme: ProtectionScheme,
+    address: &'a str,
+    fingerprint: &'a str,
+}
+
+/// Uses this key or certificate for the address from now on.
+pub(crate) async fn pin_recipient_key(
+    scheme: ProtectionScheme,
+    address: &str,
+    fingerprint: &str,
+) -> Result<(), String> {
     call(
         "pin_recipient_key",
-        RecipientKeyArguments {
+        PinArguments {
+            scheme,
             address,
             fingerprint,
         },

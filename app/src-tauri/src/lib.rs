@@ -55,6 +55,7 @@ pub fn run() {
             commands::failed_mail,
             commands::sender_crypto,
             commands::recipient_keys,
+            commands::scheme_choice,
             commands::pin_recipient_key,
             commands::locate_recipient_key,
             commands::import_recipient_key,

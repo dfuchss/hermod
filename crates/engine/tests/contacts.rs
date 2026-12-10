@@ -149,6 +149,7 @@ fn mail_account() -> AccountConfig {
         smtp: None,
         sender: None,
         openpgp: hermod_engine::OpenPgpSettings::default(),
+        smime: hermod_engine::SmimeSettings::default(),
     }
 }
 

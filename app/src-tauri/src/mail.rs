@@ -10,8 +10,8 @@ use hermod_engine::{
 use hermod_mime::{Draft, OutgoingAttachment, format_mailboxes, parse_mailboxes};
 use hermod_protocol::{
     AddedAccount, ComposeDraft, DisplayMessage, DraftAttachment, DraftOrigin, EncryptionSummary,
-    FailedMail, FoundKey, MailboxSummary, MessageSummary, NewAccount, RecipientKeyStatus,
-    ReplyKind, SenderCrypto,
+    FailedMail, FoundKey, MailboxSummary, MessageSummary, NewAccount, ProtectionScheme,
+    RecipientKeyStatus, ReplyKind, SchemeChoice, SenderCrypto,
 };
 use std::path::Path;
 
@@ -89,43 +89,64 @@ pub(crate) async fn decrypt_message<C: Connector>(
         .map_err(|error| error.to_string())
 }
 
-/// The account's own key and signing and encryption defaults for the compose window.
+/// The account's own key or certificate of `scheme` and its signing and encryption defaults
+/// for the compose window.
 pub(crate) async fn sender_crypto<C: Connector>(
     engine: &Engine<C>,
     account: &str,
+    scheme: ProtectionScheme,
 ) -> CommandResult<SenderCrypto> {
     engine
-        .sender_crypto(&account_id(account)?)
+        .sender_crypto(&account_id(account)?, scheme)
         .await
         .map_err(|error| error.to_string())
 }
 
-/// The encryption key of every address in the address lists (as typed in the compose window).
-pub(crate) async fn recipient_keys<C: Connector>(
-    engine: &Engine<C>,
-    address_lists: &[String],
-) -> CommandResult<Vec<RecipientKeyStatus>> {
-    let addresses: Vec<String> = address_lists
+/// The addresses in the address lists (as typed in the compose window).
+fn addresses_of(address_lists: &[String]) -> Vec<String> {
+    address_lists
         .iter()
         .flat_map(|list| parse_mailboxes(list))
         .map(|mailbox| mailbox.email)
-        .collect();
+        .collect()
+}
+
+/// The encryption key (or certificate) in `scheme` of every address in the address lists.
+pub(crate) async fn recipient_keys<C: Connector>(
+    engine: &Engine<C>,
+    scheme: ProtectionScheme,
+    address_lists: &[String],
+) -> CommandResult<Vec<RecipientKeyStatus>> {
+    let addresses = addresses_of(address_lists);
     if addresses.is_empty() {
         return Ok(Vec::new());
     }
     engine
-        .recipient_keys(&addresses)
+        .recipient_keys(scheme, &addresses)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Which scheme a message from `account` to the address lists uses, or that the user chooses.
+pub(crate) async fn scheme_choice<C: Connector>(
+    engine: &Engine<C>,
+    account: &str,
+    address_lists: &[String],
+) -> CommandResult<SchemeChoice> {
+    engine
+        .scheme_choice(&account_id(account)?, &addresses_of(address_lists))
         .await
         .map_err(|error| error.to_string())
 }
 
 pub(crate) async fn pin_recipient_key<C: Connector>(
     engine: &Engine<C>,
+    scheme: ProtectionScheme,
     address: &str,
     fingerprint: &str,
 ) -> CommandResult<()> {
     engine
-        .pin_recipient_key(address, fingerprint)
+        .pin_recipient_key(scheme, address, fingerprint)
         .await
         .map_err(|error| error.to_string())
 }
@@ -219,6 +240,8 @@ pub(crate) async fn reply_draft<C: Connector>(
         attachments: Vec::new(),
         original: Some(original),
         replaces_failed: None,
+        // Answered in the scheme the message was encrypted with.
+        scheme: shown.security.encryption_scheme.unwrap_or(defaults.scheme),
         sign: defaults.sign,
         encrypt: defaults.encrypt || was_encrypted,
     })
@@ -297,6 +320,7 @@ pub(crate) async fn failed_mail_draft<C: Connector>(
             },
         }),
         replaces_failed: Some(id),
+        scheme: options.protection.scheme,
         sign: options.protection.sign,
         encrypt: options.protection.encrypt,
     })
@@ -323,6 +347,7 @@ pub(crate) async fn send<C: Connector>(
     let options = SendOptions {
         original,
         protection: Protection {
+            scheme: compose.scheme,
             sign: compose.sign,
             encrypt: compose.encrypt,
         },
@@ -427,6 +452,7 @@ fn account_config(new: &NewAccount) -> CommandResult<AccountConfig> {
         id: account_id(new.id.trim())?,
         incoming,
         openpgp: hermod_engine::OpenPgpSettings::default(),
+        smime: hermod_engine::SmimeSettings::default(),
         smtp: non_empty(&new.smtp_host).map(|smtp_host| SmtpServer {
             host: smtp_host,
             port: new.smtp_port,

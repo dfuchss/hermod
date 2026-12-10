@@ -10,7 +10,7 @@ use crate::error::Error;
 use crate::operations::{self, FAILED_SEND, Operation, OriginalMark, OutgoingMail};
 use crate::store_handle::StoreHandle;
 use hermod_core::{AccountId, MessageId};
-use hermod_gpg::{GpgBackend, PassphrasePrompt};
+use hermod_gpg::{GpgBackend, GpgsmBackend, PassphrasePrompt};
 use hermod_mime::{Draft, Mailbox, ReplyKind};
 use hermod_protocol::{
     AccountSummary, DisplayMessage, EncryptionSummary, EngineEvent, FailedMail, MailboxSummary,
@@ -74,8 +74,10 @@ pub struct Engine<C: Connector> {
     pub(crate) settings: EngineSettings,
     actors: Mutex<HashMap<AccountId, ActorHandle>>,
     pub(crate) dav_actors: Mutex<HashMap<AccountId, DavHandle>>,
-    /// gpg for signing, encryption and their checks; `None` if it is not installed.
-    pub(crate) crypto: Option<GpgBackend>,
+    /// gpg for `OpenPGP` signing, encryption and their checks; `None` if it is not installed.
+    pub(crate) openpgp: Option<GpgBackend>,
+    /// gpgsm for S/MIME; `None` if it is not installed.
+    pub(crate) smime: Option<GpgsmBackend>,
     /// Keys found on the network for the user to confirm.
     pub(crate) located_keys: std::sync::Mutex<crate::located::LocatedKeys>,
 }
@@ -98,7 +100,8 @@ impl<C: Connector> Engine<C> {
             settings,
             actors: Mutex::new(HashMap::new()),
             dav_actors: Mutex::new(HashMap::new()),
-            crypto: None,
+            openpgp: None,
+            smime: None,
             located_keys: std::sync::Mutex::default(),
         })
     }
@@ -107,7 +110,14 @@ impl<C: Connector> Engine<C> {
     /// and signatures and encrypted mail are not checked.
     #[must_use]
     pub fn with_crypto(mut self, backend: GpgBackend) -> Self {
-        self.crypto = Some(backend);
+        self.openpgp = Some(backend);
+        self
+    }
+
+    /// Uses `backend` (gpgsm) for S/MIME; without it, S/MIME mail is neither sent nor checked.
+    #[must_use]
+    pub fn with_smime(mut self, backend: GpgsmBackend) -> Self {
+        self.smime = Some(backend);
         self
     }
 
@@ -269,7 +279,8 @@ impl<C: Connector> Engine<C> {
                 Ok(state)
             })
             .await?;
-        let (security, decrypted) = self.message_security(&raw, prompt).await?;
+        let config = self.account(&state.location.account).ok();
+        let (security, decrypted) = self.message_security(&raw, prompt, config.as_ref()).await?;
         let mut shown = tokio::task::spawn_blocking(move || hermod_mime::display(&raw))
             .await
             .map_err(|error| Error::StoreTask(error.to_string()))?;
@@ -417,14 +428,26 @@ impl<C: Connector> Engine<C> {
             email: sender.email.clone(),
         });
         // Checked before anything is signed, so gpg is not asked in vain.
-        let mut composed = hermod_mime::compose(&draft)?;
-        if options.protection.sign || options.protection.encrypt {
-            let body = self
-                .protected_body(&config, &draft, options.protection)
-                .await?;
-            composed = hermod_mime::compose_with_body(&draft, &body)?;
+        let composed = hermod_mime::compose(&draft)?;
+        if !options.protection.is_protected() {
+            return self
+                .enqueue(account, composed, options.original, replaces_failed)
+                .await;
         }
-        self.enqueue(account, composed, options.original, replaces_failed)
+        let copies = self
+            .protected_copies(&config, &draft, options.protection)
+            .await?;
+        let mut messages = Vec::new();
+        for copy in copies {
+            // Every copy carries the Message-ID of the message.
+            let recipients = copy
+                .recipients
+                .unwrap_or_else(|| composed.recipients.clone());
+            let message =
+                hermod_mime::compose_copy(&draft, &copy.body, &composed.message_id, recipients)?;
+            messages.push((message, !copy.sent_copy));
+        }
+        self.enqueue_copies(account, messages, options.original, replaces_failed)
             .await
     }
 
@@ -436,14 +459,24 @@ impl<C: Connector> Engine<C> {
         original: Option<(MessageId, hermod_mime::ReplyKind)>,
         replaces_failed: Option<i64>,
     ) -> Result<(), Error> {
-        // An address the SMTP server could never take is refused here, before it is queued.
-        hermod_smtp::envelope(&composed.envelope_from, &composed.recipients)
-            .map_err(|error| Error::InvalidAddress(error.to_string()))?;
-        let raw = String::from_utf8(composed.bytes).map_err(|_| Error::Smtp {
-            reason: "the composed message is not 7-bit".to_owned(),
-            permanent: true,
-        })?;
-        let original = match original {
+        self.enqueue_copies(account, vec![(composed, false)], original, replaces_failed)
+            .await
+    }
+
+    /// Queues the copies of one message together (all or none); each with whether it skips
+    /// Sent. The original is marked once the first copy is sent.
+    async fn enqueue_copies(
+        &self,
+        account: &AccountId,
+        copies: Vec<(hermod_mime::ComposedMessage, bool)>,
+        original: Option<(MessageId, hermod_mime::ReplyKind)>,
+        replaces_failed: Option<i64>,
+    ) -> Result<(), Error> {
+        let mut mails = Vec::new();
+        for (composed, skip_sent_copy) in copies {
+            mails.push(outgoing_mail(composed, skip_sent_copy)?);
+        }
+        let mut original = match original {
             Some((message, kind)) => Some(OriginalMark::new(
                 message,
                 kind,
@@ -451,22 +484,25 @@ impl<C: Connector> Engine<C> {
             )),
             None => None,
         };
-        let operation = Operation::Send {
-            mail: OutgoingMail {
-                envelope_from: composed.envelope_from,
-                recipients: composed.recipients,
-                raw,
-            },
-            original,
-        };
+        let operations: Vec<Operation> = mails
+            .into_iter()
+            .map(|mail| Operation::Send {
+                mail,
+                original: original.take(),
+            })
+            .collect();
         let queue_account = account.clone();
         self.store
             .try_run(move |store| {
-                operation.enqueue(store, &queue_account)?;
-                if let Some(failed) = replaces_failed {
-                    store.remove_operation_of_kind(failed, FAILED_SEND)?;
-                }
-                Ok(())
+                store.atomically(|store| {
+                    for operation in &operations {
+                        operation.enqueue(store, &queue_account)?;
+                    }
+                    if let Some(failed) = replaces_failed {
+                        store.remove_operation_of_kind(failed, FAILED_SEND)?;
+                    }
+                    Ok::<_, Error>(())
+                })
             })
             .await?;
         self.replay_soon(account).await
@@ -545,8 +581,8 @@ impl<C: Connector> Engine<C> {
     /// Encrypted mail cannot be edited (its text is only in the ciphertext); retry or discard it.
     pub async fn failed_mail_draft(&self, id: i64) -> Result<FailedDraft, Error> {
         let (account, mail, original) = self.failed(id).await?;
-        let structure = hermod_mime::pgp_structure(mail.raw.as_bytes());
-        if structure.encrypted.is_some() {
+        let structure = hermod_mime::security_structure(mail.raw.as_bytes());
+        if structure.wrapped.is_some() {
             return Err(Error::EncryptedFailedMail);
         }
         let draft = hermod_mime::draft_of_sent(mail.raw.as_bytes(), &mail.recipients);
@@ -557,6 +593,12 @@ impl<C: Connector> Engine<C> {
             options: SendOptions {
                 original,
                 protection: Protection {
+                    scheme: structure
+                        .signed
+                        .as_ref()
+                        .map_or(hermod_protocol::ProtectionScheme::OpenPgp, |signed| {
+                            signed.scheme
+                        }),
                     sign: structure.signed.is_some(),
                     encrypt: false,
                 },
@@ -694,4 +736,24 @@ impl<C: Connector> Engine<C> {
         });
         Ok(actor.commands.clone())
     }
+}
+
+/// `composed` as queued mail, after checking its addresses: one the SMTP server could never
+/// take is refused here, before it is queued.
+fn outgoing_mail(
+    composed: hermod_mime::ComposedMessage,
+    skip_sent_copy: bool,
+) -> Result<OutgoingMail, Error> {
+    hermod_smtp::envelope(&composed.envelope_from, &composed.recipients)
+        .map_err(|error| Error::InvalidAddress(error.to_string()))?;
+    let raw = String::from_utf8(composed.bytes).map_err(|_| Error::Smtp {
+        reason: "the composed message is not 7-bit".to_owned(),
+        permanent: true,
+    })?;
+    Ok(OutgoingMail {
+        envelope_from: composed.envelope_from,
+        recipients: composed.recipients,
+        raw,
+        skip_sent_copy,
+    })
 }

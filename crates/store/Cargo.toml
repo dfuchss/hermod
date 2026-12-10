@@ -10,6 +10,7 @@ description.workspace = true
 
 [dependencies]
 hermod-core.workspace = true
+hermod-protocol.workspace = true
 rusqlite.workspace = true
 rusqlite_migration.workspace = true
 blake3.workspace = true

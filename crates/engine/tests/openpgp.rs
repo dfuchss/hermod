@@ -9,8 +9,8 @@ use std::process::{Command, Stdio};
 use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakeConnector, FakeServer};
 use hermod_engine::{
     AccountConfig, AccountId, ConnectionSecurity, Engine, EngineSettings, Error, GpgBackend,
-    ImapServer, Incoming, MessageId, OpenPgpSettings, PassphrasePrompt, Protection, SendOptions,
-    Sender, SmtpServer,
+    ImapServer, Incoming, MessageId, OpenPgpSettings, PassphrasePrompt, Protection,
+    ProtectionScheme, SendOptions, Sender, SmtpServer,
 };
 use hermod_imap::SpecialUse;
 use hermod_mime::{Draft, Mailbox};
@@ -184,6 +184,7 @@ fn account() -> AccountConfig {
             email: ME.to_owned(),
         }),
         openpgp: OpenPgpSettings::default(),
+        smime: hermod_engine::SmimeSettings::default(),
     }
 }
 
@@ -303,10 +304,12 @@ fn draft(to: &[&str], bcc: &[&str], body: &str) -> Draft {
 }
 
 const SIGN: Protection = Protection {
+    scheme: ProtectionScheme::OpenPgp,
     sign: true,
     encrypt: false,
 };
 const SIGN_AND_ENCRYPT: Protection = Protection {
+    scheme: ProtectionScheme::OpenPgp,
     sign: true,
     encrypt: true,
 };
@@ -352,7 +355,7 @@ async fn signed_and_encrypted_mail_round_trips_and_its_plaintext_stays_off_disk(
     // Bob's key is pinned now that it was used.
     let keys = setup
         .engine
-        .recipient_keys(&[BOB.to_owned()])
+        .recipient_keys(ProtectionScheme::OpenPgp, &[BOB.to_owned()])
         .await
         .expect("keys");
     assert!(matches!(keys[0].state, RecipientKeyState::Ready { .. }));
@@ -469,7 +472,10 @@ async fn only_a_key_located_for_the_address_can_be_imported() {
             "{refused:?}"
         );
     }
-    let keys = setup.engine.recipient_keys(&[BOB.to_owned()]).await;
+    let keys = setup
+        .engine
+        .recipient_keys(ProtectionScheme::OpenPgp, &[BOB.to_owned()])
+        .await;
     assert_eq!(keys.expect("keys")[0].state, RecipientKeyState::Missing);
     setup.engine.shutdown().await;
 }
@@ -482,7 +488,7 @@ async fn a_changed_recipient_key_blocks_sending_until_confirmed() {
     let old = setup.home.import_foreign_key(&format!("Bob <{BOB}>"));
     setup
         .engine
-        .pin_recipient_key(BOB, &old)
+        .pin_recipient_key(ProtectionScheme::OpenPgp, BOB, &old)
         .await
         .expect("pin old key");
     let new = setup.home.import_foreign_key(&format!("Bob <{BOB}>"));
@@ -499,7 +505,7 @@ async fn a_changed_recipient_key_blocks_sending_until_confirmed() {
     assert_eq!(setup.server.sent_mail().len(), 0);
     let keys = setup
         .engine
-        .recipient_keys(&[BOB.to_owned()])
+        .recipient_keys(ProtectionScheme::OpenPgp, &[BOB.to_owned()])
         .await
         .expect("keys");
     let RecipientKeyState::Changed {
@@ -517,7 +523,7 @@ async fn a_changed_recipient_key_blocks_sending_until_confirmed() {
 
     setup
         .engine
-        .pin_recipient_key(BOB, &new)
+        .pin_recipient_key(ProtectionScheme::OpenPgp, BOB, &new)
         .await
         .expect("confirm");
     setup
@@ -547,7 +553,7 @@ async fn ambiguous_recipient_keys_block_sending_until_one_is_chosen() {
     );
     let keys = setup
         .engine
-        .recipient_keys(&[CAROL.to_owned()])
+        .recipient_keys(ProtectionScheme::OpenPgp, &[CAROL.to_owned()])
         .await
         .expect("keys");
     let RecipientKeyState::Ambiguous { candidates } = &keys[0].state else {
@@ -560,14 +566,14 @@ async fn ambiguous_recipient_keys_block_sending_until_one_is_chosen() {
     assert!(
         setup
             .engine
-            .pin_recipient_key(CAROL, &alice_or_stranger)
+            .pin_recipient_key(ProtectionScheme::OpenPgp, CAROL, &alice_or_stranger)
             .await
             .is_err()
     );
 
     setup
         .engine
-        .pin_recipient_key(CAROL, &first)
+        .pin_recipient_key(ProtectionScheme::OpenPgp, CAROL, &first)
         .await
         .expect("choose");
     setup
@@ -592,8 +598,8 @@ async fn bcc_recipients_are_encrypted_to_without_their_key_id() {
         .await
         .expect("send");
     let sent = setup.last_sent();
-    let structure = hermod_mime::pgp_structure(sent.as_bytes());
-    let ciphertext = structure.encrypted.expect("encrypted");
+    let structure = hermod_mime::security_structure(sent.as_bytes());
+    let ciphertext = structure.wrapped.expect("encrypted").data;
     let packets = String::from_utf8(setup.home.gpg(&["--list-packets"], &ciphertext))
         .expect("packet listing");
     let listing = String::from_utf8(

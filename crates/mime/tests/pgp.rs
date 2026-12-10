@@ -2,9 +2,10 @@
 //! byte, and only a top-level encrypted message is offered for decryption.
 
 use hermod_mime::{
-    Draft, Mailbox, OutgoingAttachment, compose_with_body, display, encrypted_body, has_from_line,
-    parse, pgp_structure, signable_body, signed_body, to_crlf,
+    Draft, Mailbox, OutgoingAttachment, WrappedKind, compose_with_body, display, encrypted_body,
+    has_from_line, parse, security_structure, signable_body, signed_body, to_crlf,
 };
+use hermod_protocol::ProtectionScheme;
 use proptest::prelude::*;
 
 const SIGNATURE: &[u8] =
@@ -64,12 +65,13 @@ fn signed_message_gives_back_the_signed_bytes_and_the_signature() {
         "{text}"
     );
 
-    let structure = pgp_structure(&message);
+    let structure = security_structure(&message);
     let signed = structure.signed.expect("signed part");
     assert_eq!(signed.signed, signable);
     assert!(signed.covers_whole_message);
+    assert_eq!(signed.scheme, ProtectionScheme::OpenPgp);
     assert_eq!(signed.signature, to_crlf(SIGNATURE).as_ref());
-    assert_eq!(structure.encrypted, None);
+    assert_eq!(structure.wrapped, None);
     assert!(!structure.encrypted_elsewhere);
     // A client without PGP/MIME shows the text and the signature as an attachment.
     assert!(display(&message).body_text.contains("this is signed."));
@@ -123,11 +125,10 @@ fn encrypted_message_offers_its_ciphertext() {
     assert!(text.contains("Version: 1\r\n"), "{text}");
     assert!(!text.contains("secret"));
 
-    let structure = pgp_structure(&message);
-    assert_eq!(
-        structure.encrypted.as_deref(),
-        Some(to_crlf(CIPHERTEXT).as_ref())
-    );
+    let structure = security_structure(&message);
+    let wrapped = structure.wrapped.expect("encrypted");
+    assert_eq!(wrapped.kind, WrappedKind::OpenPgpEncrypted);
+    assert_eq!(wrapped.data, to_crlf(CIPHERTEXT).as_ref());
     assert_eq!(structure.signed, None);
     assert!(!structure.encrypted_elsewhere);
 }
@@ -143,8 +144,8 @@ fn an_encrypted_part_inside_other_content_is_not_offered() {
          --outer\r\n{}\r\n--outer\r\nContent-Type: text/html\r\n\r\n\">\r\n--outer--\r\n",
         String::from_utf8(encrypted_body(CIPHERTEXT)).unwrap()
     );
-    let structure = pgp_structure(message.as_bytes());
-    assert_eq!(structure.encrypted, None);
+    let structure = security_structure(message.as_bytes());
+    assert_eq!(structure.wrapped, None);
     assert!(structure.encrypted_elsewhere);
 }
 
@@ -154,8 +155,8 @@ fn inline_pgp_is_not_offered() {
         "From: a@example.org\r\nContent-Type: text/plain\r\n\r\n{}",
         String::from_utf8_lossy(CIPHERTEXT)
     );
-    let structure = pgp_structure(message.as_bytes());
-    assert_eq!(structure.encrypted, None);
+    let structure = security_structure(message.as_bytes());
+    assert_eq!(structure.wrapped, None);
     assert!(structure.encrypted_elsewhere);
 }
 
@@ -168,7 +169,7 @@ fn a_signed_part_with_an_unsigned_footer_covers_only_part_of_the_message() {
          Content-Type: multipart/mixed; boundary=\"list\"\r\n\r\n\
          --list\r\n{signed}\r\n--list\r\nContent-Type: text/plain\r\n\r\nUnsubscribe here\r\n--list--\r\n"
     );
-    let found = pgp_structure(message.as_bytes())
+    let found = security_structure(message.as_bytes())
         .signed
         .expect("signed part");
     assert_eq!(found.signed, signable);
@@ -185,7 +186,7 @@ fn a_forwarded_signed_message_does_not_count() {
          --fwd\r\nContent-Type: message/rfc822\r\n\r\n{}\r\n--fwd--\r\n",
         String::from_utf8(forwarded).unwrap()
     );
-    assert_eq!(pgp_structure(message.as_bytes()).signed, None);
+    assert_eq!(security_structure(message.as_bytes()).signed, None);
 }
 
 #[test]
@@ -193,7 +194,7 @@ fn a_signed_message_without_protocol_or_with_extra_parts_is_not_signed() {
     let (_, message) = signed_message(&draft("text"));
     let text = String::from_utf8(message).unwrap();
     let without_protocol = text.replace("protocol=\"application/pgp-signature\"", "x=y");
-    assert_eq!(pgp_structure(without_protocol.as_bytes()).signed, None);
+    assert_eq!(security_structure(without_protocol.as_bytes()).signed, None);
 }
 
 /// Body text, possibly with `From ` lines, trailing spaces, non-ASCII and long lines.
@@ -230,12 +231,12 @@ proptest! {
         }
         let (signable, message) = signed_message(&draft);
         prop_assert!(!has_from_line(&signable));
-        let found = pgp_structure(&message).signed.expect("signed part");
+        let found = security_structure(&message).signed.expect("signed part");
         prop_assert_eq!(&found.signed, &signable);
         prop_assert!(found.covers_whole_message);
 
         let unix = String::from_utf8(message).unwrap().replace("\r\n", "\n");
-        let found = pgp_structure(unix.as_bytes()).signed.expect("signed part");
+        let found = security_structure(unix.as_bytes()).signed.expect("signed part");
         prop_assert_eq!(&found.signed, &signable);
     }
 }
@@ -278,7 +279,7 @@ fn control_characters_and_bare_carriage_returns_are_not_signed_as_plain_text() {
     }
     assert!(!has_from_line(&signable));
     assert!(has_from_line(b"a\rFrom b"));
-    let structure = pgp_structure(&message);
+    let structure = security_structure(&message);
     assert_eq!(structure.signed.expect("signed").signed, signable);
     let shown = display(&message);
     assert!(

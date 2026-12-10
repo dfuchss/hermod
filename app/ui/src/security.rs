@@ -1,10 +1,14 @@
-//! The `OpenPGP` verdict in the reader: a chip for the encryption and one for the signature
-//! (green, yellow or red) whose details name the signer, the key and the reason.
+//! The verdict in the reader, labelled `OpenPGP` or S/MIME: a chip for the encryption and one
+//! for the signature (green, yellow or red) whose details name the signer, the key or
+//! certificate (with its issuer, chain and revocation check) and the reason.
 
 use crate::format;
 use crate::reader::Decryption;
 use crate::state::Ui;
-use hermod_protocol::{EncryptionSummary, MessageSecurity, SignatureLevel, SignatureSummary};
+use hermod_protocol::{
+    CertificateChain, CertificateStatus, EncryptionSummary, MessageSecurity, ProtectionScheme,
+    SignatureLevel, SignatureSummary,
+};
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
@@ -12,6 +16,7 @@ use leptos_icons::Icon;
 #[component]
 pub(crate) fn SecurityStatus(security: MessageSecurity, message: i64) -> impl IntoView {
     let MessageSecurity {
+        encryption_scheme,
         signature,
         encryption,
     } = security;
@@ -20,7 +25,7 @@ pub(crate) fn SecurityStatus(security: MessageSecurity, message: i64) -> impl In
         view! {
             <div class="security">
                 <div class="security-chips">
-                    {encryption_chip(&encryption)}
+                    {encryption_chip(&encryption, encryption_scheme)}
                     {signature.map(|signature| view! { <SignatureChip signature /> })}
                 </div>
                 <EncryptionBanner encryption message />
@@ -29,7 +34,10 @@ pub(crate) fn SecurityStatus(security: MessageSecurity, message: i64) -> impl In
     })
 }
 
-fn encryption_chip(encryption: &EncryptionSummary) -> Option<AnyView> {
+fn encryption_chip(
+    encryption: &EncryptionSummary,
+    scheme: Option<ProtectionScheme>,
+) -> Option<AnyView> {
     let (class, icon, label, tooltip) = match encryption {
         EncryptionSummary::None => return None,
         EncryptionSummary::Decrypted => (
@@ -56,10 +64,16 @@ fn encryption_chip(encryption: &EncryptionSummary) -> Option<AnyView> {
             <span class=class title=tooltip>
                 <Icon icon />
                 {label}
+                {scheme.map(scheme_tag)}
             </span>
         }
         .into_any(),
     )
+}
+
+/// The small `OpenPGP` / `S/MIME` label inside a chip.
+fn scheme_tag(scheme: ProtectionScheme) -> impl IntoView {
+    view! { <span class="scheme-tag">{scheme.label()}</span> }
 }
 
 /// Why the message is (partly) not shown; with only the passphrase missing, the Decrypt
@@ -154,6 +168,7 @@ fn SignatureChip(signature: SignatureSummary) -> impl IntoView {
             <Icon icon />
             {label}
             {signer.map(|signer| view! { <span class="chip-detail">{format!("· {signer}")}</span> })}
+            {scheme_tag(signature.scheme)}
             <span class="chevron"><Icon icon=icondata::LuChevronDown /></span>
         </button>
         <Show when=move || expanded.get()>
@@ -169,21 +184,52 @@ fn SignatureDetails(signature: SignatureSummary) -> impl IntoView {
         SignatureLevel::Warning => "signature-details warning",
         SignatureLevel::Invalid => "signature-details invalid",
     };
+    let key_label = match signature.scheme {
+        ProtectionScheme::OpenPgp => "Key",
+        ProtectionScheme::Smime => "Certificate",
+    };
     view! {
         <div class=level_class role="region" aria-label="Signature details">
             <p class="signature-reason">{signature.reason}</p>
             <dl class="key-facts">
+                <dt>"Scheme"</dt>
+                <dd>{signature.scheme.label()}</dd>
                 {signature.signer.map(|signer| view! { <dt>"Signer"</dt><dd>{signer}</dd> })}
                 {signature.sender.map(|sender| view! { <dt>"Sender"</dt><dd>{sender}</dd> })}
                 {signature.fingerprint.map(|fingerprint| view! {
-                    <dt>"Key"</dt>
+                    <dt>{key_label}</dt>
                     <dd class="fingerprint">{format::fingerprint(&fingerprint)}</dd>
                 })}
+                {signature.certificate.map(|certificate| view! { <CertificateFacts certificate /> })}
                 {signature.created.map(|created| view! {
                     <dt>"Signed"</dt>
                     <dd>{format::full_date(created, format::local_offset_seconds(created))}</dd>
                 })}
             </dl>
         </div>
+    }
+}
+
+/// Issuer, chain and revocation check of an S/MIME signer's certificate.
+#[component]
+fn CertificateFacts(certificate: CertificateStatus) -> impl IntoView {
+    let (chain_class, chain) = match certificate.chain {
+        CertificateChain::Trusted => ("fact-good", "Issued by a CA you trust"),
+        CertificateChain::Untrusted => ("fact-warning", "Not issued by a CA you trust"),
+        CertificateChain::Expired => ("fact-warning", "Expired"),
+        CertificateChain::Revoked => ("fact-bad", "Revoked"),
+        CertificateChain::Unchecked => ("fact-warning", "Not checked"),
+    };
+    let revocation = if certificate.revocation_checked {
+        "Checked against the CA's revocation list"
+    } else {
+        "Not checked (offline; turn on in the account's S/MIME settings)"
+    };
+    view! {
+        {certificate.issuer.map(|issuer| view! { <dt>"Issuer"</dt><dd>{issuer}</dd> })}
+        <dt>"Chain"</dt>
+        <dd class=chain_class>{chain}</dd>
+        <dt>"Revocation"</dt>
+        <dd>{revocation}</dd>
     }
 }

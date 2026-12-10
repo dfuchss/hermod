@@ -219,6 +219,7 @@ fn demo_accounts() -> Vec<AccountConfig> {
             username: email.to_owned(),
         }),
         openpgp: hermod_engine::OpenPgpSettings::default(),
+        smime: hermod_engine::SmimeSettings::default(),
         smtp: Some(SmtpServer {
             host: format!("smtp.{host}"),
             port: 465,
@@ -262,6 +263,7 @@ fn pop_account() -> AccountConfig {
             delete_when_deleted_locally: true,
         }),
         openpgp: hermod_engine::OpenPgpSettings::default(),
+        smime: hermod_engine::SmimeSettings::default(),
         smtp: Some(SmtpServer {
             host: "smtp.heathermail.example".to_owned(),
             port: 465,

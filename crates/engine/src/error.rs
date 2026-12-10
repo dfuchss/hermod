@@ -69,10 +69,10 @@ pub enum Error {
     InvalidFlag(String),
     #[error("encrypted mail cannot be edited; send it again unchanged or discard it")]
     EncryptedFailedMail,
-    #[error("OpenPGP: {0}")]
+    #[error("OpenPGP/S/MIME: {0}")]
     Crypto(#[from] hermod_gpg::GpgError),
-    #[error("GnuPG (gpg) was not found; install it to sign and encrypt mail")]
-    NoCrypto,
+    #[error("{}", no_crypto(*.0))]
+    NoCrypto(hermod_protocol::ProtectionScheme),
     #[error("{0}")]
     OwnKey(String),
     #[error("encryption keys need your attention: {0}")]
@@ -122,6 +122,17 @@ impl Error {
             | Self::Password { .. }
             | Self::ActorStopped(_) => true,
             _ => false,
+        }
+    }
+}
+
+fn no_crypto(scheme: hermod_protocol::ProtectionScheme) -> &'static str {
+    match scheme {
+        hermod_protocol::ProtectionScheme::OpenPgp => {
+            "GnuPG (gpg) was not found; install it to sign and encrypt mail with OpenPGP"
+        }
+        hermod_protocol::ProtectionScheme::Smime => {
+            "GnuPG's gpgsm was not found; install it to sign and encrypt mail with S/MIME"
         }
     }
 }

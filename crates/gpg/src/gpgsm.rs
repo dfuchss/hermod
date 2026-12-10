@@ -40,7 +40,8 @@ const NOT_AUTHENTIC_TEXT: &str = "data is not authentic";
 const REVOCATION_UNCHECKED_TEXTS: [&str; 3] = ["not checked", "CRL not available", "No CRL known"];
 
 /// Whether gpgsm checks certificates for revocation (CRLs through dirmngr).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum RevocationChecks {
     /// No network: no CRL or OCSP, dirmngr is not used (the default).
     #[default]

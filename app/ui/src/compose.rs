@@ -43,15 +43,18 @@ fn ComposeForm(draft: ComposeDraft) -> impl IntoView {
         draft.original,
         draft.replaces_failed,
     ));
-    let protection = Protection::new(draft.sign, draft.encrypt);
     // New messages, replies and forwards follow the account's defaults (on top of what the
-    // draft asks for); the edit of refused mail keeps what it was sent with.
+    // draft asks for) and the recipients' keys; the edit of refused mail keeps what it was
+    // sent with.
     let fresh = draft.replaces_failed.is_none();
+    let protection = Protection::new(draft.scheme, !fresh, draft.sign, draft.encrypt);
     Effect::new(move |previous: Option<()>| {
+        protection.scheme.track();
         protection.load_sender(account.get(), fresh && previous.is_none());
     });
-    protection
-        .watch_keys(move || vec![to.get_untracked(), cc.get_untracked(), bcc.get_untracked()]);
+    let address_lists = move || vec![to.get_untracked(), cc.get_untracked(), bcc.get_untracked()];
+    protection.watch_scheme(move || account.get(), address_lists);
+    protection.watch_keys(address_lists);
     let has_bcc = Signal::derive(move || !bcc.get().trim().is_empty());
     let addresses_changed = Callback::new(move |()| protection.refresh_keys());
     let error = RwSignal::new(None::<String>);
@@ -72,6 +75,7 @@ fn ComposeForm(draft: ComposeDraft) -> impl IntoView {
             attachments: attachments.get_untracked(),
             original,
             replaces_failed,
+            scheme: protection.scheme.get_untracked(),
             sign: protection.sign.get_untracked(),
             encrypt: protection.encrypt.get_untracked(),
         };

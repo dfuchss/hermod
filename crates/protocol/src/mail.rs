@@ -207,10 +207,13 @@ pub struct ComposeDraft {
     /// discards it, so it cannot also be retried.
     #[serde(default)]
     pub replaces_failed: Option<i64>,
-    /// Sign with the account's `OpenPGP` key (PGP/MIME).
+    /// How `sign` and `encrypt` protect the message: PGP/MIME or S/MIME.
+    #[serde(default)]
+    pub scheme: crate::ProtectionScheme,
+    /// Sign with the account's own key or certificate of `scheme`.
     #[serde(default)]
     pub sign: bool,
-    /// Encrypt to every recipient and the sender (PGP/MIME).
+    /// Encrypt to every recipient and the sender.
     #[serde(default)]
     pub encrypt: bool,
 }

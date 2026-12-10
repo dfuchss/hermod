@@ -1,39 +1,65 @@
-//! The `OpenPGP` verdict of a message: what gpg reported, turned into green, yellow or red
-//! with a reason for people.
+//! The signature verdict of a message: what gpg (`OpenPGP`) or gpgsm (S/MIME) reported,
+//! turned into green, yellow or red with a reason for people.
 //!
-//! Green needs everything: a good signature over the whole message, by a key whose user ID for
-//! the (single) `From` address is verified. Anything less is yellow; a broken signature, a
-//! revoked key or a failed check is red.
+//! Green needs everything: a good signature over the whole message, whose key's user ID
+//! (`OpenPGP`: verified by the user's web of trust) or certificate (S/MIME: its chain leads to a
+//! trusted root) is for the (single) `From` address. Anything less is yellow; a broken
+//! signature, a revoked key or certificate or a failed check is red.
 
-use hermod_gpg::{GpgError, SignatureStatus, SignatureVerdict, UserId};
-use hermod_protocol::{SignatureLevel, SignatureSummary};
+use hermod_gpg::{GpgError, SignatureStatus, SignatureVerdict, TrustLevel, UserId};
+use hermod_protocol::{
+    CertificateChain, CertificateStatus, ProtectionScheme, SignatureLevel, SignatureSummary,
+};
 
-/// The verdict for the signatures gpg reported over the signed data.
+/// gpg-error codes of a failed certificate chain (`TRUST_*` lines of gpgsm).
+const CERT_REVOKED: u32 = 94;
+const NOT_TRUSTED: u32 = 98;
+const MISSING_ISSUER_CERT: u32 = 185;
+
+/// The verdict for the signatures `scheme`'s backend reported over the signed data.
 pub(crate) fn signature_summary(
+    scheme: ProtectionScheme,
     verdicts: &[SignatureVerdict],
     senders: &[String],
     covers_whole_message: bool,
 ) -> SignatureSummary {
+    match scheme {
+        ProtectionScheme::OpenPgp => openpgp_summary(verdicts, senders, covers_whole_message),
+        ProtectionScheme::Smime => smime_summary(verdicts, senders, covers_whole_message),
+    }
+}
+
+/// The signature the verdict is about: the worst one (bad, revoked, failed), else a good one,
+/// else the first.
+fn chosen_verdict(verdicts: &[SignatureVerdict]) -> Option<&SignatureVerdict> {
     let worst = verdicts.iter().find(|verdict| {
         matches!(
             verdict.status,
             SignatureStatus::Bad | SignatureStatus::RevokedKey | SignatureStatus::Error
         )
     });
-    let chosen = worst
+    worst
         .or_else(|| {
             verdicts
                 .iter()
                 .find(|verdict| verdict.status == SignatureStatus::Good)
         })
-        .or_else(|| verdicts.first());
-    let Some(verdict) = chosen else {
-        return failed_check(&GpgError::NoSignature);
+        .or_else(|| verdicts.first())
+}
+
+fn openpgp_summary(
+    verdicts: &[SignatureVerdict],
+    senders: &[String],
+    covers_whole_message: bool,
+) -> SignatureSummary {
+    let Some(verdict) = chosen_verdict(verdicts) else {
+        return failed_check(ProtectionScheme::OpenPgp, &GpgError::NoSignature);
     };
     let sender_user_id = matching_user_id(verdict, senders);
     let sender = sender_user_id.and(senders.first()).cloned();
     let (level, reason) = level_and_reason(verdict, sender_user_id, covers_whole_message);
     SignatureSummary {
+        scheme: ProtectionScheme::OpenPgp,
         level,
         reason,
         signer: sender_user_id
@@ -46,6 +72,125 @@ pub(crate) fn signature_summary(
             .or_else(|| verdict.signer_fingerprint.clone())
             .or_else(|| Some(verdict.key_id.clone()).filter(|id| !id.is_empty())),
         created: verdict.created,
+        certificate: None,
+    }
+}
+
+fn smime_summary(
+    verdicts: &[SignatureVerdict],
+    senders: &[String],
+    covers_whole_message: bool,
+) -> SignatureSummary {
+    let Some(verdict) = chosen_verdict(verdicts) else {
+        return failed_check(ProtectionScheme::Smime, &GpgError::NoSignature);
+    };
+    let sender_user_id = matching_user_id(verdict, senders);
+    let sender = sender_user_id.and(senders.first()).cloned();
+    let chain = chain_of(verdict);
+    let (level, reason) = smime_level(verdict, chain, sender_user_id, covers_whole_message);
+    SignatureSummary {
+        scheme: ProtectionScheme::Smime,
+        level,
+        reason,
+        signer: sender_user_id
+            .map(|user_id| user_id.email.clone())
+            .or_else(|| verdict.user_id.clone()),
+        sender,
+        fingerprint: verdict
+            .primary_fingerprint
+            .clone()
+            .or_else(|| verdict.signer_fingerprint.clone())
+            .or_else(|| Some(verdict.key_id.clone()).filter(|id| !id.is_empty())),
+        created: verdict.created,
+        certificate: Some(CertificateStatus {
+            chain,
+            issuer: verdict.issuer.clone(),
+            revocation_checked: verdict.revocation_checked,
+        }),
+    }
+}
+
+/// Where the signer's certificate chain stands, from gpgsm's verdict.
+fn chain_of(verdict: &SignatureVerdict) -> CertificateChain {
+    match verdict.status {
+        SignatureStatus::Bad | SignatureStatus::Error | SignatureStatus::UnknownKey => {
+            CertificateChain::Unchecked
+        }
+        SignatureStatus::ExpiredKey => CertificateChain::Expired,
+        SignatureStatus::RevokedKey => CertificateChain::Revoked,
+        SignatureStatus::Good | SignatureStatus::ExpiredSignature => {
+            match (verdict.trust, verdict.trust_error) {
+                (_, Some(CERT_REVOKED)) => CertificateChain::Revoked,
+                (Some(TrustLevel::Fully | TrustLevel::Ultimate), _) => CertificateChain::Trusted,
+                _ => CertificateChain::Untrusted,
+            }
+        }
+    }
+}
+
+fn smime_level(
+    verdict: &SignatureVerdict,
+    chain: CertificateChain,
+    sender_user_id: Option<&UserId>,
+    covers_whole_message: bool,
+) -> (SignatureLevel, String) {
+    let warning = |reason: &str| (SignatureLevel::Warning, reason.to_owned());
+    let invalid = |reason: &str| (SignatureLevel::Invalid, reason.to_owned());
+    match (verdict.status, chain) {
+        (SignatureStatus::Bad, _) => {
+            invalid("The signature is broken: the message was changed after it was signed.")
+        }
+        (SignatureStatus::Error, _) => (
+            SignatureLevel::Invalid,
+            format!(
+                "The signature could not be checked (gpgsm error {}).",
+                verdict.error_code.unwrap_or_default()
+            ),
+        ),
+        (_, CertificateChain::Revoked) => invalid("Signed with a certificate that was revoked."),
+        (SignatureStatus::UnknownKey, _) => warning(
+            "The signer's certificate is neither in the message nor known, so the signature              cannot be checked.",
+        ),
+        (_, CertificateChain::Expired) => {
+            warning("Good signature, but the signer's certificate has expired.")
+        }
+        (SignatureStatus::ExpiredSignature, _) => warning("The signature has expired."),
+        (_, CertificateChain::Untrusted) => (
+            SignatureLevel::Warning,
+            format!(
+                "Good signature, but the certificate is not issued by a CA you trust ({}).",
+                untrusted_reason(verdict.trust_error)
+            ),
+        ),
+        _ => good_smime_signature(sender_user_id, covers_whole_message),
+    }
+}
+
+fn untrusted_reason(error: Option<u32>) -> String {
+    match error {
+        Some(NOT_TRUSTED) => "its root CA is not in your trustlist".to_owned(),
+        Some(MISSING_ISSUER_CERT) => "an issuer certificate is missing".to_owned(),
+        Some(code) => format!("gpgsm reports error {code} for its chain"),
+        None => "its chain could not be validated".to_owned(),
+    }
+}
+
+fn good_smime_signature(
+    sender_user_id: Option<&UserId>,
+    covers_whole_message: bool,
+) -> (SignatureLevel, String) {
+    let warning = |reason: &str| (SignatureLevel::Warning, reason.to_owned());
+    match sender_user_id {
+        None => {
+            warning("Good signature, but the certificate does not belong to the sender address.")
+        }
+        Some(_) if !covers_whole_message => warning(
+            "Good signature, but it covers only part of the message; the rest is not signed.",
+        ),
+        Some(_) => (
+            SignatureLevel::Verified,
+            "Good signature by the sender's certificate, issued by a CA you trust.".to_owned(),
+        ),
     }
 }
 
@@ -123,19 +268,25 @@ fn good_signature(
 }
 
 /// The verdict when checking the signature failed altogether.
-pub(crate) fn failed_check(error: &GpgError) -> SignatureSummary {
+pub(crate) fn failed_check(scheme: ProtectionScheme, error: &GpgError) -> SignatureSummary {
     let level = match error {
-        // Nothing about the message; gpg is just not usable here.
-        GpgError::NotFound | GpgError::Launch(_) | GpgError::TimedOut => SignatureLevel::Warning,
+        // Nothing about the message; gpg or gpgsm is just not usable here.
+        GpgError::NotFound
+        | GpgError::GpgsmNotFound
+        | GpgError::TooOld { .. }
+        | GpgError::Launch(_)
+        | GpgError::TimedOut => SignatureLevel::Warning,
         _ => SignatureLevel::Invalid,
     };
     SignatureSummary {
+        scheme,
         level,
         reason: format!("The signature could not be checked: {error}."),
         signer: None,
         sender: None,
         fingerprint: None,
         created: None,
+        certificate: None,
     }
 }
 
@@ -183,7 +334,7 @@ mod tests {
 
     fn level(verdicts: &[SignatureVerdict], senders: &[&str], whole: bool) -> SignatureLevel {
         let senders: Vec<String> = senders.iter().map(|&text| text.to_owned()).collect();
-        signature_summary(verdicts, &senders, whole).level
+        signature_summary(ProtectionScheme::OpenPgp, verdicts, &senders, whole).level
     }
 
     #[test]
@@ -217,6 +368,7 @@ mod tests {
         let nameless = verdict(SignatureStatus::Good, "", Validity::Full);
         assert_eq!(level(&[nameless], &[""], true), SignatureLevel::Warning);
         let summary = signature_summary(
+            ProtectionScheme::OpenPgp,
             std::slice::from_ref(&good),
             &["Ann@Example.org".to_owned()],
             true,
@@ -233,7 +385,12 @@ mod tests {
     #[test]
     fn a_revoked_user_id_does_not_match_the_sender() {
         let revoked = verdict(SignatureStatus::Good, "ann@example.org", Validity::Revoked);
-        let summary = signature_summary(&[revoked], &["ann@example.org".to_owned()], true);
+        let summary = signature_summary(
+            ProtectionScheme::OpenPgp,
+            &[revoked],
+            &["ann@example.org".to_owned()],
+            true,
+        );
         assert_eq!(summary.level, SignatureLevel::Warning);
         assert!(
             summary.reason.contains("does not belong"),
@@ -280,7 +437,12 @@ mod tests {
     #[test]
     fn the_summary_names_the_matching_user_id_and_the_primary_key() {
         let good = verdict(SignatureStatus::Good, "ann@example.org", Validity::Full);
-        let summary = signature_summary(&[good], &["ann@example.org".to_owned()], true);
+        let summary = signature_summary(
+            ProtectionScheme::OpenPgp,
+            &[good],
+            &["ann@example.org".to_owned()],
+            true,
+        );
         assert_eq!(summary.signer.as_deref(), Some("Ann <ann@example.org>"));
         assert_eq!(summary.fingerprint.as_deref(), Some("PRIMARY"));
     }
