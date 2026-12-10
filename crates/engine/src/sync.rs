@@ -108,8 +108,12 @@ pub(crate) async fn sync_mailbox(
         .await?;
     let changes = detect_changes(session, &status, &state, &local).await?;
     let first_sync = state.uid_validity.is_none();
-    let mut news =
-        apply_changes(session, store, mailbox_id, &changes, state.last_synced_at).await?;
+    let target = Target {
+        id: mailbox_id,
+        // Mail the server filed as spam does not change anyone's Autocrypt state.
+        autocrypt: mailbox.special_use != Some(SpecialUse::Junk),
+    };
+    let mut news = apply_changes(session, store, target, &changes, state.last_synced_at).await?;
     if !news::announces(&mailbox.name, first_sync, reset) {
         news.clear();
     }
@@ -251,13 +255,22 @@ async fn detect_changes(
     Ok(MailboxChanges::from_full_list(server, local))
 }
 
+/// The mailbox new messages are stored in.
+#[derive(Debug, Clone, Copy)]
+struct Target {
+    id: MailboxId,
+    /// Its messages count as Autocrypt sightings (not in Junk).
+    autocrypt: bool,
+}
+
 async fn apply_changes(
     session: &mut impl ImapSession,
     store: &StoreHandle,
-    mailbox_id: MailboxId,
+    target: Target,
     changes: &MailboxChanges,
     previous_sync: Option<i64>,
 ) -> Result<Vec<NewMailItem>, Error> {
+    let mailbox_id = target.id;
     let removed = changes.removed.clone();
     let flag_updates = changes.flag_updates.clone();
     store
@@ -269,7 +282,7 @@ async fn apply_changes(
             Ok(())
         })
         .await?;
-    download_new(session, store, mailbox_id, &changes.new, previous_sync).await
+    download_new(session, store, target, &changes.new, previous_sync).await
 }
 
 /// Fetches the new messages in batches, indexes and stores each batch; returns the unread ones
@@ -277,10 +290,14 @@ async fn apply_changes(
 async fn download_new(
     session: &mut impl ImapSession,
     store: &StoreHandle,
-    mailbox_id: MailboxId,
+    target: Target,
     new: &BTreeMap<Uid, Flags>,
     previous_sync: Option<i64>,
 ) -> Result<Vec<NewMailItem>, Error> {
+    let Target {
+        id: mailbox_id,
+        autocrypt,
+    } = target;
     let mut unread = Vec::new();
     let uids: Vec<Uid> = new.keys().copied().collect();
     for batch in UidSet::batches(&uids, DOWNLOAD_BATCH_SIZE) {
@@ -296,8 +313,10 @@ async fn download_new(
                     .map(PreparedMessage::as_new_message)
                     .collect();
                 let ids = store.insert_messages(mailbox_id, &messages)?;
-                for message in &prepared {
-                    message.record_sighting(store)?;
+                if autocrypt {
+                    for message in &prepared {
+                        message.record_sighting(store)?;
+                    }
                 }
                 Ok(ids
                     .into_iter()

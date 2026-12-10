@@ -352,6 +352,22 @@ async fn an_autocrypt_key_encrypts_unverified_and_stays_out_of_the_keyring() {
 }
 
 #[tokio::test]
+async fn mail_in_junk_does_not_change_autocrypt_state() {
+    let Some(setup) = Setup::new(AutocryptMode::Mutual).await else {
+        return;
+    };
+    setup.server.add_special_mailbox("Junk", SpecialUse::Junk);
+    let bob = Peer::new("Bob", BOB).expect("gpg");
+    setup.server.deliver(
+        "Junk",
+        mail(BOB, Some(&bob.header(true).await), now() - 100).as_bytes(),
+    );
+    setup.engine.sync(&account_id()).await.expect("sync");
+    assert_eq!(setup.state_of(BOB).await, RecipientKeyState::Missing);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_account_with_autocrypt_off_does_not_use_autocrypt_keys() {
     let Some(setup) = Setup::new(AutocryptMode::Off).await else {
         return;
