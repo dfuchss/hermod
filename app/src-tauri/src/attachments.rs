@@ -466,6 +466,37 @@ mod tests {
         }
     }
 
+    /// Names as a sender encodes them (RFC 2231, RFC 2047) come out as one plain name.
+    #[test]
+    fn encoded_names_become_plain_names() {
+        let raw = b"From: a@example.org\r\n\
+            Content-Type: multipart/mixed; boundary=b\r\n\r\n\
+            --b\r\nContent-Type: text/plain\r\n\r\nBody\r\n\
+            --b\r\nContent-Type: application/pdf\r\n\
+            Content-Disposition: attachment; filename*=UTF-8''..%2F..%2F.ssh%2Fauthorized_keys\r\n\r\nx\r\n\
+            --b\r\nContent-Type: application/pdf\r\n\
+            Content-Disposition: attachment; filename*0*=UTF-8''%2Fetc%2F; filename*1*=passwd%00.pdf\r\n\r\nx\r\n\
+            --b\r\nContent-Type: application/pdf\r\n\
+            Content-Disposition: attachment; filename=\"=?UTF-8?Q?a=00b=E2=80=AEfdp.exe?=\"\r\n\r\nx\r\n\
+            --b--\r\n";
+        let names: Vec<String> = hermod_mime::attachments(raw)
+            .iter()
+            .map(|attachment| safe_file_name(attachment.filename.as_deref(), &attachment.mime_type))
+            .collect();
+        assert_eq!(names.len(), 3, "{names:?}");
+        for name in &names {
+            assert!(
+                !name.contains(['/', '\\', '\0', '\u{202e}']) && !name.starts_with('.'),
+                "{name:?}"
+            );
+        }
+        assert_eq!(
+            names,
+            ["_.._.ssh_authorized_keys", "_etc_passwd.pdf", "abfdp.exe"]
+        );
+        assert!(!opens_safely(&names[2], "application/pdf"));
+    }
+
     #[test]
     fn invisible_characters_cannot_hide_the_extension() {
         // "invoice" + RLO + "fdp.exe" displays as "invoiceexe.pdf".
