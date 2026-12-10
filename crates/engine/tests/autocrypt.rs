@@ -428,9 +428,20 @@ async fn an_old_message_dated_in_the_future_does_not_replace_a_newer_key() {
     setup.engine.shutdown().await;
 }
 
-/// An `OpenPGP` message from Bob to Alice, Carol and Dave whose encrypted payload gossips
-/// Carol's and Dave's keys; signed by Bob if `signed`.
+/// An `OpenPGP` message from Bob to Alice, Carol, Dave and himself whose encrypted payload
+/// gossips Carol's and Dave's keys; signed by Bob if `signed`.
 async fn gossip_mail(setup: &Setup, bob: &Peer, gossip: &[&Peer], signed: bool) -> String {
+    gossip_mail_dated(setup, bob, gossip, signed, now() - 60).await
+}
+
+/// [`gossip_mail`] with the `Date` `date`.
+async fn gossip_mail_dated(
+    setup: &Setup,
+    bob: &Peer,
+    gossip: &[&Peer],
+    signed: bool,
+    date: i64,
+) -> String {
     let mut payload = String::new();
     for peer in gossip {
         let keydata = peer
@@ -452,12 +463,12 @@ async fn gossip_mail(setup: &Setup, bob: &Peer, gossip: &[&Peer], signed: bool) 
     arguments.push("--encrypt");
     let armored = bob.home.gpg(&arguments, payload.as_bytes());
     format!(
-        "From: <{BOB}>\r\nTo: <{ME}>, <{CAROL}>, <{DAVE}>\r\nDate: {}\r\nSubject: [...]\r\n\
+        "From: <{BOB}>\r\nTo: <{ME}>, <{CAROL}>, <{DAVE}>, <{BOB}>\r\nDate: {}\r\nSubject: [...]\r\n\
          MIME-Version: 1.0\r\nContent-Type: multipart/encrypted; \
          protocol=\"application/pgp-encrypted\"; boundary=\"b\"\r\n\r\n--b\r\n\
          Content-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n\r\n--b\r\n\
          Content-Type: application/octet-stream\r\n\r\n{}\r\n--b--\r\n",
-        rfc2822(now() - 60),
+        rfc2822(date),
         String::from_utf8(armored).expect("armor"),
     )
 }
@@ -503,6 +514,43 @@ async fn gossip_counts_only_from_signed_encrypted_mail() {
         .await
         .expect("advice");
     assert_eq!(advice.recommendation, AutocryptRecommendation::Discourage);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn gossip_about_the_sender_or_dated_in_the_future_is_refused() {
+    let Some(setup) = Setup::new(AutocryptMode::On).await else {
+        return;
+    };
+    let bob = Peer::new("Bob", BOB).expect("gpg");
+    let other_bob = Peer::new("Bob", BOB).expect("gpg");
+    let dave = Peer::new("Dave", DAVE).expect("gpg");
+    setup
+        .home
+        .gpg(&["--import"], &bob.home.public_key(&bob.fingerprint));
+
+    // Dated a day ahead: it would win against later gossip at every opening.
+    let ahead = gossip_mail_dated(&setup, &bob, &[&dave], true, now() + 86_400).await;
+    let shown = setup.receive(&ahead).await;
+    assert!(
+        shown
+            .security
+            .signature
+            .is_some_and(|signature| signature.valid)
+    );
+    assert_eq!(setup.state_of(DAVE).await, RecipientKeyState::Missing);
+
+    // Bob, though among the recipients, cannot gossip a key for himself.
+    let about_himself = gossip_mail(&setup, &bob, &[&other_bob], true).await;
+    let shown = setup.receive(&about_himself).await;
+    assert!(
+        shown
+            .security
+            .signature
+            .is_some_and(|signature| signature.valid)
+    );
+    setup.home.gpg(&["--delete-keys", &bob.fingerprint], b"");
+    assert_eq!(setup.state_of(BOB).await, RecipientKeyState::Missing);
     setup.engine.shutdown().await;
 }
 

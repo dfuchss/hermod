@@ -50,6 +50,8 @@ struct Origin<'a> {
     recipients: Vec<String>,
     date: Option<i64>,
     config: Option<&'a AccountConfig>,
+    /// A message in the store (not a file the user opened): its Autocrypt gossip counts.
+    stored: bool,
 }
 
 impl<C: Connector> Engine<C> {
@@ -62,12 +64,24 @@ impl<C: Connector> Engine<C> {
         prompt: PassphrasePrompt,
         config: Option<&AccountConfig>,
     ) -> Result<Checked, Error> {
+        self.security_of(raw, prompt, config, true).await
+    }
+
+    /// [`Self::message_security`]; `stored`: `raw` is a message in the store.
+    async fn security_of(
+        &self,
+        raw: &[u8],
+        prompt: PassphrasePrompt,
+        config: Option<&AccountConfig>,
+        stored: bool,
+    ) -> Result<Checked, Error> {
         let structure = hermod_mime::security_structure(raw);
         let origin = Origin {
             senders: hermod_mime::sender_addresses(raw),
             recipients: hermod_mime::recipient_addresses(raw),
             date: hermod_mime::index_fields(raw).envelope.date,
             config,
+            stored,
         };
         if let Some(wrapped) = structure.wrapped {
             return self.unwrap_for_reader(&wrapped, &origin, prompt).await;
@@ -109,7 +123,7 @@ impl<C: Connector> Engine<C> {
     ) -> Result<MessageSecurity, Error> {
         let config = account.map(|account| self.account(account)).transpose()?;
         let checked = self
-            .message_security(raw, PassphrasePrompt::Never, config.as_ref())
+            .security_of(raw, PassphrasePrompt::Never, config.as_ref(), false)
             .await?;
         Ok(checked.security)
     }
@@ -244,11 +258,7 @@ impl<C: Connector> Engine<C> {
                 .as_ref()
                 .is_some_and(|signature| signature.valid && signature.sender.is_some())
         {
-            let recipients = protected
-                .as_ref()
-                .map_or(&origin.recipients, |protected| &protected.recipients);
-            let date = origin.date.unwrap_or_else(crate::sync::unix_now);
-            self.record_gossip(&payload, recipients, date).await;
+            self.take_gossip(&payload, protected.as_ref(), origin).await;
         }
         let security = MessageSecurity {
             encryption_scheme: Some(scheme),
@@ -260,6 +270,35 @@ impl<C: Connector> Engine<C> {
             shown: Some(display(shown).await?),
             protected,
         })
+    }
+
+    /// Takes the `Autocrypt-Gossip` of the decrypted `payload`, whose signature holds and is
+    /// the sender's: only of a stored message with a `Date` that is not in the future (without
+    /// one, "now" would make it newer again at every opening), and only about other
+    /// recipients: never about the sender (their own header speaks for them) nor the user.
+    async fn take_gossip(
+        &self,
+        payload: &[u8],
+        protected: Option<&ProtectedHeaders>,
+        origin: &Origin<'_>,
+    ) {
+        let Some(date) = origin.date.filter(|date| *date <= crate::sync::unix_now()) else {
+            return;
+        };
+        if !origin.stored {
+            return;
+        }
+        let mut excluded: Vec<String> = origin.config.map(Self::own_addresses).unwrap_or_default();
+        excluded.extend(origin.senders.iter().cloned());
+        let recipients = match protected {
+            Some(protected) => {
+                excluded.extend(protected.senders.iter().cloned());
+                &protected.recipients
+            }
+            None => &origin.recipients,
+        };
+        let recipients = gossip_recipients(recipients, &excluded);
+        self.record_gossip(payload, &recipients, date).await;
     }
 
     /// The signature of decrypted content and the content to show: a `multipart/signed`
@@ -410,6 +449,19 @@ pub(crate) fn apply_protected_headers(
     Some(summary)
 }
 
+/// The `recipients` gossip may be about: all but the `excluded` addresses.
+fn gossip_recipients(recipients: &[String], excluded: &[String]) -> Vec<String> {
+    recipients
+        .iter()
+        .filter(|recipient| {
+            !excluded
+                .iter()
+                .any(|address| address.trim().eq_ignore_ascii_case(recipient.trim()))
+        })
+        .cloned()
+        .collect()
+}
+
 /// The same addresses, compared case-insensitively and in any order.
 fn same_addresses(left: &[String], right: &[String]) -> bool {
     let normalized = |addresses: &[String]| {
@@ -422,4 +474,26 @@ fn same_addresses(left: &[String], right: &[String]) -> bool {
         all
     };
     normalized(left) == normalized(right)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gossip_is_never_about_the_sender_or_the_user() {
+        let recipients = [
+            "Alice@example.org".to_owned(),
+            "bob@example.org".to_owned(),
+            "carol@example.org".to_owned(),
+        ];
+        let excluded = [
+            " alice@example.org".to_owned(),
+            "BOB@example.org".to_owned(),
+        ];
+        assert_eq!(
+            gossip_recipients(&recipients, &excluded),
+            ["carol@example.org"]
+        );
+    }
 }
