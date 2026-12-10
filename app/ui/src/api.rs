@@ -2,8 +2,9 @@
 
 use crate::tauri::call;
 use hermod_protocol::{
-    AccountSummary, AddedAccount, AppInfo, ComposeDraft, DisplayMessage, FailedMail, FoundKey,
-    MailboxSummary, MessageSummary, NewAccount, RecipientKeyStatus, ReplyKind, SenderCrypto,
+    AccountSummary, AddedAccount, AddedContactsAccount, AppInfo, ComposeDraft, DisplayMessage,
+    FailedMail, FoundKey, MailboxSummary, MessageSummary, NewAccount, NewContactsAccount,
+    RecipientKeyStatus, RecipientSuggestion, ReplyKind, SenderCrypto,
 };
 use serde::Serialize;
 
@@ -22,6 +23,31 @@ struct AddAccountArguments<'a> {
 
 pub(crate) async fn add_account(account: &NewAccount) -> Result<AddedAccount, String> {
     call("add_account", AddAccountArguments { account }).await
+}
+
+#[derive(Serialize)]
+struct AddContactsAccountArguments<'a> {
+    account: &'a NewContactsAccount,
+}
+
+pub(crate) async fn add_contacts_account(
+    account: &NewContactsAccount,
+) -> Result<AddedContactsAccount, String> {
+    call(
+        "add_contacts_account",
+        AddContactsAccountArguments { account },
+    )
+    .await
+}
+
+#[derive(Serialize)]
+struct QueryArgument<'a> {
+    query: &'a str,
+}
+
+/// Contacts, then addresses from stored mail, for what was typed into an address field.
+pub(crate) async fn suggest_recipients(query: &str) -> Result<Vec<RecipientSuggestion>, String> {
+    call("suggest_recipients", QueryArgument { query }).await
 }
 
 #[derive(Serialize)]

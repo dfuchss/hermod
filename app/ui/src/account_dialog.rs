@@ -1,8 +1,9 @@
 //! The add-account dialog: the IMAP or POP3 server (with what happens to mail on a POP3
 //! server), user name and password, and optionally the sender address and SMTP server for
-//! sending.
+//! sending. Or, switched to contacts, a CardDAV account (see `contacts_dialog`).
 
 use crate::api;
+use crate::contacts_dialog::ContactsAccountForm;
 use crate::dialog::Modal;
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{NewAccount, PopOptions};
@@ -85,15 +86,47 @@ fn parse_port(text: &str) -> Result<u16, String> {
 #[component]
 pub(crate) fn AddAccountDialog() -> impl IntoView {
     let ui = expect_context::<Ui>();
+    let contacts = RwSignal::new(false);
     view! {
         <Modal open=ui.adding_account on_close=move || ui.adding_account.set(false)>
-            <AccountForm/>
+            <Show
+                when=move || contacts.get()
+                fallback=move || view! { <AccountForm contacts/> }
+            >
+                <ContactsAccountForm contacts/>
+            </Show>
         </Modal>
     }
 }
 
+/// Mail or contacts: which kind of account the dialog adds.
 #[component]
-fn AccountForm() -> impl IntoView {
+pub(crate) fn AccountKindPicker(contacts: RwSignal<bool>) -> impl IntoView {
+    view! {
+        <div class="segmented account-kind" role="group" aria-label="Kind of account">
+            <button
+                type="button"
+                aria-pressed=move || (!contacts.get()).to_string()
+                on:click=move |_| contacts.set(false)
+            >
+                <Icon icon=icondata::LuMail />
+                "Mail"
+            </button>
+            <button
+                type="button"
+                data-kind="contacts"
+                aria-pressed=move || contacts.get().to_string()
+                on:click=move |_| contacts.set(true)
+            >
+                <Icon icon=icondata::LuContact />
+                "Contacts"
+            </button>
+        </div>
+    }
+}
+
+#[component]
+fn AccountForm(contacts: RwSignal<bool>) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let id = RwSignal::new(String::new());
     let host = RwSignal::new(String::new());
@@ -181,6 +214,7 @@ fn AccountForm() -> impl IntoView {
                     <p>"Hermod connects to your mail server directly."</p>
                 </div>
             </div>
+            <AccountKindPicker contacts />
             <label>"Account name" <input required autofocus placeholder="Work" bind:value=id /></label>
             <fieldset class="form-section">
                 <legend>"Incoming mail"</legend>

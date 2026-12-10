@@ -2,9 +2,9 @@
 
 use crate::events;
 use crate::passwords::SessionPasswords;
+use hermod_engine::{Config, Engine, EngineSettings, GpgBackend, Paths};
 #[cfg(not(feature = "demo"))]
-use hermod_engine::{Config, TlsConnector, secrets};
-use hermod_engine::{Engine, EngineSettings, GpgBackend, Paths};
+use hermod_engine::{TlsConnector, secrets};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::AppHandle;
@@ -34,7 +34,7 @@ impl AppState {
         let connector = TlsConnector::new(Arc::clone(&passwords) as _);
         // Without gpg, mail is neither signed nor encrypted; the UI says why.
         let crypto = GpgBackend::discover(None, None).ok();
-        Self::with(paths, config.accounts, connector, passwords, crypto)
+        Self::with(paths, config, connector, passwords, crypto)
     }
 
     /// Opens the engine on the demo's throwaway directories and fake servers; refuses to start
@@ -51,7 +51,7 @@ impl AppState {
         let demo = crate::demo::setup()?;
         let state = Self::with(
             demo.paths,
-            demo.accounts,
+            demo.config,
             demo.connector,
             session_passwords(app),
             demo.crypto,
@@ -67,17 +67,18 @@ impl AppState {
 
     fn with(
         paths: Paths,
-        accounts: Vec<hermod_engine::AccountConfig>,
+        config: Config,
         connector: AppConnector,
         passwords: Arc<SessionPasswords>,
         crypto: Option<GpgBackend>,
     ) -> Result<Self, hermod_engine::Error> {
         let mut engine = Engine::open(
             &paths.data_dir,
-            accounts,
+            config.accounts,
             connector,
             EngineSettings::default(),
-        )?;
+        )?
+        .with_contacts_accounts(config.contacts)?;
         if let Some(backend) = crypto {
             engine = engine.with_crypto(backend);
         }

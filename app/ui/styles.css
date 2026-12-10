@@ -773,3 +773,34 @@ button.security-chip.invalid:hover:not(:disabled) { background: color-mix(in srg
 }
 .pop-options .pop-note { display: flex; gap: var(--space-2); align-items: flex-start; margin: 0; }
 .pop-options .pop-note svg { width: 14px; height: 14px; margin-top: 2px; flex-shrink: 0; color: var(--accent-text); }
+
+/* ---------------------------------------------------------------- Recipient suggestions */
+.recipient-input { position: relative; flex: 1; min-width: 0; display: flex; }
+.recipient-input input { width: 100%; }
+.suggestions {
+  position: absolute; top: calc(100% + 2px); left: -8px; right: 0; z-index: 30;
+  max-height: 320px; overflow-y: auto; margin: 0; padding: var(--space-1); list-style: none;
+  background: var(--surface-raised); border: 1px solid var(--line); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg); animation: suggestions-in 90ms ease-out;
+}
+@keyframes suggestions-in { from { opacity: 0; transform: translateY(-3px); } }
+.suggestion {
+  display: flex; align-items: center; gap: var(--space-3); padding: 6px var(--space-2);
+  border-radius: var(--radius-md); cursor: pointer; user-select: none;
+}
+.suggestion.selected { background: var(--surface-selected); }
+.suggestion .avatar { width: 28px; height: 28px; font-size: var(--text-xs); }
+.suggestion-text { display: flex; flex-direction: column; min-width: 0; flex: 1; line-height: var(--leading-tight); }
+.suggestion-name, .suggestion-address { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggestion-name { color: var(--text); font-size: var(--text-base); font-weight: var(--weight-medium); }
+.suggestion-address { color: var(--text-tertiary); font-size: var(--text-sm); }
+.suggestion-source {
+  flex-shrink: 0; padding: 2px 8px; border-radius: var(--radius-pill); background: var(--surface-sunken);
+  color: var(--text-tertiary); font-size: var(--text-xs); font-weight: var(--weight-medium);
+}
+.suggestion-source.contact { background: var(--accent-soft); color: var(--accent-text); }
+@media (prefers-reduced-motion: reduce) { .suggestions { animation: none; } }
+
+/* Add-account dialog: mail or contacts */
+.segmented.account-kind { align-self: flex-start; }
+.segmented.account-kind button { display: inline-flex; align-items: center; gap: 6px; min-width: 96px; justify-content: center; }

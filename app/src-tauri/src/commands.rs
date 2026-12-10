@@ -9,8 +9,10 @@
 use crate::mail::{self, CommandResult, Page, account_id};
 use crate::state::AppState;
 use hermod_protocol::{
-    AccountSummary, AddedAccount, AppInfo, ComposeDraft, DisplayMessage, FailedMail, FoundKey,
-    MailboxSummary, MessageSummary, NewAccount, RecipientKeyStatus, ReplyKind, SenderCrypto,
+    AccountSummary, AddedAccount, AddedContactsAccount, AppInfo, ComposeDraft,
+    ContactsAccountSummary, DisplayMessage, FailedMail, FoundKey, MailboxSummary, MessageSummary,
+    NewAccount, NewContactsAccount, RecipientKeyStatus, RecipientSuggestion, ReplyKind,
+    SenderCrypto,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -40,6 +42,45 @@ pub(crate) async fn add_account(
         mail::add_account(&state.engine, &state.config_file, &state.passwords, account).await?;
     watch_later(app.clone(), added.account.id.clone());
     Ok(added)
+}
+
+/// The contacts accounts with their synced address books.
+#[tauri::command]
+pub(crate) async fn list_contacts_accounts(
+    state: State<'_, AppState>,
+) -> CommandResult<Vec<ContactsAccountSummary>> {
+    state
+        .engine
+        .contacts_accounts()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Adds the contacts account, then syncs and watches it in the background.
+#[tauri::command]
+pub(crate) async fn add_contacts_account(
+    app: AppHandle,
+    account: NewContactsAccount,
+) -> CommandResult<AddedContactsAccount> {
+    let state = app.state::<AppState>();
+    let added = crate::contacts::add_contacts_account(
+        &state.engine,
+        &state.config_file,
+        &state.passwords,
+        account,
+    )
+    .await?;
+    watch_later(app.clone(), added.account.id.clone());
+    Ok(added)
+}
+
+/// Recipients for what was typed into To, Cc or Bcc.
+#[tauri::command]
+pub(crate) async fn suggest_recipients(
+    state: State<'_, AppState>,
+    query: String,
+) -> CommandResult<Vec<RecipientSuggestion>> {
+    crate::contacts::suggest_recipients(&state.engine, &query).await
 }
 
 #[tauri::command]
@@ -217,9 +258,25 @@ pub(crate) async fn search(
 /// Syncs every account in the background; progress and errors arrive as engine events.
 #[tauri::command]
 pub(crate) fn sync_now(app: AppHandle) {
-    for account in app.state::<AppState>().engine.accounts() {
-        sync_later(app.clone(), account.id);
+    for account in all_account_ids(&app) {
+        sync_later(app.clone(), account);
     }
+}
+
+/// The ids of the mail and the contacts accounts.
+fn all_account_ids(app: &AppHandle) -> Vec<String> {
+    let engine = &app.state::<AppState>().engine;
+    engine
+        .accounts()
+        .into_iter()
+        .map(|account| account.id)
+        .chain(
+            engine
+                .contacts_account_ids()
+                .into_iter()
+                .map(|id| id.to_string()),
+        )
+        .collect()
 }
 
 /// Accounts waiting for a password (also announced by the `password-needed` event).
@@ -259,27 +316,39 @@ pub(crate) fn demo_view() -> Option<String> {
 
 /// Starts watching every configured account; called once at startup.
 pub(crate) fn watch_all(app: &AppHandle) {
-    for account in app.state::<AppState>().engine.accounts() {
-        watch_later(app.clone(), account.id);
+    for account in all_account_ids(app) {
+        watch_later(app.clone(), account);
     }
 }
 
+/// Syncs the (mail or contacts) account now and then on the poll interval.
 fn watch_later(app: AppHandle, account: String) {
     tauri::async_runtime::spawn(async move {
-        let state = app.state::<AppState>();
-        if let Ok(id) = account_id(&account) {
-            // Only fails for an unknown account; watching reports its own errors as events.
-            let _ = state.engine.watch(&id).await;
+        let engine = &app.state::<AppState>().engine;
+        let Ok(id) = account_id(&account) else {
+            return;
+        };
+        // Only fails for an unknown account; syncs report their own errors as events.
+        if engine.is_contacts_account(&id) {
+            let _ = engine.sync_contacts(&id).await;
+            let _ = engine.watch_contacts(&id).await;
+        } else {
+            let _ = engine.watch(&id).await;
         }
     });
 }
 
 fn sync_later(app: AppHandle, account: String) {
     tauri::async_runtime::spawn(async move {
-        let state = app.state::<AppState>();
-        if let Ok(id) = account_id(&account) {
-            // Failures go out as `sync-failed` events.
-            let _ = state.engine.sync(&id).await;
+        let engine = &app.state::<AppState>().engine;
+        let Ok(id) = account_id(&account) else {
+            return;
+        };
+        // Failures go out as `sync-failed` and `contacts-sync-failed` events.
+        if engine.is_contacts_account(&id) {
+            let _ = engine.sync_contacts(&id).await;
+        } else {
+            let _ = engine.sync(&id).await;
         }
     });
 }

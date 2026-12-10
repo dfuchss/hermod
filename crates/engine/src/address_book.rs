@@ -230,6 +230,20 @@ impl<C: Connector> Engine<C> {
         Ok(suggestions)
     }
 
+    /// The ids of the contacts accounts.
+    pub fn contacts_account_ids(&self) -> Vec<AccountId> {
+        self.contacts_accounts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|account| account.id.clone())
+            .collect()
+    }
+
+    pub fn is_contacts_account(&self, id: &AccountId) -> bool {
+        self.contacts_account(id).is_ok()
+    }
+
     pub(crate) fn contacts_account(&self, id: &AccountId) -> Result<ContactsAccountConfig, Error> {
         self.contacts_accounts
             .read()

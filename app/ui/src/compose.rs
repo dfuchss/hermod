@@ -6,6 +6,7 @@ use crate::api;
 use crate::dialog::Modal;
 use crate::format;
 use crate::protection::{Protection, ProtectionToggles, RecipientKeys};
+use crate::recipients::RecipientInput;
 use crate::state::Ui;
 use hermod_protocol::{ComposeDraft, DraftAttachment};
 use leptos::html;
@@ -52,7 +53,7 @@ fn ComposeForm(draft: ComposeDraft) -> impl IntoView {
     protection
         .watch_keys(move || vec![to.get_untracked(), cc.get_untracked(), bcc.get_untracked()]);
     let has_bcc = Signal::derive(move || !bcc.get().trim().is_empty());
-    let addresses_changed = move |_| protection.refresh_keys();
+    let addresses_changed = Callback::new(move |()| protection.refresh_keys());
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let submit = move |event: leptos::ev::SubmitEvent| {
@@ -117,13 +118,13 @@ fn ComposeForm(draft: ComposeDraft) -> impl IntoView {
             </label>
             <div class="compose-field">
                 <label for="compose-to"><span>"To"</span></label>
-                <input
+                <RecipientInput
                     id="compose-to"
-                    required
-                    autofocus
-                    placeholder="Ann <ann@example.org>, bob@example.org"
-                    bind:value=to
-                    on:change=addresses_changed
+                    required=true
+                    autofocus=true
+                    placeholder="Name or address"
+                    value=to
+                    on_change=addresses_changed
                 />
                 <Show when=move || !show_copies.get()>
                     <button type="button" class="ghost cc-toggle" on:click=move |_| show_copies.set(true)>
@@ -132,14 +133,14 @@ fn ComposeForm(draft: ComposeDraft) -> impl IntoView {
                 </Show>
             </div>
             <Show when=move || show_copies.get()>
-                <label class="compose-field">
-                    <span>"Cc"</span>
-                    <input bind:value=cc on:change=addresses_changed />
-                </label>
-                <label class="compose-field">
-                    <span>"Bcc"</span>
-                    <input bind:value=bcc on:change=addresses_changed />
-                </label>
+                <div class="compose-field">
+                    <label for="compose-cc"><span>"Cc"</span></label>
+                    <RecipientInput id="compose-cc" value=cc on_change=addresses_changed />
+                </div>
+                <div class="compose-field">
+                    <label for="compose-bcc"><span>"Bcc"</span></label>
+                    <RecipientInput id="compose-bcc" value=bcc on_change=addresses_changed />
+                </div>
             </Show>
             <label class="compose-field">
                 <span>"Subject"</span>

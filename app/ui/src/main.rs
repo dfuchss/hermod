@@ -9,6 +9,7 @@
 mod account_dialog;
 mod api;
 mod compose;
+mod contacts_dialog;
 mod demo;
 mod dialog;
 mod format;
@@ -19,6 +20,7 @@ mod outbox;
 mod password_dialog;
 mod protection;
 mod reader;
+mod recipients;
 mod security;
 mod sidebar;
 mod state;

@@ -1,0 +1,323 @@
+//! An address field with recipient suggestions: contacts and addresses seen in mail complete
+//! the entry being typed (the text after the last comma). Arrow keys move through the list,
+//! Enter or Tab take the highlighted one, Escape closes it; a click takes one too.
+
+use crate::api;
+use crate::format;
+use hermod_protocol::{RecipientSuggestion, SuggestionSource};
+use leptos::prelude::*;
+use leptos::web_sys::KeyboardEvent;
+
+/// Waits this long after the last key before asking, so fast typing asks once.
+const DEBOUNCE_MS: u32 = 90;
+
+/// The suggestions shown for one field and which of them is highlighted.
+#[derive(Clone, Copy)]
+struct Suggester {
+    value: RwSignal<String>,
+    suggestions: RwSignal<Vec<RecipientSuggestion>>,
+    highlighted: RwSignal<usize>,
+    /// Bumped on every keystroke: only the answer to the latest query is shown.
+    generation: StoredValue<u64>,
+    on_change: Callback<()>,
+}
+
+impl Suggester {
+    fn new(value: RwSignal<String>, on_change: Callback<()>) -> Self {
+        Self {
+            value,
+            suggestions: RwSignal::new(Vec::new()),
+            highlighted: RwSignal::new(0),
+            generation: StoredValue::new(0),
+            on_change,
+        }
+    }
+
+    fn is_open(self) -> bool {
+        self.suggestions.with(|found| !found.is_empty())
+    }
+
+    fn close(self) {
+        self.generation.update_value(|current| *current += 1);
+        self.suggestions.set(Vec::new());
+    }
+
+    /// Asks for suggestions for the entry being typed, once typing pauses.
+    fn ask(self, text: &str) {
+        self.close();
+        let current = self.generation.get_value();
+        let query = current_entry(text).to_owned();
+        if query.is_empty() {
+            return;
+        }
+        leptos::task::spawn_local(async move {
+            gloo_timers::future::TimeoutFuture::new(DEBOUNCE_MS).await;
+            if self.generation.get_value() != current {
+                return;
+            }
+            let found = api::suggest_recipients(&query).await.unwrap_or_default();
+            if self.generation.get_value() == current {
+                self.highlighted.set(0);
+                self.suggestions.set(found);
+            }
+        });
+    }
+
+    /// Replaces the entry being typed with suggestion `index`.
+    fn take(self, index: usize) {
+        let Some(chosen) = self
+            .suggestions
+            .with_untracked(|found| found.get(index).cloned())
+        else {
+            return;
+        };
+        self.value.update(|text| *text = complete(text, &chosen));
+        self.close();
+        self.on_change.run(());
+    }
+
+    fn key(self, event: &KeyboardEvent) {
+        let count = self.suggestions.with_untracked(Vec::len);
+        if count == 0 {
+            return;
+        }
+        match event.key().as_str() {
+            "ArrowDown" => self
+                .highlighted
+                .update(|index| *index = (*index + 1) % count),
+            "ArrowUp" => self
+                .highlighted
+                .update(|index| *index = (*index + count - 1) % count),
+            "Enter" | "Tab" => self.take(self.highlighted.get_untracked()),
+            "Escape" => {
+                // Closes the list, not the compose window.
+                event.stop_propagation();
+                self.close();
+            }
+            _ => return,
+        }
+        event.prevent_default();
+    }
+}
+
+/// `value` holds the comma-separated addresses; `on_change` runs when an entry was completed
+/// or the field was left (to look up the recipients' keys).
+#[component]
+pub(crate) fn RecipientInput(
+    value: RwSignal<String>,
+    #[prop(into)] id: String,
+    #[prop(optional, into)] placeholder: String,
+    #[prop(optional)] autofocus: bool,
+    #[prop(optional)] required: bool,
+    #[prop(into)] on_change: Callback<()>,
+) -> impl IntoView {
+    let suggester = Suggester::new(value, on_change);
+    let list_id = format!("{id}-suggestions");
+    let active_option = {
+        let list_id = list_id.clone();
+        move || {
+            suggester
+                .is_open()
+                .then(|| format!("{list_id}-{}", suggester.highlighted.get()))
+        }
+    };
+    view! {
+        <div class="recipient-input">
+            <input
+                id=id
+                type="text"
+                role="combobox"
+                autocomplete="off"
+                spellcheck="false"
+                aria-autocomplete="list"
+                aria-controls=list_id.clone()
+                aria-expanded=move || suggester.is_open().to_string()
+                aria-activedescendant=active_option
+                placeholder=placeholder
+                autofocus=autofocus
+                required=required
+                bind:value=value
+                on:input=move |event| suggester.ask(&event_target_value(&event))
+                on:keydown=move |event| suggester.key(&event)
+                on:blur=move |_| suggester.close()
+                on:change=move |_| on_change.run(())
+            />
+            <Show when=move || suggester.is_open()>
+                <SuggestionList suggester list_id=list_id.clone() />
+            </Show>
+        </div>
+    }
+}
+
+#[component]
+fn SuggestionList(suggester: Suggester, list_id: String) -> impl IntoView {
+    let rows = {
+        let list_id = list_id.clone();
+        move || {
+            suggester
+                .suggestions
+                .get()
+                .into_iter()
+                .enumerate()
+                .map(|(index, suggestion)| {
+                    view! {
+                        <SuggestionRow
+                            suggestion
+                            id=format!("{list_id}-{index}")
+                            selected=Signal::derive(move || suggester.highlighted.get() == index)
+                            on_hover=move || suggester.highlighted.set(index)
+                            on_take=move || suggester.take(index)
+                        />
+                    }
+                })
+                .collect_view()
+        }
+    };
+    view! {
+        <ul class="suggestions" id=list_id role="listbox" aria-label="Suggested recipients">
+            {rows}
+        </ul>
+    }
+}
+
+#[component]
+fn SuggestionRow(
+    suggestion: RecipientSuggestion,
+    id: String,
+    selected: Signal<bool>,
+    on_hover: impl Fn() + 'static,
+    on_take: impl Fn() + 'static,
+) -> impl IntoView {
+    let label = suggestion
+        .name
+        .clone()
+        .unwrap_or_else(|| suggestion.email.clone());
+    let avatar = format!("avatar tone-{}", format::avatar_tone(&label));
+    let initials = format::initials(&label);
+    let (badge, badge_title) = match suggestion.source {
+        SuggestionSource::Contact => ("Contact", "From your address book"),
+        SuggestionSource::Mail => ("Recent", "From mail you sent or received"),
+    };
+    let address = suggestion.name.is_some().then(|| suggestion.email.clone());
+    view! {
+        <li
+            id=id
+            role="option"
+            class="suggestion"
+            class:selected=selected
+            aria-selected=move || selected.get().to_string()
+            on:mouseenter=move |_| on_hover()
+            // Mousedown, not click: the field keeps its focus.
+            on:mousedown=move |event| {
+                event.prevent_default();
+                on_take();
+            }
+        >
+            <span class=avatar aria-hidden="true">{initials}</span>
+            <span class="suggestion-text">
+                <span class="suggestion-name">{label}</span>
+                {address.map(|address| view! { <span class="suggestion-address">{address}</span> })}
+            </span>
+            <span class="suggestion-source" class:contact=suggestion.source == SuggestionSource::Contact title=badge_title>
+                {badge}
+            </span>
+        </li>
+    }
+}
+
+/// Where the entry being typed starts: after the last comma outside quotes and `<…>`.
+fn entry_start(text: &str) -> usize {
+    let mut quoted = false;
+    let mut angle = false;
+    let mut start = 0;
+    for (index, character) in text.char_indices() {
+        match character {
+            '"' if !angle => quoted = !quoted,
+            '<' if !quoted => angle = true,
+            '>' if !quoted => angle = false,
+            ',' | ';' if !quoted && !angle => start = index + 1,
+            _ => {}
+        }
+    }
+    start
+}
+
+/// The entry being typed, as a query (without spaces and quotes around it).
+fn current_entry(text: &str) -> &str {
+    text[entry_start(text)..]
+        .trim_matches(|character: char| character.is_whitespace() || character == '"')
+}
+
+/// `text` with the entry being typed replaced by `chosen`, ready for the next one.
+fn complete(text: &str, chosen: &RecipientSuggestion) -> String {
+    let before = text[..entry_start(text)].trim_end();
+    let separator = if before.is_empty() { "" } else { " " };
+    format!("{before}{separator}{}, ", mailbox(chosen))
+}
+
+/// `Name <address>`, the name quoted when it holds characters with a meaning in addresses.
+fn mailbox(suggestion: &RecipientSuggestion) -> String {
+    match suggestion.name.as_deref().map(str::trim) {
+        Some(name) if !name.is_empty() => {
+            let special = name
+                .chars()
+                .any(|character| "()<>[]:;@\\,.\"".contains(character));
+            if special {
+                let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("\"{escaped}\" <{}>", suggestion.email)
+            } else {
+                format!("{name} <{}>", suggestion.email)
+            }
+        }
+        _ => suggestion.email.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn suggestion(name: Option<&str>, email: &str) -> RecipientSuggestion {
+        RecipientSuggestion {
+            name: name.map(str::to_owned),
+            email: email.to_owned(),
+            source: SuggestionSource::Contact,
+        }
+    }
+
+    #[test]
+    fn the_entry_after_the_last_separator_is_completed() {
+        assert_eq!(current_entry("ada"), "ada");
+        assert_eq!(current_entry("ann@example.org, gr"), "gr");
+        assert_eq!(
+            current_entry("\"Doe, Jane\" <jane@example.org>, \"Ho"),
+            "Ho"
+        );
+        assert_eq!(current_entry("ann@example.org, "), "");
+        let grace = suggestion(Some("Grace Hopper"), "grace@example.invalid");
+        assert_eq!(
+            complete("ann@example.org,gr", &grace),
+            "ann@example.org, Grace Hopper <grace@example.invalid>, "
+        );
+        assert_eq!(
+            complete("gr", &grace),
+            "Grace Hopper <grace@example.invalid>, "
+        );
+    }
+
+    #[test]
+    fn names_with_special_characters_are_quoted() {
+        assert_eq!(
+            mailbox(&suggestion(Some("Doe, Jane"), "jane@example.invalid")),
+            "\"Doe, Jane\" <jane@example.invalid>"
+        );
+        assert_eq!(
+            mailbox(&suggestion(Some("J. \"JJ\" Doe"), "j@example.invalid")),
+            "\"J. \\\"JJ\\\" Doe\" <j@example.invalid>"
+        );
+        assert_eq!(
+            mailbox(&suggestion(None, "x@example.invalid")),
+            "x@example.invalid"
+        );
+    }
+}

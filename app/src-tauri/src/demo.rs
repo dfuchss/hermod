@@ -15,13 +15,16 @@
 //! - `HERMOD_DEMO_THEME`: `light` (default) or `dark`.
 //! - `HERMOD_DEMO_WINDOW_POSITION`: `x,y` of the window (logical pixels); its size is
 //!   1280×800.
+//!
+//! The demo contacts account syncs a fake CardDAV server on 127.0.0.1 (see `demo_contacts`);
+//! its people complete addresses in the compose window.
 
 use crate::demo_pgp::DemoGpg;
 use hermod_dav::{CardDavBackend, Credentials, Transport};
 use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakePopSession, FakeServer, FakeSession};
 use hermod_engine::{
-    AccountConfig, AccountId, ConnectionSecurity, Connector, ContactsAccountConfig, Error,
-    ImapServer, Incoming, OutgoingMail, Paths, PopServer, Sender, SmtpServer,
+    AccountConfig, AccountId, Config, ConnectionSecurity, Connector, ContactsAccountConfig, Error,
+    ImapServer, Incoming, OutgoingMail, Paths, PopServer, Sender, SmtpServer, secrets,
 };
 use hermod_imap::SpecialUse;
 use mail_builder::MessageBuilder;
@@ -51,6 +54,8 @@ pub(crate) fn view() -> String {
 /// empty server of their own.
 pub(crate) struct DemoConnector {
     servers: Mutex<HashMap<String, FakeServer>>,
+    /// The fake CardDAV server of the demo contacts account, kept running.
+    _contacts: Option<hermod_dav::fake::FakeDavServer>,
 }
 
 impl DemoConnector {
@@ -77,9 +82,10 @@ impl Connector for DemoConnector {
         &self,
         account: &ContactsAccountConfig,
     ) -> Result<CardDavBackend, Error> {
+        // From the mock keyring, where the demo setup put it.
         let credentials = Credentials {
             username: account.username().to_owned(),
-            password: String::new(),
+            password: secrets::load_password(&account.id)?.unwrap_or_default(),
         };
         Ok(CardDavBackend::new(
             account.url(),
@@ -111,7 +117,7 @@ impl Connector for DemoConnector {
 /// What the app opens in demo mode instead of the platform directories and keyring.
 pub(crate) struct DemoSetup {
     pub paths: Paths,
-    pub accounts: Vec<AccountConfig>,
+    pub config: Config,
     pub connector: DemoConnector,
     /// gpg on the demo's own `GnuPG` home; `None` without gpg.
     pub crypto: Option<hermod_engine::GpgBackend>,
@@ -131,8 +137,12 @@ pub(crate) fn setup() -> Result<DemoSetup, Error> {
     };
     let gpg = DemoGpg::create();
     let mut servers = HashMap::new();
-    let mut accounts = Vec::new();
+    let mut config = Config::default();
+    let mut contacts_server = None;
     if view() != "welcome" {
+        let contacts = crate::demo_contacts::start()?;
+        config.contacts.push(contacts.account);
+        contacts_server = Some(contacts.server);
         let now = unix_now();
         for account in demo_accounts() {
             let server = FakeServer::new(CONDSTORE_MOVE_UIDPLUS);
@@ -142,14 +152,15 @@ pub(crate) fn setup() -> Result<DemoSetup, Error> {
                 seed(&server, &account.id, now, gpg.as_ref());
             }
             servers.insert(account.id.to_string(), server);
-            accounts.push(account);
+            config.accounts.push(account);
         }
     }
     Ok(DemoSetup {
         paths,
-        accounts,
+        config,
         connector: DemoConnector {
             servers: Mutex::new(servers),
+            _contacts: contacts_server,
         },
         crypto: gpg.as_ref().and_then(DemoGpg::backend),
         pins: gpg
