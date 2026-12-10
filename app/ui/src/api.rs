@@ -89,6 +89,11 @@ pub(crate) async fn get_message(id: i64) -> Result<DisplayMessage, String> {
     call("get_message", MessageArgument { id }).await
 }
 
+/// The message decrypted on request; gpg may ask for the passphrase.
+pub(crate) async fn decrypt_message(id: i64) -> Result<DisplayMessage, String> {
+    call("decrypt_message", MessageArgument { id }).await
+}
+
 pub(crate) async fn sync_now() -> Result<(), String> {
     call("sync_now", ()).await
 }

@@ -75,12 +75,17 @@ impl Home {
 
     /// Generates a key without passphrase; returns its fingerprint.
     fn generate(&self, user_id: &str) -> String {
+        self.generate_protected(user_id, "")
+    }
+
+    /// Generates a key with `passphrase`; returns its fingerprint.
+    fn generate_protected(&self, user_id: &str, passphrase: &str) -> String {
         let status = self.gpg(
             &[
                 "--status-fd",
                 "1",
                 "--passphrase",
-                "",
+                passphrase,
                 "--pinentry-mode",
                 "loopback",
                 "--quick-gen-key",
@@ -107,6 +112,41 @@ impl Home {
         let public = other.gpg(&["--armor", "--export", &fingerprint], b"");
         self.gpg(&["--import"], &public);
         fingerprint
+    }
+}
+
+impl Home {
+    /// Stops the home's daemons: the agent forgets cached passphrases and reads its
+    /// configuration again when it is next started.
+    fn stop_daemons(&self) {
+        let _ = Command::new(self.gpg.with_file_name("gpgconf"))
+            .arg("--homedir")
+            .arg(self.directory.path())
+            .args(["--kill", "all"])
+            .status();
+    }
+
+    /// Makes the agent use a pinentry that records being asked and cancels; returns the
+    /// record file, which exists once a passphrase was asked for.
+    #[cfg(unix)]
+    fn record_passphrase_prompts(&self) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let home = self.directory.path();
+        let asked = home.join("pinentry-asked");
+        let pinentry = home.join("pinentry.sh");
+        let script = format!(
+            "#!/bin/sh\necho 'OK ready'\nwhile read -r line; do\n  case \"$line\" in\n    \
+             GETPIN*) echo asked >> '{}'; echo 'ERR 83886179 Operation cancelled <Pinentry>';;\n    \
+             BYE*) echo OK; exit 0;;\n    *) echo OK;;\n  esac\ndone\n",
+            asked.display()
+        );
+        std::fs::write(&pinentry, script).expect("pinentry script");
+        std::fs::set_permissions(&pinentry, std::fs::Permissions::from_mode(0o700))
+            .expect("executable");
+        let configuration = format!("pinentry-program {}\n", pinentry.display());
+        std::fs::write(home.join("gpg-agent.conf"), configuration).expect("gpg-agent.conf");
+        self.stop_daemons();
+        asked
     }
 }
 
@@ -627,7 +667,7 @@ async fn a_message_without_integrity_protection_shows_no_plaintext() {
          MIME-Version: 1.0\r\n{encrypted}"
     );
     let shown = setup.receive(message.as_bytes()).await;
-    let EncryptionSummary::Locked { reason } = &shown.security.encryption else {
+    let EncryptionSummary::Locked { reason, .. } = &shown.security.encryption else {
         panic!(
             "decrypted without integrity protection: {:?}",
             shown.security
@@ -707,5 +747,63 @@ async fn sigil_test_mails_get_the_expected_verdicts() {
     ));
     assert!(!broken.body_text.contains("If you can read this"));
     assert_eq!(broken.body_text, "");
+    setup.engine.shutdown().await;
+}
+
+/// Opening a message as selecting it does never asks for a passphrase (each step through the
+/// list would raise a prompt, and mail sent to provoke prompts would flood the user): the
+/// message stays locked and says that only the passphrase is missing. Asking happens when the
+/// user requests the decryption, and a cancelled prompt leaves the request repeatable.
+#[cfg(unix)]
+#[tokio::test]
+async fn selecting_encrypted_mail_never_asks_for_the_passphrase() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let locked_key = setup
+        .home
+        .generate_protected("Locked <locked@example.org>", "a passphrase");
+    let arguments = [
+        "--trust-model",
+        "always",
+        "--armor",
+        "--encrypt",
+        "--recipient",
+        &locked_key,
+    ];
+    let ciphertext = setup
+        .home
+        .gpg(&arguments, b"Content-Type: text/plain\r\n\r\nsecret\r\n");
+    let asked = setup.home.record_passphrase_prompts();
+    let encrypted = String::from_utf8(hermod_mime::encrypted_body(&ciphertext)).expect("ASCII");
+    let message = format!(
+        "From: Bob <{BOB}>\r\nTo: locked@example.org\r\nSubject: locked\r\n\
+         MIME-Version: 1.0\r\n{encrypted}"
+    );
+    let needs_passphrase = |shown: &DisplayMessage| {
+        matches!(
+            shown.security.encryption,
+            EncryptionSummary::Locked {
+                needs_passphrase: true,
+                ..
+            }
+        )
+    };
+
+    let selected = setup.receive(message.as_bytes()).await;
+    assert!(needs_passphrase(&selected), "{:?}", selected.security);
+    assert_eq!(selected.body_text, "");
+    assert!(
+        !asked.exists(),
+        "selecting the message asked for the passphrase"
+    );
+
+    let requested = setup
+        .engine
+        .open_message(MessageId(selected.id), PassphrasePrompt::Allow)
+        .await
+        .expect("open message");
+    assert!(asked.exists(), "the requested decryption did not ask");
+    assert!(needs_passphrase(&requested), "{:?}", requested.security);
     setup.engine.shutdown().await;
 }

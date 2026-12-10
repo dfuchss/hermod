@@ -16,12 +16,42 @@ use leptos_icons::Icon;
 const SEEN: &str = "\\Seen";
 const FLAGGED: &str = "\\Flagged";
 
+/// Decrypting the open message when the user asks for it. Selecting a message never makes gpg
+/// ask for a passphrase; the Decrypt button of a locked message does.
+#[derive(Clone, Copy)]
+pub(crate) struct Decryption {
+    /// The open message, decrypted on request (in memory only, dropped with the selection).
+    shown: RwSignal<Option<DisplayMessage>>,
+    /// gpg is at work, perhaps waiting for the passphrase.
+    pub busy: RwSignal<bool>,
+}
+
+impl Decryption {
+    pub(crate) fn request(self, ui: Ui, id: i64) {
+        self.busy.set(true);
+        leptos::task::spawn_local(async move {
+            let decrypted = ui.report(api::decrypt_message(id).await);
+            self.busy.set(false);
+            // The answer may come long after the user moved on to another message.
+            if ui.message.get_untracked() == Some(id) {
+                self.shown.set(decrypted);
+            }
+        });
+    }
+}
+
 #[component]
 pub(crate) fn Reader() -> impl IntoView {
     let ui = expect_context::<Ui>();
+    let decryption = Decryption {
+        shown: RwSignal::new(None),
+        busy: RwSignal::new(false),
+    };
+    provide_context(decryption);
     let message = LocalResource::new(move || {
         let id = ui.message.get();
         async move {
+            decryption.shown.set(None);
             match id {
                 Some(id) => api::get_message(id).await.map(Some),
                 None => Ok(None),
@@ -35,7 +65,14 @@ pub(crate) fn Reader() -> impl IntoView {
                     message
                         .get()
                         .map(|loaded| match loaded {
-                            Ok(Some(message)) => view! { <Message message /> }.into_any(),
+                            Ok(Some(message)) => {
+                                let message = decryption
+                                    .shown
+                                    .get()
+                                    .filter(|decrypted| decrypted.id == message.id)
+                                    .unwrap_or(message);
+                                view! { <Message message /> }.into_any()
+                            }
                             Ok(None) => view! { <NothingSelected /> }.into_any(),
                             Err(error) => view! { <p class="reader-error">{error}</p> }.into_any(),
                         })
@@ -149,7 +186,7 @@ fn Message(message: DisplayMessage) -> impl IntoView {
                         {recipients("Cc", message.cc)}
                     </div>
                 </div>
-                <SecurityStatus security=message.security />
+                <SecurityStatus security=message.security message=message.id />
                 <Attachments attachments=message.attachments />
                 <MessageBody text=message.body_text html=message.sanitized_html />
             </article>

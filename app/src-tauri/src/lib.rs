@@ -44,6 +44,7 @@ pub fn run() {
             commands::list_mailboxes,
             commands::list_messages,
             commands::get_message,
+            commands::decrypt_message,
             commands::search,
             commands::set_flag,
             commands::move_message,

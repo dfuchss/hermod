@@ -161,7 +161,7 @@ fn write_security(
     match &security.encryption {
         EncryptionSummary::None => {}
         EncryptionSummary::Decrypted => writeln!(out, "[encrypted; decrypted for this view]")?,
-        EncryptionSummary::Locked { reason } => {
+        EncryptionSummary::Locked { reason, .. } => {
             writeln!(out, "[encrypted; not decrypted: {}]", one_line(reason))?;
         }
         EncryptionSummary::NotAutomatic => writeln!(

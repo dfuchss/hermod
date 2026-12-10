@@ -70,6 +70,15 @@ pub(crate) async fn get_message(
     mail::message(&state.engine, id).await
 }
 
+/// Decrypts a message the user asked to decrypt; gpg may ask for the passphrase.
+#[tauri::command]
+pub(crate) async fn decrypt_message(
+    state: State<'_, AppState>,
+    id: i64,
+) -> CommandResult<DisplayMessage> {
+    mail::decrypt_message(&state.engine, id).await
+}
+
 /// Sets (`set`) or clears a flag such as `\\Seen` at once; the server follows when online.
 #[tauri::command]
 pub(crate) async fn set_flag(

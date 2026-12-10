@@ -34,7 +34,7 @@ pub(crate) async fn open_view(ui: Ui) {
             });
         }
         "add-account" => ui.adding_account.set(true),
-        "signed" | "unverified" | "tampered" | "encrypted" => {
+        "signed" | "unverified" | "tampered" | "encrypted" | "locked" => {
             open_subject(ui, security_example(&view)).await;
         }
         "compose-encrypted" | "key-changed" => compose_encrypted(ui, view == "key-changed").await,
@@ -110,6 +110,7 @@ fn security_example(view: &str) -> &'static str {
         "signed" => "Atlas: site meeting moved to Friday",
         "unverified" => "Re: Load calculations for level 3",
         "tampered" => "Scheduled maintenance this Saturday",
+        "locked" => "Board: salary bands for next year",
         _ => "Encrypted: tender figures",
     }
 }

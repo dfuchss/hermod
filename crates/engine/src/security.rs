@@ -143,7 +143,7 @@ pub(crate) fn failed_check(error: &GpgError) -> SignatureSummary {
 pub(crate) fn locked_reason(error: &GpgError) -> String {
     match error {
         GpgError::PassphraseNeeded => {
-            "The passphrase of your key is needed to decrypt this message.".to_owned()
+            "It is encrypted to your key, whose passphrase is needed to decrypt it.".to_owned()
         }
         GpgError::NoSecretKey(_) => {
             "This message is not encrypted to any of your secret keys.".to_owned()

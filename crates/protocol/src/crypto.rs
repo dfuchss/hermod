@@ -45,7 +45,13 @@ pub enum EncryptionSummary {
     Decrypted,
     /// Encrypted, but not decrypted (no secret key, passphrase cancelled, not integrity
     /// protected, ...); `reason` says why.
-    Locked { reason: String },
+    Locked {
+        reason: String,
+        /// Only the passphrase of the key is missing: the reader offers to decrypt, which
+        /// lets gpg ask for it. Merely selecting a message never asks.
+        #[serde(default)]
+        needs_passphrase: bool,
+    },
     /// Contains encrypted content Hermod does not decrypt automatically: an encrypted part
     /// inside other content, inline PGP or S/MIME (EFAIL protection).
     NotAutomatic,

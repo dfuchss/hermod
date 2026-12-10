@@ -63,9 +63,22 @@ pub(crate) async fn search<C: Connector>(
     Ok(hits.into_iter().skip(page.offset).collect())
 }
 
-/// The message for the reader: the user opened it, so gpg may ask for the passphrase to
-/// decrypt it.
+/// The message for the reader. Selecting a message never makes gpg ask for a passphrase
+/// (stepping through the list, or mail sent to provoke it, would raise one prompt after the
+/// other): encrypted mail whose key is locked comes back locked, to be decrypted on request
+/// with [`decrypt_message`].
 pub(crate) async fn message<C: Connector>(
+    engine: &Engine<C>,
+    id: i64,
+) -> CommandResult<DisplayMessage> {
+    engine
+        .open_message(MessageId(id), PassphrasePrompt::Never)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The message decrypted because the user asked for it: gpg may ask for the passphrase.
+pub(crate) async fn decrypt_message<C: Connector>(
     engine: &Engine<C>,
     id: i64,
 ) -> CommandResult<DisplayMessage> {

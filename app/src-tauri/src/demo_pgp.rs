@@ -28,6 +28,10 @@ const UNVERIFIED: [(&str, &str); 1] = [("Tobias Okafor", "tobias@larkspur.exampl
 /// Ines got a new (verified) key; the old one is pinned, so sending to her needs a
 /// confirmation.
 pub(crate) const INES: &str = "ines.moreau@ferrowpike.example";
+/// A shared mailbox whose secret key is in Robin's keyring behind a passphrase
+/// ([`BOARD_PASSPHRASE`]): mail to it stays locked until the user asks to decrypt it.
+pub(crate) const BOARD: &str = "board@larkspur.example";
+const BOARD_PASSPHRASE: &str = "hermod-demo";
 /// Teo has two unverified keys: the user must choose one.
 const TEO: &str = "teo.marsh@ferrowpike.example";
 
@@ -67,14 +71,19 @@ impl Keyring {
         output.status.success().then_some(output.stdout)
     }
 
-    /// Generates a key without passphrase; returns its fingerprint (`KEY_CREATED` status).
+    /// Generates a key without passphrase; returns its fingerprint.
     fn generate(&self, name: &str, email: &str) -> Option<String> {
+        self.generate_protected(name, email, "")
+    }
+
+    /// Generates a key with `passphrase`; returns its fingerprint (`KEY_CREATED` status).
+    fn generate_protected(&self, name: &str, email: &str, passphrase: &str) -> Option<String> {
         let user_id = format!("{name} <{email}>");
         let arguments = [
             "--status-fd",
             "1",
             "--passphrase",
-            "",
+            passphrase,
             "--pinentry-mode",
             "loopback",
             "--quick-gen-key",
@@ -129,6 +138,10 @@ impl DemoGpg {
         self.contact("Ines Moreau", INES, true)?;
         self.contact("Teo Marsh", TEO, false)?;
         self.contact("Teo Marsh (laptop)", TEO, false)?;
+        self.robin
+            .generate_protected("Larkspur Board", BOARD, BOARD_PASSPHRASE)?;
+        // The agent forgets the passphrase it cached while making the board key.
+        stop_agent(&self.robin.gpg, ROBIN_HOME);
         Some(())
     }
 

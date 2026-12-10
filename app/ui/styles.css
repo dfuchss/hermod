@@ -747,3 +747,4 @@ button.security-chip.invalid:hover:not(:disabled) { background: color-mix(in srg
 .compose-footer .send-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .compose-dialog .protection-problem { margin: 0 var(--space-5) var(--space-3); max-width: none; flex-shrink: 0; }
 .protection-problem p + p { margin-top: var(--space-1); }
+.banner button svg { color: inherit; width: 14px; height: 14px; margin-top: 0; }

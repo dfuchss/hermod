@@ -367,16 +367,22 @@ impl<C: Connector> Engine<C> {
         senders: &[String],
         prompt: PassphrasePrompt,
     ) -> Result<(MessageSecurity, Option<hermod_mime::DisplayMessage>), Error> {
-        let locked = |reason: String| MessageSecurity {
+        let locked = |reason: String, needs_passphrase: bool| MessageSecurity {
             signature: None,
-            encryption: EncryptionSummary::Locked { reason },
+            encryption: EncryptionSummary::Locked {
+                reason,
+                needs_passphrase,
+            },
         };
         let Some(backend) = &self.crypto else {
-            return Ok((locked(Error::NoCrypto.to_string()), None));
+            return Ok((locked(Error::NoCrypto.to_string(), false), None));
         };
         let decrypted = match backend.decrypt(ciphertext, prompt).await {
             Ok(decrypted) => decrypted,
-            Err(error) => return Ok((locked(locked_reason(&error)), None)),
+            Err(error) => {
+                let needs_passphrase = error == GpgError::PassphraseNeeded;
+                return Ok((locked(locked_reason(&error), needs_passphrase), None));
+            }
         };
         let inner = hermod_mime::pgp_structure(&decrypted.plaintext);
         let signature = self

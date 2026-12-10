@@ -6,9 +6,10 @@
 //! Environment (only read in demo mode):
 //! - `HERMOD_DEMO_VIEW`: what the UI shows first: `inbox` (default), `reader`, `html`,
 //!   `compose`, `add-account`, `welcome` (no accounts), `outbox` (a message the SMTP
-//!   server refused), the `OpenPGP` states `signed`, `unverified`, `tampered`, `encrypted`, or
-//!   the encrypted draft `compose-encrypted` and its `key-changed` dialog. Signed and
-//!   encrypted demo mail is made with real gpg in a throwaway home (see `demo_pgp`).
+//!   server refused), the `OpenPGP` states `signed`, `unverified`, `tampered`, `encrypted`,
+//!   `locked` (decrypted on request; the passphrase is `hermod-demo`), or the encrypted draft
+//!   `compose-encrypted` and its `key-changed` dialog. Signed and encrypted demo mail is made
+//!   with real gpg in a throwaway home (see `demo_pgp`).
 //! - `HERMOD_DEMO_THEME`: `light` (default) or `dark`.
 //! - `HERMOD_DEMO_WINDOW_POSITION`: `x,y` of the window (logical pixels); its size is
 //!   1280×800.
@@ -216,6 +217,9 @@ enum Kind {
     Signed,
     /// Signed, then changed: the signature is broken (red).
     Tampered,
+    /// Signed by the sender, then encrypted to the board's key, whose passphrase gpg has to
+    /// ask for: locked until the user clicks Decrypt (the passphrase is `hermod-demo`).
+    Locked,
     /// Signed by the sender, then encrypted to Robin (RFC 3156, 6.1).
     Encrypted,
 }
@@ -283,7 +287,7 @@ fn build(mail: &DemoMail, me: (&str, &str), now: i64, gpg: Option<&DemoGpg>) -> 
         ));
     let protected = gpg.and_then(|gpg| protected_body(gpg, mail, from.1));
     let builder = match (mail.kind, protected) {
-        (Kind::Signed | Kind::Tampered | Kind::Encrypted, Some(body)) => {
+        (Kind::Signed | Kind::Tampered | Kind::Encrypted | Kind::Locked, Some(body)) => {
             builder.body(MimePart::raw(body))
         }
         (Kind::Newsletter, _) => builder.text_body(mail.body).html_body(NEWSLETTER_HTML),
@@ -316,6 +320,9 @@ fn protected_body(gpg: &DemoGpg, mail: &DemoMail, sender: &str) -> Option<Vec<u8
         ),
         Kind::Encrypted => Some(hermod_mime::encrypted_body(
             &gpg.encrypt(crate::demo_pgp::ROBIN[0], &signed)?,
+        )),
+        Kind::Locked => Some(hermod_mime::encrypted_body(
+            &gpg.encrypt(crate::demo_pgp::BOARD, &signed)?,
         )),
         _ => None,
     }
@@ -368,7 +375,7 @@ macro_rules! mail {
 
 #[expect(clippy::too_many_lines, reason = "a list of demo messages")]
 fn work_mails() -> Vec<DemoMail> {
-    use Kind::{Encrypted, Plain, Signed, Tampered, WithAttachments};
+    use Kind::{Encrypted, Locked, Plain, Signed, Tampered, WithAttachments};
     vec![
         mail!(
             "INBOX",
@@ -449,6 +456,16 @@ fn work_mails() -> Vec<DemoMail> {
             false,
             Encrypted,
             "Hi Robin,\n\nhere are our figures for the Harbor tender, as agreed only for you and Mara:\n\n| Lot | Offer | Margin |\n|---|---|---|\n| Facade | 412,000 | 9 % |\n| Roof | 188,500 | 11 % |\n\nPlease do not forward this mail; the tender closes on the 18th.\n\nGrace"
+        ),
+        mail!(
+            "INBOX",
+            ("Mara Lindqvist", "mara@larkspur.example"),
+            "Board: salary bands for next year",
+            2 * DAY + 3 * HOUR,
+            true,
+            false,
+            Locked,
+            "Dear board,\n\nthe proposed salary bands for next year are attached to the minutes; in short, every band moves up by 3 %, the two junior bands by 5 %.\n\nPlease keep this within the board until the all-hands.\n\nMara"
         ),
         mail!(
             "INBOX",

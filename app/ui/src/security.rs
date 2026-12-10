@@ -2,13 +2,15 @@
 //! (green, yellow or red) whose details name the signer, the key and the reason.
 
 use crate::format;
+use crate::reader::Decryption;
+use crate::state::Ui;
 use hermod_protocol::{EncryptionSummary, MessageSecurity, SignatureLevel, SignatureSummary};
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
 /// The chips and, for mail that stays (partly) encrypted, a banner saying why.
 #[component]
-pub(crate) fn SecurityStatus(security: MessageSecurity) -> impl IntoView {
+pub(crate) fn SecurityStatus(security: MessageSecurity, message: i64) -> impl IntoView {
     let MessageSecurity {
         signature,
         encryption,
@@ -21,7 +23,7 @@ pub(crate) fn SecurityStatus(security: MessageSecurity) -> impl IntoView {
                     {encryption_chip(&encryption)}
                     {signature.map(|signature| view! { <SignatureChip signature /> })}
                 </div>
-                {encryption_banner(encryption)}
+                <EncryptionBanner encryption message />
             </div>
         }
     })
@@ -60,15 +62,24 @@ fn encryption_chip(encryption: &EncryptionSummary) -> Option<AnyView> {
     )
 }
 
-fn encryption_banner(encryption: EncryptionSummary) -> Option<AnyView> {
-    let (title, text) = match encryption {
-        EncryptionSummary::Locked { reason } => ("This message is encrypted", reason),
+/// Why the message is (partly) not shown; with only the passphrase missing, the Decrypt
+/// button lets gpg ask for it.
+#[component]
+fn EncryptionBanner(encryption: EncryptionSummary, message: i64) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let decryption = expect_context::<Decryption>();
+    let (title, text, can_decrypt) = match encryption {
+        EncryptionSummary::Locked {
+            reason,
+            needs_passphrase,
+        } => ("This message is encrypted", reason, needs_passphrase),
         EncryptionSummary::NotAutomatic => (
             "Parts of this message are encrypted",
             "Hermod only decrypts messages that are encrypted as a whole, so no unencrypted \
              content can be smuggled into what you read. Open the encrypted part in another \
              client if you trust the sender."
                 .to_owned(),
+            false,
         ),
         EncryptionSummary::None | EncryptionSummary::Decrypted => return None,
     };
@@ -79,6 +90,23 @@ fn encryption_banner(encryption: EncryptionSummary) -> Option<AnyView> {
                 <div class="banner-text">
                     <strong>{title}</strong>
                     <p>{text}</p>
+                    {can_decrypt.then(|| view! {
+                        <div class="banner-actions">
+                            <button
+                                type="button"
+                                class="primary small"
+                                disabled=decryption.busy
+                                on:click=move |_| decryption.request(ui, message)
+                            >
+                                <Icon icon=icondata::LuKeyRound />
+                                {move || if decryption.busy.get() {
+                                    "Waiting for your passphrase…"
+                                } else {
+                                    "Decrypt"
+                                }}
+                            </button>
+                        </div>
+                    })}
                 </div>
             </div>
         }
