@@ -80,6 +80,7 @@ impl<C: Connector> Engine<C> {
                     .clone()
                     .unwrap_or_else(|| "Contact".to_owned());
                 store.atomically(|store| {
+                    let mut base = None;
                     let id = if let Some(id) = contact {
                         let stored = store.contact(id)?;
                         if stored.address_book != book.id {
@@ -93,6 +94,7 @@ impl<C: Connector> Engine<C> {
                             vcard,
                             fields,
                         };
+                        base = Some(stored.vcard);
                         store.update_contact(id, &changed)?;
                         id
                     } else {
@@ -104,7 +106,13 @@ impl<C: Connector> Engine<C> {
                         };
                         store.insert_contact(book.id, &new)?
                     };
-                    dav_queue::queue_save(store, &book.account, Item::Contact(id), &title)?;
+                    dav_queue::queue_save(
+                        store,
+                        &book.account,
+                        Item::Contact(id),
+                        &title,
+                        base.as_deref(),
+                    )?;
                     Ok((book.account.clone(), id))
                 })
             })

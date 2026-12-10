@@ -306,6 +306,43 @@ pub(crate) fn edit_card(text: &str, card: &ContactCard) -> Result<String, String
     Ok(write_card(text, &original, &parsed))
 }
 
+/// The user's change of a contact (from `base` to `mine`) made again on the server's newer
+/// version `theirs`, field by field of the editor: a field the user changed takes their value,
+/// every other field (and everything the editor does not show) stays as the server has it.
+/// None if one of the texts is no vCard.
+pub(crate) fn merge(base: &str, mine: &str, theirs: &str) -> Option<String> {
+    let (base, _) = card(base)?;
+    let (mine, _) = card(mine)?;
+    let (mut merged, _) = card(theirs)?;
+    take(
+        &mut merged.formatted_name,
+        &base.formatted_name,
+        &mine.formatted_name,
+    );
+    if (&mine.given_name, &mine.family_name) != (&base.given_name, &base.family_name) {
+        merged.given_name.clone_from(&mine.given_name);
+        merged.family_name.clone_from(&mine.family_name);
+    }
+    take(
+        &mut merged.organization,
+        &base.organization,
+        &mine.organization,
+    );
+    take(&mut merged.emails, &base.emails, &mine.emails);
+    take(&mut merged.phones, &base.phones, &mine.phones);
+    take(&mut merged.addresses, &base.addresses, &mine.addresses);
+    take(&mut merged.birthday, &base.birthday, &mine.birthday);
+    take(&mut merged.note, &base.note, &mine.note);
+    edit_card(theirs, &merged).ok()
+}
+
+/// `mine` into `merged` if it differs from `base`.
+fn take<T: Clone + PartialEq>(merged: &mut T, base: &T, mine: &T) {
+    if mine != base {
+        merged.clone_from(mine);
+    }
+}
+
 /// The edited card as text: a property left as it was keeps its original lines (folding,
 /// escaping and parameter spelling), and only changed or new ones are written by calcard,
 /// which would otherwise rewrite every line (it escapes the comma of a vCard 4 photo `data:`
@@ -351,7 +388,10 @@ fn write_card(text: &str, original: &VCard, edited: &VCard) -> String {
 /// folded continuation lines and CRLF line ends.
 fn content_lines(text: &str) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
-    for line in text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)) {
+    for line in text
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+    {
         if line.starts_with([' ', '\t']) {
             if let Some(last) = lines.last_mut() {
                 last.push_str(line);
@@ -729,10 +769,7 @@ mod editing {
             assert!(text.contains(kept), "{kept} changed:\n{text}");
         }
         assert!(text.contains("NOTE:Met at the boathouse\r\n"), "{text}");
-        assert!(
-            card(&text).and_then(|(_, photo)| photo).is_some(),
-            "{text}"
-        );
+        assert!(card(&text).and_then(|(_, photo)| photo).is_some(), "{text}");
 
         let v3 = "BEGIN:VCARD\nVERSION:3.0\nUID:x\nFN:Jürgen Müller\nN:Müller;Jürgen;;;\n\
             item1.EMAIL;type=INTERNET;type=pref:a@example.invalid\nitem1.X-ABLabel:Other\n\

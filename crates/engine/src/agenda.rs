@@ -101,7 +101,13 @@ impl<C: Connector> Engine<C> {
                         }
                         None => store.insert_event(calendar.id, &new)?,
                     };
-                    dav_queue::queue_save(store, &calendar.account, Item::Event(id), &title)?;
+                    dav_queue::queue_save(
+                        store,
+                        &calendar.account,
+                        Item::Event(id),
+                        &title,
+                        None,
+                    )?;
                     Ok((calendar.account.clone(), id))
                 })
             })

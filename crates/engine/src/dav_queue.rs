@@ -114,6 +114,10 @@ pub(crate) struct Payload {
     /// Why the change waits for the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) problem: Option<Problem>,
+    /// A save of a contact: the server's text the user's change started from, so that "keep
+    /// mine" can keep the server's changes to fields the user did not edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) base: Option<String>,
 }
 
 /// A deleted item: its collection (store id) and the server's id and version.
@@ -150,13 +154,15 @@ fn json(payload: &Payload) -> Result<String, Error> {
 }
 
 /// Queues a save of the stored item (already changed in the store); a queued save of it takes
-/// the new title, and one the server refused is tried again. Call inside a transaction with
-/// the change.
+/// the new title (and keeps its base), and one the server refused is tried again. `base` is
+/// the server's text the change started from (contacts). Call inside a transaction with the
+/// change.
 pub(crate) fn queue_save(
     store: &Store,
     account: &AccountId,
     item: Item,
     title: &str,
+    base: Option<&str>,
 ) -> Result<(), Error> {
     let target = item.target();
     if let Some(queued) = store.latest_operation_of(&target, item.save_kind())? {
@@ -170,6 +176,7 @@ pub(crate) fn queue_save(
     }
     let payload = json(&Payload {
         title: title.to_owned(),
+        base: base.map(str::to_owned),
         ..Payload::default()
     })?;
     enqueue(store, account, item.save_kind(), &target, &payload)
@@ -227,6 +234,7 @@ pub(crate) fn queue_delete(store: &Store, deletion: &Deletion<'_>) -> Result<(),
                 version: deletion.version.to_owned(),
             }),
             problem: None,
+            base: None,
         })?;
         enqueue(
             store,
@@ -553,6 +561,24 @@ fn keep_mine(
             }
             store.replace_operation(operation.id, &operation.kind, &json(&payload)?)?;
         }
+        (Change::Save(Item::Contact(id)), Some(theirs)) => {
+            // Their changes to the fields the user did not edit stay.
+            let stored = store.contact(id)?;
+            let merged = payload
+                .base
+                .as_deref()
+                .and_then(|base| vcard::merge(base, &stored.vcard, &theirs.data))
+                .unwrap_or(stored.vcard);
+            let contact = NewContact {
+                remote_id: stored.remote_id,
+                version: theirs.version,
+                fields: vcard::fields(&merged).unwrap_or_default(),
+                vcard: merged,
+            };
+            store.update_contact(id, &contact)?;
+            payload.base = Some(theirs.data);
+            store.replace_operation(operation.id, &operation.kind, &json(&payload)?)?;
+        }
         (Change::Save(item), theirs) => {
             let (remote_id, version) = match theirs {
                 Some(theirs) => (None, theirs.version),
@@ -726,6 +752,12 @@ pub(crate) fn finish_save(
                         id,
                         &readers.contact(saved.id, saved.version, stored.vcard),
                     )?;
+                    // The waiting change now starts from what the server has.
+                    if let Some(queued) = store.latest_operation_of(&item.target(), CONTACT_SAVE)? {
+                        let mut payload = payload(&queued)?;
+                        payload.base = Some(saved.data);
+                        store.replace_operation(queued.id, &queued.kind, &json(&payload)?)?;
+                    }
                     false
                 }
                 Err(_) => true,
