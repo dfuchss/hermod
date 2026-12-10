@@ -4,8 +4,10 @@ CREATE TABLE accounts (
     id TEXT PRIMARY KEY NOT NULL
 ) STRICT;
 
+-- AUTOINCREMENT: queued changes name mailboxes by id, so the id of a mailbox deleted on the
+-- server must never come back as another mailbox's (a queued move would land there).
 CREATE TABLE mailboxes (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     delimiter TEXT,

@@ -614,3 +614,21 @@ fn unread_counts_follow_the_seen_flag() {
     store.update_flags(inbox, Uid(1), &seen).unwrap();
     assert_eq!(counts(&store), (2, 1), "matched case-insensitively");
 }
+
+/// Queued changes name mailboxes by id: one deleted on the server must not hand its id to a
+/// mailbox created later, where a queued move to it would then land.
+#[test]
+fn a_deleted_mailbox_id_is_never_reused() {
+    let (_data_dir, mut store, _inbox) = open_with_inbox();
+    let account = AccountId::new("private").expect("account id");
+    let archive = store
+        .upsert_mailbox(&account, "Archive", Some('/'))
+        .expect("upsert mailbox");
+    store
+        .remove_mailboxes_except(&account, &["INBOX".to_owned()])
+        .expect("remove mailbox");
+    let other = store
+        .upsert_mailbox(&account, "Other", Some('/'))
+        .expect("upsert mailbox");
+    assert_ne!(other, archive);
+}
