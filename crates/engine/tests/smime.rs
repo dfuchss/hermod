@@ -522,6 +522,35 @@ async fn the_passphrase_is_only_asked_for_on_request() {
     assert!(shown.body_text.contains("To myself."));
 }
 
+/// Checking a file stores nothing: a good signature in it pins no certificate, so a later
+/// certificate of the signer is no key change.
+#[tokio::test]
+async fn checking_a_file_pins_no_certificate() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let checked = setup
+        .engine
+        .check_message(&fixture("alice-signed.eml"), Some(&account_id()))
+        .await
+        .expect("check");
+    let signature = checked.signature.expect("signature");
+    assert_eq!(
+        signature.level,
+        SignatureLevel::Verified,
+        "{}",
+        signature.reason
+    );
+    setup
+        .home
+        .delete(&signature.fingerprint.expect("signer fingerprint"));
+    let renewed = setup.home.import("alice-renewed.pem").await;
+    let RecipientKeyState::Ready { key } = setup.state_of(ALICE).await else {
+        panic!("expected the renewed certificate without a key change");
+    };
+    assert_eq!(key.fingerprint, renewed);
+}
+
 #[tokio::test]
 async fn a_changed_certificate_blocks_sending_until_confirmed() {
     let Some(setup) = Setup::new().await else {

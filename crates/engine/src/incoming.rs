@@ -4,8 +4,9 @@
 //!
 //! Rules: only a message that is encrypted (or opaque-signed) as a whole is unwrapped (EFAIL);
 //! the plaintext is never written to the store, the blob store or the search index. A good
-//! S/MIME signature pins the signer's certificate for the sender address when the address has
-//! no S/MIME pin yet and that certificate is the one mail to the address would be encrypted to.
+//! S/MIME signature on a stored message pins the signer's certificate for the sender address
+//! when the address has no S/MIME pin yet and that certificate is the one mail to the address
+//! would be encrypted to.
 
 use hermod_gpg::{
     CryptoBackend, GpgError, PassphrasePrompt, RecipientRequest, Resolution, SignatureVerdict,
@@ -28,6 +29,9 @@ pub(crate) struct Checked {
     pub(crate) security: MessageSecurity,
     /// The unwrapped content prepared for the reader, if it was unwrapped.
     pub(crate) shown: Option<hermod_mime::DisplayMessage>,
+    /// The unwrapped content itself (a MIME entity), for its attachments and a forward: in
+    /// memory only, like the rest of the plaintext.
+    pub(crate) content: Option<Vec<u8>>,
     /// Protected headers (RFC 9788) that may be shown: of decrypted content, or covered by a
     /// signature that holds.
     pub(crate) protected: Option<ProtectedHeaders>,
@@ -38,6 +42,7 @@ impl Checked {
         Self {
             security,
             shown: None,
+            content: None,
             protected: None,
         }
     }
@@ -50,7 +55,8 @@ struct Origin<'a> {
     recipients: Vec<String>,
     date: Option<i64>,
     config: Option<&'a AccountConfig>,
-    /// A message in the store (not a file the user opened): its Autocrypt gossip counts.
+    /// A message in the store (not a file the user opened): its Autocrypt gossip counts and
+    /// its S/MIME signer may be pinned.
     stored: bool,
 }
 
@@ -110,6 +116,7 @@ impl<C: Connector> Engine<C> {
                 encryption,
             },
             shown: None,
+            content: None,
             protected,
         })
     }
@@ -199,7 +206,7 @@ impl<C: Connector> Engine<C> {
         };
         // The signed content is the whole message (its headers are the outer ones).
         let summary = signature_summary(ProtectionScheme::Smime, &verdicts, &origin.senders, true);
-        self.pin_verified_signer(&summary, &origin.senders).await;
+        self.pin_verified_signer(&summary, origin).await;
         let protected = summary
             .valid
             .then(|| hermod_mime::protected_headers(&signed_content))
@@ -211,7 +218,8 @@ impl<C: Connector> Engine<C> {
         };
         Ok(Checked {
             security,
-            shown: Some(display(signed_content).await?),
+            shown: Some(display(signed_content.clone()).await?),
+            content: Some(signed_content),
             protected,
         })
     }
@@ -236,7 +244,7 @@ impl<C: Connector> Engine<C> {
             ),
             Err(error) => failed_check(signed.scheme, &error),
         };
-        self.pin_verified_signer(&summary, &origin.senders).await;
+        self.pin_verified_signer(&summary, origin).await;
         summary
     }
 
@@ -289,7 +297,8 @@ impl<C: Connector> Engine<C> {
         };
         Ok(Checked {
             security,
-            shown: Some(display(shown).await?),
+            shown: Some(display(shown.clone()).await?),
+            content: Some(shown),
             protected,
         })
     }
@@ -350,7 +359,7 @@ impl<C: Connector> Engine<C> {
             return Ok(match backend.verify_opaque(&opaque.data).await {
                 Ok((signed_content, verdicts)) if !verdicts.is_empty() => {
                     let summary = signature_summary(scheme, &verdicts, &origin.senders, true);
-                    self.pin_verified_signer(&summary, &origin.senders).await;
+                    self.pin_verified_signer(&summary, origin).await;
                     (Some(summary), signed_content)
                 }
                 Ok(_) => (None, plaintext),
@@ -364,10 +373,14 @@ impl<C: Connector> Engine<C> {
 
     /// Pins the certificate of a green S/MIME signature for the sender address if the address
     /// has no S/MIME pin and mail to it would be encrypted to exactly this certificate (a
-    /// signing-only certificate is not pinned). A pin that cannot be stored does not change
-    /// the verdict.
-    async fn pin_verified_signer(&self, summary: &SignatureSummary, senders: &[String]) {
-        self.try_pin_verified_signer(summary, senders).await.ok();
+    /// signing-only certificate is not pinned), only for a stored message: checking a file
+    /// stores nothing. A pin that cannot be stored does not change the verdict.
+    async fn pin_verified_signer(&self, summary: &SignatureSummary, origin: &Origin<'_>) {
+        if origin.stored {
+            self.try_pin_verified_signer(summary, &origin.senders)
+                .await
+                .ok();
+        }
     }
 
     async fn try_pin_verified_signer(
