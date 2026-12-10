@@ -57,16 +57,9 @@ impl<C: Connector> Engine<C> {
         let user = self.user_snapshot();
         let preferences = user.preferences;
         let accounts = self.account_configs();
-        // An identity whose account is gone is no one's: it is not written back.
-        let identities = user
-            .identities
-            .into_iter()
-            .filter(|identity| {
-                accounts
-                    .iter()
-                    .any(|account| account.id == identity.account)
-            })
-            .collect();
+        // Identities of removed accounts went with `remove_account`; the others stay in the
+        // file, also those that are not used (hand-edited or of an account not configured).
+        let identities = user.identities;
         Config {
             accounts,
             dav: self

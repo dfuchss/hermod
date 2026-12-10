@@ -83,12 +83,10 @@ impl UserSettings {
 impl<C: Connector> Engine<C> {
     /// Takes the sender identities of the accounts (`[[identity]]` of the accounts file);
     /// entries of accounts the engine does not have, or with a name or address that is unfit
-    /// for a header (edited by hand), are dropped.
+    /// for a header (edited by hand), stay in the file (they are written back unchanged) but
+    /// are not used.
     #[must_use]
-    pub fn with_identities(self, mut identities: Vec<IdentityConfig>) -> Self {
-        identities.retain(|identity| {
-            self.account(&identity.account).is_ok() && check_header_fields(identity).is_ok()
-        });
+    pub fn with_identities(self, identities: Vec<IdentityConfig>) -> Self {
         self.user_settings().identities = identities;
         self
     }
@@ -325,7 +323,7 @@ impl<C: Connector> Engine<C> {
 fn account_identities(account: &AccountConfig, entries: &[IdentityConfig]) -> Vec<Identity> {
     let mut identities: Vec<Identity> = entries
         .iter()
-        .filter(|entry| entry.account == account.id)
+        .filter(|entry| entry.account == account.id && check_header_fields(entry).is_ok())
         .map(|entry| Identity {
             name: entry.name.clone(),
             email: entry.email.clone(),

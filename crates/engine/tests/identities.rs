@@ -191,7 +191,7 @@ async fn a_removed_account_takes_its_identities_along() {
 }
 
 #[tokio::test]
-async fn identities_of_unknown_accounts_are_dropped_when_read() {
+async fn identities_of_unknown_accounts_are_kept_in_the_file_but_not_used() {
     let directory = TempDir::new().expect("temp dir");
     let engine = Engine::open(
         directory.path(),
@@ -204,7 +204,34 @@ async fn identities_of_unknown_accounts_are_dropped_when_read() {
         account: AccountId::new("gone").expect("id"),
         ..identity("old@example.org", "Old", "Old", true)
     }]);
-    assert_eq!(engine.config().identities, []);
+    assert_eq!(engine.config().identities.len(), 1);
+    assert_eq!(
+        engine.identities(&account_id()).expect("identities")[0].email,
+        "me@example.org"
+    );
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_hand_edited_identity_with_a_control_character_is_kept_but_not_used() {
+    let directory = TempDir::new().expect("temp dir");
+    let engine = Engine::open(
+        directory.path(),
+        vec![account()],
+        FakeConnector(FakeServer::new(CONDSTORE_MOVE_UIDPLUS)),
+        EngineSettings::default(),
+    )
+    .expect("open engine")
+    .with_identities(vec![identity(
+        "sales@example.org",
+        "Sales\tTeam",
+        "S",
+        true,
+    )]);
+    assert_eq!(engine.config().identities.len(), 1);
+    let usable = engine.identities(&account_id()).expect("identities");
+    assert_eq!(usable.len(), 1);
+    assert_eq!(usable[0].email, "me@example.org");
     engine.shutdown().await;
 }
 
