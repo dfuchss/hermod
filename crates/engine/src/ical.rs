@@ -12,7 +12,11 @@
 //!   moved forward by the gap (RFC 5545, 3.3.5);
 //! - it leaves the instances of a series that starts in UTC floating; they are placed in UTC;
 //! - it ends an event with a start time but neither DTEND nor DURATION at midnight; it ends
-//!   where it starts.
+//!   where it starts;
+//! - it compares an UNTIL in UTC with the local times of a series in a zone, as if UNTIL were
+//!   local; UNTIL is turned into the local time first;
+//! - it drops a single event whose DTSTART or DTEND does not exist or exists twice in its zone;
+//!   such a time is given in UTC instead.
 //!
 //! The expansion is bounded: objects over [`MAX_OBJECT_BYTES`] or with more recurring events
 //! than [`MAX_RECURRING_EVENTS`] are not expanded, the recurrence rules of an object together
@@ -24,8 +28,8 @@ use calcard::common::timezone::Tz;
 use calcard::icalendar::dates::{CalendarEvent, TimeOrDelta};
 use calcard::icalendar::timezone::TzResolver;
 use calcard::icalendar::{
-    ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarEntry, ICalendarProperty,
-    ICalendarValue,
+    ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarEntry, ICalendarParameterName,
+    ICalendarProperty, ICalendarValue,
 };
 use chrono::{DateTime, LocalResult, NaiveDateTime, TimeDelta, TimeZone};
 use hermod_store::Occurrence;
@@ -88,11 +92,7 @@ pub(crate) fn read(text: &str, window: (i64, i64)) -> ReadObject {
             ..ReadObject::default()
         };
     }
-    for component in &mut calendar.components {
-        component
-            .entries
-            .retain(|entry| entry.name != ICalendarProperty::Sequence);
-    }
+    prepare(&mut calendar);
     let (occurrences, truncated) = expand(&calendar, window);
     ReadObject {
         uid,
@@ -100,6 +100,109 @@ pub(crate) fn read(text: &str, window: (i64, i64)) -> ReadObject {
         unreadable: false,
         truncated,
     }
+}
+
+/// Rewrites what `calcard` would expand wrongly (see the module documentation).
+fn prepare(calendar: &mut ICalendar) {
+    for component in &mut calendar.components {
+        component
+            .entries
+            .retain(|entry| entry.name != ICalendarProperty::Sequence);
+    }
+    let edits: Vec<(usize, usize, ICalendarValue)> = {
+        let zones = calendar.build_tz_resolver();
+        calendar
+            .components
+            .iter()
+            .enumerate()
+            .filter(|(_, component)| component.component_type == ICalendarComponentType::VEvent)
+            .flat_map(|(index, component)| {
+                edits_of(component, &zones)
+                    .into_iter()
+                    .map(move |(entry, value)| (index, entry, value))
+            })
+            .collect()
+    };
+    for (component, entry, value) in edits {
+        if let Some(entry) = calendar
+            .components
+            .get_mut(component)
+            .and_then(|component| component.entries.get_mut(entry))
+        {
+            entry
+                .params
+                .retain(|parameter| parameter.name != ICalendarParameterName::Tzid);
+            entry.values = vec![value];
+        }
+    }
+}
+
+/// The new values of an event's properties (by entry index): an UNTIL in UTC as the local time
+/// of DTSTART's zone (`calcard` compares it with the instances' local times), and a DTSTART or
+/// DTEND of a single event at a local time that does not exist or exists twice in its zone in
+/// UTC (`calcard` drops such an event).
+fn edits_of(
+    component: &ICalendarComponent,
+    zones: &TzResolver<&str>,
+) -> Vec<(usize, ICalendarValue)> {
+    let start_zone = component
+        .property(&ICalendarProperty::Dtstart)
+        .and_then(|entry| entry_zone(entry, zones));
+    let recurring = component.has_property(&ICalendarProperty::Rrule)
+        || component.has_property(&ICalendarProperty::Rdate);
+    component
+        .entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            let value = match (&entry.name, entry.values.first()?) {
+                (ICalendarProperty::Rrule, ICalendarValue::RecurrenceRule(rule)) => {
+                    let until = local_until(rule.until.as_ref()?, start_zone?)?;
+                    let mut rule = rule.clone();
+                    rule.until = Some(until);
+                    ICalendarValue::RecurrenceRule(rule)
+                }
+                (
+                    ICalendarProperty::Dtstart | ICalendarProperty::Dtend,
+                    ICalendarValue::PartialDateTime(time),
+                ) if !recurring => ICalendarValue::PartialDateTime(Box::new(unplaceable_in_utc(
+                    time,
+                    entry_zone(entry, zones)?,
+                )?)),
+                _ => return None,
+            };
+            Some((index, value))
+        })
+        .collect()
+}
+
+/// An UNTIL with a UTC offset as the local time in `zone`; None if it has no offset.
+fn local_until(until: &PartialDateTime, zone: Tz) -> Option<PartialDateTime> {
+    if !until.has_zone() {
+        return None;
+    }
+    let until = until.to_date_time()?;
+    let offset = TimeDelta::seconds(i64::from(until.offset?.local_minus_utc()));
+    let instant = (until.date_time - offset).and_utc();
+    let local = instant.with_timezone(&zone).naive_local();
+    Some(PartialDateTime::from_naive_timestamp(
+        local.and_utc().timestamp(),
+    ))
+}
+
+/// A local time that does not exist or exists twice in `zone` as its instant in UTC (see
+/// [`in_zone`]); None for any other time.
+fn unplaceable_in_utc(time: &PartialDateTime, zone: Tz) -> Option<PartialDateTime> {
+    if !time.has_time() || time.has_zone() {
+        return None;
+    }
+    let local = time.to_date_time()?.date_time;
+    if zone.from_local_datetime(&local).single().is_some() {
+        return None;
+    }
+    Some(PartialDateTime::from_utc_timestamp(
+        in_zone(zone, &local)?.timestamp(),
+    ))
 }
 
 /// The UID of the object's first event (or other component with one).
@@ -521,6 +624,66 @@ mod tests {
                 at("2026-03-10 09:00"),
                 at("2026-03-11 09:00"),
                 at("2026-03-12 15:00")
+            ]
+        );
+    }
+
+    #[test]
+    fn until_in_utc_ends_a_local_series_at_that_instant() {
+        // 09:00 CEST on 2 April is 07:00 UTC: UNTIL includes it.
+        let object = read(
+            &calendar(
+                "BEGIN:VEVENT\r\nUID:until\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART;TZID=Europe/Berlin:20260319T090000\r\nDURATION:PT1H\r\n\
+                 RRULE:FREQ=WEEKLY;UNTIL=20260402T070000Z\r\nEND:VEVENT\r\n",
+            ),
+            window(),
+        );
+        assert_eq!(
+            starts(&object),
+            vec![
+                utc("2026-03-19 08:00"),
+                utc("2026-03-26 08:00"),
+                utc("2026-04-02 07:00")
+            ]
+        );
+        // One second earlier ends before it.
+        let object = read(
+            &calendar(
+                "BEGIN:VEVENT\r\nUID:until\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART;TZID=Europe/Berlin:20260319T090000\r\nDURATION:PT1H\r\n\
+                 RRULE:FREQ=WEEKLY;UNTIL=20260402T065959Z\r\nEND:VEVENT\r\n",
+            ),
+            window(),
+        );
+        assert_eq!(object.occurrences.len(), 2);
+    }
+
+    #[test]
+    fn a_single_event_at_a_time_that_exists_twice_or_not_at_all_is_kept() {
+        // 02:30 exists twice in Berlin on 25 October 2026 (the earlier is 00:30 UTC) and not
+        // at all on 29 March 2026 (it is 03:30 CEST, 01:30 UTC).
+        let object = read(
+            &calendar(
+                "BEGIN:VEVENT\r\nUID:twice\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART;TZID=Europe/Berlin:20261025T023000\r\n\
+                 DTEND;TZID=Europe/Berlin:20261025T040000\r\nEND:VEVENT\r\n\
+                 BEGIN:VEVENT\r\nUID:never\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART;TZID=Europe/Berlin:20260329T023000\r\n\
+                 DURATION:PT30M\r\nEND:VEVENT\r\n",
+            ),
+            window(),
+        );
+        let spans: Vec<(i64, i64)> = object
+            .occurrences
+            .iter()
+            .map(|occurrence| (occurrence.start, occurrence.end))
+            .collect();
+        assert_eq!(
+            spans,
+            vec![
+                (utc("2026-03-29 01:30"), utc("2026-03-29 02:00")),
+                (utc("2026-10-25 00:30"), utc("2026-10-25 03:00"))
             ]
         );
     }
