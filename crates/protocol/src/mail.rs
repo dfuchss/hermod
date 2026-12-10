@@ -17,6 +17,9 @@ pub struct AccountSummary {
     pub host: String,
     /// The sender address; None if the account cannot send (no SMTP server or address).
     pub sender: Option<String>,
+    /// The sender's display name, if one is set (with `sender`, the From of its mail).
+    #[serde(default)]
+    pub sender_name: Option<String>,
     /// Mail comes by POP3 into mailboxes that live only on this machine.
     #[serde(default)]
     pub pop3: bool,
@@ -228,6 +231,10 @@ pub struct ComposeDraft {
     /// Encrypt to every recipient and the sender.
     #[serde(default)]
     pub encrypt: bool,
+    /// The saved draft ([`DraftSummary::draft`]) this continues: saving again updates it,
+    /// sending removes it.
+    #[serde(default)]
+    pub draft: Option<i64>,
 }
 
 /// What a compose window opens with.
@@ -286,6 +293,10 @@ pub struct ComposeRequest {
 pub struct DraftOrigin {
     pub message: i64,
     pub kind: ReplyKind,
+    /// The message is encrypted mail: the draft stays encrypted, and the compose window warns
+    /// before the answer is sent unencrypted.
+    #[serde(default)]
+    pub encrypted: bool,
 }
 
 /// What one mailbox sync changed in the offline store.

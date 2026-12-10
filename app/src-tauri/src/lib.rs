@@ -4,6 +4,7 @@
 mod attachments;
 mod badge;
 mod commands;
+mod compose;
 mod dav;
 #[cfg(feature = "demo")]
 mod demo;
@@ -89,7 +90,14 @@ pub fn run() {
             commands::password_requests,
             commands::provide_password,
             commands::demo_view,
-            commands::take_compose_requests,
+            compose::open_compose,
+            compose::compose_start,
+            compose::save_draft,
+            compose::send_compose,
+            compose::discard_draft,
+            compose::list_drafts,
+            compose::compose_title,
+            compose::close_compose,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|error| panic!("error while building Hermod: {error}"))
@@ -137,7 +145,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let notify_events = state.engine.subscribe();
     let badge_events = state.engine.subscribe();
     app.manage(state);
-    app.manage(mailto::Pending::default());
+    app.manage(compose::ComposeWindows::default());
     tauri::async_runtime::spawn(events::forward_engine_events(
         app.handle().clone(),
         engine_events,
@@ -176,33 +184,104 @@ fn shut_down_engine(app: &tauri::AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    /// Commands only a compose window calls; the main window is not granted them.
+    const COMPOSE_ONLY: &[&str] = &[
+        "close_compose",
+        "compose_start",
+        "compose_title",
+        "save_draft",
+        "send_compose",
+    ];
+
+    /// Every command a compose window calls; its capability grants these and nothing else.
+    const COMPOSE: &[&str] = &[
+        "autocrypt_advice",
+        "close_compose",
+        "compose_start",
+        "compose_title",
+        "demo_view",
+        "discard_draft",
+        "import_recipient_key",
+        "list_accounts",
+        "locate_recipient_key",
+        "pin_recipient_key",
+        "recipient_keys",
+        "save_draft",
+        "scheme_choice",
+        "send_compose",
+        "sender_crypto",
+        "suggest_recipients",
+    ];
+
+    fn names(text: &str, marker: &str, end: char) -> BTreeSet<String> {
+        text.lines()
+            .filter_map(|line| line.trim().strip_prefix(marker))
+            .map(|rest| rest.trim_end_matches([end, ',']).to_owned())
+            .filter(|name| name.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+            .collect()
+    }
+
+    /// The app commands a capability file grants, and its other permissions.
+    fn granted(capability: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+        let json: serde_json::Value = serde_json::from_str(capability).expect("capability JSON");
+        let permissions = json["permissions"].as_array().expect("permissions");
+        let mut commands = BTreeSet::new();
+        let mut others = BTreeSet::new();
+        for permission in permissions {
+            let permission = permission.as_str().expect("plain permission");
+            match permission.strip_prefix("allow-") {
+                Some(command) => commands.insert(command.replace('-', "_")),
+                None => others.insert(permission.to_owned()),
+            };
+        }
+        (commands, others)
+    }
+
+    fn set(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
     /// `build.rs` declares the commands for the capabilities; a handler missing there could
-    /// not be granted (and one only there would be dead). Both lists must match.
+    /// not be granted (and one only there would be dead). Both lists must match, and every
+    /// command is granted to a window.
     #[test]
     fn command_manifest_matches_the_handler() {
-        let names = |text: &str, marker: &str, end: char| -> Vec<String> {
-            let mut names: Vec<String> = text
-                .lines()
-                .filter_map(|line| line.trim().strip_prefix(marker))
-                .map(|rest| rest.trim_end_matches([end, ',']).to_owned())
-                .collect();
-            names.sort();
-            names
-        };
-        let identifiers = |names: Vec<String>| -> Vec<String> {
-            names
-                .into_iter()
-                .filter(|name| name.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
-                .collect()
-        };
-        let handler = identifiers(names(include_str!("lib.rs"), "commands::", ','));
-        let manifest = identifiers(names(include_str!("../build.rs"), "\"", '"'));
+        let source = include_str!("lib.rs");
+        let mut handler = names(source, "commands::", ',');
+        handler.extend(names(source, "compose::", ','));
+        let manifest = names(include_str!("../build.rs"), "\"", '"');
         assert!(handler.len() > 10);
         assert_eq!(handler, manifest);
-        let capability = include_str!("../capabilities/main.json");
+        let (main, _) = granted(include_str!("../capabilities/main.json"));
+        let (compose, _) = granted(include_str!("../capabilities/compose.json"));
         for command in &handler {
-            let permission = format!("\"allow-{}\"", command.replace('_', "-"));
-            assert!(capability.contains(&permission), "{permission} not granted");
+            assert!(
+                main.contains(command) || compose.contains(command),
+                "{command} granted to no window"
+            );
         }
+        assert!(main.is_subset(&handler) && compose.is_subset(&handler));
+        let compose_only = set(COMPOSE_ONLY);
+        assert!(main.is_disjoint(&compose_only), "main window may compose");
+    }
+
+    /// A compose window gets exactly the commands it calls (no reading mail, no mailbox
+    /// changes) and may only listen to events.
+    #[test]
+    fn the_compose_capability_grants_only_what_compose_needs() {
+        let capability = include_str!("../capabilities/compose.json");
+        let (commands, others) = granted(capability);
+        assert_eq!(commands, set(COMPOSE));
+        assert_eq!(
+            others,
+            set(&["core:event:allow-listen", "core:event:allow-unlisten"])
+        );
+        let json: serde_json::Value = serde_json::from_str(capability).expect("JSON");
+        assert_eq!(json["windows"], serde_json::json!(["compose-*"]));
+        let main: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/main.json")).expect("JSON");
+        assert_eq!(main["windows"], serde_json::json!(["main"]));
     }
 }

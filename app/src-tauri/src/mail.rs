@@ -213,7 +213,6 @@ pub(crate) async fn reply_draft<C: Connector>(
         .message(message)
         .await
         .map_err(|error| error.to_string())?;
-    let original = DraftOrigin { message: id, kind };
     let defaults = engine
         .default_protection(&account_id(&shown.account)?)
         .map_err(|error| error.to_string())?;
@@ -221,6 +220,11 @@ pub(crate) async fn reply_draft<C: Connector>(
         shown.security.encryption,
         EncryptionSummary::Decrypted | EncryptionSummary::Locked { .. }
     );
+    let original = DraftOrigin {
+        message: id,
+        kind,
+        encrypted: was_encrypted,
+    };
     let draft = engine
         .reply_draft(message, mime_reply_kind(kind))
         .await
@@ -251,6 +255,7 @@ pub(crate) async fn reply_draft<C: Connector>(
         scheme: shown.security.encryption_scheme.unwrap_or(defaults.scheme),
         sign: defaults.sign,
         encrypt: defaults.encrypt || was_encrypted,
+        draft: None,
     })
 }
 
@@ -332,11 +337,13 @@ pub(crate) fn compose_draft_of(failed: FailedDraft, replaces_failed: Option<i64>
                 hermod_mime::ReplyKind::ReplyAll => ReplyKind::ReplyAll,
                 hermod_mime::ReplyKind::Forward => ReplyKind::Forward,
             },
+            encrypted: false,
         }),
         replaces_failed,
         scheme: options.protection.scheme,
         sign: options.protection.sign,
         encrypt: options.protection.encrypt,
+        draft: options.draft,
     }
 }
 
@@ -355,18 +362,7 @@ pub(crate) async fn send<C: Connector>(
     compose: ComposeDraft,
 ) -> CommandResult<i64> {
     let account = account_id(&compose.account)?;
-    let original = compose
-        .original
-        .map(|origin| (MessageId(origin.message), mime_reply_kind(origin.kind)));
-    let options = SendOptions {
-        original,
-        protection: Protection {
-            scheme: compose.scheme,
-            sign: compose.sign,
-            encrypt: compose.encrypt,
-        },
-        draft: None,
-    };
+    let options = send_options(&compose);
     let sent = match compose.replaces_failed {
         Some(failed) => {
             engine
@@ -379,7 +375,22 @@ pub(crate) async fn send<C: Connector>(
         .map_err(|error| error.to_string())
 }
 
-fn draft_of(compose: ComposeDraft) -> Draft {
+/// How the compose window's draft is sent; its saved draft goes once it is.
+pub(crate) fn send_options(compose: &ComposeDraft) -> SendOptions {
+    SendOptions {
+        original: compose
+            .original
+            .map(|origin| (MessageId(origin.message), mime_reply_kind(origin.kind))),
+        protection: Protection {
+            scheme: compose.scheme,
+            sign: compose.sign,
+            encrypt: compose.encrypt,
+        },
+        draft: compose.draft,
+    }
+}
+
+pub(crate) fn draft_of(compose: ComposeDraft) -> Draft {
     Draft {
         from: None,
         to: parse_mailboxes(&compose.to),

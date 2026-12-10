@@ -1,0 +1,28 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "compose",
+  "description": "Compose windows: only what writing and sending a message needs (the draft, the sending accounts, recipient suggestions and keys). They cannot read mail or change mailboxes. Plugins get no permission.",
+  "windows": [
+    "compose-*"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-list-accounts",
+    "allow-compose-start",
+    "allow-save-draft",
+    "allow-send-compose",
+    "allow-discard-draft",
+    "allow-compose-title",
+    "allow-close-compose",
+    "allow-suggest-recipients",
+    "allow-sender-crypto",
+    "allow-recipient-keys",
+    "allow-autocrypt-advice",
+    "allow-scheme-choice",
+    "allow-pin-recipient-key",
+    "allow-locate-recipient-key",
+    "allow-import-recipient-key",
+    "allow-demo-view"
+  ]
+}

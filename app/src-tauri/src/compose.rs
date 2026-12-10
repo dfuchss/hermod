@@ -1,0 +1,433 @@
+//! Compose windows: every message is written in a window of its own, so mail can be read
+//! (and several messages written) at the same time.
+//!
+//! A compose window runs the same UI as the main window, under its own capability
+//! (`capabilities/compose.json`) that grants only the commands below, the recipient and key
+//! commands and sending: it can neither read mail nor change mailboxes. It gets the main
+//! window's navigation guard; the CSP is the app's (applied to every page it serves).
+//!
+//! Windows share no UI memory: what a window opens with is kept here until the window is gone
+//! (a reload starts it again), the draft itself lives in the engine, and the main window hears
+//! of saved and discarded drafts through `drafts-changed`.
+
+#![expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects windows and `State` and deserializes arguments by value"
+)]
+
+use crate::mail::{CommandResult, account_id};
+use crate::state::AppState;
+use hermod_engine::{MessageId, Protection, SavedDraft, SendOptions};
+use hermod_mime::format_mailboxes;
+use hermod_protocol::{
+    ComposeDraft, ComposeOpen, DraftAttachment, DraftOrigin, DraftSaved, DraftSummary, ReplyKind,
+    event,
+};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, PoisonError};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WindowEvent};
+
+/// Labels of compose windows start with this; `capabilities/compose.json` matches it.
+const LABEL_PREFIX: &str = "compose-";
+
+/// The open compose windows and what each one opened with.
+#[derive(Default)]
+pub(crate) struct ComposeWindows(Mutex<Registry>);
+
+#[derive(Debug, Default)]
+struct Registry {
+    next: u64,
+    /// What each window opens with; a saved window's draft is [`ComposeOpen::Saved`].
+    opening: HashMap<String, ComposeOpen>,
+    /// Windows whose page was asked to save and close.
+    closing: HashSet<String>,
+}
+
+/// Where a draft is to be written.
+#[derive(Debug, PartialEq, Eq)]
+enum Placement {
+    /// In a new window with this label.
+    New(String),
+    /// The draft is open in this window already.
+    Open(String),
+}
+
+impl Registry {
+    fn place(&mut self, open: ComposeOpen) -> Placement {
+        if let ComposeOpen::Saved(id) = open
+            && let Some(label) = self.window_of(id)
+        {
+            return Placement::Open(label);
+        }
+        self.next += 1;
+        let label = format!("{LABEL_PREFIX}{}", self.next);
+        self.opening.insert(label.clone(), open);
+        Placement::New(label)
+    }
+
+    /// The window that writes saved draft `draft` (also one that opened with its fields).
+    fn window_of(&self, draft: i64) -> Option<String> {
+        self.opening
+            .iter()
+            .find(|(_, open)| match open {
+                ComposeOpen::Saved(id) => *id == draft,
+                ComposeOpen::New(fields) => fields.draft == Some(draft),
+                ComposeOpen::OnServer(_) => false,
+            })
+            .map(|(label, _)| label.clone())
+    }
+
+    /// The window's draft was saved as `draft`: it opens with it from now on.
+    fn saved(&mut self, label: &str, draft: i64) {
+        if let Some(open) = self.opening.get_mut(label) {
+            *open = ComposeOpen::Saved(draft);
+        }
+    }
+
+    /// Whether a close of the window goes to its page first (to save the draft). Asked again,
+    /// the window closes: a page that hangs cannot keep it open.
+    fn close_via_page(&mut self, label: &str) -> bool {
+        self.closing.insert(label.to_owned())
+    }
+
+    fn remove(&mut self, label: &str) {
+        self.opening.remove(label);
+        self.closing.remove(label);
+    }
+}
+
+impl ComposeWindows {
+    fn with<T>(&self, action: impl FnOnce(&mut Registry) -> T) -> T {
+        action(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// Opens a compose window for `open`, or brings forward the one that has the draft already.
+pub(crate) fn open(app: &AppHandle, open: ComposeOpen) -> CommandResult<()> {
+    let windows = app.state::<ComposeWindows>();
+    match windows.with(|registry| registry.place(open)) {
+        Placement::Open(label) => {
+            if let Some(window) = app.get_webview_window(&label) {
+                // Not worth an error: the draft is open, only not in front.
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+            Ok(())
+        }
+        Placement::New(label) => build(app, &label).map_err(|error| {
+            windows.with(|registry| registry.remove(&label));
+            format!("the compose window did not open: {error}")
+        }),
+    }
+}
+
+fn build(app: &AppHandle, label: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let url = WebviewUrl::App("index.html".into());
+    let builder = tauri::WebviewWindowBuilder::new(app, label, url)
+        .title("New message")
+        .inner_size(780.0, 720.0)
+        .min_inner_size(560.0, 460.0);
+    let window = crate::window::guarded(app, builder)?.build()?;
+    let handle = app.clone();
+    let label = label.to_owned();
+    window.on_window_event(move |window_event| match window_event {
+        WindowEvent::CloseRequested { api, .. } => {
+            let windows = handle.state::<ComposeWindows>();
+            if windows.with(|registry| registry.close_via_page(&label)) {
+                api.prevent_close();
+                let _ = handle.emit_to(label.as_str(), event::COMPOSE_CLOSE, ());
+            }
+        }
+        WindowEvent::Destroyed => {
+            handle
+                .state::<ComposeWindows>()
+                .with(|registry| registry.remove(&label));
+        }
+        _ => {}
+    });
+    Ok(())
+}
+
+/// Opens a compose window: a new message, a saved draft or one from the server.
+#[tauri::command]
+pub(crate) async fn open_compose(app: AppHandle, open: ComposeOpen) -> CommandResult<()> {
+    self::open(&app, open)
+}
+
+/// What the calling compose window opens with: the fields of a new message, or a saved draft
+/// (decrypted; gpg may ask for the passphrase). A draft from the server is taken over first.
+#[tauri::command]
+pub(crate) async fn compose_start(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    windows: State<'_, ComposeWindows>,
+) -> CommandResult<ComposeDraft> {
+    let label = window.label().to_owned();
+    let opening = windows.with(|registry| registry.opening.get(&label).cloned());
+    let id = match opening.ok_or("this window has nothing to compose")? {
+        ComposeOpen::New(draft) => return Ok(*draft),
+        ComposeOpen::Saved(id) => id,
+        ComposeOpen::OnServer(message) => {
+            let id = state
+                .engine
+                .adopt_draft(MessageId(message))
+                .await
+                .map_err(|error| error.to_string())?;
+            windows.with(|registry| registry.saved(&label, id));
+            let _ = window.emit(event::DRAFTS_CHANGED, ());
+            id
+        }
+    };
+    let saved = state
+        .engine
+        .draft(id)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(compose_draft(saved))
+}
+
+/// Saves the calling window's draft (sealed if it will be encrypted); the server's Drafts
+/// mailbox follows.
+#[tauri::command]
+pub(crate) async fn save_draft(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    windows: State<'_, ComposeWindows>,
+    draft: ComposeDraft,
+) -> CommandResult<DraftSaved> {
+    let account = account_id(&draft.account)?;
+    let id = draft.draft;
+    let options = crate::mail::send_options(&draft);
+    let saved = state
+        .engine
+        .save_draft(&account, id, crate::mail::draft_of(draft), options)
+        .await
+        .map_err(|error| error.to_string())?;
+    windows.with(|registry| registry.saved(window.label(), saved));
+    let _ = window.emit(event::DRAFTS_CHANGED, ());
+    Ok(DraftSaved {
+        draft: saved,
+        saved_at: unix_now(),
+    })
+}
+
+/// Sends the calling window's message (its saved draft goes once it is sent); the main
+/// window hears of it, to offer undo. Returns the action for `undo_send`.
+#[tauri::command]
+pub(crate) async fn send_compose(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    draft: ComposeDraft,
+) -> CommandResult<i64> {
+    let action = crate::mail::send(&state.engine, draft).await?;
+    let _ = app.emit_to("main", event::MAIL_QUEUED, action);
+    let _ = app.emit(event::DRAFTS_CHANGED, ());
+    Ok(action)
+}
+
+/// Deletes a saved draft here and on the server.
+#[tauri::command]
+pub(crate) async fn discard_draft(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+) -> CommandResult<()> {
+    state
+        .engine
+        .discard_draft(id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let _ = app.emit(event::DRAFTS_CHANGED, ());
+    Ok(())
+}
+
+/// The Drafts mailbox of the account (nothing decrypted).
+#[tauri::command]
+pub(crate) async fn list_drafts(
+    state: State<'_, AppState>,
+    account: String,
+) -> CommandResult<Vec<DraftSummary>> {
+    state
+        .engine
+        .drafts(&account_id(&account)?)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Shows the subject as the title of the calling window.
+#[tauri::command]
+pub(crate) fn compose_title(window: WebviewWindow, title: String) -> CommandResult<()> {
+    let title = title.trim();
+    let title = if title.is_empty() {
+        "New message"
+    } else {
+        title
+    };
+    window.set_title(title).map_err(|error| error.to_string())
+}
+
+/// Closes the calling window once its page saved or sent the draft; `close` false: the page
+/// keeps it open (the draft could not be saved), and the next close goes to the page again.
+#[tauri::command]
+pub(crate) fn close_compose(
+    window: WebviewWindow,
+    windows: State<'_, ComposeWindows>,
+    close: bool,
+) -> CommandResult<()> {
+    if close {
+        window.destroy().map_err(|error| error.to_string())
+    } else {
+        windows.with(|registry| registry.closing.remove(window.label()));
+        Ok(())
+    }
+}
+
+/// Now, Unix seconds.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// The compose fields of a saved draft.
+fn compose_draft(saved: SavedDraft) -> ComposeDraft {
+    let SavedDraft {
+        id,
+        account,
+        draft,
+        options,
+        original_encrypted,
+        ..
+    } = saved;
+    let SendOptions {
+        original,
+        protection:
+            Protection {
+                scheme,
+                sign,
+                encrypt,
+            },
+        ..
+    } = options;
+    ComposeDraft {
+        account: account.to_string(),
+        to: format_mailboxes(&draft.to),
+        cc: format_mailboxes(&draft.cc),
+        bcc: format_mailboxes(&draft.bcc),
+        subject: draft.subject,
+        body_markdown: draft.body_markdown,
+        html_alternative: draft.html_alternative,
+        in_reply_to: draft.in_reply_to,
+        references: draft.references,
+        attachments: draft
+            .attachments
+            .into_iter()
+            .map(|attachment| DraftAttachment {
+                filename: attachment.filename,
+                mime_type: attachment.mime_type,
+                data: attachment.data,
+            })
+            .collect(),
+        original: original.map(|(message, kind)| DraftOrigin {
+            message: message.0,
+            kind: match kind {
+                hermod_mime::ReplyKind::Reply => ReplyKind::Reply,
+                hermod_mime::ReplyKind::ReplyAll => ReplyKind::ReplyAll,
+                hermod_mime::ReplyKind::Forward => ReplyKind::Forward,
+            },
+            encrypted: original_encrypted,
+        }),
+        replaces_failed: None,
+        scheme,
+        sign,
+        encrypt,
+        draft: Some(id),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn new_message() -> ComposeOpen {
+        ComposeOpen::New(Box::default())
+    }
+
+    #[test]
+    fn every_message_gets_a_window_of_its_own() {
+        let mut registry = Registry::default();
+        let first = registry.place(new_message());
+        let second = registry.place(new_message());
+        assert_eq!(first, Placement::New("compose-1".to_owned()));
+        assert_eq!(second, Placement::New("compose-2".to_owned()));
+        assert_eq!(registry.opening.get("compose-2"), Some(&new_message()));
+    }
+
+    /// A saved draft is written in one window: opening it again brings that one forward,
+    /// also once a new message there was saved.
+    #[test]
+    fn a_draft_opens_in_one_window_only() {
+        let mut registry = Registry::default();
+        assert_eq!(
+            registry.place(ComposeOpen::Saved(7)),
+            Placement::New("compose-1".to_owned())
+        );
+        assert_eq!(
+            registry.place(ComposeOpen::Saved(7)),
+            Placement::Open("compose-1".to_owned())
+        );
+
+        let Placement::New(label) = registry.place(new_message()) else {
+            panic!("a new message opens a window");
+        };
+        registry.saved(&label, 9);
+        assert_eq!(
+            registry.place(ComposeOpen::Saved(9)),
+            Placement::Open(label)
+        );
+
+        // Mail taken back from the outbox goes on with its saved draft.
+        let undone = ComposeOpen::New(Box::new(ComposeDraft {
+            draft: Some(11),
+            ..ComposeDraft::default()
+        }));
+        let Placement::New(label) = registry.place(undone) else {
+            panic!("a new window");
+        };
+        assert_eq!(
+            registry.place(ComposeOpen::Saved(11)),
+            Placement::Open(label)
+        );
+
+        registry.remove("compose-1");
+        assert_eq!(
+            registry.place(ComposeOpen::Saved(7)),
+            Placement::New("compose-4".to_owned())
+        );
+    }
+
+    /// The first close asks the page to save; a second one closes even if the page hangs.
+    #[test]
+    fn closing_goes_through_the_page_once() {
+        let mut registry = Registry::default();
+        assert!(registry.close_via_page("compose-1"));
+        assert!(!registry.close_via_page("compose-1"));
+        // Mail taken back from the outbox goes on with its saved draft.
+        let undone = ComposeOpen::New(Box::new(ComposeDraft {
+            draft: Some(11),
+            ..ComposeDraft::default()
+        }));
+        let Placement::New(label) = registry.place(undone) else {
+            panic!("a new window");
+        };
+        assert_eq!(
+            registry.place(ComposeOpen::Saved(11)),
+            Placement::Open(label)
+        );
+
+        registry.remove("compose-1");
+        assert!(registry.close_via_page("compose-1"));
+    }
+}

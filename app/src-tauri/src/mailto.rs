@@ -1,5 +1,5 @@
-//! `mailto:` links (RFC 6068): parsed into a [`ComposeRequest`] that the UI turns into a
-//! prefilled compose window.
+//! `mailto:` links (RFC 6068): parsed into a [`ComposeRequest`] and opened in a prefilled
+//! compose window of its own, from the first account that can send.
 //!
 //! A link comes from outside and is not trusted. Only `to`, `cc`, `bcc`, `subject`, `body` and
 //! `in-reply-to` are read; `attach` and `attachment` (which could pull in a local file), `from`
@@ -8,33 +8,15 @@
 //! plain address (the rule of the recipient suggestions) is dropped, so it cannot add hidden
 //! recipients. The compose window shows every field, and nothing is sent without the user.
 
+use crate::state::AppState;
 use hermod_engine::address_book::is_single_address;
-use hermod_protocol::{ComposeRequest, event};
+use hermod_protocol::{AccountSummary, ComposeDraft, ComposeOpen, ComposeRequest};
 use percent_encoding::percent_decode_str;
-use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use url::Url;
 
 /// Links longer than this are ignored.
 const MAX_LINK_LENGTH: usize = 64 * 1024;
-
-/// Requests the UI has not fetched yet: a link can arrive before the UI listens.
-#[derive(Default)]
-pub(crate) struct Pending(Mutex<Vec<ComposeRequest>>);
-
-impl Pending {
-    fn add(&self, requests: Vec<ComposeRequest>) {
-        if let Ok(mut queue) = self.0.lock() {
-            queue.extend(requests);
-        }
-    }
-
-    pub(crate) fn take(&self) -> Vec<ComposeRequest> {
-        self.0
-            .lock()
-            .map_or_else(|_| Vec::new(), |mut queue| std::mem::take(&mut *queue))
-    }
-}
 
 /// Reads a `mailto:` link; None for any other URL.
 pub(crate) fn parse(link: &str) -> Option<ComposeRequest> {
@@ -128,19 +110,33 @@ fn body_text(value: &str) -> String {
         .collect()
 }
 
-/// Opens compose windows for the `mailto:` links among `urls` and brings the window forward.
+/// Opens a compose window for each `mailto:` link among `urls`.
 pub(crate) fn open(app: &AppHandle, urls: impl IntoIterator<Item = impl AsRef<str>>) {
-    let requests: Vec<ComposeRequest> = urls
-        .into_iter()
-        .filter_map(|url| parse(url.as_ref()))
-        .collect();
-    if requests.is_empty() {
-        return;
+    let accounts = app.state::<AppState>().engine.accounts();
+    for request in urls.into_iter().filter_map(|url| parse(url.as_ref())) {
+        let draft = compose_draft(&accounts, request);
+        // A window that does not open is not worth more: the link is still in the browser.
+        let _ = crate::compose::open(app, ComposeOpen::New(Box::new(draft)));
     }
-    app.state::<Pending>().add(requests);
-    crate::window::focus_main(app);
-    // Only a wake-up: the requests are fetched, so none is lost or shown twice.
-    let _ = app.emit(event::COMPOSE_REQUEST, ());
+}
+
+/// The compose fields of `request`, from the first account that can send (none: the compose
+/// window says so).
+fn compose_draft(accounts: &[AccountSummary], request: ComposeRequest) -> ComposeDraft {
+    let account = accounts
+        .iter()
+        .find(|account| account.sender.is_some())
+        .map_or_else(String::new, |account| account.id.clone());
+    ComposeDraft {
+        account,
+        to: request.to,
+        cc: request.cc,
+        bcc: request.bcc,
+        subject: request.subject,
+        body_markdown: request.body,
+        in_reply_to: request.in_reply_to,
+        ..ComposeDraft::default()
+    }
 }
 
 #[cfg(test)]
@@ -149,6 +145,43 @@ mod tests {
 
     fn request(link: &str) -> ComposeRequest {
         parse(link).expect("a mailto link")
+    }
+
+    fn account(id: &str, sender: Option<&str>) -> AccountSummary {
+        AccountSummary {
+            id: id.to_owned(),
+            username: id.to_owned(),
+            host: "imap.example.org".to_owned(),
+            sender: sender.map(str::to_owned),
+            sender_name: None,
+            pop3: false,
+        }
+    }
+
+    /// A link opens compose with its fields, from the first account that can send.
+    #[test]
+    fn a_link_opens_compose_from_the_first_sending_account() {
+        let accounts = [
+            account("news", None),
+            account("work", Some("me@example.org")),
+            account("home", Some("me@example.net")),
+        ];
+        let link = "mailto:ann@example.org?cc=bob@example.org&subject=Hi&body=Line%0Atwo\
+                    &in-reply-to=%3Cq@example.org%3E";
+        let draft = compose_draft(&accounts, request(link));
+        assert_eq!(
+            draft,
+            ComposeDraft {
+                account: "work".to_owned(),
+                to: "ann@example.org".to_owned(),
+                cc: "bob@example.org".to_owned(),
+                subject: "Hi".to_owned(),
+                body_markdown: "Line\ntwo".to_owned(),
+                in_reply_to: Some("q@example.org".to_owned()),
+                ..ComposeDraft::default()
+            }
+        );
+        assert_eq!(compose_draft(&accounts[..1], request(link)).account, "");
     }
 
     #[test]

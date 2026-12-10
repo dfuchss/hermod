@@ -1,32 +1,47 @@
-//! Bringing the main window forward.
+//! The app's windows: the main window, and the navigation guard every window gets.
 
 use tauri::webview::NewWindowResponse;
-use tauri::{AppHandle, Manager, Url, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Runtime, Url, WebviewWindowBuilder};
 
 /// Creates the main window from the configuration (`create: false` there) with the navigation
-/// guard: it may only show the app's own pages, and never opens another window.
+/// guard.
 pub(crate) fn create_main(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let config = app
-        .config()
+    let config = main_config(app)?;
+    guarded(app, WebviewWindowBuilder::from_config(app, config)?)?.build()?;
+    Ok(())
+}
+
+fn main_config<R: Runtime>(
+    app: &impl Manager<R>,
+) -> Result<&tauri::utils::config::WindowConfig, Box<dyn std::error::Error>> {
+    app.config()
         .app
         .windows
         .iter()
         .find(|window| window.label == "main")
-        .ok_or("tauri.conf.json has no main window")?;
-    let mut origins = vec![app_origin(config.use_https_scheme)?];
+        .ok_or_else(|| "tauri.conf.json has no main window".into())
+}
+
+/// `builder` with the navigation guard: the window may only show the app's own pages (served
+/// like the main window's), and never opens another window.
+pub(crate) fn guarded<'a, R: Runtime, M: Manager<R>>(
+    app: &impl Manager<R>,
+    builder: WebviewWindowBuilder<'a, R, M>,
+) -> Result<WebviewWindowBuilder<'a, R, M>, Box<dyn std::error::Error>> {
+    let use_https_scheme = main_config(app)?.use_https_scheme;
+    let mut origins = vec![app_origin(use_https_scheme)?];
     // Only a build that loads the dev server (no `custom-protocol`) may show it; a bundled
     // debug build must not.
     if tauri::is_dev() {
         origins.extend(app.config().build.dev_url.clone());
     }
-    WebviewWindowBuilder::from_config(app, config)?
+    Ok(builder
+        .use_https_scheme(use_https_scheme)
         .on_navigation(move |url| {
             // A clicked mail link is caught here and confirmed; the navigation never happens.
             !crate::links::intercept(url) && navigation_allowed(url, &origins)
         })
-        .on_new_window(|_, _| NewWindowResponse::Deny)
-        .build()?;
-    Ok(())
+        .on_new_window(|_, _| NewWindowResponse::Deny))
 }
 
 /// The origin the webview serves the bundled app from: `tauri://localhost`, on Windows and
@@ -45,7 +60,7 @@ fn app_origin(use_https_scheme: bool) -> Result<Url, url::ParseError> {
     Url::parse(origin)
 }
 
-/// Whether the main window may navigate to `url`: one of `origins` (scheme, host and port all
+/// Whether a window may navigate to `url`: one of `origins` (scheme, host and port all
 /// equal) or the empty documents the mail iframe (`srcdoc`) is made of. Everything else is
 /// denied.
 fn navigation_allowed(url: &Url, origins: &[Url]) -> bool {

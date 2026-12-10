@@ -39,12 +39,18 @@ pub use reader::{HtmlPreference, HtmlScope};
 pub mod event {
     /// The backend finished starting up.
     pub const APP_READY: &str = "app-ready";
-    /// A `mailto:` link was opened: the UI fetches the queued requests (`take_compose_requests`).
-    pub const COMPOSE_REQUEST: &str = "compose-request";
+    /// To one compose window: the user closes it; the page saves the draft, then closes it
+    /// (`close_compose`).
+    pub const COMPOSE_CLOSE: &str = "compose-close";
+    /// A draft was saved, discarded or taken over: the Drafts list loads again.
+    pub const DRAFTS_CHANGED: &str = "drafts-changed";
     /// An [`EngineEvent`](crate::EngineEvent) of the sync engine.
     pub const ENGINE: &str = "engine";
     /// An account needs its password (payload: the account id): the keyring has none.
     pub const PASSWORD_NEEDED: &str = "password-needed";
+    /// A compose window queued a message (payload: its action, for `undo_send`): the main
+    /// window offers to undo it.
+    pub const MAIL_QUEUED: &str = "mail-queued";
     /// Engine events were dropped (the UI fell behind): the UI reloads what it shows.
     pub const RESYNC: &str = "resync";
 }

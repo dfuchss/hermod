@@ -18,6 +18,11 @@ pub(crate) fn account_summary(account: &AccountConfig) -> AccountSummary {
             .as_ref()
             .filter(|_| account.smtp.is_some())
             .map(|sender| sender.email.clone()),
+        sender_name: account
+            .sender
+            .as_ref()
+            .and_then(|sender| sender.name.clone())
+            .filter(|name| !name.trim().is_empty()),
         pop3: account.pop3().is_some(),
     }
 }

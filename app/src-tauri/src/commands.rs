@@ -542,14 +542,6 @@ pub(crate) async fn search(
     mail::search(&state.engine, &query, Page { offset, limit }).await
 }
 
-/// The `mailto:` links opened since the last call, as requests for prefilled compose windows.
-#[tauri::command]
-pub(crate) fn take_compose_requests(
-    pending: State<'_, crate::mailto::Pending>,
-) -> Vec<hermod_protocol::ComposeRequest> {
-    pending.take()
-}
-
 /// Syncs every account in the background; progress and errors arrive as engine events.
 #[tauri::command]
 pub(crate) fn sync_now(app: AppHandle) {

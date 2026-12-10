@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The main window: the app's own commands and listening to backend events. Plugins are used from Rust only and get no permission. A compose window gets its own file here.",
+  "description": "The main window: the app's own commands and listening to backend events. Plugins are used from Rust only and get no permission. Compose windows have their own file (compose.json).",
   "windows": [
     "main"
   ],
@@ -59,7 +59,9 @@
     "allow-password-requests",
     "allow-provide-password",
     "allow-demo-view",
-    "allow-take-compose-requests",
+    "allow-open-compose",
+    "allow-discard-draft",
+    "allow-list-drafts",
     "allow-update-account",
     "allow-remove-account",
     "allow-update-dav-account"
