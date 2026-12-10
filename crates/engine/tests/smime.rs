@@ -820,7 +820,10 @@ async fn an_smime_draft_is_sealed_to_the_own_certificate() {
     assert_eq!(
         opened.draft,
         Draft {
-            from: None,
+            from: Some(Mailbox {
+                name: Some("Owner".to_owned()),
+                email: "owner@example.invalid".to_owned(),
+            }),
             ..sealed
         }
     );
