@@ -323,7 +323,7 @@ async fn send_queued_mail<C: Connector>(context: &ActorContext<C>) -> Result<(),
         };
         let id = entry.id;
         let result = match raw {
-            Ok(raw) => send(context, entry, raw).await,
+            Ok(raw) => submit(context, entry, raw).await,
             Err(error) => Err(Error::Store(error)),
         };
         match result {
@@ -342,8 +342,8 @@ async fn send_queued_mail<C: Connector>(context: &ActorContext<C>) -> Result<(),
                     .await?;
                 return Err(error);
             }
-            Err(error) => park(context, id, &error).await?,
-            Ok(()) => {}
+            Err(error) => park(context, id, &error.to_string()).await?,
+            Ok(submitted) => record_sent(context, submitted).await?,
         }
     }
 }
@@ -352,14 +352,20 @@ fn is_damaged(error: &Error) -> bool {
     matches!(error, Error::Store(hermod_store::Error::MissingBlob(_)))
 }
 
-/// Submits one message, then makes it "sent" (or, for a copy not kept in Sent, removes it),
-/// marks its original and removes its draft, in one durable transaction. Only the actor's own task sends, one
-/// mail at a time.
-async fn send<C: Connector>(
+/// Mail the SMTP server took, still "sending": what [`record_sent`] does next.
+struct Submitted {
+    id: i64,
+    skip_sent_copy: bool,
+    original: Option<OriginalMark>,
+    draft: Option<i64>,
+}
+
+/// Submits one message by SMTP. Only the actor's own task sends, one mail at a time.
+async fn submit<C: Connector>(
     context: &ActorContext<C>,
     entry: OutgoingEntry,
     raw: Vec<u8>,
-) -> Result<(), Error> {
+) -> Result<Submitted, Error> {
     let envelope: OutboxEnvelope = serde_json::from_str(&entry.envelope)?;
     let mail = OutgoingMail {
         envelope_from: envelope.envelope_from,
@@ -368,12 +374,33 @@ async fn send<C: Connector>(
         skip_sent_copy: envelope.skip_sent_copy,
     };
     context.connector.send_mail(&context.account, &mail).await?;
-    let (id, original, draft) = (entry.id, envelope.original, envelope.draft);
-    context
+    Ok(Submitted {
+        id: entry.id,
+        skip_sent_copy: mail.skip_sent_copy,
+        original: envelope.original,
+        draft: envelope.draft,
+    })
+}
+
+/// Makes mail the server took "sent" (or, for a copy not kept in Sent, removes it), marks its
+/// original and removes its draft, in one durable transaction. If that fails, the mail went
+/// out all the same: it is parked like mail a crash left "sending" (or, should parking fail
+/// too, stays "sending" for the next run to park), never queued again.
+async fn record_sent<C: Connector>(
+    context: &ActorContext<C>,
+    submitted: Submitted,
+) -> Result<(), Error> {
+    let Submitted {
+        id,
+        skip_sent_copy,
+        original,
+        draft,
+    } = submitted;
+    let recorded = context
         .store
         .try_run(move |store| {
             store.durably(|store| {
-                if mail.skip_sent_copy {
+                if skip_sent_copy {
                     store.remove_outgoing(id, OutboxState::Sending)?;
                 } else {
                     store.set_outgoing_state(id, OutboxState::Sending, OutboxState::Sent, None)?;
@@ -386,7 +413,11 @@ async fn send<C: Connector>(
                 original.map_or(Ok(()), |original| original.apply(store))
             })
         })
-        .await?;
+        .await;
+    if let Err(error) = recorded {
+        park(context, id, INTERRUPTED_SEND).await?;
+        return Err(error);
+    }
     context.emit(EngineEvent::MessageSent {
         account: context.account.id.to_string(),
     });
@@ -394,12 +425,8 @@ async fn send<C: Connector>(
 }
 
 /// Parks refused mail as failed (durably) and reports it.
-async fn park<C: Connector>(
-    context: &ActorContext<C>,
-    id: i64,
-    error: &Error,
-) -> Result<(), Error> {
-    let reason = error.to_string();
+async fn park<C: Connector>(context: &ActorContext<C>, id: i64, reason: &str) -> Result<(), Error> {
+    let reason = reason.to_owned();
     let stored = reason.clone();
     context
         .store

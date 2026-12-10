@@ -444,6 +444,39 @@ async fn mail_a_crash_left_sending_is_parked_and_not_sent_again() {
 }
 
 #[tokio::test]
+async fn mail_the_server_took_is_not_sent_again_when_recording_it_fails() {
+    let setup = Setup::new(PLAIN_UIDPLUS, &[], Duration::ZERO).await;
+    // The store fails to record the sending (a full disk, say) after the SMTP server took it.
+    let index = rusqlite::Connection::open(setup.directory.path().join("index.sqlite")).unwrap();
+    index
+        .execute_batch(
+            "CREATE TRIGGER fail_sent BEFORE UPDATE OF state ON outbox
+             WHEN new.state = 'sent' BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+    setup
+        .engine
+        .send(&account_id(), draft("once"), SendOptions::default())
+        .await
+        .unwrap();
+    setup.sync().await;
+    assert_eq!(setup.server.sent_mail().len(), 1);
+
+    index.execute_batch("DROP TRIGGER fail_sent").unwrap();
+    setup.sync().await;
+    setup.sync().await;
+    assert_eq!(
+        setup.server.sent_mail().len(),
+        1,
+        "never sent again unasked"
+    );
+    let failed = setup.engine.failed_mail().await.unwrap();
+    assert_eq!(failed.len(), 1, "the user sees it");
+    assert!(failed[0].error.contains("may have been sent"), "{failed:?}");
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn the_draft_of_mail_stays_until_the_mail_is_sent() {
     let setup = Setup::new(PLAIN_UIDPLUS, &[], Duration::from_hours(1)).await;
     let id = setup
