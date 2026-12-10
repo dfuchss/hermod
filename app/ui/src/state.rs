@@ -3,7 +3,8 @@
 use crate::api;
 use crate::status::{self, SyncStatus};
 use hermod_protocol::{
-    AccountSummary, CalendarSummary, ComposeDraft, EngineEvent, FailedMail, MailboxSummary,
+    AccountSummary, CalendarSummary, ComposeDraft, ComposeRequest, EngineEvent, FailedMail,
+    MailboxSummary,
 };
 use leptos::prelude::*;
 use std::collections::HashMap;
@@ -146,6 +147,30 @@ impl Ui {
 
     /// Opens the compose window with an empty draft from the first account that can send.
     pub(crate) fn compose_new(self) {
+        self.compose_prefilled(ComposeRequest::default());
+    }
+
+    /// Opens compose for the `mailto:` links opened since the last call; the last one wins the
+    /// window, as there is one. A message being written is never replaced by a link.
+    pub(crate) async fn open_compose_requests(self) {
+        let Some(requests) = self.report(api::take_compose_requests().await) else {
+            return;
+        };
+        let Some(request) = requests.into_iter().next_back() else {
+            return;
+        };
+        if self.compose.with_untracked(Option::is_some) {
+            self.notify(
+                NoticeKind::Info,
+                "A mailto: link was not opened: send or close the message you are writing first.",
+            );
+        } else {
+            self.compose_prefilled(request);
+        }
+    }
+
+    /// Opens the compose window with the fields of `request` from the first account that can send.
+    fn compose_prefilled(self, request: ComposeRequest) {
         let sending_account = self.accounts.with_untracked(|accounts| {
             accounts
                 .iter()
@@ -155,6 +180,12 @@ impl Ui {
         match sending_account {
             Some(account) => self.compose.set(Some(ComposeDraft {
                 account,
+                to: request.to,
+                cc: request.cc,
+                bcc: request.bcc,
+                subject: request.subject,
+                body_markdown: request.body,
+                in_reply_to: request.in_reply_to,
                 ..ComposeDraft::default()
             })),
             None => self.notify(

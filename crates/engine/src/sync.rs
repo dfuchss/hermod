@@ -85,7 +85,8 @@ pub(crate) async fn sync_mailbox(
         .await?;
     let changes = detect_changes(session, &status, &state, &local).await?;
     let first_sync = state.uid_validity.is_none();
-    let mut news = apply_changes(session, store, mailbox_id, &changes).await?;
+    let mut news =
+        apply_changes(session, store, mailbox_id, &changes, state.last_synced_at).await?;
     if !news::announces(&mailbox.name, first_sync, reset) {
         news.clear();
     }
@@ -232,6 +233,7 @@ async fn apply_changes(
     store: &StoreHandle,
     mailbox_id: MailboxId,
     changes: &MailboxChanges,
+    previous_sync: Option<i64>,
 ) -> Result<Vec<NewMailItem>, Error> {
     let removed = changes.removed.clone();
     let flag_updates = changes.flag_updates.clone();
@@ -244,15 +246,17 @@ async fn apply_changes(
             Ok(())
         })
         .await?;
-    download_new(session, store, mailbox_id, &changes.new).await
+    download_new(session, store, mailbox_id, &changes.new, previous_sync).await
 }
 
-/// Fetches the new messages in batches, indexes and stores each batch; returns the unread ones.
+/// Fetches the new messages in batches, indexes and stores each batch; returns the unread ones
+/// that arrived since the previous sync (see [`news::arrived_since`]).
 async fn download_new(
     session: &mut impl ImapSession,
     store: &StoreHandle,
     mailbox_id: MailboxId,
     new: &BTreeMap<Uid, Flags>,
+    previous_sync: Option<i64>,
 ) -> Result<Vec<NewMailItem>, Error> {
     let mut unread = Vec::new();
     let uids: Vec<Uid> = new.keys().copied().collect();
@@ -272,6 +276,9 @@ async fn download_new(
                 Ok(ids
                     .into_iter()
                     .zip(&prepared)
+                    .filter(|(_, message)| {
+                        news::arrived_since(message.raw.internal_date, previous_sync)
+                    })
                     .filter_map(|(id, message)| news::item(id, &message.flags, &message.envelope))
                     .collect::<Vec<_>>())
             })

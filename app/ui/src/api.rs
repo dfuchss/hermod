@@ -3,10 +3,10 @@
 use crate::tauri::call;
 use hermod_protocol::{
     AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery, AppInfo,
-    CalendarSummary, CancelAction, ComposeDraft, DisplayMessage, FailedMail, FoundKey, Invitation,
-    InvitationResponse, MailboxSummary, MessageSummary, NewAccount, NewDavAccount,
-    ProtectionScheme, RecipientKeyStatus, RecipientSuggestion, ReplyKind, SchemeChoice,
-    SenderCrypto,
+    CalendarSummary, CancelAction, ComposeDraft, ComposeRequest, DisplayMessage, FailedMail,
+    FoundKey, Invitation, InvitationResponse, MailboxSummary, MessageSummary, NewAccount,
+    NewDavAccount, ProtectionScheme, RecipientKeyStatus, RecipientSuggestion, ReplyKind,
+    SchemeChoice, SenderCrypto,
 };
 use serde::Serialize;
 
@@ -100,6 +100,11 @@ pub(crate) async fn search(
         },
     )
     .await
+}
+
+/// The `mailto:` links opened since the last call, as requests for prefilled compose windows.
+pub(crate) async fn take_compose_requests() -> Result<Vec<ComposeRequest>, String> {
+    call("take_compose_requests", ()).await
 }
 
 #[derive(Serialize)]

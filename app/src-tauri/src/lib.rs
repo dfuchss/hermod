@@ -1,6 +1,7 @@
 //! Tauri backend of Hermod: opens the mail engine at startup, watches every account and
 //! forwards the engine's events to the UI.
 
+mod badge;
 mod commands;
 mod dav;
 #[cfg(feature = "demo")]
@@ -12,22 +13,23 @@ mod demo_pgp;
 mod events;
 mod links;
 mod mail;
+mod mailto;
+mod notify;
 mod passwords;
 mod state;
+mod window;
 
 use state::AppState;
 use std::time::Duration;
 use tauri::{Manager, RunEvent};
+use tauri_plugin_deep_link::DeepLinkExt;
 
 /// How long quitting waits for the IMAP connections to log out before giving up.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Builds and runs the Tauri application.
 pub fn run() {
-    // The plugins are used from Rust only; no capability lets the webview call them.
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
+    with_plugins(tauri::Builder::default())
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
@@ -67,10 +69,16 @@ pub fn run() {
             commands::password_requests,
             commands::provide_password,
             commands::demo_view,
+            commands::take_compose_requests,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|error| panic!("error while building Hermod: {error}"))
         .run(|app, event| {
+            // A click on the dock icon with no window open.
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Reopen { .. } = event {
+                window::focus_main(app);
+            }
             if let RunEvent::Exit = event {
                 shut_down_engine(app);
                 #[cfg(feature = "demo")]
@@ -79,18 +87,51 @@ pub fn run() {
         });
 }
 
+/// Adds the plugins. They are used from Rust only; no capability lets the webview call them.
+fn with_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    builder
+        // First, so a second launch forwards its `mailto:` link (deep-link feature) and exits.
+        .plugin(tauri_plugin_single_instance::init(
+            |app, _arguments, _directory| {
+                window::focus_main(app);
+            },
+        ))
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+}
+
 /// Opens the engine, forwards its events to the UI and starts syncing.
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState::open(app.handle())?;
     let engine_events = state.engine.subscribe();
+    let notify_events = state.engine.subscribe();
+    let badge_events = state.engine.subscribe();
     app.manage(state);
+    app.manage(mailto::Pending::default());
     tauri::async_runtime::spawn(events::forward_engine_events(
         app.handle().clone(),
         engine_events,
     ));
+    tauri::async_runtime::spawn(notify::run(app.handle().clone(), notify_events));
+    tauri::async_runtime::spawn(badge::run(app.handle().clone(), badge_events));
+    open_mailto_links(app);
     commands::watch_all(app.handle());
     events::app_ready(app.handle());
     Ok(())
+}
+
+/// Opens compose for the `mailto:` links Hermod is started with or sent later (macOS hands
+/// them over by event, a second launch on Windows and Linux through the single-instance plugin).
+fn open_mailto_links(app: &tauri::App) {
+    let handle = app.handle().clone();
+    app.deep_link().on_open_url(move |event| {
+        mailto::open(&handle, event.urls());
+    });
+    if let Ok(Some(urls)) = app.deep_link().get_current() {
+        mailto::open(app.handle(), urls);
+    }
 }
 
 /// Logs the IMAP connections out; a slow or unreachable server must not keep the app open.

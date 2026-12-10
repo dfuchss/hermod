@@ -25,8 +25,14 @@ jiff = { workspace = true, optional = true }
 mail-builder = { workspace = true, optional = true }
 hermod-protocol.workspace = true
 tauri.workspace = true
+tauri-plugin-deep-link.workspace = true
 tauri-plugin-dialog.workspace = true
+tauri-plugin-notification.workspace = true
 tauri-plugin-opener.workspace = true
+tauri-plugin-single-instance.workspace = true
+url.workspace = true
+percent-encoding.workspace = true
+serde_json.workspace = true
 hermod-mime.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 

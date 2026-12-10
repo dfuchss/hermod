@@ -146,3 +146,28 @@ async fn pop3_polls_announce_like_imap_syncs() {
     assert_eq!(news[0].0, "INBOX");
     assert_eq!(news[0].1[0].subject, "arrived");
 }
+
+#[tokio::test]
+async fn old_mail_moved_into_the_inbox_is_no_news() {
+    let mut setup = Setup::new(imap());
+    setup.server.add_mailbox("Archive");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after 1970")
+        .as_secs();
+    let week_ago = i64::try_from(now).expect("seconds fit") - 7 * 24 * 60 * 60;
+    let old = setup
+        .server
+        .deliver_received("Archive", &mail("last week"), Some(week_ago));
+    assert_eq!(setup.sync().await.len(), 0);
+
+    // Another client moves it back into the INBOX; the server keeps its INTERNALDATE.
+    setup.server.move_message("Archive", old, "INBOX");
+    setup.server.deliver("INBOX", &mail("fresh"));
+    let news = setup.sync().await;
+    let subjects: Vec<_> = news
+        .iter()
+        .flat_map(|(_, messages)| messages.iter().map(|item| item.subject.as_str()))
+        .collect();
+    assert_eq!(subjects, ["fresh"]);
+}

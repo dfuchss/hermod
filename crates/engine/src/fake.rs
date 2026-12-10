@@ -21,6 +21,7 @@ use crate::connector::{CheckedLogin, Connector, PasswordSource, checked_dav_back
 use crate::error::Error;
 pub use crate::fake_pop::{FakePopServer, FakePopSession, Stall};
 use crate::operations::OutgoingMail;
+use crate::sync::unix_now;
 pub use hermod_dav::fake::FakeDavServer;
 use hermod_dav::{CalDavBackend, CardDavBackend, Transport};
 use hermod_imap::{
@@ -97,6 +98,8 @@ struct FakeMessage {
     flags: Flags,
     modseq: u64,
     raw: Vec<u8>,
+    /// INTERNALDATE (Unix seconds): when the server received it; COPY and MOVE keep it.
+    received: i64,
 }
 
 impl FakeMailbox {
@@ -116,13 +119,22 @@ impl FakeMailbox {
         self.highest_modseq
     }
 
-    /// Stores a new message under the next UID.
-    fn add(&mut self, raw: Vec<u8>, flags: Flags) -> Uid {
+    /// Stores a new message under the next UID, received at `received` (default: now, plus
+    /// the UID in seconds so the arrival order is the UID order).
+    fn add(&mut self, raw: Vec<u8>, flags: Flags, received: Option<i64>) -> Uid {
         let uid = Uid(self.uid_next);
         self.uid_next += 1;
         let modseq = self.next_modseq();
-        self.messages
-            .insert(uid, FakeMessage { flags, modseq, raw });
+        let received = received.unwrap_or_else(|| unix_now() + i64::from(uid.0));
+        self.messages.insert(
+            uid,
+            FakeMessage {
+                flags,
+                modseq,
+                raw,
+                received,
+            },
+        );
         uid
     }
 
@@ -281,11 +293,26 @@ impl FakeServer {
 
     /// Appends a message and returns its UID.
     pub fn deliver(&self, mailbox: &str, raw: &[u8]) -> Uid {
+        self.deliver_received(mailbox, raw, None)
+    }
+
+    /// Appends a message received at `received` (Unix seconds; None: now) and returns its UID.
+    pub fn deliver_received(&self, mailbox: &str, raw: &[u8], received: Option<i64>) -> Uid {
         let uid = self.change(mailbox, |mailbox| {
-            mailbox.add(raw.to_vec(), Flags::default())
+            mailbox.add(raw.to_vec(), Flags::default(), received)
         });
         self.changes.notify_one();
         uid
+    }
+
+    /// Moves a message to another mailbox as another client would; returns its new UID.
+    pub fn move_message(&self, from: &str, uid: Uid, to: &str) -> Option<Uid> {
+        let moved = self.change(from, |mailbox| mailbox.remove(uid))?;
+        let new_uid = self.change(to, |mailbox| {
+            mailbox.add(moved.raw, moved.flags, Some(moved.received))
+        });
+        self.changes.notify_one();
+        Some(new_uid)
     }
 
     pub fn set_flags(&self, mailbox: &str, uid: Uid, flags: &[&str]) {
@@ -469,13 +496,19 @@ impl FakeSession {
     }
 
     /// Adds a message to `target` (COPY, MOVE, APPEND); its UID with UIDPLUS.
-    fn add_to(&self, target: &str, raw: Vec<u8>, flags: Flags) -> Result<Option<Uid>, ImapError> {
+    fn add_to(
+        &self,
+        target: &str,
+        raw: Vec<u8>,
+        flags: Flags,
+        received: Option<i64>,
+    ) -> Result<Option<Uid>, ImapError> {
         let mut state = self.server.state();
         let mailbox = state
             .mailboxes
             .get_mut(target)
             .ok_or_else(|| command_failed("COPY", "[TRYCREATE] no such mailbox"))?;
-        let uid = mailbox.add(raw, flags);
+        let uid = mailbox.add(raw, flags, received);
         drop(state);
         self.server.changes.notify_one();
         Ok(self.capabilities.supports_uidplus().then_some(uid))
@@ -593,7 +626,7 @@ impl ImapSession for FakeSession {
                 .filter(|(uid, _)| set_contains(uids, **uid))
                 .map(|(uid, message)| RawMessage {
                     uid: *uid,
-                    internal_date: Some(1_700_000_000 + i64::from(uid.0) * 60),
+                    internal_date: Some(message.received),
                     bytes: message.raw.clone(),
                 })
                 .collect::<Vec<_>>()
@@ -659,10 +692,10 @@ impl ImapSession for FakeSession {
             mailbox
                 .messages
                 .get(&uid)
-                .map(|message| (message.raw.clone(), message.flags.clone()))
+                .map(|message| (message.raw.clone(), message.flags.clone(), message.received))
                 .ok_or_else(|| command_failed("COPY", "no such message"))
         })?;
-        let new_uid = self.add_to(target, copy.0, copy.1)?;
+        let new_uid = self.add_to(target, copy.0, copy.1, Some(copy.2))?;
         let mut state = self.server.state();
         if std::mem::take(&mut state.break_after_copy) {
             state.reachable = Reachable::Neither;
@@ -682,7 +715,7 @@ impl ImapSession for FakeSession {
                 .remove(uid)
                 .ok_or_else(|| command_failed("MOVE", "no such message"))
         })?;
-        self.add_to(target, moved.raw, moved.flags)
+        self.add_to(target, moved.raw, moved.flags, Some(moved.received))
     }
 
     async fn expunge_message(&mut self, uid: Uid) -> Result<(), ImapError> {
@@ -712,6 +745,7 @@ impl ImapSession for FakeSession {
             mailbox,
             message.to_vec(),
             flags.iter().map(String::as_str).collect(),
+            None,
         )
     }
 

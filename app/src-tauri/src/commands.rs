@@ -199,28 +199,40 @@ pub(crate) async fn decrypt_message(
 /// Sets (`set`) or clears a flag such as `\\Seen` at once; the server follows when online.
 #[tauri::command]
 pub(crate) async fn set_flag(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
     flag: String,
     set: bool,
 ) -> CommandResult<()> {
-    mail::set_flag(&state.engine, id, &flag, set).await
+    let result = mail::set_flag(&state.engine, id, &flag, set).await;
+    crate::badge::refresh_later(&app);
+    result
 }
 
 /// Moves a message to another mailbox (server name) of its account.
 #[tauri::command]
 pub(crate) async fn move_message(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
     mailbox: String,
 ) -> CommandResult<()> {
-    mail::move_message(&state.engine, id, &mailbox).await
+    let result = mail::move_message(&state.engine, id, &mailbox).await;
+    crate::badge::refresh_later(&app);
+    result
 }
 
 /// Moves a message to Trash (or deletes it there for good).
 #[tauri::command]
-pub(crate) async fn delete_message(state: State<'_, AppState>, id: i64) -> CommandResult<()> {
-    mail::delete_message(&state.engine, id).await
+pub(crate) async fn delete_message(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+) -> CommandResult<()> {
+    let result = mail::delete_message(&state.engine, id).await;
+    crate::badge::refresh_later(&app);
+    result
 }
 
 /// The compose window's fields for a reply, reply to all or forward.
@@ -344,6 +356,14 @@ pub(crate) async fn search(
     limit: usize,
 ) -> CommandResult<Vec<MessageSummary>> {
     mail::search(&state.engine, &query, Page { offset, limit }).await
+}
+
+/// The `mailto:` links opened since the last call, as requests for prefilled compose windows.
+#[tauri::command]
+pub(crate) fn take_compose_requests(
+    pending: State<'_, crate::mailto::Pending>,
+) -> Vec<hermod_protocol::ComposeRequest> {
+    pending.take()
 }
 
 /// Syncs every account in the background; progress and errors arrive as engine events.

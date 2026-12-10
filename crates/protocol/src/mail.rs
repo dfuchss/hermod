@@ -273,7 +273,8 @@ pub enum EngineEvent {
     },
     /// Unread mail arrived in an INBOX since the last sync: by IDLE, polling or a POP3 poll.
     /// Never sent for the first sync of a mailbox, a re-download after UIDVALIDITY changed,
-    /// other mailboxes (so not for sent mail or drafts) or messages already read.
+    /// other mailboxes (so not for sent mail or drafts), messages already read or mail that
+    /// arrived well before the previous sync (moved into INBOX from another mailbox).
     NewMail {
         account: String,
         mailbox: String,

@@ -25,6 +25,8 @@ pub(crate) struct AppState {
     pub engine: Engine<AppConnector>,
     pub passwords: Arc<SessionPasswords>,
     pub config_file: PathBuf,
+    /// Show desktop notifications for new mail (`[notifications]` in the accounts file).
+    pub notifications: bool,
 }
 
 impl AppState {
@@ -87,6 +89,7 @@ impl AppState {
         passwords: Arc<SessionPasswords>,
         crypto: Backends,
     ) -> Result<Self, hermod_engine::Error> {
+        let notifications = config.notifications.enabled;
         let mut engine = Engine::open(
             &paths.data_dir,
             config.accounts,
@@ -104,6 +107,7 @@ impl AppState {
             engine,
             passwords,
             config_file: paths.config_file,
+            notifications,
         })
     }
 }

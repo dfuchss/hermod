@@ -61,6 +61,10 @@ fn connect(ui: Ui) {
             tauri::listen(event::PASSWORD_NEEDED, move |account: String| {
                 ui.request_password(account);
             })
+            .await?;
+            tauri::listen(event::COMPOSE_REQUEST, move |(): ()| {
+                leptos::task::spawn_local(ui.open_compose_requests());
+            })
             .await
         };
         ui.report(listening.await);
@@ -70,6 +74,8 @@ fn connect(ui: Ui) {
             }
         }
         ui.load_accounts().await;
+        // A link that started Hermod arrived before the listener.
+        ui.open_compose_requests().await;
         demo::open_view(ui).await;
     });
 }

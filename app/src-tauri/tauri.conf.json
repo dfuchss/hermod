@@ -18,6 +18,9 @@
       "dangerousDisableAssetCspModification": ["style-src"]
     }
   },
+  "plugins": {
+    "deep-link": { "desktop": { "schemes": ["mailto"] } }
+  },
   "bundle": {
     "active": true,
     "publisher": "Dominik Fuchß",

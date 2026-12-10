@@ -12,6 +12,21 @@ pub(crate) fn announces(mailbox: &str, first_sync: bool, reset: bool) -> bool {
     mailbox.eq_ignore_ascii_case("INBOX") && !first_sync && !reset
 }
 
+/// How long before the previous sync a message may have arrived and still be news: it may have
+/// arrived while that sync ran, and the server's clock may differ from this one.
+const ARRIVAL_SLACK_SECONDS: i64 = 15 * 60;
+
+/// Whether a message the server received at `received` (its INTERNALDATE, if it told) arrived
+/// since the previous sync at `previous_sync`. A message moved into INBOX keeps its arrival
+/// time, so mail moved there from another mailbox (by another client, or by Hermod on a server
+/// without UIDPLUS, where the move's target downloads it) is no news.
+pub(crate) fn arrived_since(received: Option<i64>, previous_sync: Option<i64>) -> bool {
+    match (received, previous_sync) {
+        (Some(received), Some(previous)) => received >= previous - ARRIVAL_SLACK_SECONDS,
+        _ => true,
+    }
+}
+
 /// The announcement of a stored message; None if it is read already. Only header fields are
 /// used, so an encrypted message shows what its (unencrypted) headers say and nothing else.
 pub(crate) fn item(id: MessageId, flags: &Flags, envelope: &Envelope) -> Option<NewMailItem> {
@@ -42,6 +57,16 @@ mod tests {
     fn the_first_sync_and_a_reset_announce_nothing() {
         assert!(!announces("INBOX", true, false));
         assert!(!announces("INBOX", false, true));
+    }
+
+    #[test]
+    fn mail_that_arrived_well_before_the_previous_sync_is_no_news() {
+        let previous = 1_800_000_000;
+        assert!(arrived_since(Some(previous + 5), Some(previous)));
+        assert!(arrived_since(Some(previous - 60), Some(previous)));
+        assert!(!arrived_since(Some(previous - 86_400), Some(previous)));
+        assert!(arrived_since(None, Some(previous)));
+        assert!(arrived_since(Some(0), None));
     }
 
     #[test]

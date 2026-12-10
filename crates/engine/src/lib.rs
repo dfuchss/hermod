@@ -17,7 +17,7 @@
 //! the fakes in [`fake`] (feature `fake`) for tests.
 
 mod actor;
-mod address_book;
+pub mod address_book;
 mod agenda;
 mod calendar;
 mod changes;

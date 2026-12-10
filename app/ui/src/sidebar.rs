@@ -2,7 +2,7 @@
 //! and a footer with the sync state and the buttons to add an account or sync.
 
 use crate::api;
-use crate::state::Ui;
+use crate::state::{NoticeKind, Ui};
 use crate::status::{self, AccountStatus};
 use crate::tree::{TreeEntry, mailbox_tree};
 use hermod_protocol::{AccountSummary, MailboxSummary};
@@ -29,6 +29,12 @@ pub(crate) fn mailbox_icon(mailbox: &MailboxSummary) -> IconData {
         _ => icondata::LuFolder,
     }
 }
+
+/// Where to make Hermod the program for `mailto:` links: no program can set that for the user.
+const DEFAULT_MAIL_APP_HINT: &str = "To open mailto: links in Hermod, choose it as your mail app. \
+    macOS: Apple Mail → Settings → Default email reader. \
+    Windows: Settings → Apps → Default apps → Hermod. \
+    Linux: xdg-mime default <Hermod's .desktop file> x-scheme-handler/mailto.";
 
 #[component]
 pub(crate) fn Sidebar() -> impl IntoView {
@@ -283,6 +289,14 @@ fn SidebarFooter() -> impl IntoView {
                 disabled=move || ui.accounts.with(Vec::is_empty)
             >
                 <Icon icon=icondata::LuRefreshCw />
+            </button>
+            <button
+                class="icon-button tooltip-above"
+                aria-label="Default mail app"
+                data-tooltip="Use Hermod for mailto: links"
+                on:click=move |_| ui.notify(NoticeKind::Info, DEFAULT_MAIL_APP_HINT)
+            >
+                <Icon icon=icondata::LuMailCheck />
             </button>
             <button
                 class="icon-button tooltip-above"

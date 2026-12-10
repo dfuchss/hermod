@@ -152,7 +152,7 @@ impl<C: Connector> Engine<C> {
 /// address list, without spaces or characters that separate or quote addresses: else, put
 /// into the To field as `Name <email>`, it could add recipients
 /// (`a@example.org>, b@example.org`) or not be one at all.
-pub(crate) fn is_single_address(email: &str) -> bool {
+pub fn is_single_address(email: &str) -> bool {
     !email.chars().any(|character| {
         character.is_control() || character.is_whitespace() || "<>,;\"()[]\\".contains(character)
     }) && matches!(
