@@ -149,7 +149,8 @@ fn smime_level(
         ),
         (_, CertificateChain::Revoked) => invalid("Signed with a certificate that was revoked."),
         (SignatureStatus::UnknownKey, _) => warning(
-            "The signer's certificate is neither in the message nor known, so the signature              cannot be checked.",
+            "The signer's certificate is neither in the message nor known, so the signature \
+             cannot be checked.",
         ),
         (_, CertificateChain::Expired) => {
             warning("Good signature, but the signer's certificate has expired.")
@@ -432,6 +433,27 @@ mod tests {
                 SignatureLevel::Warning
             );
         }
+    }
+
+    #[test]
+    fn smime_reasons_read_as_one_sentence() {
+        let unknown = verdict(
+            SignatureStatus::UnknownKey,
+            "ann@example.org",
+            Validity::Full,
+        );
+        let summary = signature_summary(
+            ProtectionScheme::Smime,
+            &[unknown],
+            &["ann@example.org".to_owned()],
+            true,
+        );
+        assert!(
+            summary.reason.contains("signature cannot"),
+            "{}",
+            summary.reason
+        );
+        assert!(!summary.reason.contains("  "), "{}", summary.reason);
     }
 
     #[test]

@@ -335,6 +335,10 @@ fn SchemeSwitch(protection: Protection) -> impl IntoView {
     }
 }
 
+/// What picking one scheme for recipients of both kinds means.
+const SCHEME_QUESTION_HINT: &str = "A message is encrypted with one of them; the other \
+                                    recipients cannot read it. Choose one, or send two messages.";
+
 /// Recipients that only have an `OpenPGP` key and others that only have an S/MIME certificate:
 /// one message cannot be both, so the user picks (the others cannot read it).
 #[component]
@@ -357,7 +361,7 @@ fn SchemeQuestion(protection: Protection) -> impl IntoView {
                     <strong>"The recipients use different encryption"</strong>
                     <p>{format!("OpenPGP key only: {}.", openpgp_only.join(", "))}</p>
                     <p>{format!("S/MIME certificate only: {}.", smime_only.join(", "))}</p>
-                    <p>"A message is encrypted with one of them; the other recipients cannot read                         it. Choose one, or send two messages."</p>
+                    <p>{SCHEME_QUESTION_HINT}</p>
                     <div class="banner-actions">
                         <button type="button" class="small" on:click=move |_| protection.pick(ProtectionScheme::OpenPgp)>
                             "Use OpenPGP"
@@ -862,6 +866,12 @@ fn FoundKeys(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_scheme_question_reads_as_one_sentence() {
+        assert!(!SCHEME_QUESTION_HINT.contains("  "));
+        assert!(SCHEME_QUESTION_HINT.contains("cannot read it."));
+    }
 
     fn broken() -> SenderCrypto {
         SenderCrypto {
