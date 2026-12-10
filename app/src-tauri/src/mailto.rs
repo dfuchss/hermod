@@ -17,6 +17,8 @@ use url::Url;
 
 /// Links longer than this are ignored.
 const MAX_LINK_LENGTH: usize = 64 * 1024;
+/// At most this many links of one hand-over open a window; the rest are dropped.
+const MAX_LINKS_AT_ONCE: usize = 3;
 
 /// Reads a `mailto:` link; None for any other URL.
 pub(crate) fn parse(link: &str) -> Option<ComposeRequest> {
@@ -110,14 +112,24 @@ fn body_text(value: &str) -> String {
         .collect()
 }
 
-/// Opens a compose window for each `mailto:` link among `urls`.
+/// Opens a compose window for each `mailto:` link among `urls` (at most
+/// [`MAX_LINKS_AT_ONCE`]; the number of compose windows is capped too, so a page that fires
+/// links in a loop cannot flood the screen).
 pub(crate) fn open(app: &AppHandle, urls: impl IntoIterator<Item = impl AsRef<str>>) {
     let accounts = app.state::<AppState>().engine.accounts();
-    for request in urls.into_iter().filter_map(|url| parse(url.as_ref())) {
+    for request in requests(urls) {
         let draft = compose_draft(&accounts, request);
         // A window that does not open is not worth more: the link is still in the browser.
         let _ = crate::compose::open(app, ComposeOpen::New(Box::new(draft)));
     }
+}
+
+/// The `mailto:` links among `urls`, read; the first [`MAX_LINKS_AT_ONCE`] only.
+fn requests(urls: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<ComposeRequest> {
+    urls.into_iter()
+        .filter_map(|url| parse(url.as_ref()))
+        .take(MAX_LINKS_AT_ONCE)
+        .collect()
 }
 
 /// The compose fields of `request`, from the first account that can send (none: the compose
@@ -156,6 +168,17 @@ mod tests {
             sender_name: None,
             pop3: false,
         }
+    }
+
+    /// Many links at once (a page firing them in a loop) open a few windows, not hundreds;
+    /// other URLs do not count.
+    #[test]
+    fn a_burst_of_links_opens_a_few_windows_only() {
+        let mut urls = vec!["https://example.org/".to_owned()];
+        urls.extend((0..100).map(|n| format!("mailto:user{n}@example.org")));
+        let opened = requests(&urls);
+        assert_eq!(opened.len(), MAX_LINKS_AT_ONCE);
+        assert_eq!(opened[0].to, "user0@example.org");
     }
 
     /// A link opens compose with its fields, from the first account that can send.

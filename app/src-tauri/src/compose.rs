@@ -30,6 +30,10 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, Windo
 /// Labels of compose windows start with this; `capabilities/compose.json` matches it.
 const LABEL_PREFIX: &str = "compose-";
 
+/// At most this many compose windows are open at once: `mailto:` links from outside cannot
+/// open an unbounded number.
+const MAX_WINDOWS: usize = 20;
+
 /// The open compose windows and what each one opened with.
 #[derive(Default)]
 pub(crate) struct ComposeWindows(Mutex<Registry>);
@@ -50,6 +54,8 @@ enum Placement {
     New(String),
     /// The draft is open in this window already.
     Open(String),
+    /// [`MAX_WINDOWS`] are open: none is opened.
+    Full,
 }
 
 impl Registry {
@@ -61,6 +67,9 @@ impl Registry {
         };
         if let Some(label) = open_already {
             return Placement::Open(label);
+        }
+        if self.opening.len() >= MAX_WINDOWS {
+            return Placement::Full;
         }
         self.next += 1;
         let label = format!("{LABEL_PREFIX}{}", self.next);
@@ -125,6 +134,9 @@ pub(crate) fn open(app: &AppHandle, open: ComposeOpen) -> CommandResult<()> {
             }
             Ok(())
         }
+        Placement::Full => Err(format!(
+            "{MAX_WINDOWS} messages are open already: send, save or close one first"
+        )),
         Placement::New(label) => build(app, &label).map_err(|error| {
             windows.with(|registry| registry.remove(&label));
             format!("the compose window did not open: {error}")
@@ -440,6 +452,24 @@ mod tests {
             registry.place(ComposeOpen::Saved(12)),
             Placement::Open(label)
         );
+    }
+
+    /// However many messages are asked for, at most [`MAX_WINDOWS`] windows open; a saved
+    /// draft already open is still brought forward.
+    #[test]
+    fn the_number_of_compose_windows_is_capped() {
+        let mut registry = Registry::default();
+        registry.place(ComposeOpen::Saved(1));
+        for _ in 1..MAX_WINDOWS {
+            assert!(matches!(registry.place(new_message()), Placement::New(_)));
+        }
+        assert_eq!(registry.place(new_message()), Placement::Full);
+        assert_eq!(
+            registry.place(ComposeOpen::Saved(1)),
+            Placement::Open("compose-1".to_owned())
+        );
+        registry.remove("compose-2");
+        assert!(matches!(registry.place(new_message()), Placement::New(_)));
     }
 
     /// The first close asks the page to save; a second one closes even if the page hangs.
