@@ -10,7 +10,9 @@
 //! - an instance at a local time that does not exist or exists twice (daylight saving time
 //!   changes) comes back as a floating time; it is placed in its zone here, a nonexistent time
 //!   moved forward by the gap (RFC 5545, 3.3.5);
-//! - it leaves the instances of a series that starts in UTC floating; they are placed in UTC.
+//! - it leaves the instances of a series that starts in UTC floating; they are placed in UTC;
+//! - it ends an event with a start time but neither DTEND nor DURATION at midnight; it ends
+//!   where it starts.
 //!
 //! The expansion is bounded: objects over [`MAX_OBJECT_BYTES`] or with more recurring events
 //! than [`MAX_RECURRING_EVENTS`] are not expanded, the recurrence rules of an object together
@@ -172,7 +174,13 @@ fn occurrence(
         .or(in_utc.then_some(Tz::UTC));
     let start = placed(event.start, zone);
     let floating = start.timezone().is_floating();
+    // A start with a time but neither DTEND nor DURATION is the end (RFC 5545, 3.6.1);
+    // `calcard` would end it at midnight.
+    let open_ended = !all_day
+        && !component.has_property(&ICalendarProperty::Dtend)
+        && !component.has_property(&ICalendarProperty::Duration);
     let end = match event.end {
+        _ if open_ended => start,
         TimeOrDelta::Time(end) => placed(end, zone),
         TimeOrDelta::Delta(duration) => start.checked_add_signed(duration)?,
     };
@@ -486,6 +494,34 @@ mod tests {
                 .occurrences
                 .iter()
                 .all(|occurrence| !occurrence.floating)
+        );
+    }
+
+    #[test]
+    fn an_event_without_end_or_duration_takes_no_time() {
+        let object = read(
+            &calendar(
+                "BEGIN:VEVENT\r\nUID:call\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART;TZID=Europe/Berlin:20260310T100000\r\n\
+                 RRULE:FREQ=DAILY;COUNT=2\r\nEND:VEVENT\r\n\
+                 BEGIN:VEVENT\r\nUID:reminder\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART:20260312T150000Z\r\nEND:VEVENT\r\n",
+            ),
+            window(),
+        );
+        let spans: Vec<(i64, i64)> = object
+            .occurrences
+            .iter()
+            .map(|occurrence| (occurrence.start, occurrence.end))
+            .collect();
+        let at = |text| (utc(text), utc(text));
+        assert_eq!(
+            spans,
+            vec![
+                at("2026-03-10 09:00"),
+                at("2026-03-11 09:00"),
+                at("2026-03-12 15:00")
+            ]
         );
     }
 
