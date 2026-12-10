@@ -29,6 +29,7 @@ mod outbox;
 mod pins;
 mod preferences;
 mod queue;
+mod remote_images;
 mod search;
 
 pub use autocrypt::{AutocryptKey, AutocryptPeer};
@@ -47,10 +48,12 @@ pub use outbox::{
 };
 pub use preferences::HtmlScope;
 pub use queue::{Batch, NewOperation, NextOperation, QueuedOperation};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+pub use remote_images::RemoteImageSender;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 pub use search::{SearchCriteria, SearchCursor, SearchHits, SearchOrder, SearchScope};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Everything that can go wrong in the store.
@@ -191,12 +194,18 @@ pub struct MessageState {
 }
 
 /// The offline mail store of one data directory.
+///
+/// [`Store::open`] gives the one writing connection; [`Store::reader`] gives read-only
+/// connections beside it (SQLite's WAL lets them read while it writes), so listing and
+/// reading mail never waits for a long sync transaction. A reader's write methods fail.
 pub struct Store {
     connection: Connection,
     blobs: BlobStore,
-    /// Held while the store is open: one process at a time works on it (two would replay the
-    /// same queued changes twice).
-    _lock: std::fs::File,
+    /// The data directory, for [`Store::reader`].
+    data_dir: PathBuf,
+    /// Held while the store (or one of its readers) is open: one process at a time works on
+    /// it (two would replay the same queued changes twice).
+    lock: Arc<std::fs::File>,
 }
 
 /// Takes the exclusive lock on `data_dir` (std's advisory file lock: flock on Unix,
@@ -259,7 +268,31 @@ impl Store {
         Ok(Self {
             connection,
             blobs,
-            _lock: lock,
+            data_dir: data_dir.to_owned(),
+            lock: Arc::new(lock),
+        })
+    }
+
+    /// A read-only connection to the same store, for queries that must not wait behind the
+    /// writer (listing, reading, searching). It sees every transaction committed before each
+    /// of its queries. Only open it from a store that [`Self::open`] migrated: it neither
+    /// migrates nor checks the schema itself. Blobs it reads may be collected meanwhile
+    /// ([`Self::gc_blobs`] only deletes those no row references); reading one then fails with
+    /// [`Error::MissingBlob`], as for a damaged blob.
+    pub fn reader(&self) -> Result<Self, Error> {
+        let connection = Connection::open_with_flags(
+            self.data_dir.join("index.sqlite"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        connection.pragma_update(None, "query_only", true)?;
+        // The writer's settings that also shape reads.
+        connection.pragma_update(None, "foreign_keys", true)?;
+        Ok(Self {
+            connection,
+            blobs: BlobStore::open(self.data_dir.join("blobs"))?,
+            data_dir: self.data_dir.clone(),
+            lock: Arc::clone(&self.lock),
         })
     }
 

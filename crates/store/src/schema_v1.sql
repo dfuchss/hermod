@@ -352,3 +352,15 @@ CREATE TABLE html_preferences (
     sender TEXT PRIMARY KEY NOT NULL,
     show_html INTEGER NOT NULL CHECK (show_html IN (0, 1))
 ) STRICT, WITHOUT ROWID;
+
+-- Senders whose mail loads remote images on its own (the engine fetches them, never the
+-- webview): per address (lowercase) or per domain ('@' and the lowercase domain).
+CREATE TABLE remote_image_senders (
+    sender TEXT PRIMARY KEY NOT NULL
+) STRICT, WITHOUT ROWID;
+
+-- How remote images are fetched: one row at most; without it, https only.
+CREATE TABLE remote_image_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    allow_http INTEGER NOT NULL CHECK (allow_http IN (0, 1))
+) STRICT;
