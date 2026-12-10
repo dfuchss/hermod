@@ -66,6 +66,7 @@ impl<C: Connector> Engine<C> {
         let hold = self.hold_until();
         self.mutate(
             messages,
+            move |store, message| role_mailbox(store, message, role).map(drop),
             move |store, message| {
                 let destination = role_mailbox(store, message, role)?;
                 crate::pop::move_message(store, message, destination)

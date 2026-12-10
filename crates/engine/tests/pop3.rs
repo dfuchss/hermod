@@ -779,3 +779,54 @@ async fn a_pop3_account_pointed_at_another_server_keeps_its_mail() {
     assert_eq!(subjects(&setup.engine, "INBOX").await, ["kept"]);
     setup.engine.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_bulk_action_that_fails_for_one_message_changes_no_local_mail() {
+    let directory = TempDir::new().unwrap();
+    let server = FakeServer::new(PLAIN);
+    server.deliver("INBOX", &mail("imap"));
+    deliver(&server.pop(), &["pop"]);
+    let work = AccountId::new("work").unwrap();
+    let mut imap = account(|_| {});
+    imap.id = work.clone();
+    imap.incoming = Incoming::Imap(ImapServer {
+        host: "imap.example.org".to_owned(),
+        port: 993,
+        security: ConnectionSecurity::Tls,
+        username: "me".to_owned(),
+    });
+    let settings = EngineSettings {
+        undo_window: std::time::Duration::from_hours(1),
+        ..EngineSettings::default()
+    };
+    let engine = Engine::open(
+        directory.path(),
+        vec![account(|_| {}), imap],
+        FakeConnector(server.clone()),
+        settings,
+    )
+    .unwrap();
+    engine.sync(&account_id()).await.unwrap();
+    engine.sync(&work).await.unwrap();
+    let pop = message(&engine, "INBOX", "pop").await;
+    let imap = MessageId(engine.messages_named(&work, "INBOX", 0, 10).await.unwrap()[0].id);
+    let archive = engine
+        .mailbox_named(&account_id(), "Archive")
+        .await
+        .unwrap();
+
+    // The IMAP account has no Archive, the id 9999 is stale, and a move cannot cross
+    // accounts: each is refused before the POP3 message is touched.
+    assert!(engine.archive_messages(&[pop, imap]).await.is_err());
+    assert!(
+        engine
+            .delete_messages(&[pop, MessageId(9999)])
+            .await
+            .is_err()
+    );
+    assert!(engine.move_messages(&[pop, imap], archive).await.is_err());
+
+    assert_eq!(subjects(&engine, "INBOX").await, ["pop"]);
+    assert_eq!(subjects(&engine, "Trash").await, Vec::<String>::new());
+    assert_eq!(engine.pending_operations(&work).await.unwrap(), 0);
+}

@@ -497,6 +497,7 @@ impl<C: Connector> Engine<C> {
         let (local_flag, flag) = (flag.to_owned(), flag.to_owned());
         self.mutate(
             messages,
+            |_, _| Ok(()),
             move |store, message| crate::pop::set_flag(store, message, &local_flag, set),
             move |store, message, batch| operations::change_flag(store, message, &flag, set, batch),
         )
@@ -523,6 +524,10 @@ impl<C: Connector> Engine<C> {
         let hold = self.hold_until();
         self.mutate(
             messages,
+            move |store, message| {
+                let account = store.message_location(message)?.account;
+                operations::check_mailbox_of(store, &account, destination)
+            },
             move |store, message| crate::pop::move_message(store, message, destination),
             move |store, message, batch| {
                 let queueing = Queueing {
@@ -545,6 +550,7 @@ impl<C: Connector> Engine<C> {
         let hold = self.hold_until();
         self.mutate(
             messages,
+            |_, _| Ok(()),
             crate::pop::delete_message,
             move |store, message, batch| {
                 let queueing = Queueing {
@@ -560,10 +566,13 @@ impl<C: Connector> Engine<C> {
     /// Applies a change to every message: `local` at once to local mail of POP3 accounts
     /// (durably, message by message; a move is remembered for [`Self::undo`] during the undo
     /// window), `remote` to the others in one transaction and one batch (it returns the account
-    /// whose queue grew); then asks those accounts to replay.
+    /// whose queue grew); then asks those accounts to replay. Nothing changes unless every
+    /// message exists and passes `check` (a destination in its account, say): local changes
+    /// cannot be rolled back, so a stale id must not stop the action half-way.
     pub(crate) async fn mutate(
         &self,
         messages: &[MessageId],
+        check: impl Fn(&hermod_store::Store, MessageId) -> Result<(), Error> + Send + 'static,
         local: impl Fn(&mut hermod_store::Store, MessageId) -> Result<(), Error> + Send + 'static,
         remote: impl Fn(&hermod_store::Store, MessageId, Batch) -> Result<AccountId, Error>
         + Send
@@ -581,6 +590,10 @@ impl<C: Connector> Engine<C> {
         let (batch, queued, moved) = self
             .store
             .try_run(move |store| {
+                for message in &messages {
+                    store.message_location(*message)?;
+                    check(store, *message)?;
+                }
                 let mut on_server = Vec::new();
                 let mut moved = Vec::new();
                 for message in messages {
