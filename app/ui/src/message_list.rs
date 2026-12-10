@@ -113,6 +113,8 @@ struct Loading {
     epoch: RwSignal<u32>,
     /// The order was loaded at least once for this source.
     loaded: RwSignal<bool>,
+    /// The last query told it hit [`SEARCH_LIMIT`] (told once, not on every reload).
+    capped: StoredValue<Option<String>>,
 }
 
 impl Loading {
@@ -127,6 +129,7 @@ impl Loading {
                 Some(ListSource::Mailbox(mailbox)) => api::list_message_ids(mailbox.id).await,
                 Some(ListSource::Search(query)) => {
                     api::search(&query, 0, SEARCH_LIMIT).await.map(|hits| {
+                        self.tell_if_capped(ui, &query, hits.len());
                         let ids = hits.iter().map(|hit| hit.id).collect();
                         ui.list().update(|ListData { rows, .. }| {
                             rows.extend(hits.into_iter().map(|hit| (hit.id, hit)));
@@ -148,6 +151,18 @@ impl Loading {
             self.loaded.set(true);
             self.epoch.update(|epoch| *epoch += 1);
         });
+    }
+
+    /// Tells the user once per query that the search lists only the first hits, so select
+    /// all and bulk actions do not silently miss the rest.
+    fn tell_if_capped(self, ui: Ui, query: &str, hits: usize) {
+        let Some(text) = cap_notice(hits) else {
+            return;
+        };
+        if self.capped.get_value().as_deref() != Some(query) {
+            self.capped.set_value(Some(query.to_owned()));
+            ui.notify(crate::state::NoticeKind::Info, text);
+        }
     }
 
     /// Loads the summaries of the pages in `pages` not loaded yet (a mailbox only; search hits
@@ -184,6 +199,16 @@ impl Loading {
             });
         }
     }
+}
+
+/// The notice for a search that found `hits` messages, if it hit [`SEARCH_LIMIT`].
+fn cap_notice(hits: usize) -> Option<String> {
+    (hits >= SEARCH_LIMIT).then(|| {
+        format!(
+            "Showing the first {SEARCH_LIMIT} results; select all and bulk actions cover only \
+             these. Narrow the search to reach the rest."
+        )
+    })
 }
 
 /// The identity of a source: the same mailbox or query, whatever its counts and revision.
@@ -541,6 +566,7 @@ pub(crate) fn MessageList() -> impl IntoView {
         pages: StoredValue::new(HashSet::new()),
         epoch: RwSignal::new(0),
         loaded: RwSignal::new(false),
+        capped: StoredValue::new(None),
     };
     let container = NodeRef::<html::Div>::new();
     let (scroll_top, viewport) = (RwSignal::new(0), RwSignal::new(800));
@@ -604,6 +630,12 @@ mod tests {
             size: 10,
             has_attachments: false,
         }
+    }
+
+    #[test]
+    fn a_search_at_the_limit_says_so() {
+        assert_eq!(cap_notice(SEARCH_LIMIT - 1), None);
+        assert!(cap_notice(SEARCH_LIMIT).is_some_and(|text| text.contains("first 1000")));
     }
 
     #[test]
