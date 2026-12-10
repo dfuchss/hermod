@@ -206,12 +206,22 @@ fn lock_data_dir(data_dir: &Path) -> Result<std::fs::File, Error> {
         .write(true)
         .open(data_dir.join("hermod.lock"))
         .map_err(io_error)?;
-    match lock.try_lock() {
-        Ok(()) => Ok(lock),
-        Err(std::fs::TryLockError::WouldBlock) => Err(Error::InUse(data_dir.to_owned())),
-        Err(std::fs::TryLockError::Error(source)) => Err(io_error(source)),
+    // A lock just released can look taken for a moment: a child process forked meanwhile (by
+    // any thread, e.g. to run gpg) shares the lock until it executes its program. So a taken
+    // lock is tried again for a while before the store counts as in use.
+    for _ in 0..LOCK_ATTEMPTS {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(LOCK_RETRY_PAUSE),
+            Err(std::fs::TryLockError::Error(source)) => return Err(io_error(source)),
+        }
     }
+    Err(Error::InUse(data_dir.to_owned()))
 }
+
+/// How often and how far apart a taken lock is tried (two seconds in all).
+const LOCK_ATTEMPTS: u32 = 200;
+const LOCK_RETRY_PAUSE: Duration = Duration::from_millis(10);
 
 const SUMMARY_COLUMNS: &str = "id, uid, flags, internal_date, size, subject, from_header, \
      to_header, cc_header, sent_at, message_id_header, in_reply_to, references_header, has_attachments";

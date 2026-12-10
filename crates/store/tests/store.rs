@@ -542,6 +542,29 @@ fn a_second_process_cannot_open_the_store() {
     assert!(Store::open(data_dir.path()).is_ok());
 }
 
+/// A child process forked while the store was open shares its lock until it runs its program:
+/// reopening right after closing must not take that for another Hermod.
+#[cfg(unix)]
+#[test]
+fn a_store_reopens_while_other_threads_start_processes() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = Arc::new(AtomicBool::new(false));
+    let spawner = {
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                let _ = std::process::Command::new("true").status();
+            }
+        })
+    };
+    let data_dir = TempDir::new().expect("temp dir");
+    let reopened = (0..100).all(|_| Store::open(data_dir.path()).is_ok());
+    stop.store(true, Ordering::Relaxed);
+    spawner.join().expect("spawner");
+    assert!(reopened);
+}
+
 #[test]
 fn routine_blob_collection_checks_candidates_and_the_sweep_everything() {
     let (data_dir, mut store, inbox) = open_with_inbox();
