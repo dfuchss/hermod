@@ -245,7 +245,12 @@ async fn saving_the_identities_keeps_a_hand_edited_one_that_is_not_used() {
         EngineSettings::default(),
     )
     .expect("open engine")
-    .with_identities(vec![identity("sales@example.org", "Sales\tTeam", "S", false)]);
+    .with_identities(vec![identity(
+        "sales@example.org",
+        "Sales\tTeam",
+        "S",
+        false,
+    )]);
     let mut usable = engine.identities(&account_id()).expect("identities");
     usable[0].signature = Some("Me".to_owned());
     engine
