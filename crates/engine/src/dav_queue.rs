@@ -315,7 +315,10 @@ pub(crate) fn dirty_remote_ids(
 /// A stored item to send, as the replay needs it.
 #[derive(Debug, Clone)]
 pub(crate) struct Sending {
+    pub(crate) account: AccountId,
+    /// The collection: its remote id, and its id in the store.
     pub(crate) collection: String,
+    pub(crate) collection_id: i64,
     pub(crate) read_only: bool,
     pub(crate) remote_id: String,
     pub(crate) version: String,
@@ -726,59 +729,95 @@ fn forget_version(store: &Store, change: Change, payload: &Payload) -> Result<()
 
 /// After the server took a save: the stored item is based on the server's copy, and the change
 /// is done; if the user changed the item meanwhile (its text is no longer what was sent), only
-/// its remote id and version follow the server and the change stays queued.
+/// its remote id and version follow the server and the change stays queued. If the user
+/// deleted it meanwhile, the deletion follows the server's new copy (see [`follow_deletion`]).
 pub(crate) fn finish_save(
     store: &Store,
     operation: &QueuedOperation,
     item: Item,
-    sent: &str,
+    sent: &Sending,
     saved: RemoteItem,
 ) -> Result<(), Error> {
     let readers = Readers {
         window: ical::window_around(crate::calendar::now()),
     };
     store.atomically(|store| {
-        let unchanged = match item {
-            Item::Contact(id) => match store.contact(id) {
-                Ok(stored) if stored.vcard == sent => {
-                    store.update_contact(
-                        id,
-                        &readers.contact(saved.id, saved.version, saved.data),
-                    )?;
-                    true
-                }
-                Ok(stored) => {
-                    store.update_contact(
-                        id,
-                        &readers.contact(saved.id, saved.version, stored.vcard),
-                    )?;
-                    // The waiting change now starts from what the server has.
-                    if let Some(queued) = store.latest_operation_of(&item.target(), CONTACT_SAVE)? {
-                        let mut payload = payload(&queued)?;
-                        payload.base = Some(saved.data);
-                        store.replace_operation(queued.id, &queued.kind, &json(&payload)?)?;
-                    }
-                    false
-                }
-                Err(_) => true,
-            },
-            Item::Event(id) => match store.event(id) {
-                Ok(stored) if stored.ical == sent => {
-                    store.update_event(id, &readers.event(saved.id, saved.version, saved.data))?;
-                    true
-                }
-                Ok(stored) => {
-                    store.update_event(id, &readers.event(saved.id, saved.version, stored.ical))?;
-                    false
-                }
-                Err(_) => true,
-            },
+        let Some(stored) = stored_text(store, item) else {
+            return follow_deletion(store, operation, item, sent, &saved);
         };
+        let unchanged = stored == sent.data;
+        let text = if unchanged {
+            saved.data.clone()
+        } else {
+            stored
+        };
+        let (id, version) = (saved.id.clone(), saved.version.clone());
+        match item {
+            Item::Contact(contact) => {
+                store.update_contact(contact, &readers.contact(id, version, text))?;
+            }
+            Item::Event(event) => store.update_event(event, &readers.event(id, version, text))?,
+        }
         if unchanged {
             store.remove_operation(operation.id)?;
+        } else if let (Item::Contact(_), Some(queued)) = (
+            item,
+            store.latest_operation_of(&item.target(), item.save_kind())?,
+        ) {
+            // The waiting change now starts from what the server has.
+            let mut payload = payload(&queued)?;
+            payload.base = Some(saved.data);
+            store.replace_operation(queued.id, &queued.kind, &json(&payload)?)?;
         }
         Ok(())
     })
+}
+
+/// The stored item's text; None if it is gone.
+fn stored_text(store: &Store, item: Item) -> Option<String> {
+    match item {
+        Item::Contact(id) => store.contact(id).ok().map(|contact| contact.vcard),
+        Item::Event(id) => store.event(id).ok().map(|event| event.ical),
+    }
+}
+
+/// The item was deleted here while its save was on the way, so the server has the copy just
+/// saved: a queued deletion is based on it, and a new item (whose deletion was not queued, as
+/// the server did not have it yet) gets a deletion, so it does not stay on the server.
+fn follow_deletion(
+    store: &Store,
+    operation: &QueuedOperation,
+    item: Item,
+    sent: &Sending,
+    saved: &RemoteItem,
+) -> Result<(), Error> {
+    store.remove_operation(operation.id)?;
+    let target = item.target();
+    if let Some(queued) = store.latest_operation_of(&target, item.delete_kind())? {
+        let mut payload = payload(&queued)?;
+        if let Some(deleted) = &mut payload.deleted
+            && deleted.id == sent.remote_id
+            && deleted.version == sent.version
+        {
+            saved.id.clone_into(&mut deleted.id);
+            saved.version.clone_into(&mut deleted.version);
+            store.replace_operation(queued.id, &queued.kind, &json(&payload)?)?;
+        }
+        return Ok(());
+    }
+    if !sent.remote_id.starts_with(PENDING) {
+        return Ok(());
+    }
+    let deletion = json(&Payload {
+        title: payload(operation)?.title,
+        deleted: Some(Deleted {
+            collection: sent.collection_id,
+            id: saved.id.clone(),
+            version: saved.version.clone(),
+        }),
+        ..Payload::default()
+    })?;
+    enqueue(store, &sent.account, item.delete_kind(), &target, &deletion)
 }
 
 /// The stored item as the replay sends it; None if it is gone (deleted meanwhile).
@@ -790,7 +829,9 @@ pub(crate) fn sending(store: &Store, item: Item) -> Result<Option<Sending>, Erro
             };
             let book = store.address_book(contact.address_book)?;
             Ok(Some(Sending {
+                account: book.account,
                 collection: book.remote_id,
+                collection_id: book.id.0,
                 read_only: book.read_only,
                 name: vcard::uid(&contact.vcard).unwrap_or_else(|| "contact".to_owned()),
                 remote_id: contact.remote_id,
@@ -804,7 +845,9 @@ pub(crate) fn sending(store: &Store, item: Item) -> Result<Option<Sending>, Erro
             };
             let calendar = store.calendar(event.calendar)?;
             Ok(Some(Sending {
+                account: calendar.account,
                 collection: calendar.remote_id,
+                collection_id: calendar.id.0,
                 read_only: calendar.read_only,
                 name: event.uid.clone().unwrap_or_else(|| "event".to_owned()),
                 remote_id: event.remote_id,
@@ -826,5 +869,110 @@ pub(crate) fn deletion_collection(store: &Store, item: Item, deleted: &Deleted) 
             .calendar(CalendarId(deleted.collection))
             .ok()
             .map(|calendar| calendar.remote_id),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CARD: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:eve\r\nFN:Eve\r\nEND:VCARD\r\n";
+
+    /// A store with a contact made here and its queued save, as the replay took it.
+    fn created() -> (
+        tempfile::TempDir,
+        Store,
+        ContactId,
+        QueuedOperation,
+        Sending,
+    ) {
+        let directory = tempfile::TempDir::new().expect("temp dir");
+        let store = Store::open(directory.path()).expect("store");
+        let account = AccountId::new("cloud").expect("account");
+        store.upsert_account(&account).expect("account");
+        let book = store
+            .upsert_address_book(&account, "/books/main/", None)
+            .expect("book");
+        let contact = NewContact {
+            remote_id: pending_id(&store).expect("id"),
+            version: String::new(),
+            fields: vcard::fields(CARD).expect("fields"),
+            vcard: CARD.to_owned(),
+        };
+        let id = store.insert_contact(book, &contact).expect("contact");
+        queue_save(&store, &account, Item::Contact(id), "Eve", None).expect("queue");
+        let (operation, _, _) = queued(&store, &account).expect("queued").remove(0);
+        let sending = sending(&store, Item::Contact(id))
+            .expect("sending")
+            .expect("stored");
+        (directory, store, id, operation, sending)
+    }
+
+    #[test]
+    fn a_new_item_deleted_while_its_creation_is_on_the_way_is_deleted_there_too() {
+        let (_directory, store, id, operation, sending) = created();
+        let deletion = Deletion {
+            account: &sending.account,
+            item: Item::Contact(id),
+            collection: sending.collection_id,
+            remote_id: &sending.remote_id,
+            version: &sending.version,
+            title: "Eve",
+        };
+        queue_delete(&store, &deletion).expect("delete here");
+        assert!(queued(&store, &sending.account).expect("queued").is_empty());
+        let saved = RemoteItem {
+            id: "/books/main/eve.vcf".to_owned(),
+            version: "\"1\"".to_owned(),
+            data: CARD.to_owned(),
+        };
+        finish_save(&store, &operation, Item::Contact(id), &sending, saved).expect("finish");
+        let changes = queued(&store, &sending.account).expect("queued");
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        let (_, change, payload) = &changes[0];
+        assert_eq!(*change, Change::Delete(Item::Contact(id)));
+        assert_eq!(
+            payload.deleted,
+            Some(Deleted {
+                collection: sending.collection_id,
+                id: "/books/main/eve.vcf".to_owned(),
+                version: "\"1\"".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_deletion_queued_while_a_save_is_on_the_way_follows_the_saved_version() {
+        let (_directory, store, id, operation, mut sending) = created();
+        // The item is on the server already: this save is an update of version 1.
+        let stored = store.contact(id).expect("stored");
+        let contact = NewContact {
+            remote_id: "/books/main/eve.vcf".to_owned(),
+            version: "\"1\"".to_owned(),
+            fields: vcard::fields(&stored.vcard).expect("fields"),
+            vcard: stored.vcard,
+        };
+        store.update_contact(id, &contact).expect("update");
+        "/books/main/eve.vcf".clone_into(&mut sending.remote_id);
+        "\"1\"".clone_into(&mut sending.version);
+        let deletion = Deletion {
+            account: &sending.account,
+            item: Item::Contact(id),
+            collection: sending.collection_id,
+            remote_id: &sending.remote_id,
+            version: &sending.version,
+            title: "Eve",
+        };
+        queue_delete(&store, &deletion).expect("delete here");
+        let saved = RemoteItem {
+            id: "/books/main/eve.vcf".to_owned(),
+            version: "\"2\"".to_owned(),
+            data: CARD.to_owned(),
+        };
+        finish_save(&store, &operation, Item::Contact(id), &sending, saved).expect("finish");
+        let changes = queued(&store, &sending.account).expect("queued");
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        let deleted = changes[0].2.deleted.clone().expect("a deletion");
+        assert_eq!(deleted.version, "\"2\"");
     }
 }

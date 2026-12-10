@@ -111,7 +111,7 @@ async fn replay_save<C: Connector>(
     let finished = operation.clone();
     let reported = remote.clone();
     store
-        .try_run(move |store| dav_queue::finish_save(store, &finished, item, &sending.data, remote))
+        .try_run(move |store| dav_queue::finish_save(store, &finished, item, &sending, remote))
         .await?;
     Ok(Some(Pushed::Saved(reported)))
 }
