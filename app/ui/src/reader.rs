@@ -123,9 +123,21 @@ fn Message(message: DisplayMessage) -> impl IntoView {
         message.mailbox.clone(),
         message.flags.clone(),
     );
-    // Opening a message reads it.
+    // Opening a message reads it, at once or after the delay of the settings while it
+    // stays open.
     if !open.has(SEEN) {
-        open.set_flag(ui, SEEN, true, false);
+        let delay = expect_context::<crate::settings::Settings>().mark_read_seconds();
+        let id = message.id;
+        if delay == 0 {
+            open.set_flag(ui, SEEN, true, false);
+        } else {
+            leptos::task::spawn_local(async move {
+                gloo_timers::future::TimeoutFuture::new(delay.saturating_mul(1000)).await;
+                if ui.message.get_untracked() == Some(id) {
+                    open.set_flag(ui, SEEN, true, false);
+                }
+            });
+        }
     }
     let date = message
         .date

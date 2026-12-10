@@ -9,17 +9,14 @@ use crate::api;
 use crate::format;
 use crate::keys;
 use crate::selection::Selection;
-use crate::state::{ListData, ListSource, Ui};
+use crate::state::{ListData, ListSource, SearchSpec, Ui};
 use crate::triage::{self, Triage};
-use hermod_protocol::{MessageSummary, OBSCURED_SUBJECT};
+use hermod_protocol::{MessageSummary, OBSCURED_SUBJECT, SearchPage, SearchRequest, SearchScope};
 use leptos::html;
 use leptos::prelude::*;
 use leptos_icons::Icon;
 use std::collections::HashSet;
 use wasm_bindgen::JsCast;
-
-/// Height of a row in pixels; `--row-h` in styles.css matches.
-const ROW_HEIGHT: i32 = 68;
 
 /// Rows per request to the backend.
 const PAGE_ROWS: usize = 200;
@@ -27,8 +24,9 @@ const PAGE_ROWS: usize = 200;
 /// Rows rendered above and below the visible ones, so fast scrolling shows no gaps.
 const OVERSCAN: usize = 6;
 
-/// Search hits listed at most.
-const SEARCH_LIMIT: usize = 1000;
+/// Search hits per page at most (the engine's cap): a reload asks for what was shown, up to
+/// this many.
+const SEARCH_RELOAD_LIMIT: usize = 500;
 
 /// One line of the list, with the texts already formatted.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,7 +85,8 @@ impl MessageRow {
 /// The rows to render for a scroll position: the visible ones and the overscan, as
 /// `(index, id)`.
 fn visible_rows(order: &[i64], scroll_top: i32, viewport: i32) -> Vec<(usize, i64)> {
-    let row = |pixels: i32| usize::try_from(pixels.max(0) / ROW_HEIGHT).unwrap_or(0);
+    let row =
+        |pixels: i32| usize::try_from(pixels.max(0) / crate::settings::row_height()).unwrap_or(0);
     let first = row(scroll_top).saturating_sub(OVERSCAN);
     let last = (row(scroll_top.saturating_add(viewport)) + OVERSCAN + 1).min(order.len());
     (first..last).map(|index| (index, order[index])).collect()
@@ -113,29 +112,30 @@ struct Loading {
     epoch: RwSignal<u32>,
     /// The order was loaded at least once for this source.
     loaded: RwSignal<bool>,
-    /// The last query told it hit [`SEARCH_LIMIT`] (told once, not on every reload).
-    capped: StoredValue<Option<String>>,
+    /// Where the search's next page starts; None when every hit is listed.
+    next: StoredValue<Option<String>>,
+    /// A further page of hits is being loaded.
+    more: StoredValue<bool>,
 }
 
 impl Loading {
-    /// Loads the ids of the list (search hits come with their summaries).
+    /// Loads the ids of the list (search hits come with their summaries, a page at a time).
     fn load_order(self, ui: Ui) {
         let generation = self.generation.get_value() + 1;
         self.generation.set_value(generation);
+        self.more.set_value(false);
         let source = self.source.get_untracked();
+        // A reload (after a change) lists again as many hits as were shown.
+        let shown = ui.list().with_untracked(|list| list.order.len());
         leptos::task::spawn_local(async move {
             let ids = match source {
                 None => Ok(Vec::new()),
                 Some(ListSource::Mailbox(mailbox)) => api::list_message_ids(mailbox.id).await,
-                Some(ListSource::Search(query)) => {
-                    api::search(&query, 0, SEARCH_LIMIT).await.map(|hits| {
-                        self.tell_if_capped(ui, &query, hits.len());
-                        let ids = hits.iter().map(|hit| hit.id).collect();
-                        ui.list().update(|ListData { rows, .. }| {
-                            rows.extend(hits.into_iter().map(|hit| (hit.id, hit)));
-                        });
-                        ids
-                    })
+                Some(ListSource::Search(search)) => {
+                    let limit = shown.clamp(PAGE_ROWS, SEARCH_RELOAD_LIMIT);
+                    api::search(&request(&search, None, limit))
+                        .await
+                        .map(|page| self.take_hits(ui, page))
                 }
             };
             if self.generation.get_value() != generation {
@@ -153,16 +153,47 @@ impl Loading {
         });
     }
 
-    /// Tells the user once per query that the search lists only the first hits, so select
-    /// all and bulk actions do not silently miss the rest.
-    fn tell_if_capped(self, ui: Ui, query: &str, hits: usize) {
-        let Some(text) = cap_notice(hits) else {
+    /// Keeps a page of hits (their summaries and where the next page starts); their ids.
+    fn take_hits(self, ui: Ui, page: SearchPage) -> Vec<i64> {
+        self.next.set_value(page.next);
+        let ids = page.messages.iter().map(|hit| hit.id).collect();
+        ui.list().update(|ListData { rows, .. }| {
+            rows.extend(page.messages.into_iter().map(|hit| (hit.id, hit)));
+        });
+        ids
+    }
+
+    /// Loads the next page of search hits, once the list is scrolled near its end.
+    fn load_more(self, ui: Ui) {
+        let Some(ListSource::Search(search)) = self.source.get_untracked() else {
             return;
         };
-        if self.capped.get_value().as_deref() != Some(query) {
-            self.capped.set_value(Some(query.to_owned()));
-            ui.notify(crate::state::NoticeKind::Info, text);
+        let Some(after) = self.next.get_value() else {
+            return;
+        };
+        if self.more.get_value() {
+            return;
         }
+        self.more.set_value(true);
+        let generation = self.generation.get_value();
+        leptos::task::spawn_local(async move {
+            let page = api::search(&request(&search, Some(after), PAGE_ROWS)).await;
+            if self.generation.get_value() != generation {
+                return;
+            }
+            self.more.set_value(false);
+            let Some(page) = ui.report(page) else {
+                return;
+            };
+            let ids = self.take_hits(ui, page);
+            ui.list().update(|list| {
+                for id in ids {
+                    if !list.order.contains(&id) {
+                        list.order.push(id);
+                    }
+                }
+            });
+        });
     }
 
     /// Loads the summaries of the pages in `pages` not loaded yet (a mailbox only; search hits
@@ -201,21 +232,31 @@ impl Loading {
     }
 }
 
-/// The notice for a search that found `hits` messages, if it hit [`SEARCH_LIMIT`].
-fn cap_notice(hits: usize) -> Option<String> {
-    (hits >= SEARCH_LIMIT).then(|| {
-        format!(
-            "Showing the first {SEARCH_LIMIT} results; select all and bulk actions cover only \
-             these. Narrow the search to reach the rest."
-        )
-    })
+/// The request for a page of `search`.
+fn request(search: &SearchSpec, after: Option<String>, limit: usize) -> SearchRequest {
+    SearchRequest {
+        query: search.query.clone(),
+        scope: search.scope.clone(),
+        sort: search.sort,
+        after,
+        limit,
+    }
 }
 
-/// The identity of a source: the same mailbox or query, whatever its counts and revision.
+/// Whether the rows in view reach the end of the list, so the next page is due.
+fn near_end(rows: &[(usize, i64)], listed: usize) -> bool {
+    rows.last()
+        .is_some_and(|(index, _)| index + OVERSCAN >= listed.saturating_sub(1))
+}
+
+/// The identity of a source: the same mailbox or search, whatever its counts and revision.
 fn identity(source: Option<&ListSource>) -> Option<(String, String)> {
     match source {
         Some(ListSource::Mailbox(mailbox)) => Some((mailbox.account.clone(), mailbox.name.clone())),
-        Some(ListSource::Search(query)) => Some((String::new(), query.clone())),
+        Some(ListSource::Search(search)) => Some((
+            format!("{:?} {:?}", search.scope, search.sort),
+            search.query.clone(),
+        )),
         None => None,
     }
 }
@@ -269,8 +310,8 @@ fn scroll_into_view(container: NodeRef<html::Div>, index: usize) {
     };
     let top = i32::try_from(index)
         .unwrap_or(i32::MAX)
-        .saturating_mul(ROW_HEIGHT);
-    let bottom = top.saturating_add(ROW_HEIGHT);
+        .saturating_mul(crate::settings::row_height());
+    let bottom = top.saturating_add(crate::settings::row_height());
     let visible_top = element.scroll_top();
     let visible_bottom = visible_top + element.client_height();
     if top < visible_top {
@@ -359,15 +400,23 @@ pub(crate) fn clear_selection(ui: Ui) -> bool {
     true
 }
 
-/// Cmd/Ctrl-A in the focused list selects every message of it.
-fn list_keys(ui: Ui, event: &web_sys::KeyboardEvent) {
+/// Cmd/Ctrl-A in the focused list selects every message of it (of a search, the hits listed
+/// so far: it says so while more could follow).
+fn list_keys(ui: Ui, loading: Loading, event: &web_sys::KeyboardEvent) {
     let command = event.meta_key() || event.ctrl_key();
     if command && !event.alt_key() && event.key().eq_ignore_ascii_case("a") {
         event.prevent_default();
-        ui.list().with_untracked(|ListData { order, .. }| {
+        let listed = ui.list().with_untracked(|ListData { order, .. }| {
             ui.selection()
                 .update(|selection| selection.select_all(order));
+            order.len()
         });
+        if loading.next.with_value(Option::is_some) {
+            ui.notify(
+                crate::state::NoticeKind::Info,
+                format!("Selected the {listed} results listed so far; scroll down to list more."),
+            );
+        }
     }
 }
 
@@ -403,10 +452,18 @@ fn ListEmptyState(source: Memo<Option<ListSource>>, loaded: RwSignal<bool>) -> i
                 "No messages".to_owned(),
                 "This mailbox is empty.".to_owned(),
             ),
-            Some(ListSource::Search(query)) if empty => (
+            Some(ListSource::Search(search)) if empty => (
                 icondata::LuSearchX,
                 "No results".to_owned(),
-                format!("Nothing in your mail matches “{query}”."),
+                format!(
+                    "Nothing {} matches “{}”.",
+                    match search.scope {
+                        SearchScope::Everywhere => "in your mail",
+                        SearchScope::Account(_) => "in this account",
+                        SearchScope::Mailbox(_) => "in this folder",
+                    },
+                    search.query
+                ),
             ),
             _ => return None,
         };
@@ -439,7 +496,7 @@ fn Row(index: usize, id: i64) -> impl IntoView {
     });
     let top = format!(
         "transform: translateY({}px)",
-        i64::try_from(index).unwrap_or(0) * i64::from(ROW_HEIGHT)
+        i64::try_from(index).unwrap_or(0) * i64::from(crate::settings::row_height())
     );
     let classes = move || {
         let mut classes = String::from("message-row");
@@ -463,6 +520,9 @@ fn Row(index: usize, id: i64) -> impl IntoView {
             aria-rowindex=index + 1
             aria-selected=move || selected.get().to_string()
             tabindex=move || if focused.get() { "0" } else { "-1" }
+            draggable="true"
+            on:dragstart=move |_| crate::folders::drag_messages(ui, id)
+            on:dragend=move |_| crate::folders::drag_ended()
             on:click=move |event| click_row(ui, id, &event)
         >
             {move || row.get().map_or_else(
@@ -556,17 +616,37 @@ fn measure(container: NodeRef<html::Div>, scroll_top: RwSignal<i32>, viewport: R
     }
 }
 
+/// Loads the summaries of the rows in view, and a search's next page near its end.
+fn load_rows_in_view(
+    ui: Ui,
+    loading: Loading,
+    visible: Memo<Vec<(usize, i64)>>,
+    count: Memo<usize>,
+) {
+    Effect::new(move |_| {
+        loading.epoch.track();
+        let pages = visible.with(|rows| pages_of(rows));
+        loading.load_pages(ui, pages);
+        if visible.with(|rows| near_end(rows, count.get_untracked())) {
+            loading.load_more(ui);
+        }
+    });
+}
+
 #[component]
 pub(crate) fn MessageList() -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let source = Memo::new(move |_| crate::state::list_source(ui.mailbox.get(), &ui.query.get()));
+    let source = Memo::new(move |_| {
+        crate::state::list_source(ui.mailbox.get(), &ui.query.get(), ui.search.get())
+    });
     let loading = Loading {
         source,
         generation: StoredValue::new(0),
         pages: StoredValue::new(HashSet::new()),
         epoch: RwSignal::new(0),
         loaded: RwSignal::new(false),
-        capped: StoredValue::new(None),
+        next: StoredValue::new(None),
+        more: StoredValue::new(false),
     };
     let container = NodeRef::<html::Div>::new();
     let (scroll_top, viewport) = (RwSignal::new(0), RwSignal::new(800));
@@ -582,15 +662,11 @@ pub(crate) fn MessageList() -> impl IntoView {
         ui.list()
             .with(|ListData { order, .. }| visible_rows(order, scroll_top.get(), viewport.get()))
     });
-    Effect::new(move |_| {
-        loading.epoch.track();
-        let pages = visible.with(|rows| pages_of(rows));
-        loading.load_pages(ui, pages);
-    });
+    load_rows_in_view(ui, loading, visible, count);
     let height = move || {
         format!(
             "height: {}px",
-            i64::try_from(count.get()).unwrap_or(0) * i64::from(ROW_HEIGHT)
+            i64::try_from(count.get()).unwrap_or(0) * i64::from(crate::settings::row_height())
         )
     };
     view! {
@@ -602,7 +678,7 @@ pub(crate) fn MessageList() -> impl IntoView {
             aria-multiselectable="true"
             aria-rowcount=move || count.get()
             on:scroll=move |_| measure()
-            on:keydown=move |event| list_keys(ui, &event)
+            on:keydown=move |event| list_keys(ui, loading, &event)
         >
             <div class="list-spacer" role="rowgroup" style=height>
                 <For
@@ -633,9 +709,17 @@ mod tests {
     }
 
     #[test]
-    fn a_search_at_the_limit_says_so() {
-        assert_eq!(cap_notice(SEARCH_LIMIT - 1), None);
-        assert!(cap_notice(SEARCH_LIMIT).is_some_and(|text| text.contains("first 1000")));
+    fn the_next_page_is_due_near_the_end_of_the_list() {
+        let order: Vec<i64> = (0..200).collect();
+        let top = visible_rows(&order, 0, 10 * crate::settings::row_height());
+        assert!(!near_end(&top, order.len()));
+        let bottom = visible_rows(
+            &order,
+            190 * crate::settings::row_height(),
+            10 * crate::settings::row_height(),
+        );
+        assert!(near_end(&bottom, order.len()));
+        assert!(!near_end(&[], 0));
     }
 
     #[test]
@@ -653,12 +737,20 @@ mod tests {
     #[test]
     fn only_the_rows_in_view_and_the_overscan_render_of_ten_thousand() {
         let order: Vec<i64> = (0..10_000).collect();
-        let rows = visible_rows(&order, 5000 * ROW_HEIGHT, 10 * ROW_HEIGHT);
+        let rows = visible_rows(
+            &order,
+            5000 * crate::settings::row_height(),
+            10 * crate::settings::row_height(),
+        );
         let first = 5000 - OVERSCAN;
         assert_eq!(rows.first(), Some(&(first, i64::try_from(first).unwrap())));
         assert_eq!(rows.len(), 10 + 2 * OVERSCAN + 1);
         assert_eq!(pages_of(&rows), [24, 25]);
-        let end = visible_rows(&order, 9_995 * ROW_HEIGHT, 10 * ROW_HEIGHT);
+        let end = visible_rows(
+            &order,
+            9_995 * crate::settings::row_height(),
+            10 * crate::settings::row_height(),
+        );
         assert_eq!(end.last(), Some(&(9_999, 9_999)));
         assert_eq!(visible_rows(&[], 0, 600), Vec::new());
     }

@@ -136,6 +136,100 @@ pub(crate) fn identity(account: &AccountSummary) -> Option<String> {
     })
 }
 
+/// The From choices of an account: option value, label, account, address and whether it is
+/// the default; its identities, or its sender alone.
+fn sending_choices(
+    account: &AccountSummary,
+    several_accounts: bool,
+) -> Vec<(String, String, String, String, bool)> {
+    let Some(sender) = account.sender.as_deref() else {
+        return Vec::new();
+    };
+    let suffix = |label: String| {
+        if several_accounts {
+            format!("{label} · {}", account.id)
+        } else {
+            label
+        }
+    };
+    if account.identities.is_empty() {
+        let label = identity(account).unwrap_or_else(|| sender.to_owned());
+        return vec![(
+            from_value(&account.id, sender),
+            suffix(label),
+            account.id.clone(),
+            sender.to_owned(),
+            true,
+        )];
+    }
+    account
+        .identities
+        .iter()
+        .map(|identity| {
+            (
+                from_value(&account.id, &identity.email),
+                suffix(identity.label()),
+                account.id.clone(),
+                identity.email.clone(),
+                identity.default,
+            )
+        })
+        .collect()
+}
+
+/// A From option's value: the account and the address.
+fn from_value(account: &str, email: &str) -> String {
+    format!("{account}\u{1f}{email}")
+}
+
+/// The account and address of a From option's value.
+fn split_from(value: &str) -> (String, Option<String>) {
+    match value.split_once('\u{1f}') {
+        Some((account, email)) => (account.to_owned(), Some(email.to_owned())),
+        None => (value.to_owned(), None),
+    }
+}
+
+/// The signature of the account's identity `from` (None: its default).
+fn identity_signature(
+    accounts: &[AccountSummary],
+    account: &str,
+    from: Option<&str>,
+) -> Option<String> {
+    let identities = &accounts
+        .iter()
+        .find(|summary| summary.id == account)?
+        .identities;
+    identities
+        .iter()
+        .find(|identity| {
+            from.map_or(identity.default, |from| {
+                identity.email.eq_ignore_ascii_case(from)
+            })
+        })
+        .and_then(|identity| identity.signature.clone())
+}
+
+/// `body` with the signature block of `old` replaced by that of `new`: added at the end if it
+/// has none, removed for None.
+fn swap_signature(body: &str, old: Option<&str>, new: Option<&str>) -> String {
+    let block = |signature: &str| format!("-- \n{}", signature.trim_end());
+    if let Some(old) = old.filter(|old| !old.trim().is_empty())
+        && let Some(at) = body.find(&block(old))
+    {
+        let end = at + block(old).len();
+        return match new {
+            Some(new) => format!("{}{}{}", &body[..at], block(new), &body[end..]),
+            None => format!("{}{}", body[..at].trim_end_matches('\n'), &body[end..]),
+        };
+    }
+    match new.filter(|new| !new.trim().is_empty()) {
+        Some(new) if body.trim().is_empty() => format!("\n\n{}\n", block(new)),
+        Some(new) => format!("{}\n\n{}\n", body.trim_end(), block(new)),
+        None => body.to_owned(),
+    }
+}
+
 /// What the save indicator shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SaveStatus {
@@ -215,6 +309,8 @@ type Thread = (
 #[derive(Clone, Copy)]
 struct Form {
     account: RwSignal<String>,
+    /// The identity's address; None: the account's default.
+    from: RwSignal<Option<String>>,
     to: RwSignal<String>,
     cc: RwSignal<String>,
     bcc: RwSignal<String>,
@@ -236,6 +332,7 @@ impl Form {
     fn new(draft: &ComposeDraft, protection: Protection) -> Self {
         Self {
             account: RwSignal::new(draft.account.clone()),
+            from: RwSignal::new(draft.from.clone()),
             to: RwSignal::new(draft.to.clone()),
             cc: RwSignal::new(draft.cc.clone()),
             bcc: RwSignal::new(draft.bcc.clone()),
@@ -266,6 +363,7 @@ impl Form {
         let (in_reply_to, references, original, replaces_failed) = self.thread.get_value();
         ComposeDraft {
             account: self.account.get_untracked(),
+            from: self.from.get_untracked(),
             to: self.to.get_untracked(),
             cc: self.cc.get_untracked(),
             bcc: self.bcc.get_untracked(),
@@ -287,6 +385,7 @@ impl Form {
     /// Tracks what the user types and picks.
     fn track_fields(self) {
         self.account.track();
+        self.from.track();
         self.to.track();
         self.cc.track();
         self.bcc.track();
@@ -438,10 +537,35 @@ fn protection_of(draft: &ComposeDraft) -> (Protection, bool) {
 }
 
 #[component]
-fn ComposeForm(draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl IntoView {
+fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl IntoView {
+    let ui = expect_context::<Ui>();
     let (protection, fresh) = protection_of(&draft);
+    // New mail starts with the signature of the identity it is from.
+    if draft.original.is_none() && draft.draft.is_none() && draft.body_markdown.trim().is_empty() {
+        let signature = ui.accounts.with_untracked(|accounts| {
+            identity_signature(accounts, &draft.account, draft.from.as_deref())
+        });
+        draft.body_markdown = swap_signature(&draft.body_markdown, None, signature.as_deref());
+    }
     let form = Form::new(&draft, protection);
     let account = form.account;
+    let choose_from = move |event: leptos::ev::Event| {
+        let (chosen_account, chosen) = split_from(&event_target_value(&event));
+        let (old, new) = ui.accounts.with_untracked(|accounts| {
+            (
+                identity_signature(
+                    accounts,
+                    &account.get_untracked(),
+                    form.from.get_untracked().as_deref(),
+                ),
+                identity_signature(accounts, &chosen_account, chosen.as_deref()),
+            )
+        });
+        form.body
+            .update(|body| *body = swap_signature(body, old.as_deref(), new.as_deref()));
+        form.from.set(chosen);
+        account.set(chosen_account);
+    };
     Effect::new(move |previous: Option<()>| {
         protection.scheme.track();
         protection.load_sender(account.get(), fresh && previous.is_none());
@@ -499,8 +623,8 @@ fn ComposeForm(draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl IntoV
             <ComposeHeader form />
             <label class="compose-field">
                 <span>"From"</span>
-                <select on:change=move |event| account.set(event_target_value(&event))>
-                    <SendingAccounts selected=draft.account.clone() />
+                <select on:change=choose_from>
+                    <SendingAccounts selected=draft.account.clone() from=draft.from.clone() />
                 </select>
             </label>
             <div class="compose-field">
@@ -829,18 +953,23 @@ fn UnencryptedAnswerWarning(form: Form) -> impl IntoView {
 /// The accounts that can send, as their identity (`Name <address>`); `selected` is
 /// preselected. Without one, the form says how to add one.
 #[component]
-fn SendingAccounts(selected: String) -> impl IntoView {
+fn SendingAccounts(selected: String, from: Option<String>) -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let options: Vec<_> = ui
-        .accounts
-        .get_untracked()
-        .into_iter()
-        .filter_map(|account| {
-            let identity = identity(&account)?;
-            let is_selected = account.id == selected;
-            Some(view! {
-                <option value=account.id.clone() selected=is_selected>{identity}</option>
-            })
+    let accounts = ui.accounts.get_untracked();
+    let several = accounts
+        .iter()
+        .filter(|account| account.sender.is_some())
+        .count()
+        > 1;
+    let options: Vec<_> = accounts
+        .iter()
+        .flat_map(|account| sending_choices(account, several))
+        .map(|(value, label, account, email, default)| {
+            let is_selected = account == selected
+                && from
+                    .as_ref()
+                    .map_or(default, |from| from.eq_ignore_ascii_case(&email));
+            view! { <option value=value selected=is_selected>{label}</option> }
         })
         .collect();
     if options.is_empty() {
@@ -1023,6 +1152,7 @@ mod tests {
             sender_name: Some("Robin Hale".to_owned()),
             pop3: false,
             insecure_local_test: false,
+            identities: Vec::new(),
         };
         assert_eq!(
             identity(&account).as_deref(),
@@ -1038,5 +1168,21 @@ mod tests {
             ..account
         };
         assert_eq!(identity(&reading_only), None);
+    }
+
+    #[test]
+    fn signatures_follow_the_chosen_identity() {
+        let new_mail = swap_signature("", None, Some("Ada\n"));
+        assert_eq!(new_mail, "\n\n-- \nAda\n");
+        let typed = format!("Hi Bob{new_mail}");
+        assert_eq!(
+            swap_signature(&typed, Some("Ada"), Some("Sales team")),
+            "Hi Bob\n\n-- \nSales team\n"
+        );
+        assert_eq!(swap_signature(&typed, Some("Ada"), None), "Hi Bob\n");
+        assert_eq!(
+            split_from(&from_value("work", "a@example.org")),
+            ("work".to_owned(), Some("a@example.org".to_owned()))
+        );
     }
 }

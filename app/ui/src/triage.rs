@@ -75,7 +75,11 @@ pub(crate) fn flag_text(flag: &str, set: bool, count: usize) -> String {
 
 /// The account of the open mailbox, unless a search lists messages of any account.
 pub(crate) fn open_account(ui: Ui) -> Option<String> {
-    match crate::state::list_source(ui.mailbox.get_untracked(), &ui.query.get_untracked()) {
+    match crate::state::list_source(
+        ui.mailbox.get_untracked(),
+        &ui.query.get_untracked(),
+        ui.search.get_untracked(),
+    ) {
         Some(ListSource::Mailbox(mailbox)) => Some(mailbox.account),
         _ => None,
     }

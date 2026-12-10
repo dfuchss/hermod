@@ -1,0 +1,410 @@
+//! Folder management from the sidebar: a context menu on accounts and folders, dialogs to
+//! create, rename (or move into another folder) and delete folders, and dropping dragged
+//! messages onto a folder to move them there.
+
+use crate::api;
+use crate::dialog::Modal;
+use crate::state::Ui;
+use crate::triage::{self, Triage};
+use hermod_protocol::MailboxSummary;
+use leptos::prelude::*;
+use leptos_icons::Icon;
+use std::cell::RefCell;
+
+/// The open context menu and folder dialog; provided by the sidebar.
+#[derive(Clone, Copy)]
+pub(crate) struct FolderActions {
+    menu: RwSignal<Option<Menu>>,
+    dialog: RwSignal<Option<FolderDialog>>,
+}
+
+impl FolderActions {
+    pub(crate) fn new() -> Self {
+        Self {
+            menu: RwSignal::new(None),
+            dialog: RwSignal::new(None),
+        }
+    }
+
+    /// Opens the menu of `mailbox` (None: of the account) where the pointer is.
+    pub(crate) fn open_menu(
+        self,
+        event: &web_sys::MouseEvent,
+        account: String,
+        mailbox: Option<MailboxSummary>,
+    ) {
+        event.prevent_default();
+        self.menu.set(Some(Menu {
+            x: event.client_x(),
+            y: event.client_y(),
+            account,
+            mailbox,
+        }));
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Menu {
+    x: i32,
+    y: i32,
+    account: String,
+    mailbox: Option<MailboxSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FolderDialog {
+    Create {
+        account: String,
+        parent: Option<i64>,
+    },
+    Rename(MailboxSummary),
+    Delete(MailboxSummary),
+}
+
+/// Why a folder cannot be renamed or deleted; None if it can.
+pub(crate) fn fixed_reason(mailbox: &MailboxSummary) -> Option<&'static str> {
+    if mailbox.name.eq_ignore_ascii_case("INBOX") {
+        Some("The inbox cannot be renamed or deleted")
+    } else if mailbox.special_use.is_some() {
+        Some("Special folders (Sent, Drafts, Trash, …) cannot be renamed or deleted")
+    } else {
+        None
+    }
+}
+
+/// The last path step of a folder's display name: `Q3` of `Projects/Q3`.
+fn leaf(mailbox: &MailboxSummary) -> String {
+    match mailbox
+        .delimiter
+        .as_deref()
+        .and_then(|text| text.chars().next())
+    {
+        Some(delimiter) => mailbox
+            .display_name
+            .rsplit(delimiter)
+            .next()
+            .unwrap_or_default()
+            .to_owned(),
+        None => mailbox.display_name.clone(),
+    }
+}
+
+/// The parent of a folder among `mailboxes`: the one named like it without its last step.
+fn parent_of(mailbox: &MailboxSummary, mailboxes: &[MailboxSummary]) -> Option<i64> {
+    let delimiter = mailbox.delimiter.as_deref()?;
+    let (outer, _) = mailbox.name.rsplit_once(delimiter)?;
+    mailboxes
+        .iter()
+        .find(|candidate| candidate.name == outer)
+        .map(|candidate| candidate.id)
+}
+
+/// Whether `candidate` is `mailbox` or inside it.
+fn is_within(candidate: &MailboxSummary, mailbox: &MailboxSummary) -> bool {
+    candidate.id == mailbox.id
+        || mailbox.delimiter.as_deref().is_some_and(|delimiter| {
+            candidate
+                .name
+                .starts_with(&format!("{}{delimiter}", mailbox.name))
+        })
+}
+
+/// The folders a folder can be put into: every one but itself and those inside it.
+fn parent_choices(
+    mailboxes: &[MailboxSummary],
+    moving: Option<&MailboxSummary>,
+) -> Vec<MailboxSummary> {
+    mailboxes
+        .iter()
+        .filter(|candidate| moving.is_none_or(|moving| !is_within(candidate, moving)))
+        .cloned()
+        .collect()
+}
+
+thread_local! {
+    /// The messages being dragged from the list.
+    static DRAGGED: RefCell<Vec<i64>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Starts dragging the message `id`, with the rest of the selection if it is selected.
+pub(crate) fn drag_messages(ui: Ui, id: i64) {
+    let ids = ui.selection().with_untracked(|selection| {
+        if selection.contains(id) {
+            ui.list()
+                .with_untracked(|list| selection.in_order(&list.order))
+        } else {
+            vec![id]
+        }
+    });
+    DRAGGED.with(|dragged| *dragged.borrow_mut() = ids);
+}
+
+/// Moves the dragged messages into `mailbox` (of the same account: the move checks).
+pub(crate) fn drop_messages(ui: Ui, mailbox: i64) {
+    let ids = DRAGGED.with(|dragged| std::mem::take(&mut *dragged.borrow_mut()));
+    triage::request(ui, Triage::Move(mailbox), ids);
+}
+
+/// Whether messages are being dragged.
+pub(crate) fn dragging() -> bool {
+    DRAGGED.with(|dragged| !dragged.borrow().is_empty())
+}
+
+/// Ends a drag that was not dropped on a folder.
+pub(crate) fn drag_ended() {
+    DRAGGED.with(|dragged| dragged.borrow_mut().clear());
+}
+
+/// The context menu and dialogs; placed once in the sidebar.
+#[component]
+pub(crate) fn FolderMenu() -> impl IntoView {
+    let actions = expect_context::<FolderActions>();
+    let close = move || actions.menu.set(None);
+    view! {
+        <Show when=move || actions.menu.with(Option::is_some)>
+            <div class="menu-backdrop" on:click=move |_| close() on:contextmenu=move |event| { event.prevent_default(); close(); }></div>
+            <MenuItems />
+        </Show>
+        <FolderDialogs />
+    }
+}
+
+#[component]
+fn MenuItems() -> impl IntoView {
+    let actions = expect_context::<FolderActions>();
+    let Some(menu) = actions.menu.get_untracked() else {
+        return ().into_any();
+    };
+    let style = format!("left: {}px; top: {}px", menu.x, menu.y);
+    let open = move |dialog: FolderDialog| {
+        actions.menu.set(None);
+        actions.dialog.set(Some(dialog));
+    };
+    let create = FolderDialog::Create {
+        account: menu.account.clone(),
+        parent: menu.mailbox.as_ref().map(|mailbox| mailbox.id),
+    };
+    let create_label = if menu.mailbox.is_some() {
+        "New folder inside…"
+    } else {
+        "New folder…"
+    };
+    let changes = menu.mailbox.map(|mailbox| {
+        let fixed = fixed_reason(&mailbox);
+        let (rename, delete) = (mailbox.clone(), mailbox);
+        view! {
+            <button role="menuitem" disabled=fixed.is_some() title=fixed on:click=move |_| open(FolderDialog::Rename(rename.clone()))>
+                <Icon icon=icondata::LuPencil />"Rename or move…"
+            </button>
+            <button role="menuitem" class="danger-text" disabled=fixed.is_some() title=fixed on:click=move |_| open(FolderDialog::Delete(delete.clone()))>
+                <Icon icon=icondata::LuTrash2 />"Delete folder…"
+            </button>
+        }
+    });
+    view! {
+        <div class="context-menu" role="menu" style=style>
+            <button role="menuitem" autofocus on:click=move |_| open(create.clone())>
+                <Icon icon=icondata::LuFolderPlus />{create_label}
+            </button>
+            {changes}
+        </div>
+    }
+    .into_any()
+}
+
+#[component]
+fn FolderDialogs() -> impl IntoView {
+    let actions = expect_context::<FolderActions>();
+    let close = move || actions.dialog.set(None);
+    let open = Signal::derive(move || actions.dialog.with(Option::is_some));
+    view! {
+        <Modal open on_close=close>
+            {move || match actions.dialog.get() {
+                Some(FolderDialog::Delete(mailbox)) => view! { <DeleteFolder mailbox /> }.into_any(),
+                Some(dialog) => view! { <FolderForm dialog /> }.into_any(),
+                None => ().into_any(),
+            }}
+        </Modal>
+    }
+}
+
+/// Runs a folder change; on success closes the dialog and reloads the account's folders, else
+/// shows the error in the dialog.
+fn run_change(
+    ui: Ui,
+    account: String,
+    error: RwSignal<Option<String>>,
+    change: impl std::future::Future<Output = Result<(), String>> + 'static,
+) {
+    let actions = expect_context::<FolderActions>();
+    leptos::task::spawn_local(async move {
+        match change.await {
+            Ok(()) => {
+                actions.dialog.set(None);
+                ui.load_mailboxes(&account, false).await;
+            }
+            Err(message) => error.set(Some(message)),
+        }
+    });
+}
+
+/// Create or rename: the name and the folder it is in.
+#[component]
+fn FolderForm(dialog: FolderDialog) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let actions = expect_context::<FolderActions>();
+    let (account, renaming, parent) = match &dialog {
+        FolderDialog::Create { account, parent } => (account.clone(), None, *parent),
+        FolderDialog::Rename(mailbox) => {
+            let parent = ui.mailboxes.with_untracked(|all| {
+                all.get(&mailbox.account)
+                    .and_then(|mailboxes| parent_of(mailbox, mailboxes))
+            });
+            (mailbox.account.clone(), Some(mailbox.clone()), parent)
+        }
+        FolderDialog::Delete(_) => return ().into_any(),
+    };
+    let choices = ui.mailboxes.with_untracked(|all| {
+        parent_choices(
+            all.get(&account).map_or(&[], Vec::as_slice),
+            renaming.as_ref(),
+        )
+    });
+    let name = RwSignal::new(renaming.as_ref().map_or_default(leaf));
+    let parent = RwSignal::new(parent);
+    let error = RwSignal::new(None::<String>);
+    let title = if renaming.is_some() {
+        "Rename folder"
+    } else {
+        "New folder"
+    };
+    let action = if renaming.is_some() { "Save" } else { "Create" };
+    let target = renaming.as_ref().map(|mailbox| mailbox.id);
+    let submit = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let (typed, into) = (name.get_untracked(), parent.get_untracked());
+        let account = account.clone();
+        let change = {
+            let account = account.clone();
+            async move {
+                match target {
+                    Some(mailbox) => api::rename_mailbox(mailbox, into, &typed).await,
+                    None => api::create_mailbox(&account, into, &typed).await.map(drop),
+                }
+            }
+        };
+        run_change(ui, account, error, change);
+    };
+    let on_parent = move |event| {
+        parent.set(event_target_value(&event).parse::<i64>().ok());
+    };
+    let options = choices
+        .into_iter()
+        .map(|mailbox| {
+            let selected = parent.get_untracked() == Some(mailbox.id);
+            view! { <option value=mailbox.id.to_string() selected=selected>{mailbox.display_name}</option> }
+        })
+        .collect_view();
+    view! {
+        <form class="dialog-body form" on:submit=submit>
+            <div class="dialog-header">
+                <div class="dialog-icon"><Icon icon=icondata::LuFolderPen /></div>
+                <div>
+                    <h3>{title}</h3>
+                    <p>"Changes reach the server with the next sync; offline they wait."</p>
+                </div>
+            </div>
+            <label>"Name" <input required autofocus placeholder="Projects" bind:value=name /></label>
+            <label>
+                "Inside"
+                <select on:change=on_parent>
+                    <option value="" selected=parent.get_untracked().is_none()>"(top level)"</option>
+                    {options}
+                </select>
+            </label>
+            {move || error.get().map(|message| view! {
+                <p class="form-error" role="alert"><Icon icon=icondata::LuCircleAlert />{message}</p>
+            })}
+            <div class="dialog-actions">
+                <button type="button" on:click=move |_| actions.dialog.set(None)>"Cancel"</button>
+                <button type="submit" class="primary">{action}</button>
+            </div>
+        </form>
+    }
+    .into_any()
+}
+
+#[component]
+fn DeleteFolder(mailbox: MailboxSummary) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let actions = expect_context::<FolderActions>();
+    let error = RwSignal::new(None::<String>);
+    let count = mailbox.message_count;
+    let text = match count {
+        0 => "The folder is empty.".to_owned(),
+        1 => "Its message is moved to Trash first.".to_owned(),
+        count => format!("Its {count} messages are moved to Trash first."),
+    };
+    let (id, account) = (mailbox.id, mailbox.account.clone());
+    let confirm = move |_| {
+        run_change(ui, account.clone(), error, async move {
+            api::delete_mailbox(id).await
+        });
+    };
+    view! {
+        <div class="dialog-body">
+            <div class="dialog-header">
+                <div class="dialog-icon warning"><Icon icon=icondata::LuTrash2 /></div>
+                <div>
+                    <h3>{format!("Delete “{}”?", mailbox.display_name)}</h3>
+                    <p>{text}</p>
+                </div>
+            </div>
+            {move || error.get().map(|message| view! {
+                <p class="form-error" role="alert"><Icon icon=icondata::LuCircleAlert />{message}</p>
+            })}
+            <div class="dialog-actions">
+                <button type="button" autofocus on:click=move |_| actions.dialog.set(None)>"Cancel"</button>
+                <button type="button" class="danger-button" on:click=confirm>"Delete folder"</button>
+            </div>
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mailbox(id: i64, name: &str, special_use: Option<&str>) -> MailboxSummary {
+        MailboxSummary {
+            id,
+            account: "work".to_owned(),
+            name: name.to_owned(),
+            display_name: name.to_owned(),
+            delimiter: Some("/".to_owned()),
+            special_use: special_use.map(str::to_owned),
+            message_count: 0,
+            unread_count: 0,
+        }
+    }
+
+    #[test]
+    fn special_folders_are_fixed_and_a_folder_cannot_go_into_itself() {
+        let all = [
+            mailbox(1, "INBOX", None),
+            mailbox(2, "Trash", Some("\\Trash")),
+            mailbox(3, "Projects", None),
+            mailbox(4, "Projects/Q3", None),
+            mailbox(5, "ProjectsOld", None),
+        ];
+        assert!(fixed_reason(&all[0]).is_some());
+        assert!(fixed_reason(&all[1]).is_some());
+        assert_eq!(fixed_reason(&all[2]), None);
+        let ids = |choices: Vec<MailboxSummary>| choices.iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(ids(parent_choices(&all, Some(&all[2]))), [1, 2, 5]);
+        assert_eq!(ids(parent_choices(&all, None)), [1, 2, 3, 4, 5]);
+        assert_eq!(parent_of(&all[3], &all), Some(3));
+        assert_eq!(parent_of(&all[2], &all), None);
+        assert_eq!(leaf(&all[3]), "Q3");
+    }
+}

@@ -6,7 +6,7 @@ use hermod_protocol::{
     AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, DisplayMessage, FailedMail,
     FoundKey, Invitation, InvitationResponse, MailboxSummary, MessageAuthentication,
     MessageSummary, NewAccount, NewDavAccount, ProtectionScheme, RecipientKeyStatus,
-    RecipientSuggestion, ReplyKind, SchemeChoice, SenderCrypto,
+    RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage, SearchRequest, SenderCrypto,
 };
 use serde::Serialize;
 
@@ -56,6 +56,59 @@ pub(crate) async fn list_mailboxes(account: &str) -> Result<Vec<MailboxSummary>,
 }
 
 #[derive(Serialize)]
+struct CreateMailboxArguments<'a> {
+    account: &'a str,
+    parent: Option<i64>,
+    name: &'a str,
+}
+
+/// Creates a folder; its id.
+pub(crate) async fn create_mailbox(
+    account: &str,
+    parent: Option<i64>,
+    name: &str,
+) -> Result<i64, String> {
+    call(
+        "create_mailbox",
+        CreateMailboxArguments {
+            account,
+            parent,
+            name,
+        },
+    )
+    .await
+}
+
+#[derive(Serialize)]
+struct RenameMailboxArguments<'a> {
+    mailbox: i64,
+    parent: Option<i64>,
+    name: &'a str,
+}
+
+/// Renames a folder and puts it into `parent` (None: at the top).
+pub(crate) async fn rename_mailbox(
+    mailbox: i64,
+    parent: Option<i64>,
+    name: &str,
+) -> Result<(), String> {
+    call(
+        "rename_mailbox",
+        RenameMailboxArguments {
+            mailbox,
+            parent,
+            name,
+        },
+    )
+    .await
+}
+
+/// Deletes a folder, its messages going to Trash first.
+pub(crate) async fn delete_mailbox(mailbox: i64) -> Result<(), String> {
+    call("delete_mailbox", MailboxArgument { mailbox }).await
+}
+
+#[derive(Serialize)]
 struct ListMessagesArguments {
     mailbox: i64,
     offset: usize,
@@ -78,25 +131,12 @@ pub(crate) async fn list_messages(
 
 #[derive(Serialize)]
 struct SearchArguments<'a> {
-    query: &'a str,
-    offset: usize,
-    limit: usize,
+    request: &'a SearchRequest,
 }
 
-pub(crate) async fn search(
-    query: &str,
-    offset: usize,
-    limit: usize,
-) -> Result<Vec<MessageSummary>, String> {
-    call(
-        "search",
-        SearchArguments {
-            query,
-            offset,
-            limit,
-        },
-    )
-    .await
+/// A keyset page of the search; `request.after` continues after an earlier page.
+pub(crate) async fn search(request: &SearchRequest) -> Result<SearchPage, String> {
+    call("search", SearchArguments { request }).await
 }
 
 #[derive(Serialize)]

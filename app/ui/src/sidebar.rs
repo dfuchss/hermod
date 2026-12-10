@@ -2,6 +2,7 @@
 //! and a footer with the sync state and the buttons to add an account or sync.
 
 use crate::api;
+use crate::folders::{self, FolderActions, FolderMenu};
 use crate::state::{Connection, NoticeKind, Ui};
 use crate::status::{self, AccountStatus};
 use crate::tree::{TreeEntry, mailbox_tree};
@@ -39,6 +40,7 @@ const DEFAULT_MAIL_APP_HINT: &str = "To open mailto: links in Hermod, choose it 
 #[component]
 pub(crate) fn Sidebar() -> impl IntoView {
     let ui = expect_context::<Ui>();
+    provide_context(FolderActions::new());
     view! {
         <nav class="sidebar" aria-label="Accounts and mailboxes">
             <div class="brand">
@@ -64,6 +66,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
                 />
             </div>
             <SidebarFooter />
+            <FolderMenu />
         </nav>
     }
 }
@@ -139,6 +142,7 @@ fn CalendarEntry() -> impl IntoView {
 #[component]
 fn Account(account: AccountSummary) -> impl IntoView {
     let ui = expect_context::<Ui>();
+    let actions = expect_context::<FolderActions>();
     let id = account.id.clone();
     let mailboxes = Memo::new(move |_| ui.mailboxes.with(|all| all.get(&id).cloned()));
     let entries = Memo::new(move |_| {
@@ -175,11 +179,13 @@ fn Account(account: AccountSummary) -> impl IntoView {
     } else {
         format!("{}@{}", account.username, account.host)
     };
+    let menu_account = account.id.clone();
     view! {
         <section class="account">
             <button
                 class="account-header"
                 title=tooltip
+                on:contextmenu=move |event| actions.open_menu(&event, menu_account.clone(), None)
                 aria-expanded=move || expanded.get().to_string()
                 on:click=move |_| expanded.update(|open| *open = !*open)
             >
@@ -317,6 +323,10 @@ fn Entry(entry: TreeEntry) -> impl IntoView {
         }
         .into_any(),
         Some(mailbox) => {
+            let actions = expect_context::<FolderActions>();
+            let over = RwSignal::new(false);
+            let id = mailbox.id;
+            let menu_mailbox = mailbox.clone();
             let account = mailbox.account.clone();
             let name = mailbox.name.clone();
             let is_open = move || {
@@ -332,10 +342,26 @@ fn Entry(entry: TreeEntry) -> impl IntoView {
                 <button
                     class="entry"
                     class:active=is_open.clone()
+                    class:drop-over=move || over.get()
                     aria-current=move || is_open().then_some("page")
                     style=indent
                     title=title
                     on:click=move |_| ui.open_mailbox(&mailbox)
+                    on:contextmenu=move |event| {
+                        actions.open_menu(&event, menu_mailbox.account.clone(), Some(menu_mailbox.clone()));
+                    }
+                    on:dragover=move |event| {
+                        if folders::dragging() {
+                            event.prevent_default();
+                            over.set(true);
+                        }
+                    }
+                    on:dragleave=move |_| over.set(false)
+                    on:drop=move |event| {
+                        event.prevent_default();
+                        over.set(false);
+                        folders::drop_messages(ui, id);
+                    }
                 >
                     <Icon icon />
                     <span class="label ellipsis">{entry.label}</span>
@@ -358,6 +384,7 @@ fn Entry(entry: TreeEntry) -> impl IntoView {
 #[component]
 fn SidebarFooter() -> impl IntoView {
     let ui = expect_context::<Ui>();
+    let settings = expect_context::<crate::settings::Settings>();
     let sync_now = move |_| {
         leptos::task::spawn_local(async move {
             ui.report(api::sync_now().await);
@@ -464,6 +491,15 @@ fn SidebarFooter() -> impl IntoView {
                 on:click=move |_| ui.adding_account.set(true)
             >
                 <Icon icon=icondata::LuUserPlus />
+            </button>
+            <button
+                class="icon-button tooltip-above"
+                class:active=move || settings.open.get()
+                aria-label="Settings"
+                data-tooltip="Settings  ⌘,"
+                on:click=move |_| settings.open.update(|open| *open = !*open)
+            >
+                <Icon icon=icondata::LuSettings />
             </button>
         </footer>
     }

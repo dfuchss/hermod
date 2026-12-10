@@ -19,6 +19,7 @@ mod demo;
 mod dialog;
 mod drafts;
 mod errors;
+mod folders;
 mod format;
 mod invitation;
 mod keys;
@@ -32,8 +33,10 @@ mod reading;
 mod recipients;
 mod remote_images;
 mod roles;
+mod search;
 mod security;
 mod selection;
+mod settings;
 mod shortcuts;
 mod sidebar;
 mod state;
@@ -114,54 +117,6 @@ fn watch_pending(ui: Ui) {
 /// How often the pending count is checked while it is not zero.
 const PENDING_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
 
-#[component]
-fn SearchBox() -> impl IntoView {
-    let ui = expect_context::<Ui>();
-    let typed = RwSignal::new(String::new());
-    // Opening a mailbox clears the query; mirror that in the box.
-    Effect::new(move |_| {
-        if ui.query.with(String::is_empty) {
-            typed.set(String::new());
-        }
-    });
-    let submit = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
-        ui.message.set(None);
-        ui.query.set(typed.get_untracked());
-    };
-    view! {
-        <form class="search" role="search" on:submit=submit>
-            <Icon icon=icondata::LuSearch />
-            <input
-                id="search"
-                type="search"
-                placeholder="Search all mail"
-                aria-label="Search all mail"
-                bind:value=typed
-                // Clearing the box (also with its × button) goes back to the mailbox.
-                on:input=move |event| {
-                    if event_target_value(&event).is_empty() {
-                        ui.query.set(String::new());
-                    }
-                }
-                // Escape leaves the search for the list.
-                on:keydown=move |event| {
-                    if event.key() == "Escape" {
-                        typed.set(String::new());
-                        ui.query.set(String::new());
-                        if let Some(input) = event.target().and_then(|target| {
-                            wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(target).ok()
-                        }) {
-                            let _ = input.blur();
-                        }
-                    }
-                }
-            />
-            <kbd aria-hidden="true">"/"</kbd>
-        </form>
-    }
-}
-
 /// The title of the list: the open mailbox with its counts, or the search.
 #[component]
 fn ListTitle() -> impl IntoView {
@@ -169,7 +124,7 @@ fn ListTitle() -> impl IntoView {
     let title = move || {
         let query = ui.query.get();
         if !query.trim().is_empty() {
-            return ("Search".to_owned(), format!("“{}”", query.trim()));
+            return ("Search".to_owned(), String::new());
         }
         let Some(open) = ui.mailbox.get() else {
             return (String::new(), String::new());
@@ -237,24 +192,26 @@ fn Welcome() -> impl IntoView {
 fn App() -> impl IntoView {
     let ui = Ui::new();
     provide_context(ui);
+    let settings = settings::Settings::provide();
     connect(ui);
     shortcuts::handle(ui);
     let welcome = move || ui.accounts_loaded.get() && ui.accounts.with(Vec::is_empty);
     view! {
-        <div class="app">
+        <div class=move || settings.density_class()>
             <Show
                 when=welcome
                 fallback=move || {
                     view! {
                         <main class="panes">
                             <Sidebar />
+                            <Show when=move || !settings.open.get() fallback=|| view! { <settings::SettingsView /> }>
                             <Show
                                 when=move || ui.calendar_open.get()
                                 fallback=|| {
                                     view! {
                                         <section class="list-pane" aria-label="Message list">
                                             <header class="list-header">
-                                                <SearchBox />
+                                                <search::SearchBox />
                                                 <ListTitle />
                                                 <actions::BulkBar />
                                                 <outbox::FailedMailBanners />
@@ -266,6 +223,7 @@ fn App() -> impl IntoView {
                                 }
                             >
                                 <agenda::Agenda />
+                            </Show>
                             </Show>
                         </main>
                     }

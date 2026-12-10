@@ -7,7 +7,7 @@ use crate::status::{self, SyncStatus};
 use crate::toasts::{NewToast, ToastAction, ToastStack};
 use hermod_protocol::{
     AccountSummary, CalendarSummary, ComposeDraft, ComposeRequest, ConnectionState, EngineEvent,
-    FailedMail, MailboxSummary, MessageSummary,
+    FailedMail, MailboxSummary, MessageSummary, SearchScope, SearchSort,
 };
 use leptos::prelude::*;
 use std::collections::{BTreeMap, HashMap};
@@ -17,7 +17,33 @@ use std::time::Duration;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ListSource {
     Mailbox(OpenMailbox),
-    Search(String),
+    Search(SearchSpec),
+}
+
+/// A search as the list runs it: the query, where and in which order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SearchSpec {
+    pub query: String,
+    pub scope: SearchScope,
+    pub sort: SearchSort,
+}
+
+/// Where the user wants to search, relative to the open mailbox.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ScopeChoice {
+    /// The open mailbox.
+    Folder,
+    /// The open mailbox's account.
+    Account,
+    #[default]
+    Everywhere,
+}
+
+/// The search options the user picked (kept while the app runs).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SearchOptions {
+    pub scope: ScopeChoice,
+    pub sort: SearchSort,
 }
 
 /// The mailbox shown in the list.
@@ -49,14 +75,27 @@ impl OpenMailbox {
     }
 }
 
-/// The list shows search hits while a query is set, else the open mailbox.
-pub(crate) fn list_source(mailbox: Option<OpenMailbox>, query: &str) -> Option<ListSource> {
+/// The list shows search hits while a query is set, else the open mailbox. Without an open
+/// mailbox, a search looks everywhere.
+pub(crate) fn list_source(
+    mailbox: Option<OpenMailbox>,
+    query: &str,
+    options: SearchOptions,
+) -> Option<ListSource> {
     let query = query.trim();
     if query.is_empty() {
-        mailbox.map(ListSource::Mailbox)
-    } else {
-        Some(ListSource::Search(query.to_owned()))
+        return mailbox.map(ListSource::Mailbox);
     }
+    let scope = match (options.scope, mailbox) {
+        (ScopeChoice::Folder, Some(open)) => SearchScope::Mailbox(open.id),
+        (ScopeChoice::Account, Some(open)) => SearchScope::Account(open.account),
+        _ => SearchScope::Everywhere,
+    };
+    Some(ListSource::Search(SearchSpec {
+        query: query.to_owned(),
+        scope,
+        sort: options.sort,
+    }))
 }
 
 /// How a notice looks: failures, confirmations and hints differ in colour and icon.
@@ -171,6 +210,8 @@ pub(crate) struct Ui {
     pub mailbox: RwSignal<Option<OpenMailbox>>,
     /// The search query of the list; empty shows the mailbox.
     pub query: RwSignal<String>,
+    /// Where a search looks and how it sorts.
+    pub search: RwSignal<SearchOptions>,
     /// The message open in the reader: the selected one while exactly one is selected.
     pub message: RwSignal<Option<i64>>,
     /// The list's selection, the toasts, the sync status and what triage needs (behind one
@@ -205,6 +246,7 @@ impl Ui {
             mailboxes: RwSignal::new(HashMap::new()),
             mailbox: RwSignal::new(None),
             query: RwSignal::new(String::new()),
+            search: RwSignal::new(SearchOptions::default()),
             message: RwSignal::new(None),
             triage: StoredValue::new(TriageState {
                 selection: RwSignal::new(Selection::default()),
@@ -596,14 +638,42 @@ mod tests {
 
     #[test]
     fn a_query_replaces_the_mailbox() {
-        assert_eq!(list_source(None, ""), None);
+        let everywhere = SearchOptions::default();
+        assert_eq!(list_source(None, "", everywhere), None);
         assert_eq!(
-            list_source(Some(inbox()), "  "),
+            list_source(Some(inbox()), "  ", everywhere),
             Some(ListSource::Mailbox(inbox()))
         );
+        let search = |scope| SearchSpec {
+            query: "invoice".to_owned(),
+            scope,
+            sort: SearchSort::Date,
+        };
         assert_eq!(
-            list_source(Some(inbox()), " invoice "),
-            Some(ListSource::Search("invoice".to_owned()))
+            list_source(Some(inbox()), " invoice ", everywhere),
+            Some(ListSource::Search(search(SearchScope::Everywhere)))
+        );
+        let in_folder = SearchOptions {
+            scope: ScopeChoice::Folder,
+            ..everywhere
+        };
+        assert_eq!(
+            list_source(Some(inbox()), "invoice", in_folder),
+            Some(ListSource::Search(search(SearchScope::Mailbox(1))))
+        );
+        let in_account = SearchOptions {
+            scope: ScopeChoice::Account,
+            ..everywhere
+        };
+        assert_eq!(
+            list_source(Some(inbox()), "invoice", in_account),
+            Some(ListSource::Search(search(SearchScope::Account(
+                "work".to_owned()
+            ))))
+        );
+        assert_eq!(
+            list_source(None, "invoice", in_folder),
+            Some(ListSource::Search(search(SearchScope::Everywhere)))
         );
     }
 
