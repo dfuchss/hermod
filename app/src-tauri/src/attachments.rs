@@ -4,8 +4,8 @@
 //! for them) and never cross to the webview: the backend writes them where the user chose in a
 //! native save dialog, or into a private folder to open them with the system's default app.
 //! A file name is the sender's and untrusted: [`safe_file_name`] makes it one plain name.
-//! Programs, scripts, installers and web pages are never opened, only saved after a warning
-//! ([`runs_code`]). Opened files are deleted when Hermod starts and quits.
+//! Only documents, pictures, audio and video are opened ([`opens_safely`]); anything else,
+//! programs, scripts, installers and web pages above all, is only saved after a warning. Opened files are deleted when Hermod starts and quits.
 
 use crate::mail::CommandResult;
 use hermod_engine::{Connector, Engine, MessageId, PassphrasePrompt};
@@ -23,102 +23,27 @@ const MAX_EXTENSION_BYTES: usize = 16;
 /// The folder below the app's cache folder that opened attachments are written to.
 const OPENED_FOLDER: &str = "opened-attachments";
 
-/// Extensions of files that run code when opened, or open a web page that may (lowercase).
-const RUNS_CODE: &[&str] = &[
-    // macOS
-    "app",
-    "command",
-    "tool",
-    "pkg",
-    "mpkg",
-    "dmg",
-    "scpt",
-    "scptd",
-    "applescript",
-    "workflow",
-    "action",
-    "terminal",
-    "prefpane",
-    "mobileconfig",
-    "kext",
-    "webloc",
-    "inetloc",
-    "fileloc",
-    // Windows
-    "exe",
-    "com",
-    "bat",
-    "cmd",
-    "msi",
-    "msix",
-    "msp",
-    "scr",
-    "pif",
-    "cpl",
-    "msc",
-    "vbs",
-    "vbe",
-    "js",
-    "jse",
-    "mjs",
-    "wsf",
-    "wsh",
-    "hta",
-    "ps1",
-    "psm1",
-    "lnk",
-    "url",
-    "reg",
-    "inf",
-    "chm",
-    "appx",
-    "appref-ms",
-    "gadget",
-    "application",
-    // Linux and Unix
-    "sh",
-    "bash",
-    "zsh",
-    "csh",
-    "ksh",
-    "fish",
-    "run",
-    "bin",
-    "appimage",
-    "desktop",
-    "deb",
-    "rpm",
-    "flatpakref",
-    "snap",
-    "elf",
-    "so",
-    "out",
-    // Interpreters and archives of code
-    "jar",
-    "py",
-    "pyc",
-    "pyw",
-    "pl",
-    "rb",
-    "php",
-    "lua",
-    "tcl",
-    "swf",
-    // Web pages: a browser would run their scripts with access to local files.
-    "html",
-    "htm",
-    "xhtml",
-    "shtml",
-    "mht",
-    "mhtml",
-    "svg",
-    "svgz",
-    "xht",
-    "xml",
-    "xsl",
+/// Extensions of the files Hermod opens (lowercase): documents, pictures, audio, video,
+/// calendars and contacts, whose apps show them without running code from them. Anything else
+/// (programs, scripts, installers, disk images, archives, bundles, shortcuts, web pages, and
+/// whatever a deny-list would miss) is only saved, after a warning.
+const OPENABLE: [&[&str]; 4] = [DOCUMENTS, PICTURES, AUDIO_AND_VIDEO, ORGANISING];
+const DOCUMENTS: &[&str] = &[
+    "pdf", "txt", "text", "md", "csv", "tsv", "log", "rtf", "doc", "docx", "xls", "xlsx", "ppt",
+    "pptx", "odt", "ods", "odp", "pages", "numbers", "key",
 ];
+const PICTURES: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "tif", "tiff", "bmp",
+];
+const AUDIO_AND_VIDEO: &[&str] = &[
+    "mp3", "m4a", "aac", "wav", "flac", "ogg", "oga", "opus", "aif", "aiff", "mp4", "m4v", "mov",
+    "webm", "avi", "mkv",
+];
+/// Calendars, contacts and mail.
+const ORGANISING: &[&str] = &["ics", "vcf", "eml"];
 
-/// Types of files that run code when opened, whatever their name says (lowercase).
+/// Types of files that run code when opened, whatever their name says (lowercase): a file of
+/// such a type is not opened even with an extension of [`OPENABLE`].
 const RUNS_CODE_TYPES: &[&str] = &[
     "application/x-msdownload",
     "application/x-msdos-program",
@@ -189,7 +114,8 @@ pub(crate) async fn save_all<C: Connector>(
 }
 
 /// Opens attachment `part` of message `id` with the system's default app: written to a
-/// private folder first. A file that runs code is not opened; the user is offered to save it.
+/// private folder first. A file that may run code is not opened; the user is offered to save
+/// it.
 /// True if opened.
 pub(crate) async fn open<C: Connector>(
     app: &AppHandle,
@@ -199,7 +125,7 @@ pub(crate) async fn open<C: Connector>(
 ) -> CommandResult<bool> {
     let attachment = fetch(engine, id, part).await?;
     let name = safe_file_name(attachment.filename.as_deref(), &attachment.mime_type);
-    if runs_code(&name, &attachment.mime_type) {
+    if !opens_safely(&name, &attachment.mime_type) {
         if confirm_save_instead(app, &name).await {
             save_as(app, &attachment).await?;
         }
@@ -253,14 +179,15 @@ async fn save_as(app: &AppHandle, attachment: &Attachment) -> CommandResult<bool
     .await
 }
 
-/// Warns that `name` runs code and asks whether to save it instead; true to save.
+/// Warns that `name` may run code and asks whether to save it instead; true to save.
 async fn confirm_save_instead(app: &AppHandle, name: &str) -> bool {
     let (answer, answered) = tokio::sync::oneshot::channel();
     app.dialog()
         .message(format!(
-            "\u{201c}{name}\u{201d} is a program, script, installer or web page. Opening it \
-             could run code on your computer, so Hermod does not open it.\n\nSave it instead, \
-             if you trust the sender and know what it is?"
+            "Hermod opens only documents, pictures, audio and video. \u{201c}{name}\u{201d} \
+             may be a program, script, installer, archive or web page, and opening it could \
+             run code on your computer.\n\nSave it instead, if you trust the sender and know \
+             what it is?"
         ))
         .title("Attachment not opened")
         .kind(MessageDialogKind::Warning)
@@ -472,14 +399,16 @@ fn extension_for(mime_type: &str) -> &'static str {
     }
 }
 
-/// Whether a file named `name` (made safe) of type `mime_type` runs code when opened: by its
-/// extension, by its type, or because it has no extension a viewer would claim and says it
-/// is a program.
-pub(crate) fn runs_code(name: &str, mime_type: &str) -> bool {
+/// Whether a file named `name` (made safe) of type `mime_type` may be opened: its extension
+/// is one of [`OPENABLE`] and its type is none of [`RUNS_CODE_TYPES`]. A file without an
+/// extension is not opened (the system would guess its type from its content).
+pub(crate) fn opens_safely(name: &str, mime_type: &str) -> bool {
     let (_, extension) = split_extension(name);
     let extension = extension.trim_start_matches('.').to_ascii_lowercase();
-    RUNS_CODE.contains(&extension.as_str())
-        || RUNS_CODE_TYPES.contains(&mime_type.to_ascii_lowercase().as_str())
+    OPENABLE
+        .iter()
+        .any(|extensions| extensions.contains(&extension.as_str()))
+        && !RUNS_CODE_TYPES.contains(&mime_type.trim().to_ascii_lowercase().as_str())
 }
 
 #[cfg(test)]
@@ -513,7 +442,7 @@ mod tests {
         // "invoice" + RLO + "fdp.exe" displays as "invoiceexe.pdf".
         let reversed = safe("invoice\u{202e}fdp.exe");
         assert_eq!(reversed, "invoicefdp.exe");
-        assert!(runs_code(&reversed, "application/pdf"));
+        assert!(!opens_safely(&reversed, "application/pdf"));
         assert_eq!(safe("a\u{200b}b\u{2066}c\u{feff}.txt"), "abc.txt");
         assert_eq!(safe("line\r\nbreak\u{7}\u{0}.txt"), "linebreak.txt");
         assert_eq!(safe("tab\u{85}.txt"), "tab.txt");
@@ -541,33 +470,83 @@ mod tests {
         assert_eq!(safe_file_name(None, "x/unknown"), "attachment");
     }
 
+    /// Names of files a viewer does not show safely, as senders write them.
+    const NOT_OPENED: &[&str] = &[
+        "setup.exe",
+        "Setup.EXE",
+        "install.sh",
+        "run.command",
+        "tool.jar",
+        "image.dmg",
+        "package.pkg",
+        "page.html",
+        "page.HTM",
+        "page.xhtml",
+        "archive.mht",
+        "drawing.svg",
+        "macro.vbs",
+        "script.ps1",
+        "invoice.pdf.exe",
+        "invoice.pdf.app",
+        "invoice.pdf.command",
+        "shortcut.lnk",
+        "link.webloc",
+        "link.inetloc",
+        "file.fileloc",
+        "site.url",
+        "app.desktop",
+        "shell.terminal",
+        "script.scpt",
+        "flow.workflow",
+        "App.app",
+        "Safari.webarchive",
+        "add-in.xll",
+        "shell.scf",
+        "query.iqy",
+        "disk.iso",
+        "disk.img",
+        "disk.vhdx",
+        "files.zip",
+        "macro.docm",
+        "book.epub",
+        "library.dylib",
+        "Shortcut.shortcut",
+        "README",
+        "Makefile",
+        "",
+    ];
+
     #[test]
-    fn programs_scripts_and_web_pages_are_not_opened() {
-        for name in [
-            "setup.exe",
-            "Setup.EXE",
-            "install.sh",
-            "run.command",
-            "tool.jar",
-            "image.dmg",
-            "package.pkg",
-            "page.html",
-            "page.HTM",
-            "drawing.svg",
-            "macro.vbs",
-            "script.ps1",
-            "invoice.pdf.exe",
-            "shortcut.lnk",
-            "link.webloc",
-            "App.app",
-        ] {
-            assert!(runs_code(name, "application/octet-stream"), "{name}");
+    fn only_documents_pictures_audio_and_video_are_opened() {
+        for name in NOT_OPENED {
+            assert!(
+                !opens_safely(&safe(name), "application/octet-stream"),
+                "{name}"
+            );
         }
         // The type counts even when the name looks harmless.
-        assert!(runs_code("invoice.pdf", "application/x-msdownload"));
-        assert!(runs_code("notes.txt", "text/html"));
-        for name in ["plan.pdf", "photo.jpg", "notes.txt", "sheet.xlsx", "README"] {
-            assert!(!runs_code(name, "application/octet-stream"), "{name}");
+        for mime_type in [
+            "application/x-msdownload",
+            "text/html",
+            "TEXT/HTML",
+            "image/svg+xml",
+            "application/x-sh",
+        ] {
+            assert!(!opens_safely("invoice.pdf", mime_type), "{mime_type}");
+        }
+        for name in [
+            "plan.pdf",
+            "Plan.PDF",
+            "photo.jpg",
+            "notes.txt",
+            "sheet.xlsx",
+            "talk.pptx",
+            "song.mp3",
+            "clip.mov",
+            "invite.ics",
+            "card.vcf",
+        ] {
+            assert!(opens_safely(name, "application/octet-stream"), "{name}");
         }
     }
 
