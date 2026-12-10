@@ -19,7 +19,7 @@ thiserror.workspace = true
 tokio-rustls.workspace = true
 
 [dev-dependencies]
-mailin-embedded.workspace = true
+smtp-proto.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }
 
 [lints]

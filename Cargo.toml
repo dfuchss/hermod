@@ -75,7 +75,7 @@ html2text = "0.17"
 mail-builder = { version = "2", default-features = false }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1-rustls", "rustls-platform-verifier", "aws-lc-rs"] }
-mailin-embedded = "0.8"
+smtp-proto = "0.2"
 ammonia = "4"
 mime = "0.3"
 proptest = "1"

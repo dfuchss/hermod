@@ -1,7 +1,8 @@
 use super::*;
-use mailin_embedded::{Handler, Response, Server, SslConfig, response};
-use std::net::{IpAddr, TcpListener};
+use smtp_proto::Request;
+use smtp_proto::request::receiver::{DataReceiver, RequestReceiver};
 use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn strings(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
@@ -58,39 +59,56 @@ struct Received {
     data: Vec<u8>,
 }
 
-#[derive(Clone)]
-struct RecordingHandler(Arc<Mutex<Received>>);
-
-impl Handler for RecordingHandler {
-    fn mail(&mut self, _ip: IpAddr, _domain: &str, from: &str) -> Response {
-        self.0.lock().unwrap().from = from.to_owned();
-        response::OK
-    }
-
-    fn rcpt(&mut self, to: &str) -> Response {
-        self.0.lock().unwrap().to.push(to.to_owned());
-        response::OK
-    }
-
-    fn data(&mut self, buf: &[u8]) -> std::io::Result<()> {
-        self.0.lock().unwrap().data.extend_from_slice(buf);
-        Ok(())
-    }
-}
-
-/// Starts a plaintext SMTP server on a free local port; it runs until the test process ends.
-fn start_server() -> (u16, Arc<Mutex<Received>>) {
+/// Starts a plaintext SMTP server on a free local port that records one mail; smtp-proto
+/// parses the commands and removes the dot-stuffing, so only the replies are scripted.
+async fn start_server() -> (u16, Arc<Mutex<Received>>) {
     let received = Arc::new(Mutex::new(Received::default()));
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let mut server = Server::new(RecordingHandler(Arc::clone(&received)));
-    server
-        .with_name("localhost")
-        .with_ssl(SslConfig::None)
-        .unwrap()
-        .with_tcp_listener(listener);
-    std::thread::spawn(move || {
-        let _ = server.serve();
+    let record = Arc::clone(&received);
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        stream.write_all(b"220 localhost ESMTP\r\n").await.unwrap();
+        let mut requests = RequestReceiver::default();
+        let mut data: Option<DataReceiver> = None;
+        let mut buffer = [0u8; 4096];
+        loop {
+            let read = stream.read(&mut buffer).await.unwrap();
+            if read == 0 {
+                return;
+            }
+            let mut bytes = buffer[..read].iter();
+            while !bytes.as_slice().is_empty() {
+                let reply: &[u8] = if let Some(receiver) = data.as_mut() {
+                    if !receiver.ingest(&mut bytes, &mut record.lock().unwrap().data) {
+                        continue;
+                    }
+                    data = None;
+                    b"250 queued\r\n"
+                } else {
+                    match requests.ingest(&mut bytes) {
+                        Ok(Request::Ehlo { .. }) => b"250 localhost\r\n",
+                        Ok(Request::Mail { from }) => {
+                            record.lock().unwrap().from = from.address.into_owned();
+                            b"250 ok\r\n"
+                        }
+                        Ok(Request::Rcpt { to }) => {
+                            record.lock().unwrap().to.push(to.address.into_owned());
+                            b"250 ok\r\n"
+                        }
+                        Ok(Request::Data) => {
+                            data = Some(DataReceiver::new());
+                            b"354 go ahead\r\n"
+                        }
+                        Ok(Request::Quit) => b"221 bye\r\n",
+                        Ok(_) => b"502 not implemented\r\n",
+                        Err(smtp_proto::Error::NeedsMoreData { .. }) => continue,
+                        Err(_) => b"500 syntax error\r\n",
+                    }
+                };
+                stream.write_all(reply).await.unwrap();
+            }
+        }
     });
     (port, received)
 }
@@ -102,7 +120,6 @@ async fn failed_tls_handshake_is_permanent() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
-        use tokio::io::AsyncWriteExt;
         let (mut stream, _) = listener.accept().await.unwrap();
         let _ = stream.write_all(b"220 localhost ESMTP\r\n").await;
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -131,11 +148,10 @@ async fn failed_tls_handshake_is_permanent() {
 /// A refused login (535) asks for the password again and keeps the mail, unlike other 5xx.
 #[tokio::test]
 async fn refused_login_is_not_a_permanent_failure() {
-    // mailin offers AUTH only over TLS, so this server is scripted.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::io::{AsyncBufReadExt, BufReader};
         let (stream, _) = listener.accept().await.unwrap();
         let (reader, mut writer) = stream.into_split();
         let mut lines = BufReader::new(reader).lines();
@@ -173,7 +189,7 @@ async fn refused_login_is_not_a_permanent_failure() {
 /// always requires TLS, which a local server cannot offer with a trusted certificate.
 #[tokio::test]
 async fn deliver_sends_the_raw_bytes_unchanged() {
-    let (port, received) = start_server();
+    let (port, received) = start_server().await;
     let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous("127.0.0.1")
         .port(port)
         .timeout(Some(COMMAND_TIMEOUT))
