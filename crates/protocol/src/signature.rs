@@ -193,14 +193,15 @@ pub fn swap_signature(
 
 /// Where the block of signature `text` starts in `body`, looked for where `position` puts it:
 /// in an answer, before its quoted or forwarded mail ([`SignaturePosition::AboveQuote`]) or
-/// ending it ([`SignaturePosition::BelowQuote`]); anywhere in mail without a quote. Only a
-/// whole block counts, as whole lines: `Ada` is not the start of `Adam`. A copy inside the
-/// quoted or forwarded mail is not the message's own.
+/// ending it ([`SignaturePosition::BelowQuote`]); the last one in mail without a quote, which
+/// gets it below everything (a copy the user pasted above it is their text). Only a whole
+/// block counts, as whole lines: `Ada` is not the start of `Adam`. A copy inside the quoted or
+/// forwarded mail is not the message's own.
 fn find_signature(body: &str, text: &str, position: SignaturePosition) -> Option<usize> {
     let block = signature_block(text);
-    let mut found = whole_blocks(body, &block);
+    let found = whole_blocks(body, &block);
     let Some(quote) = quote_start(body) else {
-        return found.next();
+        return found.last();
     };
     match position {
         SignaturePosition::AboveQuote => found.take_while(|&at| at + block.len() <= quote).last(),
@@ -435,5 +436,23 @@ mod tests {
         assert!(!carries_signature(body, "Ada", below));
         assert!(carries_signature(body, "Adam", below));
         assert!(carries_signature("-- \nAda", "Ada", below));
+    }
+
+    /// In mail without a quote the signature goes below everything: a copy of it the user
+    /// pasted above is their text, not the one to swap.
+    #[test]
+    fn a_pasted_copy_above_the_signature_is_the_users_text() {
+        let pasted = "My old mail:\n\n-- \nAda\n\nas you see";
+        for position in [SignaturePosition::BelowQuote, SignaturePosition::AboveQuote] {
+            let signed = swap_signature(pasted, None, Some("Ada"), position);
+            assert_eq!(
+                swap_signature(&signed, Some("Ada"), Some("Bo"), position),
+                format!("{pasted}\n\n-- \nBo\n")
+            );
+            assert_eq!(
+                swap_signature(&signed, Some("Ada"), None, position),
+                format!("{pasted}\n")
+            );
+        }
     }
 }
