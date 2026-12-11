@@ -35,6 +35,16 @@ for package in hermod hermod-cli; do
     fi
 done
 
+# And the testkit (Docker servers, the network gate that cuts connections) entirely.
+step "hermod-testkit stays out of the app and the CLI"
+for package in hermod hermod-cli; do
+    tree=$(cargo tree --offline --target all -e normal,build,dev --prefix none -f '{p}' -p "$package")
+    if grep -F 'hermod-testkit' <<<"$tree"; then
+        echo "$package depends on hermod-testkit (see above)" >&2
+        exit 1
+    fi
+done
+
 # The app embeds app/ui/dist, so the UI is built before the app is compiled.
 step "trunk build"
 (cd app/ui && trunk build)
