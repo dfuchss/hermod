@@ -403,7 +403,7 @@ async fn inbox_count(engine: &Engine<TlsConnector>) -> usize {
         .len()
 }
 
-/// How long a search may take (M1).
+/// How long a search may take (M1), with the database pages it reads in the page cache.
 const SEARCH_BUDGET: Duration = Duration::from_millis(100);
 
 /// Runs `query` as the search box does (keyset page) and as the quick search; returns the
@@ -479,12 +479,13 @@ async fn ten_thousand_messages_sync_and_stay_readable_and_searchable_offline() {
         ("lorem", 50),
         ("seri", 50),
     ] {
-        // The first query warms the page cache, as a user's first keystrokes would.
-        timed_search(&offline, query).await;
-        let (took, hits) = timed_search(&offline, query).await;
-        eprintln!("search {query:?}: {hits} hits in {took:?}");
+        // The budget holds for a warm cache: the same query run a second time, as the search
+        // box reruns it while the user types on. The first run is reported, not held to it.
+        let (cold, _) = timed_search(&offline, query).await;
+        let (warm, hits) = timed_search(&offline, query).await;
+        eprintln!("search {query:?}: {hits} hits, first run {cold:?}, warm {warm:?}");
         assert_eq!(hits, expected, "{query}");
-        assert!(took < SEARCH_BUDGET, "{query:?} took {took:?}");
+        assert!(warm < SEARCH_BUDGET, "{query:?} took {warm:?} warm");
     }
     offline.shutdown().await;
 }
