@@ -215,6 +215,45 @@ pub(crate) fn hosts_to_confirm(
     confirm
 }
 
+/// The servers to confirm before an edit of a configured account is saved: each `typed` host
+/// that is none of the account's `old` hosts and lies outside the sender address's `domain`
+/// (empty: every new host). The password goes to them, so a server someone talked the user
+/// into gets the same warning as in discovery.
+pub(crate) fn changed_hosts_to_confirm(
+    old: &[String],
+    typed: &[String],
+    domain: &str,
+) -> Vec<String> {
+    let old: Vec<String> = old.iter().map(|host| normalized(host)).collect();
+    let mut confirm: Vec<String> = Vec::new();
+    for host in typed.iter().map(|host| normalized(host)) {
+        if !host.is_empty()
+            && !old.contains(&host)
+            && !inside(&host, domain)
+            && !confirm.contains(&host)
+        {
+            confirm.push(host);
+        }
+    }
+    confirm
+}
+
+/// The host of a URL as typed (`https://user@host:8443/path`), [`normalized`]; a URL
+/// without a scheme is a host and maybe a path.
+pub(crate) fn url_host(url: &str) -> String {
+    let rest = url.trim();
+    let rest = rest.split_once("://").map_or(rest, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = match host.strip_prefix('[') {
+        Some(bracketed) => bracketed.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    normalized(host)
+}
+
 /// A search for settings as the address step runs it.
 #[derive(Clone, Copy)]
 struct Search {
@@ -553,7 +592,7 @@ fn SignInNote(sign_in: SignIn, provider: String, gmail: bool) -> impl IntoView {
 /// Servers outside the address's domain: shown before anything is saved, with a confirmation
 /// (which the form clears whenever the list changes).
 #[component]
-fn ForeignHosts(hosts: Signal<Vec<String>>, trusted: RwSignal<bool>) -> impl IntoView {
+pub(crate) fn ForeignHosts(hosts: Signal<Vec<String>>, trusted: RwSignal<bool>) -> impl IntoView {
     let list = move || hosts.with(|hosts| hosts.join(", "));
     view! {
         <div class="found-banner foreign" role="alert">
@@ -658,6 +697,48 @@ mod tests {
             (993, 587, true)
         );
         assert_eq!(Prefill::manual(" bob@über.example ").id, "Über");
+    }
+
+    #[test]
+    fn an_edit_confirms_new_hosts_outside_the_address_domain() {
+        let old = ["imap.example.org".to_owned(), "smtp.example.org".to_owned()];
+        let typed = |hosts: &[&str]| {
+            hosts
+                .iter()
+                .map(|&host| host.to_owned())
+                .collect::<Vec<_>>()
+        };
+        // Unchanged (whatever the case), or inside the domain: nothing to confirm.
+        let none: Vec<String> = Vec::new();
+        let same = typed(&["IMAP.example.org.", "smtp.example.org"]);
+        assert_eq!(changed_hosts_to_confirm(&old, &same, "example.org"), none);
+        let inside = typed(&["mail.example.org", ""]);
+        assert_eq!(changed_hosts_to_confirm(&old, &inside, "example.org"), none);
+        assert_eq!(
+            changed_hosts_to_confirm(
+                &old,
+                &typed(&["imap.attacker.example", "imap.attacker.example"]),
+                "example.org"
+            ),
+            ["imap.attacker.example"]
+        );
+        // No address: every new host is confirmed.
+        assert_eq!(
+            changed_hosts_to_confirm(&old, &typed(&["mail.example.org"]), ""),
+            ["mail.example.org"]
+        );
+    }
+
+    #[test]
+    fn url_hosts_are_found_in_what_was_typed() {
+        assert_eq!(
+            url_host("https://Cloud.Example.org/remote.php/dav"),
+            "cloud.example.org"
+        );
+        assert_eq!(url_host("cloud.example.org"), "cloud.example.org");
+        assert_eq!(url_host("http://ada@127.0.0.1:10080/"), "127.0.0.1");
+        assert_eq!(url_host("https://[::1]:8443/dav"), "::1");
+        assert_eq!(url_host(""), "");
     }
 
     #[test]

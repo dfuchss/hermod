@@ -684,10 +684,8 @@ mod tests {
         assert_eq!(config.accounts[1].host(), "pop.example.org");
     }
 
-    #[test]
-    fn every_account_and_app_setting_round_trips_through_the_file() {
-        let directory = tempfile::TempDir::new().unwrap();
-        let path = directory.path().join("accounts.toml");
+    /// An account with every setting away from its default.
+    fn full_account() -> AccountConfig {
         let mut full = account("full");
         full.incoming = Incoming::Pop3(PopServer {
             host: "pop.example.org".to_owned(),
@@ -725,8 +723,15 @@ mod tests {
             check_dkim: false,
             authserv_id: Some("mx.example.org".to_owned()),
         };
+        full
+    }
+
+    #[test]
+    fn every_account_and_app_setting_round_trips_through_the_file() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("accounts.toml");
         let config = Config {
-            accounts: vec![full],
+            accounts: vec![full_account()],
             dav: vec![DavAccountConfig {
                 id: AccountId::new("cloud").unwrap(),
                 url: "https://cloud.example.org/remote.php/dav".to_owned(),

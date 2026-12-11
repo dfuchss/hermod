@@ -30,7 +30,7 @@ const DEFAULT_DELETE_AFTER_DAYS: &str = "14";
 
 /// The POP3 choices of the form.
 #[derive(Clone, Copy)]
-struct PopChoices {
+pub(crate) struct PopChoices {
     pop3: RwSignal<bool>,
     leave_on_server: RwSignal<bool>,
     delete_after: RwSignal<bool>,
@@ -46,6 +46,23 @@ impl PopChoices {
             delete_after: RwSignal::new(false),
             days: RwSignal::new(DEFAULT_DELETE_AFTER_DAYS.to_owned()),
             delete_when_deleted: RwSignal::new(false),
+        }
+    }
+
+    /// The choices of a configured account (None: an IMAP account).
+    pub(crate) fn of(options: Option<PopOptions>) -> Self {
+        let Some(options) = options else {
+            return Self::new(false);
+        };
+        Self {
+            pop3: RwSignal::new(true),
+            leave_on_server: RwSignal::new(options.leave_on_server),
+            delete_after: RwSignal::new(options.delete_after_days.is_some()),
+            days: RwSignal::new(options.delete_after_days.map_or_else(
+                || DEFAULT_DELETE_AFTER_DAYS.to_owned(),
+                |days| days.to_string(),
+            )),
+            delete_when_deleted: RwSignal::new(options.delete_when_deleted_locally),
         }
     }
 
@@ -82,7 +99,7 @@ pub(crate) fn default_smtp_port(starttls: bool) -> u16 {
     if starttls { 587 } else { 465 }
 }
 
-fn parse_port(text: &str) -> Result<u16, String> {
+pub(crate) fn parse_port(text: &str) -> Result<u16, String> {
     text.trim()
         .parse::<u16>()
         .map_err(|_| "A port must be a number up to 65535.".to_owned())
@@ -312,9 +329,10 @@ fn AccountForm(
     }
 }
 
-/// The form's fields (but the password and the POP3 choices).
+/// The form's fields (but the password and the POP3 choices); the account dialog's and the
+/// settings' edit form's.
 #[derive(Clone, Copy)]
-struct Fields {
+pub(crate) struct Fields {
     id: RwSignal<String>,
     host: RwSignal<String>,
     starttls: RwSignal<bool>,
@@ -325,6 +343,7 @@ struct Fields {
     smtp_host: RwSignal<String>,
     smtp_starttls: RwSignal<bool>,
     smtp_port: RwSignal<String>,
+    smtp_username: RwSignal<String>,
 }
 
 impl Fields {
@@ -340,11 +359,39 @@ impl Fields {
             smtp_host: RwSignal::new(prefill.smtp_host.clone()),
             smtp_starttls: RwSignal::new(prefill.smtp_starttls),
             smtp_port: RwSignal::new(prefill.smtp_port.to_string()),
+            smtp_username: RwSignal::new(String::new()),
         }
     }
 
+    /// The fields of a configured account's edit form.
+    pub(crate) fn of(form: &NewAccount) -> Self {
+        Self {
+            id: RwSignal::new(form.id.clone()),
+            host: RwSignal::new(form.host.clone()),
+            starttls: RwSignal::new(form.starttls),
+            port: RwSignal::new(form.port.to_string()),
+            username: RwSignal::new(form.username.clone()),
+            email: RwSignal::new(form.email.clone()),
+            display_name: RwSignal::new(form.display_name.clone()),
+            smtp_host: RwSignal::new(form.smtp_host.clone()),
+            smtp_starttls: RwSignal::new(form.smtp_starttls),
+            smtp_port: RwSignal::new(form.smtp_port.to_string()),
+            smtp_username: RwSignal::new(form.smtp_username.clone()),
+        }
+    }
+
+    /// The incoming and the SMTP server as typed now.
+    pub(crate) fn hosts(self) -> [String; 2] {
+        [self.host.get(), self.smtp_host.get()]
+    }
+
+    /// The incoming and the SMTP user name as typed now (the SMTP one empty: the same).
+    pub(crate) fn usernames(self) -> [String; 2] {
+        [self.username.get(), self.smtp_username.get()]
+    }
+
     /// The account to add, if the ports and POP3 options are valid.
-    fn account(self, pop: PopChoices, password: String) -> Result<NewAccount, String> {
+    pub(crate) fn account(self, pop: PopChoices, password: String) -> Result<NewAccount, String> {
         let port = parse_port(&self.port.get_untracked())?;
         let smtp_port = parse_port(&self.smtp_port.get_untracked())?;
         Ok(NewAccount {
@@ -360,13 +407,21 @@ impl Fields {
             smtp_host: self.smtp_host.get_untracked(),
             smtp_port,
             smtp_starttls: self.smtp_starttls.get_untracked(),
-            smtp_username: String::new(),
+            smtp_username: self.smtp_username.get_untracked(),
         })
     }
 }
 
+/// The incoming server, user name and password. `password_needed` is for the edit form of a
+/// configured account: its protocol stays, and the password (empty: unchanged) is only needed
+/// when it would go to another server or user.
 #[component]
-fn IncomingFields(fields: Fields, pop: PopChoices, password: RwSignal<String>) -> impl IntoView {
+pub(crate) fn IncomingFields(
+    fields: Fields,
+    pop: PopChoices,
+    password: RwSignal<String>,
+    #[prop(optional, into)] password_needed: Option<Signal<bool>>,
+) -> impl IntoView {
     let on_security = move |event| {
         let uses_starttls = event_target_value(&event) == "starttls";
         fields.starttls.set(uses_starttls);
@@ -380,11 +435,16 @@ fn IncomingFields(fields: Fields, pop: PopChoices, password: RwSignal<String>) -
             .port
             .set(default_port(pop3, fields.starttls.get_untracked()).to_string());
     };
+    let editing = password_needed.is_some();
     let starttls = fields.starttls;
     view! {
         <fieldset class="form-section">
-            <legend>"Incoming mail"</legend>
-            <ProtocolPicker pop3=pop.pop3 choose=choose_protocol />
+            <legend>{move || match (editing, pop.pop3.get()) {
+                (false, _) => "Incoming mail",
+                (true, false) => "Incoming mail (IMAP)",
+                (true, true) => "Incoming mail (POP3)",
+            }}</legend>
+            {(!editing).then(|| view! { <ProtocolPicker pop3=pop.pop3 choose=choose_protocol /> })}
             <div class="row-fields server">
                 <label>
                     "Server"
@@ -405,11 +465,9 @@ fn IncomingFields(fields: Fields, pop: PopChoices, password: RwSignal<String>) -
             </div>
             <div class="row-fields equal">
                 <label>"User name" <input required autocomplete="username" bind:value=fields.username /></label>
-                <label>
-                    "Password"
-                    <input required type="password" autocomplete="current-password" bind:value=password />
-                </label>
+                <PasswordField password needed=password_needed />
             </div>
+            {password_needed.map(|needed| view! { <PasswordAgain needed /> })}
             <Show when=move || pop.pop3.get()>
                 <PopOptionsFields pop />
             </Show>
@@ -417,8 +475,40 @@ fn IncomingFields(fields: Fields, pop: PopChoices, password: RwSignal<String>) -
     }
 }
 
+/// The password field: required when adding an account; when editing one (`needed` given),
+/// empty keeps the stored password unless `needed` says it would go somewhere new.
 #[component]
-fn SendingFields(fields: Fields) -> impl IntoView {
+pub(crate) fn PasswordField(
+    password: RwSignal<String>,
+    #[prop(default = None)] needed: Option<Signal<bool>>,
+) -> impl IntoView {
+    let required = move || needed.is_none_or(|needed| needed.get());
+    let editing = needed.is_some();
+    view! {
+        <label>
+            "Password"
+            <input required=required type="password" autocomplete="current-password"
+                placeholder=move || (editing && !required()).then_some("Unchanged") bind:value=password />
+        </label>
+    }
+}
+
+/// Why an edit form wants the password again.
+#[component]
+pub(crate) fn PasswordAgain(#[prop(into)] needed: Signal<bool>) -> impl IntoView {
+    view! {
+        <Show when=move || needed.get()>
+            <p class="hint password-again">
+                <Icon icon=icondata::LuKeyRound />
+                "Type the password again: it goes to the new server or user only once you do."
+            </p>
+        </Show>
+    }
+}
+
+/// The sender and the SMTP server.
+#[component]
+pub(crate) fn SendingFields(fields: Fields) -> impl IntoView {
     let on_smtp_security = move |event| {
         let uses_starttls = event_target_value(&event) == "starttls";
         fields.smtp_starttls.set(uses_starttls);
@@ -445,7 +535,11 @@ fn SendingFields(fields: Fields) -> impl IntoView {
                 </label>
                 <label>"Port" <input inputmode="numeric" bind:value=fields.smtp_port /></label>
             </div>
-            <p class="hint">"SMTP logs in with the user name and password above."</p>
+            <label>
+                "SMTP user name"
+                <input autocomplete="off" placeholder="The same as for incoming mail" bind:value=fields.smtp_username />
+            </label>
+            <p class="hint">"SMTP logs in with the password above."</p>
         </fieldset>
     }
 }

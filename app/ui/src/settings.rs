@@ -2,6 +2,7 @@
 //! accounts (edit, remove), the sender identities with their signatures, security and remote
 //! images. Every change is saved at once (forms on their Save button).
 
+use crate::account_edit::{EditAccount, EditDavAccount, run_account_change};
 use crate::dialog::Modal;
 use crate::icon::Icon;
 use crate::state::{NoticeKind, Ui};
@@ -190,7 +191,7 @@ fn GeneralSection() -> impl IntoView {
                 <select on:change=move |event| if let Some(seconds) = number(event_target_value(&event)) {
                     save_general(ui, settings, |general| general.undo_seconds = u64::from(seconds));
                 }>
-                    {[0_u64, 5, 10, 20, 30].into_iter().map(|seconds| view! {
+                    {move || with_current(&[0, 5, 10, 20, 30], general.with(|g| g.undo_seconds)).into_iter().map(|seconds| view! {
                         <option value=seconds.to_string() selected=move || general.with(|g| g.undo_seconds == seconds)>
                             {if seconds == 0 { "Off".to_owned() } else { format!("{seconds} seconds") }}
                         </option>
@@ -201,7 +202,7 @@ fn GeneralSection() -> impl IntoView {
                 <select on:change=move |event| if let Some(seconds) = number(event_target_value(&event)) {
                     save_general(ui, settings, |general| general.mark_read_seconds = seconds);
                 }>
-                    {[0_u32, 2, 5, 10].into_iter().map(|seconds| view! {
+                    {move || with_current(&[0, 2, 5, 10], general.with(|g| g.mark_read_seconds)).into_iter().map(|seconds| view! {
                         <option value=seconds.to_string() selected=move || general.with(|g| g.mark_read_seconds == seconds)>
                             {if seconds == 0 { "When opened".to_owned() } else { format!("After {seconds} seconds") }}
                         </option>
@@ -219,6 +220,17 @@ fn GeneralSection() -> impl IntoView {
             <GeneralChoices />
         </div>
     }
+}
+
+/// The `offered` choices with the `current` one among them, in order: a value set in the
+/// accounts file by hand is shown (and kept) rather than none.
+fn with_current<T: Copy + Ord>(offered: &[T], current: T) -> Vec<T> {
+    let mut choices = offered.to_vec();
+    if !choices.contains(&current) {
+        choices.push(current);
+        choices.sort_unstable();
+    }
+    choices
 }
 
 /// Density and signature position: two-way choices.
@@ -312,16 +324,6 @@ struct AccountArgument<'a> {
 }
 
 #[derive(Serialize)]
-struct NewAccountArgument<'a> {
-    account: &'a NewAccount,
-}
-
-#[derive(Serialize)]
-struct NewDavArgument<'a> {
-    account: &'a NewDavAccount,
-}
-
-#[derive(Serialize)]
 struct IdArgument<'a> {
     id: &'a str,
 }
@@ -330,7 +332,8 @@ struct IdArgument<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AccountTask {
     Edit(NewAccount),
-    EditDav(NewDavAccount),
+    /// With whether it is an insecure local test connection.
+    EditDav(NewDavAccount, bool),
     Remove(String),
 }
 
@@ -362,9 +365,10 @@ fn AccountsSection() -> impl IntoView {
     let dav_rows = move || {
         dav.get().and_then(Result::ok).unwrap_or_default().into_iter().map(|account| {
             let (form, remove_id) = (dav_form(&account), account.id.clone());
+            let insecure = account.insecure_local_test;
             view! {
                 <AccountRow title=account.id.clone() detail=format!("Contacts & calendars · {}", account.url)>
-                    <button type="button" on:click=move |_| task.set(Some(AccountTask::EditDav(form.clone())))>"Edit"</button>
+                    <button type="button" on:click=move |_| task.set(Some(AccountTask::EditDav(form.clone(), insecure)))>"Edit"</button>
                     <button type="button" class="danger-text" on:click=move |_| task.set(Some(AccountTask::Remove(remove_id.clone())))>"Remove"</button>
                 </AccountRow>
             }
@@ -448,151 +452,11 @@ fn AccountTaskDialog(
         <Modal open on_close=move || task.set(None)>
             {move || match task.get() {
                 Some(AccountTask::Edit(form)) => view! { <EditAccount form done /> }.into_any(),
-                Some(AccountTask::EditDav(form)) => view! { <EditDavAccount form done /> }.into_any(),
+                Some(AccountTask::EditDav(form, insecure)) => view! { <EditDavAccount form insecure done /> }.into_any(),
                 Some(AccountTask::Remove(id)) => view! { <RemoveAccount id done /> }.into_any(),
                 None => ().into_any(),
             }}
         </Modal>
-    }
-}
-
-/// Runs an account change; reloads the accounts and closes the dialog, or shows the error.
-fn run_account_change(
-    ui: Ui,
-    error: RwSignal<Option<String>>,
-    done: impl Fn() + Copy + 'static,
-    change: impl std::future::Future<Output = Result<(), String>> + 'static,
-) {
-    leptos::task::spawn_local(async move {
-        match change.await {
-            Ok(()) => {
-                ui.load_accounts().await;
-                ui.notify(NoticeKind::Info, "Account saved");
-                done();
-            }
-            Err(message) => error.set(Some(message)),
-        }
-    });
-}
-
-#[component]
-fn EditAccount(form: NewAccount, done: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
-    let ui = expect_context::<Ui>();
-    let error = RwSignal::new(None::<String>);
-    let original = StoredValue::new(form.clone());
-    let fields = [
-        RwSignal::new(form.host),
-        RwSignal::new(form.port.to_string()),
-        RwSignal::new(form.username),
-        RwSignal::new(String::new()),
-        RwSignal::new(form.display_name),
-        RwSignal::new(form.email),
-        RwSignal::new(form.smtp_host),
-        RwSignal::new(form.smtp_port.to_string()),
-    ];
-    let [
-        host,
-        port,
-        username,
-        password,
-        display_name,
-        email,
-        smtp_host,
-        smtp_port,
-    ] = fields;
-    let submit = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
-        let mut account = original.get_value();
-        let (Ok(port), Ok(smtp_port)) = (
-            port.get_untracked().trim().parse(),
-            smtp_port.get_untracked().trim().parse(),
-        ) else {
-            error.set(Some("Ports are numbers, e.g. 993".to_owned()));
-            return;
-        };
-        account.host = host.get_untracked();
-        account.port = port;
-        account.username = username.get_untracked();
-        account.password = password.get_untracked();
-        account.display_name = display_name.get_untracked();
-        account.email = email.get_untracked();
-        account.smtp_host = smtp_host.get_untracked();
-        account.smtp_port = smtp_port;
-        run_account_change(ui, error, done, async move {
-            call::<hermod_protocol::AddedAccount>(
-                "update_account",
-                NewAccountArgument { account: &account },
-            )
-            .await
-            .map(drop)
-        });
-    };
-    view! {
-        <form class="dialog-body form" on:submit=submit>
-            <DialogHeading icon=icondata::LuUserPen title=format!("Edit {}", form.id) text="A new server or user name syncs the account anew; its drafts and outgoing mail stay." />
-            <div class="row-fields">
-                <label>"Server" <input required bind:value=host /></label>
-                <label>"Port" <input required inputmode="numeric" bind:value=port /></label>
-            </div>
-            <label>"User name" <input required autocomplete="username" bind:value=username /></label>
-            <label>"Password" <input type="password" autocomplete="current-password" placeholder="Unchanged" bind:value=password /></label>
-            <div class="row-fields equal">
-                <label>"Your name" <input bind:value=display_name /></label>
-                <label>"Email address" <input type="email" bind:value=email /></label>
-            </div>
-            <div class="row-fields">
-                <label>"SMTP server" <input bind:value=smtp_host /></label>
-                <label>"Port" <input inputmode="numeric" bind:value=smtp_port /></label>
-            </div>
-            <FormFooter error done action="Save" />
-        </form>
-    }
-}
-
-#[component]
-fn EditDavAccount(
-    form: NewDavAccount,
-    done: impl Fn() + Copy + Send + Sync + 'static,
-) -> impl IntoView {
-    let ui = expect_context::<Ui>();
-    let error = RwSignal::new(None::<String>);
-    let original = StoredValue::new(form.clone());
-    let url = RwSignal::new(form.url);
-    let username = RwSignal::new(form.username);
-    let password = RwSignal::new(String::new());
-    let contacts = RwSignal::new(form.contacts);
-    let calendars = RwSignal::new(form.calendars);
-    let submit = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
-        let account = NewDavAccount {
-            url: url.get_untracked(),
-            username: username.get_untracked(),
-            password: password.get_untracked(),
-            contacts: contacts.get_untracked(),
-            calendars: calendars.get_untracked(),
-            ..original.get_value()
-        };
-        run_account_change(ui, error, done, async move {
-            let saved = call::<hermod_protocol::AddedDavAccount>(
-                "update_dav_account",
-                NewDavArgument { account: &account },
-            )
-            .await
-            .map(drop);
-            ui.load_calendars().await;
-            saved
-        });
-    };
-    view! {
-        <form class="dialog-body form" on:submit=submit>
-            <DialogHeading icon=icondata::LuCalendarCog title=format!("Edit {}", form.id) text="Address books or calendars switched off are removed from this computer." />
-            <label>"Server URL" <input required type="url" bind:value=url /></label>
-            <label>"User name" <input required bind:value=username /></label>
-            <label>"Password" <input type="password" placeholder="Unchanged" bind:value=password /></label>
-            <label class="check"><input type="checkbox" bind:checked=contacts />"Sync address books"</label>
-            <label class="check"><input type="checkbox" bind:checked=calendars />"Sync calendars"</label>
-            <FormFooter error done action="Save" />
-        </form>
     }
 }
 
@@ -623,7 +487,7 @@ fn RemoveAccount(id: String, done: impl Fn() + Copy + Send + Sync + 'static) -> 
 }
 
 #[component]
-fn DialogHeading(
+pub(crate) fn DialogHeading(
     icon: icondata::Icon,
     #[prop(into)] title: String,
     text: &'static str,
@@ -641,16 +505,19 @@ fn DialogHeading(
 }
 
 #[component]
-fn FormFooter(
+pub(crate) fn FormFooter(
     error: RwSignal<Option<String>>,
     done: impl Fn() + Copy + Send + Sync + 'static,
     action: &'static str,
+    /// The action waits for something (a confirmation) while this is true.
+    #[prop(optional, into)]
+    disabled: Option<Signal<bool>>,
 ) -> impl IntoView {
     view! {
         {move || error.get().map(|message| view! { <p class="form-error" role="alert"><Icon icon=icondata::LuCircleAlert />{message}</p> })}
         <div class="dialog-actions">
             <button type="button" on:click=move |_| done()>"Cancel"</button>
-            <button type="submit" class="primary">{action}</button>
+            <button type="submit" class="primary" disabled=move || disabled.is_some_and(|disabled| disabled.get())>{action}</button>
         </div>
     }
 }
@@ -813,7 +680,8 @@ fn SecuritySection() -> impl IntoView {
     }
 }
 
-/// Changes the security settings of `account` and saves them.
+/// Changes the security settings of `account` and saves them; if the backend refuses them
+/// (a malformed fingerprint, say), the saved ones are shown again.
 fn save_security(
     ui: Ui,
     account: RwSignal<String>,
@@ -836,8 +704,66 @@ fn save_security(
             account: &id,
             security: changed,
         };
-        ui.report(call::<()>("set_account_security", arguments).await);
+        if ui
+            .report(call::<()>("set_account_security", arguments).await)
+            .is_none()
+        {
+            let saved =
+                call::<AccountSecurity>("account_security", AccountArgument { account: &id }).await;
+            if let Ok(saved) = saved {
+                let _ = security.try_set(Some(saved));
+            }
+        }
     });
+}
+
+/// The account and its loaded security settings, for the controls of the Security section.
+#[derive(Clone, Copy)]
+struct SecurityState {
+    ui: Ui,
+    account: RwSignal<String>,
+    security: RwSignal<Option<AccountSecurity>>,
+}
+
+impl SecurityState {
+    fn save(self, change: impl FnOnce(&mut AccountSecurity)) {
+        save_security(self.ui, self.account, self.security, change);
+    }
+
+    /// Whether the loaded settings say so.
+    fn reads(self, get: fn(&AccountSecurity) -> bool) -> impl Fn() -> bool + Copy {
+        move || self.security.with(|s| s.as_ref().is_some_and(get))
+    }
+
+    /// A switch for a yes-or-no setting.
+    fn switch(
+        self,
+        get: fn(&AccountSecurity) -> bool,
+        set: fn(&mut AccountSecurity, bool),
+    ) -> impl IntoView {
+        view! {
+            <input type="checkbox" class="switch" prop:checked=self.reads(get)
+                on:change=move |event| { let on = event_target_checked(&event); self.save(|s| set(s, on)); } />
+        }
+    }
+
+    /// A text field for an optional text setting, saved when it is left (or Enter is pressed).
+    fn text(
+        self,
+        placeholder: &'static str,
+        get: fn(&AccountSecurity) -> Option<String>,
+        set: fn(&mut AccountSecurity, Option<String>),
+    ) -> impl IntoView {
+        view! {
+            <input class="mono setting-text-input" placeholder=placeholder spellcheck="false" autocomplete="off"
+                prop:value=move || self.security.with(|s| s.as_ref().and_then(get).unwrap_or_default())
+                on:change=move |event| {
+                    let typed = event_target_value(&event);
+                    let value = (!typed.trim().is_empty()).then(|| typed.trim().to_owned());
+                    self.save(|s| set(s, value));
+                } />
+        }
+    }
 }
 
 #[component]
@@ -845,42 +771,55 @@ fn SecurityControls(
     account: RwSignal<String>,
     security: RwSignal<Option<AccountSecurity>>,
 ) -> impl IntoView {
-    let ui = expect_context::<Ui>();
-    let set = move |change: fn(&mut AccountSecurity, bool), on: bool| {
-        save_security(ui, account, security, |s| change(s, on));
-    };
-    let read = move |get: fn(&AccountSecurity) -> bool| {
-        move || security.with(|s| s.as_ref().is_some_and(get))
+    let state = SecurityState {
+        ui: expect_context::<Ui>(),
+        account,
+        security,
     };
     let scheme = move |scheme: ProtectionScheme| {
         view! {
             <button type="button" aria-pressed=move || security.with(|s| s.as_ref().is_some_and(|s| s.scheme == scheme)).to_string()
-                on:click=move |_| save_security(ui, account, security, |s| s.scheme = scheme)>{scheme.label()}</button>
+                on:click=move |_| state.save(|s| s.scheme = scheme)>{scheme.label()}</button>
         }
-    };
-    let autocrypt = move |event| {
-        let choice = match event_target_value(&event).as_str() {
-            "off" => AutocryptChoice::Off,
-            "mutual" => AutocryptChoice::Mutual,
-            _ => AutocryptChoice::On,
-        };
-        save_security(ui, account, security, |s| s.autocrypt = choice);
-    };
-    let is_autocrypt = move |choice: AutocryptChoice| {
-        security.with(|s| s.as_ref().is_some_and(|s| s.autocrypt == choice))
     };
     view! {
         <div class="settings-group">
             <SettingRow label="Protection scheme" hint="Used for new mail when the recipients' keys do not decide it.">
                 <div class="segmented">{scheme(ProtectionScheme::OpenPgp)}{scheme(ProtectionScheme::Smime)}</div>
             </SettingRow>
-            <SettingRow label="Sign new mail" hint="New messages start signed.">
-                <input type="checkbox" class="switch" prop:checked=read(|s| s.sign_by_default)
-                    on:change=move |event| set(|s, on| s.sign_by_default = on, event_target_checked(&event)) />
+        </div>
+        <OpenPgpControls state />
+        <SmimeControls state />
+        <ReceivedMailControls state />
+    }
+}
+
+#[component]
+fn OpenPgpControls(state: SecurityState) -> impl IntoView {
+    let autocrypt = move |event| {
+        let choice = match event_target_value(&event).as_str() {
+            "off" => AutocryptChoice::Off,
+            "mutual" => AutocryptChoice::Mutual,
+            _ => AutocryptChoice::On,
+        };
+        state.save(|s| s.autocrypt = choice);
+    };
+    let is_autocrypt = move |choice: AutocryptChoice| {
+        state
+            .security
+            .with(|s| s.as_ref().is_some_and(|s| s.autocrypt == choice))
+    };
+    view! {
+        <h3 class="settings-subheading">"OpenPGP"</h3>
+        <div class="settings-group">
+            <SettingRow label="Own OpenPGP key" hint="Fingerprint of the key that signs; empty: the only secret key for the sender address.">
+                {state.text("Automatic", |s| s.signing_key.clone(), |s, key| s.signing_key = key)}
             </SettingRow>
-            <SettingRow label="Encrypt new mail" hint="New messages start encrypted.">
-                <input type="checkbox" class="switch" prop:checked=read(|s| s.encrypt_by_default)
-                    on:change=move |event| set(|s, on| s.encrypt_by_default = on, event_target_checked(&event)) />
+            <SettingRow label="Sign with OpenPGP" hint="New OpenPGP messages start signed.">
+                {state.switch(|s| s.openpgp.sign, |s, on| s.openpgp.sign = on)}
+            </SettingRow>
+            <SettingRow label="Encrypt with OpenPGP" hint="New OpenPGP messages start encrypted.">
+                {state.switch(|s| s.openpgp.encrypt, |s, on| s.openpgp.encrypt = on)}
             </SettingRow>
             <SettingRow label="Autocrypt" hint="Send your key along and use the keys others send.">
                 <select on:change=autocrypt>
@@ -889,13 +828,44 @@ fn SecurityControls(
                     <option value="mutual" selected=move || is_autocrypt(AutocryptChoice::Mutual)>"On, prefer encryption"</option>
                 </select>
             </SettingRow>
-            <SettingRow label="Check DKIM" hint="Verify the sending domain of received mail (asks DNS).">
-                <input type="checkbox" class="switch" prop:checked=read(|s| s.check_dkim)
-                    on:change=move |event| set(|s, on| s.check_dkim = on, event_target_checked(&event)) />
+        </div>
+    }
+}
+
+#[component]
+fn SmimeControls(state: SecurityState) -> impl IntoView {
+    view! {
+        <h3 class="settings-subheading">"S/MIME"</h3>
+        <div class="settings-group">
+            <SettingRow label="Own S/MIME certificate" hint="Fingerprint of the certificate that signs; empty: the only one for the sender address.">
+                {state.text("Automatic", |s| s.smime_certificate.clone(), |s, certificate| s.smime_certificate = certificate)}
+            </SettingRow>
+            <SettingRow label="Sign with S/MIME" hint="New S/MIME messages start signed.">
+                {state.switch(|s| s.smime.sign, |s, on| s.smime.sign = on)}
+            </SettingRow>
+            <SettingRow label="Encrypt with S/MIME" hint="New S/MIME messages start encrypted.">
+                {state.switch(|s| s.smime.encrypt, |s, on| s.smime.encrypt = on)}
             </SettingRow>
             <SettingRow label="Certificate revocation" hint="Online checks ask the certificate authority, which learns whose mail you read.">
-                <input type="checkbox" class="switch" prop:checked=read(|s| s.revocation == RevocationChoice::Online)
-                    on:change=move |event| set(|s, on| s.revocation = if on { RevocationChoice::Online } else { RevocationChoice::Offline }, event_target_checked(&event)) />
+                {state.switch(
+                    |s| s.revocation == RevocationChoice::Online,
+                    |s, on| s.revocation = if on { RevocationChoice::Online } else { RevocationChoice::Offline },
+                )}
+            </SettingRow>
+        </div>
+    }
+}
+
+#[component]
+fn ReceivedMailControls(state: SecurityState) -> impl IntoView {
+    view! {
+        <h3 class="settings-subheading">"Received mail"</h3>
+        <div class="settings-group">
+            <SettingRow label="Check DKIM" hint="Verify the sending domain of received mail (asks DNS).">
+                {state.switch(|s| s.check_dkim, |s, on| s.check_dkim = on)}
+            </SettingRow>
+            <SettingRow label="Own server's authserv-id" hint="Only Authentication-Results your own server adds under this name are shown, e.g. mx.example.org; empty: none.">
+                {state.text("None", |s| s.authserv_id.clone(), |s, id| s.authserv_id = id)}
             </SettingRow>
         </div>
     }
@@ -987,6 +957,13 @@ mod tests {
         let (second_label, _) = row_ids();
         assert_ne!(first_label, second_label);
         assert_ne!(first_label, first_hint);
+    }
+
+    #[test]
+    fn a_hand_set_value_is_among_the_choices() {
+        assert_eq!(with_current(&[0_u64, 5, 10], 10), [0, 5, 10]);
+        assert_eq!(with_current(&[0_u64, 5, 10], 7), [0, 5, 7, 10]);
+        assert_eq!(with_current(&[0_u32, 2], 90), [0, 2, 90]);
     }
 
     #[test]

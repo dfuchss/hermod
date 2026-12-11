@@ -226,11 +226,8 @@ mod tests {
         assert!(error.contains("contacts, calendars or both"), "{error}");
     }
 
-    #[tokio::test]
-    async fn a_dav_edit_keeps_an_unchanged_url_and_wants_the_password_for_a_new_server() {
-        crate::passwords::use_mock_keyring();
-        let directory = TempDir::new().unwrap();
-        let config_file = directory.path().join("accounts.toml");
+    /// A local test server's DAV account `dav-edit`, as only the accounts file sets it up.
+    fn local_dav_account(directory: &TempDir) -> DavAccountConfig {
         let local = DavAccountConfig {
             id: AccountId::new("dav-edit").unwrap(),
             url: "http://127.0.0.1:10080/".to_owned(),
@@ -243,18 +240,31 @@ mod tests {
             dav: vec![local.clone()],
             ..hermod_engine::Config::default()
         }
-        .save(&config_file)
+        .save(&directory.path().join("accounts.toml"))
         .unwrap();
-        let engine = engine(&directory);
-        let passwords = SessionPasswords::new(|_| {});
-        let form = |url: &str, username: &str, password: &str| NewDavAccount {
+        local
+    }
+
+    fn edit_form(url: &str, username: &str, password: &str) -> NewDavAccount {
+        NewDavAccount {
             id: "dav-edit".to_owned(),
             url: url.to_owned(),
             username: username.to_owned(),
             password: password.to_owned(),
             contacts: true,
             calendars: false,
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dav_edit_keeps_an_unchanged_url_and_wants_the_password_for_a_new_server() {
+        crate::passwords::use_mock_keyring();
+        let directory = TempDir::new().unwrap();
+        let config_file = directory.path().join("accounts.toml");
+        let local = local_dav_account(&directory);
+        let engine = engine(&directory);
+        let passwords = SessionPasswords::new(|_| {});
+        let form = edit_form;
 
         // Only the calendars switched off: the local test server stays as the file has it.
         update_dav_account(&engine, &passwords, form(&local.url, "ada", ""))

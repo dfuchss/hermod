@@ -105,16 +105,23 @@ pub enum RevocationChoice {
     Online,
 }
 
+/// Whether new mail of one protection scheme starts signed and encrypted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemeDefaults {
+    pub sign: bool,
+    pub encrypt: bool,
+}
+
 /// The security settings of a mail account: `[account.openpgp]`, `[account.smime]` and
 /// `[account.authentication]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountSecurity {
     /// The scheme new mail is protected with when the recipients do not decide it.
     pub scheme: ProtectionScheme,
-    /// New `OpenPGP` mail starts signed.
-    pub sign_by_default: bool,
-    /// New `OpenPGP` mail starts encrypted.
-    pub encrypt_by_default: bool,
+    /// How new `OpenPGP` mail starts.
+    pub openpgp: SchemeDefaults,
+    /// How new S/MIME mail starts.
+    pub smime: SchemeDefaults,
     pub autocrypt: AutocryptChoice,
     pub check_dkim: bool,
     pub revocation: RevocationChoice,
@@ -124,12 +131,6 @@ pub struct AccountSecurity {
     /// Fingerprint of the own S/MIME certificate; None: the only one for the sender address.
     #[serde(default)]
     pub smime_certificate: Option<String>,
-    /// New S/MIME mail starts signed.
-    #[serde(default)]
-    pub smime_sign_by_default: bool,
-    /// New S/MIME mail starts encrypted.
-    #[serde(default)]
-    pub smime_encrypt_by_default: bool,
     /// The authserv-id of the account's own receiving server, whose `Authentication-Results`
     /// are shown; None: none are.
     #[serde(default)]

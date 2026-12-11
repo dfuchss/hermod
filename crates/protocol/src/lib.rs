@@ -56,7 +56,7 @@ pub use search::{
 };
 pub use settings::{
     AccountSecurity, AutocryptChoice, Density, GeneralSettings, Identity, PinnedKey,
-    RevocationChoice, SignaturePosition,
+    RevocationChoice, SchemeDefaults, SignaturePosition,
 };
 
 /// Names of the events the backend sends to the UI.

@@ -7,6 +7,7 @@
 #![allow(clippy::needless_pass_by_value)]
 
 mod account_dialog;
+mod account_edit;
 mod actions;
 mod agenda;
 mod api;

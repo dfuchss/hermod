@@ -11,7 +11,7 @@ use hermod_core::AccountId;
 use hermod_mime::{Draft, Mailbox};
 use hermod_protocol::{
     AccountSecurity, AutocryptChoice, Density, GeneralSettings, Identity, PinnedKey,
-    ProtectionScheme, RevocationChoice, SignaturePosition,
+    ProtectionScheme, RevocationChoice, SchemeDefaults, SignaturePosition,
 };
 use hermod_store::HtmlScope;
 use serde::{Deserialize, Serialize};
@@ -255,8 +255,14 @@ impl<C: Connector> Engine<C> {
             } else {
                 ProtectionScheme::OpenPgp
             },
-            sign_by_default: config.openpgp.sign_by_default,
-            encrypt_by_default: config.openpgp.encrypt_by_default,
+            openpgp: SchemeDefaults {
+                sign: config.openpgp.sign_by_default,
+                encrypt: config.openpgp.encrypt_by_default,
+            },
+            smime: SchemeDefaults {
+                sign: config.smime.sign_by_default,
+                encrypt: config.smime.encrypt_by_default,
+            },
             autocrypt: match config.openpgp.autocrypt {
                 AutocryptMode::Off => AutocryptChoice::Off,
                 AutocryptMode::On => AutocryptChoice::On,
@@ -269,8 +275,6 @@ impl<C: Connector> Engine<C> {
             },
             signing_key: config.openpgp.signing_key,
             smime_certificate: config.smime.certificate,
-            smime_sign_by_default: config.smime.sign_by_default,
-            smime_encrypt_by_default: config.smime.encrypt_by_default,
             authserv_id: config.authentication.authserv_id,
         })
     }
@@ -311,8 +315,8 @@ impl<C: Connector> Engine<C> {
 fn apply_security(config: &mut AccountConfig, security: AccountSecurity) -> Result<(), Error> {
     let openpgp = &mut config.openpgp;
     openpgp.signing_key = fingerprint_setting(security.signing_key, "OpenPGP key")?;
-    openpgp.sign_by_default = security.sign_by_default;
-    openpgp.encrypt_by_default = security.encrypt_by_default;
+    openpgp.sign_by_default = security.openpgp.sign;
+    openpgp.encrypt_by_default = security.openpgp.encrypt;
     openpgp.autocrypt = match security.autocrypt {
         AutocryptChoice::Off => AutocryptMode::Off,
         AutocryptChoice::On => AutocryptMode::On,
@@ -321,8 +325,8 @@ fn apply_security(config: &mut AccountConfig, security: AccountSecurity) -> Resu
     let smime = &mut config.smime;
     smime.certificate = fingerprint_setting(security.smime_certificate, "S/MIME certificate")?;
     smime.preferred = security.scheme == ProtectionScheme::Smime;
-    smime.sign_by_default = security.smime_sign_by_default;
-    smime.encrypt_by_default = security.smime_encrypt_by_default;
+    smime.sign_by_default = security.smime.sign;
+    smime.encrypt_by_default = security.smime.encrypt;
     smime.revocation = match security.revocation {
         RevocationChoice::Offline => hermod_gpg::RevocationChecks::Offline,
         RevocationChoice::Online => hermod_gpg::RevocationChecks::Online,
@@ -691,27 +695,35 @@ mod tests {
         .unwrap()
     }
 
-    #[tokio::test]
-    async fn every_security_setting_round_trips_through_the_file() {
-        let directory = tempfile::TempDir::new().unwrap();
-        let engine = engine_with_file(directory.path());
-        let id = AccountId::new("work").unwrap();
+    /// Every security setting away from its default, the key in groups as typed.
+    fn every_security_setting() -> AccountSecurity {
         let key = "ABCD 1234 ABCD 1234 ABCD  1234 ABCD 1234 abcd 1234";
-        let security = AccountSecurity {
+        AccountSecurity {
             scheme: ProtectionScheme::Smime,
-            sign_by_default: true,
-            encrypt_by_default: false,
+            openpgp: SchemeDefaults {
+                sign: true,
+                encrypt: false,
+            },
+            smime: SchemeDefaults {
+                sign: false,
+                encrypt: true,
+            },
             autocrypt: AutocryptChoice::Off,
             check_dkim: false,
             revocation: RevocationChoice::Online,
             signing_key: Some(key.to_owned()),
             smime_certificate: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
-            smime_sign_by_default: false,
-            smime_encrypt_by_default: true,
             authserv_id: Some(" mx.example.org ".to_owned()),
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn every_security_setting_round_trips_through_the_file() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let engine = engine_with_file(directory.path());
+        let id = AccountId::new("work").unwrap();
         engine
-            .set_account_security(&id, security.clone())
+            .set_account_security(&id, every_security_setting())
             .await
             .unwrap();
         let saved = crate::Config::load(&directory.path().join("accounts.toml")).unwrap();

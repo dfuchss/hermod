@@ -1,0 +1,298 @@
+//! The settings' edit forms of a configured account: a mail account's incoming server (with
+//! its POP3 options), its sender and SMTP server; a DAV account's server, user and what it
+//! syncs. As in discovery, a new server outside the address's domain is only saved once the
+//! user says they trust it, and the password must be typed again before it goes to another
+//! server or user. The security of a connection is TLS or STARTTLS: a connection without TLS
+//! (to a local test server, set in the accounts file only) is kept while its server stays.
+
+use crate::account_dialog::{
+    Fields, IncomingFields, PasswordAgain, PasswordField, PopChoices, SendingFields,
+};
+use crate::discovery::{ForeignHosts, address_domain, changed_hosts_to_confirm, url_host};
+use crate::icon::Icon;
+use crate::settings::{DialogHeading, FormFooter};
+use crate::state::{NoticeKind, Ui};
+use crate::tauri::call;
+use hermod_protocol::{NewAccount, NewDavAccount};
+use leptos::prelude::*;
+use serde::Serialize;
+
+#[derive(Serialize)]
+struct NewAccountArgument<'a> {
+    account: &'a NewAccount,
+}
+
+#[derive(Serialize)]
+struct NewDavArgument<'a> {
+    account: &'a NewDavAccount,
+}
+
+/// Runs an account change; reloads the accounts and closes the dialog, or shows the error.
+pub(crate) fn run_account_change(
+    ui: Ui,
+    error: RwSignal<Option<String>>,
+    done: impl Fn() + Copy + 'static,
+    change: impl std::future::Future<Output = Result<(), String>> + 'static,
+) {
+    leptos::task::spawn_local(async move {
+        match change.await {
+            Ok(()) => {
+                ui.load_accounts().await;
+                ui.notify(NoticeKind::Info, "Account saved");
+                done();
+            }
+            Err(message) => {
+                let _ = error.try_set(Some(message));
+            }
+        }
+    });
+}
+
+/// Host names compared as DNS does: without case or a trailing dot.
+fn same_host(one: &str, other: &str) -> bool {
+    let normal = |host: &str| host.trim().trim_end_matches('.').to_ascii_lowercase();
+    normal(one) == normal(other)
+}
+
+/// Whether the typed `hosts` and `users` (incoming, SMTP; an empty SMTP user is the incoming
+/// one) would send the password somewhere it never went for the account `old`: another
+/// incoming server or user, or another (or a first) SMTP server or user. As the backend
+/// decides it, which refuses such an edit without the password.
+fn password_goes_elsewhere(old: &NewAccount, hosts: &[String; 2], users: &[String; 2]) -> bool {
+    let smtp_user = |smtp: &str, incoming: &str| {
+        let smtp = smtp.trim();
+        if smtp.is_empty() {
+            incoming.trim().to_owned()
+        } else {
+            smtp.to_owned()
+        }
+    };
+    let incoming = !same_host(&old.host, &hosts[0]) || old.username.trim() != users[0].trim();
+    let smtp = !hosts[1].trim().is_empty()
+        && (!same_host(&old.smtp_host, &hosts[1])
+            || smtp_user(&old.smtp_username, &old.username) != smtp_user(&users[1], &users[0]));
+    incoming || smtp
+}
+
+/// The trust confirmation of an edit form: cleared whenever the hosts to confirm change.
+fn confirmation(foreign: Memo<Vec<String>>) -> RwSignal<bool> {
+    let trusted = RwSignal::new(false);
+    Effect::new(move |previous: Option<()>| {
+        foreign.track();
+        if previous.is_some() {
+            trusted.set(false);
+        }
+    });
+    trusted
+}
+
+#[component]
+pub(crate) fn EditAccount(
+    form: NewAccount,
+    done: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let error = RwSignal::new(None::<String>);
+    let fields = Fields::of(&form);
+    let pop = PopChoices::of(form.pop3);
+    let password = RwSignal::new(String::new());
+    let original = StoredValue::new(form.clone());
+    let domain = address_domain(&form.email);
+    let old_hosts = [form.host.clone(), form.smtp_host.clone()];
+    let foreign =
+        Memo::new(move |_| changed_hosts_to_confirm(&old_hosts, &fields.hosts(), &domain));
+    let trusted = confirmation(foreign);
+    let needed = Signal::derive(move || {
+        original
+            .with_value(|old| password_goes_elsewhere(old, &fields.hosts(), &fields.usernames()))
+    });
+    let insecure = ui.accounts.with_untracked(|accounts| {
+        accounts
+            .iter()
+            .any(|account| account.id == form.id && account.insecure_local_test)
+    });
+    let blocked = Signal::derive(move || !foreign.with(Vec::is_empty) && !trusted.get());
+    let submit = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let account = match fields.account(pop, password.get_untracked()) {
+            Ok(account) => account,
+            Err(message) => {
+                error.set(Some(message));
+                return;
+            }
+        };
+        run_account_change(ui, error, done, async move {
+            let arguments = NewAccountArgument { account: &account };
+            call::<hermod_protocol::AddedAccount>("update_account", arguments)
+                .await
+                .map(drop)
+        });
+    };
+    view! {
+        <form class="dialog-body form account-form" on:submit=submit>
+            <DialogHeading icon=icondata::LuUserPen title=format!("Edit {}", form.id)
+                text="Changes apply at once: Hermod reconnects with them. A new server or user name syncs the account anew; its drafts and outgoing mail stay." />
+            {insecure.then(|| view! { <PlainTestNote /> })}
+            <Show when=move || !foreign.with(Vec::is_empty)>
+                <ForeignHosts hosts=Signal::from(foreign) trusted />
+            </Show>
+            <IncomingFields fields pop password password_needed=needed />
+            <SendingFields fields />
+            <FormFooter error done action="Save" disabled=blocked />
+        </form>
+    }
+}
+
+/// Why a server's security looks as it does for a local test account.
+#[component]
+fn PlainTestNote() -> impl IntoView {
+    view! {
+        <div class="found-banner">
+            <Icon icon=icondata::LuShieldOff />
+            <div>
+                <strong>"Insecure local test connection"</strong>
+                <p>"The accounts file connects this account without TLS to a test server on this computer. Hermod keeps that while the server stays the same; another server must use TLS."</p>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+pub(crate) fn EditDavAccount(
+    form: NewDavAccount,
+    /// The accounts file lets it reach a local test server without TLS.
+    insecure: bool,
+    done: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let error = RwSignal::new(None::<String>);
+    let original = StoredValue::new(form.clone());
+    let url = RwSignal::new(form.url.clone());
+    let username = RwSignal::new(form.username.clone());
+    let password = RwSignal::new(String::new());
+    let contacts = RwSignal::new(form.contacts);
+    let calendars = RwSignal::new(form.calendars);
+    let old_host = [url_host(&form.url)];
+    let foreign =
+        Memo::new(move |_| changed_hosts_to_confirm(&old_host, &[url_host(&url.get())], ""));
+    let trusted = confirmation(foreign);
+    let needed = Signal::derive(move || {
+        original.with_value(|old| {
+            url_host(&old.url) != url_host(&url.get())
+                || old.username.trim() != username.get().trim()
+        })
+    });
+    let blocked = Signal::derive(move || !foreign.with(Vec::is_empty) && !trusted.get());
+    let submit = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let account = NewDavAccount {
+            url: url.get_untracked(),
+            username: username.get_untracked(),
+            password: password.get_untracked(),
+            contacts: contacts.get_untracked(),
+            calendars: calendars.get_untracked(),
+            ..original.get_value()
+        };
+        run_account_change(ui, error, done, async move {
+            let saved = call::<hermod_protocol::AddedDavAccount>(
+                "update_dav_account",
+                NewDavArgument { account: &account },
+            )
+            .await
+            .map(drop);
+            ui.load_calendars().await;
+            saved
+        });
+    };
+    view! {
+        <form class="dialog-body form" on:submit=submit>
+            <DialogHeading icon=icondata::LuCalendarCog title=format!("Edit {}", form.id) text="Changes apply at once. Address books or calendars switched off are removed from this computer." />
+            {insecure.then(|| view! { <PlainTestNote /> })}
+            <Show when=move || !foreign.with(Vec::is_empty)>
+                <ForeignHosts hosts=Signal::from(foreign) trusted />
+            </Show>
+            <label>"Server URL" <input required bind:value=url /></label>
+            <div class="row-fields equal">
+                <label>"User name" <input required autocomplete="username" bind:value=username /></label>
+                <PasswordField password needed=Some(needed) />
+            </div>
+            <PasswordAgain needed />
+            <label class="check"><input type="checkbox" bind:checked=contacts />"Sync address books"</label>
+            <label class="check"><input type="checkbox" bind:checked=calendars />"Sync calendars"</label>
+            <FormFooter error done action="Save" disabled=blocked />
+        </form>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn configured() -> NewAccount {
+        NewAccount {
+            id: "work".to_owned(),
+            host: "imap.example.org".to_owned(),
+            port: 993,
+            starttls: false,
+            pop3: None,
+            username: "me".to_owned(),
+            password: String::new(),
+            email: "me@example.org".to_owned(),
+            display_name: String::new(),
+            smtp_host: "smtp.example.org".to_owned(),
+            smtp_port: 465,
+            smtp_starttls: false,
+            smtp_username: String::new(),
+        }
+    }
+
+    fn typed(incoming: &str, smtp: &str) -> [String; 2] {
+        [incoming.to_owned(), smtp.to_owned()]
+    }
+
+    #[test]
+    fn the_password_is_asked_for_before_it_goes_to_another_server_or_user() {
+        let old = configured();
+        let hosts = typed("imap.example.org", "smtp.example.org");
+        let users = typed("me", "");
+        assert!(!password_goes_elsewhere(&old, &hosts, &users));
+        // Case and a trailing dot are the same host; the SMTP user spelled out is the same.
+        let same = typed("IMAP.example.org.", "smtp.example.org");
+        assert!(!password_goes_elsewhere(&old, &same, &typed("me", "me")));
+        for (hosts, users) in [
+            (
+                typed("imap.other.example", "smtp.example.org"),
+                typed("me", ""),
+            ),
+            (
+                typed("imap.example.org", "smtp.other.example"),
+                typed("me", ""),
+            ),
+            (
+                typed("imap.example.org", "smtp.example.org"),
+                typed("you", ""),
+            ),
+            (
+                typed("imap.example.org", "smtp.example.org"),
+                typed("me", "submit"),
+            ),
+        ] {
+            assert!(
+                password_goes_elsewhere(&old, &hosts, &users),
+                "{hosts:?} {users:?}"
+            );
+        }
+        // No SMTP server at all sends the password nowhere new.
+        assert!(!password_goes_elsewhere(
+            &old,
+            &typed("imap.example.org", " "),
+            &users
+        ));
+        // A first SMTP server for a reading-only account does.
+        let reading = NewAccount {
+            smtp_host: String::new(),
+            ..configured()
+        };
+        assert!(password_goes_elsewhere(&reading, &hosts, &users));
+    }
+}
