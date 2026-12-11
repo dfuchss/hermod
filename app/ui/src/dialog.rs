@@ -55,8 +55,10 @@ pub(crate) fn Modal(
     }
 }
 
-/// Moves the focus from the last control to the first (or, `backwards`, from the first to the
-/// last) of `dialog`; true if it did, so the browser must not move it as well.
+/// Moves the focus to the next control of `dialog` (or, `backwards`, the previous one), around
+/// the ends; true if it did, so the browser must not move it as well. Always, not just at the
+/// ends: Safari skips buttons on Tab unless the user turned that on, so from the last field it
+/// would leave the dialog.
 fn keep_focus_inside(dialog: &web_sys::HtmlDialogElement, backwards: bool) -> bool {
     let Ok(found) = dialog.query_selector_all(FOCUSABLE) else {
         return false;
@@ -80,16 +82,16 @@ fn keep_focus_inside(dialog: &web_sys::HtmlDialogElement, backwards: bool) -> bo
     controls[target].focus().is_ok()
 }
 
-/// Where Tab goes instead of the browser's choice among `count` controls with focus on
-/// `current` (None: not on one of them): around the end, or into the dialog. None: leave it
-/// to the browser.
+/// Where Tab goes among `count` controls with focus on `current` (None: not on one of them):
+/// the next one (or, `backwards`, the previous one), around the ends. None: no controls.
 fn wrap_target(count: usize, current: Option<usize>, backwards: bool) -> Option<usize> {
     let last = count.checked_sub(1)?;
-    if backwards {
-        matches!(current, None | Some(0)).then_some(last)
-    } else {
-        current.is_none_or(|index| index == last).then_some(0)
-    }
+    Some(match (current, backwards) {
+        (None | Some(0), true) => last,
+        (Some(index), true) => index - 1,
+        (Some(index), false) if index < last => index + 1,
+        (_, false) => 0,
+    })
 }
 
 #[cfg(test)]
@@ -101,9 +103,9 @@ mod tests {
         assert_eq!(wrap_target(3, Some(2), false), Some(0));
         assert_eq!(wrap_target(3, Some(0), true), Some(2));
         assert_eq!(wrap_target(1, Some(0), false), Some(0));
-        // In the middle the browser moves on its own.
-        assert_eq!(wrap_target(3, Some(1), false), None);
-        assert_eq!(wrap_target(3, Some(1), true), None);
+        // In the middle too: Safari would skip the buttons and leave the dialog.
+        assert_eq!(wrap_target(3, Some(1), false), Some(2));
+        assert_eq!(wrap_target(3, Some(1), true), Some(0));
         // Focus outside the controls comes back in.
         assert_eq!(wrap_target(3, None, false), Some(0));
         assert_eq!(wrap_target(3, None, true), Some(2));
