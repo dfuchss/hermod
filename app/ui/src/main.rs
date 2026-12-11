@@ -99,6 +99,9 @@ fn connect(ui: Ui) {
                 ui.request_password(account);
             }
         }
+        if let Some(states) = ui.report(api::connection_states().await) {
+            ui.known_connections(states);
+        }
         if let Some(seconds) = ui.report(api::undo_seconds().await) {
             ui.backend()
                 .update(|backend| backend.undo_window = std::time::Duration::from_secs(seconds));

@@ -55,6 +55,8 @@ pub(crate) enum Command {
 /// The engine's end of a running actor. Dropping it ends the actor after its current work.
 pub(crate) struct ActorHandle {
     pub(crate) commands: mpsc::Sender<Command>,
+    /// The last connection state the actor reported ([`ActorContext::connection`]).
+    pub(crate) connection: Arc<std::sync::Mutex<Option<ConnectionState>>>,
     pub(crate) task: JoinHandle<()>,
 }
 
@@ -158,6 +160,7 @@ pub(crate) fn backoff(settings: &EngineSettings, failures: u32) -> Duration {
 
 pub(crate) fn spawn<C: Connector>(context: ActorContext<C>) -> ActorHandle {
     let (commands, receiver) = mpsc::channel(16);
+    let connection = Arc::clone(&context.connection);
     let actor = AccountActor {
         context,
         session: None,
@@ -170,6 +173,7 @@ pub(crate) fn spawn<C: Connector>(context: ActorContext<C>) -> ActorHandle {
     };
     ActorHandle {
         commands,
+        connection,
         task: tokio::spawn(actor.run(receiver)),
     }
 }

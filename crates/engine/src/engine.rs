@@ -14,10 +14,11 @@ use hermod_core::{AccountId, MailboxId, MessageId};
 use hermod_gpg::{GpgBackend, GpgsmBackend, PassphrasePrompt};
 use hermod_mime::{Draft, Mailbox, ReplyKind};
 use hermod_protocol::{
-    AccountSummary, DisplayMessage, EncryptionSummary, EngineEvent, MailboxSummary, MessageSummary,
+    AccountSummary, ConnectionState, DisplayMessage, EncryptionSummary, EngineEvent,
+    MailboxSummary, MessageSummary,
 };
 use hermod_store::Batch;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
@@ -192,6 +193,23 @@ impl<C: Connector> Engine<C> {
     /// Receives every event from now on.
     pub fn subscribe(&self) -> broadcast::Receiver<EngineEvent> {
         self.events.subscribe()
+    }
+
+    /// The last connection state of each mail account that connected or tried to since the
+    /// engine started, by account id: what the `ConnectionChanged` events said, for a UI
+    /// that starts after them.
+    pub async fn connection_states(&self) -> BTreeMap<String, ConnectionState> {
+        let actors = self.actors.lock().await;
+        actors
+            .iter()
+            .filter_map(|(account, actor)| {
+                let state = *actor
+                    .connection
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                state.map(|state| (account.to_string(), state))
+            })
+            .collect()
     }
 
     pub fn accounts(&self) -> Vec<AccountSummary> {

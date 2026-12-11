@@ -647,6 +647,19 @@ impl Ui {
         });
     }
 
+    /// Takes the connection states the engine had before this window listened to its events;
+    /// a state an event reported meanwhile is newer and stays.
+    pub(crate) fn known_connections(self, states: BTreeMap<String, ConnectionState>) {
+        self.backend().update(|backend| {
+            for (account, state) in states {
+                backend.connections.entry(account).or_insert(Connection {
+                    state,
+                    retry_seconds: None,
+                });
+            }
+        });
+    }
+
     /// Keeps the account's connection state; a rejected password asks to enter it again.
     fn connection_changed(
         self,
@@ -881,6 +894,25 @@ mod tests {
         assert!(ui.inbox_takes_over(&order, &open, "Work"));
         ui.choose_mailbox(&personal);
         assert!(!ui.inbox_takes_over(&order, &open, "Work"));
+    }
+
+    /// The states read at start fill in what no event reported yet, and nothing more.
+    #[test]
+    fn connection_states_read_at_start_fill_in_the_unknown() {
+        let owner = Owner::new();
+        owner.set();
+        let ui = Ui::new();
+        ui.connection_changed("work".to_owned(), ConnectionState::Offline, Some(30));
+        ui.known_connections(BTreeMap::from([
+            ("work".to_owned(), ConnectionState::Online),
+            ("home".to_owned(), ConnectionState::Online),
+        ]));
+        let state = |account: &str| {
+            ui.backend()
+                .with_untracked(|backend| backend.connections.get(account).map(|known| known.state))
+        };
+        assert_eq!(state("work"), Some(ConnectionState::Offline));
+        assert_eq!(state("home"), Some(ConnectionState::Online));
     }
 
     #[test]

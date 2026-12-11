@@ -166,6 +166,12 @@ pub(crate) async fn password_requests() -> Result<Vec<String>, String> {
     call("password_requests", ()).await
 }
 
+/// The accounts' connection states the engine reported before this window listened.
+pub(crate) async fn connection_states()
+-> Result<std::collections::BTreeMap<String, hermod_protocol::ConnectionState>, String> {
+    call("connection_states", ()).await
+}
+
 #[derive(Serialize)]
 struct PasswordArguments<'a> {
     account: &'a str,

@@ -81,6 +81,7 @@
     "allow-set-remote-image-settings",
     "allow-sync-now",
     "allow-password-requests",
+    "allow-connection-states",
     "allow-provide-password",
     "allow-demo-view",
     "allow-open-compose",

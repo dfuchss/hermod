@@ -626,6 +626,15 @@ pub(crate) fn password_requests(state: State<'_, AppState>) -> Vec<String> {
     state.passwords.missing()
 }
 
+/// The current connection state of each mail account that has one (also announced by
+/// `ConnectionChanged` events), for a window that starts after the engine connected.
+#[tauri::command]
+pub(crate) async fn connection_states(
+    state: State<'_, AppState>,
+) -> CommandResult<std::collections::BTreeMap<String, hermod_protocol::ConnectionState>> {
+    Ok(state.engine.connection_states().await)
+}
+
 /// Uses `password` for the account until the app quits, then syncs it.
 #[tauri::command]
 pub(crate) fn provide_password(

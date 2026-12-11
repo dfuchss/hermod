@@ -78,6 +78,7 @@ const COMMANDS: &[&str] = &[
     "set_remote_image_settings",
     "sync_now",
     "password_requests",
+    "connection_states",
     "provide_password",
     "demo_view",
     "open_compose",

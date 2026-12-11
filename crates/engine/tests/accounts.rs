@@ -335,5 +335,12 @@ async fn the_connection_state_is_reported() {
             ConnectionState::Online
         ]
     );
+    // A UI that starts now reads the state the events reported.
+    let current = setup.engine.connection_states().await;
+    assert_eq!(
+        current.get("work"),
+        Some(&ConnectionState::Online),
+        "{current:?}"
+    );
     setup.engine.shutdown().await;
 }

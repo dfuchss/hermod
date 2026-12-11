@@ -133,6 +133,7 @@ pub fn run() {
             remote_images::set_remote_image_settings,
             commands::sync_now,
             commands::password_requests,
+            commands::connection_states,
             commands::provide_password,
             commands::demo_view,
             compose::open_compose,
