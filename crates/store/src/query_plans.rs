@@ -7,10 +7,13 @@
 //! of a store without `ANALYZE` statistics, as Hermod never gathers any.
 
 use crate::{
-    AgendaRange, AutocryptKey, Envelope, NewMessage, NewOperation, NewOutgoing, OutboxState,
-    SearchCriteria, SearchCursor, SearchOrder, SearchScope, Store,
+    AgendaRange, AutocryptKey, ContactChanges, ContactFields, Envelope, EventChanges, HtmlScope,
+    NewContact, NewEvent, NewMessage, NewOperation, NewOutgoing, Occurrence, OutboxState,
+    PopOrigin, RemoteImageSender, SearchCriteria, SearchCursor, SearchOrder, SearchScope,
+    ServerCopy, Store, SyncState,
 };
-use hermod_core::{AccountId, Flags, MailboxId, MessageId, Uid};
+use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
+use hermod_protocol::ProtectionScheme;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -38,6 +41,8 @@ const GROWING: &[&str] = &[
 const WHOLE_STORE: &[&str] = &[
     // The full blob sweep at startup.
     "SELECT blob_hash FROM messages UNION SELECT blob_hash FROM outbox",
+    // The settings page lists every pinned key.
+    "FROM recipient_keys ORDER BY address, scheme",
 ];
 
 /// The hot paths and the index each one searches, by a fragment of their SQL: the message list
@@ -90,6 +95,7 @@ const HOT: &[(&str, &str)] = &[
     ),
     ("FROM remote_image_senders WHERE sender IN", "PRIMARY KEY"),
     ("FROM occurrences JOIN events", "occurrences_by_end"),
+    ("FROM events WHERE window_end < ?1", "events_by_window_end"),
     (
         "WHERE NOT EXISTS (SELECT 1 FROM messages WHERE blob_hash = hash)",
         "messages_by_blob",
@@ -276,7 +282,9 @@ fn queue(store: &Store, message: MessageId) {
         .unwrap();
     store.count_operations(&account).unwrap();
     store.remove_operations_after(&target, id).unwrap();
+    store.operation(id).unwrap();
     store.remove_operation_if_unchanged(id, "[]").unwrap();
+    store.remove_operation(id).unwrap();
 }
 
 /// Sending (the outbox, with its undo) and saving drafts.
@@ -292,9 +300,11 @@ fn outbox(store: &Store) {
         envelope: "{}",
         not_before: 5,
     };
-    store
+    let outgoing = store
         .durably(|store| store.add_outgoing(&account, &mail))
         .unwrap();
+    store.outgoing(outgoing).unwrap();
+    store.outgoing_raw(outgoing).unwrap();
     store.outbox_wakeup(&account, 0).unwrap();
     let undone = store.new_batch().unwrap();
     store.take_held_outgoing(undone, 0).unwrap();
@@ -306,12 +316,33 @@ fn outbox(store: &Store) {
     store
         .outgoing_in_state(Some(&account), OutboxState::Failed)
         .unwrap();
-    let draft = store
-        .durably(|store| store.put_draft(&account, None, &blob, "{}"))
+    store
+        .set_outgoing_state(outgoing, OutboxState::Failed, OutboxState::Sent, None)
         .unwrap();
-    store.drafts(&account).unwrap();
-    store.remove_draft(draft.id).unwrap();
+    store.remove_outgoing(outgoing, OutboxState::Sent).unwrap();
+    drafts(store, &blob);
     store.gc_blobs().unwrap();
+}
+
+/// Saving a draft, copying it to the server and discarding it.
+fn drafts(store: &Store, blob: &crate::DurableBlob) {
+    let account = account();
+    let draft = store
+        .durably(|store| store.put_draft(&account, None, blob, "{}"))
+        .unwrap();
+    store.draft(draft.id).unwrap();
+    store.draft_raw(draft.id).unwrap();
+    store.drafts(&account).unwrap();
+    let inbox = store.upsert_mailbox(&account, "INBOX", Some('/')).unwrap();
+    let copy = ServerCopy {
+        mailbox: inbox,
+        uid: Uid(1),
+        uid_validity: Some(UidValidity(1)),
+    };
+    store
+        .record_draft_copy(draft.id, draft.revision, Some(copy))
+        .unwrap();
+    store.remove_draft(draft.id).unwrap();
 }
 
 /// Lookups per message read or written: Autocrypt, remote images, contacts, the agenda, POP3.
@@ -338,6 +369,184 @@ fn lookups(store: &Store, message: MessageId) {
     store.agenda(range, 100).unwrap();
     store.events_by_uid("uid@example.org").unwrap();
     store.pop_records(&account()).unwrap();
+    settings(store, message);
+}
+
+/// Per message read: what was checked and decided about it and its sender before.
+fn settings(store: &Store, message: MessageId) {
+    store
+        .observe_gossip("ada@example.org", 1_700_000_002, b"key")
+        .unwrap();
+    store.set_message_authentication(message, "{}").unwrap();
+    store.message_authentication(message).unwrap();
+    let scheme = ProtectionScheme::OpenPgp;
+    store.pin_key(scheme, "ada@example.org", "F1").unwrap();
+    store.pinned_key(scheme, "Ada@example.org").unwrap();
+    store.pinned_keys().unwrap();
+    store.forget_pin(scheme, "ada@example.org").unwrap();
+    let sender = HtmlScope::Sender("ada@example.org".to_owned());
+    store.set_html_preference(&sender, Some(true)).unwrap();
+    store.html_preference(&sender).unwrap();
+    let domain = RemoteImageSender::Domain("example.org".to_owned());
+    store.set_remote_image_sender(&domain, true).unwrap();
+    store.set_remote_images_over_http(false).unwrap();
+}
+
+/// A sync of a mailbox beyond the messages: its state, flags stored on the server, moves done
+/// there, folder changes and a UIDVALIDITY reset.
+fn sync(store: &mut Store, inbox: MailboxId, message: MessageId) {
+    let account = account();
+    store.mailbox(inbox).unwrap();
+    store.sync_state(inbox).unwrap();
+    let state = SyncState {
+        uid_validity: Some(UidValidity(1)),
+        highest_modseq: Some(ModSeq(2)),
+        uid_next: Some(Uid(3)),
+        last_synced_at: Some(1_700_000_000),
+    };
+    store.record_sync_state(inbox, &state).unwrap();
+    store
+        .record_stored_flags(inbox, Uid(1), &Flags::default(), Some(ModSeq(3)))
+        .unwrap();
+    store.message_location(message).unwrap();
+    store.set_special_use(inbox, Some("\\Inbox")).unwrap();
+    let projects = store
+        .create_mailbox(&account, "Projects", Some('/'))
+        .unwrap();
+    store
+        .rename_mailboxes(&account, "Projects", "Plans", Some('/'))
+        .unwrap();
+    store.relocate_message(message, projects, Uid(7)).unwrap();
+    store.relocate_message(message, inbox, Uid(1)).unwrap();
+    store.reset_mailbox(projects, UidValidity(2)).unwrap();
+    store
+        .remove_mailboxes_except(&account, &["INBOX".to_owned()])
+        .unwrap();
+}
+
+/// Local mail: POP3 downloads, local moves, Sent copies and purging.
+fn local(store: &mut Store) {
+    let account = account();
+    let local = store.upsert_mailbox(&account, "Local", Some('/')).unwrap();
+    let sent = store.upsert_mailbox(&account, "Sent", Some('/')).unwrap();
+    let origin = PopOrigin {
+        uidl: "uidl-1",
+        downloaded_at: 1_700_000_000,
+    };
+    let popped = store
+        .insert_pop_message(&account, local, origin, &message(10, "popped"))
+        .unwrap()
+        .unwrap();
+    store.move_local_message(popped, sent).unwrap();
+    store
+        .forget_pop_records(&account, &["uidl-1".to_owned()])
+        .unwrap();
+    let blob = store
+        .write_durable_blob(b"Subject: sent\r\n\r\nsent\r\n")
+        .unwrap();
+    let mail = NewOutgoing {
+        batch: store.new_batch().unwrap(),
+        blob: &blob,
+        envelope: "{}",
+        not_before: 5,
+    };
+    let outgoing = store
+        .durably(|store| store.add_outgoing(&account, &mail))
+        .unwrap();
+    store
+        .set_outgoing_state(outgoing, OutboxState::Queued, OutboxState::Sent, None)
+        .unwrap();
+    let copy = store
+        .insert_local_message_for_outgoing(sent, &message(11, "sent"), outgoing)
+        .unwrap()
+        .unwrap();
+    store.remove_message(copy).unwrap();
+    store.purge_message(popped).unwrap();
+}
+
+/// A DAV sync of an address book and editing its contacts.
+fn address_books(store: &mut Store) {
+    let account = account();
+    let book = store
+        .upsert_address_book(&account, "book", Some("Book"))
+        .unwrap();
+    store.set_address_book_read_only(book, false).unwrap();
+    store.set_sync_token(book, Some("token")).unwrap();
+    store.address_books(&account).unwrap();
+    store.address_book(book).unwrap();
+    let ada = NewContact {
+        remote_id: "ada.vcf".to_owned(),
+        version: "1".to_owned(),
+        vcard: "BEGIN:VCARD\r\nEND:VCARD\r\n".to_owned(),
+        fields: ContactFields {
+            display_name: Some("Ada".to_owned()),
+            emails: vec!["ada@example.org".to_owned()],
+        },
+    };
+    let contact = store.insert_contact(book, &ada).unwrap();
+    store.update_contact(contact, &ada).unwrap();
+    store.contact(contact).unwrap();
+    store.contact_versions(book).unwrap();
+    store.contact_entries(book).unwrap();
+    let changes = ContactChanges {
+        upserts: vec![NewContact {
+            remote_id: "bob.vcf".to_owned(),
+            ..ada
+        }],
+        removals: vec!["ada.vcf".to_owned()],
+    };
+    let synced = store.apply_contact_changes(book, &changes).unwrap();
+    store.remove_contact(synced[0]).unwrap();
+    store.remove_address_books_except(&account, &[]).unwrap();
+}
+
+/// A DAV sync of a calendar, expanding its events and editing them.
+fn calendars(store: &mut Store) {
+    let account = account();
+    let calendar = store
+        .upsert_calendar(&account, "calendar", Some("Calendar"), None)
+        .unwrap();
+    store.set_calendar_read_only(calendar, false).unwrap();
+    store
+        .set_calendar_sync_token(calendar, Some("token"))
+        .unwrap();
+    store.calendars(&account).unwrap();
+    store.calendar(calendar).unwrap();
+    let occurrence = Occurrence {
+        start: 1_700_000_000,
+        end: 1_700_003_600,
+        floating: false,
+        all_day: false,
+        summary: Some("Plan".to_owned()),
+        location: None,
+        status: None,
+    };
+    let plan = NewEvent {
+        remote_id: "plan.ics".to_owned(),
+        version: "1".to_owned(),
+        ical: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n".to_owned(),
+        uid: Some("uid@example.org".to_owned()),
+        window: (1_600_000_000, 1_800_000_000),
+        occurrences: vec![occurrence.clone()],
+    };
+    let event = store.insert_event(calendar, &plan).unwrap();
+    store.update_event(event, &plan).unwrap();
+    store.event(event).unwrap();
+    store.event_versions(calendar).unwrap();
+    store.events_expanded_before(1_900_000_000).unwrap();
+    store
+        .replace_occurrences(event, (1_600_000_000, 1_900_000_000), &[occurrence])
+        .unwrap();
+    let changes = EventChanges {
+        upserts: vec![NewEvent {
+            remote_id: "review.ics".to_owned(),
+            ..plan
+        }],
+        removals: vec!["plan.ics".to_owned()],
+    };
+    let synced = store.apply_event_changes(calendar, &changes).unwrap();
+    store.remove_event(synced[0]).unwrap();
+    store.remove_calendars_except(&account, &[]).unwrap();
 }
 
 /// Each traced statement that contains `fragment` searches `index`, and there is one.
@@ -366,6 +575,13 @@ fn hot_path_plans(store: &mut Store) -> Vec<(String, Vec<String>)> {
         queue(store, message);
         outbox(store);
         lookups(store, message);
+        sync(store, inbox, message);
+        local(store);
+        address_books(store);
+        calendars(store);
+        // Last: they delete everything.
+        store.forget_server_state(&account(), "save-draft").unwrap();
+        store.remove_account(&account()).unwrap();
     });
     statements
         .into_iter()

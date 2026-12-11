@@ -286,6 +286,8 @@ CREATE TABLE events (
 ) STRICT;
 
 CREATE INDEX events_by_uid ON events (uid);
+-- Every DAV sync expands again the events whose window ends soon (events_expanded_before).
+CREATE INDEX events_by_window_end ON events (window_end);
 
 -- The occurrences of each event inside its expansion window, for the agenda: recurrences
 -- expanded, exceptions removed, overrides applied. start/end are seconds: UTC instants, or

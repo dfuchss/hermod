@@ -11,6 +11,7 @@ CREATE INDEX contact_emails_by_contact ON contact_emails(contact_id);
 CREATE INDEX drafts_by_account ON drafts(account_id);
 CREATE INDEX drafts_by_server_mailbox ON drafts(server_mailbox_id)WHERE server_mailbox_id IS NOT NULL;
 CREATE INDEX events_by_uid ON events(uid);
+CREATE INDEX events_by_window_end ON events(window_end);
 CREATE INDEX messages_by_arrival ON messages(internal_date DESC,id DESC)WHERE hidden = 0;
 CREATE INDEX messages_by_blob ON messages(blob_hash);
 CREATE INDEX messages_by_date ON messages(coalesce(pending_mailbox_id,mailbox_id),internal_date DESC,id DESC)WHERE hidden = 0;
