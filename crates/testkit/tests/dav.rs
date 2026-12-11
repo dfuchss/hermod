@@ -510,19 +510,18 @@ async fn suggested(engine: &Engine<FakeConnector>, query: &str) -> Vec<String> {
     emails
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs Docker (scripts/integration.sh)"]
-async fn the_engine_syncs_nextcloud_contacts_and_suggests_them() {
-    let server = dav::nextcloud().await;
+/// The engine syncs the contacts (changes and deletions on the server arrive) and suggests
+/// their addresses as recipients.
+async fn syncs_contacts_and_suggests_them(server: &DavServer) {
     server
         .put_contact(
             "engine-eve",
             &vcard("engine-eve", "Eve Engine", "eve@example.org"),
         )
         .await;
-    let data = TempDir::new().unwrap();
-    let engine = contacts_engine(&server, &data);
-    engine.sync_dav(&account_id()).await.unwrap();
+    let data = TempDir::new().expect("temp dir");
+    let engine = contacts_engine(server, &data);
+    engine.sync_dav(&account_id()).await.expect("sync");
     assert_eq!(suggested(&engine, "Eve Eng").await, ["eve@example.org"]);
 
     server
@@ -537,14 +536,26 @@ async fn the_engine_syncs_nextcloud_contacts_and_suggests_them() {
             &vcard("engine-fay", "Fay Engine", "fay@example.org"),
         )
         .await;
-    engine.sync_dav(&account_id()).await.unwrap();
+    engine.sync_dav(&account_id()).await.expect("sync");
     assert_eq!(
         suggested(&engine, "Engine").await,
         ["eve@new.example.org", "fay@example.org"]
     );
 
     server.delete_contact("engine-fay").await;
-    engine.sync_dav(&account_id()).await.unwrap();
+    engine.sync_dav(&account_id()).await.expect("sync");
     assert_eq!(suggested(&engine, "Engine").await, ["eve@new.example.org"]);
     engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn the_engine_syncs_nextcloud_contacts_and_suggests_them() {
+    syncs_contacts_and_suggests_them(&*dav::nextcloud().await).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn the_engine_syncs_radicale_contacts_and_suggests_them() {
+    syncs_contacts_and_suggests_them(&*dav::radicale().await).await;
 }
