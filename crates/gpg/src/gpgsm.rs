@@ -472,9 +472,7 @@ impl CryptoBackend for GpgsmBackend {
         let decrypt = arguments(&["--decrypt", "--output", "-"]);
         let output = self.run(decrypt, data, prompt).await?;
         let encrypted_to = encrypted_to(&output);
-        let failed = !(output.succeeded() || decrypted_past_other_recipients(&output))
-            || output.has(|event| *event == StatusEvent::DecryptionFailed)
-            || output.stdout.is_empty();
+        let failed = decryption_failed(&output);
         if encrypted_to.is_empty() {
             return Err(if output.succeeded() {
                 GpgError::NotEncrypted
@@ -551,6 +549,14 @@ impl CryptoBackend for GpgsmBackend {
     async fn list_keys(&self, secret: bool) -> Result<Vec<Key>, GpgError> {
         self.list_certificates(secret, &[]).await
     }
+}
+
+/// Whether a decryption run failed: an error exit (except the one gpgsm 2.4 gives after another
+/// recipient's key), `DECRYPTION_FAILED`, or no content.
+fn decryption_failed(output: &RunOutput) -> bool {
+    !(output.succeeded() || decrypted_past_other_recipients(output))
+        || output.has(|event| *event == StatusEvent::DecryptionFailed)
+        || output.stdout.is_empty()
 }
 
 /// The log lines of a recipient whose key could not decrypt the session key (another
@@ -638,6 +644,26 @@ mod tests {
             1,
             true,
             other_first
+        )));
+    }
+
+    /// The exit gpgsm 2.4 gives after another recipient's key excuses nothing else.
+    #[test]
+    fn gpgsm_2_4_failing_on_another_recipient_excuses_no_failed_decryption() {
+        let other_first = "gpgsm: encrypted to rsa2048 key 5FDD4B315B2AA1FF\n\
+            gpgsm: error decrypting session key: Not supported\n\
+            gpgsm: decrypting session key failed: Not supported\n";
+        assert!(!decryption_failed(&decrypt_output(2, true, other_first)));
+        let mut failed = decrypt_output(2, true, other_first);
+        failed.status.push(StatusEvent::DecryptionFailed);
+        assert!(decryption_failed(&failed));
+        let mut empty = decrypt_output(2, true, other_first);
+        empty.stdout.clear();
+        assert!(decryption_failed(&empty));
+        assert!(decryption_failed(&decrypt_output(
+            2,
+            true,
+            &format!("{other_first}gpgsm: message decryption failed: Invalid data\n")
         )));
     }
 
