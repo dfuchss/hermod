@@ -83,6 +83,8 @@ pub enum StatusEvent {
         aead_algorithm: u32,
     },
     GoodMdc,
+    /// `BADMDC`: the integrity check (MDC or AEAD tag) failed.
+    BadMdc,
     Plaintext {
         file_name: String,
     },
@@ -261,6 +263,7 @@ fn parse_decryption_event(keyword: &str, arguments: &Arguments) -> Option<Status
             aead_algorithm: arguments.number(2),
         },
         "GOODMDC" => StatusEvent::GoodMdc,
+        "BADMDC" => StatusEvent::BadMdc,
         "PLAINTEXT" => StatusEvent::Plaintext {
             file_name: arguments.free_text(2),
         },

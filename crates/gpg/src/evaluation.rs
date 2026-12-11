@@ -67,6 +67,7 @@ struct DecryptionFacts {
     encrypted_to: Vec<String>,
     missing_secret_keys: Vec<String>,
     began: bool,
+    ended: bool,
     okay: bool,
     failed: bool,
     unprotected: bool,
@@ -91,8 +92,9 @@ impl DecryptionFacts {
                 StatusEvent::EncTo { key_id } => facts.encrypted_to.push(key_id.clone()),
                 StatusEvent::NoSeckey { key_id } => facts.missing_secret_keys.push(key_id.clone()),
                 StatusEvent::BeginDecryption => facts.began = true,
+                StatusEvent::EndDecryption => facts.ended = true,
                 StatusEvent::DecryptionOkay => facts.okay = true,
-                StatusEvent::DecryptionFailed => facts.failed = true,
+                StatusEvent::DecryptionFailed | StatusEvent::BadMdc => facts.failed = true,
                 StatusEvent::DecryptionInfo {
                     mdc_method,
                     aead_algorithm,
@@ -191,13 +193,14 @@ const ANONYMOUS_TRIAL: &str = "anonymous recipient; trying secret key";
 /// Whether gpg tried a secret key on a hidden recipient and logged its failure: gpg 2.4
 /// (Linux distributions) then exits with an error although it went on and decrypted with the
 /// right key ("ecdh failed in `gcry_cipher_decrypt`: Checksum error"); 2.5 exits cleanly. Only
-/// asked once the decryption itself was clean and integrity protected.
+/// asked once the decryption itself was clean and integrity protected, and only for a run that
+/// got to `END_DECRYPTION`.
 fn failed_anonymous_trial(facts: &DecryptionFacts, output: &RunOutput) -> bool {
-    if !facts
+    let hidden_recipient = facts
         .encrypted_to
         .iter()
-        .any(|key_id| key_id == WILDCARD_KEY_ID)
-    {
+        .any(|key_id| key_id == WILDCARD_KEY_ID);
+    if !facts.ended || !hidden_recipient {
         return false;
     }
     let lines: Vec<&str> = output
@@ -412,6 +415,47 @@ mod tests {
         );
         trial_only.exit_code = Some(2);
         assert!(evaluate_decryption(trial_only).is_err());
+    }
+
+    /// The failed trial forgives the exit code only: whatever the status lines say against the
+    /// content still refuses it.
+    #[test]
+    fn a_failed_trial_on_a_hidden_recipient_excuses_no_bad_content() {
+        let log = "gpg: anonymous recipient; trying secret key 1389 ...\n\
+                   gpg: ecdh failed in gcry_cipher_decrypt: Checksum error\n";
+        let head = format!(
+            "[GNUPG:] ENC_TO 56A3 18 0\n[GNUPG:] ENC_TO {WILDCARD_KEY_ID} 18 0\n\
+             [GNUPG:] NO_SECKEY {WILDCARD_KEY_ID}\n[GNUPG:] BEGIN_DECRYPTION\n"
+        );
+        let refused = [
+            // EFAIL: no MDC and no AEAD.
+            "[GNUPG:] DECRYPTION_INFO 0 9 0\n[GNUPG:] PLAINTEXT 62 0 \n\
+             [GNUPG:] DECRYPTION_OKAY\n[GNUPG:] END_DECRYPTION\n",
+            // A manipulated message (gpg 2.4.9).
+            "[GNUPG:] DECRYPTION_INFO 2 9 0\n[GNUPG:] PLAINTEXT 62 0 \n\
+             [GNUPG:] BADMDC\n[GNUPG:] DECRYPTION_FAILED\n[GNUPG:] END_DECRYPTION\n",
+            // BADMDC alone already refuses.
+            "[GNUPG:] DECRYPTION_INFO 2 9 0\n[GNUPG:] PLAINTEXT 62 0 \n\
+             [GNUPG:] DECRYPTION_OKAY\n[GNUPG:] BADMDC\n[GNUPG:] END_DECRYPTION\n",
+            // Truncated (gpg 2.4.9).
+            "[GNUPG:] DECRYPTION_INFO 2 9 0\n[GNUPG:] PLAINTEXT 62 0 \n\
+             [GNUPG:] DECRYPTION_FAILED\n[GNUPG:] END_DECRYPTION\n",
+            // Garbage after the content (gpg 2.4.9): no END_DECRYPTION either.
+            "[GNUPG:] DECRYPTION_INFO 2 9 0\n[GNUPG:] PLAINTEXT 62 0 \n\
+             [GNUPG:] DECRYPTION_OKAY\n[GNUPG:] GOODMDC\n[GNUPG:] ERROR zlib.inflate 89\n",
+            // A run that stopped before END_DECRYPTION.
+            "[GNUPG:] DECRYPTION_INFO 2 9 0\n[GNUPG:] PLAINTEXT 62 0 \n\
+             [GNUPG:] DECRYPTION_OKAY\n[GNUPG:] GOODMDC\n",
+            // A second literal data packet.
+            "[GNUPG:] DECRYPTION_INFO 2 9 0\n[GNUPG:] PLAINTEXT 62 0 \n\
+             [GNUPG:] PLAINTEXT 62 0 \n[GNUPG:] DECRYPTION_OKAY\n[GNUPG:] GOODMDC\n\
+             [GNUPG:] END_DECRYPTION\n",
+        ];
+        for tail in refused {
+            let mut run = output(&format!("{head}{tail}"), log);
+            run.exit_code = Some(2);
+            assert!(evaluate_decryption(run).is_err(), "{tail}");
+        }
     }
 
     #[test]
