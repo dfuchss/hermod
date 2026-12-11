@@ -202,8 +202,8 @@ pub(crate) fn HtmlChoice(
         if checked {
             show_html.set(true);
         }
+        let sender = sender.get_value();
         leptos::task::spawn_local(async move {
-            let sender = sender.get_value();
             ui.report(set_html_preference(&sender, scope, show).await);
         });
     };

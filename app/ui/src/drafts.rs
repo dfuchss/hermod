@@ -57,8 +57,9 @@ fn DraftList(account: String) -> impl IntoView {
         // Saved, sent or discarded drafts and synced copies reload the list.
         ui.drafts_revision.track();
         ui.mailbox.track();
+        // Read now: the list may be gone by the time the task runs.
+        let account = source.get_value();
         leptos::task::spawn_local(async move {
-            let account = source.get_value();
             if let Some(list) = ui.report(compose_api::list_drafts(&account).await) {
                 drafts.set(Some(list));
             }

@@ -80,13 +80,15 @@ fn ConflictRow(conflict: DavConflict) -> impl IntoView {
     let notice = StoredValue::new(notice);
     let resolve = move |choice: ConflictChoice| {
         busy.set(true);
+        // Read now: the banner may be gone (another view) when the server answers.
+        let notice = notice.get_value();
         leptos::task::spawn_local(async move {
             let result = dav_api::resolve_dav_conflict(id, choice).await;
             busy.set(false);
             if ui.report(result).is_some() {
                 // Its failure toast no longer applies (and could cover the editor's Save).
                 ui.toasts().update(|stack| {
-                    notice.with_value(|text| stack.dismiss_error(ErrorKind::Conflict, text));
+                    stack.dismiss_error(ErrorKind::Conflict, &notice);
                 });
                 let text = match choice {
                     ConflictChoice::KeepMine => {
