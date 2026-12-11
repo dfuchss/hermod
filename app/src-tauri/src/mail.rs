@@ -528,7 +528,12 @@ pub(crate) async fn update_account<C: Connector>(
     if let Err(error) = engine.update_account(account.clone()).await {
         // An error after the new settings took effect (the store, watching) leaves them on.
         if engine.config().account(&account.id) == Some(&current) {
-            restore_password(passwords, &account.id, backup);
+            return Err(restore_password(
+                passwords,
+                &account.id,
+                backup,
+                error.to_string(),
+            ));
         }
         return Err(error.to_string());
     }
@@ -565,20 +570,28 @@ pub(crate) fn keep_new_password(
 }
 
 /// Puts back the password a failed edit had replaced, so the old server keeps the old one;
-/// only while the engine still has the old settings.
+/// only while the engine still has the old settings. Returns the edit's `error`, with the
+/// keyring's if that refuses the old password.
 pub(crate) fn restore_password(
     passwords: &SessionPasswords,
     account: &AccountId,
     backup: Option<PasswordBackup>,
-) {
-    let Some(backup) = backup else { return };
-    // Best effort: the keyring that just took the new password may refuse the old one.
-    let _ = match backup.keyring {
+    error: String,
+) -> String {
+    let Some(backup) = backup else { return error };
+    passwords.restore(account, backup.session);
+    let restored = match backup.keyring {
         Ok(Some(old)) => secrets::save_password(account, &old),
         Ok(None) => secrets::delete_password(account),
         Err(()) => Ok(()),
     };
-    passwords.restore(account, backup.session);
+    match restored {
+        Ok(()) => error,
+        Err(keyring) => format!(
+            "{error}; the OS keyring may still hold the new password, as it refused to put \
+             back the old one: {keyring}"
+        ),
+    }
 }
 
 /// Why an edit without a password is refused (see [`password_goes_elsewhere`]).

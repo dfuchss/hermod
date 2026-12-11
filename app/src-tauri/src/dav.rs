@@ -60,7 +60,12 @@ pub(crate) async fn update_dav_account<C: Connector>(
     if let Err(error) = engine.update_dav_account(account.clone()).await {
         // An error after the new settings took effect (the store, watching) leaves them on.
         if engine.config().dav_account(&account.id) == Some(&current) {
-            restore_password(passwords, &account.id, backup);
+            return Err(restore_password(
+                passwords,
+                &account.id,
+                backup,
+                error.to_string(),
+            ));
         }
         return Err(error.to_string());
     }
