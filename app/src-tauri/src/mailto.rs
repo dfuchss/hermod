@@ -145,7 +145,8 @@ fn compose_draft(accounts: &[AccountSummary], request: ComposeRequest) -> Compos
         cc: request.cc,
         bcc: request.bcc,
         subject: request.subject,
-        body_markdown: request.body,
+        // The link's text is a stranger's: shown as it is, never as a link of the user's.
+        body_markdown: hermod_mime::literal_markdown(&request.body),
         in_reply_to: request.in_reply_to,
         ..ComposeDraft::default()
     }
@@ -207,6 +208,17 @@ mod tests {
             }
         );
         assert_eq!(compose_draft(&accounts[..1], request(link)).account, "");
+    }
+
+    /// A page's link cannot put a disguised link into the user's mail.
+    #[test]
+    fn the_body_is_shown_as_text_not_markdown() {
+        let link = "mailto:ann@example.org?body=%5Bhttps%3A%2F%2Fbank.example%5D(https%3A%2F%2Fevil.example)";
+        let draft = compose_draft(&[], request(link));
+        assert_eq!(
+            draft.body_markdown,
+            "\\[https://bank.example](https://evil.example)"
+        );
     }
 
     #[test]

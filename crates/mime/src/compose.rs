@@ -18,7 +18,7 @@ use mail_builder::headers::date::Date;
 use mail_builder::headers::message_id::MessageId;
 use mail_builder::headers::raw::Raw;
 use mail_builder::mime::{BodyPart, MimePart, make_boundary};
-use pulldown_cmark::{Options, Parser};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 /// A name and an address, as written in `From`, `To`, `Cc` and `Bcc`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -411,12 +411,77 @@ fn envelope_recipients(draft: &Draft) -> Vec<String> {
     recipients
 }
 
+/// The HTML part of `markdown`. Raw HTML in it is shown as text, never passed through: quoted
+/// or pasted text could otherwise turn into a live link or form in a mail from the user.
 fn markdown_to_html(markdown: &str) -> String {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
     let markdown = separate_signature_delimiter(markdown);
+    let events = Parser::new_ext(&markdown, options).map(|event| match event {
+        Event::Html(html) | Event::InlineHtml(html) => Event::Text(html),
+        Event::Start(Tag::HtmlBlock) => Event::Start(Tag::Paragraph),
+        Event::End(TagEnd::HtmlBlock) => Event::End(TagEnd::Paragraph),
+        other => other,
+    });
     let mut html = String::new();
-    pulldown_cmark::html::push_html(&mut html, Parser::new_ext(&markdown, options));
+    pulldown_cmark::html::push_html(&mut html, events);
     html
+}
+
+/// `text`, someone else's plain text, as Markdown that renders as that text: the characters
+/// that would make a link, an image, emphasis, code, strikethrough, an entity or a URL
+/// autolink are backslash-escaped. Only those, so the Markdown (the plain text part) stays
+/// readable: `C:\dir`, `snake_case`, `Tom & Jerry` and `Ann <ann@example.org>` stay as they
+/// are.
+pub fn literal_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / 16);
+    let mut previous = None;
+    for (index, character) in text.char_indices() {
+        let after = &text[index + character.len_utf8()..];
+        if needs_escape(previous, character, after) {
+            out.push('\\');
+        }
+        out.push(character);
+        previous = Some(character);
+    }
+    out
+}
+
+/// Whether `character`, after `previous` and before `after`, must be escaped to show as itself.
+fn needs_escape(previous: Option<char>, character: char, after: &str) -> bool {
+    let next = after.chars().next();
+    match character {
+        '`' | '*' | '[' | '~' => true,
+        // A backslash escapes punctuation and makes a line break before a newline only.
+        '\\' => next.is_some_and(|next| next.is_ascii_punctuation() || next == '\n'),
+        // Inside a word an underscore never emphasises.
+        '_' => {
+            !(previous.is_some_and(char::is_alphanumeric)
+                && next.is_some_and(char::is_alphanumeric))
+        }
+        '&' => starts_entity(after),
+        '<' => starts_uri_autolink(after),
+        _ => false,
+    }
+}
+
+/// Whether `after` (the text after a `&`) makes it an entity or character reference.
+fn starts_entity(after: &str) -> bool {
+    after.split_once(';').is_some_and(|(name, _)| {
+        !name.is_empty()
+            && name.len() <= 32
+            && name.chars().all(|c| c == '#' || c.is_ascii_alphanumeric())
+    })
+}
+
+/// Whether `after` (the text after a `<`) starts a URI autolink: a scheme and a colon.
+fn starts_uri_autolink(after: &str) -> bool {
+    after.split_once(':').is_some_and(|(scheme, _)| {
+        (2..=32).contains(&scheme.len())
+            && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    })
 }
 
 /// `markdown` with every signature delimiter line (`-- `) made a paragraph of its own, so the
@@ -448,7 +513,52 @@ fn separate_signature_delimiter(markdown: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::markdown_to_html;
+    use super::{literal_markdown, markdown_to_html};
+
+    /// Raw HTML, typed or quoted, is shown as text: no live link reaches the HTML part.
+    #[test]
+    fn raw_html_is_shown_as_text() {
+        let html = markdown_to_html("Pay <a href=\"https://evil.example\">bank</a> now\n");
+        assert!(!html.contains("<a"), "{html}");
+        assert!(
+            html.contains("&lt;a href=\"https://evil.example\"&gt;bank&lt;/a&gt;"),
+            "{html}"
+        );
+        let html =
+            markdown_to_html("<form action=\"https://evil.example\">\n<input>\n</form>\n\nHi\n");
+        assert!(
+            !html.contains("<form") && !html.contains("<input"),
+            "{html}"
+        );
+        assert!(html.contains("<p>&lt;form"), "{html}");
+        assert!(html.contains("<p>Hi</p>"), "{html}");
+    }
+
+    /// Someone else's text renders as itself: no link, image, emphasis or entity.
+    #[test]
+    fn literal_text_renders_as_itself() {
+        let text = "[https://bank.example](https://evil.example) ![x](https://track.example) \
+                    *b* _i_ `c` ~s~ &#8238; <https://evil.example> \\[";
+        let html = markdown_to_html(&literal_markdown(text));
+        for live in [
+            "<a", "<img", "<em>", "<strong>", "<code>", "<del>", "\u{202e}",
+        ] {
+            assert!(!html.contains(live), "{live} in {html}");
+        }
+        assert!(
+            html.contains("[https://bank.example](https://evil.example)"),
+            "{html}"
+        );
+        assert!(html.contains("\\["), "{html}");
+    }
+
+    /// The escaping keeps everyday text readable in the plain text part.
+    #[test]
+    fn literal_markdown_leaves_everyday_text_alone() {
+        let text = "Ann <ann@example.org>, C:\\dir\\file, snake_case, Tom & Jerry, 3 < 4 > 2";
+        assert_eq!(literal_markdown(text), text);
+        assert_eq!(literal_markdown("[1] *x*"), "\\[1] \\*x\\*");
+    }
 
     #[test]
     fn html_signature_delimiter_is_its_own_block() {

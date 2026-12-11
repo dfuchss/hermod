@@ -36,7 +36,7 @@ pub use autocrypt::{
 pub use compose::{
     ComposeError, ComposedMessage, Draft, Mailbox, MessageIdentity, OuterHeaders,
     OutgoingAttachment, body_part, compose, compose_copy, compose_draft, compose_sealed_draft,
-    compose_with_body, plain_body,
+    compose_with_body, literal_markdown, plain_body,
 };
 pub use imip::{CalendarPart, calendar_parts, compose_with_calendar};
 pub use inline_images::raster_type;

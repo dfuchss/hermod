@@ -235,13 +235,16 @@ fn prefixed(prefix: &str, subject: &str) -> String {
     }
 }
 
+/// The quoted original of a reply, as Markdown that shows the sender's text as it is
+/// ([`literal_markdown`](crate::compose::literal_markdown)).
 fn quoted_body(message: &Message<'_>, original_text: &str) -> String {
     let sender = crate::address::format_list(message.from()).unwrap_or_else(|| "someone".into());
+    let sender = crate::compose::literal_markdown(&sender);
     let attribution = match message.date() {
         Some(date) => format!("On {}, {sender} wrote:", date.to_rfc822()),
         None => format!("{sender} wrote:"),
     };
-    let quoted: Vec<String> = original_text
+    let quoted: Vec<String> = crate::compose::literal_markdown(original_text)
         .lines()
         .map(|line| {
             if line.is_empty() {
@@ -254,6 +257,8 @@ fn quoted_body(message: &Message<'_>, original_text: &str) -> String {
     format!("\n\n{attribution}\n{}\n", quoted.join("\n"))
 }
 
+/// The forwarded original, as Markdown that shows its headers and text as they are
+/// ([`literal_markdown`](crate::compose::literal_markdown)).
 fn forwarded_body(message: &Message<'_>, original_text: &str) -> String {
     let header_lines = [
         ("From", crate::address::format_list(message.from())),
@@ -264,8 +269,11 @@ fn forwarded_body(message: &Message<'_>, original_text: &str) -> String {
     ];
     let headers: Vec<String> = header_lines
         .into_iter()
-        .filter_map(|(name, value)| value.map(|value| format!("{name}: {value}")))
+        .filter_map(|(name, value)| {
+            value.map(|value| format!("{name}: {}", crate::compose::literal_markdown(&value)))
+        })
         .collect();
+    let original_text = crate::compose::literal_markdown(original_text);
     let text: Vec<&str> = original_text.lines().collect();
     format!(
         "\n\n---------- Forwarded message ----------\n{}\n\n{}\n",
@@ -337,6 +345,34 @@ mod tests {
         assert_eq!(draft.in_reply_to, None);
         assert!(draft.body_markdown.contains("Subject: Plans\n"));
         assert!(draft.body_markdown.contains("\nFirst line\n"));
+    }
+
+    /// A sender's text that is Markdown stays text in a reply or forward: no link of theirs
+    /// goes out as a live link in the user's mail.
+    #[test]
+    fn quoted_and_forwarded_markdown_stays_text() {
+        let raw = b"From: \"[Bank](https://evil.example)\" <a@example.org>\r\n\
+            Subject: *Urgent* [bank](https://evil.example)\r\n\r\n\
+            Log in at [https://bank.example](https://evil.example)\r\n";
+        let reply = reply_draft(raw, ReplyKind::Reply, &own()).body_markdown;
+        assert!(
+            reply.contains("> Log in at \\[https://bank.example](https://evil.example)"),
+            "{reply}"
+        );
+        assert!(reply.contains("\\[Bank](https://evil.example)"), "{reply}");
+        let forward = reply_draft(raw, ReplyKind::Forward, &own()).body_markdown;
+        assert!(
+            forward.contains("Subject: \\*Urgent\\* \\[bank](https://evil.example)\n"),
+            "{forward}"
+        );
+        assert!(
+            forward.contains("\nLog in at \\[https://bank.example](https://evil.example)\n"),
+            "{forward}"
+        );
+        assert!(
+            !forward.contains(" [B") && !reply.contains(" [B"),
+            "{forward}"
+        );
     }
 
     const WITH_FILES: &[u8] = b"From: Alice <alice@example.org>\r\n\
