@@ -1,8 +1,9 @@
 //! The add-account dialog: first the address, whose server settings Hermod looks up (see
 //! `discovery`), or straight to typing them in; then the form: the IMAP or POP3 server (with
 //! what happens to mail on a POP3 server), user name and password, and optionally the sender
-//! address and SMTP server for sending. Or, switched to contacts and calendars, a DAV account
-//! (see `dav_dialog`), filled in with a server the search found.
+//! address and SMTP server for sending. Once a sending account is added, its own `OpenPGP` key
+//! (see `key_setup`). Or, switched to contacts and calendars, a DAV account (see `dav_dialog`),
+//! filled in with a server the search found.
 
 use crate::api;
 use crate::dav_dialog::DavAccountForm;
@@ -10,6 +11,7 @@ use crate::dialog::Modal;
 use crate::discovery::{
     EmailStep, FoundSummary, Prefill, address_domain, hosts_to_confirm, may_save,
 };
+use crate::key_setup::KeySetup;
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{Discovery, FoundDav, NewAccount, PopOptions};
 use leptos::prelude::*;
@@ -105,12 +107,13 @@ pub(crate) fn parse_port(text: &str) -> Result<u16, String> {
         .map_err(|_| "A port must be a number up to 65535.".to_owned())
 }
 
-/// Where the mail side of the dialog is: the address step, or the form (with what the search
-/// found, if it ran).
+/// Where the mail side of the dialog is: the address step, the form (with what the search
+/// found, if it ran), or the own key of the account just added.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Stage {
     Address,
     Form(Option<Box<Discovery>>),
+    Keys(String),
 }
 
 #[component]
@@ -136,6 +139,10 @@ pub(crate) fn AddAccountDialog() -> impl IntoView {
             <AccountForm contacts discovery=discovery.map(|found| *found) stage found_dav address />
         }
         .into_any(),
+        Stage::Keys(account) => {
+            view! { <KeySetup account done=move || after_account(ui, contacts, found_dav) /> }
+                .into_any()
+        }
     };
     view! {
         <Modal open=ui.adding_account() on_close=move || ui.adding_account().set(false)>
@@ -143,6 +150,15 @@ pub(crate) fn AddAccountDialog() -> impl IntoView {
                 <DavAccountForm contacts prefill=found_dav.get_untracked() />
             </Show>
         </Modal>
+    }
+}
+
+/// After the account (and its key): contacts and calendars the search found, else done.
+fn after_account(ui: Ui, contacts: RwSignal<bool>, found_dav: RwSignal<Option<FoundDav>>) {
+    if found_dav.get_untracked().is_some() {
+        contacts.set(true);
+    } else {
+        ui.adding_account().set(false);
     }
 }
 
@@ -272,8 +288,13 @@ fn AccountForm(
                         );
                     }
                     let id = added.account.id.clone();
+                    let sending = added.account.sender.is_some();
                     ui.accounts.update(|accounts| accounts.push(added.account));
-                    if found_dav.get_untracked().is_some() {
+                    if sending {
+                        // Its own key next, then contacts and calendars the search found.
+                        ui.notify(NoticeKind::Success, format!("Added {id}."));
+                        stage.set(Stage::Keys(id));
+                    } else if found_dav.get_untracked().is_some() {
                         // The search also found contacts and calendars: offer them next.
                         ui.notify(NoticeKind::Success, format!("Added {id}."));
                         contacts.set(true);

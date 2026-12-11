@@ -1630,6 +1630,23 @@ button.danger-button:hover:not(:disabled) { background: color-mix(in srgb, var(-
 .account-header .account-tag.insecure { border-color: var(--danger); color: var(--danger); font-weight: 700; }
 .form .found-banner label.check-row { flex-direction: row; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
 
+/* The own OpenPGP key setup (key_setup.rs) and its settings rows. */
+.key-setup .key-choices { display: grid; gap: var(--space-2); }
+.key-setup .key-choice {
+  display: flex; gap: var(--space-3); align-items: flex-start; text-align: left; height: auto;
+  padding: var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-md);
+}
+.key-setup .key-choice svg { width: 18px; height: 18px; flex: none; margin-top: 2px; }
+.key-setup .key-choice .hint { display: block; font-weight: normal; margin-top: 2px; }
+.key-setup .key-options { display: grid; gap: var(--space-2); }
+.key-setup .key-option { display: flex; gap: var(--space-2); align-items: flex-start; }
+.key-setup .key-option .hint { display: block; }
+.key-setup .hint svg { width: 14px; height: 14px; vertical-align: -2px; }
+.key-backup, .smime-import { display: inline-flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
+.own-key-picker { max-width: 360px; }
+.form-error.key-expiry { background: var(--warning-soft); color: var(--warning); }
+.advanced-key summary { cursor: pointer; font-size: var(--text-sm); color: var(--text-tertiary); padding: var(--space-2) 0; }
+
 /* ---------------------------------------------------------------- Signatures */
 .compose-footer .compose-signature {
   display: flex; align-items: center; gap: 4px; margin-left: var(--space-1);

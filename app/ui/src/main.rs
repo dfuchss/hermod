@@ -31,6 +31,7 @@ mod folders;
 mod format;
 mod icon;
 mod invitation;
+mod key_setup;
 mod keys;
 mod links;
 mod message_list;
@@ -112,6 +113,7 @@ fn connect(ui: Ui) {
         ui.load_accounts().await;
         ui.load_pending().await;
         watch_pending(ui);
+        key_setup::notify_expiring_keys(ui).await;
         demo::open_view(ui).await;
     });
 }

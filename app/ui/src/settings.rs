@@ -5,13 +5,14 @@
 use crate::account_edit::{EditAccount, EditDavAccount, run_account_change};
 use crate::dialog::Modal;
 use crate::icon::Icon;
+use crate::key_setup::{KeyBackup, KeySetupDialog, SmimeImport, key_summary};
 use crate::signatures::SignatureSelect;
 use crate::state::{NoticeKind, Ui};
 use crate::tauri::call;
 use hermod_protocol::{
     AccountSecurity, AccountSummary, AutocryptChoice, DavAccountSummary, Density, GeneralSettings,
-    Identity, NewAccount, NewDavAccount, PinnedKey, ProtectionScheme, RevocationChoice, Signature,
-    SignaturePosition,
+    Identity, NewAccount, NewDavAccount, OwnKey, OwnKeys, PinnedKey, ProtectionScheme,
+    RevocationChoice, Signature, SignaturePosition,
 };
 use leptos::prelude::*;
 use serde::Serialize;
@@ -878,9 +879,7 @@ fn OpenPgpControls(state: SecurityState) -> impl IntoView {
     view! {
         <h3 class="settings-subheading">"OpenPGP"</h3>
         <div class="settings-group">
-            <SettingRow label="Own OpenPGP key" hint="Fingerprint of the key that signs; empty: the only secret key for the sender address.">
-                {state.text("Automatic", |s| s.signing_key.clone(), |s, key| s.signing_key = key)}
-            </SettingRow>
+            <OwnKeyRows state />
             <SettingRow label="Sign with OpenPGP" hint="New OpenPGP messages start signed.">
                 {state.switch(|s| s.openpgp.sign, |s, on| s.openpgp.sign = on)}
             </SettingRow>
@@ -898,11 +897,99 @@ fn OpenPgpControls(state: SecurityState) -> impl IntoView {
     }
 }
 
+/// The key in use among `keys`: the configured one, else the only one.
+fn effective_key(keys: Vec<OwnKey>, configured: Option<&str>) -> Option<OwnKey> {
+    match configured {
+        Some(configured) => keys
+            .into_iter()
+            .find(|key| key.fingerprint.eq_ignore_ascii_case(configured)),
+        None if keys.len() == 1 => keys.into_iter().next(),
+        None => None,
+    }
+}
+
+/// The own `OpenPGP` key: a picker of the usable secret keys, the setup, the backup and the
+/// expiry warning; the fingerprint field stays as an advanced fallback.
+#[component]
+fn OwnKeyRows(state: SecurityState) -> impl IntoView {
+    let setting_up = RwSignal::new(false);
+    let own = LocalResource::new(move || {
+        let account = state.account.get();
+        async move {
+            call::<OwnKeys>("own_keys", AccountArgument { account: &account })
+                .await
+                .ok()
+        }
+    });
+    let keys = move || own.get().flatten().map_or_default(|own| own.keys);
+    let configured = move || {
+        state
+            .security
+            .with(|s| s.as_ref().and_then(|s| s.signing_key.clone()))
+    };
+    let effective = Signal::derive(move || effective_key(keys(), configured().as_deref()));
+    let pick = move |event| {
+        let value = event_target_value(&event);
+        state.save(|s| s.signing_key = (!value.is_empty()).then_some(value));
+    };
+    let done = move || {
+        own.refetch();
+        let id = state.account.get_untracked();
+        leptos::task::spawn_local(async move { state.show_saved(&id).await });
+    };
+    let unlisted = move || {
+        configured().filter(|configured| {
+            !keys()
+                .iter()
+                .any(|key| key.fingerprint.eq_ignore_ascii_case(configured))
+        })
+    };
+    let options = move || {
+        let chosen = configured();
+        keys().into_iter().map(|key| {
+            let selected = chosen.as_deref().is_some_and(|chosen| chosen.eq_ignore_ascii_case(&key.fingerprint));
+            view! { <option value=key.fingerprint.clone() selected=selected>{key_summary(&key)}</option> }
+        }).collect_view()
+    };
+    let warning = move || {
+        effective.get().filter(|key| key.expiring_soon).map(|key| view! {
+        <p class="form-error key-expiry" role="status"><Icon icon=icondata::LuTriangleAlert />
+            {format!("Your key expires on {}. Extend it with GnuPG (gpg --quick-set-expire), or set up a new one.", key.expires.map_or_default(crate::format::day))}</p>
+    })
+    };
+    view! {
+        <SettingRow label="Own OpenPGP key" hint="The secret key that signs your mail; Automatic: the only one for the sender address.">
+            <select class="own-key-picker" on:change=pick>
+                <option value="" selected=move || configured().is_none()>"Automatic"</option>
+                {options}
+                {move || unlisted().map(|fingerprint| view! { <option value=fingerprint.clone() selected=true>{format!("{} (not usable here)", group_fingerprint(&fingerprint))}</option> })}
+            </select>
+        </SettingRow>
+        {warning}
+        <SettingRow label="Key setup" hint="Create a key, import one, or choose among yours.">
+            <button type="button" on:click=move |_| setting_up.set(true)>"Set up OpenPGP key…"</button>
+        </SettingRow>
+        <SettingRow label="Backup" hint="Save your public key to share, or your secret key to keep safe.">
+            <KeyBackup account=Signal::derive(move || state.account.get()) fingerprint=Signal::derive(move || effective.get().map(|key| key.fingerprint)) />
+        </SettingRow>
+        <details class="advanced-key">
+            <summary>"Advanced: key by fingerprint"</summary>
+            <SettingRow label="Key fingerprint" hint="Fingerprint of the key that signs; empty: automatic.">
+                {state.text("Automatic", |s| s.signing_key.clone(), |s, key| s.signing_key = key)}
+            </SettingRow>
+        </details>
+        <KeySetupDialog open=setting_up account=Signal::derive(move || state.account.get()) done />
+    }
+}
+
 #[component]
 fn SmimeControls(state: SecurityState) -> impl IntoView {
     view! {
         <h3 class="settings-subheading">"S/MIME"</h3>
         <div class="settings-group">
+            <SettingRow label="Import a certificate" hint="A .p12 or .pfx file with your certificate and secret key; GnuPG asks for its passphrase.">
+                <SmimeImport />
+            </SettingRow>
             <SettingRow label="Own S/MIME certificate" hint="Fingerprint of the certificate that signs; empty: the only one for the sender address.">
                 {state.text("Automatic", |s| s.smime_certificate.clone(), |s, certificate| s.smime_certificate = certificate)}
             </SettingRow>
@@ -1030,6 +1117,19 @@ mod tests {
         assert_eq!(with_current(&[0_u64, 5, 10], 10), [0, 5, 10]);
         assert_eq!(with_current(&[0_u64, 5, 10], 7), [0, 5, 7, 10]);
         assert_eq!(with_current(&[0_u32, 2], 90), [0, 2, 90]);
+    }
+
+    #[test]
+    fn the_key_in_use_is_the_configured_or_the_only_one() {
+        let key = |fingerprint: &str| OwnKey {
+            fingerprint: fingerprint.to_owned(),
+            ..OwnKey::default()
+        };
+        let both = || vec![key("AA"), key("BB")];
+        assert_eq!(effective_key(both(), Some("bb")), Some(key("BB")));
+        assert_eq!(effective_key(both(), None), None);
+        assert_eq!(effective_key(vec![key("AA")], None), Some(key("AA")));
+        assert_eq!(effective_key(both(), Some("CC")), None);
     }
 
     #[test]
