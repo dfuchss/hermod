@@ -7,8 +7,8 @@ use crate::status::{self, SyncStatus};
 use crate::toasts::{NewToast, ToastAction, ToastStack};
 use hermod_protocol::{
     AccountSummary, AddressBookSummary, CalendarSummary, ComposeDraft, ComposeRequest,
-    ConnectionState, ContactCard, EngineEvent, FailedMail, MailboxSummary, MessageSummary,
-    SearchScope, SearchSort,
+    ConnectionState, ContactCard, DiscoveryProgress, EngineEvent, FailedMail, MailboxSummary,
+    MessageSummary, SearchScope, SearchSort,
 };
 use leptos::prelude::*;
 use std::collections::{BTreeMap, HashMap};
@@ -74,6 +74,20 @@ impl OpenMailbox {
     pub(crate) fn is(&self, account: &str, name: &str) -> bool {
         self.account == account && self.name == name
     }
+}
+
+/// Whether the INBOX of `account`, just synced for the first time, opens instead of `open`:
+/// at start the first account's (in the sidebar's `order`) INBOX is shown, whichever
+/// account finishes its first sync first. So it replaces only the INBOX of an account further
+/// down, never a mailbox the user opened elsewhere.
+fn takes_over_at_start(order: &[String], open: &OpenMailbox, account: &str) -> bool {
+    let position = |id: &str| order.iter().position(|known| known == id);
+    open.name == "INBOX"
+        && open.account != account
+        && matches!(
+            (position(account), position(&open.account)),
+            (Some(new), Some(shown)) if new < shown
+        )
 }
 
 /// The list shows search hits while a query is set, else the open mailbox. Without an open
@@ -204,6 +218,8 @@ struct AccountPrompts {
     password_requests: RwSignal<Vec<String>>,
     password_postponed: RwSignal<Vec<String>>,
     adding_account: RwSignal<bool>,
+    /// The last step the backend's search for server settings started.
+    discovery_progress: RwSignal<Option<DiscoveryProgress>>,
 }
 
 impl Ui {
@@ -221,6 +237,11 @@ impl Ui {
     /// The add-account dialog is open.
     pub(crate) fn adding_account(self) -> RwSignal<bool> {
         self.account_prompts.get_value().adding_account
+    }
+
+    /// The last step of a search for server settings (the backend's `discovery` event).
+    pub(crate) fn discovery_progress(self) -> RwSignal<Option<DiscoveryProgress>> {
+        self.account_prompts.get_value().discovery_progress
     }
 }
 
@@ -332,6 +353,7 @@ impl Ui {
                 password_requests: RwSignal::new(Vec::new()),
                 password_postponed: RwSignal::new(Vec::new()),
                 adding_account: RwSignal::new(false),
+                discovery_progress: RwSignal::new(None),
             }),
             compose: RwSignal::new(None),
             drafts_revision: RwSignal::new(0),
@@ -561,9 +583,23 @@ impl Ui {
             return;
         };
         let open = self.mailbox.get_untracked();
+        let inbox = mailboxes.iter().find(|mailbox| mailbox.name == "INBOX");
+        let had_inbox = self.mailboxes.with_untracked(|all| {
+            all.get(account)
+                .is_some_and(|known| known.iter().any(|mailbox| mailbox.name == "INBOX"))
+        });
+        let order: Vec<String> = self
+            .accounts
+            .with_untracked(|accounts| accounts.iter().map(|summary| summary.id.clone()).collect());
+        let first_sync = inbox.is_some() && !had_inbox;
+        let quiet =
+            self.message.get_untracked().is_none() && self.query.with_untracked(String::is_empty);
+        let opens = open.as_ref().map_or(inbox.is_some(), |open| {
+            first_sync && quiet && takes_over_at_start(&order, open, account)
+        });
         match open {
-            None => {
-                if let Some(inbox) = mailboxes.iter().find(|mailbox| mailbox.name == "INBOX") {
+            _ if opens => {
+                if let Some(inbox) = inbox {
                     self.open_mailbox(inbox);
                 }
             }
@@ -579,7 +615,7 @@ impl Ui {
                     }
                 }
             }
-            Some(_) => {}
+            None | Some(_) => {}
         }
         self.mailboxes.update(|all| {
             all.insert(account.to_owned(), mailboxes);
@@ -737,6 +773,26 @@ impl Ui {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_first_accounts_inbox_wins_at_start() {
+        let order = ["Work".to_owned(), "Personal".to_owned(), "Club".to_owned()];
+        let open = |account: &str, name: &str| super::OpenMailbox {
+            id: 1,
+            account: account.to_owned(),
+            name: name.to_owned(),
+            message_count: 0,
+            revision: 0,
+        };
+        let takes_over = super::takes_over_at_start;
+        // Personal synced first and opened; Work's INBOX replaces it.
+        assert!(takes_over(&order, &open("Personal", "INBOX"), "Work"));
+        // Not the other way round, and never a mailbox other than INBOX.
+        assert!(!takes_over(&order, &open("Work", "INBOX"), "Personal"));
+        assert!(!takes_over(&order, &open("Personal", "Archive"), "Work"));
+        assert!(!takes_over(&order, &open("Work", "INBOX"), "Work"));
+        assert!(!takes_over(&order, &open("Personal", "INBOX"), "Unknown"));
+    }
+
     use super::*;
 
     fn inbox() -> OpenMailbox {
