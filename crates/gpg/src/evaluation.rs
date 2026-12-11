@@ -176,10 +176,43 @@ fn check_content(
     let explained_by_signature = signatures
         .iter()
         .any(|signature| signature.status != SignatureStatus::Good);
-    if !output.succeeded() && !explained_by_signature {
+    if !output.succeeded() && !explained_by_signature && !failed_anonymous_trial(facts, output) {
         return Err(GpgError::DecryptionFailed(output.diagnostics()));
     }
     Ok(())
+}
+
+/// The key ID gpg names a hidden recipient by (`ENC_TO` of a `--hidden-recipient`).
+const WILDCARD_KEY_ID: &str = "0000000000000000";
+
+/// gpg's log line before it tries one of the user's secret keys on a hidden recipient.
+const ANONYMOUS_TRIAL: &str = "anonymous recipient; trying secret key";
+
+/// Whether gpg tried a secret key on a hidden recipient and logged its failure: gpg 2.4
+/// (Linux distributions) then exits with an error although it went on and decrypted with the
+/// right key ("ecdh failed in `gcry_cipher_decrypt`: Checksum error"); 2.5 exits cleanly. Only
+/// asked once the decryption itself was clean and integrity protected.
+fn failed_anonymous_trial(facts: &DecryptionFacts, output: &RunOutput) -> bool {
+    if !facts
+        .encrypted_to
+        .iter()
+        .any(|key_id| key_id == WILDCARD_KEY_ID)
+    {
+        return false;
+    }
+    let lines: Vec<&str> = output
+        .log
+        .lines()
+        .map(|line| {
+            let message = line.split_once("] ").map_or(line, |(_, message)| message);
+            message.strip_prefix("gpg: ").unwrap_or(message).trim()
+        })
+        .collect();
+    lines.windows(2).any(|pair| {
+        pair[0].starts_with(ANONYMOUS_TRIAL)
+            && !pair[1].starts_with(ANONYMOUS_TRIAL)
+            && pair[1].contains("failed")
+    })
 }
 
 /// What the `IMPORT_OK` and `IMPORT_RES` lines of an import say.
@@ -352,6 +385,33 @@ mod tests {
         bad_signature.exit_code = Some(1);
         let decrypted = evaluate_decryption(bad_signature).unwrap();
         assert_eq!(decrypted.signatures[0].status, SignatureStatus::Bad);
+    }
+
+    #[test]
+    fn a_failed_trial_on_a_hidden_recipient_explains_a_failure_exit() {
+        // gpg 2.4.9 (Fedora 45): the trial key is the wrong one, the named key decrypts.
+        let status = |wildcard: &str| {
+            format!(
+                "[GNUPG:] ENC_TO 56A3 18 0\n[GNUPG:] ENC_TO {wildcard} 18 0\n\
+                 [GNUPG:] NO_SECKEY {wildcard}\n[GNUPG:] BEGIN_DECRYPTION\n\
+                 [GNUPG:] DECRYPTION_INFO 2 9 0\n[GNUPG:] PLAINTEXT 62 0 \n\
+                 [GNUPG:] DECRYPTION_OKAY\n[GNUPG:] GOODMDC\n[GNUPG:] END_DECRYPTION\n"
+            )
+        };
+        let log = "2026-12-11 23:24:15 gpg[52] anonymous recipient; trying secret key 1389 ...\n\
+                   2026-12-11 23:24:15 gpg[52] ecdh failed in gcry_cipher_decrypt: Checksum error\n";
+        let mut trial = output(&status(WILDCARD_KEY_ID), log);
+        trial.exit_code = Some(2);
+        assert!(evaluate_decryption(trial).is_ok());
+        let mut no_wildcard = output(&status("2BE6"), log);
+        no_wildcard.exit_code = Some(2);
+        assert!(evaluate_decryption(no_wildcard).is_err());
+        let mut trial_only = output(
+            &status(WILDCARD_KEY_ID),
+            "2026-12-11 23:24:15 gpg[52] anonymous recipient; trying secret key 1389 ...\n",
+        );
+        trial_only.exit_code = Some(2);
+        assert!(evaluate_decryption(trial_only).is_err());
     }
 
     #[test]
