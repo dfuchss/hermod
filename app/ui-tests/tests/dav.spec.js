@@ -53,14 +53,14 @@ test('calendar: list and week, quick-create, editor, series scope, invitation', 
   await expect(calendar(page).getByText('Team stand-up').first()).toBeVisible();
   await shoot(page, 'calendar-list');
   await views.getByRole('button', { name: 'Week' }).click();
-  await expect(calendar(page).locator('.week-column').nth(2)).toBeVisible();
+  await expect(calendar(page).locator('.week-column:visible').nth(2)).toBeVisible();
   // A short event shows its title, not just its time.
   await expect(calendar(page).locator('.week-event').filter({ hasText: 'Team stand-up' }).first()
     .locator('.week-event-title')).toBeVisible();
   await shoot(page, 'calendar-week');
 
   // Quick-create on the grid: the editor opens with a time.
-  await calendar(page).locator('.week-column').nth(2).click({ position: { x: 40, y: 400 } });
+  await calendar(page).locator('.week-column:visible').nth(2).click({ position: { x: 40, y: 400 } });
   const editor = dialog(page);
   await expect(editor.getByRole('textbox', { name: 'Title' })).toBeVisible();
   await editor.getByRole('textbox', { name: 'Title' }).fill('Facade review');

@@ -13,6 +13,8 @@ export default defineConfig({
     viewport: { width: 1280, height: 800 },
     // A click that cannot happen (covered, disabled) fails with its reason, not the test timeout.
     actionTimeout: 15_000,
+    // No transitions: a check right after a theme switch would see colours half-way.
+    reducedMotion: 'reduce',
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     colorScheme: 'light',
