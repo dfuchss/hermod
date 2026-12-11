@@ -284,10 +284,20 @@ mod tests {
         };
         let mut form = account_form(&setup.engine, "racing-edits").unwrap();
         form.display_name = "Renamed".to_owned();
-        let (saved, edited) = tokio::join!(
-            set_account_security(&setup.engine, "racing-edits", security.clone()),
-            update_account(&setup.engine, &setup.passwords, form),
-        );
+        let saving = set_account_security(&setup.engine, "racing-edits", security.clone());
+        let editing = update_account(&setup.engine, &setup.passwords, form);
+        tokio::pin!(saving, editing);
+        // Run on one thread, neither would yield between reading the settings and writing
+        // them back, so the overwrite cannot be provoked: the test shows they both wait for
+        // an edit under way instead.
+        let other_edit = crate::mail::ACCOUNT_EDIT.lock().await;
+        let wait = std::time::Duration::from_millis(50);
+        let saved = tokio::time::timeout(wait, &mut saving).await;
+        assert!(saved.is_err(), "the security save ran during another edit");
+        let edited = tokio::time::timeout(wait, &mut editing).await;
+        assert!(edited.is_err(), "the account edit ran during another edit");
+        drop(other_edit);
+        let (saved, edited) = tokio::join!(saving, editing);
         saved.unwrap();
         edited.unwrap();
         assert_eq!(
