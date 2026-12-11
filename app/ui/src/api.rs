@@ -234,8 +234,8 @@ pub(crate) async fn undo_action(action: i64) -> Result<(), String> {
     call("undo_action", ActionArgument { action }).await
 }
 
-/// Takes sent mail back while the undo window holds it, as the compose fields.
-pub(crate) async fn undo_send(action: i64) -> Result<ComposeDraft, String> {
+/// Takes sent mail back while the undo window holds it, as what the compose window opens.
+pub(crate) async fn undo_send(action: i64) -> Result<hermod_protocol::ComposeOpen, String> {
     call("undo_send", ActionArgument { action }).await
 }
 

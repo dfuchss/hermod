@@ -13,10 +13,10 @@ use crate::triage;
 use hermod_engine::{CalendarId, MessageId};
 use hermod_protocol::{
     AccountSecurity, AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery,
-    AppInfo, AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, DavAccountSummary,
-    DisplayMessage, FailedMail, FoundKey, GeneralSettings, HtmlPreference, HtmlScope, Identity,
-    Invitation, InvitationResponse, MailboxSummary, MessageAuthentication, MessageSummary,
-    NewAccount, NewDavAccount, PinnedKey, ProtectionScheme, RecipientKeyStatus,
+    AppInfo, AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, ComposeOpen,
+    DavAccountSummary, DisplayMessage, FailedMail, FoundKey, GeneralSettings, HtmlPreference,
+    HtmlScope, Identity, Invitation, InvitationResponse, MailboxSummary, MessageAuthentication,
+    MessageSummary, NewAccount, NewDavAccount, PinnedKey, ProtectionScheme, RecipientKeyStatus,
     RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage, SearchRequest, SenderCrypto,
 };
 use tauri::{AppHandle, Manager, State};
@@ -360,12 +360,12 @@ pub(crate) async fn undo_action(
     result
 }
 
-/// Takes sent mail back while the undo window holds it; returns it as the compose fields.
+/// Takes sent mail back while the undo window holds it; returns what the compose window opens.
 #[tauri::command]
 pub(crate) async fn undo_send(
     state: State<'_, AppState>,
     action: i64,
-) -> CommandResult<ComposeDraft> {
+) -> CommandResult<ComposeOpen> {
     triage::undo_send(&state.engine, action).await
 }
 

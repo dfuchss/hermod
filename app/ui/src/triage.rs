@@ -392,9 +392,13 @@ pub(crate) fn run_toast_action(ui: Ui, action: ToastAction) {
             }
         }),
         ToastAction::UndoSend { action } => leptos::task::spawn_local(async move {
-            if let Some(draft) = ui.report(api::undo_send(action).await) {
-                ui.compose.set(Some(draft));
-                ui.notify(NoticeKind::Info, "Not sent: the message is open again");
+            if let Some(open) = ui.report(api::undo_send(action).await) {
+                if ui
+                    .report(crate::compose_api::open_compose(&open).await)
+                    .is_some()
+                {
+                    ui.notify(NoticeKind::Info, "Not sent: the message is open again");
+                }
                 ui.load_pending().await;
             }
         }),

@@ -453,7 +453,9 @@ async fn mail_taken_back_in_the_undo_window_is_never_sent() {
         .await
         .unwrap();
     engine.sync(&account_id()).await.unwrap();
-    let back = engine.undo_send(action).await.unwrap();
+    let hermod_engine::UndoneSend::Fields(back) = engine.undo_send(action).await.unwrap() else {
+        panic!("unencrypted mail comes back as its fields");
+    };
     assert_eq!(back.draft.subject, "Oops");
 
     tokio::time::sleep(Duration::from_secs(7)).await;

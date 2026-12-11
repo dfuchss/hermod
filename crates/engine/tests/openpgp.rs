@@ -10,7 +10,7 @@ use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakeConnector, FakeServer};
 use hermod_engine::{
     AccountConfig, AccountId, ConnectionSecurity, Engine, EngineSettings, Error, GpgBackend,
     ImapServer, Incoming, MessageId, OpenPgpSettings, PassphrasePrompt, Protection,
-    ProtectionScheme, SendOptions, Sender, SmtpServer,
+    ProtectionScheme, SendOptions, Sender, SmtpServer, UndoneSend,
 };
 use hermod_imap::SpecialUse;
 use hermod_mime::{Draft, Mailbox};
@@ -159,6 +159,10 @@ struct Setup {
 impl Setup {
     /// `None` (test skipped) without gpg. Alice (the account) has a key.
     async fn new() -> Option<Self> {
+        Self::with_settings(EngineSettings::default()).await
+    }
+
+    async fn with_settings(settings: EngineSettings) -> Option<Self> {
         let home = Home::new()?;
         home.generate(&format!("Alice <{ME}>"));
         let directory = TempDir::new().expect("temp dir");
@@ -168,7 +172,7 @@ impl Setup {
             directory.path(),
             vec![account()],
             FakeConnector(server.clone()),
-            EngineSettings::default(),
+            settings,
         )
         .expect("open engine")
         .with_crypto(home.backend());
@@ -1163,6 +1167,47 @@ async fn an_encrypted_draft_is_kept_only_as_ciphertext_and_opens_decrypted() {
     );
     assert_eq!(opened.options.protection, SIGN_AND_ENCRYPT);
     assert!(!setup.home.asked_for_passphrase());
+    setup.engine.shutdown().await;
+}
+
+/// Encrypted mail taken back in its undo window comes back as what was written, with its
+/// protection: a sealed draft (the queued bytes are ciphertext), never plaintext on disk.
+#[tokio::test]
+async fn undoing_an_encrypted_send_keeps_its_text_and_protection() {
+    let settings = EngineSettings {
+        undo_window: std::time::Duration::from_hours(1),
+        ..EngineSettings::default()
+    };
+    let Some(setup) = Setup::with_settings(settings).await else {
+        return;
+    };
+    setup.home.generate(&format!("Bob <{BOB}>"));
+    let marker = "UNDONE-ENCRYPTED-TEXT";
+    let options = SendOptions {
+        protection: SIGN_AND_ENCRYPT,
+        ..SendOptions::default()
+    };
+    let action = setup
+        .engine
+        .send(
+            &account_id(),
+            draft(&[BOB], &[], &format!("{marker}\n")),
+            options,
+        )
+        .await
+        .expect("send");
+    assert!(!setup.on_disk(marker), "only ciphertext is kept");
+
+    let UndoneSend::Sealed(id) = setup.engine.undo_send(action).await.expect("undo") else {
+        panic!("encrypted mail comes back as its sealed draft");
+    };
+    let opened = setup.engine.draft(id).await.expect("decrypts");
+    assert!(opened.draft.body_markdown.contains(marker), "{opened:?}");
+    assert_eq!(opened.draft.to[0].email, BOB);
+    assert_eq!(opened.options.protection, SIGN_AND_ENCRYPT);
+    assert!(!setup.on_disk(marker));
+    setup.engine.sync(&account_id()).await.expect("sync");
+    assert_eq!(setup.server.sent_mail(), []);
     setup.engine.shutdown().await;
 }
 

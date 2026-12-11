@@ -42,6 +42,15 @@ pub struct SendOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ActionId(pub i64);
 
+/// Mail taken back from the outbox ([`Engine::undo_send`]).
+pub enum UndoneSend {
+    /// Unencrypted mail: its fields, as it was sent (signed or not).
+    Fields(Box<FailedDraft>),
+    /// Encrypted mail: what was written is in this saved draft, sealed, with the protection it
+    /// was sent with; opening it ([`Engine::draft`]) decrypts it.
+    Sealed(i64),
+}
+
 /// Refused mail as a draft to edit and send it again.
 pub struct FailedDraft {
     pub account: AccountId,
@@ -725,8 +734,27 @@ impl<C: Connector> Engine<C> {
         let messages = self
             .outgoing_messages(&config, &draft, &composed, options.protection)
             .await?;
+        let options = self.keep_sealed_for_undo(account, draft, options).await?;
         self.enqueue_copies(account, messages, options, replaces_failed)
             .await
+    }
+
+    /// Encrypted mail held for undo keeps what was written as a sealed draft beside it (the
+    /// queued bytes are ciphertext even to the sender's own eyes): undo opens that draft
+    /// again, with the protection it was sent with. It goes once the mail is sent, like any
+    /// draft the mail was written in.
+    async fn keep_sealed_for_undo(
+        &self,
+        account: &AccountId,
+        draft: Draft,
+        mut options: SendOptions,
+    ) -> Result<SendOptions, Error> {
+        if !options.protection.encrypt || self.undo_window().is_zero() {
+            return Ok(options);
+        }
+        let current = self.saved_draft(options.draft).await?;
+        options.draft = Some(self.save_draft(account, current, draft, options).await?);
+        Ok(options)
     }
 
     /// Queues a composed message of the account in the outbox (see [`Self::send`]).

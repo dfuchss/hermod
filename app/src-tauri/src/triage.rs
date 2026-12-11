@@ -3,8 +3,8 @@
 //! what waits for the server. Generic over the connector so tests run on the fake server.
 
 use crate::mail::{CommandResult, account_id, compose_draft_of};
-use hermod_engine::{ActionId, Connector, Engine, MailboxId, MessageId};
-use hermod_protocol::ComposeDraft;
+use hermod_engine::{ActionId, Connector, Engine, MailboxId, MessageId, UndoneSend};
+use hermod_protocol::ComposeOpen;
 use std::collections::BTreeMap;
 
 fn ids(messages: &[i64]) -> Vec<MessageId> {
@@ -95,16 +95,20 @@ pub(crate) async fn undo<C: Connector>(engine: &Engine<C>, action: i64) -> Comma
         .map_err(|error| plain(&error))
 }
 
-/// Takes sent mail back; it comes back as the compose window's fields.
+/// Takes sent mail back; it comes back as what the compose window opens: its fields, or for
+/// encrypted mail its sealed draft (decrypted when the window opens it).
 pub(crate) async fn undo_send<C: Connector>(
     engine: &Engine<C>,
     action: i64,
-) -> CommandResult<ComposeDraft> {
-    let draft = engine
+) -> CommandResult<ComposeOpen> {
+    let undone = engine
         .undo_send(ActionId(action))
         .await
         .map_err(|error| plain(&error))?;
-    Ok(compose_draft_of(draft, None))
+    Ok(match undone {
+        UndoneSend::Fields(draft) => ComposeOpen::New(Box::new(compose_draft_of(*draft, None))),
+        UndoneSend::Sealed(draft) => ComposeOpen::Saved(draft),
+    })
 }
 
 /// Every message id of a mailbox, newest first (to select them all).

@@ -4,7 +4,7 @@
 use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakeConnector, FakeServer, PLAIN_UIDPLUS};
 use hermod_engine::{
     AccountConfig, AccountId, ConnectionSecurity, Engine, EngineSettings, Error, ImapServer,
-    Incoming, MessageId, SendOptions, Sender, SmtpServer,
+    Incoming, MessageId, SendOptions, Sender, SmtpServer, UndoneSend,
 };
 use hermod_imap::{SpecialUse, Uid};
 use hermod_mime::{Draft, Mailbox};
@@ -294,7 +294,9 @@ async fn held_mail_is_not_sent_and_undo_send_returns_the_draft() {
     assert_eq!(setup.server.sent_mail().len(), 0);
     assert_eq!(setup.pending().await, 1);
 
-    let undone = setup.engine.undo_send(action).await.unwrap();
+    let UndoneSend::Fields(undone) = setup.engine.undo_send(action).await.unwrap() else {
+        panic!("unencrypted mail comes back as its fields");
+    };
     assert_eq!(undone.draft.subject, "held");
     assert_eq!(undone.draft.to[0].email, "bob@example.org");
     assert_eq!(setup.pending().await, 0);
@@ -495,7 +497,9 @@ async fn the_draft_of_mail_stays_until_the_mail_is_sent() {
         .await
         .unwrap();
     assert_eq!(setup.engine.drafts(&account_id()).await.unwrap().len(), 1);
-    let undone = setup.engine.undo_send(action).await.unwrap();
+    let UndoneSend::Fields(undone) = setup.engine.undo_send(action).await.unwrap() else {
+        panic!("unencrypted mail comes back as its fields");
+    };
     assert_eq!(undone.options.draft, Some(id));
     assert_eq!(setup.engine.drafts(&account_id()).await.unwrap().len(), 1);
     setup.engine.shutdown().await;

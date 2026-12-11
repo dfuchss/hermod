@@ -11,7 +11,8 @@
 
 use crate::actor::ActorContext;
 use crate::connector::Connector;
-use crate::engine::{ActionId, Engine, FailedDraft, SendOptions};
+use crate::crypto::Protection;
+use crate::engine::{ActionId, Engine, FailedDraft, SendOptions, UndoneSend};
 use crate::error::Error;
 use crate::operations::{MailboxRole, OriginalMark, OutboxEnvelope, OutgoingMail, now_millis};
 use crate::replay::report;
@@ -92,9 +93,10 @@ impl<C: Connector> Engine<C> {
     }
 
     /// Takes queued mail back while its undo window is open: it is not sent, and comes back as
-    /// the draft it was built from (encrypted mail as unprotected text: it is protected again
-    /// when sent). Too late once the window closed.
-    pub async fn undo_send(&self, action: ActionId) -> Result<FailedDraft, Error> {
+    /// the draft it was built from, with the protection it was to be sent with. Encrypted mail
+    /// comes back as its sealed draft ([`UndoneSend::Sealed`]): the queued bytes are
+    /// ciphertext. Too late once the window closed.
+    pub async fn undo_send(&self, action: ActionId) -> Result<UndoneSend, Error> {
         let taken = self
             .store
             .run(move |store| store.take_held_outgoing(Batch(action.0), now_millis()))
@@ -116,16 +118,25 @@ impl<C: Connector> Engine<C> {
             }
         }
         let (account, raw) = visible.ok_or(Error::TooLateToUndo)?;
-        let draft = hermod_mime::draft_of_sent(&raw, &recipients);
-        Ok(FailedDraft {
+        let saved = self.saved_draft(saved).await?;
+        let structure = hermod_mime::security_structure(&raw);
+        if structure.is_encrypted()
+            && let Some(sealed) = saved
+        {
+            return Ok(UndoneSend::Sealed(sealed));
+        }
+        let protection = protection_of_sent(&structure);
+        Ok(UndoneSend::Fields(Box::new(FailedDraft {
             account,
-            draft,
+            draft: hermod_mime::draft_of_sent(&raw, &recipients),
             options: SendOptions {
                 original: original.map(|original| (original.message, original.kind())),
-                draft: self.saved_draft(saved).await?,
-                ..SendOptions::default()
+                protection,
+                draft: saved,
+                // It was queued unencrypted, so that was settled.
+                unencrypted_chosen: !protection.encrypt,
             },
-        })
+        })))
     }
 
     /// The saved draft `id` if it is still there (the user may have discarded it meanwhile).
@@ -244,6 +255,21 @@ impl<C: Connector> Engine<C> {
             Err(Error::Store(hermod_store::Error::UnknownMessage(_))) => Ok(false),
             other => other,
         }
+    }
+}
+
+/// How queued mail is protected, as its bytes show.
+fn protection_of_sent(structure: &hermod_mime::SecurityStructure) -> Protection {
+    let scheme = structure
+        .wrapped
+        .as_ref()
+        .map(|wrapped| wrapped.kind.scheme())
+        .or_else(|| structure.signed.as_ref().map(|signed| signed.scheme))
+        .unwrap_or_default();
+    Protection {
+        scheme,
+        sign: structure.signed.is_some(),
+        encrypt: structure.is_encrypted(),
     }
 }
 
