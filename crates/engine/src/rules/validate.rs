@@ -111,9 +111,14 @@ fn is_field_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_graphic() && byte != b':')
 }
 
-/// The accounts it names exist; one with folders applies to their account alone.
+/// The accounts it names exist; one with folders applies to their account alone. A rule that
+/// is off may be left without an account (the engine turned it off when its account was
+/// removed), so that the other rules can still be saved.
 fn check_accounts(rule: &MailRule, accounts: &[AccountId]) -> Result<(), String> {
     if let Some(chosen) = &rule.accounts {
+        if chosen.is_empty() && !rule.enabled {
+            return Ok(());
+        }
         if chosen.is_empty() {
             return Err("applies to no account; choose at least one".to_owned());
         }
@@ -166,5 +171,23 @@ mod tests {
         assert!(!is_field_name("Subject:"));
         assert!(!is_field_name("Two words"));
         assert!(!is_field_name("Ünïcode"));
+    }
+
+    #[test]
+    fn a_rule_left_without_an_account_is_saved_while_off() {
+        let orphan = MailRule {
+            name: "Lists".to_owned(),
+            enabled: false,
+            accounts: Some(Vec::new()),
+            actions: vec![hermod_protocol::RuleAction::Move { folder: 3 }],
+            ..MailRule::default()
+        };
+        let accounts = [AccountId::new("work").unwrap()];
+        assert_eq!(check_accounts(&orphan, &accounts), Ok(()));
+        let on = MailRule {
+            enabled: true,
+            ..orphan
+        };
+        assert!(check_accounts(&on, &accounts).is_err());
     }
 }
