@@ -190,4 +190,23 @@ mod tests {
         assert!(app_origin(false).is_ok());
         assert!(app_origin(true).is_ok());
     }
+
+    /// The release webview fetches the UI's wasm module from the app origin, which `connect-src`
+    /// governs; without `'self'` there the release app opened a blank window (dev builds do not
+    /// apply the CSP, so only the bundle showed it).
+    #[test]
+    fn the_csp_lets_the_release_ui_fetch_its_wasm() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let csp = conf["app"]["security"]["csp"].as_str().unwrap();
+        let connect = csp
+            .split(';')
+            .map(str::trim)
+            .find(|directive| directive.starts_with("connect-src"))
+            .unwrap();
+        assert!(
+            connect.split_whitespace().any(|source| source == "'self'"),
+            "{connect}"
+        );
+    }
 }
