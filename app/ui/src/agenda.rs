@@ -302,7 +302,8 @@ fn AgendaRow(placed: Placed, day: i64) -> impl IntoView {
     let opened = item.clone();
     let pressed = item.clone();
     view! {
-        <li class=class style=style title=title tabindex="0" role="button"
+        // The item, a button, in its list item: a list may only hold list items.
+        <li><div class=class style=style title=title tabindex="0" role="button"
             on:click=move |_| open_item(&opened)
             on:keydown=move |event| if event.key() == "Enter" { open_item(&pressed) }>
             <span class="agenda-time tabular">{time}</span>
@@ -323,7 +324,7 @@ fn AgendaRow(placed: Placed, day: i64) -> impl IntoView {
                 EventStatus::Tentative => Some(view! { <span class="agenda-tag">"Tentative"</span> }),
                 EventStatus::Cancelled => Some(view! { <span class="agenda-tag">"Cancelled"</span> }),
             }}
-        </li>
+        </div></li>
     }
 }
 
