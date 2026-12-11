@@ -11,6 +11,8 @@
 //! - `{"id": 1, "ok": ...}` or `{"id": 1, "error": ...}` answers a call or a listen,
 //! - `{"event": "...", "window": "main", "payload": ...}` is an event for that window,
 //! - `{"windows": ["main", "compose-1"]}` whenever the set of windows changed.
+//! - `{"channel": 7, "window": "compose-1", "index": 0, "message": ...}` is what a command sent
+//!   through a `Channel` the page passed in (`__CHANNEL__:7`).
 //!
 //! The app quits when stdin closes.
 
@@ -62,6 +64,32 @@ impl Request {
             args: value.get_mut("args").map_or(Value::Null, Value::take),
         })
     }
+}
+
+/// Hands what commands send through a `Channel` to the test runner, as
+/// `{"channel": 7, "window": "compose-1", "index": 0, "message": ...}`: the app's own pages
+/// are blank, the runner delivers it to the browser page of the window.
+pub(crate) fn intercept_channels(
+    builder: tauri::Builder<tauri::Wry>,
+) -> tauri::Builder<tauri::Wry> {
+    builder.channel_interceptor(|webview, callback, index, body| {
+        send(&channel_message(webview.label(), callback, index, body));
+        true
+    })
+}
+
+/// The line carrying message `index` of channel `callback` to window `label`.
+fn channel_message(
+    label: &str,
+    callback: CallbackFn,
+    index: usize,
+    body: &InvokeResponseBody,
+) -> Value {
+    let message = match body {
+        InvokeResponseBody::Json(text) => serde_json::from_str(text).unwrap_or(Value::Null),
+        InvokeResponseBody::Raw(bytes) => json!(bytes),
+    };
+    json!({ "channel": callback.0, "window": label, "index": index, "message": message })
 }
 
 /// Starts answering requests from stdin and reporting the windows.
@@ -162,6 +190,20 @@ fn send(line: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channel_messages_name_their_channel_window_and_order() {
+        let line = channel_message(
+            "compose-1",
+            CallbackFn(7),
+            2,
+            &InvokeResponseBody::Json("null".to_owned()),
+        );
+        assert_eq!(
+            line,
+            json!({ "channel": 7, "window": "compose-1", "index": 2, "message": null })
+        );
+    }
 
     #[test]
     fn answers_carry_the_id_and_the_json_value() {

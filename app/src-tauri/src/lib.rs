@@ -172,7 +172,10 @@ fn with_menu(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> 
 
 /// Adds the plugins. They are used from Rust only; no capability lets the webview call them.
 fn with_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
-    single_instance(builder)
+    let builder = single_instance(builder);
+    #[cfg(feature = "ui-bridge")]
+    let builder = ui_bridge::intercept_channels(builder);
+    builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
