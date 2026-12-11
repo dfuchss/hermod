@@ -210,8 +210,9 @@ fn single_instance(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
 
 /// Opens the engine, forwards its events to the UI and starts syncing.
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    // UI tests: no dock icon, no focus taken, no notifications (see `ui_bridge`).
-    #[cfg(feature = "ui-bridge")]
+    // UI tests: no dock icon, no focus taken, no notifications (see `ui_bridge`). The dock
+    // exists on macOS only; elsewhere the hidden windows are enough.
+    #[cfg(all(feature = "ui-bridge", target_os = "macos"))]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     links::start(app.handle());
     attachments::delete_opened(app.handle());
