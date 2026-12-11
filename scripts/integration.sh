@@ -4,7 +4,8 @@
 # Docker and pull about 900 MB of images on the first run.
 #
 #   scripts/integration.sh              # every suite
-#   scripts/integration.sh imap dav     # some of them (imap, mutations, smtp, pop3, dav)
+#   scripts/integration.sh imap dav     # some of them (imap, mutations, smtp, pop3, dav,
+#                                       # contacts_edit, calendar_edit, imip, crypto)
 #
 # Uses DOCKER_HOST if set, else colima's socket if there is one. Containers are removed after
 # each suite (shared ones live as long as their test binary).
@@ -13,7 +14,7 @@ cd "$(dirname "$0")/.."
 
 label="org.fuchss.hermod.testkit"
 suites=("$@")
-[ ${#suites[@]} -eq 0 ] && suites=(imap mutations smtp pop3 dav)
+[ ${#suites[@]} -eq 0 ] && suites=(imap mutations smtp pop3 dav contacts_edit calendar_edit imip crypto)
 
 if [ -z "${DOCKER_HOST:-}" ] && [ -S "$HOME/.colima/default/docker.sock" ]; then
     export DOCKER_HOST="unix://$HOME/.colima/default/docker.sock"
