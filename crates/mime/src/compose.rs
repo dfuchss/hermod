@@ -370,11 +370,22 @@ pub(crate) fn message_headers<'x>(
     if !draft.cc.is_empty() {
         builder = builder.cc(address_list(&draft.cc));
     }
-    if let Some(in_reply_to) = &draft.in_reply_to {
-        builder = builder.in_reply_to(in_reply_to.as_str());
+    // Ids from someone else's message (or a stored draft): malformed ones stay out.
+    if let Some(in_reply_to) = draft
+        .in_reply_to
+        .as_deref()
+        .filter(|id| crate::reply::is_message_id(id))
+    {
+        builder = builder.in_reply_to(in_reply_to);
     }
-    if !draft.references.is_empty() {
-        builder = builder.references(MessageId::from(draft.references.as_slice()));
+    let references: Vec<&str> = draft
+        .references
+        .iter()
+        .map(String::as_str)
+        .filter(|id| crate::reply::is_message_id(id))
+        .collect();
+    if !references.is_empty() {
+        builder = builder.references(MessageId::from(references));
     }
     builder
 }

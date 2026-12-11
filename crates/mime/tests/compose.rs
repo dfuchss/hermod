@@ -485,3 +485,23 @@ fn a_sealed_draft_shows_nothing_but_its_sender() {
     }
     assert!(message.ends_with("ciphertext\r\n"), "{message}");
 }
+
+/// Thread ids come from someone else's message or a stored draft: one with a line break (or
+/// otherwise malformed) is left out instead of starting a header of its own.
+#[test]
+fn malformed_thread_ids_cannot_inject_headers() {
+    let message = compose(&Draft {
+        in_reply_to: Some("q@example.org\rBcc: eve@example.org".to_owned()),
+        references: vec![
+            "p@example.org".to_owned(),
+            "x@example.org\r\nBcc: eve@example.org".to_owned(),
+            "no id".to_owned(),
+        ],
+        ..draft()
+    })
+    .unwrap();
+    let text = String::from_utf8(message.bytes.clone()).unwrap();
+    assert!(!text.contains("Bcc:"), "{text}");
+    assert!(!text.contains("In-Reply-To:"), "{text}");
+    assert!(text.contains("References: <p@example.org>\r\n"), "{text}");
+}

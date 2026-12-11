@@ -52,9 +52,16 @@ pub fn reply_draft(raw: &[u8], kind: ReplyKind, own_addresses: &[String]) -> Dra
     }
     let to = distinct_recipients(to, own_addresses, &[]);
     let cc = distinct_recipients(cc, own_addresses, &to);
-    let message_id = message.message_id().map(str::to_owned);
+    // The sender wrote these: only well-formed ids go into the answer's headers.
+    let message_id = message
+        .message_id()
+        .filter(|id| is_message_id(id))
+        .map(str::to_owned);
     let mut references: Vec<String> = message.references().map_or_else(Vec::new, |ids| {
-        ids.iter().map(ToString::to_string).collect()
+        ids.iter()
+            .map(ToString::to_string)
+            .filter(|id| is_message_id(id))
+            .collect()
     });
     references.extend(message_id.clone());
     Draft {
@@ -66,6 +73,26 @@ pub fn reply_draft(raw: &[u8], kind: ReplyKind, own_addresses: &[String]) -> Dra
         references,
         ..Draft::default()
     }
+}
+
+/// The longest message id taken over into `In-Reply-To` or `References`.
+const MAX_MESSAGE_ID: usize = 250;
+
+/// Whether `id` (without angle brackets) is a message id fit for the headers of a reply:
+/// `left@right`, both sides non-empty, of visible ASCII without `<`, `>` or a second `@`,
+/// at most [`MAX_MESSAGE_ID`] long. Control characters (a bare CR), whitespace and anything
+/// else malformed would otherwise travel from someone else's message into ours.
+pub(crate) fn is_message_id(id: &str) -> bool {
+    let Some((left, right)) = id.split_once('@') else {
+        return false;
+    };
+    id.len() <= MAX_MESSAGE_ID
+        && !left.is_empty()
+        && !right.is_empty()
+        && !right.contains('@')
+        && id
+            .chars()
+            .all(|character| character.is_ascii_graphic() && !matches!(character, '<' | '>'))
 }
 
 /// The forward of the encrypted message `raw` whose decrypted content is `content`: the header
@@ -304,6 +331,39 @@ mod tests {
             .iter()
             .map(|mailbox| mailbox.email.as_str())
             .collect()
+    }
+
+    #[test]
+    fn malformed_message_ids_stay_out_of_the_reply() {
+        let original = b"From: Alice <alice@example.org>\r\n\
+            Subject: Plans\r\n\
+            Message-ID: <plans\r@example.org>\r\n\
+            References: <start@example.org> <bad id@example.org> <no-at-sign>\r\n\r\n\
+            Hi\r\n";
+        let draft = reply_draft(original, ReplyKind::Reply, &own());
+        assert_eq!(draft.in_reply_to, None);
+        assert_eq!(draft.references, ["start@example.org"]);
+        for valid in ["a@b", "plans.1+x@example.org", "$!%@[127.0.0.1]"] {
+            assert!(is_message_id(valid), "{valid}");
+        }
+        let long = format!("{}@example.org", "a".repeat(MAX_MESSAGE_ID));
+        for invalid in [
+            "",
+            "plans",
+            "@example.org",
+            "plans@",
+            "a@b@c",
+            "a\r@b",
+            "a\n@b",
+            "a b@c",
+            "a\t@b",
+            "a>@b",
+            "<a@b",
+            "ä@example.org",
+            long.as_str(),
+        ] {
+            assert!(!is_message_id(invalid), "{invalid:?}");
+        }
     }
 
     #[test]
