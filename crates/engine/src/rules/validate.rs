@@ -117,6 +117,10 @@ fn check_condition(condition: &RuleCondition) -> Result<(), String> {
             Some((_, value)) if value.chars().count() > MAX_VALUE => Err(format!(
                 "has a condition with too long a text (at most {MAX_VALUE} characters)"
             )),
+            // Header fields are compared unfolded, on one line.
+            Some((_, value)) if value.chars().any(char::is_control) => {
+                Err("has a condition whose text is not one line".to_owned())
+            }
             Some((TextTest::Wildcard, value)) => wildcard(value).map(drop),
             _ => Ok(()),
         },
@@ -192,6 +196,19 @@ mod tests {
         assert!(!is_field_name("Subject:"));
         assert!(!is_field_name("Two words"));
         assert!(!is_field_name("Ünïcode"));
+    }
+
+    #[test]
+    fn condition_texts_are_one_line() {
+        let subject = |value: &str| {
+            RuleCondition::Subject(hermod_protocol::TextCondition {
+                test: TextTest::Contains,
+                value: value.to_owned(),
+            })
+        };
+        assert_eq!(check_condition(&subject("weekly digest")), Ok(()));
+        assert!(check_condition(&subject("weekly\r\nBcc: x")).is_err());
+        assert!(check_condition(&subject("tab\there")).is_err());
     }
 
     #[test]
