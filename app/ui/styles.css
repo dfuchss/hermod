@@ -1274,7 +1274,8 @@ button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
   font-size: var(--text-xs); box-shadow: var(--shadow-sm);
 }
 .week-event:focus-visible { z-index: 3; }
-.week-event-title { font-weight: var(--weight-semibold); overflow: hidden; text-overflow: ellipsis; }
+/* The title keeps its line in a short event (the time is clipped first). */
+.week-event-title { flex-shrink: 0; font-weight: var(--weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .week-event-time { color: var(--text-secondary); }
 .week-event.tentative, .week-chip.tentative { border-left-style: dashed; }
 .week-event.cancelled, .week-chip.cancelled { opacity: .55; text-decoration: line-through; }
