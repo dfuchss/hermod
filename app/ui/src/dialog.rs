@@ -42,7 +42,9 @@ pub(crate) fn Modal(
             node_ref=dialog
             on:close=move |_| on_close()
             on:keydown=move |event| {
+                // A control that used Tab itself (or an inner dialog) has prevented the default.
                 if event.key() == "Tab"
+                    && !event.default_prevented()
                     && let Some(element) = dialog.get_untracked()
                     && keep_focus_inside(&element, event.shift_key())
                 {
@@ -76,10 +78,56 @@ fn keep_focus_inside(dialog: &web_sys::HtmlDialogElement, backwards: bool) -> bo
             .iter()
             .position(|control| control.unchecked_ref::<web_sys::Element>() == &active)
     });
-    let Some(target) = wrap_target(controls.len(), current, backwards) else {
+    let radios: Vec<Radio> = controls.iter().map(radio).collect();
+    let stops = tab_stops(&radios);
+    let current = current.map(|index| stop_position(&radios, &stops, index));
+    let Some(target) = wrap_target(stops.len(), current, backwards) else {
         return false;
     };
-    controls[target].focus().is_ok()
+    controls[stops[target]].focus().is_ok()
+}
+
+/// A radio button's group (its name) and whether it is checked; None for other controls and
+/// radio buttons without a name (each a group of its own).
+type Radio = Option<(String, bool)>;
+
+fn radio(control: &web_sys::HtmlElement) -> Radio {
+    control
+        .dyn_ref::<web_sys::HtmlInputElement>()
+        .filter(|input| input.type_() == "radio" && !input.name().is_empty())
+        .map(|input| (input.name(), input.checked()))
+}
+
+/// The indices of the controls Tab stops at: all but radio buttons, of which a group is one
+/// stop, its checked button or, while none is checked, its first one (as browsers do).
+fn tab_stops(radios: &[Radio]) -> Vec<usize> {
+    (0..radios.len())
+        .filter(|&index| match &radios[index] {
+            None | Some((_, true)) => true,
+            Some((name, false)) => {
+                !radios
+                    .iter()
+                    .flatten()
+                    .any(|(other, checked)| other == name && *checked)
+                    && radios[..index]
+                        .iter()
+                        .flatten()
+                        .all(|(other, _)| other != name)
+            }
+        })
+        .collect()
+}
+
+/// Where among the stops the control at `index` is: a radio button counts as its group's stop.
+fn stop_position(radios: &[Radio], stops: &[usize], index: usize) -> usize {
+    let group = radios[index].as_ref().map(|(name, _)| name);
+    stops
+        .iter()
+        .position(|&stop| {
+            stop == index
+                || (group.is_some() && radios[stop].as_ref().map(|(name, _)| name) == group)
+        })
+        .unwrap_or_default()
 }
 
 /// Where Tab goes among `count` controls with focus on `current` (None: not on one of them):
@@ -96,7 +144,27 @@ fn wrap_target(count: usize, current: Option<usize>, backwards: bool) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use super::wrap_target;
+    use super::{Radio, stop_position, tab_stops, wrap_target};
+
+    #[test]
+    fn a_group_of_radio_buttons_is_one_tab_stop() {
+        let radio = |name: &str, checked| Some((name.to_owned(), checked));
+        // A field, a group with the second checked, a group with none checked, a button.
+        let radios: [Radio; 6] = [
+            None,
+            radio("key", false),
+            radio("key", true),
+            radio("scope", false),
+            radio("scope", false),
+            None,
+        ];
+        let stops = tab_stops(&radios);
+        assert_eq!(stops, [0, 2, 3, 5]);
+        // Focus on a button of a group counts as on the group's stop.
+        assert_eq!(stop_position(&radios, &stops, 1), 1);
+        assert_eq!(stop_position(&radios, &stops, 4), 2);
+        assert_eq!(stop_position(&radios, &stops, 5), 3);
+    }
 
     #[test]
     fn tab_wraps_around_the_ends_of_a_dialog() {
