@@ -1,0 +1,358 @@
+//! The user's own `OpenPGP` keys: making one, finding the usable ones for an address, checking a
+//! key file before it is imported, and the backup export.
+//!
+//! Passphrases never pass through Hermod: making, importing and exporting a secret key let
+//! gpg-agent ask through the user's own pinentry.
+
+use std::ffi::OsString;
+
+use crate::GpgError;
+use crate::backend::{ImportSummary, PassphrasePrompt};
+use crate::evaluation::{failure, import_summary};
+use crate::gpg::{GpgBackend, Network, arguments, run_gpg, validated_email};
+use crate::keys::{Fingerprint, Key, UserId, parse_key_listing};
+use crate::status::StatusEvent;
+
+/// gpg's current default for new keys: Ed25519 to sign and certify, a Cv25519 subkey to
+/// encrypt.
+const KEY_ALGORITHM: &str = "future-default";
+
+/// The longest expiry Hermod offers to set, in days (100 years).
+const MAX_EXPIRY_DAYS: u32 = 36_500;
+
+/// A key to make: the user ID `Name <email>` and the expiry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewKey {
+    /// The name in the user ID; empty: the address alone.
+    pub name: String,
+    pub email: String,
+    /// Days until the key expires; `None`: never.
+    pub expires_in_days: Option<u32>,
+}
+
+impl NewKey {
+    /// The user ID, checked: one plain address that gpg and Hermod read alike, and a name
+    /// without brackets or control characters.
+    pub fn user_id(&self) -> Result<String, GpgError> {
+        let email = validated_email(&self.email)?;
+        let name = self.name.trim();
+        let bad_name = name.starts_with('-')
+            || name
+                .chars()
+                .any(|character| matches!(character, '<' | '>') || character.is_control());
+        if bad_name {
+            return Err(GpgError::InvalidUserId(name.to_owned()));
+        }
+        let user_id = if name.is_empty() {
+            email.to_owned()
+        } else {
+            format!("{name} <{email}>")
+        };
+        if crate::keys::email_of_user_id(&user_id).as_deref() == Some(email) {
+            Ok(user_id)
+        } else {
+            Err(GpgError::InvalidUserId(user_id))
+        }
+    }
+
+    /// gpg's expiry argument: `730d`, or `never`.
+    fn expiry(&self) -> Result<String, GpgError> {
+        match self.expires_in_days {
+            None => Ok("never".to_owned()),
+            Some(days) if (1..=MAX_EXPIRY_DAYS).contains(&days) => Ok(format!("{days}d")),
+            Some(days) => Err(GpgError::Failed(format!(
+                "an expiry of {days} days is not possible; choose 1 to {MAX_EXPIRY_DAYS}"
+            ))),
+        }
+    }
+}
+
+/// Whether `key` can serve as someone's own key at `now` (Unix seconds): a secret key that can
+/// sign, neither revoked, expired nor disabled.
+pub fn is_usable_own_key(key: &Key, now: i64) -> bool {
+    key.is_secret
+        && key.can_sign
+        && !key.validity.is_unusable()
+        && key.expires.is_none_or(|expires| expires > now)
+}
+
+/// The usable user IDs of `key` whose address is one of `addresses` (case-insensitive). The
+/// address is the one gpg reads (see [`crate::email_of_user_id`]).
+pub fn matching_user_ids<'key>(key: &'key Key, addresses: &[String]) -> Vec<&'key UserId> {
+    key.user_ids
+        .iter()
+        .filter(|user_id| {
+            !user_id.validity.is_unusable()
+                && addresses
+                    .iter()
+                    .any(|address| user_id.email.eq_ignore_ascii_case(address.trim()))
+        })
+        .collect()
+}
+
+/// The keys among `keys` that can be the own key for one of `addresses` at `now`.
+pub fn own_key_candidates(keys: Vec<Key>, addresses: &[String], now: i64) -> Vec<Key> {
+    keys.into_iter()
+        .filter(|key| is_usable_own_key(key, now) && !matching_user_ids(key, addresses).is_empty())
+        .collect()
+}
+
+/// Whether `key` expires within `seconds` after `now` (and has not expired yet).
+pub fn expires_within(key: &Key, now: i64, seconds: i64) -> bool {
+    key.expires
+        .is_some_and(|expires| expires > now && expires - now <= seconds)
+}
+
+impl GpgBackend {
+    /// Makes a new key pair (Ed25519 and Cv25519, gpg's `future-default`) for `new_key`; gpg-agent
+    /// asks for its passphrase through the user's pinentry. Returns its fingerprint.
+    pub async fn generate_key(&self, new_key: &NewKey) -> Result<Fingerprint, GpgError> {
+        let user_id = new_key.user_id()?;
+        let expiry = new_key.expiry()?;
+        // `--yes`: an expired or revoked key with this user ID does not stop a new one.
+        let generate = arguments(&[
+            "--yes",
+            "--quick-generate-key",
+            "--",
+            &user_id,
+            KEY_ALGORITHM,
+            "default",
+            &expiry,
+        ]);
+        let output = run_gpg(
+            self.runner(),
+            generate,
+            &[],
+            PassphrasePrompt::Allow,
+            Network::Forbidden,
+        )
+        .await?;
+        let created = output.status.iter().find_map(|event| match event {
+            StatusEvent::Unknown { keyword, arguments } if keyword == "KEY_CREATED" => {
+                arguments.split_whitespace().nth(1).map(str::to_owned)
+            }
+            _ => None,
+        });
+        match created {
+            Some(fingerprint) if output.succeeded() => Fingerprint::parse(&fingerprint),
+            _ => Err(failure(&output, GpgError::Failed(output.diagnostics()))),
+        }
+    }
+
+    /// The keys in a key file (armored or binary) without importing them; secret keys are
+    /// listed as such.
+    pub async fn inspect_key_file(&self, data: &[u8]) -> Result<Vec<Key>, GpgError> {
+        let show = arguments(&[
+            "--with-colons",
+            "--fixed-list-mode",
+            "--with-fingerprint",
+            "--show-keys",
+        ]);
+        let output = run_gpg(
+            self.runner(),
+            show,
+            data,
+            PassphrasePrompt::Never,
+            Network::Forbidden,
+        )
+        .await?;
+        let keys = parse_key_listing(&String::from_utf8_lossy(&output.stdout));
+        if keys.is_empty() && !output.succeeded() {
+            return Err(GpgError::Failed(output.diagnostics()));
+        }
+        Ok(keys)
+    }
+
+    /// Imports the user's own key (secret key included) as it is; gpg-agent may ask for its
+    /// passphrase.
+    pub async fn import_secret_key(&self, data: &[u8]) -> Result<ImportSummary, GpgError> {
+        let output = run_gpg(
+            self.runner(),
+            arguments(&["--import"]),
+            data,
+            PassphrasePrompt::Allow,
+            Network::Forbidden,
+        )
+        .await?;
+        let summary = import_summary(&output);
+        if summary.fingerprints.is_empty() {
+            return Err(failure(&output, GpgError::Failed(output.diagnostics())));
+        }
+        Ok(summary)
+    }
+
+    /// The secret key, ASCII-armored, for a backup; gpg-agent asks for its passphrase.
+    pub async fn export_secret_key(&self, fingerprint: &Fingerprint) -> Result<Vec<u8>, GpgError> {
+        let mut export = arguments(&["--armor", "--export-secret-keys", "--"]);
+        export.push(OsString::from(fingerprint.as_str()));
+        let output = run_gpg(
+            self.runner(),
+            export,
+            &[],
+            PassphrasePrompt::Allow,
+            Network::Forbidden,
+        )
+        .await?;
+        if !output.succeeded() || output.stdout.is_empty() {
+            return Err(failure(&output, GpgError::Failed(output.diagnostics())));
+        }
+        Ok(output.stdout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keys::Validity;
+
+    const NOW: i64 = 1_800_000_000;
+    const DAY: i64 = 86_400;
+
+    fn user_id(text: &str, validity: Validity) -> UserId {
+        UserId {
+            text: text.to_owned(),
+            email: crate::keys::email_of_user_id(text).unwrap_or_default(),
+            validity,
+        }
+    }
+
+    fn key(email: &str) -> Key {
+        Key {
+            fingerprint: "5116578A7D44604D375E84915AA36DA296B7E534".to_owned(),
+            key_id: "5AA36DA296B7E534".to_owned(),
+            keygrip: None,
+            is_secret: true,
+            validity: Validity::Ultimate,
+            can_encrypt: true,
+            can_sign: true,
+            created: Some(NOW - DAY),
+            expires: Some(NOW + 365 * DAY),
+            user_ids: vec![user_id(&format!("Alice <{email}>"), Validity::Ultimate)],
+            subkeys: Vec::new(),
+            issuer: None,
+        }
+    }
+
+    fn addresses() -> Vec<String> {
+        vec!["alice@example.org".to_owned(), "a@work.example".to_owned()]
+    }
+
+    #[test]
+    fn a_valid_secret_key_for_one_of_the_addresses_is_a_candidate() {
+        let candidates = own_key_candidates(
+            vec![key("Alice@Example.org"), key("a@work.example")],
+            &addresses(),
+            NOW,
+        );
+        assert_eq!(candidates.len(), 2);
+    }
+
+    #[test]
+    fn expired_revoked_public_and_other_address_keys_are_not() {
+        let expired = Key {
+            expires: Some(NOW - 1),
+            ..key("alice@example.org")
+        };
+        let marked_expired = Key {
+            validity: Validity::Expired,
+            ..key("alice@example.org")
+        };
+        let revoked = Key {
+            validity: Validity::Revoked,
+            ..key("alice@example.org")
+        };
+        let public = Key {
+            is_secret: false,
+            ..key("alice@example.org")
+        };
+        let encrypt_only = Key {
+            can_sign: false,
+            ..key("alice@example.org")
+        };
+        let mut revoked_user_id = key("alice@example.org");
+        revoked_user_id.user_ids[0].validity = Validity::Revoked;
+        let keys = vec![
+            expired,
+            marked_expired,
+            revoked,
+            public,
+            encrypt_only,
+            revoked_user_id,
+            key("mallory@example.org"),
+        ];
+        assert_eq!(own_key_candidates(keys, &addresses(), NOW), Vec::new());
+    }
+
+    #[test]
+    fn a_user_id_naming_two_addresses_matches_neither() {
+        let mut sneaky = key("x@y.org");
+        sneaky.user_ids = vec![user_id(
+            "Mallory <m@evil.org> <alice@example.org>",
+            Validity::Ultimate,
+        )];
+        assert_eq!(
+            matching_user_ids(&sneaky, &addresses()),
+            Vec::<&UserId>::new()
+        );
+    }
+
+    #[test]
+    fn expiry_within_a_window() {
+        let soon = Key {
+            expires: Some(NOW + 10 * DAY),
+            ..key("alice@example.org")
+        };
+        assert!(expires_within(&soon, NOW, 30 * DAY));
+        assert!(!expires_within(&soon, NOW, 5 * DAY));
+        assert!(!expires_within(&key("alice@example.org"), NOW, 30 * DAY));
+        let never = Key {
+            expires: None,
+            ..key("alice@example.org")
+        };
+        assert!(!expires_within(&never, NOW, 30 * DAY));
+        let gone = Key {
+            expires: Some(NOW - DAY),
+            ..key("alice@example.org")
+        };
+        assert!(!expires_within(&gone, NOW, 30 * DAY));
+    }
+
+    #[test]
+    fn user_ids_and_expiry_of_a_new_key_are_checked() {
+        let new_key = |name: &str, email: &str, days: Option<u32>| NewKey {
+            name: name.to_owned(),
+            email: email.to_owned(),
+            expires_in_days: days,
+        };
+        let alice = new_key(" Alice Liddell ", "alice@example.org", Some(730));
+        assert_eq!(
+            alice.user_id().unwrap(),
+            "Alice Liddell <alice@example.org>"
+        );
+        assert_eq!(alice.expiry().unwrap(), "730d");
+        assert_eq!(
+            new_key("", "alice@example.org", None).user_id().unwrap(),
+            "alice@example.org"
+        );
+        assert_eq!(new_key("", "a@b.org", None).expiry().unwrap(), "never");
+        assert!(
+            new_key("Eve <e@evil.org>", "alice@example.org", None)
+                .user_id()
+                .is_err()
+        );
+        assert!(
+            new_key("-Alice", "alice@example.org", None)
+                .user_id()
+                .is_err()
+        );
+        assert!(
+            new_key("A\nB", "alice@example.org", None)
+                .user_id()
+                .is_err()
+        );
+        assert!(new_key("Alice", "not an address", None).user_id().is_err());
+        assert!(new_key("Alice", "-a@b.org", None).user_id().is_err());
+        assert!(new_key("Alice", "a@b.org", Some(0)).expiry().is_err());
+        assert!(new_key("Alice", "a@b.org", Some(40_000)).expiry().is_err());
+    }
+}

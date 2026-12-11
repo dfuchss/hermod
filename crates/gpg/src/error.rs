@@ -63,6 +63,8 @@ pub enum GpgError {
     InvalidFingerprint(String),
     #[error("not a valid email address: {0}")]
     InvalidEmail(String),
+    #[error("not a valid name for a key: {0}")]
+    InvalidUserId(String),
     #[error("no recipients given")]
     NoRecipients,
     #[error("invalid recipients: {}", describe(.0))]

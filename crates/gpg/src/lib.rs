@@ -13,6 +13,7 @@ mod evaluation;
 mod gpg;
 mod gpgsm;
 mod keys;
+mod own_keys;
 mod resolution;
 mod runner;
 mod status;
@@ -33,6 +34,9 @@ pub use gpgsm::{GpgsmBackend, RevocationChecks};
 pub use keys::{
     Fingerprint, Key, Subkey, UserId, Validity, email_of_user_id, parse_certificate_listing,
     parse_key_listing,
+};
+pub use own_keys::{
+    NewKey, expires_within, is_usable_own_key, matching_user_ids, own_key_candidates,
 };
 pub use resolution::{
     RecipientKey, RecipientRequest, RecipientResolution, Resolution, resolve, usable_keys,
