@@ -26,6 +26,8 @@ mod remote_images;
 mod settings;
 mod state;
 mod triage;
+#[cfg(feature = "ui-bridge")]
+mod ui_bridge;
 mod window;
 
 use state::AppState;
@@ -170,13 +172,7 @@ fn with_menu(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> 
 
 /// Adds the plugins. They are used from Rust only; no capability lets the webview call them.
 fn with_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
-    builder
-        // First, so a second launch forwards its `mailto:` link (deep-link feature) and exits.
-        .plugin(tauri_plugin_single_instance::init(
-            |app, _arguments, _directory| {
-                window::focus_main(app);
-            },
-        ))
+    single_instance(builder)
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
@@ -187,8 +183,24 @@ fn with_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         )
 }
 
+/// First of the plugins, so a second launch forwards its `mailto:` link (deep-link feature)
+/// and exits. UI test runs (feature `ui-bridge`) run side by side and leave it out.
+fn single_instance(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    if cfg!(feature = "ui-bridge") {
+        return builder;
+    }
+    builder.plugin(tauri_plugin_single_instance::init(
+        |app, _arguments, _directory| {
+            window::focus_main(app);
+        },
+    ))
+}
+
 /// Opens the engine, forwards its events to the UI and starts syncing.
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    // UI tests: no dock icon, no focus taken, no notifications (see `ui_bridge`).
+    #[cfg(feature = "ui-bridge")]
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     links::start(app.handle());
     attachments::delete_opened(app.handle());
     window::create_main(app)?;
@@ -208,11 +220,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         app.handle().clone(),
         engine_events,
     ));
-    tauri::async_runtime::spawn(notify::run(app.handle().clone(), notify_events));
+    if !cfg!(feature = "ui-bridge") {
+        tauri::async_runtime::spawn(notify::run(app.handle().clone(), notify_events));
+    }
     tauri::async_runtime::spawn(badge::run(app.handle().clone(), badge_events));
     open_mailto_links(app);
     commands::watch_all(app.handle());
     events::app_ready(app.handle());
+    #[cfg(feature = "ui-bridge")]
+    ui_bridge::start(app.handle());
     Ok(())
 }
 

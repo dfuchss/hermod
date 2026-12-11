@@ -2,14 +2,30 @@
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::webview::NewWindowResponse;
-use tauri::{AppHandle, Manager, Runtime, Url, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindowBuilder};
 
 /// Creates the main window from the configuration (`create: false` there) with the navigation
 /// guard.
 pub(crate) fn create_main(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let config = main_config(app)?;
-    guarded(app, WebviewWindowBuilder::from_config(app, config)?)?.build()?;
+    let mut config = main_config(app)?.clone();
+    config.url = page(std::mem::take(&mut config.url));
+    config.visible = config.visible && shown();
+    guarded(app, WebviewWindowBuilder::from_config(app, &config)?)?.build()?;
     Ok(())
+}
+
+/// The page a window loads: `url`, or a blank one in UI tests (feature `ui-bridge`), where a
+/// browser shows the UI and the app's windows stay hidden.
+pub(crate) fn page(url: WebviewUrl) -> WebviewUrl {
+    if !cfg!(feature = "ui-bridge") {
+        return url;
+    }
+    Url::parse("about:blank").map_or(url, WebviewUrl::External)
+}
+
+/// Whether the app's windows are shown: always, except in UI tests (see [`page`]).
+pub(crate) const fn shown() -> bool {
+    !cfg!(feature = "ui-bridge")
 }
 
 fn main_config<R: Runtime>(

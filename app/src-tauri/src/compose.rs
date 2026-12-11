@@ -207,8 +207,9 @@ pub(crate) fn open(app: &AppHandle, open: ComposeOpen) -> CommandResult<()> {
 }
 
 fn build(app: &AppHandle, label: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let url = WebviewUrl::App("index.html".into());
+    let url = crate::window::page(WebviewUrl::App("index.html".into()));
     let builder = tauri::WebviewWindowBuilder::new(app, label, url)
+        .visible(crate::window::shown())
         .title("New message")
         .inner_size(780.0, 720.0)
         .min_inner_size(560.0, 460.0);

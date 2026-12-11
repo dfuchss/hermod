@@ -15,6 +15,9 @@ name = "hermod_lib"
 # Demo mode for screenshots (HERMOD_DEMO=1, see src/demo.rs): fictional accounts on the fake
 # IMAP server. Development only; release builds leave it out.
 demo = ["hermod-engine/fake", "dep:hermod-dav", "dep:hermod-imap", "dep:keyring-core", "dep:mail-builder", "dep:jiff"]
+# The browser UI tests' bridge to the demo app's commands (src/ui_bridge.rs, app/ui-tests).
+# Debug builds only; scripts/check.sh keeps it out of the app.
+ui-bridge = ["demo"]
 
 [dependencies]
 hermod-engine.workspace = true

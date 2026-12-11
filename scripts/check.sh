@@ -46,12 +46,28 @@ for package in hermod hermod-cli; do
     fi
 done
 
+# The UI tests' bridge (hermod feature `ui-bridge`, see app/src-tauri/src/ui_bridge.rs) runs
+# any command a test sends; only `scripts/ui-test.sh` may turn it on. It refuses release
+# builds itself; here: no default and no other package turns it on.
+step "ui-bridge stays out of the app"
+if git ls-files '*Cargo.toml' | grep -vx 'app/src-tauri/Cargo.toml' | xargs grep -n 'ui-bridge'; then
+    echo "a package turns on hermod/ui-bridge" >&2
+    exit 1
+fi
+if sed -n '/^\[features\]/,/^\[/p' app/src-tauri/Cargo.toml | grep -E '^default *=.*ui-bridge'; then
+    echo "hermod's default features include ui-bridge" >&2
+    exit 1
+fi
+
 # The app embeds app/ui/dist, so the UI is built before the app is compiled.
 step "trunk build"
 (cd app/ui && trunk build)
 
 step "clippy (native)"
 cargo clippy --workspace --all-targets -- -D warnings
+
+step "clippy (the app with the UI test bridge)"
+cargo clippy -p hermod --all-targets --features ui-bridge -- -D warnings
 
 step "clippy (wasm UI)"
 cargo clippy -p hermod-ui --target wasm32-unknown-unknown -- -D warnings
