@@ -19,7 +19,7 @@ fn is_typing(event: &KeyboardEvent) -> bool {
 }
 
 /// Whether a modal dialog is open; shortcuts must not act on the page behind it.
-fn dialog_open() -> bool {
+pub(crate) fn dialog_open() -> bool {
     web_sys::window()
         .and_then(|window| window.document())
         .and_then(|document| document.query_selector("dialog[open]").ok().flatten())

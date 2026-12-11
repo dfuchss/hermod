@@ -200,10 +200,30 @@ pub(crate) fn shortcut_key(key: &str, shift: bool) -> String {
     }
 }
 
-/// App-wide keys, outside text fields, dialogs and the compose window.
+/// Whether a key press is ⌘, (Ctrl-, on Windows and Linux): the settings, as the settings
+/// button says.
+fn is_settings_key(key: &str, command: bool, alt: bool) -> bool {
+    key == "," && command && !alt
+}
+
+/// App-wide keys, outside text fields, dialogs and the compose window. ⌘, opens the settings
+/// from text fields too, as in other apps.
 pub(crate) fn handle(ui: Ui) {
     let _keys = window_event_listener(leptos::ev::keydown, move |event| {
-        if !keys::is_plain_shortcut(&event) || keys::in_compose(&event) {
+        if keys::in_compose(&event) || event.default_prevented() {
+            return;
+        }
+        let held = event.meta_key() || event.ctrl_key();
+        if is_settings_key(&event.key(), held, event.alt_key()) {
+            if !keys::dialog_open()
+                && let Some(settings) = crate::settings::Settings::current()
+            {
+                settings.open.set(true);
+                event.prevent_default();
+            }
+            return;
+        }
+        if !keys::is_plain_shortcut(&event) {
             return;
         }
         let handled = match command(&shortcut_key(&event.key(), event.shift_key())) {
@@ -275,6 +295,17 @@ pub(crate) fn ShortcutsOverlay() -> impl IntoView {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn command_comma_opens_the_settings() {
+        assert!(is_settings_key(",", true, false));
+        assert!(
+            !is_settings_key(",", false, false),
+            "a plain comma is typing"
+        );
+        assert!(!is_settings_key(",", true, true));
+        assert!(!is_settings_key(".", true, false));
+    }
 
     #[test]
     fn every_key_has_one_meaning() {
