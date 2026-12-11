@@ -378,8 +378,10 @@ fn focus_row(container: NodeRef<html::Div>, id: i64) {
     if !inside {
         return;
     }
+    // Called from key handlers, outside the list's owner: the frame can come after the list
+    // is gone, and then there is nothing to focus.
     request_animation_frame(move || {
-        let row = container.get_untracked().and_then(|element| {
+        let row = container.try_get_untracked().flatten().and_then(|element| {
             element
                 .query_selector(&format!("[data-id=\"{id}\"]"))
                 .ok()
@@ -701,9 +703,15 @@ pub(crate) fn MessageList() -> impl IntoView {
     follow_selection(ui);
     navigate_with_keys(ui, container);
     let measure = move || measure(container, scroll_top, viewport);
-    request_animation_frame(measure);
+    // The list can go before its first frame (a view switch): the frame must not come.
+    let first_frame = request_animation_frame_with_handle(measure).ok();
     let resize = window_event_listener(leptos::ev::resize, move |_| measure());
-    on_cleanup(move || resize.remove());
+    on_cleanup(move || {
+        resize.remove();
+        if let Some(frame) = first_frame {
+            frame.cancel();
+        }
+    });
     let count = Memo::new(move |_| ui.list().with(|list| list.order.len()));
     let visible = Memo::new(move |_| {
         ui.list()
