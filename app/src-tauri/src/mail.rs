@@ -630,6 +630,14 @@ mod tests {
         }
     }
 
+    /// [`new_account`] under another id.
+    fn account_named(id: &str) -> NewAccount {
+        NewAccount {
+            id: id.to_owned(),
+            ..new_account()
+        }
+    }
+
     struct Setup {
         directory: TempDir,
         server: FakeServer,
@@ -726,11 +734,13 @@ mod tests {
 
     #[tokio::test]
     async fn an_update_names_an_account_of_its_kind_before_a_password_is_stored() {
+        // An id of its own: the mock keyring is shared by every test of this binary, and
+        // others store, update and delete the password of "work" in parallel.
         let setup = Setup::new();
-        setup.add(new_account()).await.unwrap();
-        let work = account_id("work").unwrap();
+        setup.add(account_named("kinds")).await.unwrap();
+        let work = account_id("kinds").unwrap();
         let as_dav = hermod_protocol::NewDavAccount {
-            id: "work".to_owned(),
+            id: "kinds".to_owned(),
             url: "https://cloud.example.org".to_owned(),
             username: "me".to_owned(),
             password: "not the mail password".to_owned(),
@@ -740,15 +750,14 @@ mod tests {
         let error = crate::dav::update_dav_account(&setup.engine, &setup.passwords, as_dav)
             .await
             .unwrap_err();
-        assert!(error.contains("no DAV account work"), "{error}");
+        assert!(error.contains("no DAV account kinds"), "{error}");
         assert_eq!(
             secrets::load_password(&work).unwrap().as_deref(),
             Some("secret"),
             "the mail account's password is untouched"
         );
 
-        let mut unknown = new_account();
-        unknown.id = "other".to_owned();
+        let mut unknown = account_named("kinds-other");
         unknown.password = "typed".to_owned();
         assert!(
             update_account(&setup.engine, &setup.passwords, unknown)
@@ -756,7 +765,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            secrets::load_password(&account_id("other").unwrap()).unwrap(),
+            secrets::load_password(&account_id("kinds-other").unwrap()).unwrap(),
             None
         );
         setup.engine.shutdown().await;
@@ -764,11 +773,12 @@ mod tests {
 
     #[tokio::test]
     async fn an_account_is_updated_and_removed_through_the_engine() {
+        // Not "work": deleting its password would race the other tests' reads of it.
         let setup = Setup::new();
-        setup.add(new_account()).await.unwrap();
-        let work = account_id("work").unwrap();
+        setup.add(account_named("leaving")).await.unwrap();
+        let work = account_id("leaving").unwrap();
 
-        let mut changed = new_account();
+        let mut changed = account_named("leaving");
         changed.display_name = "Me".to_owned();
         changed.password = String::new();
         update_account(&setup.engine, &setup.passwords, changed)
@@ -785,7 +795,7 @@ mod tests {
             "an empty password keeps the stored one"
         );
 
-        remove_account(&setup.engine, &setup.passwords, "work")
+        remove_account(&setup.engine, &setup.passwords, "leaving")
             .await
             .unwrap();
         let saved = Config::load(&setup.config_file()).expect("test setup");
@@ -793,7 +803,7 @@ mod tests {
         assert_eq!(secrets::load_password(&work).unwrap(), None);
         assert_eq!(setup.engine.accounts().len(), 0);
         assert!(
-            remove_account(&setup.engine, &setup.passwords, "work")
+            remove_account(&setup.engine, &setup.passwords, "leaving")
                 .await
                 .is_err()
         );

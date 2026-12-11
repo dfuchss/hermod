@@ -144,7 +144,9 @@ mod tests {
     }
 
     impl Setup {
-        async fn with_account() -> Self {
+        /// With the account `id`. The mock keyring is shared by all tests of this binary, so
+        /// a test that deletes a password takes an id no other test uses.
+        async fn with_account(id: &str) -> Self {
             crate::passwords::use_mock_keyring();
             let directory = TempDir::new().expect("temp dir");
             let engine = Engine::from_config_file(
@@ -156,7 +158,7 @@ mod tests {
             .expect("engine");
             let passwords = SessionPasswords::new(|_| {});
             let new = NewAccount {
-                id: "work".to_owned(),
+                id: id.to_owned(),
                 host: "imap.example.org".to_owned(),
                 port: 993,
                 starttls: false,
@@ -184,8 +186,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_edit_form_round_trips_and_remove_deletes_the_account() {
-        let setup = Setup::with_account().await;
-        let mut form = account_form(&setup.engine, "work").unwrap();
+        let setup = Setup::with_account("removed").await;
+        let mut form = account_form(&setup.engine, "removed").unwrap();
         assert_eq!(form.password, "");
         assert_eq!(
             (form.host.as_str(), form.port, form.smtp_port),
@@ -196,7 +198,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            account_form(&setup.engine, "work").unwrap().display_name,
+            account_form(&setup.engine, "removed").unwrap().display_name,
             "Ada"
         );
         let saved = setup.saved();
@@ -205,16 +207,16 @@ mod tests {
             Some("Ada")
         );
 
-        remove_account(&setup.engine, &setup.passwords, "work")
+        remove_account(&setup.engine, &setup.passwords, "removed")
             .await
             .unwrap();
         assert_eq!(setup.saved().accounts.len(), 0);
-        assert!(account_form(&setup.engine, "work").is_err());
+        assert!(account_form(&setup.engine, "removed").is_err());
     }
 
     #[tokio::test]
     async fn settings_identities_and_security_are_saved() {
-        let setup = Setup::with_account().await;
+        let setup = Setup::with_account("work").await;
         let general = GeneralSettings {
             undo_seconds: 0,
             mark_read_seconds: 3,
