@@ -392,3 +392,43 @@ async fn a_server_that_is_down_is_a_transient_failure() {
         .expect_err("down");
     assert!(failure.is_transient(), "{failure:?}");
 }
+
+#[tokio::test]
+async fn cards_converted_to_vcard_3_are_fetched_again_as_stored_in_one_report() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    server.set_converts_vcards(true);
+    let mut backend = backend(&server.dav_url());
+    let book = backend.address_books().await.expect("address books")[0]
+        .id
+        .clone();
+    let four =
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nKIND:individual\r\nUID:four\r\nFN:Four\r\nEND:VCARD\r\n";
+    let sabre = "BEGIN:VCARD\r\nVERSION:3.0\r\nPRODID:-//Sabre//Sabre VObject 4.5.6//EN\r\n\
+        UID:sabre\r\nFN:Sabre\r\nEND:VCARD\r\n";
+    let plain = vcard("plain", "Plain", "plain@example.invalid");
+    let hrefs: Vec<String> = [("a.vcf", four), ("b.vcf", sabre), ("c.vcf", plain.as_str())]
+        .iter()
+        .map(|(name, data)| server.put(&book, name, data))
+        .collect();
+    let multigets = || {
+        server
+            .requests()
+            .iter()
+            .filter(|request| request.contains("addressbook-multiget"))
+            .count()
+    };
+
+    let fetched = backend.fetch(&book, &hrefs).await.expect("fetch");
+    let data: Vec<&str> = fetched.iter().map(|item| item.data.as_str()).collect();
+    assert_eq!(data, [four, sabre, plain.as_str()]);
+    assert_eq!(multigets(), 2);
+
+    // A server that does not convert costs one report more, only if a card looks converted.
+    server.set_converts_vcards(false);
+    let fetched = backend.fetch(&book, &hrefs[1..]).await.expect("fetch");
+    let data: Vec<&str> = fetched.iter().map(|item| item.data.as_str()).collect();
+    assert_eq!(data, [sabre, plain.as_str()]);
+    assert_eq!(multigets(), 4);
+    backend.fetch(&book, &hrefs[2..]).await.expect("fetch");
+    assert_eq!(multigets(), 5);
+}

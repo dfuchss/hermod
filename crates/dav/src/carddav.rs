@@ -4,11 +4,14 @@ use crate::backend::{CardDavBackend, DavBackend, Kind, display_name, is_read_onl
 use crate::error::from_webdav;
 use hermod_core::collections::{BackendError, RemoteItem};
 use hermod_core::contacts::{ContactsBackend, RemoteAddressBook};
-use http::header::{ACCEPT, ETAG};
 use http::{Method, Request, StatusCode, Uri};
 use libdav::carddav::FindAddressBooks;
 use libdav::dav::{WebDavError, make_relative_url};
-use libdav::requests::{DavRequest, ParseResponseError};
+use libdav::encoding::normalise_percent_encoded;
+use libdav::requests::{DavRequest, ParseResponseError, xml_content_type_header};
+use libdav::xmlutils::{XmlNode, check_multistatus, normalise_newlines};
+use libdav::{PropertyName, names};
+use std::collections::HashMap;
 
 impl ContactsBackend for CardDavBackend {
     async fn address_books(&mut self) -> Result<Vec<RemoteAddressBook>, BackendError> {
@@ -42,30 +45,65 @@ const SABRE_PRODID: &str = "PRODID:-//Sabre//Sabre VObject ";
 /// sabre/dav (Nextcloud) hands out every vCard in the version the client asks for, 3.0 unless
 /// it asks for another, converting it if it is stored in another and then setting its own
 /// PRODID. A vCard 4 card fetched as 3.0 and written back would lose what vCard 3 cannot
-/// hold (KIND, ...) and get a mangled photo. So a card that looks converted to 3.0 is fetched
-/// again as 4.0 and taken if it then comes as stored (with another PRODID); otherwise the
-/// fetched card stays (it is stored as 3.0, or there is no telling).
+/// hold (KIND, ...) and get a mangled photo. So the cards of a fetch that look converted to
+/// 3.0 are fetched again in one multiget asking for 4.0 (RFC 6352, 10.4: the version of
+/// `address-data`), and each is taken if it then comes as stored (with another PRODID);
+/// otherwise the fetched card stays (it is stored as 3.0, the server does not convert, or
+/// there is no telling). No extra request when no card looks converted.
 pub(crate) async fn as_stored<K: Kind>(
     backend: &DavBackend<K>,
+    collection: &str,
+    items: Vec<RemoteItem>,
+) -> Result<Vec<RemoteItem>, BackendError> {
+    let hrefs: Vec<String> = items
+        .iter()
+        .filter(|item| converted_to_3(&item.data))
+        .map(|item| item.id.clone())
+        .collect();
+    if hrefs.is_empty() {
+        return Ok(items);
+    }
+    let request = MultigetVCard4 {
+        collection,
+        hrefs: &hrefs,
+    };
+    let stored = match timed(backend.client.request(request)).await? {
+        Ok(stored) => stored,
+        // A server that refuses to hand out vCard 4 cannot have converted them.
+        Err(WebDavError::BadStatusCode(status)) if refuses_version(status) => return Ok(items),
+        Err(error) => return Err(from_webdav(error)),
+    };
+    Ok(items
+        .into_iter()
+        .filter_map(|item| take_stored(item, &stored))
+        .collect())
+}
+
+/// `item` as stored: the vCard 4 fetched again if it came as stored; None if it is gone since.
+fn take_stored(
     mut item: RemoteItem,
-) -> Result<Option<RemoteItem>, BackendError> {
-    if !converted_to_3(&item.data) {
-        return Ok(Some(item));
-    }
-    let answer = timed(backend.client.request(GetVCard4 { href: &item.id })).await?;
-    match answer {
-        Ok(Some(stored)) if !is_sabre_conversion(&stored.data) => {
-            item.data = stored.data;
-            if let Some(etag) = stored.etag {
-                item.version = etag;
-            }
-            Ok(Some(item))
+    stored: &HashMap<String, Result<StoredCard, StatusCode>>,
+) -> Option<RemoteItem> {
+    match stored.get(&item.id) {
+        Some(Ok(card)) if !is_sabre_conversion(&card.data) => {
+            item.data.clone_from(&card.data);
+            item.version.clone_from(&card.etag);
         }
-        Ok(Some(_)) => Ok(Some(item)),
-        // Gone since the multiget.
-        Ok(None) => Ok(None),
-        Err(error) => Err(from_webdav(error)),
+        Some(Err(StatusCode::NOT_FOUND | StatusCode::GONE)) => return None,
+        _ => {}
     }
+    Some(item)
+}
+
+/// The answer of a server that does not hand out the asked vCard version (RFC 6352, 8.7:
+/// `supported-address-data`), not of one that failed.
+fn refuses_version(status: StatusCode) -> bool {
+    (status.is_client_error()
+        && !matches!(
+            status,
+            StatusCode::UNAUTHORIZED | StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+        ))
+        || status == StatusCode::NOT_IMPLEMENTED
 }
 
 /// `data` is a vCard 3.0 with sabre/dav's PRODID (possibly converted by the server).
@@ -77,28 +115,45 @@ fn is_sabre_conversion(data: &str) -> bool {
     data.lines().any(|line| line.starts_with(SABRE_PRODID))
 }
 
-/// A GET of one vCard as version 4.0 (RFC 6350, 10.1: `text/vcard; version=4.0`).
-struct GetVCard4<'a> {
-    href: &'a str,
+/// An `addressbook-multiget` of the cards `hrefs` as vCard 4.0.
+struct MultigetVCard4<'a> {
+    collection: &'a str,
+    hrefs: &'a [String],
 }
 
-/// The body and `ETag` of a [`GetVCard4`]; None if the card is gone.
-struct VCard4 {
+/// The body and `ETag` of a card of a [`MultigetVCard4`].
+struct StoredCard {
     data: String,
-    etag: Option<String>,
+    etag: String,
 }
 
-impl DavRequest for GetVCard4<'_> {
-    type Response = Option<VCard4>;
+impl DavRequest for MultigetVCard4<'_> {
+    /// The cards by href, or the status the server answered for them.
+    type Response = HashMap<String, Result<StoredCard, StatusCode>>;
     type ParseError = ParseResponseError;
     type Error<E> = WebDavError<E>;
 
     fn prepare_request(&self, base_url: Uri) -> Result<Request<String>, http::Error> {
+        let address_data = XmlNode::new(&names::ADDRESS_DATA)
+            .with_attributes(vec![("content-type", "text/vcard"), ("version", "4.0")]);
+        let prop = XmlNode::new(&names::PROP)
+            .with_children(vec![XmlNode::new(&names::GETETAG), address_data]);
+        let mut children = vec![prop];
+        children.extend(
+            self.hrefs
+                .iter()
+                .map(|href| XmlNode::new(&names::HREF).with_text(href)),
+        );
+        let body = XmlNode::new(&names::ADDRESSBOOK_MULTIGET)
+            .with_children(children)
+            .render_node();
+        let (name, value) = xml_content_type_header();
         Request::builder()
-            .method(Method::GET)
-            .uri(make_relative_url(base_url, self.href)?)
-            .header(ACCEPT, "text/vcard; version=4.0")
-            .body(String::new())
+            .method(Method::from_bytes(b"REPORT")?)
+            .uri(make_relative_url(base_url, self.collection)?)
+            .header("Depth", "1")
+            .header(name, value)
+            .body(body)
     }
 
     fn parse_response(
@@ -106,20 +161,40 @@ impl DavRequest for GetVCard4<'_> {
         parts: &http::response::Parts,
         body: &[u8],
     ) -> Result<Self::Response, ParseResponseError> {
-        if matches!(parts.status, StatusCode::NOT_FOUND | StatusCode::GONE) {
-            return Ok(None);
-        }
         if !parts.status.is_success() {
             return Err(ParseResponseError::BadStatusCode(parts.status));
         }
-        let etag = parts
-            .headers
-            .get(ETAG)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
-        let data = std::str::from_utf8(body)?.to_owned();
-        Ok(Some(VCard4 { data, etag }))
+        let document = roxmltree::Document::parse(std::str::from_utf8(body)?)?;
+        Ok(document
+            .root_element()
+            .children()
+            .filter(|node| node.tag_name() == names::RESPONSE)
+            .filter_map(stored_card)
+            .collect())
     }
+}
+
+/// The href of a multiget `response` and its card or status; None if it cannot be read.
+fn stored_card(
+    response: roxmltree::Node<'_, '_>,
+) -> Option<(String, Result<StoredCard, StatusCode>)> {
+    let text = |name: &PropertyName| {
+        response
+            .descendants()
+            .find(|node| node.tag_name() == *name)
+            .and_then(|node| node.text())
+    };
+    let href = normalise_percent_encoded(text(&names::HREF)?.trim())
+        .ok()?
+        .into_owned();
+    if let Err(ParseResponseError::BadStatusCode(status)) = check_multistatus(response) {
+        return Some((href, Err(status)));
+    }
+    let card = StoredCard {
+        data: normalise_newlines(text(&names::ADDRESS_DATA)?),
+        etag: text(&names::GETETAG)?.to_owned(),
+    };
+    Some((href, Ok(card)))
 }
 
 #[cfg(test)]

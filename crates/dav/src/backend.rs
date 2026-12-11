@@ -532,16 +532,14 @@ impl<K: Kind> CollectionBackend for DavBackend<K> {
             let asked = resources.into_iter().filter(|resource| {
                 batch.contains(&resource.href) && is_member(collection, &resource.href)
             });
+            let mut fetched = Vec::with_capacity(batch.len());
             for resource in asked {
-                let Some(item) = remote_item(resource)? else {
-                    continue;
-                };
-                let item = match K::PROTOCOL {
-                    Protocol::CardDav => crate::carddav::as_stored(self, item).await?,
-                    Protocol::CalDav => Some(item),
-                };
-                items.extend(item);
+                fetched.extend(remote_item(resource)?);
             }
+            if K::PROTOCOL == Protocol::CardDav {
+                fetched = crate::carddav::as_stored(self, collection, fetched).await?;
+            }
+            items.append(&mut fetched);
         }
         Ok(items)
     }

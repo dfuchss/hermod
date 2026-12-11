@@ -43,6 +43,9 @@ struct DavState {
     /// Refuse an invalid sync token with a bare 403, without the `valid-sync-token` body.
     bare_token_refusal: bool,
     etag_on_put: bool,
+    /// The vCard version multigets hand out unless they ask for 4.0 (sabre/dav, Nextcloud:
+    /// 3.0); None: as stored.
+    vcard_version: Option<&'static str>,
     /// Bumped by every change; sync tokens name a revision.
     revision: u64,
     /// Tokens of earlier revisions are refused (invalidated).
@@ -154,6 +157,7 @@ impl FakeDavServer {
                 sync_collection: true,
                 bare_token_refusal: false,
                 etag_on_put: true,
+                vcard_version: None,
                 revision: 0,
                 oldest_valid: 0,
                 etags: 0,
@@ -317,6 +321,12 @@ impl FakeDavServer {
     /// Without it, PUT answers carry no `ETag` (as when a server changed the data).
     pub fn set_etag_on_put(&self, send: bool) {
         self.state().etag_on_put = send;
+    }
+
+    /// With it, multigets hand out vCards as 3.0 unless they ask for version 4.0, converting
+    /// (crudely) and setting sabre/dav's PRODID, as Nextcloud does.
+    pub fn set_converts_vcards(&self, converts: bool) {
+        self.state().vcard_version = converts.then_some("3.0");
     }
 
     /// Makes the collection read-only for the user (or writable again).
@@ -678,10 +688,17 @@ fn multiget(state: &DavState, book: &Collection, body: &str) -> Response<Full<By
                 } else {
                     "card:address-data"
                 };
+                let text = match state.vcard_version {
+                    Some(version) if book.calendar.is_none() => {
+                        let asked = body.contains("version=\"4.0\"");
+                        converted(&item.data, if asked { "4.0" } else { version })
+                    }
+                    _ => item.data.clone(),
+                };
                 let properties = format!(
                     "<d:getetag>{}</d:getetag><{data}>{}</{data}>",
                     escape(&item.etag),
-                    escape(&item.data)
+                    escape(&text)
                 );
                 responses.push_str(&found(&href, &properties));
             }
@@ -695,6 +712,30 @@ fn multiget(state: &DavState, book: &Collection, body: &str) -> Response<Full<By
         }
     }
     multistatus(&responses)
+}
+
+/// The vCard `data` as `version`; converted (crudely: the version and sabre/dav's PRODID) if
+/// it is stored as another.
+fn converted(data: &str, version: &str) -> String {
+    let stored = format!("VERSION:{version}");
+    if data.lines().any(|line| line.trim_end() == stored) {
+        return data.to_owned();
+    }
+    let mut text = String::new();
+    for line in data.split_inclusive('\n') {
+        if line.starts_with("PRODID:") || line.starts_with("KIND:") {
+            continue;
+        }
+        if line.starts_with("VERSION:") {
+            let _ = write!(
+                text,
+                "{stored}\r\nPRODID:-//Sabre//Sabre VObject 4.5.6//EN\r\n"
+            );
+        } else {
+            text.push_str(line);
+        }
+    }
+    text
 }
 
 fn put(state: &mut DavState, call: &Call) -> Response<Full<Bytes>> {
