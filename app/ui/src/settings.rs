@@ -680,41 +680,24 @@ fn SecuritySection() -> impl IntoView {
     }
 }
 
-/// Changes the security settings of `account` and saves them; if the backend refuses them
-/// (a malformed fingerprint, say), the saved ones are shown again.
-fn save_security(
-    ui: Ui,
-    account: RwSignal<String>,
-    security: RwSignal<Option<AccountSecurity>>,
-    change: impl FnOnce(&mut AccountSecurity),
-) {
-    let Some(mut changed) = security.get_untracked() else {
-        return;
-    };
-    change(&mut changed);
-    security.set(Some(changed.clone()));
-    let id = account.get_untracked();
-    leptos::task::spawn_local(async move {
-        #[derive(Serialize)]
-        struct Arguments<'a> {
-            account: &'a str,
-            security: AccountSecurity,
-        }
-        let arguments = Arguments {
-            account: &id,
-            security: changed,
-        };
-        if ui
-            .report(call::<()>("set_account_security", arguments).await)
-            .is_none()
-        {
-            let saved =
-                call::<AccountSecurity>("account_security", AccountArgument { account: &id }).await;
-            if let Ok(saved) = saved {
-                let _ = security.try_set(Some(saved));
-            }
-        }
-    });
+/// Saves the security settings `security` of `account`; false if the backend refused them.
+async fn send_security(ui: Ui, account: &str, security: AccountSecurity) -> bool {
+    #[derive(Serialize)]
+    struct Arguments<'a> {
+        account: &'a str,
+        security: AccountSecurity,
+    }
+    let arguments = Arguments { account, security };
+    ui.report(call::<()>("set_account_security", arguments).await)
+        .is_some()
+}
+
+/// The security saves of the section: one at a time, so an older one never lands after a
+/// newer one (each sends all the account's settings), and only the latest change waits.
+#[derive(Default)]
+struct SaveQueue {
+    busy: bool,
+    pending: Option<(String, AccountSecurity)>,
 }
 
 /// The account and its loaded security settings, for the controls of the Security section.
@@ -723,11 +706,61 @@ struct SecurityState {
     ui: Ui,
     account: RwSignal<String>,
     security: RwSignal<Option<AccountSecurity>>,
+    queue: StoredValue<SaveQueue>,
 }
 
 impl SecurityState {
+    /// Changes the security settings of the chosen account and saves them; if the backend
+    /// refuses them (a malformed fingerprint, say), the saved ones are shown again.
     fn save(self, change: impl FnOnce(&mut AccountSecurity)) {
-        save_security(self.ui, self.account, self.security, change);
+        let Some(mut changed) = self.security.get_untracked() else {
+            return;
+        };
+        change(&mut changed);
+        self.security.set(Some(changed.clone()));
+        let request = (self.account.get_untracked(), changed);
+        let queued = self.queue.try_update_value(|queue| {
+            if queue.busy {
+                queue.pending = Some(request.clone());
+            }
+            std::mem::replace(&mut queue.busy, true)
+        });
+        if queued != Some(false) {
+            return;
+        }
+        leptos::task::spawn_local(async move {
+            let (mut id, mut security) = request;
+            loop {
+                let saved = send_security(self.ui, &id, security).await;
+                let next = self
+                    .queue
+                    .try_update_value(|queue| {
+                        let next = queue.pending.take();
+                        queue.busy = next.is_some();
+                        next
+                    })
+                    .flatten();
+                if let Some(request) = next {
+                    (id, security) = request;
+                    continue;
+                }
+                if !saved {
+                    self.show_saved(&id).await;
+                }
+                break;
+            }
+        });
+    }
+
+    /// Shows the saved settings of `id` again, if it is still the chosen account.
+    async fn show_saved(self, id: &str) {
+        let saved =
+            call::<AccountSecurity>("account_security", AccountArgument { account: id }).await;
+        if let Ok(saved) = saved
+            && self.account.try_get_untracked().as_deref() == Some(id)
+        {
+            let _ = self.security.try_set(Some(saved));
+        }
     }
 
     /// Whether the loaded settings say so.
@@ -775,6 +808,7 @@ fn SecurityControls(
         ui: expect_context::<Ui>(),
         account,
         security,
+        queue: StoredValue::new(SaveQueue::default()),
     };
     let scheme = move |scheme: ProtectionScheme| {
         view! {
