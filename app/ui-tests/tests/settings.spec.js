@@ -188,7 +188,8 @@ test('settings: an account\'s keys and authserv-id are saved, a bad fingerprint 
   // Both saved before the next change (each save sends all the account's settings).
   const answered = () => app.bridge.callsOf('set_account_security').filter((call) => 'ok' in call || 'error' in call);
   await expect.poll(() => answered().length).toBe(2);
-  const key = settings.getByRole('textbox', { name: 'Own OpenPGP key' });
+  await settings.getByText('Advanced: key by fingerprint').click();
+  const key = settings.getByRole('textbox', { name: 'Key fingerprint' });
   await key.fill('not a key');
   await key.press('Enter');
   await expect(page.getByText(/fingerprint of 40 or 64 hex digits/)).toBeVisible();
@@ -200,6 +201,40 @@ test('settings: an account\'s keys and authserv-id are saved, a bad fingerprint 
   expect(text).toContain('encrypt_by_default = true');
   expect(text).not.toContain('signing_key');
   expect(existsSync(file) && statSync(file).mode & 0o777).toBe(0o600);
+});
+
+test('settings: the own OpenPGP key is picked from the keyring and set up again', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await page.keyboard.press('Meta+,');
+  const settings = page.getByRole('region', { name: 'Settings' });
+  await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Security' }).click();
+  const picker = settings.getByRole('combobox', { name: 'Own OpenPGP key' });
+  await expect(picker).toHaveValue('');
+  const robin = picker.locator('option', { hasText: 'Robin Vale <robin@larkspur.example>' });
+  await expect(robin).toHaveCount(1);
+  const fingerprint = await robin.getAttribute('value');
+  expect(fingerprint).toMatch(/^[0-9A-F]{40,64}$/);
+  await picker.selectOption(fingerprint);
+  await expect.poll(() => app.bridge.callsOf('set_account_security').at(-1)?.args.security.signing_key)
+    .toBe(fingerprint);
+  await expect(settings.getByRole('button', { name: 'Back up secret key…' })).toBeEnabled();
+  await shoot(page, 'settings-own-key');
+
+  // The setup confirms the one key there is.
+  await settings.getByRole('button', { name: 'Set up OpenPGP key…' }).click();
+  const setup = dialog(page);
+  await expect(setup.getByText('Hermod uses this key of your GnuPG keyring:')).toBeVisible();
+  await expect(setup.getByRole('radio')).toBeChecked();
+  await setup.getByRole('button', { name: 'Use this key' }).click();
+  await expect(setup.getByRole('checkbox', { name: 'Sign new mail by default' })).toBeVisible();
+  await setup.getByRole('button', { name: 'Use this key' }).click();
+  await expect(setup).toBeHidden();
+  const used = app.bridge.callsOf('use_own_key');
+  expect(used).toHaveLength(1);
+  expect(used[0].error).toBeUndefined();
+  expect(used[0].args.choice.fingerprint).toBe(fingerprint);
+  await expect(picker).toHaveValue(fingerprint);
 });
 
 test('remote images: load once, always for the sender, then in the settings list', async ({ app }) => {

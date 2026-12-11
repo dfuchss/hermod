@@ -42,6 +42,13 @@ test('welcome, add an account, see it in the sidebar', async ({ app }) => {
   await shoot(page, 'accounts-add-filled');
   await form.getByRole('button', { name: 'Add account' }).click();
 
+  // No key in the keyring for the new address: the dialog offers to make one.
+  await expect(form.getByRole('heading', { name: 'Your OpenPGP key' })).toBeVisible();
+  await expect(form.getByRole('button', { name: /Create a key/ })).toBeVisible();
+  await expect(form.getByRole('button', { name: /Import a key file/ })).toBeVisible();
+  await shoot(page, 'accounts-key-offer');
+  await form.getByRole('button', { name: 'Skip' }).click();
+
   await expect(form).toBeHidden();
   await expect(sidebar(page).getByRole('button', { name: /Studio$/ })).toBeVisible();
   await expect(sidebar(page).getByRole('button', { name: /^Inbox/ })).toBeVisible();
@@ -49,4 +56,41 @@ test('welcome, add an account, see it in the sidebar', async ({ app }) => {
   expect(added).toHaveLength(1);
   expect(added[0].error).toBeUndefined();
   await shoot(page, 'accounts-added');
+});
+
+test('add an account without a key, create one and choose how its mail starts', async ({ app }) => {
+  const page = app.main;
+  await page.getByRole('button', { name: /Add (an )?account/ }).first().click();
+  const form = dialog(page);
+  await fillAccountForm(form, {
+    name: 'Atelier', host: 'imap.atelier.example', email: 'robin@atelier.example',
+    smtp: 'smtp.atelier.example',
+  });
+  await form.getByRole('button', { name: 'Add account' }).click();
+  await form.getByRole('button', { name: /Create a key/ }).click();
+
+  // The user ID and the expiry (two years unless changed); GnuPG asks for the passphrase.
+  await expect(form.getByLabel('Name', { exact: true })).toHaveValue('Robin Vale');
+  await expect(form.getByRole('combobox', { name: 'Address' })).toHaveValue('robin@atelier.example');
+  await expect(form.getByRole('combobox', { name: 'Expires after' })).toHaveValue('1');
+  await expect(form.getByText("Hermod never sees it")).toBeVisible();
+  await shoot(page, 'accounts-key-create');
+  await form.getByRole('button', { name: 'Create key' }).click();
+
+  // Signing is offered, encryption stays off unless chosen.
+  await expect(form.getByText('Robin Vale <robin@atelier.example>')).toBeVisible();
+  await expect(form.getByRole('checkbox', { name: 'Sign new mail by default' })).toBeChecked();
+  await expect(form.getByRole('checkbox', { name: /Encrypt new mail by default/ })).not.toBeChecked();
+  await shoot(page, 'accounts-key-created');
+  await form.getByRole('button', { name: 'Use this key' }).click();
+  await expect(form).toBeHidden();
+
+  const created = app.bridge.callsOf('create_own_key');
+  expect(created).toHaveLength(1);
+  expect(created[0].error).toBeUndefined();
+  expect(created[0].args.key).toMatchObject({ email: 'robin@atelier.example', expires_in_days: 730 });
+  const used = app.bridge.callsOf('use_own_key');
+  expect(used).toHaveLength(1);
+  expect(used[0].error).toBeUndefined();
+  expect(used[0].args.choice).toMatchObject({ sign_by_default: true, encrypt_by_default: false });
 });
