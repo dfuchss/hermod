@@ -113,13 +113,13 @@ fn text_only_note(scheme: Option<ProtectionScheme>) -> &'static str {
     match scheme {
         Some(ProtectionScheme::Smime) => {
             "Shown as plain text, as usual for S/MIME: its common encryption cannot detect \
-             changes on the way, so Hermod leaves out formatting and images, which could leak \
-             the content (EFAIL). This does not mean the message was changed."
+             changes on the way, so Hermod leaves out formatting, images and attachments, which \
+             could leak the content (EFAIL). This does not mean the message was changed."
         }
         _ => {
             "Shown as plain text: this encryption cannot detect changes on the way, so Hermod \
-             leaves out formatting and images, which could leak the content (EFAIL). This does \
-             not mean the message was changed."
+             leaves out formatting, images and attachments, which could leak the content \
+             (EFAIL). This does not mean the message was changed."
         }
     }
 }
@@ -348,6 +348,7 @@ mod tests {
         assert!(smime.contains("as usual for S/MIME"), "{smime}");
         for note in [smime, text_only_note(Some(ProtectionScheme::OpenPgp))] {
             assert!(note.starts_with("Shown as plain text"), "{note}");
+            assert!(note.contains("attachments"), "{note}");
             assert!(
                 note.contains("does not mean the message was changed"),
                 "{note}"
