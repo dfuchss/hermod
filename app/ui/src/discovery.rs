@@ -267,7 +267,7 @@ impl Search {
                 address: &address,
             };
             let result = call::<Discovery>("discover_settings", arguments).await;
-            if self.running.get_untracked() != Some(request) {
+            if !self.answers(request) {
                 return;
             }
             self.running.set(None);
@@ -278,10 +278,17 @@ impl Search {
         });
     }
 
+    /// Whether an answer to `request` is still wanted: it was not stopped or replaced, and the
+    /// step is still shown (Escape, closing the dialog or typing the settings in drop it, and
+    /// its signals with it).
+    fn answers(self, request: u64) -> bool {
+        self.running.try_get_untracked().flatten() == Some(request)
+    }
+
     /// Stops the running search, if any.
     fn stop(self) {
-        if let Some(request) = self.running.get_untracked() {
-            self.running.set(None);
+        if let Some(request) = self.running.try_get_untracked().flatten() {
+            let _ = self.running.try_set(None);
             leptos::task::spawn_local(async move {
                 let _ = call::<()>("cancel_discovery", RequestArgument { request }).await;
             });
@@ -679,6 +686,22 @@ mod tests {
             hosts_to_confirm(&found, &domain, &form(&["imap.example.org", ""])),
             ["dav.elsewhere.example"]
         );
+    }
+
+    #[test]
+    fn an_answer_after_the_step_closed_is_dropped() {
+        let owner = Owner::new();
+        let search = owner.with(|| Search {
+            running: RwSignal::new(Some(7)),
+            steps: RwSignal::new(Vec::new()),
+            error: RwSignal::new(None),
+        });
+        assert!(search.answers(7));
+        assert!(!search.answers(6));
+        // Escape: the step and its signals are gone when the backend answers.
+        owner.cleanup();
+        assert!(!search.answers(7));
+        search.stop();
     }
 
     #[test]

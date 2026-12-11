@@ -259,9 +259,12 @@ fn AccountForm(
                         ui.adding_account().set(false);
                     }
                 }
-                Err(message) => error.set(Some(message)),
+                // The dialog may have been closed meanwhile, its form's signals with it.
+                Err(message) => {
+                    let _ = error.try_set(Some(message));
+                }
             }
-            busy.set(false);
+            let _ = busy.try_set(false);
         });
     };
     view! {
