@@ -1,0 +1,359 @@
+//! Invitations (iMIP) end to end through real servers: an organizer's REQUEST arrives over IMAP
+//! (Dovecot), the answer is PUT into the calendar on Nextcloud or Radicale and the REPLY goes
+//! out through SMTP (Postfix) into the organizer's INBOX; then one occurrence of a recurring
+//! series is declined from the calendar, its REPLY naming that occurrence.
+//!
+//! `scripts/integration.sh imip` (it removes the containers afterwards)
+#![cfg(feature = "it")]
+
+use hermod_engine::{
+    AccountId, AgendaQuery, CalendarId, DavAccountConfig, Engine, EngineSettings, Error, EventId,
+    InvitationMethod, InvitationResponse, MessageId, OccurrenceRef, Participation, PasswordSource,
+    TlsConnector,
+};
+use hermod_testkit::accounts::{account_id, eventually, imap_account, message};
+use hermod_testkit::dav::{self, DavServer, USER};
+use hermod_testkit::mail::{self, MailServer, PASSWORD};
+use std::sync::Arc;
+use std::time::Duration;
+use tempfile::TempDir;
+
+fn cloud() -> AccountId {
+    AccountId::new("cloud").expect("account id")
+}
+
+/// The mail password for the mail account, the DAV one for the DAV account.
+struct ByAccount {
+    dav: String,
+}
+
+impl PasswordSource for ByAccount {
+    fn password(&self, account: &AccountId) -> Result<String, Error> {
+        Ok(if *account == cloud() {
+            self.dav.clone()
+        } else {
+            PASSWORD.to_owned()
+        })
+    }
+
+    fn rejected(&self, account: &AccountId, _password: &str) {
+        panic!("the password of {account} was refused");
+    }
+}
+
+/// Next year.
+fn year() -> i16 {
+    jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .year()
+        + 1
+}
+
+/// The users: `me` is invited by `organizer` (both test users of the mail server).
+#[derive(Clone, Copy)]
+struct People {
+    me: &'static str,
+    organizer: &'static str,
+}
+
+/// An invitation by the organizer to me and Bob (`rule`: an RRULE line or nothing).
+fn request(people: People, uid: &str, summary: &str, rule: &str) -> String {
+    let year = year();
+    let organizer = mail::address(people.organizer);
+    let me = mail::address(people.me);
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Org//EN\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n\
+         UID:{uid}\r\nSEQUENCE:0\r\nDTSTAMP:20260101T000000Z\r\n\
+         DTSTART:{year}0510T100000Z\r\nDTEND:{year}0510T110000Z\r\n{rule}SUMMARY:{summary}\r\n\
+         ORGANIZER;CN=Organizer:mailto:{organizer}\r\n\
+         ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:{me}\r\n\
+         ATTENDEE;CN=Bob;PARTSTAT=NEEDS-ACTION:mailto:bob@example.org\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+}
+
+/// The mail carrying `calendar` (text and `text/calendar; method=REQUEST`).
+fn imip_mail(people: People, subject: &str, calendar: &str) -> String {
+    let id: String = subject
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    format!(
+        "From: Organizer <{}>\r\nTo: {}\r\nSubject: {subject}\r\n\
+         Date: Thu, 10 Dec 2026 10:00:00 +0000\r\nMessage-ID: <{id}@example.test>\r\n\
+         MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"b\"\r\n\r\n\
+         --b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{subject}\r\n\
+         --b\r\nContent-Type: text/calendar; method=REQUEST; charset=utf-8\r\n\r\n\
+         {calendar}--b--\r\n",
+        mail::address(people.organizer),
+        mail::address(people.me),
+    )
+}
+
+struct Setup<'a> {
+    mail: &'static MailServer,
+    dav: &'a DavServer,
+    people: People,
+    _data: TempDir,
+    engine: Engine<TlsConnector>,
+}
+
+impl<'a> Setup<'a> {
+    fn new(mail: &'static MailServer, dav: &'a DavServer, people: People) -> Self {
+        let data = TempDir::new().expect("temp dir");
+        let passwords = Arc::new(ByAccount {
+            dav: dav.password.clone(),
+        });
+        let account = DavAccountConfig {
+            id: cloud(),
+            url: dav.url(),
+            username: USER.to_owned(),
+            contacts: false,
+            calendars: true,
+            insecure_plain_loopback: true,
+        };
+        let engine = Engine::open(
+            data.path(),
+            vec![imap_account(mail, people.me)],
+            TlsConnector::new(passwords),
+            EngineSettings::default(),
+        )
+        .expect("open engine")
+        .with_dav_accounts(vec![account])
+        .expect("DAV account");
+        Self {
+            mail,
+            dav,
+            people,
+            _data: data,
+            engine,
+        }
+    }
+
+    async fn sync(&self) {
+        self.engine.sync(&account_id()).await.expect("mail sync");
+        self.engine.sync_dav(&cloud()).await.expect("DAV sync");
+    }
+
+    /// Delivers the invitation to me and syncs; returns the stored message.
+    async fn receive(&self, subject: &str, calendar: &str) -> MessageId {
+        let raw = imip_mail(self.people, subject, calendar);
+        self.mail.deliver(self.people.me, "INBOX", &raw).await;
+        self.sync().await;
+        MessageId(message(&self.engine, "INBOX", subject).await.id)
+    }
+
+    async fn calendar(&self) -> CalendarId {
+        let calendars = self.engine.calendars().await.expect("calendars");
+        let found = calendars
+            .iter()
+            .find(|calendar| calendar.name == "Personal");
+        CalendarId(
+            found
+                .unwrap_or_else(|| panic!("Personal in {calendars:?}"))
+                .id,
+        )
+    }
+
+    /// The raw REPLY with `subject` once it is in the organizer's INBOX.
+    async fn reply(&self, subject: &str) -> String {
+        let organizer = self.people.organizer;
+        eventually(
+            &format!("{subject:?} in {organizer}'s INBOX"),
+            Duration::from_secs(30),
+            || async {
+                self.mail
+                    .doveadm(
+                        organizer,
+                        &["search"],
+                        &["mailbox", "INBOX", "subject", subject],
+                    )
+                    .await
+                    .lines()
+                    .count()
+                    == 1
+            },
+        )
+        .await;
+        let arguments = ["text", "mailbox", "INBOX", "subject", subject];
+        self.mail.doveadm(organizer, &["fetch"], &arguments).await
+    }
+
+    /// What the server stores for the event with `uid` (its path ends in the stored id).
+    async fn stored(&self, event: EventId) -> String {
+        let id = self.engine.event(event).await.expect("stored").remote_id;
+        let path = match id.strip_prefix("http://") {
+            Some(rest) => rest[rest.find('/').unwrap_or(0)..].to_owned(),
+            None => id,
+        };
+        self.dav.get(&path).await
+    }
+
+    /// The occurrences of next May (UTC).
+    async fn may(&self) -> Vec<hermod_engine::AgendaItem> {
+        let start = jiff::tz::TimeZone::UTC
+            .to_timestamp(jiff::civil::date(year(), 5, 1).at(0, 0, 0, 0))
+            .expect("1 May")
+            .as_second();
+        let end = start + 40 * 86_400;
+        let query = AgendaQuery {
+            start,
+            end,
+            local_start: start,
+            local_end: end,
+        };
+        self.engine.agenda(query).await.expect("agenda")
+    }
+}
+
+/// Every one of `expected` is in `text`.
+fn assert_has(text: &str, expected: &[&str]) {
+    let missing: Vec<&&str> = expected
+        .iter()
+        .filter(|item| !text.contains(**item))
+        .collect();
+    assert!(missing.is_empty(), "{missing:?} missing:\n{text}");
+}
+
+/// Accepting the REQUEST: the copy with my answer on the calendar server, the REPLY in the
+/// organizer's INBOX.
+async fn accepts_an_invitation(setup: &Setup<'_>) {
+    let message = setup
+        .receive(
+            "Invitation: Kickoff",
+            &request(setup.people, "kickoff-1", "Kickoff", ""),
+        )
+        .await;
+    let invitation = setup.engine.invitation(message, 0).await.expect("read");
+    let invitation = invitation.expect("an invitation");
+    assert_eq!(invitation.method, InvitationMethod::Request);
+    assert!(!invitation.sender_mismatch);
+    assert_eq!(
+        invitation.my_participation,
+        Some(Participation::NeedsAction)
+    );
+    setup
+        .engine
+        .respond_to_invitation(
+            message,
+            InvitationResponse::Accept,
+            Some(setup.calendar().await),
+        )
+        .await
+        .expect("accept");
+    setup.sync().await;
+    let event = EventId(setup.may().await[0].event);
+    let copy = setup.stored(event).await;
+    let me = mail::address(setup.people.me);
+    assert_has(
+        &copy,
+        &[
+            "UID:kickoff-1",
+            "PARTSTAT=ACCEPTED",
+            "SCHEDULE-AGENT=CLIENT",
+            &me,
+        ],
+    );
+    assert!(!copy.contains("METHOD:"), "{copy}");
+
+    let reply = setup.reply("Accepted: Kickoff").await;
+    assert_has(
+        &reply,
+        &["METHOD:REPLY", "UID:kickoff-1", "PARTSTAT=ACCEPTED", &me],
+    );
+    assert!(
+        !reply.contains("bob@example.org"),
+        "only my attendee: {reply}"
+    );
+    shows_my_answer(setup, message).await;
+}
+
+/// The invitation shows the stored copy with my answer.
+async fn shows_my_answer(setup: &Setup<'_>, message: MessageId) {
+    let again = setup.engine.invitation(message, 0).await.expect("read");
+    let stored = again
+        .and_then(|invitation| invitation.stored)
+        .expect("stored");
+    assert_eq!(stored.participation, Some(Participation::Accepted));
+}
+
+/// A weekly series accepted, then its second occurrence declined from the calendar: the copy
+/// gets an override, the REPLY names the occurrence.
+async fn declines_one_occurrence(setup: &Setup<'_>) {
+    let rule = "RRULE:FREQ=WEEKLY;COUNT=4\r\n";
+    let message = setup
+        .receive(
+            "Invitation: Standup",
+            &request(setup.people, "standup-1", "Standup", rule),
+        )
+        .await;
+    setup
+        .engine
+        .respond_to_invitation(
+            message,
+            InvitationResponse::Accept,
+            Some(setup.calendar().await),
+        )
+        .await
+        .expect("accept the series");
+    setup.sync().await;
+    setup.reply("Accepted: Standup").await;
+    let items = setup.may().await;
+    let standups: Vec<_> = items
+        .iter()
+        .filter(|item| item.summary.as_deref() == Some("Standup"))
+        .collect();
+    assert_eq!(standups.len(), 4, "{items:?}");
+    let event = EventId(standups[1].event);
+    let second = OccurrenceRef {
+        start: standups[1].start,
+        floating: standups[1].floating,
+    };
+    setup
+        .engine
+        .respond_to_event(event, Some(second), InvitationResponse::Decline)
+        .await
+        .expect("decline one");
+    setup.sync().await;
+    let copy = setup.stored(event).await;
+    let recurrence = format!("RECURRENCE-ID:{}0517T100000Z", year());
+    assert_has(
+        &copy,
+        &[
+            "RRULE:FREQ=WEEKLY",
+            &recurrence,
+            "PARTSTAT=DECLINED",
+            "PARTSTAT=ACCEPTED",
+        ],
+    );
+    let reply = setup.reply("Declined: Standup").await;
+    assert_has(&reply, &["METHOD:REPLY", &recurrence, "PARTSTAT=DECLINED"]);
+    assert!(!reply.contains("RRULE"), "{reply}");
+}
+
+async fn answers_invitations(dav: &DavServer, people: People) {
+    let setup = Setup::new(mail::shared().await, dav, people);
+    accepts_an_invitation(&setup).await;
+    declines_one_occurrence(&setup).await;
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn invitations_are_answered_through_nextcloud_and_postfix() {
+    let people = People {
+        me: "nina",
+        organizer: "oscar",
+    };
+    answers_invitations(&*dav::nextcloud().await, people).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn invitations_are_answered_through_radicale_and_postfix() {
+    let people = People {
+        me: "pat",
+        organizer: "quinn",
+    };
+    answers_invitations(&*dav::radicale().await, people).await;
+}
