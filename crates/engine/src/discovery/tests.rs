@@ -356,7 +356,11 @@ async fn srv_targets_outside_the_domain_are_flagged_even_with_a_matching_mx() {
     // A forged answer: SRV and MX both point at the attacker.
     let dns = server
         .dns()
-        .srv("_imaps._tcp.example.com", [0, 0, 993], "imap.attacker.example.")
+        .srv(
+            "_imaps._tcp.example.com",
+            [0, 0, 993],
+            "imap.attacker.example.",
+        )
         .srv(
             "_submissions._tcp.example.com",
             [0, 0, 465],
