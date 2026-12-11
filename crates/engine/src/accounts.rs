@@ -33,6 +33,7 @@ impl<C: Connector> Engine<C> {
         Ok(Self::open(data_dir, config.accounts, connector, settings)?
             .with_dav_accounts(config.dav)?
             .with_identities(config.identities)
+            .with_signatures(config.signatures)
             .keeping_config_file(config_file.to_owned(), preferences))
     }
 
@@ -73,6 +74,7 @@ impl<C: Connector> Engine<C> {
             appearance: preferences.appearance,
             compose: preferences.compose,
             discovery: preferences.discovery,
+            signatures: user.signatures,
             identities,
         }
     }

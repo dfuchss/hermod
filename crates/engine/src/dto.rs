@@ -26,6 +26,8 @@ pub(crate) fn account_summary(account: &AccountConfig) -> AccountSummary {
         pop3: account.pop3().is_some(),
         insecure_local_test: account.insecure_local_test(),
         identities: Vec::new(),
+        signatures: Vec::new(),
+        signature_position: hermod_protocol::SignaturePosition::default(),
     }
 }
 

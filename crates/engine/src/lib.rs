@@ -64,6 +64,7 @@ mod search;
 pub mod secrets;
 mod security;
 mod settings;
+mod signatures;
 mod store_handle;
 mod sync;
 mod too_large;
@@ -100,5 +101,5 @@ pub use hermod_protocol::{
 };
 pub use hermod_store::{StoredContact, StoredEvent};
 pub use operations::OutgoingMail;
-pub use settings::{Appearance, ComposeSettings, IdentityConfig, Reading, with_signature};
+pub use settings::{Appearance, ComposeSettings, IdentityConfig, Reading};
 pub use triage::DeletePlan;

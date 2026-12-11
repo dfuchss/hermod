@@ -12,6 +12,7 @@ mod mail;
 mod reader;
 mod search;
 mod settings;
+mod signature;
 
 pub use authentication::{
     DkimOutcome, DkimSignatureResult, DmarcOutcome, DmarcPolicy, DmarcSummary, DomainCheck,
@@ -57,6 +58,9 @@ pub use search::{
 pub use settings::{
     AccountSecurity, AutocryptChoice, Density, GeneralSettings, Identity, PinnedKey,
     RevocationChoice, SchemeDefaults, SignaturePosition,
+};
+pub use signature::{
+    Signature, literal_markdown, plain_text_markdown, signature_block, swap_signature,
 };
 
 /// Names of the events the backend sends to the UI.

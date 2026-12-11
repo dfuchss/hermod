@@ -1444,10 +1444,20 @@ async fn an_identity_signature_is_inside_the_encrypted_part() {
         return;
     };
     setup.home.generate(&format!("Bob <{BOB}>"));
+    let signatures = setup
+        .engine
+        .set_signatures(vec![hermod_protocol::Signature {
+            id: String::new(),
+            name: "Alice".to_owned(),
+            text: "SIGNATURE-MARKER Alice".to_owned(),
+        }])
+        .await
+        .expect("signatures");
     let identity = hermod_protocol::Identity {
         name: Some("Alice".to_owned()),
         email: ME.to_owned(),
-        signature: Some("SIGNATURE-MARKER Alice".to_owned()),
+        new_mail_signature: None,
+        reply_signature: Some(signatures[0].id.clone()),
         default: true,
     };
     setup

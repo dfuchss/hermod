@@ -97,6 +97,7 @@ impl AppState {
         let mut engine = Engine::open(&paths.data_dir, config.accounts, connector, settings)?
             .with_dav_accounts(config.dav)?
             .with_identities(config.identities)
+            .with_signatures(config.signatures)
             .keeping_config_file(paths.config_file, preferences);
         if let Some(backend) = crypto.openpgp {
             engine = engine.with_crypto(backend);

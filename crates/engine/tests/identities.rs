@@ -1,5 +1,6 @@
 //! Sender identities against the fake server: a reply comes from the address the mail was
-//! sent to, with that identity's signature where the settings put it, and is sent from it.
+//! sent to, with that identity's reply signature where the settings put it, and is sent from
+//! it. Named signatures are saved, chosen per identity and moved out of old inline ones.
 
 use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakeConnector, FakeServer};
 use hermod_engine::{
@@ -8,7 +9,7 @@ use hermod_engine::{
 };
 use hermod_imap::SpecialUse;
 use hermod_mime::ReplyKind;
-use hermod_protocol::{GeneralSettings, SignaturePosition};
+use hermod_protocol::{GeneralSettings, Signature, SignaturePosition};
 use tempfile::TempDir;
 
 fn account_id() -> AccountId {
@@ -40,14 +41,32 @@ fn account() -> AccountConfig {
     }
 }
 
+/// An identity using the signature `signature` (an id) for new mail and answers.
 fn identity(email: &str, name: &str, signature: &str, default: bool) -> IdentityConfig {
     IdentityConfig {
         account: account_id(),
         name: Some(name.to_owned()),
         email: email.to_owned(),
-        signature: Some(signature.to_owned()),
+        signature: None,
+        new_mail_signature: Some(signature.to_owned()),
+        reply_signature: Some(signature.to_owned()),
         default,
     }
+}
+
+fn signature(id: &str, name: &str, text: &str) -> Signature {
+    Signature {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        text: text.to_owned(),
+    }
+}
+
+fn signatures() -> Vec<Signature> {
+    vec![
+        signature("me", "Personal", "Me, personally"),
+        signature("sales", "Sales", "The sales team"),
+    ]
 }
 
 struct Setup {
@@ -74,9 +93,10 @@ impl Setup {
         )
         .expect("open engine")
         .with_identities(vec![
-            identity("me@example.org", "Me", "Me, personally", true),
-            identity("sales@example.org", "Sales team", "The sales team", false),
-        ]);
+            identity("me@example.org", "Me", "me", true),
+            identity("sales@example.org", "Sales team", "sales", false),
+        ])
+        .with_signatures(signatures());
         engine.sync(&account_id()).await.expect("first sync");
         Self {
             _directory: directory,
@@ -186,7 +206,7 @@ async fn a_removed_account_takes_its_identities_along() {
         .map(|identity| identity.email.as_str())
         .collect();
     assert_eq!(emails, ["me@example.org"]);
-    assert_eq!(identities[0].signature, None);
+    assert_eq!(identities[0].reply_signature, None);
     setup.engine.shutdown().await;
 }
 
@@ -252,7 +272,7 @@ async fn saving_the_identities_keeps_a_hand_edited_one_that_is_not_used() {
         false,
     )]);
     let mut usable = engine.identities(&account_id()).expect("identities");
-    usable[0].signature = Some("Me".to_owned());
+    usable[0].name = Some("Me".to_owned());
     engine
         .set_identities(&account_id(), usable)
         .await
@@ -319,4 +339,113 @@ async fn saving_and_resuming_a_draft_does_not_add_the_signature_again() {
     assert_eq!(second.draft.body_markdown.matches("Sales team").count(), 1);
     assert_eq!(second.draft.from.expect("from").email, "sales@example.org");
     setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_plain_text_signature_is_not_read_as_markdown() {
+    let setup = Setup::new().await;
+    let saved = setup
+        .engine
+        .set_signatures(vec![
+            signature("sales", "Sales", "*Sales* team\n# 1 in [town]\n"),
+            signature("", "Short", "S."),
+        ])
+        .await
+        .expect("saved");
+    assert_eq!(saved[1].id, "s1", "a new signature gets an id");
+    assert_eq!(saved[0].text, "*Sales* team\n# 1 in [town]");
+    // The removed one is no identity's any more.
+    let identities = setup.engine.identities(&account_id()).expect("identities");
+    assert_eq!(identities[0].new_mail_signature, None);
+    assert_eq!(identities[1].reply_signature.as_deref(), Some("sales"));
+    let reply = setup
+        .engine
+        .reply_draft(setup.offer().await, ReplyKind::Reply)
+        .await
+        .expect("reply");
+    assert!(
+        reply
+            .body_markdown
+            .ends_with("\n-- \n\\*Sales\\* team  \n\\# 1 in \\[town]\n"),
+        "{}",
+        reply.body_markdown
+    );
+    // An identity cannot name a signature that does not exist.
+    let mut changed = identities;
+    changed[0].reply_signature = Some("me".to_owned());
+    assert!(
+        setup
+            .engine
+            .set_identities(&account_id(), changed)
+            .await
+            .is_err()
+    );
+    // Neither a signature without a name.
+    assert!(
+        setup
+            .engine
+            .set_signatures(vec![signature("", " ", "x")])
+            .await
+            .is_err()
+    );
+    assert_eq!(setup.engine.signatures(), saved);
+    setup.engine.shutdown().await;
+}
+
+/// An accounts file from before signatures had names: the identity's inline signature is a
+/// named one once the engine opens it, answers carry it, and the file says so.
+#[tokio::test]
+async fn an_inline_signature_of_an_old_file_keeps_working() {
+    let directory = TempDir::new().expect("temp dir");
+    let file = directory.path().join("accounts.toml");
+    let mut old = identity("sales@example.org", "Sales team", "x", false);
+    old.new_mail_signature = None;
+    old.reply_signature = None;
+    let config = hermod_engine::Config {
+        accounts: vec![account()],
+        identities: vec![old],
+        ..hermod_engine::Config::default()
+    };
+    config.save(&file).expect("saved");
+    let text = std::fs::read_to_string(&file).expect("read");
+    let text = text.replace(
+        "email = \"sales@example.org\"",
+        "email = \"sales@example.org\"\nsignature = \"The sales team\"",
+    );
+    std::fs::write(&file, text).expect("written");
+
+    let server = FakeServer::new(CONDSTORE_MOVE_UIDPLUS);
+    server.deliver(
+        "INBOX",
+        b"From: Bob <bob@example.org>\r\nTo: sales@example.org\r\n\
+          Subject: Offer\r\nMessage-ID: <offer@example.org>\r\n\r\nYour price?\r\n",
+    );
+    let engine = Engine::from_config_file(
+        &directory.path().join("data"),
+        &file,
+        FakeConnector(server),
+        EngineSettings::default(),
+    )
+    .expect("open engine");
+    assert_eq!(
+        engine.signatures(),
+        [signature("s1", "sales@example.org", "The sales team")]
+    );
+    let identity = &engine.identities(&account_id()).expect("identities")[0];
+    assert_eq!(identity.new_mail_signature.as_deref(), Some("s1"));
+    assert_eq!(identity.reply_signature.as_deref(), Some("s1"));
+    engine.sync(&account_id()).await.expect("sync");
+    let listed = engine
+        .messages_named(&account_id(), "INBOX", 0, 10)
+        .await
+        .expect("messages");
+    let reply = engine
+        .reply_draft(MessageId(listed[0].id), ReplyKind::Reply)
+        .await
+        .expect("reply");
+    assert!(reply.body_markdown.ends_with("\n-- \nThe sales team\n"));
+    let saved = std::fs::read_to_string(&file).expect("read");
+    assert!(saved.contains("[[signature]]") && saved.contains("reply_signature = \"s1\""));
+    assert!(!saved.contains("\nsignature = "), "{saved}");
+    engine.shutdown().await;
 }

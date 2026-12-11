@@ -1,7 +1,7 @@
 //! The settings the app changes: the preferences (`[reading]`, `[appearance]`, `[compose]`,
 //! `[undo]`, `[notifications]` and the default HTML choice), the sender identities of each
-//! account (`[[identity]]`, with their signatures) and an account's security settings. All are
-//! saved to the accounts file at once.
+//! account (`[[identity]]`, with the signatures they use) and an account's security settings.
+//! All are saved to the accounts file at once.
 
 use crate::config::{AccountConfig, AutocryptMode, Preferences, Undo};
 use crate::connector::Connector;
@@ -11,7 +11,7 @@ use hermod_core::AccountId;
 use hermod_mime::{Draft, Mailbox};
 use hermod_protocol::{
     AccountSecurity, AutocryptChoice, Density, GeneralSettings, Identity, PinnedKey,
-    ProtectionScheme, RevocationChoice, SchemeDefaults, SignaturePosition,
+    ProtectionScheme, RevocationChoice, SchemeDefaults, Signature, SignaturePosition,
 };
 use hermod_store::HtmlScope;
 use serde::{Deserialize, Serialize};
@@ -48,9 +48,16 @@ pub struct IdentityConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub email: String,
-    /// Markdown.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The signature written inline before signatures had names; read only, and moved into
+    /// a `[[signature]]` on load ([`crate::Config::load`]).
+    #[serde(default, skip_serializing)]
     pub signature: Option<String>,
+    /// The id of the `[[signature]]` of new mail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_mail_signature: Option<String>,
+    /// The id of the `[[signature]]` of replies and forwards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_signature: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub default: bool,
 }
@@ -60,6 +67,8 @@ pub struct IdentityConfig {
 pub(crate) struct UserSettings {
     pub preferences: Preferences,
     pub identities: Vec<IdentityConfig>,
+    /// The named signatures (`[[signature]]`).
+    pub signatures: Vec<Signature>,
     /// How long changes wait (for [`Engine::hold_until`]); from the engine settings until
     /// the preferences change it.
     pub undo_window: Duration,
@@ -75,6 +84,7 @@ impl UserSettings {
                 ..Preferences::default()
             },
             identities: Vec::new(),
+            signatures: Vec::new(),
             undo_window,
         }
     }
@@ -98,7 +108,7 @@ impl<C: Connector> Engine<C> {
             .retain(|identity| &identity.account != account);
     }
 
-    fn user_settings(&self) -> std::sync::RwLockWriteGuard<'_, UserSettings> {
+    pub(crate) fn user_settings(&self) -> std::sync::RwLockWriteGuard<'_, UserSettings> {
         self.user.write().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -161,7 +171,7 @@ impl<C: Connector> Engine<C> {
     }
 
     /// Saves the accounts file; if that fails, the settings are `old` again.
-    async fn save_or_restore(&self, old: UserSettings) -> Result<(), Error> {
+    pub(crate) async fn save_or_restore(&self, old: UserSettings) -> Result<(), Error> {
         let saved = self.save_config().await;
         if saved.is_err() {
             *self.user_settings() = old;
@@ -173,23 +183,26 @@ impl<C: Connector> Engine<C> {
     /// is the default (the first unless one says so).
     pub fn identities(&self, account: &AccountId) -> Result<Vec<Identity>, Error> {
         let config = self.account(account)?;
+        let user = self.user_snapshot();
         Ok(account_identities(
             &config,
-            &self.user_snapshot().identities,
+            &user.identities,
+            &user.signatures,
         ))
     }
 
-    /// Replaces the account's identities. Each needs an address; at most one is the default.
-    /// Hand-edited entries that are not used (unfit for a header) stay in the file.
+    /// Replaces the account's identities. Each needs an address; at most one is the default;
+    /// the signatures they name must exist. Hand-edited entries that are not used (unfit for a
+    /// header) stay in the file.
     pub async fn set_identities(
         &self,
         account: &AccountId,
         identities: Vec<Identity>,
     ) -> Result<(), Error> {
         self.account(account)?;
-        let entries = identity_entries(account, identities)?;
         let old = {
             let mut user = self.user_settings();
+            let entries = identity_entries(account, identities, &user.signatures)?;
             let old = user.clone();
             user.identities.retain(|identity| {
                 &identity.account != account || check_header_fields(identity).is_err()
@@ -207,12 +220,14 @@ impl<C: Connector> Engine<C> {
         account: &AccountConfig,
         from: Option<&str>,
     ) -> Option<Identity> {
-        let identities = account_identities(account, &self.user_snapshot().identities);
+        let user = self.user_snapshot();
+        let identities = account_identities(account, &user.identities, &user.signatures);
         pick_identity(&identities, from.into_iter())
     }
 
     /// Makes `draft`, an answer to (or forward of) `raw`, come from the identity the mail was
-    /// sent to (else the default), with that identity's signature where the settings put it.
+    /// sent to (else the default), with that identity's reply signature where the settings put
+    /// it (as plain text).
     pub(crate) fn answer_from_identity(
         &self,
         account: &AccountConfig,
@@ -220,14 +235,19 @@ impl<C: Connector> Engine<C> {
         draft: &mut Draft,
     ) {
         let user = self.user_snapshot();
-        let identities = account_identities(account, &user.identities);
+        let identities = account_identities(account, &user.identities, &user.signatures);
         let Some(identity) = pick_identity_for(&identities, raw) else {
             return;
         };
-        if let Some(signature) = identity.signature.as_deref() {
-            draft.body_markdown = with_signature(
+        let signature = identity
+            .reply_signature
+            .as_deref()
+            .and_then(|id| user.signatures.iter().find(|signature| signature.id == id));
+        if let Some(signature) = signature {
+            draft.body_markdown = hermod_protocol::swap_signature(
                 &draft.body_markdown,
-                signature,
+                None,
+                Some(&signature.text),
                 user.preferences.compose.signature_position,
             );
         }
@@ -240,7 +260,8 @@ impl<C: Connector> Engine<C> {
     /// The account's own addresses with those of its identities, for leaving them out of a
     /// reply to all.
     pub(crate) fn identity_addresses(&self, account: &AccountConfig) -> Vec<String> {
-        account_identities(account, &self.user_snapshot().identities)
+        let user = self.user_snapshot();
+        account_identities(account, &user.identities, &user.signatures)
             .into_iter()
             .map(|identity| identity.email)
             .collect()
@@ -377,15 +398,25 @@ fn authserv_id_setting(text: Option<String>) -> Result<Option<String>, Error> {
     }
 }
 
-/// The identities of `account` (see [`Engine::identities`]).
-fn account_identities(account: &AccountConfig, entries: &[IdentityConfig]) -> Vec<Identity> {
+/// The identities of `account` (see [`Engine::identities`]); a signature that does not exist
+/// (an id edited by hand) is none.
+fn account_identities(
+    account: &AccountConfig,
+    entries: &[IdentityConfig],
+    signatures: &[Signature],
+) -> Vec<Identity> {
+    let known = |id: &Option<String>| {
+        id.clone()
+            .filter(|id| signatures.iter().any(|signature| &signature.id == id))
+    };
     let mut identities: Vec<Identity> = entries
         .iter()
         .filter(|entry| entry.account == account.id && check_header_fields(entry).is_ok())
         .map(|entry| Identity {
             name: entry.name.clone(),
             email: entry.email.clone(),
-            signature: entry.signature.clone(),
+            new_mail_signature: known(&entry.new_mail_signature),
+            reply_signature: known(&entry.reply_signature),
             default: entry.default,
         })
         .collect();
@@ -395,7 +426,8 @@ fn account_identities(account: &AccountConfig, entries: &[IdentityConfig]) -> Ve
         identities.push(Identity {
             name: sender.name.clone(),
             email: sender.email.clone(),
-            signature: None,
+            new_mail_signature: None,
+            reply_signature: None,
             default: true,
         });
     }
@@ -407,10 +439,12 @@ fn account_identities(account: &AccountConfig, entries: &[IdentityConfig]) -> Ve
     identities
 }
 
-/// The checked `[[identity]]` entries of `account` for `identities`.
+/// The checked `[[identity]]` entries of `account` for `identities`, which may use
+/// `signatures`.
 fn identity_entries(
     account: &AccountId,
     identities: Vec<Identity>,
+    signatures: &[Signature],
 ) -> Result<Vec<IdentityConfig>, Error> {
     if identities
         .iter()
@@ -434,13 +468,27 @@ fn identity_entries(
                 account: account.clone(),
                 name: text(identity.name).map(|name| name.trim().to_owned()),
                 email: identity.email.trim().to_owned(),
-                signature: text(identity.signature),
+                signature: None,
+                new_mail_signature: signature_choice(identity.new_mail_signature, signatures)?,
+                reply_signature: signature_choice(identity.reply_signature, signatures)?,
                 default: identity.default,
             };
             check_header_fields(&entry)?;
             Ok(entry)
         })
         .collect()
+}
+
+/// The signature `id` an identity chose: None for none (or empty), an error for one that does
+/// not exist.
+fn signature_choice(id: Option<String>, signatures: &[Signature]) -> Result<Option<String>, Error> {
+    match id.filter(|id| !id.is_empty()) {
+        Some(id) if signatures.iter().any(|signature| signature.id == id) => Ok(Some(id)),
+        Some(_) => Err(Error::InvalidSettings(
+            "that signature no longer exists".to_owned(),
+        )),
+        None => Ok(None),
+    }
 }
 
 /// Fails unless the name and address can go into a From header as they are: the address is
@@ -523,21 +571,6 @@ fn untagged(address: &str) -> String {
     }
 }
 
-/// `body` with `signature` under the `-- ` delimiter: at the end (below the quote), or at the
-/// top above the quoted mail, where the answer is written. An empty body (new mail) gets it
-/// after two empty lines for the text.
-pub fn with_signature(body: &str, signature: &str, position: SignaturePosition) -> String {
-    let block = format!("-- \n{}", signature.trim_end());
-    let quote = body.trim_start_matches(['\n', '\r']);
-    if quote.trim().is_empty() {
-        return format!("\n\n{block}\n");
-    }
-    match position {
-        SignaturePosition::BelowQuote => format!("{}\n\n{block}\n", body.trim_end()),
-        SignaturePosition::AboveQuote => format!("\n\n{block}\n\n{quote}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -546,7 +579,8 @@ mod tests {
         Identity {
             name: None,
             email: email.to_owned(),
-            signature: signature.map(str::to_owned),
+            new_mail_signature: signature.map(str::to_owned),
+            reply_signature: None,
             default,
         }
     }
@@ -627,38 +661,36 @@ mod tests {
     }
 
     #[test]
-    fn signatures_go_below_or_above_the_quote() {
-        let reply = "\n\nOn Monday, Bob wrote:\n> hello\n";
-        assert_eq!(
-            with_signature(reply, "Ada\n", SignaturePosition::BelowQuote),
-            "\n\nOn Monday, Bob wrote:\n> hello\n\n-- \nAda\n"
-        );
-        assert_eq!(
-            with_signature(reply, "Ada", SignaturePosition::AboveQuote),
-            "\n\n-- \nAda\n\nOn Monday, Bob wrote:\n> hello\n"
-        );
-        assert_eq!(
-            with_signature("", "Ada", SignaturePosition::AboveQuote),
-            "\n\n-- \nAda\n"
-        );
-    }
-
-    #[test]
     fn identity_entries_are_checked() {
         let account = AccountId::new("work").unwrap();
         let two_defaults = vec![
             identity("a@example.org", None, true),
             identity("b@example.org", None, true),
         ];
-        assert!(identity_entries(&account, two_defaults).is_err());
-        assert!(identity_entries(&account, vec![identity("nobody", None, false)]).is_err());
+        assert!(identity_entries(&account, two_defaults, &[]).is_err());
+        assert!(identity_entries(&account, vec![identity("nobody", None, false)], &[]).is_err());
+        let signatures = [Signature {
+            id: "s1".to_owned(),
+            name: "Work".to_owned(),
+            text: "Ada".to_owned(),
+        }];
         let entries = identity_entries(
             &account,
-            vec![identity(" a@example.org ", Some("  \n"), false)],
+            vec![identity(" a@example.org ", Some(""), false)],
+            &signatures,
         )
         .unwrap();
         assert_eq!(entries[0].email, "a@example.org");
-        assert_eq!(entries[0].signature, None);
+        assert_eq!(entries[0].new_mail_signature, None);
+        let entries = identity_entries(
+            &account,
+            vec![identity("a@example.org", Some("s1"), false)],
+            &signatures,
+        )
+        .unwrap();
+        assert_eq!(entries[0].new_mail_signature.as_deref(), Some("s1"));
+        let unknown = vec![identity("a@example.org", Some("gone"), false)];
+        assert!(identity_entries(&account, unknown, &signatures).is_err());
     }
 
     /// An engine on an accounts file in `directory` with the IMAP account `work`.
@@ -817,10 +849,10 @@ mod tests {
             identity("a@exam\u{7}ple.org", None, false),
         ] {
             assert!(
-                identity_entries(&account, vec![bad.clone()]).is_err(),
+                identity_entries(&account, vec![bad.clone()], &[]).is_err(),
                 "{bad:?}"
             );
         }
-        assert!(identity_entries(&account, vec![named("Ada \"The Countess\" L.")]).is_ok());
+        assert!(identity_entries(&account, vec![named("Ada \"The Countess\" L.")], &[]).is_ok());
     }
 }

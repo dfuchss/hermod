@@ -31,6 +31,13 @@ pub struct AccountSummary {
     /// [`crate::Identity::default`]); empty if it cannot send.
     #[serde(default)]
     pub identities: Vec<crate::Identity>,
+    /// The named signatures (the same for every account), for the compose window's picker;
+    /// empty if it cannot send.
+    #[serde(default)]
+    pub signatures: Vec<crate::Signature>,
+    /// Where a signature picked in the compose window goes in an answer that has none yet.
+    #[serde(default)]
+    pub signature_position: crate::SignaturePosition,
 }
 
 /// What happens to the mail on a POP3 server (see the engine's `PopServer`).

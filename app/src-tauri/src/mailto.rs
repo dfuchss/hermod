@@ -170,6 +170,8 @@ mod tests {
             pop3: false,
             insecure_local_test: false,
             identities: Vec::new(),
+            signatures: Vec::new(),
+            signature_position: hermod_protocol::SignaturePosition::default(),
         }
     }
 

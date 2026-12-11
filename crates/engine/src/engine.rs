@@ -213,12 +213,16 @@ impl<C: Connector> Engine<C> {
     }
 
     pub fn accounts(&self) -> Vec<AccountSummary> {
+        let signatures = self.signatures();
+        let position = self.preferences().compose.signature_position;
         self.account_configs()
             .iter()
             .map(|account| {
                 let mut summary = dto::account_summary(account);
                 if account.smtp.is_some() {
                     summary.identities = self.identities(&account.id).unwrap_or_default();
+                    summary.signatures.clone_from(&signatures);
+                    summary.signature_position = position;
                 }
                 summary
             })

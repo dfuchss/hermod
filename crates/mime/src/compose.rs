@@ -438,62 +438,7 @@ fn markdown_to_html(markdown: &str) -> String {
     html
 }
 
-/// `text`, someone else's plain text, as Markdown that renders as that text: the characters
-/// that would make a link, an image, emphasis, code, strikethrough, an entity or a URL
-/// autolink are backslash-escaped. Only those, so the Markdown (the plain text part) stays
-/// readable: `C:\dir`, `snake_case`, `Tom & Jerry` and `Ann <ann@example.org>` stay as they
-/// are.
-pub fn literal_markdown(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + text.len() / 16);
-    let mut previous = None;
-    for (index, character) in text.char_indices() {
-        let after = &text[index + character.len_utf8()..];
-        if needs_escape(previous, character, after) {
-            out.push('\\');
-        }
-        out.push(character);
-        previous = Some(character);
-    }
-    out
-}
-
-/// Whether `character`, after `previous` and before `after`, must be escaped to show as itself.
-fn needs_escape(previous: Option<char>, character: char, after: &str) -> bool {
-    let next = after.chars().next();
-    match character {
-        '`' | '*' | '[' | '~' => true,
-        // A backslash escapes punctuation and makes a line break before a newline only.
-        '\\' => next.is_some_and(|next| next.is_ascii_punctuation() || next == '\n'),
-        // Inside a word an underscore never emphasises.
-        '_' => {
-            !(previous.is_some_and(char::is_alphanumeric)
-                && next.is_some_and(char::is_alphanumeric))
-        }
-        '&' => starts_entity(after),
-        '<' => starts_uri_autolink(after),
-        _ => false,
-    }
-}
-
-/// Whether `after` (the text after a `&`) makes it an entity or character reference.
-fn starts_entity(after: &str) -> bool {
-    after.split_once(';').is_some_and(|(name, _)| {
-        !name.is_empty()
-            && name.len() <= 32
-            && name.chars().all(|c| c == '#' || c.is_ascii_alphanumeric())
-    })
-}
-
-/// Whether `after` (the text after a `<`) starts a URI autolink: a scheme and a colon.
-fn starts_uri_autolink(after: &str) -> bool {
-    after.split_once(':').is_some_and(|(scheme, _)| {
-        (2..=32).contains(&scheme.len())
-            && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
-    })
-}
+pub use hermod_protocol::literal_markdown;
 
 /// `markdown` with every signature delimiter line (`-- `) made a paragraph of its own, so the
 /// HTML shows it on its own line above the signature instead of running both together, or
@@ -563,12 +508,23 @@ mod tests {
         assert!(html.contains("\\["), "{html}");
     }
 
-    /// The escaping keeps everyday text readable in the plain text part.
+    /// A plain-text signature renders as its text, line by line, under the delimiter.
     #[test]
-    fn literal_markdown_leaves_everyday_text_alone() {
-        let text = "Ann <ann@example.org>, C:\\dir\\file, snake_case, Tom & Jerry, 3 < 4 > 2";
-        assert_eq!(literal_markdown(text), text);
-        assert_eq!(literal_markdown("[1] *x*"), "\\[1] \\*x\\*");
+    fn a_signature_renders_as_its_text() {
+        let body = hermod_protocol::swap_signature(
+            "Hi",
+            None,
+            Some("# Ada *Lovelace*\n- Analytical Engines\n[1] <https://example.org>"),
+            hermod_protocol::SignaturePosition::BelowQuote,
+        );
+        let html = markdown_to_html(&body);
+        for live in ["<h1", "<em>", "<ul", "<li", "<a"] {
+            assert!(!html.contains(live), "{live} in {html}");
+        }
+        assert!(
+            html.contains("<p>--</p>\n<p># Ada *Lovelace*<br />\n- Analytical Engines<br />\n[1]"),
+            "{html}"
+        );
     }
 
     #[test]

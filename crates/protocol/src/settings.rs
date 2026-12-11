@@ -59,13 +59,17 @@ impl Default for GeneralSettings {
     }
 }
 
-/// A sender address of an account, with its name and signature.
+/// A sender address of an account, with its name and signatures.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identity {
     pub name: Option<String>,
     pub email: String,
-    /// Markdown, inserted under `-- ` into new mail, replies and forwards from this address.
-    pub signature: Option<String>,
+    /// The id of the [`crate::Signature`] new mail from this address starts with; None: none.
+    #[serde(default)]
+    pub new_mail_signature: Option<String>,
+    /// The id of the signature of replies and forwards from this address; None: none.
+    #[serde(default)]
+    pub reply_signature: Option<String>,
     /// New mail is from this address.
     pub default: bool,
 }

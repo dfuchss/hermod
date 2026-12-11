@@ -351,6 +351,9 @@ pub struct Config {
     pub compose: crate::settings::ComposeSettings,
     #[serde(default)]
     pub discovery: DiscoverySettings,
+    /// Named signatures (`[[signature]]`), which the identities choose.
+    #[serde(default, rename = "signature", skip_serializing_if = "Vec::is_empty")]
+    pub signatures: Vec<hermod_protocol::Signature>,
     /// Sender identities of the accounts (`[[identity]]`).
     #[serde(default, rename = "identity", skip_serializing_if = "Vec::is_empty")]
     pub identities: Vec<crate::settings::IdentityConfig>,
@@ -445,7 +448,9 @@ impl Config {
         }
     }
 
-    /// Reads the file; a missing file is an empty configuration.
+    /// Reads the file; a missing file is an empty configuration. An identity's inline
+    /// signature (from before signatures had names) becomes a named signature, and the file is
+    /// written back that way at once; if that fails, the next save writes it.
     pub fn load(path: &Path) -> Result<Self, Error> {
         let text = match fs::read_to_string(path) {
             Ok(text) => text,
@@ -454,7 +459,12 @@ impl Config {
             }
             Err(error) => return Err(config_error(path, &error)),
         };
-        toml::from_str(&text).map_err(|error| config_error(path, &error))
+        let mut config: Self = toml::from_str(&text).map_err(|error| config_error(path, &error))?;
+        if crate::signatures::adopt_inline_signatures(&mut config) {
+            // The signatures are moved in memory; the next save writes them if this fails.
+            let _ = config.save(path);
+        }
+        Ok(config)
     }
 
     /// Writes the file atomically, creating its directory: a temporary file next to it, synced,
@@ -754,11 +764,18 @@ mod tests {
             discovery: DiscoverySettings {
                 provider_database: false,
             },
+            signatures: vec![hermod_protocol::Signature {
+                id: "s1".to_owned(),
+                name: "Sales".to_owned(),
+                text: "The sales team\n*Example* Ltd".to_owned(),
+            }],
             identities: vec![crate::settings::IdentityConfig {
                 account: AccountId::new("full").unwrap(),
                 name: Some("Sales".to_owned()),
                 email: "sales@example.org".to_owned(),
-                signature: Some("The sales team".to_owned()),
+                signature: None,
+                new_mail_signature: Some("s1".to_owned()),
+                reply_signature: None,
                 default: true,
             }],
         };
@@ -769,6 +786,40 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "the accounts file is the user's alone");
+        }
+    }
+
+    /// A file from before signatures had names: the inline signature becomes a named one,
+    /// written back at once, and nothing else changes.
+    #[test]
+    fn an_inline_signature_is_moved_into_a_named_one_on_load() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("accounts.toml");
+        let old = "[[identity]]\naccount = \"work\"\nname = \"Ada\"\n\
+                   email = \"ada@example.org\"\nsignature = \"Ada Lovelace\\n**Engines**\"\n\
+                   default = true\n";
+        fs::write(&path, old).unwrap();
+        let config = Config::load(&path).unwrap();
+        let expected = hermod_protocol::Signature {
+            id: "s1".to_owned(),
+            name: "ada@example.org".to_owned(),
+            text: "Ada Lovelace\n**Engines**".to_owned(),
+        };
+        assert_eq!(config.signatures, [expected]);
+        let identity = &config.identities[0];
+        assert_eq!(identity.new_mail_signature.as_deref(), Some("s1"));
+        assert_eq!(identity.reply_signature.as_deref(), Some("s1"));
+        assert!(identity.default && identity.name.as_deref() == Some("Ada"));
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[[signature]]"), "{text}");
+        assert!(!text.contains("signature = \"Ada"), "{text}");
+        assert!(text.contains("new_mail_signature = \"s1\""), "{text}");
+        assert_eq!(Config::load(&path).unwrap(), config);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
         }
     }
 
