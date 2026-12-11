@@ -417,7 +417,10 @@ fn account_delimiter(mailboxes: &[StoredMailbox]) -> Option<char> {
 }
 
 /// The mailboxes a queued delete removes.
-fn pending_deletes(store: &Store, account: &AccountId) -> Result<HashSet<MailboxId>, Error> {
+pub(crate) fn pending_deletes(
+    store: &Store,
+    account: &AccountId,
+) -> Result<HashSet<MailboxId>, Error> {
     let mut deleted = HashSet::new();
     for queued in store.operations_of_kinds(account, &[DELETE_MAILBOX])? {
         if let Ok(Operation::DeleteMailbox { mailbox, .. }) = Operation::parse(&queued) {

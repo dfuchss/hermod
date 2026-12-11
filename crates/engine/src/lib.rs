@@ -60,6 +60,7 @@ mod reading;
 mod remote_fetch;
 mod remote_images;
 mod replay;
+mod rules;
 mod schemes;
 mod search;
 pub mod secrets;
@@ -99,6 +100,10 @@ pub use hermod_protocol::{
     InvitationMethod, InvitationResponse, ItemCounts, LabeledValue, MailboxSummary, MessageSummary,
     OccurrenceRef, Participation, Person, PostalAddress, ProtectionScheme, RecipientSuggestion,
     Recurrence, Repeat, RepeatEnd, SchemeChoice, StoredCopy, SuggestionSource, SyncCounts,
+};
+pub use hermod_protocol::{
+    HeaderCondition, MailRule, RuleAction, RuleCondition, RuleMatch, RuleRun, TextCondition,
+    TextTest,
 };
 pub use hermod_store::{StoredContact, StoredEvent};
 pub use operations::OutgoingMail;

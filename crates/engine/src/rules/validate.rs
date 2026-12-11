@@ -1,0 +1,170 @@
+//! Checking rules before they are saved: every rule needs a name, conditions and actions that
+//! make sense, accounts that exist, and folders of its (one) account. New rules get their id.
+
+use super::matching::{MAX_VALUE, wildcard};
+use crate::error::Error;
+use hermod_core::{AccountId, MailboxId};
+use hermod_protocol::{MailRule, RuleCondition, TextTest};
+use hermod_store::Store;
+use std::collections::HashSet;
+
+/// Limits that keep a rule (and the accounts file) reasonable.
+const MAX_NAME: usize = 100;
+const MAX_CONDITIONS: usize = 20;
+const MAX_ACTIONS: usize = 10;
+const MAX_KILOBYTES: u64 = 10_000_000;
+pub(crate) const MAX_RULES: usize = 500;
+
+/// The rules, checked, with ids for new ones (and for repeated ids); an enabled rule loses
+/// its problem. Folders are only checked for enabled rules: a rule turned off because its
+/// folder went must still be saved (moved in the list, say).
+pub(crate) fn checked(
+    store: &Store,
+    accounts: &[AccountId],
+    rules: Vec<MailRule>,
+) -> Result<Vec<MailRule>, Error> {
+    if rules.len() > MAX_RULES {
+        return Err(invalid(format!("at most {MAX_RULES} rules")));
+    }
+    let mut ids = HashSet::new();
+    rules
+        .into_iter()
+        .map(|mut rule| {
+            rule.name = rule.name.trim().to_owned();
+            check_shape(&rule).map_err(|reason| named(&rule, &reason))?;
+            check_accounts(&rule, accounts).map_err(|reason| named(&rule, &reason))?;
+            if rule.enabled {
+                check_folders(store, &rule).map_err(|reason| named(&rule, &reason))?;
+                rule.problem = None;
+            }
+            if rule.id.trim().is_empty() || !ids.insert(rule.id.clone()) {
+                rule.id = uuid::Uuid::new_v4().to_string();
+                ids.insert(rule.id.clone());
+            }
+            Ok(rule)
+        })
+        .collect()
+}
+
+fn invalid(reason: String) -> Error {
+    Error::InvalidSettings(reason)
+}
+
+fn named(rule: &MailRule, reason: &str) -> Error {
+    if rule.name.is_empty() {
+        invalid(format!("A rule {reason}"))
+    } else {
+        invalid(format!("The rule “{}” {reason}", rule.name))
+    }
+}
+
+/// Name, conditions and actions.
+fn check_shape(rule: &MailRule) -> Result<(), String> {
+    if rule.name.is_empty() {
+        return Err("needs a name".to_owned());
+    }
+    if rule.name.chars().count() > MAX_NAME || rule.name.chars().any(char::is_control) {
+        return Err(format!(
+            "needs a shorter name (at most {MAX_NAME} characters, one line)"
+        ));
+    }
+    if rule.conditions.is_empty() || rule.conditions.len() > MAX_CONDITIONS {
+        return Err(format!("needs 1 to {MAX_CONDITIONS} conditions"));
+    }
+    if rule.actions.is_empty() || rule.actions.len() > MAX_ACTIONS {
+        return Err(format!("needs 1 to {MAX_ACTIONS} actions"));
+    }
+    rule.conditions.iter().try_for_each(check_condition)
+}
+
+fn check_condition(condition: &RuleCondition) -> Result<(), String> {
+    match condition {
+        RuleCondition::LargerThan { kilobytes } if *kilobytes > MAX_KILOBYTES => {
+            Err("tests for a size that is too large".to_owned())
+        }
+        RuleCondition::SmallerThan { kilobytes } if *kilobytes == 0 => {
+            Err("tests for mail smaller than 0 KB, which there is none of".to_owned())
+        }
+        RuleCondition::Header(header) if !is_field_name(&header.name) => Err(format!(
+            "tests the header field {:?}, which is not a field name",
+            header.name
+        )),
+        _ => match condition.text() {
+            Some((_, value)) if value.trim().is_empty() => {
+                Err("has a condition without text to look for".to_owned())
+            }
+            Some((_, value)) if value.chars().count() > MAX_VALUE => Err(format!(
+                "has a condition with too long a text (at most {MAX_VALUE} characters)"
+            )),
+            Some((TextTest::Wildcard, value)) => wildcard(value).map(drop),
+            _ => Ok(()),
+        },
+    }
+}
+
+/// A header field name (RFC 5322: printable ASCII without colon), at most 100 characters.
+fn is_field_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 100
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && byte != b':')
+}
+
+/// The accounts it names exist; one with folders applies to their account alone.
+fn check_accounts(rule: &MailRule, accounts: &[AccountId]) -> Result<(), String> {
+    if let Some(chosen) = &rule.accounts {
+        if chosen.is_empty() {
+            return Err("applies to no account; choose at least one".to_owned());
+        }
+        if let Some(unknown) = chosen
+            .iter()
+            .find(|id| !accounts.iter().any(|known| known.as_str() == id.as_str()))
+        {
+            return Err(format!("applies to {unknown}, which is not an account"));
+        }
+    }
+    let one_account = rule
+        .accounts
+        .as_ref()
+        .is_some_and(|chosen| chosen.len() == 1);
+    if rule.folders().next().is_some() && !one_account {
+        return Err(
+            "moves or copies to a folder, so it must apply to that folder's account only"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// Every folder it moves or copies to exists (and is not being deleted) in its account.
+fn check_folders(store: &Store, rule: &MailRule) -> Result<(), String> {
+    let Some(account) = rule.accounts.as_ref().and_then(|chosen| chosen.first()) else {
+        return Ok(());
+    };
+    for folder in rule.folders() {
+        let owner =
+            super::folder_owner(store, MailboxId(folder)).map_err(|error| error.to_string())?;
+        match owner {
+            Some(owner) if owner.as_str() == account => {}
+            Some(_) => return Err(format!("moves or copies to a folder outside {account}")),
+            None => return Err("moves or copies to a folder that no longer exists".to_owned()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_field_names_are_printable_ascii_without_colon() {
+        assert!(is_field_name("List-Id"));
+        assert!(is_field_name("X-Spam-Flag"));
+        assert!(!is_field_name(""));
+        assert!(!is_field_name("Subject:"));
+        assert!(!is_field_name("Two words"));
+        assert!(!is_field_name("Ünïcode"));
+    }
+}

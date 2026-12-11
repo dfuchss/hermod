@@ -2677,6 +2677,7 @@ dependencies = [
  "psl",
  "quick-xml",
  "rcgen",
+ "regex",
  "rusqlite",
  "rustls-platform-verifier",
  "serde",

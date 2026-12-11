@@ -120,6 +120,11 @@ enum GroupKey {
         mailbox: MailboxId,
         uid_validity: Option<UidValidity>,
     },
+    Copy {
+        mailbox: MailboxId,
+        uid_validity: Option<UidValidity>,
+        destination: MailboxId,
+    },
     /// Replayed alone.
     Single(i64),
 }
@@ -169,6 +174,11 @@ impl Step {
             Operation::Delete { .. } => GroupKey::Delete {
                 mailbox,
                 uid_validity,
+            },
+            Operation::Copy { destination, .. } => GroupKey::Copy {
+                mailbox,
+                uid_validity,
+                destination: *destination,
             },
             Operation::SaveDraft { .. }
             | Operation::DeleteCopy { .. }
@@ -402,6 +412,7 @@ async fn replay_messages<C: Connector>(
 ) -> Result<(), Error> {
     let (GroupKey::Flags { mailbox, .. }
     | GroupKey::Move { mailbox, .. }
+    | GroupKey::Copy { mailbox, .. }
     | GroupKey::Delete { mailbox, .. }) = key
     else {
         return Ok(());
@@ -421,6 +432,9 @@ async fn replay_messages<C: Connector>(
         }
         GroupKey::Move { destination, .. } => {
             replay_move(session, context, &live, *destination).await
+        }
+        GroupKey::Copy { destination, .. } => {
+            replay_copy(session, context, &live, *destination).await
         }
         _ => replay_delete(session, context, &live).await,
     }
@@ -565,6 +579,24 @@ async fn replay_move<C: Connector>(
     record_copies(context, live, &mapping, destination).await?;
     let expunged = mark_deleted(session, &set).await?;
     record_moves(context, live, &mapping, expunged).await
+}
+
+/// UID COPY of a rule's copies; the destination's next sync downloads them.
+async fn replay_copy<C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+    live: &[&Step],
+    destination: MailboxId,
+) -> Result<(), Error> {
+    let Some(destination_name) = mailbox_name(context, destination).await? else {
+        return Err(Error::UnknownMailbox {
+            account: context.account.id.to_string(),
+            mailbox: format!("#{}", destination.0),
+        });
+    };
+    let set = uid_set(&uids_of(live.iter().copied()))?;
+    session.copy_messages(&set, &destination_name).await?;
+    Ok(())
 }
 
 /// Turns the moves into copied moves before the originals are deleted, so a retry (e.g. after

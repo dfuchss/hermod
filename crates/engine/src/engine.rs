@@ -133,6 +133,8 @@ pub struct Engine<C: Connector> {
     pub(crate) remote_cache: crate::remote_images::ImageCache,
     /// Preferences and identities, as the settings screen changes them.
     pub(crate) user: RwLock<crate::settings::UserSettings>,
+    /// The mail rules, shared with the actors (which run them on new mail).
+    pub(crate) rules: Arc<crate::rules::RuleBook>,
 }
 
 impl<C: Connector> Engine<C> {
@@ -165,6 +167,9 @@ impl<C: Connector> Engine<C> {
             local_moves: std::sync::Mutex::default(),
             remote_cache: crate::remote_images::ImageCache::default(),
             user: RwLock::new(crate::settings::UserSettings::new(settings.undo_window)),
+            rules: Arc::new(crate::rules::RuleBook::new(Some(
+                data_dir.join(crate::rules::APPLIED_FILE),
+            ))),
         })
     }
 
@@ -934,6 +939,7 @@ impl<C: Connector> Engine<C> {
                 settings: self.settings,
                 connection: Arc::default(),
                 retry_now: Arc::default(),
+                rules: Arc::clone(&self.rules),
             })
         });
         Ok(actor.commands.clone())

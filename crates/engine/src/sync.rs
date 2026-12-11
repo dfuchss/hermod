@@ -92,6 +92,9 @@ pub(crate) struct Synced {
     pub counts: SyncCounts,
     /// New unread mail worth a notification (see [`news::announces`]).
     pub news: Vec<NewMailItem>,
+    /// The new mail (read or not) the mail rules run on: what arrived in an INBOX since the
+    /// previous sync, by the same rules as `news`.
+    pub fresh: Vec<MessageId>,
 }
 
 /// A mailbox sync in progress: changes and removals are applied, the new messages are
@@ -114,6 +117,7 @@ pub(crate) struct MailboxSync {
     /// is fetched ([`crate::too_large`]).
     too_large: HashMap<Uid, u64>,
     news: Vec<NewMailItem>,
+    fresh: Vec<MessageId>,
     /// The session had other work since the mailbox was opened: open it again first.
     reopen: bool,
 }
@@ -187,6 +191,7 @@ pub(crate) async fn begin_mailbox(
         batches,
         too_large,
         news: Vec::new(),
+        fresh: Vec::new(),
         reopen: false,
     })
 }
@@ -300,7 +305,8 @@ pub(crate) async fn download_batch(
     })
     .await
     .map_err(|error| Error::StoreTask(error.to_string()))?;
-    let news = store_prepared(store, sync.target, prepared, sync.previous_sync).await?;
+    let (fresh, news) = store_prepared(store, sync.target, prepared, sync.previous_sync).await?;
+    sync.fresh.extend(fresh);
     sync.news.extend(news);
     Ok(())
 }
@@ -331,13 +337,15 @@ pub(crate) async fn finish_mailbox(
     store
         .run(move |store| store.record_sync_state(mailbox_id, &synced_state))
         .await?;
-    let mut news = sync.news;
+    let (mut news, mut fresh) = (sync.news, sync.fresh);
     if !news::announces(&sync.name, sync.first_sync, sync.reset) {
         news.clear();
+        fresh.clear();
     }
     Ok(Synced {
         counts: sync.counts,
         news,
+        fresh,
     })
 }
 
@@ -494,14 +502,14 @@ async fn apply_changes(
         .await
 }
 
-/// Stores a downloaded batch; returns the unread messages that arrived since the previous
-/// sync (see [`news::arrived_since`]).
+/// Stores a downloaded batch; returns the messages that arrived since the previous sync (see
+/// [`news::arrived_since`]), and the unread ones among them to announce.
 async fn store_prepared(
     store: &StoreHandle,
     target: Target,
     prepared: Vec<PreparedMessage>,
     previous_sync: Option<i64>,
-) -> Result<Vec<NewMailItem>, Error> {
+) -> Result<(Vec<MessageId>, Vec<NewMailItem>), Error> {
     let Target {
         id: mailbox_id,
         autocrypt,
@@ -518,14 +526,18 @@ async fn store_prepared(
                     message.record_sighting(store)?;
                 }
             }
-            Ok(ids
+            let arrived: Vec<(MessageId, &PreparedMessage)> = ids
                 .into_iter()
                 .zip(&prepared)
                 .filter(|(_, message)| {
                     news::arrived_since(message.raw.internal_date, previous_sync)
                 })
-                .filter_map(|(id, message)| news::item(id, &message.flags, &message.envelope))
-                .collect::<Vec<_>>())
+                .collect();
+            let news = arrived
+                .iter()
+                .filter_map(|(id, message)| news::item(*id, &message.flags, &message.envelope))
+                .collect::<Vec<_>>();
+            Ok((arrived.into_iter().map(|(id, _)| id).collect(), news))
         })
         .await
 }

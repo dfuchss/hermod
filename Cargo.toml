@@ -113,6 +113,8 @@ roxmltree = "0.21"
 quick-xml = { version = "0.42", default-features = false }
 # The public suffix list (addr-rs), for the registrable domain of a mail exchanger.
 psl = "2"
+# Wildcard tests of mail rules, compiled to size-limited regexes (linear time, no ReDoS).
+regex = { version = "1.13", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 # UIDs of new contacts and events (RFC 4122 random UUIDs, as RFC 6350 and RFC 7986 suggest).
 uuid = { version = "1", features = ["v4"] }
 ammonia = "4"

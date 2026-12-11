@@ -71,6 +71,8 @@ pub(crate) struct ActorContext<C: Connector> {
     pub(crate) connection: Arc<std::sync::Mutex<Option<ConnectionState>>>,
     /// Ends the IDLE task's pause before reconnecting: the user asked to sync now.
     pub(crate) retry_now: Arc<tokio::sync::Notify>,
+    /// The mail rules, run on new mail before it is announced.
+    pub(crate) rules: Arc<crate::rules::RuleBook>,
 }
 
 impl<C: Connector> Clone for ActorContext<C> {
@@ -83,6 +85,7 @@ impl<C: Connector> Clone for ActorContext<C> {
             settings: self.settings,
             connection: Arc::clone(&self.connection),
             retry_now: Arc::clone(&self.retry_now),
+            rules: Arc::clone(&self.rules),
         }
     }
 }
@@ -353,6 +356,7 @@ impl<C: Connector> AccountActor<C> {
                 let _ = outbox::send_outbox(context).await;
                 if context.account.pop3().is_some() {
                     let synced = pop::poll(context).await?;
+                    let (synced, _) = crate::rules::on_arrival(context, synced).await;
                     context.announce("INBOX", synced);
                     return Ok(false);
                 }
@@ -381,6 +385,11 @@ impl<C: Connector> AccountActor<C> {
                     let name = current.name().to_owned();
                     let synced = sync::finish_mailbox(&context.store, *current).await?;
                     job.storage_shrunk |= synced.counts.removed > 0 || synced.counts.reset;
+                    let (synced, queued) = crate::rules::on_arrival(context, synced).await;
+                    if queued && let Some(commands) = self.commands.upgrade() {
+                        // Between the next steps: the rules' moves reach the server now.
+                        let _ = commands.try_send(Command::Replay);
+                    }
                     context.announce(&name, synced);
                     job.stage = Stage::Next(rest);
                 } else {

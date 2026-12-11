@@ -49,6 +49,7 @@ keyring-core.workspace = true
 mail-auth.workspace = true
 psl.workspace = true
 quick-xml.workspace = true
+regex.workspace = true
 rustls-platform-verifier.workspace = true
 serde.workspace = true
 serde_json.workspace = true

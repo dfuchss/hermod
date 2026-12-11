@@ -368,6 +368,7 @@ fn lookups(store: &Store, message: MessageId) {
         .unwrap();
     store.autocrypt_peer("ada@example.org").unwrap();
     store.message_authentication(message).unwrap();
+    store.message_hash(message).unwrap();
     store.remote_images_allowed("ada@example.org").unwrap();
     store.remote_image_senders().unwrap();
     store.search_contacts("ada", 10).unwrap();

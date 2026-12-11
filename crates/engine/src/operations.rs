@@ -129,6 +129,11 @@ pub(crate) enum Operation {
     },
     /// Delete without a Trash mailbox: `\Deleted`, then expunge.
     Delete { target: MessageTarget },
+    /// Copy to `destination` (a mail rule); the destination's sync downloads the copy.
+    Copy {
+        target: MessageTarget,
+        destination: MailboxId,
+    },
     /// Put the latest saved state of draft `draft` into the Drafts mailbox and delete its older
     /// copy there. Coalesces: while one is queued, saving the draft again queues nothing.
     SaveDraft { draft: i64 },
@@ -164,6 +169,7 @@ impl Operation {
             Self::Flags { target, .. }
             | Self::Move { target, .. }
             | Self::CopiedMove { target, .. }
+            | Self::Copy { target, .. }
             | Self::Delete { target } => Some(target),
             Self::SaveDraft { .. }
             | Self::DeleteCopy { .. }
@@ -179,6 +185,7 @@ impl Operation {
             Self::Flags { .. } => FLAGS,
             Self::Move { .. } | Self::CopiedMove { .. } => "move",
             Self::Delete { .. } => "delete",
+            Self::Copy { .. } => COPY,
             Self::SaveDraft { .. } => SAVE_DRAFT,
             Self::DeleteCopy { .. } => "delete-copy",
             Self::CreateMailbox { .. } => crate::folders::CREATE_MAILBOX,
@@ -234,6 +241,7 @@ impl Operation {
 }
 
 const FLAGS: &str = "flags";
+const COPY: &str = "copy";
 pub(crate) const SAVE_DRAFT: &str = "save-draft";
 
 /// The `target` of the changes of a stored message.
@@ -403,6 +411,27 @@ pub(crate) fn move_message(
     if listed_in != destination {
         store.set_pending_mailbox(message, Some(destination))?;
         Operation::Move {
+            target: target_of(store, message)?,
+            destination,
+        }
+        .enqueue(store, &account, queueing.batch, queueing.not_before)?;
+    }
+    Ok(account)
+}
+
+/// Queues a copy of the message to `destination` (a mailbox of the same account); nothing
+/// changes here until the destination's sync downloads the copy.
+pub(crate) fn copy_message(
+    store: &Store,
+    message: MessageId,
+    destination: MailboxId,
+    queueing: Queueing,
+) -> Result<AccountId, Error> {
+    let state = store.message_state(message)?;
+    let account = state.location.account.clone();
+    check_mailbox_of(store, &account, destination)?;
+    if state.location.mailbox != destination {
+        Operation::Copy {
             target: target_of(store, message)?,
             destination,
         }

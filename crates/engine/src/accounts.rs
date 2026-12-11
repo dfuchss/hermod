@@ -34,6 +34,7 @@ impl<C: Connector> Engine<C> {
             .with_dav_accounts(config.dav)?
             .with_identities(config.identities)
             .with_signatures(config.signatures)
+            .with_rules(config.rules)
             .keeping_config_file(config_file.to_owned(), preferences))
     }
 
@@ -76,6 +77,7 @@ impl<C: Connector> Engine<C> {
             discovery: preferences.discovery,
             signatures: user.signatures,
             identities,
+            rules: self.rules.snapshot(),
         }
     }
 
@@ -218,6 +220,7 @@ impl<C: Connector> Engine<C> {
         // Its identities go with it: an account added later under the same id must not send
         // from them.
         self.forget_identities(id);
+        self.forget_rules_of(id);
         let result = self.delete_account_data(id).await;
         self.resume_actor(id);
         result

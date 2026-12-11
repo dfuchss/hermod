@@ -166,6 +166,7 @@ impl<C: Connector> Engine<C> {
             })
             .await?;
         if undone {
+            self.rules.undone(action.0);
             Ok(())
         } else {
             Err(Error::TooLateToUndo)

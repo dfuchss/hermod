@@ -106,7 +106,13 @@ pub(crate) async fn poll<C: Connector>(context: &ActorContext<C>) -> Result<Sync
     } else {
         Vec::new()
     };
-    Ok(Synced { counts, news })
+    // Every download is unread: the mail rules run on what is announced.
+    let fresh = news.iter().map(|item| MessageId(item.id)).collect();
+    Ok(Synced {
+        counts,
+        news,
+        fresh,
+    })
 }
 
 /// Downloads the messages the store has not seen, then marks the deletions; returns the
@@ -333,6 +339,24 @@ pub(crate) fn move_message(
     if destination != location.mailbox {
         store.move_local_message(message, destination)?;
     }
+    Ok(())
+}
+
+/// Copies local mail into another local mailbox of its account (a mail rule), with its flags.
+pub(crate) fn copy_message(
+    store: &mut Store,
+    message: MessageId,
+    destination: MailboxId,
+) -> Result<(), Error> {
+    let location = store.message_location(message)?;
+    crate::operations::check_mailbox_of(store, &location.account, destination)?;
+    if destination == location.mailbox {
+        return Ok(());
+    }
+    let summary = store.message_summary(message)?;
+    let raw = store.raw_message(message)?;
+    let copy = LocalMessage::new(raw, summary.flags, summary.internal_date);
+    store.insert_local_message(destination, &copy.as_new_message())?;
     Ok(())
 }
 

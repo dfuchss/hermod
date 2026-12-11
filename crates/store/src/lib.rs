@@ -840,6 +840,19 @@ impl Store {
         Ok(summaries)
     }
 
+    /// The hash of a stored message's bytes: the same for every copy of it, wherever it is
+    /// (mail rules remember the mail they handled by it).
+    pub fn message_hash(&self, message: MessageId) -> Result<String, Error> {
+        self.connection
+            .query_row(
+                "SELECT blob_hash FROM messages WHERE id = ?1",
+                [message.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(Error::UnknownMessage(message))
+    }
+
     /// The raw RFC 822 bytes of a stored message.
     pub fn raw_message(&self, message: MessageId) -> Result<Vec<u8>, Error> {
         let hash: String = self

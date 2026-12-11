@@ -357,6 +357,9 @@ pub struct Config {
     /// Sender identities of the accounts (`[[identity]]`).
     #[serde(default, rename = "identity", skip_serializing_if = "Vec::is_empty")]
     pub identities: Vec<crate::settings::IdentityConfig>,
+    /// The mail rules, in the order they run (`[[rule]]`).
+    #[serde(default, rename = "rule", skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<hermod_protocol::MailRule>,
 }
 
 /// The settings of the accounts file that are neither accounts nor identities; the settings
@@ -472,25 +475,7 @@ impl Config {
     /// or the new file, never a torn or a vanished one.
     pub fn save(&self, path: &Path) -> Result<(), Error> {
         let text = toml::to_string(self).map_err(|error| config_error(path, &error))?;
-        let directory = match path.parent() {
-            Some(directory) if !directory.as_os_str().is_empty() => directory,
-            _ => Path::new("."),
-        };
-        fs::create_dir_all(directory).map_err(|error| config_error(directory, &error))?;
-        let mut file = tempfile::NamedTempFile::new_in(directory)
-            .map_err(|error| config_error(path, &error))?;
-        file.write_all(text.as_bytes())
-            .and_then(|()| file.as_file().sync_all())
-            .map_err(|error| config_error(path, &error))?;
-        file.persist(path)
-            .map_err(|error| config_error(path, &error.error))?;
-        // The rename is only durable once the directory entry is on disk too. Windows has no
-        // directory handles to sync; NTFS journals the rename itself.
-        #[cfg(unix)]
-        fs::File::open(directory)
-            .and_then(|directory| directory.sync_all())
-            .map_err(|error| config_error(directory, &error))?;
-        Ok(())
+        write_atomically(path, text.as_bytes())
     }
 
     /// Replaces the mail account with the same id (ids never change).
@@ -596,6 +581,31 @@ impl Paths {
             }
         }
     }
+}
+
+/// Writes `bytes` to `path` atomically, creating its directory: a temporary file next to it
+/// (readable by the user alone), synced, then renamed over it, and the directory synced, so a
+/// crash or power loss leaves the old or the new file, never a torn or a vanished one.
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    let directory = match path.parent() {
+        Some(directory) if !directory.as_os_str().is_empty() => directory,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(directory).map_err(|error| config_error(directory, &error))?;
+    let mut file =
+        tempfile::NamedTempFile::new_in(directory).map_err(|error| config_error(path, &error))?;
+    file.write_all(bytes)
+        .and_then(|()| file.as_file().sync_all())
+        .map_err(|error| config_error(path, &error))?;
+    file.persist(path)
+        .map_err(|error| config_error(path, &error.error))?;
+    // The rename is only durable once the directory entry is on disk too. Windows has no
+    // directory handles to sync; NTFS journals the rename itself.
+    #[cfg(unix)]
+    fs::File::open(directory)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| config_error(directory, &error))?;
+    Ok(())
 }
 
 fn config_error(path: &Path, error: &impl std::fmt::Display) -> Error {
@@ -778,6 +788,7 @@ mod tests {
                 reply_signature: None,
                 default: true,
             }],
+            rules: vec![full_rule()],
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);
@@ -821,6 +832,73 @@ mod tests {
             let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    /// A rule with every kind of condition and action.
+    fn full_rule() -> hermod_protocol::MailRule {
+        use hermod_protocol::{
+            HeaderCondition, MailRule, RuleAction, RuleCondition, RuleMatch, TextCondition,
+            TextTest,
+        };
+        let text = |test, value: &str| TextCondition {
+            test,
+            value: value.to_owned(),
+        };
+        MailRule {
+            id: "rule-1".to_owned(),
+            name: "Everything".to_owned(),
+            enabled: false,
+            accounts: Some(vec!["full".to_owned()]),
+            mode: RuleMatch::Any,
+            conditions: vec![
+                RuleCondition::From(text(TextTest::Contains, "ada")),
+                RuleCondition::Recipient(text(TextTest::NotContains, "bob")),
+                RuleCondition::Subject(text(TextTest::Equals, "hi")),
+                RuleCondition::Header(HeaderCondition {
+                    name: "List-Id".to_owned(),
+                    test: TextTest::Wildcard,
+                    value: "*.example.org".to_owned(),
+                }),
+                RuleCondition::From(text(TextTest::StartsWith, "news")),
+                RuleCondition::LargerThan { kilobytes: 100 },
+                RuleCondition::SmallerThan { kilobytes: 5 },
+                RuleCondition::HasAttachment,
+            ],
+            actions: vec![
+                RuleAction::MarkRead,
+                RuleAction::Flag,
+                RuleAction::Copy { folder: 4 },
+                RuleAction::Move { folder: 7 },
+                RuleAction::Delete,
+                RuleAction::Junk,
+            ],
+            stop: true,
+            problem: Some("Its folder was deleted.".to_owned()),
+        }
+    }
+
+    #[test]
+    fn rules_are_written_as_an_ordered_list_of_tables() {
+        let config = Config {
+            rules: vec![
+                full_rule(),
+                hermod_protocol::MailRule {
+                    id: "rule-2".to_owned(),
+                    name: "Second".to_owned(),
+                    enabled: true,
+                    ..full_rule()
+                },
+            ],
+            ..Config::default()
+        };
+        let text = toml::to_string(&config).unwrap();
+        assert!(text.contains("[[rule]]"), "{text}");
+        assert!(text.contains("[[rule.condition]]"), "{text}");
+        assert!(text.contains("field = \"header\""), "{text}");
+        assert!(text.contains("action = \"move\""), "{text}");
+        let read: Config = toml::from_str(&text).unwrap();
+        assert_eq!(read, config);
+        assert_eq!(read.rules[1].name, "Second");
     }
 
     #[test]
