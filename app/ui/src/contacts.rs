@@ -623,12 +623,23 @@ pub(crate) fn AddSenderButton(name: String, address: Option<String>) -> impl Int
             .with(|books| books.iter().any(|book| !book.read_only))
     };
     let add = move |_| {
+        let named = Some(&name) != address.as_ref();
+        let (given_name, family_name) = if named {
+            split_name(&name)
+        } else {
+            Default::default()
+        };
         let card = ContactCard {
-            formatted_name: if Some(&name) == address.as_ref() {
+            formatted_name: if !named {
                 String::new()
+            } else if name.contains(',') {
+                // "Lovelace, Ada" shows as "Ada Lovelace".
+                format!("{given_name} {family_name}").trim().to_owned()
             } else {
-                name.clone()
+                name.trim().to_owned()
             },
+            given_name,
+            family_name,
             emails: address
                 .iter()
                 .map(|email| LabeledValue {
@@ -653,9 +664,39 @@ pub(crate) fn AddSenderButton(name: String, address: Option<String>) -> impl Int
     }
 }
 
+/// A sender's display name as given and family name: the last word is the family name
+/// ("Ada King Lovelace": "Ada King", "Lovelace"), a comma puts the family name first
+/// ("Lovelace, Ada"), and a single word is a given name only.
+fn split_name(name: &str) -> (String, String) {
+    let name = name.trim().trim_matches(',').trim();
+    if let Some((family, given)) = name.split_once(',') {
+        return (given.trim().to_owned(), family.trim().to_owned());
+    }
+    match name.rsplit_once(char::is_whitespace) {
+        Some((given, family)) => (given.trim().to_owned(), family.to_owned()),
+        None => (name.to_owned(), String::new()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_senders_name_splits_into_given_and_family_name() {
+        let split = split_name;
+        let pair = |given: &str, family: &str| (given.to_owned(), family.to_owned());
+        assert_eq!(split("Ada Lovelace"), pair("Ada", "Lovelace"));
+        assert_eq!(
+            split(" Ada  King   Lovelace "),
+            pair("Ada  King", "Lovelace")
+        );
+        assert_eq!(split("Lovelace, Ada"), pair("Ada", "Lovelace"));
+        assert_eq!(split("Lovelace,Ada King"), pair("Ada King", "Lovelace"));
+        assert_eq!(split("Ada"), pair("Ada", ""));
+        assert_eq!(split("Ada,"), pair("Ada", ""));
+        assert_eq!(split(""), pair("", ""));
+    }
 
     #[test]
     fn contacts_are_filed_by_their_first_letter() {

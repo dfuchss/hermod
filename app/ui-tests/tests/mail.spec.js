@@ -39,6 +39,9 @@ test('read a message: reader, attachments, HTML, add to contacts', async ({ app 
   await expect(contacts.getByRole('heading', { name: 'New contact' })).toBeVisible();
   await expect(contacts.getByRole('textbox', { name: 'Email' })).toHaveValue('dispatch@tidewater-bikes.example');
   await expect(contacts.getByRole('textbox', { name: 'Display name' })).toHaveValue('Tidewater Bikes');
+  // The last word of the name is the family name.
+  await expect(contacts.getByRole('textbox', { name: 'First name' })).toHaveValue('Tidewater');
+  await expect(contacts.getByRole('textbox', { name: 'Last name' })).toHaveValue('Bikes');
   await shoot(page, 'mail-add-contact');
   await contacts.getByRole('button', { name: 'Save' }).click();
   await expect(contacts.getByRole('navigation', { name: 'Contact list' })
