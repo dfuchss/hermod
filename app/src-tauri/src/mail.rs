@@ -533,7 +533,8 @@ pub(crate) async fn update_account<C: Connector>(
 }
 
 /// Serializes the edits that read an account's settings, change them and save them (the
-/// account form, the security settings), so one never overwrites the other's change.
+/// account form, the security settings), so one never overwrites the other's change, and the
+/// removal of an account, so a failed edit cannot put its password back after it is gone.
 pub(crate) static ACCOUNT_EDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// What an account's password was before an edit stored a new one.
@@ -641,6 +642,7 @@ pub(crate) async fn remove_account<C: Connector>(
     passwords: &SessionPasswords,
     id: &str,
 ) -> CommandResult<()> {
+    let _editing = ACCOUNT_EDIT.lock().await;
     let id = account_id(id)?;
     let removed = engine.remove_account(&id).await;
     passwords.forget(&id);
