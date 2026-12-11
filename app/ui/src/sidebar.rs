@@ -379,7 +379,7 @@ fn Entry(entry: TreeEntry) -> impl IntoView {
                     aria-current=move || is_open().then_some("page")
                     style=indent
                     title=title
-                    on:click=move |_| ui.open_mailbox(&mailbox)
+                    on:click=move |_| ui.choose_mailbox(&mailbox)
                     aria-haspopup="menu"
                     on:contextmenu={
                         let mailbox = menu_mailbox.clone();

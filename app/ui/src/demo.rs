@@ -264,7 +264,7 @@ fn open_mailbox(ui: Ui, account: &str) {
             .cloned()
     });
     if let Some(inbox) = inbox {
-        ui.open_mailbox(&inbox);
+        ui.choose_mailbox(&inbox);
     }
 }
 

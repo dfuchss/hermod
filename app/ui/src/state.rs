@@ -159,9 +159,11 @@ pub(crate) struct Backend {
     pub undo_window: Duration,
 }
 
-/// The signals of triage and the sync status.
+/// The signals of triage and the sync status, and whether the user picked a mailbox.
 #[derive(Clone, Copy)]
 struct TriageState {
+    /// Set once the user opened a mailbox: from then on no INBOX takes over at start.
+    mailbox_chosen: RwSignal<bool>,
     selection: RwSignal<Selection>,
     list: RwSignal<ListData>,
     dialog: RwSignal<Option<Dialog>>,
@@ -342,6 +344,7 @@ impl Ui {
             search: RwSignal::new(SearchOptions::default()),
             message: RwSignal::new(None),
             triage: StoredValue::new(TriageState {
+                mailbox_chosen: RwSignal::new(false),
                 selection: RwSignal::new(Selection::default()),
                 list: RwSignal::new(ListData::default()),
                 dialog: RwSignal::new(None),
@@ -428,6 +431,20 @@ impl Ui {
         {
             self.backend().update(|backend| backend.pending = pending);
         }
+    }
+
+    /// Opens `mailbox` because the user picked it: the first account's INBOX no longer takes
+    /// over when it finishes its first sync ([`takes_over_at_start`]).
+    pub(crate) fn choose_mailbox(self, mailbox: &MailboxSummary) {
+        self.triage.get_value().mailbox_chosen.set(true);
+        self.open_mailbox(mailbox);
+    }
+
+    /// Whether `account`'s INBOX, just synced for the first time, replaces `open`
+    /// ([`takes_over_at_start`]); never once the user picked a mailbox.
+    fn inbox_takes_over(self, order: &[String], open: &OpenMailbox, account: &str) -> bool {
+        !self.triage.get_value().mailbox_chosen.get_untracked()
+            && takes_over_at_start(order, open, account)
     }
 
     pub(crate) fn open_mailbox(self, mailbox: &MailboxSummary) {
@@ -595,7 +612,7 @@ impl Ui {
         let quiet =
             self.message.get_untracked().is_none() && self.query.with_untracked(String::is_empty);
         let opens = open.as_ref().map_or(inbox.is_some(), |open| {
-            first_sync && quiet && takes_over_at_start(&order, open, account)
+            first_sync && quiet && self.inbox_takes_over(&order, open, account)
         });
         match open {
             _ if opens => {
@@ -844,6 +861,29 @@ mod tests {
             list_source(None, "invoice", in_folder),
             Some(ListSource::Search(search(SearchScope::Everywhere)))
         );
+    }
+
+    /// Once the user opened a mailbox, the first account's INBOX no longer replaces it at start.
+    #[test]
+    fn a_chosen_mailbox_stays_open_at_start() {
+        let owner = Owner::new();
+        owner.set();
+        let ui = Ui::new();
+        let order = ["Work".to_owned(), "Personal".to_owned()];
+        let personal = MailboxSummary {
+            id: 2,
+            account: "Personal".to_owned(),
+            name: "INBOX".to_owned(),
+            display_name: "Inbox".to_owned(),
+            delimiter: None,
+            special_use: None,
+            message_count: 0,
+            unread_count: 0,
+        };
+        let open = OpenMailbox::of(&personal);
+        assert!(ui.inbox_takes_over(&order, &open, "Work"));
+        ui.choose_mailbox(&personal);
+        assert!(!ui.inbox_takes_over(&order, &open, "Work"));
     }
 
     #[test]
