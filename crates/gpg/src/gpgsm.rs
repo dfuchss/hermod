@@ -472,7 +472,7 @@ impl CryptoBackend for GpgsmBackend {
         let decrypt = arguments(&["--decrypt", "--output", "-"]);
         let output = self.run(decrypt, data, prompt).await?;
         let encrypted_to = encrypted_to(&output);
-        let failed = !output.succeeded()
+        let failed = !(output.succeeded() || decrypted_past_other_recipients(&output))
             || output.has(|event| *event == StatusEvent::DecryptionFailed)
             || output.stdout.is_empty();
         if encrypted_to.is_empty() {
@@ -553,6 +553,30 @@ impl CryptoBackend for GpgsmBackend {
     }
 }
 
+/// The log lines of a recipient whose key could not decrypt the session key (another
+/// recipient's, without a secret key here), without the `gpgsm: ` prefix.
+const OTHER_RECIPIENT_LOG: [&str; 3] = [
+    "encrypted to ",
+    "error decrypting session key: ",
+    "decrypting session key failed: ",
+];
+
+/// Whether gpgsm decrypted although it exited with an error: gpgsm 2.4 (Linux distributions)
+/// exits with 2 when a recipient before the user's could not be used, though it then decrypted
+/// with the user's key and said `DECRYPTION_OKAY`; 2.5 exits cleanly. Counts only when every
+/// log line is about recipients, so any other error still fails the decryption.
+fn decrypted_past_other_recipients(output: &RunOutput) -> bool {
+    output.exit_code == Some(2)
+        && output.has(|event| *event == StatusEvent::DecryptionOkay)
+        && output.log.lines().all(|line| {
+            let message = line.strip_prefix("gpgsm: ").unwrap_or(line).trim();
+            message.is_empty()
+                || OTHER_RECIPIENT_LOG
+                    .iter()
+                    .any(|prefix| message.starts_with(prefix))
+        })
+}
+
 /// Whether the DER `ContentInfo` `data` is `AuthEnvelopedData`: a SEQUENCE whose first
 /// element is that content type. Anything else, or anything unreadable, counts as not.
 fn is_auth_enveloped(data: &[u8]) -> bool {
@@ -575,6 +599,47 @@ fn is_auth_enveloped(data: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decrypt_output(exit_code: i32, okay: bool, log: &str) -> RunOutput {
+        RunOutput {
+            exit_code: Some(exit_code),
+            stdout: b"plaintext".to_vec(),
+            status: if okay {
+                vec![StatusEvent::DecryptionOkay]
+            } else {
+                Vec::new()
+            },
+            log: log.to_owned(),
+        }
+    }
+
+    #[test]
+    fn gpgsm_2_4_failing_on_another_recipient_still_decrypted() {
+        let other_first = "gpgsm: encrypted to rsa2048 key 5FDD4B315B2AA1FF\n\
+            gpgsm: error decrypting session key: Not supported\n\
+            gpgsm: decrypting session key failed: Not supported\n\
+            gpgsm: encrypted to rsa2048 key C590D4F808B6C2EF\n";
+        assert!(decrypted_past_other_recipients(&decrypt_output(
+            2,
+            true,
+            other_first
+        )));
+        assert!(!decrypted_past_other_recipients(&decrypt_output(
+            2,
+            false,
+            other_first
+        )));
+        assert!(!decrypted_past_other_recipients(&decrypt_output(
+            2,
+            true,
+            &format!("{other_first}gpgsm: invalid padding with value 0\n")
+        )));
+        assert!(!decrypted_past_other_recipients(&decrypt_output(
+            1,
+            true,
+            other_first
+        )));
+    }
 
     #[test]
     fn only_auth_enveloped_data_counts_as_integrity_protected() {
