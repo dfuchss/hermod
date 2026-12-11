@@ -2,7 +2,9 @@
 //! suggestions of the compose window. Generic over the connector, so tests run against the
 //! fake servers.
 
-use crate::mail::{CommandResult, account_id, keep_password};
+use crate::mail::{
+    ACCOUNT_EDIT, CommandResult, account_id, keep_new_password, keep_password, restore_password,
+};
 use crate::passwords::SessionPasswords;
 use hermod_engine::{Connector, DavAccountConfig, Engine};
 use hermod_protocol::{AddedDavAccount, NewDavAccount, RecipientSuggestion};
@@ -35,6 +37,7 @@ pub(crate) async fn update_dav_account<C: Connector>(
     passwords: &SessionPasswords,
     new: NewDavAccount,
 ) -> CommandResult<AddedDavAccount> {
+    let _editing = ACCOUNT_EDIT.lock().await;
     let id = account_id(new.id.trim())?;
     // Checked before the password is stored under the id: it may name a mail account.
     let current = engine
@@ -53,15 +56,11 @@ pub(crate) async fn update_dav_account<C: Connector>(
     if new.password.is_empty() && elsewhere {
         return Err(crate::mail::PASSWORD_AGAIN.to_owned());
     }
-    let keyring_error = if new.password.is_empty() {
-        None
-    } else {
-        keep_password(passwords, &account.id, new.password)
-    };
-    engine
-        .update_dav_account(account.clone())
-        .await
-        .map_err(|error| error.to_string())?;
+    let (keyring_error, backup) = keep_new_password(passwords, &account.id, new.password);
+    if let Err(error) = engine.update_dav_account(account.clone()).await {
+        restore_password(passwords, &account.id, backup);
+        return Err(error.to_string());
+    }
     dav_account_added(engine, &account, keyring_error).await
 }
 

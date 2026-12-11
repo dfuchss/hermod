@@ -38,6 +38,11 @@ impl SessionPasswords {
         typed.insert(account, password);
     }
 
+    /// The password typed (or kept) for this session, if any.
+    pub(crate) fn typed(&self, account: &AccountId) -> Option<String> {
+        lock(&self.typed).get(account).cloned()
+    }
+
     /// Forgets everything about a removed account.
     pub(crate) fn forget(&self, account: &AccountId) {
         lock(&self.typed).remove(account);

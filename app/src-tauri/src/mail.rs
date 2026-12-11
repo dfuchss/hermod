@@ -512,6 +512,7 @@ pub(crate) async fn update_account<C: Connector>(
     passwords: &SessionPasswords,
     new: NewAccount,
 ) -> CommandResult<AddedAccount> {
+    let _editing = ACCOUNT_EDIT.lock().await;
     let mut account = account_config(&new)?;
     let current = engine
         .config()
@@ -523,16 +524,59 @@ pub(crate) async fn update_account<C: Connector>(
     if new.password.is_empty() && password_goes_elsewhere(&current, &account) {
         return Err(PASSWORD_AGAIN.to_owned());
     }
-    let keyring_error = if new.password.is_empty() {
-        None
-    } else {
-        keep_password(passwords, &account.id, new.password)
-    };
-    engine
-        .update_account(account.clone())
-        .await
-        .map_err(|error| error.to_string())?;
+    let (keyring_error, backup) = keep_new_password(passwords, &account.id, new.password);
+    if let Err(error) = engine.update_account(account.clone()).await {
+        restore_password(passwords, &account.id, backup);
+        return Err(error.to_string());
+    }
     account_added(engine, &account, keyring_error)
+}
+
+/// Serializes the edits that read an account's settings, change them and save them (the
+/// account form, the security settings), so one never overwrites the other's change.
+pub(crate) static ACCOUNT_EDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// What an account's password was before an edit stored a new one.
+pub(crate) struct PasswordBackup {
+    /// The keyring entry; None if it could not be read (then it is not touched again).
+    keyring: Result<Option<String>, ()>,
+    typed: Option<String>,
+}
+
+/// Stores a typed `password` (nothing if empty) for the engine to log in with, and returns
+/// the keyring error and what it replaced, for [`restore_password`] if the edit fails.
+pub(crate) fn keep_new_password(
+    passwords: &SessionPasswords,
+    account: &AccountId,
+    password: String,
+) -> (Option<String>, Option<PasswordBackup>) {
+    if password.is_empty() {
+        return (None, None);
+    }
+    let backup = PasswordBackup {
+        keyring: secrets::load_password(account).map_err(|_| ()),
+        typed: passwords.typed(account),
+    };
+    (keep_password(passwords, account, password), Some(backup))
+}
+
+/// Puts back the password an edit that failed had replaced, so the old server keeps the old one.
+pub(crate) fn restore_password(
+    passwords: &SessionPasswords,
+    account: &AccountId,
+    backup: Option<PasswordBackup>,
+) {
+    let Some(backup) = backup else { return };
+    // Best effort: the keyring that just took the new password may refuse the old one.
+    let _ = match backup.keyring {
+        Ok(Some(old)) => secrets::save_password(account, &old),
+        Ok(None) => secrets::delete_password(account),
+        Err(()) => Ok(()),
+    };
+    match backup.typed {
+        Some(old) => passwords.remember(account.clone(), old),
+        None => passwords.forget(account),
+    }
 }
 
 /// Why an edit without a password is refused (see [`password_goes_elsewhere`]).
@@ -767,6 +811,31 @@ mod tests {
         async fn add(&self, new: NewAccount) -> CommandResult<AddedAccount> {
             add_account(&self.engine, &self.passwords, new).await
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_update_leaves_the_old_password() {
+        let setup = Setup::new();
+        setup.add(account_named("failing-edit")).await.unwrap();
+        let id = account_id("failing-edit").unwrap();
+
+        let mut changed = account_named("failing-edit");
+        changed.password = "new-secret".to_owned();
+        // The protocol cannot change, so the engine refuses.
+        changed.pop3 = Some(hermod_protocol::PopOptions {
+            leave_on_server: false,
+            delete_after_days: None,
+            delete_when_deleted_locally: false,
+        });
+        update_account(&setup.engine, &setup.passwords, changed)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            secrets::load_password(&id).unwrap().as_deref(),
+            Some("secret")
+        );
+        assert_eq!(setup.passwords.typed(&id).as_deref(), Some("secret"));
+        setup.engine.shutdown().await;
     }
 
     #[tokio::test]
