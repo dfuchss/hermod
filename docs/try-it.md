@@ -62,7 +62,7 @@ sync again; mail stays on the server).
 
 - Automated: `scripts/check.sh` (fmt, clippy, unit and fake-server tests, UI build) and
   `scripts/integration.sh`, the suites against real Dovecot, Postfix, Nextcloud and Radicale in Docker
-  (imap, mutations, smtp, pop3, dav, contacts_edit, calendar_edit, imip, crypto).
+  (imap, mutations, smtp, pop3, dav, contacts_edit, calendar_edit, imip, crypto, discovery).
 - The release bundle starts and shows the welcome screen on a throwaway data dir.
 - Still manual: look and feel in light and dark, Thunderbird/Outlook/Mutt interop, the real
   pinentry, the real keychain, DKIM with real DNS, and Windows/Linux.

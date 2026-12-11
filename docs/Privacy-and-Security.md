@@ -38,11 +38,11 @@ Hermod has no update check.
 - **HTML mail** is cleaned with ammonia and shown in an `iframe` with an empty `sandbox` (no scripts, no forms, no navigation). Remote URLs are replaced before the HTML reaches the web view; see [remote images](Usage#reading-mail).
 - **Links** open only through a confirmation that shows the full address and warns when the link text names another host. Domains with non-ASCII characters are shown in punycode.
 - **Attachments** are opened with another app only for an allowlist of document, picture, media, calendar and contact types; everything else, including attached messages, is only saved. Opened or saved files get the platform's download mark (macOS quarantine, Windows `Zone.Identifier`); legacy Office formats are not opened on Linux, which has no such mark.
-- **Crypto** runs in your GnuPG; Hermod decrypts only top-level encrypted messages, refuses OpenPGP without integrity protection, shows S/MIME without integrity as text only, never imports keys from signatures, never lets `gpgsm` ask you to trust a root certificate, and pins recipient keys. Details: [Encryption](Encryption).
+- **Crypto** runs in your GnuPG; Hermod decrypts only top-level encrypted messages, refuses OpenPGP without integrity protection, shows S/MIME without integrity as text only, never imports OpenPGP keys from signatures (S/MIME certificates in signed mail do go into your keybox, as `gpgsm` does it), never lets `gpgsm` ask you to trust a root certificate, and pins recipient keys. Details: [Encryption](Encryption).
 - **Forged mail.** Autocrypt keys, automatic remote images and invitation changes all require a verified sender domain; `Authentication-Results` count only under your own server's authserv-id.
 - **Sending** never repeats mail that may already have been delivered: when the connection breaks after the message was handed over, it is parked for your decision. Every SMTP step has a time limit.
 - **Parsing** never trusts sizes from the server: IMAP commands and answers are capped (64 MiB), oversized mail is stored as a header-only stand-in, discovery XML is parsed without DTDs and with size and depth limits.
-- **Release builds** cannot contain the demo mode, the UI test bridge or the test-only certificate and DNS overrides; `scripts/check.sh` checks the dependency tree for them.
+- **Release builds** refuse to compile with the demo mode, the UI test bridge or the test-only certificate roots, and `scripts/check.sh` checks that the app's and the CLI's dependency trees contain none of them, nor the test-only DNS overrides.
 - The code forbids `unsafe` in every crate.
 
 ## Security audit
@@ -56,6 +56,6 @@ Open points, accepted for now:
 - Without `authserv_id`, your server's own `Authentication-Results` are ignored; only Hermod's own DKIM/DMARC check is shown.
 - *Best match* search returns one page of at most 500 hits.
 - The Windows `Zone.Identifier` code for opened attachments has not been compiled or tested on Windows yet.
-- When the engine refuses an account edit, the newly typed password is put back only after the engine resumed, so the old server can briefly see the new password.
+- When the engine refuses an account edit that came with a new password, the old password is put back only after the engine resumed, so the old server can briefly see the new one.
 
 The audit was done by AI agents, not by an independent party. Hermod has not had an external review.

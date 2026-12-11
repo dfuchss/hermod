@@ -57,7 +57,7 @@ Details per platform: [Building](https://github.com/dfuchss/hermod/wiki/Building
 
 ## Privacy
 
-Hermod talks to your mail and DAV servers, and otherwise only when needed: to find server settings when you add an account (your domain's autoconfig, DNS, and optionally Thunderbird's provider database), to check DKIM in DNS, to load remote images you allowed, and to look up keys when you ask. Mail is stored unencrypted in your user's data directory; decrypted mail is never written or indexed. Details: [Privacy and security](https://github.com/dfuchss/hermod/wiki/Privacy-and-Security).
+Hermod talks to your mail and DAV servers, and otherwise only when needed: to find server settings when you add an account (your domain's autoconfig, DNS, and optionally Thunderbird's provider database), to check DKIM in DNS, to load remote images you allowed, to look up keys when you ask, and to fetch certificate revocation lists if you turn that on. The local store in your user's data directory is not encrypted; encrypted mail stays encrypted in it, and its decrypted text is never written or indexed. Details: [Privacy and security](https://github.com/dfuchss/hermod/wiki/Privacy-and-Security).
 
 ## Documentation
 

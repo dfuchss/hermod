@@ -24,7 +24,7 @@
   - Recipient keys are pinned; a changed key stops sending until you confirm it.
   - Autocrypt, protected headers (the subject of encrypted mail is hidden), keys looked up on the network only when you ask.
   - DKIM and DMARC of received mail are checked and shown next to the sender.
-- **Private by design.** No server of its own and no telemetry; passwords are in the system keychain. See [Privacy and security](Privacy-and-Security).
+- **Privacy.** No server of its own and no telemetry; passwords are in the system keychain. See [Privacy and security](Privacy-and-Security).
 - **Keyboard.** Single-key shortcuts for moving, triage and writing; `?` lists them (see [Usage](Usage#keyboard-shortcuts)).
 - **Light and dark** following the system setting, and a compact list density.
 

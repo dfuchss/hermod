@@ -8,7 +8,7 @@ Hermod is a headless mail engine with two front ends: the desktop app (Tauri v2 
 | `crates/core` | IDs, configuration types and errors; the backend-neutral traits for contacts and calendars. |
 | `crates/store` | The offline store: SQLite (rusqlite, WAL, FTS5) plus content-addressed message blobs; schema migrations and their guards. |
 | `crates/imap` | IMAP behind a narrow `ImapSession` trait, implemented with async-imap over tokio-rustls. |
-| `crates/pop` | An own POP3 client (RFC 1939, STLS, response codes), a few hundred lines; `async-pop` lacked STLS and current rustls. |
+| `crates/pop` | An own POP3 client (RFC 1939, STLS, response codes), about 700 lines with tests; `async-pop` lacked STLS and current rustls. |
 | `crates/smtp` | SMTP submission with lettre's connection; drives MAIL/RCPT/DATA itself to tell "not sent" from "may have been sent", and never re-encodes the message bytes. |
 | `crates/mime` | Parsing with mail-parser (with byte offsets for signed parts), choosing what to show, sanitising HTML with ammonia, building mail with mail-builder and pulldown-cmark, PGP/MIME and S/MIME wrapping, protected headers. |
 | `crates/gpg` | `gpg` and `gpgsm` discovery, a process runner and status-line parser, key resolution and verdicts; the `CryptoBackend` trait with `GpgBackend` (OpenPGP) and `GpgsmBackend` (S/MIME). |

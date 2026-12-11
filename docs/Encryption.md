@@ -40,6 +40,8 @@ A sender whose domain has non-ASCII characters is shown in its ASCII (punycode) 
 
 The compose window has the scheme (**OpenPGP** or **S/MIME**), **Sign** and **Encrypt**.
 
+![Settings → Security: the protection scheme, own keys and defaults per account](screenshots/settings-security-light.png)
+
 - New messages start signed or encrypted as set per account and scheme (Settings → Security). If the recipients' keys decide the scheme (all have only OpenPGP keys, or only S/MIME certificates), it is chosen for you; otherwise the account's preferred scheme is used, and with recipients of both kinds Hermod asks.
 - With Encrypt on, every recipient needs a key. The panel *Encryption keys* lists them: verified, unverified, from Autocrypt, missing or changed. For a missing OpenPGP key, *Look up on the network* asks the Web Key Directory and then your keyserver (with your own `dirmngr.conf`, so a Tor or proxy setup applies); you choose which key to import. Nothing is looked up without that click.
 - Encrypted mail is also encrypted to your own key, so you can read it in Sent. Bcc recipients are hidden: with OpenPGP through hidden recipients, with S/MIME by a separate copy per Bcc recipient.
