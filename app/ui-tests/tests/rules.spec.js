@@ -31,7 +31,8 @@ test('create a rule from a message and run it on the inbox', async ({ app }) => 
   // Listed in the settings.
   await page.keyboard.press('Meta+,');
   const settings = page.getByRole('region', { name: 'Settings' });
-  await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Rules' }).click();
+  const sections = settings.getByRole('navigation', { name: 'Settings sections' });
+  await sections.getByRole('button', { name: 'Rules' }).click();
   const list = settings.getByRole('list', { name: 'Rules' });
   await expect(list.getByRole('listitem')).toHaveCount(1);
   await expect(list).toContainText('Mail from kenji.mori@larkspur.example');
@@ -39,16 +40,19 @@ test('create a rule from a message and run it on the inbox', async ({ app }) => 
   await shoot(page, 'rules-settings');
   await settings.getByRole('button', { name: 'Close settings' }).click();
 
-  // Run on the inbox: the message moves to Receipts.
+  // Run on the inbox: both of Kenji's messages move to Receipts.
   await mailbox(page, 'Work', /^Inbox/).click({ button: 'right' });
   await page.getByRole('menu', { name: 'Folder actions' }).getByRole('menuitem', { name: 'Run rules now' }).click();
-  await expect(toast(page, /Rules handled 1 of \d+ messages/)).toBeVisible();
+  await expect(toast(page, /Rules handled 2 of \d+ messages/)).toBeVisible();
   await expect(row(page, /Lunch on Friday/)).toHaveCount(0);
+  await expect(row(page, /BIM model handover checklist/)).toHaveCount(0);
   await mailbox(page, 'Work', 'Receipts').click();
   await expect(row(page, /Lunch on Friday/)).toBeVisible();
+  await expect(row(page, /BIM model handover checklist/)).toBeVisible();
 
-  // Turned off, then deleted.
+  // Turned off, then deleted. The settings open on General again.
   await page.keyboard.press('Meta+,');
+  await sections.getByRole('button', { name: 'Rules' }).click();
   const rule = list.getByRole('listitem').first();
   await rule.getByRole('checkbox').uncheck();
   await expect(rule).toHaveClass(/off/);
