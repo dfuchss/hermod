@@ -2,12 +2,20 @@
 
 ## The built app
 
-`target/release/bundle/macos/Hermod.app` (about 24 MB, ad-hoc signed, no demo or test features).
-Build it again with:
+A release bundle is built with:
 
 ```sh
 export PATH=/opt/homebrew/opt/rustup/bin:$PATH
-cargo tauri build --bundles app
+(cd app/src-tauri && cargo tauri build --bundles app)
+```
+
+Tauri writes it to `target/release/bundle/macos/Hermod.app` (about 24 MB, ad-hoc signed, no demo or
+test features). The copy to try is kept in `target/dist/Hermod.app`: move each new bundle there, so
+`target/release` can be deleted to save disk space:
+
+```sh
+rm -rf target/dist/Hermod.app && mkdir -p target/dist
+mv target/release/bundle/macos/Hermod.app target/dist/
 ```
 
 It is ad-hoc signed only, so Gatekeeper may complain when you open a copy that went through a
@@ -23,7 +31,7 @@ Fictional accounts on local servers (Dovecot, Postfix, Nextcloud, Radicale); not
 4. `scripts/dev-app.sh`. It uses `~/.hermod-dev/app` for the accounts file, data dir and GnuPG home, builds the debug app, starts `trunk serve` and opens Hermod. It also writes `dev-*` entries to the macOS keychain (service `org.fuchss.hermod`), so the keychain must be unlocked.
 
 To run the release bundle against the same servers instead: `eval "$(scripts/dev-app.sh --env)"`, then start
-`target/release/bundle/macos/Hermod.app/Contents/MacOS/hermod` from that shell (run `scripts/dev-app.sh --setup` once first).
+`target/dist/Hermod.app/Contents/MacOS/hermod` from that shell (run `scripts/dev-app.sh --setup` once first).
 
 Accounts:
 
@@ -59,4 +67,4 @@ sync again; mail stays on the server).
 - Still manual: look and feel in light and dark, Thunderbird/Outlook/Mutt interop, the real
   pinentry, the real keychain, DKIM with real DNS, and Windows/Linux.
 
-The click-through list is `docs/manual-test-checklist.md`.
+The click-through list is the [manual test checklist](manual-test-checklist) (`docs/manual-test-checklist.md`).
