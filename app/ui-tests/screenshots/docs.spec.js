@@ -9,13 +9,19 @@ import { dialog, openMessage, reader, waitForInbox } from '../support/ui.js';
 
 const DIR = join(outputDir, 'docs-screenshots');
 
-/** Saves `page` in both themes, as the user's system setting would show it. */
+/**
+ * Saves `page` in both themes, as the user's system setting would show it. The mouse first
+ * moves to the window's bottom-left corner, which no control covers, so no hover state (the
+ * message row's toolbar, a tooltip) shows; the text caret is hidden.
+ */
 async function capture(page, name) {
   mkdirSync(DIR, { recursive: true });
+  const { height } = page.viewportSize() ?? { height: 800 };
+  await page.mouse.move(1, height - 1);
   for (const scheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.waitForTimeout(300);
-    await page.screenshot({ path: join(DIR, `${name}-${scheme}.png`), caret: 'initial' });
+    await page.screenshot({ path: join(DIR, `${name}-${scheme}.png`), caret: 'hide' });
   }
   await page.emulateMedia({ colorScheme: 'light' });
 }
