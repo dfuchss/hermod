@@ -129,7 +129,8 @@ pub(crate) fn format_local(local: i64, pattern: &str) -> String {
 
 /// The heading of a day: `Today`, `Tomorrow`, `Yesterday` or the weekday; then the date.
 pub(crate) fn day_label(day: i64, today: i64) -> (String, String) {
-    let name = match day - today {
+    // Saturating: the week grid passes `i64::MIN` for no relative names at all.
+    let name = match day.saturating_sub(today) {
         0 => "Today".to_owned(),
         1 => "Tomorrow".to_owned(),
         -1 => "Yesterday".to_owned(),
@@ -303,6 +304,11 @@ mod tests {
         assert_eq!(day_label(WEDNESDAY, WEDNESDAY).0, "Today");
         assert_eq!(day_label(WEDNESDAY + 2, WEDNESDAY).0, "Friday");
         assert_eq!(day_label(WEDNESDAY, 0).1, "10 March 2027");
+        assert_eq!(
+            day_label(WEDNESDAY, i64::MIN).0,
+            "Wednesday",
+            "the week grid asks for the plain weekday"
+        );
         assert_eq!(range_label(WEDNESDAY - 2, 7), "8 – 14 March 2027");
         assert_eq!(range_label(WEDNESDAY + 19, 7), "29 March – 4 April 2027");
     }
