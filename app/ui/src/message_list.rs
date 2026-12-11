@@ -121,6 +121,12 @@ struct Loading {
 }
 
 impl Loading {
+    /// Whether a load started at `generation` is still wanted: nothing newer started and the
+    /// list is still on screen (a load may finish after the list is gone, its state with it).
+    fn current(self, generation: u32) -> bool {
+        self.generation.try_get_value() == Some(generation)
+    }
+
     /// Loads the ids of the list (search hits come with their summaries, a page at a time).
     fn load_order(self, ui: Ui) {
         let generation = self.generation.get_value() + 1;
@@ -146,7 +152,7 @@ impl Loading {
                         .map(|page| self.take_hits(ui, page))
                 }
             };
-            if self.generation.get_value() != generation {
+            if !self.current(generation) {
                 return;
             }
             let Some(ids) = settle(ui, searching, ids) else {
@@ -186,7 +192,7 @@ impl Loading {
         let generation = self.generation.get_value();
         leptos::task::spawn_local(async move {
             let page = api::search(&request(&search, Some(after), PAGE_ROWS)).await;
-            if self.generation.get_value() != generation {
+            if !self.current(generation) {
                 return;
             }
             self.more.set_value(false);
@@ -221,7 +227,7 @@ impl Loading {
             }
             leptos::task::spawn_local(async move {
                 let loaded = api::list_messages(mailbox.id, page * PAGE_ROWS, PAGE_ROWS).await;
-                if self.generation.get_value() != generation {
+                if !self.current(generation) {
                     return;
                 }
                 match loaded {
@@ -726,6 +732,25 @@ pub(crate) fn MessageList() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_load_that_ends_after_the_list_is_gone_is_dropped() {
+        let owner = Owner::new();
+        owner.set();
+        let loading = Loading {
+            source: Memo::new(|_| None),
+            generation: StoredValue::new(3),
+            pages: StoredValue::new(HashSet::new()),
+            epoch: RwSignal::new(0),
+            loaded: RwSignal::new(false),
+            next: StoredValue::new(None),
+            more: StoredValue::new(false),
+        };
+        assert!(loading.current(3));
+        assert!(!loading.current(2));
+        owner.cleanup();
+        assert!(!loading.current(3), "a disposed list must not panic");
+    }
 
     fn summary(flags: &[&str]) -> MessageSummary {
         MessageSummary {
