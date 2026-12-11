@@ -127,7 +127,8 @@ impl MailAuthenticator {
 
 /// Whether the signing domain `domain` is the From domain or below it (relaxed alignment
 /// without the public suffix list: a signature by a parent domain is not counted as aligned
-/// here, DMARC decides that).
+/// here, DMARC decides that). For the reader only: whether a sender counts as verified is
+/// decided by DMARC, which honours `adkim=s` ([`crate::remote_images::domain_verified`]).
 fn aligned(domain: &str, from_domain: &str) -> bool {
     !from_domain.is_empty()
         && (domain == from_domain

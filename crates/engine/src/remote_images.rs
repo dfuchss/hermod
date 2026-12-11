@@ -4,8 +4,8 @@
 //! loads anything remote.
 //!
 //! The list keys on the `From` address, which anyone can write. So a listed sender's mail
-//! loads on its own only if its domain is verified: a passing DKIM signature aligned with the
-//! `From` domain (Hermod's own check, or DMARC `pass` from the user's own server). A forged
+//! loads on its own only if its domain is verified ([`domain_verified`]: DMARC `pass`, or
+//! without a DMARC record a passing DKIM signature of the `From` domain itself). A forged
 //! sender cannot make Hermod fetch anything; within a verified domain, the address itself is
 //! the domain's word (as everywhere in mail). Encrypted mail never loads on its own: that
 //! would tell the sender it was decrypted. Fetched images are cached in memory for the
@@ -299,19 +299,22 @@ impl<C: Connector> Engine<C> {
     }
 }
 
-/// A passing DKIM signature of the `From` domain (or a subdomain of it), by Hermod's own
-/// check or DMARC as the user's own server found it.
+/// Whether the `From` domain is verified: by Hermod's own check, DMARC `pass` where the domain
+/// publishes a DMARC record (which alone knows whether a subdomain's signature aligns, `adkim`),
+/// else a passing DKIM signature by exactly the `From` domain; or DMARC `pass` as the user's
+/// own server found it.
 pub(crate) fn domain_verified(authentication: &MessageAuthentication) -> bool {
     let checked = match &authentication.verification {
         DomainVerification::Checked { check } => {
             check
                 .dmarc
                 .as_ref()
-                .is_some_and(|dmarc| dmarc.outcome == DmarcOutcome::Pass)
-                || check
-                    .signatures
-                    .iter()
-                    .any(|signature| signature.aligned && signature.outcome == DkimOutcome::Pass)
+                .is_some_and(|dmarc| match dmarc.outcome {
+                    DmarcOutcome::None => check.signatures.iter().any(|signature| {
+                        signature.outcome == DkimOutcome::Pass && signature.domain == dmarc.domain
+                    }),
+                    outcome => outcome == DmarcOutcome::Pass,
+                })
         }
         _ => false,
     };
@@ -384,20 +387,20 @@ mod tests {
         }
     }
 
-    fn signature(aligned: bool, outcome: DkimOutcome) -> DkimSignatureResult {
+    fn signature(domain: &str, outcome: DkimOutcome) -> DkimSignatureResult {
         DkimSignatureResult {
-            domain: "shop.example".to_owned(),
-            aligned,
+            domain: domain.to_owned(),
+            aligned: domain.ends_with("shop.example"),
             outcome,
             reason: None,
         }
     }
 
     #[test]
-    fn only_an_aligned_passing_signature_verifies_the_sender() {
+    fn only_dmarc_or_the_from_domains_own_signature_verifies_the_sender() {
         assert!(domain_verified(&checked(
-            vec![signature(true, DkimOutcome::Pass)],
-            None
+            vec![signature("shop.example", DkimOutcome::Pass)],
+            Some(DmarcOutcome::None)
         )));
         assert!(domain_verified(&checked(
             Vec::new(),
@@ -405,12 +408,31 @@ mod tests {
         )));
         for unverified in [
             checked(
-                vec![signature(false, DkimOutcome::Pass)],
+                vec![signature("other.example", DkimOutcome::Pass)],
                 Some(DmarcOutcome::None),
             ),
+            // Without a DMARC record only the From domain itself speaks for it.
             checked(
-                vec![signature(true, DkimOutcome::Fail)],
+                vec![signature("mail.shop.example", DkimOutcome::Pass)],
+                Some(DmarcOutcome::None),
+            ),
+            // With one, DMARC decides: `adkim=s` fails a subdomain's (or any) signature.
+            checked(
+                vec![signature("mail.shop.example", DkimOutcome::Pass)],
                 Some(DmarcOutcome::Fail),
+            ),
+            checked(
+                vec![signature("shop.example", DkimOutcome::Pass)],
+                Some(DmarcOutcome::Fail),
+            ),
+            checked(
+                vec![signature("shop.example", DkimOutcome::Pass)],
+                Some(DmarcOutcome::PermError),
+            ),
+            checked(vec![signature("shop.example", DkimOutcome::Pass)], None),
+            checked(
+                vec![signature("shop.example", DkimOutcome::Fail)],
+                Some(DmarcOutcome::None),
             ),
             checked(Vec::new(), None),
             MessageAuthentication::default(),
