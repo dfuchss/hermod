@@ -79,8 +79,14 @@ fn accounts_file() -> String {
 impl MailServer {
     /// Starts a server of its own (e.g. for a test that restarts it).
     pub async fn start() -> Self {
+        Self::start_with(&[], Vec::new()).await
+    }
+
+    /// [`Self::start`] with more docker-mailserver settings `env` (overriding the defaults,
+    /// e.g. `ENABLE_OPENDKIM=1`) and `files` (path in the container, content) copied in first.
+    pub async fn start_with(env: &[(&str, &str)], files: Vec<(String, Vec<u8>)>) -> Self {
         let certificate = ca::server_certificate();
-        let request = GenericImage::new(IMAGE, TAG)
+        let mut request = GenericImage::new(IMAGE, TAG)
             .with_wait_for(WaitFor::message_on_either_std("is up and running"))
             .with_hostname(format!("mail.{DOMAIN}"))
             .with_env_var("ENABLE_POP3", "1")
@@ -100,6 +106,12 @@ impl MailServer {
                 "/tmp/docker-mailserver/postfix-accounts.cf",
                 accounts_file().into_bytes(),
             );
+        for (name, value) in env {
+            request = request.with_env_var(*name, *value);
+        }
+        for (path, content) in files {
+            request = request.with_copy_to(path, content);
+        }
         let container = Container::start(request, &[993, 143, 995, 110, 587, 465]).await;
         let server = Self {
             imaps: container.port(993).await,
