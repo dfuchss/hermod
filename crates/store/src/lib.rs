@@ -289,8 +289,8 @@ impl Store {
         // A large sync can grow the WAL far; a checkpoint truncates it back to this.
         connection.pragma_update(None, "journal_size_limit", WAL_SIZE_LIMIT)?;
         // Deleted rows are overwritten, not left in free space: a plaintext draft replaced by
-        // its sealed state must not stay readable in the file. (The full-text indexes do the
-        // same, see `schema_v1.sql`.)
+        // its sealed state must not stay readable in the file. (The full-text indexes cannot,
+        // see `schema_v1.sql`.)
         connection.pragma_update(None, "secure_delete", true)?;
         // Turns foreign keys on once the schema is current.
         migrations::migrate(&mut connection, data_dir)?;

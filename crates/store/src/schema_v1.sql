@@ -91,9 +91,9 @@ CREATE VIRTUAL TABLE message_search USING fts5 (
     prefix = '2 3'
 );
 
--- Deleted messages' words leave the index at once (FTS5 otherwise keeps them in its segments
--- until a merge).
-INSERT INTO message_search (message_search, rank) VALUES ('secure-delete', 1);
+-- No FTS5 'secure-delete' here or on contact_search: SQLite 3.55 refuses it on a
+-- contentless_delete table, so setting it would make this step fail once the bundled SQLite is
+-- updated. A deleted message's words stay in the index's segments until FTS5 merges them.
 
 CREATE TRIGGER messages_leave_search AFTER DELETE ON messages BEGIN
     DELETE FROM message_search WHERE rowid = old.id;
@@ -247,8 +247,6 @@ CREATE VIRTUAL TABLE contact_search USING fts5 (
     tokenize = 'unicode61 remove_diacritics 2',
     prefix = '1 2 3'
 );
-
-INSERT INTO contact_search (contact_search, rank) VALUES ('secure-delete', 1);
 
 CREATE TRIGGER contact_emails_leave_search AFTER DELETE ON contact_emails BEGIN
     DELETE FROM contact_search WHERE rowid = old.id;

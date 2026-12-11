@@ -313,6 +313,35 @@ mod tests {
         std::fs::write(path, format!("{FROZEN_HEADER}{dump}")).unwrap();
     }
 
+    /// SQLite 3.55 refuses FTS5's `secure-delete` on a `contentless_delete` table (3.54, the
+    /// bundled one, accepts it): a step that sets it would stop building once SQLite is updated.
+    #[test]
+    fn no_full_text_index_turns_secure_delete_on() {
+        let mut fresh = rusqlite::Connection::open_in_memory().unwrap();
+        super::migrations().to_latest(&mut fresh).unwrap();
+        let mut tables = fresh
+            .prepare("SELECT name FROM sqlite_schema WHERE sql LIKE 'CREATE VIRTUAL TABLE % USING fts5%'")
+            .unwrap();
+        let tables: Vec<String> = tables
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(tables.len() >= 2, "{tables:?}");
+        for table in tables {
+            let set: bool = fresh
+                .query_row(
+                    &format!(
+                        "SELECT EXISTS (SELECT 1 FROM {table}_config WHERE k = 'secure-delete')"
+                    ),
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(!set, "{table}");
+        }
+    }
+
     #[test]
     fn the_layout_of_sql_does_not_count_but_quoted_text_does() {
         let written =
