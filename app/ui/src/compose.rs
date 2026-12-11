@@ -200,7 +200,8 @@ struct ComposeSignature {
 impl ComposeSignature {
     /// New mail gets the signature of the identity it is from; a fresh answer starts with it
     /// (signed by the backend); other text, such as a saved draft, keeps the one it surely
-    /// carries (none if the block might be the forwarded mail's own, which is left alone).
+    /// carries (none if the block might be the forwarded mail's own, which is left alone),
+    /// as picked by hand if it is not the identity's default.
     fn start(ui: Ui, draft: &mut ComposeDraft) -> Self {
         let answering = draft.original.is_some() || draft.in_reply_to.is_some();
         let (offered, default) = ui.accounts.with_untracked(|accounts| {
@@ -214,11 +215,11 @@ impl ComposeSignature {
                 ),
             )
         });
-        let current = crate::signatures::opening(draft, &offered, default);
+        let (current, by_hand) = crate::signatures::opening(draft, &offered, default);
         Self {
             offered: StoredValue::new(offered),
             current: RwSignal::new(current),
-            by_hand: StoredValue::new(false),
+            by_hand: StoredValue::new(by_hand),
             answering,
         }
     }

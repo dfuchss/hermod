@@ -198,18 +198,19 @@ pub(crate) fn signature_in(
 }
 
 /// The signature `draft`'s text carries as a compose window opens it, `default` being the
-/// identity's for that kind of message: new mail gets it put in; a fresh answer starts with
-/// it (signed by the backend); other text, such as a saved draft, keeps the one it surely
-/// carries ([`signature_in`]).
+/// identity's for that kind of message, and whether it was picked by hand: new mail gets the
+/// default put in; a fresh answer starts with it (signed by the backend); other text, such as
+/// a saved draft, keeps the one it surely carries ([`signature_in`]), picked by hand unless it
+/// is the default, so a change of From does not swap it.
 pub(crate) fn opening(
     draft: &mut ComposeDraft,
     (signatures, position): &(Vec<Signature>, SignaturePosition),
     default: Option<String>,
-) -> Option<String> {
+) -> (Option<String>, bool) {
     let fresh =
         draft.original.is_none() && draft.draft.is_none() && draft.body_markdown.trim().is_empty();
     if draft.signed == DraftSigned::AsAnswer {
-        default
+        (default, false)
     } else if fresh {
         draft.body_markdown = switch(
             &draft.body_markdown,
@@ -218,14 +219,16 @@ pub(crate) fn opening(
             default.as_deref(),
             *position,
         );
-        default
+        (default, false)
     } else {
-        signature_in(
+        let carried = signature_in(
             signatures,
             &draft.body_markdown,
             default.as_deref(),
             *position,
-        )
+        );
+        let by_hand = carried != default;
+        (carried, by_hand)
     }
 }
 
@@ -372,25 +375,6 @@ mod tests {
             assert!(swapped.contains("Hi\n\n-- \nAda\n"), "{swapped}");
             assert_eq!(swapped.matches("-- \nAda").count(), 1, "{swapped}");
         }
-        // A fresh forward starts with exactly the default, under the forwarded copy or not.
-        let offered = (signatures.to_vec(), SignaturePosition::BelowQuote);
-        for (body, default) in [
-            (forward.to_owned(), None),
-            (format!("{forward}\n-- \nBo\n"), Some("s2")),
-        ] {
-            let mut fresh = forward_draft(&body);
-            fresh.signed = DraftSigned::AsAnswer;
-            assert_eq!(
-                opening(&mut fresh, &offered, default.map(str::to_owned)).as_deref(),
-                default
-            );
-            assert_eq!(fresh.body_markdown, body);
-        }
-        // Opened again, the block ending it may be the forwarded mail's: left alone.
-        let mut opened = forward_draft(forward);
-        opened.draft = Some(7);
-        assert_eq!(opening(&mut opened, &offered, Some("s1".to_owned())), None);
-        assert_eq!(opened.body_markdown, forward);
         // Above the forward, a block before the separator is surely the draft's.
         let above = SignaturePosition::AboveQuote;
         let signed = switch(forward, &signatures, None, Some("s2"), above);
@@ -398,5 +382,66 @@ mod tests {
             signature_in(&signatures, &signed, Some("s1"), above).as_deref(),
             Some("s2")
         );
+    }
+
+    /// A fresh forward starts with exactly the default signature; opened again, a block that
+    /// may be the forwarded mail's own is left alone.
+    #[test]
+    fn a_fresh_forward_starts_with_the_default() {
+        let signatures = [signature("s1", "Ada"), signature("s2", "Bo")];
+        let forward = "\n\n---------- Forwarded message ----------\nFrom: Ada\n\nHi\n\n-- \nAda\n";
+        let offered = (signatures.to_vec(), SignaturePosition::BelowQuote);
+        for (body, default) in [
+            (forward.to_owned(), None),
+            (format!("{forward}\n-- \nBo\n"), Some("s2")),
+        ] {
+            let mut fresh = forward_draft(&body);
+            fresh.signed = DraftSigned::AsAnswer;
+            let (current, by_hand) = opening(&mut fresh, &offered, default.map(str::to_owned));
+            assert_eq!((current.as_deref(), by_hand), (default, false));
+            assert_eq!(fresh.body_markdown, body);
+        }
+        // Opened again, the block ending it may be the forwarded mail's: left alone.
+        let mut opened = forward_draft(forward);
+        opened.draft = Some(7);
+        // Not the default, so not swapped for another identity's either.
+        assert_eq!(
+            opening(&mut opened, &offered, Some("s1".to_owned())),
+            (None, true)
+        );
+        assert_eq!(opened.body_markdown, forward);
+    }
+
+    #[test]
+    fn a_draft_opened_again_keeps_a_signature_picked_by_hand() {
+        let offered = (
+            vec![signature("s1", "Ada"), signature("s2", "Bo")],
+            SignaturePosition::BelowQuote,
+        );
+        // A draft opened again (also a sealed one, which keeps no more than its text) with a
+        // signature other than the identity's default had it picked by hand.
+        let mut saved = ComposeDraft {
+            body_markdown: "Hi\n\n-- \nBo\n".to_owned(),
+            draft: Some(3),
+            ..ComposeDraft::default()
+        };
+        assert_eq!(
+            opening(&mut saved, &offered, Some("s1".to_owned())),
+            (Some("s2".to_owned()), true)
+        );
+        assert_eq!(
+            opening(&mut saved, &offered, Some("s2".to_owned())),
+            (Some("s2".to_owned()), false)
+        );
+        assert_eq!(
+            opening(&mut saved, &offered, None),
+            (Some("s2".to_owned()), true)
+        );
+        saved.body_markdown = "Hi\n".to_owned();
+        assert_eq!(
+            opening(&mut saved, &offered, Some("s1".to_owned())),
+            (None, true)
+        );
+        assert_eq!(opening(&mut saved, &offered, None), (None, false));
     }
 }
