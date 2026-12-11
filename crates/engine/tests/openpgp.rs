@@ -626,8 +626,14 @@ async fn bcc_recipients_are_encrypted_to_without_their_key_id() {
     let sent = setup.last_sent();
     let structure = hermod_mime::security_structure(sent.as_bytes());
     let ciphertext = structure.wrapped.expect("encrypted").data;
-    let packets = String::from_utf8(setup.home.gpg(&["--list-packets"], &ciphertext))
-        .expect("packet listing");
+    // --list-only: no trial decryption for the anonymous recipient, which fails (exit 2)
+    // whenever gpg tries a secret key that is not Carol's first.
+    let packets = String::from_utf8(
+        setup
+            .home
+            .gpg(&["--list-only", "--list-packets"], &ciphertext),
+    )
+    .expect("packet listing");
     let listing = String::from_utf8(
         setup
             .home
