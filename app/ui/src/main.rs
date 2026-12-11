@@ -257,6 +257,10 @@ fn App() -> impl IntoView {
 }
 
 fn main() {
+    // A panic ends the wasm instance with "unreachable"; say why in the console.
+    std::panic::set_hook(Box::new(|panic| {
+        web_sys::console::error_1(&format!("Hermod UI panicked: {panic}").into());
+    }));
     if compose::is_compose_window() {
         mount_to_body(compose::ComposeApp);
     } else {
