@@ -8,7 +8,8 @@
 //! without a DMARC record a passing DKIM signature of the `From` domain itself). A forged
 //! sender cannot make Hermod fetch anything; within a verified domain, the address itself is
 //! the domain's word (as everywhere in mail). Encrypted mail never loads on its own: that
-//! would tell the sender it was decrypted. Fetched images are cached in memory for the
+//! would tell the sender it was decrypted. Decrypted mail never loads at all, not even once
+//! on request: remote content in it could carry the plaintext out (EFAIL). Fetched images are cached in memory for the
 //! session only, never on disk.
 
 use crate::connector::Connector;
@@ -47,6 +48,8 @@ pub(crate) struct RemoteContext<'a> {
     pub(crate) senders: &'a [String],
     /// The message is encrypted (decrypted or not).
     pub(crate) encrypted: bool,
+    /// The message was decrypted for this view.
+    pub(crate) decrypted: bool,
     /// The domain check shown with the message; brought up to date if a listed sender's
     /// images are to load.
     pub(crate) authentication: &'a mut MessageAuthentication,
@@ -224,6 +227,9 @@ impl<C: Connector> Engine<C> {
         context: &mut RemoteContext<'_>,
         request: RemoteRequest,
     ) -> Result<RemoteImageState, Error> {
+        if context.decrypted {
+            return Ok(RemoteImageState::Decrypted);
+        }
         if request == RemoteRequest::Load(RemoteImageLoad::Once) {
             return Ok(RemoteImageState::Loaded);
         }

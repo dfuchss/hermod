@@ -24,6 +24,7 @@ pub(crate) fn SecurityStatus(
         encryption_scheme,
         signature,
         encryption,
+        without_integrity,
     } = security;
     let shown = signature.is_some() || encryption != EncryptionSummary::None;
     shown.then(|| {
@@ -41,6 +42,7 @@ pub(crate) fn SecurityStatus(
                 {mismatch.map(|mismatch| view! { <SenderMismatch mismatch /> })}
                 {(!changed.is_empty()).then(|| view! { <ChangedHeaders changed /> })}
                 <EncryptionBanner encryption message />
+                {without_integrity.then(|| view! { <TextOnly /> })}
             </div>
         }
     })
@@ -91,6 +93,19 @@ fn SenderMismatch(mismatch: FromMismatch) -> impl IntoView {
                 </p>
             </div>
         </div>
+    }
+}
+
+/// Decrypted content without integrity protection is shown as plain text only.
+#[component]
+fn TextOnly() -> impl IntoView {
+    view! {
+        <p class="security-note">
+            <Icon icon=icondata::LuInfo />
+            "Shown as plain text: this encryption does not detect changes, so someone on the \
+             way could have altered the message to leak its content through HTML or remote \
+             images (EFAIL)."
+        </p>
     }
 }
 

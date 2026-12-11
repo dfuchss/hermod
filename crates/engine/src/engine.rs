@@ -426,6 +426,7 @@ impl<C: Connector> Engine<C> {
             message,
             senders: &outer_senders,
             encrypted: checked.security.encryption != EncryptionSummary::None,
+            decrypted: checked.security.encryption == EncryptionSummary::Decrypted,
             authentication: &mut authentication,
         };
         let remote_images = self
@@ -869,10 +870,16 @@ impl<C: Connector> Engine<C> {
     }
 }
 
-/// Of encrypted mail only the decrypted entity is shown, nothing around it (EFAIL); locked
-/// mail shows nothing.
+/// Of encrypted mail only the decrypted entity is shown, nothing around it (EFAIL), and of
+/// content without integrity protection only its text; locked mail shows nothing.
 fn show_content(shown: &mut hermod_mime::DisplayMessage, checked: &crate::incoming::Checked) {
     match &checked.shown {
+        Some(inner) if checked.security.without_integrity => {
+            shown.body_text.clone_from(&inner.body_text);
+            shown.sanitized_html = None;
+            shown.remote_images.clear();
+            shown.attachments.clone_from(&inner.attachments);
+        }
         Some(inner) => {
             shown.body_text.clone_from(&inner.body_text);
             shown.sanitized_html.clone_from(&inner.sanitized_html);

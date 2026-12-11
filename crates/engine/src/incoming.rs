@@ -114,6 +114,7 @@ impl<C: Connector> Engine<C> {
                 encryption_scheme: None,
                 signature,
                 encryption,
+                without_integrity: false,
             },
             shown: None,
             content: None,
@@ -186,6 +187,7 @@ impl<C: Connector> Engine<C> {
                 encryption_scheme: None,
                 signature: Some(signature),
                 encryption: EncryptionSummary::None,
+                without_integrity: false,
             }))
         };
         let Ok(SchemeBackend::Smime(backend)) =
@@ -215,6 +217,7 @@ impl<C: Connector> Engine<C> {
             encryption_scheme: None,
             signature: Some(summary),
             encryption: EncryptionSummary::None,
+            without_integrity: false,
         };
         Ok(Checked {
             security,
@@ -262,6 +265,7 @@ impl<C: Connector> Engine<C> {
                 reason,
                 needs_passphrase,
             },
+            without_integrity: false,
         };
         let backend = match self.scheme_backend(scheme, origin.config) {
             Ok(backend) => backend,
@@ -277,6 +281,7 @@ impl<C: Connector> Engine<C> {
                 )));
             }
         };
+        let without_integrity = !decrypted.integrity_protected;
         let (signature, shown) = self
             .inner_signature(scheme, decrypted.plaintext, &decrypted.signatures, origin)
             .await?;
@@ -294,6 +299,7 @@ impl<C: Connector> Engine<C> {
             encryption_scheme: Some(scheme),
             signature,
             encryption: EncryptionSummary::Decrypted,
+            without_integrity,
         };
         Ok(Checked {
             security,

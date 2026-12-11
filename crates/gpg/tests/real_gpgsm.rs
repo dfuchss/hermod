@@ -163,7 +163,10 @@ async fn decrypts_openssl_mail_and_refuses_mail_for_others() {
     };
     home.import_owner().await;
     let backend = home.backend();
-    for name in ["openssl-enveloped.eml", "openssl-authenveloped.eml"] {
+    for (name, integrity_protected) in [
+        ("openssl-enveloped.eml", false),
+        ("openssl-authenveloped.eml", true),
+    ] {
         let der = body_of(name);
         let decrypted = backend
             .decrypt(&der, PassphrasePrompt::Allow)
@@ -173,6 +176,7 @@ async fn decrypts_openssl_mail_and_refuses_mail_for_others() {
             String::from_utf8_lossy(&decrypted.plaintext).contains("fictional encrypted"),
             "{name}"
         );
+        assert_eq!(decrypted.integrity_protected, integrity_protected, "{name}");
     }
 
     let other = Home::new().await.expect("gpgsm");

@@ -149,6 +149,7 @@ pub(crate) fn evaluate_decryption(output: RunOutput) -> Result<Decrypted, GpgErr
     Ok(Decrypted {
         signatures,
         plaintext: output.stdout,
+        integrity_protected: true,
         encrypted_to: facts.encrypted_to,
     })
 }

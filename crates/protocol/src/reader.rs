@@ -60,6 +60,9 @@ pub enum RemoteImageState {
     /// The sender is on the list, but encrypted mail never loads remote images on its own
     /// (that would tell the sender it was decrypted).
     Encrypted,
+    /// Decrypted mail never loads remote images, not even on request: they could carry the
+    /// plaintext out (EFAIL) and tell the sender it was decrypted.
+    Decrypted,
     /// Loaded; [`RemoteImages::shown`] says how many passed.
     Loaded,
 }

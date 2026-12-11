@@ -36,6 +36,12 @@ const PASSPHRASE_TEXTS: [&str; 4] = [
 /// Log text of an `AuthEnvelopedData` message whose authentication tag does not match.
 const NOT_AUTHENTIC_TEXT: &str = "data is not authentic";
 
+/// The DER of the content type `id-ct-authEnvelopedData` (1.2.840.113549.1.9.16.1.23, RFC
+/// 5083): the only CMS encryption with integrity protection.
+const AUTH_ENVELOPED_DATA: [u8; 13] = [
+    0x06, 0x0b, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x01, 0x17,
+];
+
 /// The line of gpgsm's audit log that sums up the revocation checks of a signer's chain; only
 /// `Good` means a CRL (or OCSP) check was made and passed. gpgsm skips certificates without a
 /// CRL distribution point silently (`n/a`), so a valid chain alone proves nothing.
@@ -458,7 +464,8 @@ impl CryptoBackend for GpgsmBackend {
 
     /// Decrypts `EnvelopedData` or `AuthEnvelopedData`. gpgsm says `DECRYPTION_OKAY` even for
     /// data that is not encrypted at all, and not at all for good `AuthEnvelopedData`, so only
-    /// a clean exit for a message with recipients (`ENC_TO`) and content counts.
+    /// a clean exit for a message with recipients (`ENC_TO`) and content counts. Only
+    /// `AuthEnvelopedData` is integrity protected (gpgsm refuses it when its tag fails).
     async fn decrypt(&self, data: &[u8], prompt: PassphrasePrompt) -> Result<Decrypted, GpgError> {
         let decrypt = arguments(&["--decrypt", "--output", "-"]);
         let output = self.run(decrypt, data, prompt).await?;
@@ -478,6 +485,7 @@ impl CryptoBackend for GpgsmBackend {
         }
         Ok(Decrypted {
             plaintext: output.stdout,
+            integrity_protected: is_auth_enveloped(data),
             signatures: Vec::new(),
             encrypted_to,
         })
@@ -543,9 +551,57 @@ impl CryptoBackend for GpgsmBackend {
     }
 }
 
+/// Whether the DER `ContentInfo` `data` is `AuthEnvelopedData`: a SEQUENCE whose first
+/// element is that content type. Anything else, or anything unreadable, counts as not.
+fn is_auth_enveloped(data: &[u8]) -> bool {
+    let Some((&0x30, rest)) = data.split_first() else {
+        return false;
+    };
+    let Some((&length, rest)) = rest.split_first() else {
+        return false;
+    };
+    // Short form, indefinite (BER, 0x80) or long form with up to 4 length bytes.
+    let skip = match length {
+        0..=0x80 => 0,
+        0x81..=0x84 => usize::from(length & 0x7f),
+        _ => return false,
+    };
+    rest.get(skip..)
+        .is_some_and(|content| content.starts_with(&AUTH_ENVELOPED_DATA))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_auth_enveloped_data_counts_as_integrity_protected() {
+        let content_info = |length: &[u8], oid: &[u8]| {
+            let mut der = vec![0x30];
+            der.extend_from_slice(length);
+            der.extend_from_slice(oid);
+            der.extend_from_slice(&[0xa0, 0x80]);
+            der
+        };
+        let enveloped = [
+            0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x03,
+        ];
+        for length in [&[0x80][..], &[0x7f], &[0x81, 0xff], &[0x82, 0x12, 0x34]] {
+            assert!(is_auth_enveloped(&content_info(
+                length,
+                &AUTH_ENVELOPED_DATA
+            )));
+            assert!(!is_auth_enveloped(&content_info(length, &enveloped)));
+        }
+        assert!(!is_auth_enveloped(&content_info(
+            &[0x85, 0, 0, 0, 0, 1],
+            &AUTH_ENVELOPED_DATA
+        )));
+        assert!(!is_auth_enveloped(b""));
+        assert!(!is_auth_enveloped(&[0x30]));
+        // Base64 or anything else is not DER of that type.
+        assert!(!is_auth_enveloped(b"MIAGCyqGSIb3DQEJEAEXoIA"));
+    }
 
     #[test]
     fn maps_hash_algorithms_to_smime_micalg_names() {

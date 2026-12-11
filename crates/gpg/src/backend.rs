@@ -54,11 +54,16 @@ impl EncryptRequest {
     }
 }
 
-/// A decrypted message. Only returned when decryption verifiably succeeded with integrity
-/// protection.
+/// A decrypted message. Only returned when decryption verifiably succeeded; `OpenPGP` data
+/// also needs integrity protection (MDC or AEAD), S/MIME `EnvelopedData` has none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decrypted {
     pub plaintext: Vec<u8>,
+    /// The ciphertext was integrity protected (`OpenPGP` MDC or AEAD, S/MIME
+    /// `AuthEnvelopedData`). Without it, anyone on the way may have changed the plaintext
+    /// blindly (CBC gadgets, EFAIL): such content must not be rendered as HTML nor load
+    /// anything.
+    pub integrity_protected: bool,
     /// Signatures inside the encrypted data (sign+encrypt); empty if it was not signed.
     pub signatures: Vec<SignatureVerdict>,
     /// Key IDs the message was encrypted to.

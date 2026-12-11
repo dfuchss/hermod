@@ -133,6 +133,11 @@ pub struct MessageSecurity {
     /// `None` if the message is not signed.
     pub signature: Option<SignatureSummary>,
     pub encryption: EncryptionSummary,
+    /// Decrypted content without integrity protection (S/MIME `EnvelopedData`, not
+    /// `AuthEnvelopedData`): anyone on the way may have changed it to leak the plaintext
+    /// (EFAIL), so it is shown as text only, without HTML or remote content.
+    #[serde(default)]
+    pub without_integrity: bool,
 }
 
 /// Where a recipient's key comes from.

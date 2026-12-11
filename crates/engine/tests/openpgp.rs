@@ -14,7 +14,10 @@ use hermod_engine::{
 };
 use hermod_imap::SpecialUse;
 use hermod_mime::{Draft, Mailbox};
-use hermod_protocol::{DisplayMessage, EncryptionSummary, RecipientKeyState, SignatureLevel};
+use hermod_protocol::{
+    DisplayMessage, EncryptionSummary, RecipientKeyState, RemoteImageLoad, RemoteImageState,
+    SignatureLevel,
+};
 use tempfile::TempDir;
 
 const ME: &str = "alice@example.org";
@@ -702,6 +705,45 @@ async fn a_message_without_integrity_protection_shows_no_plaintext() {
     assert!(!shown.body_text.contains("NOMDC-SECRET-MARKER"));
     assert_eq!(shown.body_text, "");
     assert_eq!(shown.attachments.len(), 0);
+    setup.engine.shutdown().await;
+}
+
+/// Decrypted mail never loads remote images, not even when the user asks once: they could
+/// carry the plaintext out (EFAIL) and tell the sender it was decrypted.
+#[tokio::test]
+async fn decrypted_mail_never_loads_remote_images() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let entity = "Content-Type: text/html; charset=utf-8\r\n\r\n\
+                  <p>Hello</p><img src=\"https://203.0.113.7/beacon.png\" alt=\"x\">\r\n";
+    let armored = setup.home.gpg(
+        &[
+            "--trust-model",
+            "always",
+            "--armor",
+            "--recipient",
+            ME,
+            "--encrypt",
+        ],
+        entity.as_bytes(),
+    );
+    let encrypted = String::from_utf8(hermod_mime::encrypted_body(&armored)).expect("ASCII");
+    let message = format!(
+        "From: <{BOB}>\r\nTo: <{ME}>\r\nSubject: Beacon\r\nMIME-Version: 1.0\r\n{encrypted}"
+    );
+    let shown = setup.receive(message.as_bytes()).await;
+    assert_eq!(shown.security.encryption, EncryptionSummary::Decrypted);
+    assert!(!shown.security.without_integrity);
+    assert!(shown.sanitized_html.is_some());
+    assert_eq!(shown.remote_images.count, 1);
+    let loaded = setup
+        .engine
+        .load_remote_images(MessageId(shown.id), RemoteImageLoad::Once)
+        .await
+        .expect("load");
+    assert_eq!(loaded.remote_images.state, RemoteImageState::Decrypted);
+    assert_eq!(loaded.remote_images.shown, 0);
     setup.engine.shutdown().await;
 }
 

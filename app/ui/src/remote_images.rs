@@ -152,7 +152,10 @@ fn BarActions(
 ) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let offers_list = state == RemoteImageState::Blocked;
-    let offers_load = !matches!(state, RemoteImageState::Loaded | RemoteImageState::Listed);
+    let offers_load = !matches!(
+        state,
+        RemoteImageState::Loaded | RemoteImageState::Listed | RemoteImageState::Decrypted
+    );
     let domain = sender
         .as_deref()
         .and_then(|address| address.rsplit_once('@'))
@@ -268,6 +271,13 @@ fn describe(images: RemoteImages, busy: bool) -> Option<(&'static str, String, S
             "",
             "Remote images blocked in encrypted mail".to_owned(),
             format!("Encrypted mail never loads them on its own. {tell}"),
+        ),
+        RemoteImageState::Decrypted => (
+            "",
+            "Remote images are never loaded in decrypted mail".to_owned(),
+            "They could carry the decrypted text out to someone who changed the message on \
+             the way, and would tell the sender you decrypted it."
+                .to_owned(),
         ),
     })
 }

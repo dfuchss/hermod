@@ -17,7 +17,8 @@ use hermod_gpg::CryptoBackend;
 use hermod_imap::SpecialUse;
 use hermod_mime::{Draft, Mailbox};
 use hermod_protocol::{
-    CertificateChain, DisplayMessage, EncryptionSummary, RecipientKeyState, SignatureLevel,
+    CertificateChain, DisplayMessage, EncryptionSummary, RecipientKeyState, RemoteImageLoad,
+    SignatureLevel,
 };
 use tempfile::TempDir;
 
@@ -483,7 +484,10 @@ async fn decrypts_mail_encrypted_by_openssl() {
     let Some(setup) = Setup::new().await else {
         return;
     };
-    for name in ["openssl-enveloped.eml", "openssl-authenveloped.eml"] {
+    for (name, without_integrity) in [
+        ("openssl-enveloped.eml", true),
+        ("openssl-authenveloped.eml", false),
+    ] {
         let id = setup.deliver(&fixture(name)).await;
         let shown = setup.open(id, PassphrasePrompt::Allow).await;
         assert_eq!(
@@ -491,8 +495,63 @@ async fn decrypts_mail_encrypted_by_openssl() {
             EncryptionSummary::Decrypted,
             "{name}"
         );
+        assert_eq!(
+            shown.security.without_integrity, without_integrity,
+            "{name}"
+        );
         assert!(shown.body_text.contains("fictional encrypted"), "{name}");
     }
+}
+
+/// `EnvelopedData` has no integrity protection: someone on the way can change the plaintext
+/// blindly (CBC gadgets) to make HTML send it out (EFAIL). Its content is text only: no HTML,
+/// and no remote images, not even on request.
+#[tokio::test]
+async fn enveloped_data_without_integrity_is_shown_as_text_only() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let entity = "Content-Type: text/html; charset=utf-8\r\n\r\n\
+     <p>HTML-SECRET</p><img src=\"https://203.0.113.7/beacon.png\" alt=\"x\">\r\n";
+    let output = Command::new(&setup.home.gpgsm)
+        .arg("--homedir")
+        .arg(setup.home.path())
+        .args(["--batch", "--no-tty", "--pinentry-mode", "error"])
+        .args(["--recipient", OWNER, "--encrypt", "--output", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write as _;
+            child
+                .stdin
+                .take()
+                .expect("stdin")
+                .write_all(entity.as_bytes())?;
+            child.wait_with_output()
+        })
+        .expect("gpgsm encrypts");
+    assert!(output.status.success());
+    let body = String::from_utf8(hermod_mime::smime_enveloped_body(&output.stdout)).expect("ASCII");
+    let raw =
+        format!("From: <{ALICE}>\r\nTo: <{OWNER}>\r\nSubject: CBC\r\nMIME-Version: 1.0\r\n{body}");
+    let id = setup.deliver(raw.as_bytes()).await;
+    let shown = setup.open(id, PassphrasePrompt::Allow).await;
+    assert_eq!(shown.security.encryption, EncryptionSummary::Decrypted);
+    assert!(shown.security.without_integrity);
+    assert_eq!(shown.sanitized_html, None);
+    assert!(
+        shown.body_text.contains("HTML-SECRET"),
+        "{}",
+        shown.body_text
+    );
+    let loaded = setup
+        .engine
+        .load_remote_images(MessageId(shown.id), RemoteImageLoad::Once)
+        .await
+        .expect("load");
+    assert_eq!(loaded.sanitized_html, None);
+    assert_eq!(loaded.remote_images.shown, 0);
 }
 
 #[tokio::test]
