@@ -16,6 +16,12 @@ use tokio::runtime::Runtime;
 /// with it that a test run left behind (shared containers live until the process ends).
 pub const LABEL: &str = "org.fuchss.hermod.testkit";
 
+/// Value of [`LABEL`]: `HERMOD_TESTKIT_RUN` if set, else `1`. `scripts/integration.sh` sets one
+/// per run, so its cleanup spares the containers of runs beside it on the same Docker.
+fn run_id() -> String {
+    std::env::var("HERMOD_TESTKIT_RUN").unwrap_or_else(|_| "1".to_owned())
+}
+
 /// How long a server may take to start.
 const STARTUP_TIMEOUT: Duration = Duration::from_mins(5);
 
@@ -88,7 +94,7 @@ impl Container {
             })
             .collect();
         let request = request
-            .with_label(LABEL, "1")
+            .with_label(LABEL, run_id())
             .with_startup_timeout(STARTUP_TIMEOUT)
             .with_host_config_modifier(move |config: &mut HostConfig| {
                 config.publish_all_ports = Some(false);
