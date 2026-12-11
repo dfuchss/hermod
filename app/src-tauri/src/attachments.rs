@@ -32,6 +32,16 @@ const DOCUMENTS: &[&str] = &[
     "pdf", "txt", "text", "md", "csv", "tsv", "log", "rtf", "doc", "docx", "xls", "xlsx", "ppt",
     "pptx", "odt", "ods", "odp", "pages", "numbers", "key",
 ];
+/// Legacy Office formats of [`DOCUMENTS`] that can carry macros or exploits: opened only where
+/// the file can be marked as downloaded ([`MARKS_DOWNLOADS`]), so Office opens it in protected
+/// view; elsewhere only saved.
+const NEEDS_DOWNLOAD_MARK: &[&str] = &["rtf", "doc", "xls", "ppt"];
+/// Whether files written here carry a "from the internet" mark ([`mark_downloaded`]): macOS'
+/// quarantine attribute or Windows' zone identifier. Linux has no such mark.
+const MARKS_DOWNLOADS: bool = cfg!(any(target_os = "macos", windows));
+/// The zone identifier Windows gives downloads: zone 3, the internet.
+#[cfg(any(test, windows))]
+const ZONE_IDENTIFIER: &str = "[ZoneTransfer]\r\nZoneId=3\r\n";
 const PICTURES: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "tif", "tiff", "bmp",
 ];
@@ -174,9 +184,8 @@ async fn save_as(app: &AppHandle, attachment: &Attachment) -> CommandResult<bool
     let data = attachment.data.clone();
     blocking(move || {
         let mut file = std::fs::File::create(&path).map_err(|error| cannot_write(&path, &error))?;
-        // A file system without extended attributes still takes the file.
-        #[cfg(target_os = "macos")]
-        let _ = quarantine(&file);
+        // A file system without extended attributes or streams still takes the file.
+        let _ = mark_downloaded(&path, &file);
         std::io::Write::write_all(&mut file, &data).map_err(|error| cannot_write(&path, &error))?;
         Ok(true)
     })
@@ -253,15 +262,45 @@ fn write_private(folder: &Path, name: &str, data: &[u8]) -> CommandResult<PathBu
     let mut file = options
         .open(&path)
         .map_err(|error| cannot_write(&path, &error))?;
-    #[cfg(target_os = "macos")]
-    quarantine(&file).map_err(|error| cannot_write(&path, &error))?;
+    mark_downloaded(&path, &file).map_err(|error| cannot_write(&path, &error))?;
     std::io::Write::write_all(&mut file, data).map_err(|error| cannot_write(&path, &error))?;
     Ok(path)
 }
 
-/// Marks `file` as downloaded from the internet: macOS' quarantine attribute, so Gatekeeper
-/// checks what comes of it (an app unpacked from a saved archive, say) and Office opens it in
-/// protected view. Elsewhere there is no such mark.
+/// Marks `file`, just created at `path`, as downloaded from the internet, so the system checks
+/// what comes of it (an app unpacked from a saved archive, say) and Office opens it in
+/// protected view: macOS' quarantine attribute, Windows' `Zone.Identifier` stream. Linux has
+/// no such mark ([`MARKS_DOWNLOADS`]).
+#[cfg_attr(
+    not(any(target_os = "macos", windows)),
+    expect(clippy::unnecessary_wraps, reason = "there is no mark to write here")
+)]
+fn mark_downloaded(path: &Path, file: &std::fs::File) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = path;
+        quarantine(file)
+    }
+    #[cfg(windows)]
+    {
+        let _ = file;
+        std::fs::write(zone_identifier_stream(path), ZONE_IDENTIFIER)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (path, file);
+        Ok(())
+    }
+}
+
+/// The alternate data stream of `path` that holds Windows' zone identifier.
+#[cfg(any(test, windows))]
+fn zone_identifier_stream(path: &Path) -> std::ffi::OsString {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    stream
+}
+
 #[cfg(target_os = "macos")]
 fn quarantine(file: &std::fs::File) -> std::io::Result<()> {
     use xattr::FileExt;
@@ -328,9 +367,8 @@ fn write_new(folder: &Path, name: &str, data: &[u8]) -> CommandResult<PathBuf> {
             .open(&path)
         {
             Ok(mut file) => {
-                // A file system without extended attributes still takes the file.
-                #[cfg(target_os = "macos")]
-                let _ = quarantine(&file);
+                // A file system without extended attributes or streams still takes the file.
+                let _ = mark_downloaded(&path, &file);
                 std::io::Write::write_all(&mut file, data)
                     .map_err(|error| cannot_write(&path, &error))?;
                 return Ok(path);
@@ -429,14 +467,21 @@ fn extension_for(mime_type: &str) -> &'static str {
 }
 
 /// Whether a file named `name` (made safe) of type `mime_type` may be opened: its extension
-/// is one of [`OPENABLE`] and its type is none of [`RUNS_CODE_TYPES`]. A file without an
-/// extension is not opened (the system would guess its type from its content).
+/// is one of [`OPENABLE`] (but not of [`NEEDS_DOWNLOAD_MARK`] without [`MARKS_DOWNLOADS`]) and
+/// its type is none of [`RUNS_CODE_TYPES`]. A file without an extension is not opened (the
+/// system would guess its type from its content).
 pub(crate) fn opens_safely(name: &str, mime_type: &str) -> bool {
+    opens_safely_where(name, mime_type, MARKS_DOWNLOADS)
+}
+
+/// [`opens_safely`] on a system that does or does not mark downloads (`marked`).
+fn opens_safely_where(name: &str, mime_type: &str, marked: bool) -> bool {
     let (_, extension) = split_extension(name);
     let extension = extension.trim_start_matches('.').to_ascii_lowercase();
     OPENABLE
         .iter()
         .any(|extensions| extensions.contains(&extension.as_str()))
+        && (marked || !NEEDS_DOWNLOAD_MARK.contains(&extension.as_str()))
         && !RUNS_CODE_TYPES.contains(&mime_type.trim().to_ascii_lowercase().as_str())
 }
 
@@ -638,6 +683,11 @@ mod tests {
             let mark = xattr::get(&first, "com.apple.quarantine").unwrap().unwrap();
             assert!(mark.starts_with(b"0081;"), "{mark:?}");
         }
+        #[cfg(windows)]
+        assert_eq!(
+            std::fs::read_to_string(zone_identifier_stream(&first)).unwrap(),
+            ZONE_IDENTIFIER
+        );
 
         let saved = folder.path().join("saved");
         std::fs::create_dir(&saved).unwrap();
@@ -654,6 +704,51 @@ mod tests {
             xattr::get(&names[0], "com.apple.quarantine")
                 .unwrap()
                 .is_some()
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            std::fs::read_to_string(zone_identifier_stream(&names[0])).unwrap(),
+            ZONE_IDENTIFIER
+        );
+    }
+
+    /// Legacy Office files can carry macros or exploits: opened only where the system marks
+    /// them as downloaded, so Office opens them in protected view.
+    #[test]
+    fn legacy_office_files_are_opened_only_with_a_download_mark() {
+        for name in ["letter.doc", "Sheet.XLS", "talk.ppt", "note.rtf"] {
+            assert!(
+                opens_safely_where(name, "application/octet-stream", true),
+                "{name}"
+            );
+            assert!(
+                !opens_safely_where(name, "application/octet-stream", false),
+                "{name}"
+            );
+            assert_eq!(
+                opens_safely(name, "application/octet-stream"),
+                MARKS_DOWNLOADS
+            );
+        }
+        for name in ["letter.docx", "plan.pdf", "photo.jpg"] {
+            assert!(
+                opens_safely_where(name, "application/octet-stream", false),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            MARKS_DOWNLOADS,
+            cfg!(any(target_os = "macos", target_os = "windows"))
+        );
+    }
+
+    /// Windows' mark: the zone identifier of the internet in the file's own stream.
+    #[test]
+    fn the_zone_identifier_marks_the_internet_zone() {
+        assert_eq!(ZONE_IDENTIFIER, "[ZoneTransfer]\r\nZoneId=3\r\n");
+        assert_eq!(
+            zone_identifier_stream(Path::new("C:\\x\\a.pdf")),
+            "C:\\x\\a.pdf:Zone.Identifier"
         );
     }
 
