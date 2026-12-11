@@ -29,6 +29,7 @@ mod own_keys;
 mod passwords;
 mod printing;
 mod remote_images;
+mod rules;
 mod settings;
 mod state;
 mod triage;
@@ -143,6 +144,9 @@ pub fn run() {
             remote_images::set_remote_image_rule,
             remote_images::remote_image_settings,
             remote_images::set_remote_image_settings,
+            rules::list_rules,
+            rules::set_rules,
+            rules::run_rules,
             commands::sync_now,
             commands::password_requests,
             commands::connection_states,
@@ -406,6 +410,7 @@ mod tests {
         handler.extend(names(source, "dav_edit::", ','));
         handler.extend(names(source, "discovery::", ','));
         handler.extend(names(source, "own_keys::", ','));
+        handler.extend(names(source, "rules::", ','));
         let manifest = names(include_str!("../build.rs"), "\"", '"');
         assert!(handler.len() > 10);
         assert_eq!(handler, manifest);

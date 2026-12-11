@@ -98,6 +98,7 @@ impl AppState {
             .with_dav_accounts(config.dav)?
             .with_identities(config.identities)
             .with_signatures(config.signatures)
+            .with_rules(config.rules)
             .keeping_config_file(paths.config_file, preferences);
         if let Some(backend) = crypto.openpgp {
             engine = engine.with_crypto(backend);

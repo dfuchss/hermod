@@ -107,6 +107,9 @@
     "allow-import-own-key",
     "allow-export-own-key",
     "allow-own-key-warnings",
-    "allow-import-smime-certificate"
+    "allow-import-smime-certificate",
+    "allow-list-rules",
+    "allow-set-rules",
+    "allow-run-rules"
   ]
 }

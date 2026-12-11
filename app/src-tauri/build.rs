@@ -110,6 +110,9 @@ const COMMANDS: &[&str] = &[
     "export_own_key",
     "own_key_warnings",
     "import_smime_certificate",
+    "list_rules",
+    "set_rules",
+    "run_rules",
 ];
 
 fn main() {
