@@ -97,6 +97,33 @@ pub fn own_key_candidates(keys: Vec<Key>, addresses: &[String], now: i64) -> Vec
         .collect()
 }
 
+/// The number of keys (`pub` or `sec` records) in a colon listing.
+fn primary_key_count(listing: &str) -> usize {
+    listing
+        .lines()
+        .filter(|line| line.starts_with("pub:") || line.starts_with("sec:"))
+        .count()
+}
+
+/// gpg's filter expression keeping the user IDs whose address (gpg's `mbox`, compared
+/// case-insensitively) is one of `addresses`.
+fn keep_uid_expression(addresses: &[String]) -> Result<String, GpgError> {
+    let mut terms = Vec::with_capacity(addresses.len());
+    for address in addresses {
+        let address = validated_email(address)?;
+        // `&&` and `||` join the terms of a filter expression; an address with `&` or `|`
+        // could change its meaning.
+        if address.contains(['&', '|']) {
+            return Err(GpgError::InvalidEmail(address.to_owned()));
+        }
+        terms.push(format!("mbox = {address}"));
+    }
+    if terms.is_empty() {
+        return Err(GpgError::NoRecipients);
+    }
+    Ok(terms.join(" || "))
+}
+
 /// Whether `key` expires within `seconds` after `now` (and has not expired yet).
 pub fn expires_within(key: &Key, now: i64, seconds: i64) -> bool {
     key.expires
@@ -156,19 +183,34 @@ impl GpgBackend {
             Network::Forbidden,
         )
         .await?;
-        let keys = parse_key_listing(&String::from_utf8_lossy(&output.stdout));
+        let listing = String::from_utf8_lossy(&output.stdout);
+        let keys = parse_key_listing(&listing);
         if keys.is_empty() && !output.succeeded() {
             return Err(GpgError::Failed(output.diagnostics()));
+        }
+        // The parser drops keys without an email user ID (or with an ambiguous one); such a key
+        // would still be imported, so the file is refused instead.
+        if primary_key_count(&listing) != keys.len() {
+            return Err(GpgError::Failed(
+                "the key file holds a key without a plain email address".to_owned(),
+            ));
         }
         Ok(keys)
     }
 
-    /// Imports the user's own key (secret key included) as it is; gpg-agent may ask for its
-    /// passphrase.
-    pub async fn import_secret_key(&self, data: &[u8]) -> Result<ImportSummary, GpgError> {
+    /// Imports the user's own key (secret key included) with only its user IDs for
+    /// `addresses`: user IDs for other addresses stay out of the keyring, and a key without one
+    /// is not imported at all. gpg-agent may ask for its passphrase. Check the file with
+    /// [`Self::inspect_key_file`] first.
+    pub async fn import_secret_key(
+        &self,
+        data: &[u8],
+        addresses: &[String],
+    ) -> Result<ImportSummary, GpgError> {
+        let filter = format!("keep-uid={}", keep_uid_expression(addresses)?);
         let output = run_gpg(
             self.runner(),
-            arguments(&["--import"]),
+            arguments(&["--import-filter", &filter, "--import"]),
             data,
             PassphrasePrompt::Allow,
             Network::Forbidden,
@@ -315,6 +357,20 @@ mod tests {
             ..key("alice@example.org")
         };
         assert!(!expires_within(&gone, NOW, 30 * DAY));
+    }
+
+    #[test]
+    fn the_import_keeps_only_user_ids_for_the_addresses() {
+        assert_eq!(
+            keep_uid_expression(&addresses()).unwrap(),
+            "mbox = alice@example.org || mbox = a@work.example"
+        );
+        assert!(keep_uid_expression(&[]).is_err());
+        assert!(keep_uid_expression(&["a||b@x.org".to_owned()]).is_err());
+        assert!(keep_uid_expression(&["a@x.org && uid =~ b".to_owned()]).is_err());
+        let listing =
+            "sec:u:255:22:AA:1::::::scSC:\nuid:u::::::::A <a@x.org>:\npub:-:1:1:BB:1::::::e:\n";
+        assert_eq!(primary_key_count(listing), 2);
     }
 
     #[test]

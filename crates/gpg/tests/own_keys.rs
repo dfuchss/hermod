@@ -217,7 +217,10 @@ async fn exports_and_imports_a_key_with_its_secret() {
         "inspecting imports nothing"
     );
 
-    let summary = target.import_secret_key(&secret).await.unwrap();
+    let summary = target
+        .import_secret_key(&secret, &[ALICE.to_owned()])
+        .await
+        .unwrap();
     assert_eq!(summary.fingerprints[0], fingerprint.as_str());
     let imported = target.list_keys(true).await.unwrap();
     assert_eq!(imported[0].fingerprint, fingerprint.as_str());
@@ -228,7 +231,66 @@ async fn refuses_files_without_keys() {
     let Some(home) = Home::new() else { return };
     let backend = home.backend();
     assert!(backend.inspect_key_file(b"no key here").await.is_err());
-    assert!(backend.import_secret_key(b"no key here").await.is_err());
+    assert!(
+        backend
+            .import_secret_key(b"no key here", &[ALICE.to_owned()])
+            .await
+            .is_err()
+    );
     let missing = Fingerprint::parse("5116578A7D44604D375E84915AA36DA296B7E534").unwrap();
     assert!(backend.export_secret_key(&missing).await.is_err());
+}
+
+#[tokio::test]
+async fn imports_only_the_user_ids_for_the_addresses() {
+    let Some(source) = Home::new() else { return };
+    let Some(target) = Home::new() else { return };
+    let fingerprint = source.unprotected_key("Alice <alice@example.org>", "2y", &[]);
+    source.gpg(
+        &[
+            "--passphrase",
+            "",
+            "--pinentry-mode",
+            "loopback",
+            "--quick-add-uid",
+            &fingerprint,
+            "Bob <bob@example.org>",
+        ],
+        None,
+    );
+    let secret = source.gpg(&["--armor", "--export-secret-keys", &fingerprint], None);
+    let backend = target.backend();
+    let shown = backend.inspect_key_file(&secret).await.unwrap();
+    assert_eq!(shown[0].user_ids.len(), 2);
+    backend
+        .import_secret_key(&secret, &["Alice@Example.org".to_owned()])
+        .await
+        .unwrap();
+    let imported = backend.list_keys(true).await.unwrap();
+    let user_ids: Vec<&str> = imported[0]
+        .user_ids
+        .iter()
+        .map(|user_id| user_id.text.as_str())
+        .collect();
+    assert_eq!(user_ids, ["Alice <alice@example.org>"]);
+
+    let bobs = source.unprotected_key("Bob <bob@example.org>", "2y", &[]);
+    let foreign = source.gpg(&["--armor", "--export-secret-keys", &bobs], None);
+    assert!(
+        backend
+            .import_secret_key(&foreign, &[ALICE.to_owned()])
+            .await
+            .is_err(),
+        "a key without a user ID for the addresses is not imported"
+    );
+    assert_eq!(backend.list_keys(false).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn refuses_a_key_file_with_a_key_it_cannot_read_an_address_from() {
+    let Some(source) = Home::new() else { return };
+    let mine = source.unprotected_key("Alice <alice@example.org>", "2y", &[]);
+    let hidden = source.unprotected_key("Mallory (no address)", "2y", &[]);
+    let both = source.gpg(&["--armor", "--export-secret-keys", &mine, &hidden], None);
+    assert!(source.backend().inspect_key_file(&both).await.is_err());
 }

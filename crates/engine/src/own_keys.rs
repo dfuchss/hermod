@@ -148,11 +148,20 @@ impl<C: Connector> Engine<C> {
         let addresses = self.sending_addresses(&config);
         let backend = self.openpgp_backend()?;
         let shown = backend.inspect_key_file(data).await?;
+        let fits = |key: &Key| key.is_secret && !matching_user_ids(key, &addresses).is_empty();
         let fitting: Vec<String> = shown
             .iter()
-            .filter(|key| key.is_secret && !matching_user_ids(key, &addresses).is_empty())
+            .filter(|key| fits(key))
             .map(|key| key.fingerprint.clone())
             .collect();
+        // Nothing else rides along into the keyring: no other key, and (see
+        // `import_secret_key`) no user ID for another address.
+        if !fitting.is_empty() && fitting.len() != shown.len() {
+            return Err(Error::OwnKey(format!(
+                "this file holds other keys besides yours; export only your own key for {}",
+                addresses.join(", ")
+            )));
+        }
         if fitting.is_empty() {
             let reason = if shown.iter().any(|key| key.is_secret) {
                 format!(
@@ -165,7 +174,7 @@ impl<C: Connector> Engine<C> {
             };
             return Err(Error::OwnKey(reason));
         }
-        backend.import_secret_key(data).await?;
+        backend.import_secret_key(data, &addresses).await?;
         Ok(self
             .own_keys(account)
             .await?

@@ -293,6 +293,21 @@ async fn imports_only_a_secret_key_for_the_account() {
         .unwrap();
     assert_eq!(listed, Vec::new(), "nothing was imported");
 
+    let mut mixed = other.export(&mine, true);
+    mixed.extend(other.export(&bobs, false));
+    let smuggled = engine
+        .import_own_key(&account_id(), &mixed)
+        .await
+        .unwrap_err();
+    assert!(smuggled.to_string().contains("other keys"), "{smuggled}");
+    assert_eq!(
+        hermod_gpg::CryptoBackend::list_keys(&keyring, false)
+            .await
+            .unwrap(),
+        Vec::new(),
+        "nothing was imported"
+    );
+
     let imported = engine
         .import_own_key(&account_id(), &other.export(&mine, true))
         .await
