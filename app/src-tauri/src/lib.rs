@@ -1,6 +1,10 @@
 //! Tauri backend of Hermod: opens the mail engine at startup, watches every account and
 //! forwards the engine's events to the UI.
 
+// Demo mode runs on fake servers with a mock keyring: never in a release build.
+#[cfg(all(feature = "demo", not(debug_assertions)))]
+compile_error!("the demo mode (feature demo) is for debug builds only");
+
 mod attachments;
 mod badge;
 mod commands;
