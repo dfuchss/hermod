@@ -5,7 +5,7 @@ import { test, expect, shoot } from '../support/fixtures.js';
 import { outputDir } from '../support/paths.js';
 import { dialog, mailbox, messageList, openMessage, reader, row, waitForInbox } from '../support/ui.js';
 
-const SECTIONS = ['General', 'Accounts', 'Identities', 'Signatures', 'Security', 'Remote images'];
+const SECTIONS = ['General', 'Accounts', 'Identities', 'Signatures', 'Rules', 'Security', 'Remote images'];
 
 test('settings: every section, density at once, remote-images list', async ({ app }) => {
   const page = app.main;
