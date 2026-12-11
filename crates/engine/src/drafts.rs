@@ -464,6 +464,28 @@ fn fill_from_outside(draft: &mut Draft, sealed: &[u8]) {
     }
 }
 
+/// Whether removing the copy `message` takes plaintext of a draft out of the store: the copy
+/// is not sealed, and no saved draft of `account` with its Message-ID is plaintext any more
+/// (it was sealed, sent or discarded). Then its words must leave the search index too; while
+/// the draft is plaintext, its newer copy has them anyway.
+pub(crate) fn leaves_plaintext(
+    store: &Store,
+    account: &AccountId,
+    message: MessageId,
+) -> Result<bool, Error> {
+    let envelope = store.message_summary(message)?.envelope;
+    if envelope.subject.as_deref() == Some(OBSCURED_SUBJECT) {
+        return Ok(false);
+    }
+    for stored in store.drafts(account)? {
+        let fields: DraftFields = serde_json::from_str(&stored.fields)?;
+        if !fields.sealed() && envelope.message_id.as_ref() == Some(&fields.message_id) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// A saved draft in the list; a sealed one is not opened for it.
 fn saved_summary(stored: &StoredDraft, fields: &DraftFields, raw: &[u8]) -> DraftSummary {
     let mut summary = DraftSummary {

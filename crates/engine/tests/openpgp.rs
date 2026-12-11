@@ -1221,6 +1221,13 @@ async fn a_synced_plaintext_state_leaves_no_trace_once_the_draft_is_sealed() {
     setup.engine.sync(&account_id()).await.expect("replace");
     setup.engine.sync(&account_id()).await.expect("sync");
     assert_only_ciphertext(&setup, &[early, early_subject, CAROL]);
+    // The search index keeps its words lower-cased.
+    for word in [early, early_subject] {
+        assert!(
+            !setup.on_disk(&word.to_lowercase()),
+            "{word} in the search index"
+        );
+    }
     setup.engine.shutdown().await;
 }
 

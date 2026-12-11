@@ -707,3 +707,32 @@ fn the_store_is_private_to_the_user() {
     check(&data_dir);
     drop(store);
 }
+
+/// The words of a removed message stay in the segments of the contentless search index until
+/// they are merged; purging the index takes them out of the database file.
+#[test]
+fn purging_the_search_index_takes_removed_words_off_disk() {
+    let (data_dir, mut store, inbox) = open_with_inbox();
+    let database = data_dir.path().join("index.sqlite");
+    let in_file = |word: &str| {
+        let bytes = std::fs::read(&database).expect("database");
+        bytes
+            .windows(word.len())
+            .any(|window| window == word.as_bytes())
+    };
+    store
+        .insert_message(inbox, &message(1, "kept", b"x", "ordinary words stay"))
+        .expect("insert");
+    let removed = store
+        .insert_message(inbox, &message(2, "gone", b"y", "qqxjvzkplaintext"))
+        .expect("insert");
+    store.remove_message(removed).expect("remove");
+    store.scrub_wal().expect("scrub");
+    assert!(in_file("qqxjvzkplaintext"), "the case this guards against");
+
+    store.purge_search_index().expect("purge");
+    store.scrub_wal().expect("scrub");
+
+    assert!(!in_file("qqxjvzkplaintext"));
+    assert!(in_file("ordinary"));
+}

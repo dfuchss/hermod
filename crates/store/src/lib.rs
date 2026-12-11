@@ -361,6 +361,20 @@ impl Store {
         Ok(())
     }
 
+    /// Merges the full-text index of mail into one segment, so the words of removed messages
+    /// (which a contentless index otherwise keeps in its segments until FTS5 merges them) are
+    /// gone; with `secure_delete` the freed pages are overwritten, and [`Self::scrub_wal`]
+    /// then empties the WAL that holds their old images. Rewrites the whole index, so its cost
+    /// grows with the mail stored (seconds for a large store): only for words that must not
+    /// stay, such as those of a plaintext draft now sealed.
+    pub fn purge_search_index(&self) -> Result<(), Error> {
+        self.connection.execute(
+            "INSERT INTO message_search (message_search) VALUES ('optimize')",
+            [],
+        )?;
+        Ok(())
+    }
+
     /// A hash of the store's schema and its version (see [`Error::SchemaMismatch`]).
     pub fn schema_fingerprint(&self) -> Result<String, Error> {
         migrations::fingerprint(&self.connection)

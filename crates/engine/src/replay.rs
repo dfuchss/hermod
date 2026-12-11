@@ -755,17 +755,23 @@ pub(crate) async fn delete_copy<C: Connector>(
         return Ok(());
     }
     if mark_deleted(session, &uid_set(&[copy.uid])?).await? {
+        let account = context.account.id.clone();
         context
             .store
-            .run(move |store| {
+            .try_run(move |store| {
                 if let Some(message) = store.message_id_of(copy.mailbox, copy.uid)? {
+                    let purge = crate::drafts::leaves_plaintext(store, &account, message)?;
                     store.remove_message(message)?;
                     // An old state of a draft (plaintext of one now sealed, say) leaves no
-                    // trace: its blob goes, and the WAL that still holds its row is emptied.
+                    // trace: its blob goes, its words leave the search index, and the WAL that
+                    // still holds them is emptied.
                     store.gc_blobs()?;
+                    if purge {
+                        store.purge_search_index()?;
+                    }
                     store.scrub_wal()?;
                 }
-                Ok(())
+                Ok::<_, Error>(())
             })
             .await?;
     }
