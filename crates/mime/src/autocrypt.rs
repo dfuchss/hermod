@@ -73,6 +73,31 @@ pub fn canonical_address(address: &str) -> Option<String> {
     Some(format!("{}@{domain}", local.to_lowercase()))
 }
 
+/// `address` with its domain as the reader must show it when that domain is not plain ASCII:
+/// the IDNA A-label (`service@xn--pypal-4ve.com` for a Cyrillic `а` in `pаypal.com`), as
+/// links show their host, since look-alike letters can imitate another domain. A domain that
+/// is no valid IDN shows its non-ASCII characters escaped. `None` for an ASCII domain or no
+/// domain at all.
+pub fn ascii_domain_address(address: &str) -> Option<String> {
+    let (local, domain) = address.trim().rsplit_once('@')?;
+    if domain.is_ascii() {
+        return None;
+    }
+    let domain = idna::domain_to_ascii(domain).unwrap_or_else(|_| {
+        domain
+            .chars()
+            .map(|character| {
+                if character.is_ascii() {
+                    character.to_string()
+                } else {
+                    character.escape_unicode().to_string()
+                }
+            })
+            .collect()
+    });
+    Some(format!("{local}@{domain}"))
+}
+
 fn decode_keydata(value: &str) -> Option<Vec<u8>> {
     let compact: String = value
         .chars()
@@ -197,6 +222,23 @@ mod tests {
     use super::*;
 
     const KEY: &str = "mDMEZQ==";
+
+    #[test]
+    fn a_non_ascii_sender_domain_shows_as_its_a_label() {
+        // A Cyrillic "а" in place of the Latin "a".
+        let shown = ascii_domain_address("service@p\u{430}ypal.com").expect("look-alike");
+        assert!(shown.starts_with("service@xn--"), "{shown}");
+        assert!(shown.is_ascii(), "{shown}");
+        assert_eq!(
+            ascii_domain_address("Ann@b\u{fc}cher.example").as_deref(),
+            Some("Ann@xn--bcher-kva.example")
+        );
+        assert_eq!(ascii_domain_address("ann@example.org"), None);
+        assert_eq!(ascii_domain_address("no address"), None);
+        // No valid IDN: escaped, never shown as it looks.
+        let invalid = ascii_domain_address("a@\u{200b}x\u{2024}.example").expect("escaped");
+        assert!(invalid.is_ascii(), "{invalid}");
+    }
 
     fn message(headers: &str) -> Vec<u8> {
         format!("From: Bob <Bob@Example.org>\r\nTo: a@example.org\r\nDate: Tue, 14 Nov 2023 22:13:20 +0000\r\n{headers}\r\nbody\r\n")

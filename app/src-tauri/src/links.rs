@@ -477,6 +477,7 @@ mod tests {
             header_protection: None,
             authentication: hermod_protocol::MessageAuthentication::default(),
             remote_images: hermod_protocol::RemoteImages::default(),
+            idn_sender: None,
         }
     }
 }

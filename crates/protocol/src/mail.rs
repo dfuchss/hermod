@@ -182,6 +182,11 @@ pub struct DisplayMessage {
     /// The remote images of the HTML and whether they are shown.
     #[serde(default)]
     pub remote_images: crate::RemoteImages,
+    /// The sender's address with its domain as the ASCII A-label (`xn--…`), set only when
+    /// that domain is not plain ASCII: its letters may imitate another domain (a Cyrillic `а`
+    /// in `pаypal.com`). The reader shows this form, with a warning, as links show their host.
+    #[serde(default)]
+    pub idn_sender: Option<String>,
 }
 
 /// What a new draft is based on.

@@ -443,6 +443,9 @@ impl<C: Connector> Engine<C> {
             },
         );
         display.remote_images = remote_images;
+        display.idn_sender = outer_senders
+            .first()
+            .and_then(|sender| hermod_mime::ascii_domain_address(sender));
         Ok(display)
     }
 

@@ -329,3 +329,34 @@ async fn without_a_configured_id_no_authentication_results_are_trusted() {
     }
     setup.engine.shutdown().await;
 }
+
+/// A sender domain with non-ASCII letters reaches the reader as its A-label too: a Cyrillic
+/// "а" in `pаypal.com` must not pass for the real one.
+#[tokio::test]
+async fn a_look_alike_sender_domain_comes_with_its_a_label() {
+    let signer = Signer::new();
+    let setup = Setup::new(&signer, false).await;
+    let id = setup
+        .deliver(&message("service@p\u{430}ypal.com", "Verify your account."))
+        .await;
+    let shown = setup
+        .engine
+        .open_message(id, PassphrasePrompt::Never)
+        .await
+        .expect("open");
+    let ascii = shown.idn_sender.expect("A-label");
+    assert!(
+        ascii.starts_with("service@xn--") && ascii.is_ascii(),
+        "{ascii}"
+    );
+    let plain = setup
+        .deliver(&message("billing@example.com", "Plain domain."))
+        .await;
+    let shown = setup
+        .engine
+        .open_message(plain, PassphrasePrompt::Never)
+        .await
+        .expect("open");
+    assert_eq!(shown.idn_sender, None);
+    setup.engine.shutdown().await;
+}

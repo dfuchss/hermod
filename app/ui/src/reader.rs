@@ -5,6 +5,7 @@ use crate::actions::{BulkSummary, MessageActions, OpenMessage};
 use crate::api;
 use crate::authentication::DomainStatus;
 use crate::format;
+use crate::icon::Icon;
 use crate::links::{self, Segment};
 use crate::reading::{Attachments, HtmlChoice};
 use crate::remote_images::{RemoteImagesBar, RemoteView};
@@ -14,7 +15,6 @@ use crate::state::Ui;
 use crate::triage::SEEN;
 use hermod_protocol::{ComposeDraft, DisplayMessage, HtmlPreference};
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 /// Decrypting the open message when the user asks for it. Selecting a message never makes gpg
 /// ask for a passphrase; the Decrypt button of a locked message does.
@@ -143,7 +143,14 @@ fn Message(message: DisplayMessage) -> impl IntoView {
         .date
         .map(|date| format::full_date(date, format::local_offset_seconds(date)));
     let from = message.from.unwrap_or_default();
-    let sender = format::sender_name(&from);
+    // A domain that is not plain ASCII shows as its A-label (`xn--…`), as links show their
+    // host: its letters may imitate another domain.
+    let idn_sender = message.idn_sender;
+    let sender = match (&idn_sender, format::sender_address(&from)) {
+        // Only an address, no name: the name line would show the look-alike.
+        (Some(ascii), None) => ascii.clone(),
+        _ => format::sender_name(&from),
+    };
     let sender = if sender.is_empty() {
         "(unknown sender)".to_owned()
     } else {
@@ -155,7 +162,11 @@ fn Message(message: DisplayMessage) -> impl IntoView {
         .signature
         .as_ref()
         .and_then(|signature| signature.sender.clone());
-    let address = vouched.or_else(|| format::sender_address(&from));
+    let address = match &idn_sender {
+        Some(ascii) if format::sender_address(&from).is_some() => Some(ascii.clone()),
+        Some(_) => None,
+        None => vouched.or_else(|| format::sender_address(&from)),
+    };
     let sender_address = address.clone();
     let has_html = message.sanitized_html.is_some();
     let remote = RemoteView::new(
@@ -183,6 +194,7 @@ fn Message(message: DisplayMessage) -> impl IntoView {
                             {add_sender}
                             <span class="message-date">{date}</span>
                         </div>
+                        {idn_sender.map(|ascii| view! { <LookAlikeDomain ascii /> })}
                         {recipients("To", message.to)}
                         {recipients("Cc", message.cc)}
                     </div>
@@ -359,4 +371,22 @@ fn compose_to(ui: Ui, address: &str) {
             };
         }
     });
+}
+
+/// The sender's domain is not plain ASCII: shown as its A-label, with why.
+#[component]
+fn LookAlikeDomain(ascii: String) -> impl IntoView {
+    let domain = ascii
+        .rsplit_once('@')
+        .map_or(ascii.clone(), |(_, domain)| domain.to_owned());
+    view! {
+        <p class="security-note sender-idn" role="note">
+            <Icon icon=icondata::LuTriangleAlert />
+            {format!(
+                "The sender's domain uses international letters and is shown as {domain}. \
+                 Look-alike letters can imitate another domain; check it before you trust the \
+                 message."
+            )}
+        </p>
+    }
 }
