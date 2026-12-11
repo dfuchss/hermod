@@ -190,8 +190,9 @@ pub struct AuthenticationSettings {
     #[serde(default = "enabled")]
     pub check_dkim: bool,
     /// The authserv-id of the account's own receiving server: only its
-    /// `Authentication-Results` are shown. Without it, the incoming server's host name and
-    /// other hosts in its parent domain count.
+    /// `Authentication-Results` are shown and trusted. Without it none are (Hermod's own
+    /// DKIM/DMARC check still runs): a server that adds no field of its own would pass the
+    /// sender's forged one on at the top.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authserv_id: Option<String>,
 }

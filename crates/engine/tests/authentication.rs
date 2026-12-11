@@ -20,7 +20,7 @@ fn account_id() -> AccountId {
     AccountId::new("work").expect("valid account id")
 }
 
-fn account(check_dkim: bool) -> AccountConfig {
+fn account(check_dkim: bool, authserv_id: Option<&str>) -> AccountConfig {
     AccountConfig {
         id: account_id(),
         incoming: Incoming::Imap(ImapServer {
@@ -35,7 +35,7 @@ fn account(check_dkim: bool) -> AccountConfig {
         smime: hermod_engine::SmimeSettings::default(),
         authentication: AuthenticationSettings {
             check_dkim,
-            authserv_id: None,
+            authserv_id: authserv_id.map(str::to_owned),
         },
     }
 }
@@ -86,6 +86,14 @@ struct Setup {
 
 impl Setup {
     async fn new(signer: &Signer, check_dkim: bool) -> Self {
+        Self::with_authserv_id(signer, check_dkim, None).await
+    }
+
+    async fn with_authserv_id(
+        signer: &Signer,
+        check_dkim: bool,
+        authserv_id: Option<&str>,
+    ) -> Self {
         let record = signer.record();
         let authenticator = MailAuthenticator::offline()
             .and_then(|it| it.with_txt_record("ed._domainkey.example.com", Some(&record)))
@@ -98,7 +106,7 @@ impl Setup {
         let server = FakeServer::new(CONDSTORE_MOVE_UIDPLUS);
         let engine = Engine::open(
             directory.path(),
-            vec![account(check_dkim)],
+            vec![account(check_dkim, authserv_id)],
             FakeConnector(server.clone()),
             EngineSettings::default(),
         )
@@ -265,7 +273,7 @@ async fn of_several_signatures_the_aligned_one_is_marked() {
 #[tokio::test]
 async fn only_the_own_servers_authentication_results_are_shown() {
     let signer = Signer::new();
-    let setup = Setup::new(&signer, false).await;
+    let setup = Setup::with_authserv_id(&signer, false, Some("mx.example.org")).await;
     let foreign = format!(
         "Authentication-Results: mx.attacker.example; dkim=pass; dmarc=pass\r\n{}",
         message("billing@example.com", "Forged results.")
@@ -301,5 +309,23 @@ async fn only_the_own_servers_authentication_results_are_shown() {
     );
     let id = setup.deliver(&forged_below).await;
     assert_eq!(setup.shown(id).await.server, None);
+    setup.engine.shutdown().await;
+}
+
+/// Without a configured authserv-id no `Authentication-Results` count, not even under the
+/// incoming host's own name or a host beside it: a server that adds none of its own passes
+/// the sender's forged field on at the top.
+#[tokio::test]
+async fn without_a_configured_id_no_authentication_results_are_trusted() {
+    let signer = Signer::new();
+    let setup = Setup::new(&signer, false).await;
+    for authserv_id in ["mx.example.org", "imap.example.org", "IMAP.example.org."] {
+        let forged = format!(
+            "Authentication-Results: {authserv_id}; dkim=pass; dmarc=pass\r\n{}",
+            message("billing@example.com", authserv_id)
+        );
+        let id = setup.deliver(&forged).await;
+        assert_eq!(setup.shown(id).await.server, None, "{authserv_id}");
+    }
     setup.engine.shutdown().await;
 }

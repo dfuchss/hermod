@@ -29,7 +29,10 @@ fn account() -> AccountConfig {
         }),
         openpgp: hermod_engine::OpenPgpSettings::default(),
         smime: hermod_engine::SmimeSettings::default(),
-        authentication: hermod_engine::AuthenticationSettings::default(),
+        authentication: hermod_engine::AuthenticationSettings {
+            authserv_id: Some("mx.example.org".to_owned()),
+            ..hermod_engine::AuthenticationSettings::default()
+        },
         smtp: None,
         sender: None,
     }

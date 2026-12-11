@@ -197,29 +197,18 @@ fn temporary_failure(check: &DomainCheck) -> Option<String> {
     })
 }
 
-/// Whether `authserv_id` names the account's own receiving server: the configured id, else
-/// the incoming server's host or another host in its parent domain (`mx.example.org` for
-/// `imap.example.org`).
+/// Whether `authserv_id` names the account's own receiving server: only the id configured
+/// for the account counts. Without one, no `Authentication-Results` are trusted: a server that
+/// adds none of its own lets the sender's forged field through at the top, and any name
+/// derived from the incoming host (itself, or a host in its parent domain) is guessable.
 pub(crate) fn is_own_server(config: &AccountConfig, authserv_id: &str) -> bool {
-    let id = authserv_id
-        .trim()
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if let Some(configured) = &config.authentication.authserv_id {
-        return id == configured.trim().trim_end_matches('.').to_ascii_lowercase();
-    }
-    let host = config
-        .host()
-        .trim()
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if id == host {
-        return true;
-    }
-    match host.split_once('.') {
-        Some((_, parent)) if parent.contains('.') => id.ends_with(&format!(".{parent}")),
-        _ => false,
-    }
+    let normalize = |id: &str| id.trim().trim_end_matches('.').to_ascii_lowercase();
+    config
+        .authentication
+        .authserv_id
+        .as_deref()
+        .map(normalize)
+        .is_some_and(|configured| !configured.is_empty() && configured == normalize(authserv_id))
 }
 
 /// The results the account's own server added: the topmost `Authentication-Results` field, if
