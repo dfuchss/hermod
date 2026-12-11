@@ -138,7 +138,7 @@ impl<C: Connector> Engine<C> {
             }
         } else {
             let copy = (response != InvitationResponse::Decline)
-                .then(|| imip::calendar_copy(invitation, &me.email, response))
+                .then(|| imip::invited_copy(invitation, None, &me.email, response))
                 .map(|copy| copy.ok_or_else(|| refused("you are not among the attendees")))
                 .transpose()?;
             let calendar = self.target_calendar(calendar).await?;
@@ -531,13 +531,15 @@ fn updated_copy(
         return imip::occurrence_copy(&merged, me, response, &occurrence)
             .ok_or_else(|| refused("you are not among the attendees of this occurrence"));
     }
-    let base = if stored_sequence == imip::sequence(invitation) {
-        &stored.object
+    // The same version: the stored copy, with the user's own alarms, stays as it is; a newer
+    // one replaces it without the organizer's alarms but with the user's.
+    let own = Some(&stored.object);
+    let copy = if stored_sequence == imip::sequence(invitation) {
+        imip::calendar_copy(&stored.object, me, response)
     } else {
-        invitation
+        imip::invited_copy(invitation, own, me, response)
     };
-    imip::calendar_copy(base, me, response)
-        .or_else(|| imip::calendar_copy(invitation, me, response))
+    copy.or_else(|| imip::invited_copy(invitation, own, me, response))
         .ok_or_else(|| refused("you are not among the attendees"))
 }
 

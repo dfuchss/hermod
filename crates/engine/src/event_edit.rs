@@ -9,6 +9,7 @@
 //! and deleted through an EXDATE on the series (RFC 5545, 3.8.5.1).
 
 use crate::ical::{Instance, in_zone, is_recurring, recurrence_id_for};
+use crate::imip;
 use calcard::common::PartialDateTime;
 use calcard::common::timezone::Tz;
 use calcard::icalendar::{
@@ -376,14 +377,18 @@ pub(crate) fn merge_override(stored: &ICalendar, invitation: &ICalendar) -> Opti
     })?;
     let recurrence_id = incoming.property(&ICalendarProperty::RecurrenceId)?.clone();
     let mut merged = stored.clone();
+    let mut own_alarms = Vec::new();
     if let Some(index) = override_index(&merged, &recurrence_id) {
+        own_alarms = imip::alarms_of(&merged, index);
         merged.remove_component_ids(&[u32::try_from(index).ok()?]);
     }
     let mut copy = incoming.clone();
-    // Alarms of the organizer's are not the user's.
+    // Alarms of the organizer's are not the user's; the user's own of the override it
+    // replaces stay.
     copy.component_ids = Vec::new();
     let id = push(&mut merged, copy);
     merged.components.first_mut()?.component_ids.push(id);
+    imip::add_alarms(&mut merged, id as usize, own_alarms);
     Some(merged)
 }
 

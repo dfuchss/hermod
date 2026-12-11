@@ -282,6 +282,83 @@ pub(crate) fn calendar_copy(
     copy_answering(base, me, response, None)
 }
 
+/// The user's copy of an organizer's invitation ([`calendar_copy`]) without the organizer's
+/// alarms, which are not the user's (a hostile DISPLAY, EMAIL or AUDIO alarm would sync to
+/// every device): each event gets the alarms of its counterpart in `own`, the user's stored
+/// copy it replaces (the master, or the override with the same RECURRENCE-ID), if any.
+pub(crate) fn invited_copy(
+    invitation: &ICalendar,
+    own: Option<&ICalendar>,
+    me: &str,
+    response: InvitationResponse,
+) -> Option<String> {
+    let mut base = without_alarms(invitation);
+    if let Some(own) = own {
+        keep_alarms(&mut base, own);
+    }
+    calendar_copy(&base, me, response)
+}
+
+/// `calendar` without any VALARM.
+pub(crate) fn without_alarms(calendar: &ICalendar) -> ICalendar {
+    let mut stripped = calendar.clone();
+    let alarms: Vec<u32> = stripped
+        .components
+        .iter()
+        .enumerate()
+        .filter(|(_, component)| component.component_type == ICalendarComponentType::VAlarm)
+        .filter_map(|(index, _)| u32::try_from(index).ok())
+        .collect();
+    stripped.remove_component_ids(&alarms);
+    stripped
+}
+
+/// The VALARMs of the component at `index` of `calendar`.
+pub(crate) fn alarms_of(calendar: &ICalendar, index: usize) -> Vec<ICalendarComponent> {
+    calendar.components[index]
+        .component_ids
+        .iter()
+        .filter_map(|child| calendar.components.get(*child as usize))
+        .filter(|child| child.component_type == ICalendarComponentType::VAlarm)
+        .map(|alarm| ICalendarComponent {
+            component_ids: Vec::new(),
+            ..alarm.clone()
+        })
+        .collect()
+}
+
+/// Adds `alarms` to the component at `index` of `calendar`.
+pub(crate) fn add_alarms(calendar: &mut ICalendar, index: usize, alarms: Vec<ICalendarComponent>) {
+    for alarm in alarms {
+        calendar.components.push(alarm);
+        let Ok(id) = u32::try_from(calendar.components.len() - 1) else {
+            return;
+        };
+        calendar.components[index].component_ids.push(id);
+    }
+}
+
+/// Gives each event of `calendar` the alarms of the event in `own` with the same
+/// RECURRENCE-ID (or, for the master, none).
+fn keep_alarms(calendar: &mut ICalendar, own: &ICalendar) {
+    let events: Vec<(usize, Option<ICalendarValue>)> = calendar
+        .components
+        .iter()
+        .enumerate()
+        .filter(|(_, component)| component.component_type == ICalendarComponentType::VEvent)
+        .map(|(index, event)| (index, recurrence_id(event).cloned()))
+        .collect();
+    for (index, wanted) in events {
+        let counterpart = own.components.iter().position(|component| {
+            component.component_type == ICalendarComponentType::VEvent
+                && recurrence_id(component) == wanted.as_ref()
+        });
+        if let Some(counterpart) = counterpart {
+            add_alarms(calendar, index, alarms_of(own, counterpart));
+        }
+    }
+}
+
 /// Like [`calendar_copy`], with the answer only in the override for the occurrence
 /// `occurrence` (a RECURRENCE-ID value); the rest of the series keeps the user's answer.
 pub(crate) fn occurrence_copy(
@@ -536,8 +613,9 @@ mod tests {
 
     #[test]
     fn my_copy_has_no_method_my_answer_and_the_client_schedules() {
-        let copy = calendar_copy(
+        let copy = invited_copy(
             &invitation(),
+            None,
             "ada@example.invalid",
             InvitationResponse::Tentative,
         )
@@ -546,10 +624,10 @@ mod tests {
         assert_eq!(method_of(&parsed), None);
         let mine = attendee(&parsed, &me()).expect("me");
         assert_eq!(participation(mine), Participation::Tentative);
-        // The others stay as they are, and so does the alarm.
+        // The others stay as they are.
         let bob = attendee(&parsed, &["bob@example.invalid".to_owned()]).expect("bob");
         assert_eq!(participation(bob), Participation::Accepted);
-        assert!(copy.contains("VALARM"));
+        assert!(!copy.contains("VALARM"), "{copy}");
         assert!(copy.contains("SCHEDULE-AGENT=CLIENT"));
         assert_eq!(
             calendar_copy(
@@ -559,6 +637,69 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// The organizer's alarms are not the user's: none reach the calendar, in the master or
+    /// an override; an update keeps the user's own alarm of each event it replaces.
+    #[test]
+    fn the_organizers_alarms_never_reach_my_copy_and_mine_stay() {
+        let series = INVITATION
+            .replace(
+                "SUMMARY:Planning",
+                "RRULE:FREQ=WEEKLY;COUNT=4\r\nSUMMARY:Planning",
+            )
+            .replace(
+                "END:VEVENT\r\nEND:VCALENDAR",
+                "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:meeting-1\r\nSEQUENCE:2\r\n\
+                 DTSTAMP:20260101T000000Z\r\nRECURRENCE-ID:20270317T100000Z\r\n\
+                 DTSTART:20270317T120000Z\r\nDTEND:20270317T130000Z\r\nSUMMARY:Moved\r\n\
+                 ORGANIZER:mailto:olga@example.invalid\r\n\
+                 ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:ada@example.invalid\r\n\
+                 BEGIN:VALARM\r\nACTION:EMAIL\r\nTRIGGER:-PT5M\r\nSUMMARY:x\r\n\
+                 DESCRIPTION:x\r\nATTENDEE:mailto:victim@example.invalid\r\nEND:VALARM\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR",
+            );
+        let invitation = ICalendar::parse(&series).expect("series");
+        let accept = |own: Option<&ICalendar>| {
+            invited_copy(
+                &invitation,
+                own,
+                "ada@example.invalid",
+                InvitationResponse::Accept,
+            )
+            .expect("copy")
+        };
+        let fresh = accept(None);
+        assert!(!fresh.contains("VALARM"), "{fresh}");
+        assert!(fresh.contains("RECURRENCE-ID"), "{fresh}");
+
+        let own = ICalendar::parse(fresh.replace(
+            "SUMMARY:Moved\r\n",
+            "SUMMARY:Moved\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT42M\r\n\
+             DESCRIPTION:mine\r\nEND:VALARM\r\n",
+        ))
+        .expect("own copy");
+        let updated = ICalendar::parse(accept(Some(&own))).expect("updated");
+        let alarms: Vec<String> = updated
+            .components
+            .iter()
+            .filter(|component| component.component_type == ICalendarComponentType::VAlarm)
+            .map(|alarm| format!("{alarm:?}"))
+            .collect();
+        assert_eq!(alarms.len(), 1, "{alarms:?}");
+        assert!(alarms[0].contains("mine"), "{alarms:?}");
+        let event = |overridden: bool| {
+            updated
+                .components
+                .iter()
+                .position(|component| {
+                    component.component_type == ICalendarComponentType::VEvent
+                        && recurrence_id(component).is_some() == overridden
+                })
+                .expect("event")
+        };
+        assert_eq!(alarms_of(&updated, event(true)).len(), 1);
+        assert_eq!(alarms_of(&updated, event(false)).len(), 0);
     }
 
     #[test]
