@@ -1,0 +1,23 @@
+# Windows
+
+Hermod is meant to run on Windows 10 and 11, and the CI workflow runs `scripts/check.sh` there (it is currently disabled), but it has not been used on Windows yet. What follows is what the code does.
+
+Build it as described in [Building](Building#linux-and-windows); it needs the WebView2 runtime and the Microsoft C++ build tools.
+
+## Data locations
+
+| What | Where |
+|---|---|
+| Accounts and preferences | `%APPDATA%\org.fuchss.hermod\accounts.toml` |
+| Mail store | `%APPDATA%\org.fuchss.hermod\` |
+| Passwords | the Credential Manager, service `org.fuchss.hermod` |
+
+## Desktop integration
+
+- Windows has no number badge: the taskbar button gets a red dot while there is unread mail.
+- Default mail app: Settings → Apps → Default apps → Hermod.
+- Opened and saved attachments get a `Zone.Identifier` (from the internet), so Office opens them in protected view. This code has not been compiled or tested on Windows yet.
+
+## GnuPG
+
+Install [Gpg4win](https://gpg4win.org/) or GnuPG 2.4 or newer. Hermod finds `gpg.exe` and `gpgsm.exe` on `PATH`, through the install directory GnuPG's installer writes to the registry, or in `C:\Program Files\GnuPG\bin`.

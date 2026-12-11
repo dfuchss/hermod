@@ -1,0 +1,43 @@
+# Features
+
+- **Mail.** IMAP and POP3 accounts with SMTP for sending, several accounts side by side.
+  - [Server autodiscovery](Usage#adding-an-account) from the email address: the domain's own autoconfig file, DNS SRV records, Thunderbird's provider database, then a probe of the usual host names.
+  - Offline first: every message is stored locally and readable without a connection; changes made offline are queued and sent when the server is back.
+  - IMAP IDLE on the INBOX, QRESYNC and CONDSTORE where the server has them; POP3 mail is downloaded into local folders, with leave-on-server options.
+  - Archive, Junk, flag, move, delete, multi-select and bulk actions, with Undo for a few seconds before a change reaches the server.
+  - Folders: create, rename and delete, also offline; drag a message onto a folder.
+  - Full-text search over all stored mail with filters (`from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `is:flagged`, `after:`, `before:`), per folder, account or everywhere.
+  - Desktop notifications for new mail and the unread count on the Dock or taskbar icon.
+  - Hermod can be the system's default mail app for `mailto:` links.
+- **Writing.**
+  - Markdown in a compose window of its own; optionally also sent as HTML.
+  - Recipient completion from your contacts and from stored mail.
+  - Drafts save themselves; drafts of encrypted mail are stored encrypted.
+  - Undo send, an outbox for mail that could not be sent, several sender identities per account with signatures.
+- **Reading.**
+  - HTML mail is sanitised and shown without scripts in a sandbox; mail opens as text unless you choose HTML, and the choice is remembered per sender.
+  - Remote images are blocked; load them once, or always for a sender whose domain is verified.
+  - Links open only after you confirmed the full address; attachments open with a warning, marked as downloaded.
+- **Contacts and calendars** over CardDAV and CalDAV (for example Nextcloud or Radicale): contacts and events can be created and edited offline, recipients complete from the address books, the agenda shows a list or a week, and invitations in mail (iMIP) can be accepted, declined or answered tentatively.
+- **Encryption and signatures** through your own GnuPG:
+  - OpenPGP (PGP/MIME) and S/MIME (through `gpgsm`): sign, encrypt, verify and decrypt.
+  - Recipient keys are pinned; a changed key stops sending until you confirm it.
+  - Autocrypt, protected headers (the subject of encrypted mail is hidden), keys looked up on the network only when you ask.
+  - DKIM and DMARC of received mail are checked and shown next to the sender.
+- **Private by design.** No server of its own and no telemetry; passwords are in the system keychain. See [Privacy and security](Privacy-and-Security).
+- **Keyboard.** Single-key shortcuts for moving, triage and writing; `?` lists them (see [Usage](Usage#keyboard-shortcuts)).
+- **Light and dark** following the system setting, and a compact list density.
+
+## Screenshots
+
+| Main window | Signed and encrypted mail |
+|---|---|
+| ![Main window](screenshots/main-light.png) | ![Security chips of an encrypted message](screenshots/security-light.png) |
+| **Compose** | **Adding an account** |
+| ![Compose window](screenshots/compose-light.png) | ![Add-account dialog with discovered settings](screenshots/add-account-light.png) |
+| **Calendar** | **Contacts** |
+| ![Week view of the calendar](screenshots/calendar-light.png) | ![A contact card](screenshots/contacts-light.png) |
+| **Invitation** | **Settings** |
+| ![An invitation in the reader](screenshots/invitation-light.png) | ![General settings](screenshots/settings-light.png) |
+
+Every screenshot also exists in dark mode (`-dark.png`), for example [the main window](screenshots/main-dark.png). They show the demo mode with made-up people and accounts (see [Screenshots](Screenshots)).

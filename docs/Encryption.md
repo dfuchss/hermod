@@ -1,0 +1,77 @@
+# Encryption and signatures
+
+Hermod signs, encrypts, verifies and decrypts mail with **OpenPGP** (PGP/MIME) and **S/MIME**. It does not do the cryptography itself: it calls your own GnuPG, `gpg` for OpenPGP and `gpgsm` for S/MIME, so your keyring, keybox, trust settings, `gpg-agent` and pinentry are used. GnuPG 2.4 or newer is required. Hermod looks for it on `PATH`, then in the usual install locations (`/opt/homebrew/bin` and `/usr/local/bin` on macOS; on Windows the GnuPG install directory from the registry and `C:\Program Files\GnuPG\bin`).
+
+![An encrypted and signed message with its security chips](screenshots/security-light.png)
+
+## Reading
+
+Chips below the sender show what Hermod found; click one for the details (signer, key or certificate, chain, revocation).
+
+| Chip | Meaning |
+|---|---|
+| **Verified signature** (green) | A good signature over the whole message, by a verified key (OpenPGP) or a certificate that chains to a trusted root (S/MIME), whose address equals the From address. |
+| **Unverified signature** (yellow) | The signature is good, but the key is not verified, the certificate's chain is not trusted, the key or signature expired, or the signer is not the sender. |
+| **Invalid signature** (red) | The message was changed, or the key or certificate is revoked. |
+| **Encrypted** | The message was encrypted; the chip names the scheme. |
+| **Subject encrypted** | The real subject was inside the encryption (protected headers); the list shows *Encrypted subject*. |
+
+The worst signature in a message decides. Only a signature over the whole message counts as the sender's; signed or encrypted parts inside an otherwise plain message are marked as such and not decrypted automatically.
+
+- Encrypted mail is decrypted when you open it; `gpg` may ask for your passphrase through its pinentry. Background work never asks. Decrypted text is kept in memory only: it is not stored, not indexed and not searchable.
+- Only a message whose top level is encrypted is decrypted, and OpenPGP mail without an integrity check is refused (EFAIL). Inline PGP is never decrypted.
+- S/MIME mail is normally encrypted without an integrity check (EnvelopedData). Hermod therefore shows decrypted S/MIME mail as plain text only, without HTML, attachments or remote images, and says so in a note; that does not mean the message was changed.
+- S/MIME certificates are not checked for revocation unless you switch on online checks per account (Settings → Security); the details then say *revocation not checked*.
+- Certificates included in signed S/MIME mail are imported into your keybox. Hermod never marks a root certificate as trusted: that stays a manual step in GnuPG's `trustlist.txt`.
+
+### Domain check (DKIM and DMARC)
+
+A dashed chip shows whether the sender's domain vouches for the message: Hermod checks the DKIM signatures over the stored bytes and the domain's DMARC policy, with its own DNS lookups. A message whose domain fails DMARC with a `quarantine` or `reject` policy gets a warning banner. A DKIM signature only counts for the sender if its domain is the From domain or one below it.
+
+The check is cached, never delays the reader, and can be switched off per account (*Check DKIM*); it asks DNS, which tells the resolver which domains mail you. `Authentication-Results` headers of your own server are shown only if you enter its authserv-id (*Own server's authserv-id*); without it, such headers are ignored, because a server that adds none of its own would pass on one the sender forged.
+
+The verified domain is also what lets remote images of a listed sender load on their own, what invitations need before they change a stored event, and what Autocrypt needs.
+
+### Look-alike addresses
+
+A sender whose domain has non-ASCII characters is shown in its ASCII (punycode) form, with a warning, so `pаypal.example` with a Cyrillic *а* cannot pass as the real one. Links always show the host in punycode as well.
+
+## Writing
+
+The compose window has the scheme (**OpenPGP** or **S/MIME**), **Sign** and **Encrypt**.
+
+- New messages start signed or encrypted as set per account and scheme (Settings → Security). If the recipients' keys decide the scheme (all have only OpenPGP keys, or only S/MIME certificates), it is chosen for you; otherwise the account's preferred scheme is used, and with recipients of both kinds Hermod asks.
+- With Encrypt on, every recipient needs a key. The panel *Encryption keys* lists them: verified, unverified, from Autocrypt, missing or changed. For a missing OpenPGP key, *Look up on the network* asks the Web Key Directory and then your keyserver (with your own `dirmngr.conf`, so a Tor or proxy setup applies); you choose which key to import. Nothing is looked up without that click.
+- Encrypted mail is also encrypted to your own key, so you can read it in Sent. Bcc recipients are hidden: with OpenPGP through hidden recipients, with S/MIME by a separate copy per Bcc recipient.
+- **Pinned keys.** The first key used for an address is pinned (per address and scheme). If the best key for that address changes later, sending stops with *Key changed* until you confirm the new key. Pins are listed in Settings → Security, where they can be forgotten.
+- If an account encrypts by default, turning Encrypt off is an explicit choice; a reply to encrypted mail with encryption off shows a warning.
+- Signed or encrypted messages carry **protected headers** (RFC 9788): the subject, sender and recipients are inside the signature or the encryption. Encrypted mail goes out with the subject `[...]`. A From address inside that differs from the outer one is shown as a warning.
+- The own key or certificate is the one set in Settings → Security, or else the only secret key (or usable certificate) for the sender address.
+
+## Autocrypt
+
+Autocrypt (Level 1) exchanges OpenPGP keys in mail headers, so you can encrypt to people without looking up keys. Per account (Settings → Security → *Autocrypt*):
+
+- **On** (default): outgoing mail carries your key (a minimal export) in an `Autocrypt` header, and keys from other people's headers are used for addresses with no key in your keyring.
+- **Mutual**: as *On*, and you tell others you prefer encrypted mail; the compose window then suggests encryption when every recipient prefers it too. It only suggests, it never switches Encrypt on.
+- **Off**: no header; keys already seen are not used.
+
+Autocrypt keys are never imported into your GnuPG keyring; they live in Hermod's store, are always shown as unverified, and are pinned like any other key, so a changed one stops sending. A key is learned only from mail whose DKIM signature covers the Autocrypt header and aligns with the From domain, never from Junk, mailing lists or bulk mail. Providers that do not sign the Autocrypt header (for example Gmail) therefore teach no keys. Keys gossiped in encrypted group mail are used only from messages with a valid signature by the sender.
+
+## Encrypted drafts
+
+A draft of an encrypted message, or of a reply to encrypted mail, is encrypted to your own key or certificate before it is stored locally or on the server; only the subject `[...]`, the sender, the date and the Message-ID stay outside. Opening it again decrypts it, which may ask for your passphrase. Without an own key such a draft cannot be saved.
+
+Encrypted mail held for undo is kept as such a draft too, so *Undo* opens it again without plaintext ever reaching the disk.
+
+## Managing keys and certificates
+
+Keys and certificates are managed with GnuPG itself (for example `gpg --import`, `gpg --quick-generate-key`, or GPG Suite and Kleopatra). The command-line client can import S/MIME certificates and PKCS#12 files:
+
+```sh
+cargo run -p hermod-cli -- smime import --pkcs12 me.p12
+cargo run -p hermod-cli -- smime list
+cargo run -p hermod-cli -- verify message.eml   # checks a message as the reader would
+```
+
+Creating a key from within Hermod is planned (see [Roadmap](Roadmap)).

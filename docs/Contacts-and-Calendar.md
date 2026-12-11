@@ -1,0 +1,38 @@
+# Contacts and calendar
+
+Contacts and calendars come from a **DAV account**: one login to a CardDAV and CalDAV server such as Nextcloud or Radicale, with a switch each for contacts and calendars. Add one from Settings → Accounts, or from the prefilled form Hermod opens after a mail account whose autoconfig file names a DAV server.
+
+- The URL must be `https://`: the server (Hermod finds the rest through `/.well-known/carddav` and `/.well-known/caldav`), the DAV root (for Nextcloud `https://cloud.example.org/remote.php/dav`) or a home set.
+- The login is HTTP Basic; for Nextcloud use an app password. The password goes to the system keychain.
+- Address books and calendars sync incrementally (`sync-collection`, or by comparing ETags where the server has no sync tokens).
+
+## Contacts
+
+Contacts (`P`) lists the people of every address book, with a prefix search. A card shows names, email addresses and phone numbers with their labels, addresses, organization, birthday, note and an inline photo (photo URLs are never fetched).
+
+- **New** (`N`), **Edit** and **Delete** work offline: a change is applied at once and sent to the server in order when it is reachable. Only the fields you changed are written back; everything else in the vCard, including what other apps stored there, stays as it was.
+- Read-only address books (for example a company directory) show a banner, and their cards cannot be edited.
+- In the compose window, recipients complete from the address books and from the addresses in stored mail.
+
+## Calendar
+
+Calendar (`A`) shows the agenda of the next 14 days as a list or a week grid. In the week, click an empty slot to create an event there; `N` creates one as well.
+
+The event editor has title, time (in a time zone, floating, or all day), location, notes, a reminder and repetition (daily, weekly on chosen days, monthly, yearly; with an end date or a count). Rules Hermod cannot edit are shown as custom and kept. For a repeating event you choose whether a change applies to **this event** or **all events**.
+
+Events you were invited to can be answered and deleted, but not changed. Events you organize that have other attendees cannot be changed or deleted yet, because Hermod cannot send updates or cancellations to attendees.
+
+## Invitations
+
+Invitations by mail (iMIP) show a card above the message, with the time, the organizer, conflicts with your own events, and **Accept**, **Maybe** and **Decline**, and the calendar to add it to.
+
+![An invitation in the reader](screenshots/invitation-light.png)
+
+- An answer stores the event in your calendar with your answer and sends a reply to the organizer through the outbox. Single occurrences of a series can be answered on their own.
+- A cancellation removes the event or marks it cancelled; a reply from an attendee updates that attendee's answer in your event. Nothing changes your calendar without your click.
+- Invitations can be forged. A message that would change a stored event (a cancellation, a reply, or an update) acts only when it comes from the organizer (or the attendee) and its domain is verified by DKIM/DMARC; otherwise the card warns that Hermod cannot verify the sender, and the buttons stay disabled until you confirm *I'm sure this came from …*. A sender that differs from the organizer is shown as a warning, and reminders set by the organizer are removed.
+- Answering needs a connection to the calendar server.
+
+## Conflicts
+
+If an event or contact was changed on the server while your own change was waiting, Hermod does not overwrite either one. A banner in Calendar or Contacts offers **Keep mine** (for contacts, your edited fields are written onto their version; for events, your whole event replaces theirs) or **Take theirs**. A change the server refuses is shown the same way.
