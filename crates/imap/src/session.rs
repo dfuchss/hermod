@@ -123,6 +123,10 @@ pub trait ImapSession: Send {
     /// Deletes the mailbox `name` with the messages still in it.
     fn delete_mailbox(&mut self, name: &str) -> impl Future<Output = Result<()>> + Send;
 
+    /// Checks that the connection still answers (`NOOP`). News it brings about the open
+    /// mailbox is dropped: callers open a mailbox afresh before they rely on its state.
+    fn noop(&mut self) -> impl Future<Output = Result<()>> + Send;
+
     /// Waits (IDLE) until the open mailbox changes or `timeout` passes.
     fn idle(&mut self, timeout: Duration) -> impl Future<Output = Result<IdleOutcome>> + Send;
 
@@ -399,6 +403,10 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
 
     async fn delete_mailbox(&mut self, name: &str) -> Result<()> {
         self.run_command_with(&delete_command(name)?, |_| {}).await
+    }
+
+    async fn noop(&mut self) -> Result<()> {
+        self.run_command_with("NOOP", |_| {}).await
     }
 
     async fn idle(&mut self, timeout: Duration) -> Result<IdleOutcome> {

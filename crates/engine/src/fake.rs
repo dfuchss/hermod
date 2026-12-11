@@ -77,6 +77,8 @@ struct ServerState {
     /// What SELECT reports as PERMANENTFLAGS; None sends none (all flags are kept).
     permanent_flags: Option<Flags>,
     sent_mail: Vec<OutgoingMail>,
+    /// Raised by [`FakeServer::drop_connections`]: sessions opened before are dead.
+    connection_epoch: u64,
 }
 
 /// Which side of the server answers.
@@ -178,6 +180,7 @@ impl FakeServer {
                 break_after_copy: false,
                 permanent_flags: None,
                 sent_mail: Vec::new(),
+                connection_epoch: 0,
             })),
             changes: Arc::new(Notify::new()),
             pop: FakePopServer::default(),
@@ -249,6 +252,12 @@ impl FakeServer {
     /// Announces PERMANENTFLAGS on SELECT, e.g. without `\\*` so keywords are not kept.
     pub fn set_permanent_flags(&self, flags: &[&str]) {
         self.state().permanent_flags = Some(flags.iter().copied().collect());
+    }
+
+    /// Cuts every open IMAP connection (a network change, a laptop waking up): those sessions
+    /// fail from now on, while new ones work.
+    pub fn drop_connections(&self) {
+        self.state().connection_epoch += 1;
     }
 
     /// Takes the server offline right after the next COPY, before the client can delete the
@@ -401,12 +410,16 @@ impl FakeServer {
     }
 
     pub fn session(&self) -> FakeSession {
-        let capabilities = self.state().capabilities.clone();
+        let (capabilities, epoch) = {
+            let state = self.state();
+            (state.capabilities.clone(), state.connection_epoch)
+        };
         FakeSession {
             server: self.clone(),
             change_detection: capabilities.change_detection(),
             capabilities,
             selected: None,
+            epoch,
         }
     }
 
@@ -496,6 +509,8 @@ pub struct FakeSession {
     capabilities: ServerCapabilities,
     change_detection: ChangeDetection,
     selected: Option<String>,
+    /// [`ServerState::connection_epoch`] when it connected.
+    epoch: u64,
 }
 
 impl FakeSession {
@@ -513,9 +528,10 @@ impl FakeSession {
         Ok(read(mailbox))
     }
 
-    /// An open connection breaks when the server goes offline.
+    /// An open connection breaks when the server goes offline or drops it.
     fn check_online(&self) -> Result<(), ImapError> {
-        if !self.server.state().imap_reachable() {
+        let state = self.server.state();
+        if !state.imap_reachable() || state.connection_epoch != self.epoch {
             return Err(ImapError::ConnectionClosed);
         }
         Ok(())
@@ -924,6 +940,10 @@ impl ImapSession for FakeSession {
                 Err(_) => IdleOutcome::TimedOut,
             },
         )
+    }
+
+    async fn noop(&mut self) -> Result<(), ImapError> {
+        self.check_online()
     }
 
     async fn logout(self) -> Result<(), ImapError> {

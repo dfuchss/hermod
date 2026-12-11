@@ -177,6 +177,38 @@ async fn queued_flag_change_is_replayed_after_reconnect() {
 }
 
 #[tokio::test]
+async fn a_connection_that_died_unused_is_replaced_for_the_next_sync_and_replay() {
+    let setup = Setup::new(QRESYNC, &["one"], &[]).await;
+    let message = setup.inbox_message("one").await;
+    // The network went away and came back while the worker connection sat unused.
+    setup.server.drop_connections();
+    setup.sync().await;
+
+    setup.server.drop_connections();
+    setup
+        .engine
+        .set_flag(message, "\\Seen", true)
+        .await
+        .unwrap();
+    for _ in 0..200 {
+        if setup.pending().await == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        setup.pending().await,
+        0,
+        "replayed without waiting for a sync"
+    );
+    assert_eq!(
+        setup.server.flags("INBOX", Uid(1)),
+        Some(strings(&["\\Seen"]))
+    );
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn consecutive_flag_changes_of_a_message_merge() {
     let setup = Setup::new(CONDSTORE, &["one", "two"], &[]).await;
     let one = setup.inbox_message("one").await;

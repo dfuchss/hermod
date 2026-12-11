@@ -394,7 +394,7 @@ impl<C: Connector> AccountActor<C> {
     /// deleted on the server.
     async fn start_imap_sync(&mut self, job: &mut SyncJob) -> Result<VecDeque<MailboxInfo>, Error> {
         let context = &self.context;
-        let session = ensure_session(&mut self.session, context).await?;
+        let session = live_session(&mut self.session, context).await?;
         replay::replay_queue(session, context).await?;
         outbox::append_sent_copies(session, context).await?;
         let listed = sync::selectable_mailboxes(session).await?;
@@ -451,7 +451,7 @@ impl<C: Connector> AccountActor<C> {
         let context = &self.context;
         let _ = outbox::send_outbox(context).await;
         if context.account.pop3().is_none() {
-            let result = match ensure_session(&mut self.session, context).await {
+            let result = match live_session(&mut self.session, context).await {
                 Ok(session) => match replay::replay_queue(session, context).await {
                     Ok(_) => outbox::append_sent_copies(session, context).await,
                     Err(error) => Err(error),
@@ -490,7 +490,7 @@ impl<C: Connector> AccountActor<C> {
             // deleted it, and its POP3 number is not stable).
             return Err(Error::LocalMessageDamaged(message));
         }
-        let result = match ensure_session(&mut self.session, context).await {
+        let result = match live_session(&mut self.session, context).await {
             Ok(session) => sync::refetch_message(session, &context.store, message, location).await,
             Err(error) => Err(error),
         };
@@ -525,6 +525,21 @@ async fn ensure_session<'slot, C: Connector>(
             Err(error)
         }
     }
+}
+
+/// The open session in `slot` if it still answers, else a new one: a connection that sat
+/// unused may have died meanwhile (a network change, a laptop waking up, the server's idle
+/// timeout), and a sync or replay must not fail on it once the network is back.
+async fn live_session<'slot, C: Connector>(
+    slot: &'slot mut Option<C::Session>,
+    context: &ActorContext<C>,
+) -> Result<&'slot mut C::Session, Error> {
+    if let Some(session) = slot.as_mut()
+        && session.noop().await.is_err()
+    {
+        *slot = None;
+    }
+    ensure_session(slot, context).await
 }
 
 /// Keeps an IDLE connection on INBOX until the actor is gone; reconnects after failures.
