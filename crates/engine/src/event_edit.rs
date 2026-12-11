@@ -85,27 +85,36 @@ pub(crate) fn edit_series(text: &str, draft: &EventDraft, now: i64) -> Result<St
     Ok(finish(calendar))
 }
 
-/// `after` with the weekdays of a weekly rule the user left as it was moved by as many days as
-/// the series' start moved: the rule keeps matching DTSTART (RFC 5545 leaves the occurrences
-/// of a DTSTART off its rule undefined; calcard drops it) and the moved EXDATEs and overrides.
+/// `after` with the weekdays of a weekly rule whose days the user left as they were moved by
+/// as many days as the series' start moved (on its wall clock, where BYDAY counts): the rule
+/// keeps matching DTSTART (RFC 5545 leaves the occurrences of a DTSTART off its rule
+/// undefined; calcard drops it) and the moved EXDATEs and overrides.
 fn follow_weekdays(before: &EventDraft, after: &EventDraft) -> EventDraft {
     let mut after = after.clone();
-    let (Some((old_start, _)), Some((new_start, _))) = (span(before), span(&after)) else {
-        return after;
-    };
-    let days = (new_start.date() - old_start.date())
-        .num_days()
-        .rem_euclid(7);
+    let days = moved_days(before, &after).rem_euclid(7);
+    let old_days = before
+        .repeat
+        .as_ref()
+        .filter(|repeat| repeat.frequency == Frequency::Weekly)
+        .map(|repeat| &repeat.weekdays);
     if let Some(repeat) = &mut after.repeat
         && repeat.frequency == Frequency::Weekly
         && days != 0
-        && before.repeat.as_ref() == Some(repeat)
+        && old_days == Some(&repeat.weekdays)
     {
         for day in &mut repeat.weekdays {
             *day = u8::try_from((i64::from(*day) + days) % 7).unwrap_or(*day);
         }
     }
     after
+}
+
+/// By how many days the start's wall-clock date moved (0 if a start cannot be read).
+fn moved_days(before: &EventDraft, after: &EventDraft) -> i64 {
+    match (span(before), span(after)) {
+        (Some((old, _)), Some((new, _))) => (new.date() - old.date()).num_days(),
+        _ => 0,
+    }
 }
 
 /// After the series' start moved (or changed between all-day and timed, or to another zone):
@@ -1218,6 +1227,39 @@ mod tests {
         }
         let edited = edit_series(&edited, &chosen, NOW + 120).expect("chosen");
         assert!(edited.contains("BYDAY=TH,FR"), "{edited}");
+    }
+
+    #[test]
+    fn all_weekdays_follow_across_the_week_and_by_the_local_date() {
+        // Monday and Wednesday 00:30 in Berlin: Sunday and Tuesday in UTC.
+        let mut series = draft("2026-06-01T00:30", "2026-06-01T01:00");
+        series.repeat = Some(Repeat {
+            frequency: Frequency::Weekly,
+            interval: 1,
+            weekdays: vec![0, 2],
+            end: RepeatEnd::Count(4),
+        });
+        let text = new_event(&series, NOW).expect("new");
+        let mut moved = super::draft(&text, 1, None).expect("series");
+        (moved.start, moved.end) = ("2026-05-31T00:30".to_owned(), "2026-05-31T01:00".to_owned());
+        // The end changes in the same edit; the days were left as they were.
+        if let Some(repeat) = &mut moved.repeat {
+            repeat.end = RepeatEnd::Count(3);
+        }
+        let edited = edit_series(&text, &moved, NOW + 60).expect("moved");
+        assert!(edited.contains("COUNT=3;BYDAY=TU,SU"), "{edited}");
+        let starts: Vec<i64> = occurrences(&edited)
+            .iter()
+            .map(|(start, _)| *start)
+            .collect();
+        assert_eq!(
+            starts,
+            [
+                utc_of("2026-05-30 22:30"),
+                utc_of("2026-06-01 22:30"),
+                utc_of("2026-06-06 22:30"),
+            ]
+        );
     }
 
     #[test]
