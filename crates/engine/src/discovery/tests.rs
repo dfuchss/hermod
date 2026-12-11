@@ -28,6 +28,7 @@ const NAMES: &[&str] = &[
     "mail.example.com",
     "smtp.example.com",
     "elsewhere.example.org",
+    "attacker.example",
 ];
 
 /// The certificate chain and key of the test servers, from a CA this process trusts.
@@ -343,6 +344,28 @@ async fn a_host_outside_the_domain_is_flagged_unless_it_is_the_mail_exchangers()
     )
     .await;
     assert_eq!(hosted.settings.unwrap().foreign_hosts, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_mail_exchanger_name_cannot_point_the_database_request_elsewhere() {
+    let server = HttpsServer::start(|host, _| match host {
+        "attacker.example" => ok(&config("imap.attacker.example", &[])),
+        _ => missing(),
+    })
+    .await;
+    // A DNS label may hold any octet: "//attacker" is written `\/\/attacker`, which a URL
+    // reads as "//attacker", a scheme-relative address.
+    let dns = server.dns().mx("example.com", 10, r"\/\/attacker.example.");
+    let discovery = discover(dns, true).await;
+    assert!(
+        server
+            .requests()
+            .iter()
+            .all(|request| !request.starts_with("attacker.example")),
+        "{:?}",
+        server.requests()
+    );
+    assert_eq!(discovery.settings, None);
 }
 
 #[tokio::test]

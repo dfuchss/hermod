@@ -186,8 +186,10 @@ impl Search<'_> {
         if let Some(settings) = self.conclude(found) {
             return Some(settings);
         }
+        // Only a host name: DNS allows any octet in a label, and `\/\/evil.example` would
+        // make the database's address scheme-relative.
         let exchanger = self.mail_exchangers().await.first().cloned()?;
-        let provider = trust::registrable(&exchanger)?;
+        let provider = trust::registrable(&host_name(&exchanger)?)?;
         if trust::registrable(&domain).as_deref() == Some(provider.as_str()) {
             return None;
         }
@@ -229,11 +231,11 @@ impl Search<'_> {
 
     /// Step 3: the provider database's entry for `domain`.
     async fn provider_entry(&mut self, domain: &str) -> Result<Option<FoundSettings>, String> {
-        let url = self
-            .discoverer
-            .provider_database
-            .join(domain)
-            .map_err(|error| error.to_string())?;
+        let database = &self.discoverer.provider_database;
+        let url = host_name(domain)
+            .and_then(|name| database.join(&name).ok())
+            .filter(|url| url.origin() == database.origin())
+            .ok_or_else(|| format!("{domain} is not a domain name"))?;
         let Some(config) = read_config(self.discoverer.network.fetch(url).await)? else {
             return Ok(None);
         };
@@ -387,7 +389,7 @@ impl Search<'_> {
         domains.extend(
             exchangers
                 .iter()
-                .filter_map(|host| trust::registrable(host)),
+                .filter_map(|host| trust::registrable(&host_name(host)?)),
         );
         trust::foreign_hosts(outside.iter().map(String::as_str), &domains)
     }
