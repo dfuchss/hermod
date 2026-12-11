@@ -17,5 +17,9 @@ blake3.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+# The query-plan tests record the statements a workload runs.
+rusqlite = { workspace = true, features = ["trace"] }
+
 [lints]
 workspace = true
