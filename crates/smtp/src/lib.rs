@@ -8,6 +8,15 @@
 //! rustls with the operating system's certificate verifier (`rustls-platform-verifier`), like
 //! `hermod-imap`; the only unencrypted mode is [`Security::InsecurePlainLoopback`], to this
 //! computer only. Credentials come from the caller.
+//!
+//! Every step has a time limit, so a server that stops answering (or a connection left
+//! half-open, as after the computer slept) cannot hold the send forever: setting up the session
+//! (connect, TLS, greeting, EHLO), STARTTLS, AUTH and each command get their own; handing over
+//! the message and hearing the reply get one scaled by its size. A step that runs out before
+//! the server asked for the message (DATA's 354) leaves it unsent ([`SmtpError::TimedOut`]);
+//! after that it may have been sent ([`SmtpError::Interrupted`]). Once the server took it, QUIT
+//! gets only a short while: the message counts as sent either way. [`send_time_limit`] bounds
+//! the whole send.
 
 use lettre::address::{Address, AddressError, Envelope};
 use lettre::transport::smtp::authentication::{Credentials, Mechanism};
@@ -17,8 +26,26 @@ use lettre::transport::smtp::extension::{ClientId, Extension, MailBodyParameter,
 use lettre::transport::smtp::response::Severity;
 use std::time::Duration;
 
-/// How long one SMTP command may take before the send fails.
+/// How long one command may take, from sending it to the server's whole reply. STARTTLS with
+/// its handshake and new EHLO, and AUTH with all its rounds, count as one command.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long the TCP connect to one of the server's addresses may take.
+const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long setting up the session may take: resolving the name, the TCP connect, TLS from the
+/// first byte, the server's greeting and EHLO.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long handing over an empty message and hearing the reply may take ...
+const MESSAGE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// ... plus one second per this many bytes of the message: a big message on a slow line has
+/// time, while a server that trickles cannot stretch the send indefinitely.
+const MESSAGE_BYTES_PER_SECOND: usize = 64 * 1024;
+
+/// How long QUIT may take once the server took the message, which counts as sent either way.
+const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How the connection to the server is secured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +109,10 @@ pub enum SmtpError {
          sent already: {0}"
     )]
     Interrupted(String),
+    /// The server did not answer this step in time, before it asked for the message: the
+    /// message was not sent.
+    #[error("the SMTP server did not answer in time ({0})")]
+    TimedOut(&'static str),
     /// A positive reply of the wrong kind before the message was handed over.
     #[error("unexpected SMTP reply {0}")]
     UnexpectedReply(String),
@@ -99,7 +130,10 @@ impl SmtpError {
             | Self::Unsupported(_) => true,
             // An interrupted send is never sent again automatically
             // ([`Self::may_have_been_sent`]), but trying again is up to the user.
-            Self::Unreachable(_) | Self::UnexpectedReply(_) | Self::Interrupted(_) => false,
+            Self::Unreachable(_)
+            | Self::UnexpectedReply(_)
+            | Self::Interrupted(_)
+            | Self::TimedOut(_) => false,
             Self::Smtp(error) => {
                 (error.is_permanent() && !self.refused_credentials()) || self.tls_failed()
             }
@@ -154,7 +188,8 @@ impl SmtpError {
     }
 }
 
-/// Sends `raw_message` as it is to `recipients` (To, Cc and Bcc) through `server`.
+/// Sends `raw_message` as it is to `recipients` (To, Cc and Bcc) through `server`, within
+/// [`send_time_limit`].
 pub async fn send(
     server: &SmtpServer,
     credentials: &SmtpCredentials,
@@ -190,6 +225,38 @@ async fn send_plain_loopback(
     }
     outcome
 }
+
+/// The longest [`send`] takes to one server address: the sum of the limits of its steps. With
+/// [`Security::InsecurePlainLoopback`] it may try several addresses, but only after one refused
+/// the connection at once.
+pub fn send_time_limit(recipients: usize, message_len: usize) -> Duration {
+    // STARTTLS, AUTH, MAIL FROM, DATA and one RCPT TO per recipient.
+    let commands = u32::try_from(recipients.saturating_add(4)).unwrap_or(u32::MAX);
+    CONNECT_TIMEOUT
+        .saturating_add(COMMAND_TIMEOUT.saturating_mul(commands))
+        .saturating_add(message_timeout(message_len))
+        .saturating_add(QUIT_TIMEOUT)
+}
+
+/// How long handing over a message of `len` bytes and hearing the reply may take.
+fn message_timeout(len: usize) -> Duration {
+    let seconds = u64::try_from(len / MESSAGE_BYTES_PER_SECOND).unwrap_or(u64::MAX);
+    MESSAGE_TIMEOUT.saturating_add(Duration::from_secs(seconds))
+}
+
+/// Runs the lettre `step`, failing with [`SmtpError::TimedOut`] (naming `what`) once it takes
+/// longer than `limit`.
+async fn within<T>(
+    limit: Duration,
+    what: &'static str,
+    step: impl Future<Output = Result<T, lettre::transport::smtp::Error>>,
+) -> Result<T, SmtpError> {
+    tokio::time::timeout(limit, step)
+        .await
+        .map_err(|_| SmtpError::TimedOut(what))?
+        .map_err(SmtpError::from)
+}
+
 /// The SMTP envelope: `MAIL FROM` and one `RCPT TO` per recipient.
 pub fn envelope(envelope_from: &str, recipients: &[String]) -> Result<Envelope, SmtpError> {
     if recipients.is_empty() {
@@ -276,20 +343,23 @@ async fn deliver(
 ) -> Result<(), SmtpError> {
     let mut session = connect(connection).await?;
     let result = match &connection.credentials {
-        Some(credentials) => session
-            .auth(&[Mechanism::Plain, Mechanism::Login], credentials)
-            .await
-            .map(drop)
-            .map_err(SmtpError::from),
+        Some(credentials) => within(
+            COMMAND_TIMEOUT,
+            "login",
+            session.auth(&[Mechanism::Plain, Mechanism::Login], credentials),
+        )
+        .await
+        .map(drop),
         None => Ok(()),
     };
     let result = match result {
         Ok(()) => transaction(&mut session, envelope, raw_message).await,
         Err(error) => Err(error),
     };
-    // A broken connection is dropped as it is: QUIT could only wait for the timeout.
+    // A broken connection is dropped as it is: QUIT could only wait for the timeout. After a
+    // send, QUIT gets a short while, then the connection is closed all the same.
     if result.is_ok() {
-        session.abort().await;
+        let _ = tokio::time::timeout(QUIT_TIMEOUT, session.abort()).await;
     }
     result
 }
@@ -302,37 +372,51 @@ async fn connect(connection: &Connection) -> Result<AsyncSmtpConnection, SmtpErr
         Encryption::None | Encryption::StartTls(_) => None,
     };
     let address = (connection.host.as_str(), connection.port);
-    let mut session =
-        AsyncSmtpConnection::connect_tokio1(address, Some(COMMAND_TIMEOUT), &hello, wrapper, None)
-            .await?;
+    let setup = AsyncSmtpConnection::connect_tokio1(
+        address,
+        Some(TCP_CONNECT_TIMEOUT),
+        &hello,
+        wrapper,
+        None,
+    );
+    let mut session = within(CONNECT_TIMEOUT, "connecting", setup).await?;
     if let Encryption::StartTls(parameters) = &connection.encryption {
-        session.starttls(parameters.clone(), &hello).await?;
+        let upgrade = session.starttls(parameters.clone(), &hello);
+        within(COMMAND_TIMEOUT, "STARTTLS", upgrade).await?;
     }
     Ok(session)
 }
 
 /// MAIL, RCPT and DATA, then the message. A refusal before the message is handed over leaves
 /// it unsent; after it, only the server's reply says whether it took the message: without
-/// one, it is [`SmtpError::Interrupted`].
+/// one (in time), it is [`SmtpError::Interrupted`].
 async fn transaction(
     session: &mut AsyncSmtpConnection,
     envelope: &Envelope,
     raw_message: &[u8],
 ) -> Result<(), SmtpError> {
     let parameters = mail_parameters(session, envelope, raw_message)?;
-    session
-        .command(Mail::new(envelope.from().cloned(), parameters))
-        .await?;
+    let mail = session.command(Mail::new(envelope.from().cloned(), parameters));
+    within(COMMAND_TIMEOUT, "MAIL FROM", mail).await?;
     for recipient in envelope.to() {
-        session
-            .command(Rcpt::new(recipient.clone(), Vec::new()))
-            .await?;
+        let rcpt = session.command(Rcpt::new(recipient.clone(), Vec::new()));
+        within(COMMAND_TIMEOUT, "RCPT TO", rcpt).await?;
     }
-    let data = session.command(Data).await?;
+    let data = within(COMMAND_TIMEOUT, "DATA", session.command(Data)).await?;
     if data.code().severity != Severity::PositiveIntermediate {
         return Err(SmtpError::UnexpectedReply(data.code().to_string()));
     }
-    match session.message(raw_message).await {
+    let handed_over = tokio::time::timeout(
+        message_timeout(raw_message.len()),
+        session.message(raw_message),
+    )
+    .await;
+    let Ok(handed_over) = handed_over else {
+        return Err(SmtpError::Interrupted(
+            "the server did not confirm the message in time".to_owned(),
+        ));
+    };
+    match handed_over {
         Ok(reply) if reply.code().severity == Severity::PositiveCompletion => Ok(()),
         Ok(reply) => Err(SmtpError::Interrupted(format!(
             "unexpected reply {}",

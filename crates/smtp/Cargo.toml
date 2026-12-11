@@ -24,7 +24,7 @@ tokio-rustls.workspace = true
 
 [dev-dependencies]
 smtp-proto.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "test-util", "time"] }
 
 [lints]
 workspace = true

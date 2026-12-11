@@ -75,8 +75,8 @@ struct ServerState {
     expunge_commands: usize,
     reachable: Reachable,
     reject_mail: bool,
-    /// The next message is taken, but the connection breaks before the client hears so.
-    interrupt_next_mail: bool,
+    /// What happens after the next message is taken.
+    next_mail: NextMail,
     refuse_flag_changes: bool,
     /// The command after which the connection breaks once.
     break_after: Option<BreakAfter>,
@@ -87,6 +87,17 @@ struct ServerState {
     connection_epoch: u64,
     /// Set by [`FakeServer::silence_connections`]: sessions of this epoch get no answer.
     silent_epoch: Option<u64>,
+}
+
+/// What the SMTP side of [`FakeServer`] does after it took the next message.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NextMail {
+    /// Says it took it.
+    Answered,
+    /// The connection breaks before the client hears so.
+    Interrupted,
+    /// Never answers.
+    Stalled,
 }
 
 /// Where [`FakeServer`] breaks the connection once.
@@ -195,7 +206,7 @@ impl FakeServer {
                 expunge_commands: 0,
                 reachable: Reachable::Both,
                 reject_mail: false,
-                interrupt_next_mail: false,
+                next_mail: NextMail::Answered,
                 refuse_flag_changes: false,
                 break_after: None,
                 permanent_flags: None,
@@ -273,7 +284,13 @@ impl FakeServer {
     /// Takes the next message, then breaks the connection before the client hears that it did
     /// (a reset after the end of DATA, before the 250).
     pub fn interrupt_next_mail(&self) {
-        self.state().interrupt_next_mail = true;
+        self.state().next_mail = NextMail::Interrupted;
+    }
+
+    /// Takes the next message, then never answers (a half-open connection after the end of
+    /// DATA): only the engine's limit for a send ends it.
+    pub fn stall_next_mail(&self) {
+        self.state().next_mail = NextMail::Stalled;
     }
 
     /// Announces PERMANENTFLAGS on SELECT, e.g. without `\\*` so keywords are not kept.
@@ -474,6 +491,29 @@ impl FakeServer {
         }
     }
 
+    /// What the SMTP side does with `mail`: refuses it, or takes it (true if it then stalls).
+    fn take_mail(&self, mail: &OutgoingMail) -> Result<bool, Error> {
+        let mut state = self.state();
+        let failure = |permanent| Error::Smtp {
+            reason: "the fake server refused".to_owned(),
+            permanent,
+        };
+        if state.reachable == Reachable::Neither {
+            return Err(failure(false));
+        }
+        if state.reject_mail {
+            return Err(failure(true));
+        }
+        state.sent_mail.push(mail.clone());
+        match std::mem::replace(&mut state.next_mail, NextMail::Answered) {
+            NextMail::Answered => Ok(false),
+            NextMail::Interrupted => Err(Error::SendInterrupted(
+                "the connection broke, so it may have been sent already".to_owned(),
+            )),
+            NextMail::Stalled => Ok(true),
+        }
+    }
+
     fn state(&self) -> MutexGuard<'_, ServerState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -524,24 +564,11 @@ impl Connector for FakeConnector {
     }
 
     async fn send_mail(&self, _account: &AccountConfig, mail: &OutgoingMail) -> Result<(), Error> {
-        let mut state = self.0.state();
-        let failure = |permanent| Error::Smtp {
-            reason: "the fake server refused".to_owned(),
-            permanent,
-        };
-        if state.reachable == Reachable::Neither {
-            return Err(failure(false));
+        let taken = self.0.take_mail(mail);
+        if matches!(taken, Ok(true)) {
+            return crate::connector::within_send_limit(mail, std::future::pending()).await;
         }
-        if state.reject_mail {
-            return Err(failure(true));
-        }
-        state.sent_mail.push(mail.clone());
-        if std::mem::take(&mut state.interrupt_next_mail) {
-            return Err(Error::SendInterrupted(
-                "the connection broke, so it may have been sent already".to_owned(),
-            ));
-        }
-        Ok(())
+        taken.map(drop)
     }
 }
 

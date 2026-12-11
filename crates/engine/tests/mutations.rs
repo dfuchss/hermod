@@ -1050,6 +1050,38 @@ async fn mail_interrupted_after_data_is_parked_not_sent_again() {
     setup.engine.shutdown().await;
 }
 
+/// An SMTP server that takes the message and then never answers does not hold the account: the
+/// send ends at the engine's limit, the mail is parked ("may have been sent") and IMAP syncs on.
+/// Time is paused once the server took the mail, so the limit runs out at once.
+#[tokio::test]
+async fn a_stalled_send_is_parked_and_does_not_stop_the_sync() {
+    let setup = Setup::new(PLAIN, &[], &SENT).await;
+    setup.server.stall_next_mail();
+    setup.server.deliver("INBOX", &mail("Later"));
+    setup
+        .engine
+        .send(&account_id(), draft("Stalled"), SendOptions::default())
+        .await
+        .unwrap();
+    tokio::join!(setup.sync(), async {
+        while setup.server.sent_mail().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::pause();
+    });
+
+    assert!(setup.message("INBOX", "Later").await.is_some(), "synced");
+    let failed = setup.engine.failed_mail().await.unwrap();
+    assert_eq!(failed.len(), 1);
+    assert!(
+        failed[0].error.contains("may have been sent"),
+        "{}",
+        failed[0].error
+    );
+    assert_eq!(setup.server.sent_mail().len(), 1, "not sent again");
+    setup.engine.shutdown().await;
+}
+
 /// Sending the edit of refused mail discards the refused one: a later Retry finds nothing, so
 /// the mail goes out once, as edited.
 #[tokio::test]

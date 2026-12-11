@@ -3,6 +3,7 @@ use smtp_proto::Request;
 use smtp_proto::request::receiver::{DataReceiver, RequestReceiver};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::Notify;
 
 fn strings(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
@@ -69,7 +70,7 @@ fn plain(port: u16) -> Connection {
     }
 }
 
-/// What the test server does once it has the whole message, or at RCPT.
+/// What the test server does once it has the whole message, at RCPT or at QUIT.
 #[derive(Clone, Copy)]
 enum Script {
     /// Takes it (250).
@@ -80,6 +81,62 @@ enum Script {
     DropAfterData,
     /// Closes the connection instead of answering RCPT.
     DropAtRcpt,
+    /// Accepts the connection but never greets.
+    StallAtGreeting,
+    /// Never answers RCPT, the connection left open.
+    StallAtRcpt,
+    /// Never answers the end of the message.
+    StallAfterData,
+    /// Takes the message (250) but never answers QUIT.
+    StallAtQuit,
+}
+
+/// What the test server does next.
+enum Answer {
+    Reply(&'static [u8]),
+    /// The request or message is not complete yet.
+    NeedsMore,
+    Close,
+    /// Stops answering, the connection left open.
+    Stall,
+}
+
+/// The answer to the end of the message.
+fn answer_message(script: Script) -> Answer {
+    match script {
+        Script::DropAfterData => Answer::Close,
+        Script::StallAfterData => Answer::Stall,
+        Script::AnswerData(reply) => Answer::Reply(reply),
+        _ => Answer::Reply(b"250 queued\r\n"),
+    }
+}
+
+/// The answer to a command; smtp-proto parsed it.
+fn answer_command(
+    script: Script,
+    request: Result<Request<std::borrow::Cow<'_, str>>, smtp_proto::Error>,
+    record: &Mutex<Received>,
+) -> Answer {
+    Answer::Reply(match request {
+        Ok(Request::Ehlo { .. }) => b"250-localhost\r\n250 AUTH PLAIN\r\n",
+        Ok(Request::Auth { .. }) => b"235 accepted\r\n",
+        Ok(Request::Mail { from }) => {
+            record.lock().unwrap().from = from.address.into_owned();
+            b"250 ok\r\n"
+        }
+        Ok(Request::Rcpt { .. }) if matches!(script, Script::DropAtRcpt) => return Answer::Close,
+        Ok(Request::Rcpt { .. }) if matches!(script, Script::StallAtRcpt) => return Answer::Stall,
+        Ok(Request::Rcpt { to }) => {
+            record.lock().unwrap().to.push(to.address.into_owned());
+            b"250 ok\r\n"
+        }
+        Ok(Request::Data) => b"354 go ahead\r\n",
+        Ok(Request::Quit) if matches!(script, Script::StallAtQuit) => return Answer::Stall,
+        Ok(Request::Quit) => b"221 bye\r\n",
+        Ok(_) => b"502 not implemented\r\n",
+        Err(smtp_proto::Error::NeedsMoreData { .. }) => return Answer::NeedsMore,
+        Err(_) => b"500 syntax error\r\n",
+    })
 }
 
 /// Starts a plaintext SMTP server on a free local port that records one mail; smtp-proto
@@ -89,12 +146,24 @@ async fn start_server() -> (u16, Arc<Mutex<Received>>) {
 }
 
 async fn start_scripted(script: Script) -> (u16, Arc<Mutex<Received>>) {
+    let (port, received, _) = start_stalling(script).await;
+    (port, received)
+}
+
+/// [`start_scripted`], also telling when the server stopped answering.
+async fn start_stalling(script: Script) -> (u16, Arc<Mutex<Received>>, Arc<Notify>) {
+    let stalled = Arc::new(Notify::new());
+    let tell = Arc::clone(&stalled);
     let received = Arc::new(Mutex::new(Received::default()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let record = Arc::clone(&received);
     tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
+        if matches!(script, Script::StallAtGreeting) {
+            tell.notify_one();
+            return std::future::pending().await;
+        }
         stream.write_all(b"220 localhost ESMTP\r\n").await.unwrap();
         let mut requests = RequestReceiver::default();
         let mut data: Option<DataReceiver> = None;
@@ -106,46 +175,32 @@ async fn start_scripted(script: Script) -> (u16, Arc<Mutex<Received>>) {
             }
             let mut bytes = buffer[..read].iter();
             while !bytes.as_slice().is_empty() {
-                let reply: &[u8] = if let Some(receiver) = data.as_mut() {
+                let answer = if let Some(receiver) = data.as_mut() {
                     if !receiver.ingest(&mut bytes, &mut record.lock().unwrap().data) {
                         continue;
                     }
                     data = None;
-                    match script {
-                        Script::DropAfterData => return,
-                        Script::AnswerData(reply) => reply,
-                        Script::Accept | Script::DropAtRcpt => b"250 queued\r\n",
-                    }
+                    answer_message(script)
                 } else {
-                    match requests.ingest(&mut bytes) {
-                        Ok(Request::Ehlo { .. }) => b"250-localhost\r\n250 AUTH PLAIN\r\n",
-                        Ok(Request::Auth { .. }) => b"235 accepted\r\n",
-                        Ok(Request::Mail { from }) => {
-                            record.lock().unwrap().from = from.address.into_owned();
-                            b"250 ok\r\n"
-                        }
-                        Ok(Request::Rcpt { .. }) if matches!(script, Script::DropAtRcpt) => {
-                            return;
-                        }
-                        Ok(Request::Rcpt { to }) => {
-                            record.lock().unwrap().to.push(to.address.into_owned());
-                            b"250 ok\r\n"
-                        }
-                        Ok(Request::Data) => {
-                            data = Some(DataReceiver::new());
-                            b"354 go ahead\r\n"
-                        }
-                        Ok(Request::Quit) => b"221 bye\r\n",
-                        Ok(_) => b"502 not implemented\r\n",
-                        Err(smtp_proto::Error::NeedsMoreData { .. }) => continue,
-                        Err(_) => b"500 syntax error\r\n",
+                    let request = requests.ingest(&mut bytes);
+                    if matches!(request, Ok(Request::Data)) {
+                        data = Some(DataReceiver::new());
                     }
+                    answer_command(script, request, &record)
                 };
-                stream.write_all(reply).await.unwrap();
+                match answer {
+                    Answer::Reply(reply) => stream.write_all(reply).await.unwrap(),
+                    Answer::NeedsMore => {}
+                    Answer::Close => return,
+                    Answer::Stall => {
+                        tell.notify_one();
+                        return std::future::pending().await;
+                    }
+                }
             }
         }
     });
-    (port, received)
+    (port, received, stalled)
 }
 
 /// A server that does not speak TLS on the TLS port: a TLS failure, which retrying cannot fix,
@@ -354,4 +409,89 @@ async fn plain_mode_refuses_other_hosts() {
         );
         assert!(error.is_permanent());
     }
+}
+
+/// The message's time limit grows with its size: one second per 64 KiB on top of a minute.
+#[test]
+fn the_message_time_limit_scales_with_its_size() {
+    assert_eq!(message_timeout(0), Duration::from_mins(1));
+    assert_eq!(message_timeout(64 * 1024), Duration::from_secs(61));
+    assert_eq!(
+        message_timeout(10 * 1024 * 1024),
+        Duration::from_secs(60 + 160)
+    );
+    assert!(send_time_limit(1, 0) > CONNECT_TIMEOUT + message_timeout(0));
+    assert!(send_time_limit(usize::MAX, usize::MAX) > send_time_limit(1, 0));
+}
+
+/// Delivers a small message to a server that follows `script`; how long it took. Once the
+/// server stopped answering, time is paused, so the time limits run out at once (pausing from
+/// the start could run them out while the local connection is still being set up).
+async fn deliver_to(script: Script) -> (Result<(), SmtpError>, Duration, Arc<Mutex<Received>>) {
+    let (port, received, stalled) = start_stalling(script).await;
+    let envelope = envelope("ada@example.org", &strings(&["bob@example.com"])).unwrap();
+    let connection = plain(port);
+    let started = tokio::time::Instant::now();
+    let (result, ()) = tokio::join!(
+        deliver(&connection, &envelope, b"Subject: x\r\n\r\nx\r\n"),
+        async {
+            stalled.notified().await;
+            tokio::time::pause();
+        }
+    );
+    (result, started.elapsed(), received)
+}
+
+/// Whether `took` is the time limit `limit` (plus the real time before the stall).
+fn ran_out(took: Duration, limit: Duration) -> bool {
+    took >= limit && took < limit + Duration::from_secs(1)
+}
+
+/// A server that never greets (or a connection left half-open) fails the send in time; the
+/// mail was not sent and waits for the next try.
+#[tokio::test]
+async fn a_server_that_never_greets_times_out_unsent() {
+    let (result, took, _) = deliver_to(Script::StallAtGreeting).await;
+    let error = result.unwrap_err();
+    assert!(
+        matches!(error, SmtpError::TimedOut("connecting")),
+        "{error:?}"
+    );
+    assert!(!error.may_have_been_sent());
+    assert!(!error.is_permanent());
+    assert!(ran_out(took, CONNECT_TIMEOUT), "{took:?}");
+}
+
+/// A server that stops answering before it asked for the message did not take it.
+#[tokio::test]
+async fn a_stall_after_rcpt_times_out_unsent() {
+    let (result, took, received) = deliver_to(Script::StallAtRcpt).await;
+    let error = result.unwrap_err();
+    assert!(matches!(error, SmtpError::TimedOut("RCPT TO")), "{error:?}");
+    assert!(!error.may_have_been_sent());
+    assert!(!error.is_permanent());
+    assert!(ran_out(took, COMMAND_TIMEOUT), "{took:?}");
+    assert_eq!(received.lock().unwrap().data, b"");
+}
+
+/// A server that has the whole message but never answers may have taken it: never sent again
+/// unasked.
+#[tokio::test]
+async fn a_stall_after_the_message_may_have_sent_it() {
+    let (result, took, received) = deliver_to(Script::StallAfterData).await;
+    let error = result.unwrap_err();
+    assert!(matches!(error, SmtpError::Interrupted(_)), "{error:?}");
+    assert!(error.may_have_been_sent());
+    assert!(ran_out(took, message_timeout(17)), "{took:?}");
+    assert_eq!(received.lock().unwrap().data, b"Subject: x\r\n\r\nx\r\n");
+}
+
+/// Once the server took the message (250), a QUIT it never answers does not hold the send:
+/// the connection is closed after a short while and the mail counts as sent.
+#[tokio::test]
+async fn a_stall_at_quit_after_the_message_was_taken_is_sent() {
+    let (result, took, received) = deliver_to(Script::StallAtQuit).await;
+    result.unwrap();
+    assert!(ran_out(took, QUIT_TIMEOUT), "{took:?}");
+    assert_eq!(received.lock().unwrap().data, b"Subject: x\r\n\r\nx\r\n");
 }

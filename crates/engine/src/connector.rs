@@ -120,6 +120,29 @@ impl TlsConnector {
     }
 }
 
+/// How much longer than the SMTP client's own limit a send may take before the engine gives up.
+const SEND_MARGIN: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Runs the SMTP `send` of `mail` within the SMTP client's limit for the whole send
+/// ([`hermod_smtp::send_time_limit`]) and a margin, so a send never holds the account's actor.
+/// The client limits every step itself; this is a second line. Which step ran out is not known
+/// here, so the mail may have been sent ([`Error::SendInterrupted`]). The password lookup,
+/// which may wait for the user, is not part of `send`.
+pub(crate) async fn within_send_limit(
+    mail: &OutgoingMail,
+    send: impl Future<Output = Result<(), Error>>,
+) -> Result<(), Error> {
+    let limit = hermod_smtp::send_time_limit(mail.recipients.len(), mail.raw.len())
+        .saturating_add(SEND_MARGIN);
+    tokio::time::timeout(limit, send).await.unwrap_or_else(|_| {
+        Err(Error::SendInterrupted(
+            "the SMTP server did not finish the send in time, so the message may have been sent \
+             already"
+                .to_owned(),
+        ))
+    })
+}
+
 /// The account's password from `passwords`, which may block (keyring, prompt).
 pub(crate) async fn password_of(
     passwords: &Arc<dyn PasswordSource>,
@@ -366,26 +389,30 @@ impl Connector for TlsConnector {
             username: smtp.username.clone(),
             password: self.password(account).await?,
         };
-        hermod_smtp::send(
-            &smtp.address(),
+        let server = smtp.address();
+        // Boxed: the SMTP session is large.
+        let send = Box::pin(hermod_smtp::send(
+            &server,
             &credentials,
             &mail.envelope_from,
             &mail.recipients,
             mail.raw.as_bytes(),
-        )
-        .await
-        .map_err(|error| {
-            // The mail waits (a transient failure) until a new password is typed.
-            if error.refused_credentials() {
-                self.passwords.rejected(&account.id, &credentials.password);
-            }
-            if error.may_have_been_sent() {
-                return Error::SendInterrupted(error.to_string());
-            }
-            Error::Smtp {
-                reason: error.to_string(),
-                permanent: error.is_permanent(),
-            }
+        ));
+        within_send_limit(mail, async {
+            send.await.map_err(|error| {
+                // The mail waits (a transient failure) until a new password is typed.
+                if error.refused_credentials() {
+                    self.passwords.rejected(&account.id, &credentials.password);
+                }
+                if error.may_have_been_sent() {
+                    return Error::SendInterrupted(error.to_string());
+                }
+                Error::Smtp {
+                    reason: error.to_string(),
+                    permanent: error.is_permanent(),
+                }
+            })
         })
+        .await
     }
 }
