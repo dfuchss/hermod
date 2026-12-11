@@ -265,9 +265,22 @@ impl<C: Connector> Engine<C> {
 
     /// Checks DKIM and DMARC of a stored message with DNS (unless done before or turned off
     /// for its account) and keeps a final result. Takes up to a few seconds: the reader calls
-    /// it after showing the message.
+    /// it after showing the message. A verified message's `Autocrypt` header is taken then
+    /// ([`Engine::learn_autocrypt`]).
     pub async fn verify_domain(&self, message: MessageId) -> Result<MessageAuthentication, Error> {
         let raw = self.raw_message(message).await?;
+        let authentication = self.verify_raw_domain(message, &raw).await?;
+        if crate::remote_images::domain_verified(&authentication) {
+            self.learn_autocrypt(message, &raw).await?;
+        }
+        Ok(authentication)
+    }
+
+    async fn verify_raw_domain(
+        &self,
+        message: MessageId,
+        raw: &[u8],
+    ) -> Result<MessageAuthentication, Error> {
         let account = self
             .store
             .run(move |store| store.message_location(message))
@@ -275,14 +288,14 @@ impl<C: Connector> Engine<C> {
             .account;
         let config = self.account(&account).ok();
         let known = self
-            .known_authentication(message, &raw, config.as_ref())
+            .known_authentication(message, raw, config.as_ref())
             .await?;
         let (DomainVerification::Pending, Some(authenticator)) =
             (&known.verification, &self.authenticator)
         else {
             return Ok(known);
         };
-        let verification = match authenticator.check(&raw).await {
+        let verification = match authenticator.check(raw).await {
             Ok(check) => {
                 let json = serde_json::to_string(&check)
                     .map_err(|error| Error::Authentication(error.to_string()))?;

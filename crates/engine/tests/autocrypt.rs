@@ -172,8 +172,19 @@ fn account(autocrypt: AutocryptMode) -> AccountConfig {
             ..OpenPgpSettings::default()
         },
         smime: hermod_engine::SmimeSettings::default(),
-        authentication: hermod_engine::AuthenticationSettings::default(),
+        authentication: hermod_engine::AuthenticationSettings {
+            authserv_id: Some(AUTHSERV_ID.to_owned()),
+            ..hermod_engine::AuthenticationSettings::default()
+        },
     }
+}
+
+/// The user's own receiving server.
+const AUTHSERV_ID: &str = "mx.example.org";
+
+/// `raw` as the own server passes it on after DMARC passed for its `From` domain.
+fn authenticated(raw: &str) -> String {
+    format!("Authentication-Results: {AUTHSERV_ID}; dkim=pass; dmarc=pass\r\n{raw}")
 }
 
 struct Setup {
@@ -231,10 +242,28 @@ impl Setup {
         Ok(self.server.sent_mail().last().expect("sent").raw.clone())
     }
 
-    /// Delivers `raw` to INBOX, syncs and opens it.
+    /// Delivers `raw` to INBOX as the own server found it authenticated, syncs and opens it,
+    /// and checks its domain as the reader does.
     async fn receive(&self, raw: &str) -> DisplayMessage {
+        self.receive_as_is(&authenticated(raw)).await
+    }
+
+    /// Delivers `raw` to INBOX as it is, syncs and opens it, and checks its domain.
+    async fn receive_as_is(&self, raw: &str) -> DisplayMessage {
         self.server.deliver("INBOX", raw.as_bytes());
         self.engine.sync(&account_id()).await.expect("sync");
+        let id = self.newest().await;
+        let shown = self
+            .engine
+            .open_message(id, PassphrasePrompt::Never)
+            .await
+            .expect("open");
+        self.engine.verify_domain(id).await.expect("verify");
+        shown
+    }
+
+    /// The newest message in INBOX.
+    async fn newest(&self) -> MessageId {
         let id = self
             .engine
             .messages_named(&account_id(), "INBOX", 0, 100)
@@ -244,10 +273,7 @@ impl Setup {
             .map(|message| message.id)
             .max()
             .expect("delivered");
-        self.engine
-            .open_message(MessageId(id), PassphrasePrompt::Never)
-            .await
-            .expect("open")
+        MessageId(id)
     }
 
     async fn state_of(&self, address: &str) -> RecipientKeyState {
@@ -360,9 +386,20 @@ async fn mail_in_junk_does_not_change_autocrypt_state() {
     let bob = Peer::new("Bob", BOB).expect("gpg");
     setup.server.deliver(
         "Junk",
-        mail(BOB, Some(&bob.header(true).await), now() - 100).as_bytes(),
+        authenticated(&mail(BOB, Some(&bob.header(true).await), now() - 100)).as_bytes(),
     );
     setup.engine.sync(&account_id()).await.expect("sync");
+    let junk = setup
+        .engine
+        .messages_named(&account_id(), "Junk", 0, 100)
+        .await
+        .expect("list")[0]
+        .id;
+    setup
+        .engine
+        .verify_domain(MessageId(junk))
+        .await
+        .expect("verify");
     assert_eq!(setup.state_of(BOB).await, RecipientKeyState::Missing);
     setup.engine.shutdown().await;
 }
@@ -456,15 +493,17 @@ async fn an_old_message_dated_in_the_future_does_not_replace_a_newer_key() {
         .receive(&mail(BOB, Some(&bob.header(false).await), now() - 100))
         .await;
     // Arrived long ago, first synced now, dated ten years ahead: it counts as of its arrival.
-    let forged = mail(
+    let forged = authenticated(&mail(
         BOB,
         Some(&eve.header(false).await),
         now() + 10 * 365 * 86_400,
-    );
+    ));
     setup
         .server
         .deliver_received("INBOX", forged.as_bytes(), Some(now() - 5000));
     setup.engine.sync(&account_id()).await.expect("sync");
+    let id = setup.newest().await;
+    setup.engine.verify_domain(id).await.expect("verify");
     let RecipientKeyState::Ready { key } = setup.state_of(BOB).await else {
         panic!("no key for Bob");
     };
@@ -644,4 +683,38 @@ async fn outgoing_mail_carries_a_minimal_key_unless_autocrypt_is_off() {
     let sent = off.send(&[BOB], plain).await.expect("send");
     assert!(!sent.contains("Autocrypt:"), "{sent}");
     off.engine.shutdown().await;
+}
+
+/// Anyone can write a `From` and an `Autocrypt` header: a key counts only from mail whose
+/// domain is verified (here by the own server's DMARC pass), never from forged or failing mail.
+#[tokio::test]
+async fn an_autocrypt_key_is_taken_only_from_authenticated_mail() {
+    let Some(setup) = Setup::new(AutocryptMode::On).await else {
+        return;
+    };
+    let bob = Peer::new("Bob", BOB).expect("gpg");
+    let mallory = Peer::new("Bob", BOB).expect("gpg");
+    let forged = mail(BOB, Some(&mallory.header(false).await), now() - 300);
+    setup.receive_as_is(&forged).await;
+    let failed = format!(
+        "Authentication-Results: {AUTHSERV_ID}; dkim=fail; dmarc=fail\r\n{}",
+        mail(BOB, Some(&mallory.header(false).await), now() - 200)
+    );
+    setup.receive_as_is(&failed).await;
+    // A field naming another server is the sender's own.
+    let foreign = format!(
+        "Authentication-Results: mx.attacker.example; dkim=pass; dmarc=pass\r\n{}",
+        mail(BOB, Some(&mallory.header(true).await), now() - 150)
+    );
+    setup.receive_as_is(&foreign).await;
+    assert_eq!(setup.state_of(BOB).await, RecipientKeyState::Missing);
+
+    setup
+        .receive(&mail(BOB, Some(&bob.header(false).await), now() - 100))
+        .await;
+    let RecipientKeyState::Ready { key } = setup.state_of(BOB).await else {
+        panic!("no Autocrypt key from authenticated mail");
+    };
+    assert_eq!(key.fingerprint, bob.fingerprint);
+    setup.engine.shutdown().await;
 }

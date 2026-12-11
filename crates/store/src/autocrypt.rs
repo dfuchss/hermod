@@ -57,6 +57,21 @@ impl Store {
             .optional()?)
     }
 
+    /// When `message` arrived (its internal date), unless it lies in a Junk mailbox: mail
+    /// filed as spam changes nobody's Autocrypt state. None for such mail or an unknown id.
+    pub fn autocrypt_arrival(&self, message: MessageId) -> Result<Option<i64>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT messages.internal_date FROM messages
+                 JOIN mailboxes ON mailboxes.id = messages.mailbox_id
+                 WHERE messages.id = ?1 AND coalesce(mailboxes.special_use, '') != '\\Junk'",
+                [message.0],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Mail from `address` with the effective date `date` arrived, with or without a valid
     /// `Autocrypt` header (Level 1, "Updating Autocrypt Peer State"): mail older than the
     /// newest header changes nothing; newer mail moves `last_seen`, and a header in it

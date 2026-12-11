@@ -535,7 +535,7 @@ impl PreparedMessage {
 
     fn record_sighting(&self, store: &hermod_store::Store) -> Result<(), hermod_store::Error> {
         match &self.sighting {
-            Some(sighting) => crate::autocrypt::record_sighting(
+            Some(sighting) => crate::autocrypt::record_arrival(
                 store,
                 sighting,
                 self.raw.internal_date.unwrap_or_else(unix_now),

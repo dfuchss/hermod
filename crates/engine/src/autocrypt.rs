@@ -1,7 +1,10 @@
 //! Autocrypt Level 1 in the engine: an `OpenPGP` key source beside the keyring, not a scheme.
 //!
-//! - Incoming: every stored message updates its sender's peer state ([`record_sighting`]);
-//!   gossip is taken only from decrypted mail whose signature holds and is bound to the sender.
+//! - Incoming: every stored message updates its sender's `last_seen` ([`record_arrival`]); the
+//!   key in its `Autocrypt` header counts only once its domain is verified
+//!   ([`Engine::learn_autocrypt`], from [`Engine::verify_domain`]), as anyone can write a
+//!   `From` and a header. Gossip is taken only from decrypted mail whose signature holds and
+//!   is bound to the sender.
 //! - Keys: an address without a usable keyring key falls back to its Autocrypt key (else its
 //!   gossiped one). That key goes through the same pinning as any other: a new Autocrypt key
 //!   for a pinned address is a `KeyChanged` the user must confirm. It is never verified.
@@ -12,6 +15,7 @@
 
 use std::collections::HashMap;
 
+use hermod_core::MessageId;
 use hermod_gpg::{
     CryptoBackend, GpgBackend, Key, RecipientRequest, RecipientResolution, Resolution,
 };
@@ -45,23 +49,38 @@ pub(crate) struct ResolvedKey {
 #[derive(Debug, Default)]
 pub(crate) struct ParsedKeys(HashMap<Vec<u8>, Vec<Key>>);
 
-/// Updates the sender's peer state for a stored message that arrived at `arrived`. Its
-/// effective date is its `Date`, but never later than its arrival (nor now): a `Date` in the
-/// future, by a skewed clock or on purpose, would otherwise make the message newer than
-/// everything that arrives until then (Level 1 clamps to "now", which for mail first synced
-/// long after it arrived is the sync time, and lets an old message replace a newer key).
-pub(crate) fn record_sighting(
+/// A stored message that arrived at `arrived` was seen from its sender: moves `last_seen`,
+/// never the key (an unverified `Autocrypt` header counts as none, see [`record_sighting`]).
+pub(crate) fn record_arrival(
     store: &Store,
     sighting: &AutocryptSighting,
     arrived: i64,
 ) -> Result<(), hermod_store::Error> {
-    let arrived = effective_date(arrived);
-    let date = sighting.date.map_or(arrived, |date| date.min(arrived));
+    store.observe_autocrypt(&sighting.sender, sighting_date(sighting, arrived), None)
+}
+
+/// Updates the sender's peer state, key included, for a stored message that arrived at
+/// `arrived` and whose domain is verified.
+fn record_sighting(
+    store: &Store,
+    sighting: &AutocryptSighting,
+    arrived: i64,
+) -> Result<(), hermod_store::Error> {
     let key = sighting.header.as_ref().map(|header| AutocryptKey {
         keydata: &header.keydata,
         prefer_encrypt_mutual: header.mutual,
     });
-    store.observe_autocrypt(&sighting.sender, date, key)
+    store.observe_autocrypt(&sighting.sender, sighting_date(sighting, arrived), key)
+}
+
+/// The effective date of a sighting: its `Date`, but never later than its arrival (nor now): a
+/// `Date` in the future, by a skewed clock or on purpose, would otherwise make the message
+/// newer than everything that arrives until then (Level 1 clamps to "now", which for mail
+/// first synced long after it arrived is the sync time, and lets an old message replace a
+/// newer key).
+fn sighting_date(sighting: &AutocryptSighting, arrived: i64) -> i64 {
+    let arrived = effective_date(arrived);
+    sighting.date.map_or(arrived, |date| date.min(arrived))
 }
 
 /// A message's date for Autocrypt: never later than now.
@@ -134,6 +153,28 @@ pub(crate) fn combined(
 }
 
 impl<C: Connector> Engine<C> {
+    /// Takes the `Autocrypt` header of a stored message whose domain is verified into its
+    /// sender's peer state (nothing for mail in Junk or without a header). Repeating it
+    /// changes nothing: only a newer header replaces a key, and a pinned key still changes
+    /// only through the `KeyChanged` prompt.
+    pub(crate) async fn learn_autocrypt(
+        &self,
+        message: MessageId,
+        raw: &[u8],
+    ) -> Result<(), Error> {
+        let Some(sighting) =
+            hermod_mime::autocrypt_sighting(raw).filter(|sighting| sighting.header.is_some())
+        else {
+            return Ok(());
+        };
+        self.store
+            .run(move |store| match store.autocrypt_arrival(message)? {
+                Some(arrived) => record_sighting(store, &sighting, arrived),
+                None => Ok(()),
+            })
+            .await
+    }
+
     /// The keys for `requests` in `backend`'s scheme; for `OpenPGP` and with `autocrypt` (the
     /// sending account takes part in Autocrypt), an address without a usable keyring key gets
     /// its Autocrypt (or gossiped) key, checked against its pin like any other and never

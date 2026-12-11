@@ -308,8 +308,9 @@ fn autocrypt_engine(server: &MailServer, user: &PgpUser, data: &TempDir) -> Engi
     engine(data.path(), account, Passwords::new(PASSWORD)).with_crypto(user.backend())
 }
 
-/// Carol writes to Dave, who has never seen her key: her mail carries an Autocrypt header,
-/// Dave learns her key from it and answers encrypted, which Carol decrypts.
+/// Carol writes to Dave, who has never seen her key: her mail carries an Autocrypt header and
+/// the server's DKIM signature, Dave learns her key from it once the signature is checked and
+/// answers encrypted, which Carol decrypts.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Docker (scripts/integration.sh)"]
 async fn autocrypt_keys_are_sent_and_learned_through_the_servers() {
@@ -317,7 +318,12 @@ async fn autocrypt_keys_are_sent_and_learned_through_the_servers() {
         eprintln!("gpg is not installed; skipped");
         return;
     };
-    let server = mail::shared().await;
+    let Some((key, record)) = dkim_key() else {
+        eprintln!("openssl is not installed; skipped");
+        return;
+    };
+    let signing = signing_server(key).await;
+    let server = &signing;
     let (carol_data, dave_data) = (TempDir::new().expect("dir"), TempDir::new().expect("dir"));
     let sender = autocrypt_engine(server, &carol, &carol_data);
     sender.sync(&account_id()).await.expect("sync");
@@ -338,8 +344,12 @@ async fn autocrypt_keys_are_sent_and_learned_through_the_servers() {
         &[&format!("Autocrypt: addr={}", mail::address(carol.name))],
     );
 
-    let reader = autocrypt_engine(server, &dave, &dave_data);
+    let reader = autocrypt_engine(server, &dave, &dave_data)
+        .with_authentication(dkim_authenticator(&record));
     open(&reader, "Hello Dave").await;
+    // The reader checks the domain after showing the message; the key counts from then on.
+    let hello = MessageId(message(&reader, "INBOX", "Hello Dave").await.id);
+    reader.verify_domain(hello).await.expect("verify");
     learns_and_answers(&reader, &carol).await;
     let shown = open(&sender, "[...]").await;
     assert_eq!(shown.subject.as_deref(), Some("Re: hello"));
@@ -351,6 +361,7 @@ async fn autocrypt_keys_are_sent_and_learned_through_the_servers() {
     );
     sender.shutdown().await;
     reader.shutdown().await;
+    signing.remove().await;
 }
 
 /// The reader has Carol's Autocrypt key (unverified, not in the keyring) and answers with it.
@@ -740,13 +751,18 @@ async fn dkim_signatures_of_the_server_are_checked() {
     server.remove().await;
 }
 
-async fn checks_dkim(server: &MailServer, record: &str) {
-    let authenticator = MailAuthenticator::offline()
+/// An authenticator that knows the signing server's key and a DMARC policy for its domain.
+fn dkim_authenticator(record: &str) -> MailAuthenticator {
+    MailAuthenticator::offline()
         .and_then(|it| it.with_txt_record("mail._domainkey.example.test", Some(record)))
         .and_then(|it| it.with_txt_record("_dmarc.example.test", Some("v=DMARC1; p=reject")))
         // DMARC walks up the tree (RFC 9989): `test` has no policy.
         .and_then(|it| it.with_txt_record("_dmarc.test", None))
-        .expect("authenticator");
+        .expect("authenticator")
+}
+
+async fn checks_dkim(server: &MailServer, record: &str) {
+    let authenticator = dkim_authenticator(record);
     let mut account = imap_account(server, "heidi");
     account.authentication.check_dkim = true;
     let data = TempDir::new().expect("dir");
