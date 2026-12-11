@@ -9,7 +9,7 @@ use hermod_engine::{ConnectionSecurity, Incoming, MessageId, PopServer};
 use hermod_testkit::accounts::{
     Passwords, account_id, engine, mail_to, message, pop_account, subjects,
 };
-use hermod_testkit::mail::{self, MailServer, PASSWORD};
+use hermod_testkit::mail::{self, Bulk, MailServer, PASSWORD};
 use tempfile::TempDir;
 
 /// The subjects the server still has in `user`'s INBOX (what POP3 serves).
@@ -180,4 +180,48 @@ async fn starttls_on_the_plain_port_downloads_too() {
     engine.sync(&account_id()).await.unwrap();
     assert_eq!(subjects(&engine, "INBOX").await, ["upgraded"]);
     engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn many_messages_come_once_across_polls_and_restarts_of_both_sides() {
+    const COUNT: usize = 200;
+    // A server of its own: Dovecot is restarted.
+    let server = MailServer::start().await;
+    let setup = Setup::new("ada", |_| {});
+    let bulk = Bulk {
+        prefix: "Pop",
+        count: COUNT,
+        padding: 2_000,
+    };
+    server.deliver_many("ada", "INBOX", bulk).await;
+    let engine = setup.engine(&server);
+    engine.sync(&account_id()).await.unwrap();
+    engine.sync(&account_id()).await.unwrap();
+    assert_eq!(listed(&engine).await, COUNT);
+
+    server.restart_dovecot().await;
+    deliver(&server, "ada", &["After the restart"]).await;
+    engine.sync(&account_id()).await.unwrap();
+    assert_eq!(listed(&engine).await, COUNT + 1);
+    engine.shutdown().await;
+    drop(engine);
+
+    let engine = setup.engine(&server);
+    for _ in 0..3 {
+        engine.sync(&account_id()).await.unwrap();
+    }
+    assert_eq!(listed(&engine).await, COUNT + 1);
+    assert_eq!(server.count("ada", "INBOX", &["all"]).await, COUNT + 1);
+    engine.shutdown().await;
+    server.remove().await;
+}
+
+/// How many messages the local Inbox lists.
+async fn listed(engine: &hermod_engine::Engine<hermod_engine::TlsConnector>) -> usize {
+    engine
+        .messages_named(&account_id(), "INBOX", 0, 10_000)
+        .await
+        .expect("list the Inbox")
+        .len()
 }
