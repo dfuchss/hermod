@@ -272,10 +272,20 @@ fn mailbox_info_from_parts(
 
 /// UID, flags and modseq of a FETCH response; None if it carries no UID or no flags
 /// (e.g. an unsolicited FETCH of something else).
+/// The most flags kept of one message; a server sending more is broken or hostile (a message
+/// has a few, and keywords are rare).
+pub(crate) const MAX_FLAGS: usize = 100;
+
 fn message_flags(attributes: &[AttributeValue<'_>]) -> Option<MessageFlags> {
     let uid = fetched_uid(attributes)?;
     let flags = attributes.iter().find_map(|attribute| match attribute {
-        AttributeValue::Flags(flags) => Some(flags.iter().map(ToString::to_string).collect()),
+        AttributeValue::Flags(flags) => Some(
+            flags
+                .iter()
+                .take(MAX_FLAGS)
+                .map(ToString::to_string)
+                .collect(),
+        ),
         _ => None,
     })?;
     let modseq = attributes.iter().find_map(|attribute| match attribute {
@@ -461,6 +471,16 @@ mod tests {
                 bytes: b"Subject: x\n".to_vec(),
             })
         );
+    }
+
+    /// A message's flags are capped: a hostile server cannot fill memory with keywords.
+    #[test]
+    fn flags_of_a_message_are_capped() {
+        let keywords: Vec<String> = (0..MAX_FLAGS + 50).map(|n| format!("k{n}")).collect();
+        let line = format!("* 1 FETCH (UID 9 FLAGS ({}))\r\n", keywords.join(" "));
+        let mut flag_fetch = FlagFetch::default();
+        apply_to_flag_fetch(&mut flag_fetch, &parse(line.as_bytes()));
+        assert_eq!(flag_fetch.messages[0].flags.iter().count(), MAX_FLAGS);
     }
 
     #[test]

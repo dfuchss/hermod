@@ -30,6 +30,12 @@ pub enum ImapError {
     ConnectTimeout(std::time::Duration),
     #[error("the server did not answer within {0:?}; the connection is dropped")]
     ResponseTimeout(std::time::Duration),
+    /// The server sent more for one command than Hermod reads (the bytes allowed).
+    #[error("the server's answer is larger than {0} bytes; the connection is dropped")]
+    AnswerTooLarge(u64),
+    /// The server sent more mailboxes than Hermod lists (the number allowed).
+    #[error("the server lists more than {0} mailboxes; the connection is dropped")]
+    TooManyMailboxes(usize),
     #[error("the connection closed unexpectedly")]
     ConnectionClosed,
     #[error("mailbox name contains a line break")]

@@ -284,43 +284,39 @@ async fn store_move_copy_expunge_and_append() {
 }
 
 /// A server that answers slowly but steadily (a large message on a slow line) is waited for,
-/// however long the whole answer takes: the timeout counts silence only.
+/// however long the whole answer takes, as long as its data keeps a sane pace: here 8 MiB
+/// every 4 minutes, either way.
 #[tokio::test(start_paused = true)]
 async fn slow_but_steady_answers_do_not_time_out() {
-    let (client_stream, server_stream) = tokio::io::duplex(1024);
+    const PART: usize = 8 * 1024 * 1024;
+    let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
     let server = tokio::spawn(async move {
-        let (reader, mut writer) = tokio::io::split(server_stream);
-        let mut reader = BufReader::with_capacity(64, reader);
-        writer.write_all(b"* OK ready\r\n").await.expect("greeting");
-        for (expected_line, answer) in LOGIN_ONLY {
-            assert_eq!(read_line(&mut reader).await, *expected_line);
-            writer.write_all(answer.as_bytes()).await.expect("answer");
-        }
-        // A 31-byte message in three parts, minutes apart.
+        let (mut reader, mut writer) = logged_in(server_stream).await;
+        // A 24 MiB message in three parts, minutes apart.
         assert_eq!(
             read_line(&mut reader).await,
             "A0004 UID FETCH 7 (UID INTERNALDATE BODY.PEEK[])"
         );
         writer
-            .write_all(b"* 1 FETCH (UID 7 BODY[] {31}\r\n")
+            .write_all(format!("* 1 FETCH (UID 7 BODY[] {{{}}}\r\n", 3 * PART).as_bytes())
             .await
             .expect("answer");
-        for part in [&b"Subject: x\n"[..], b"0123456789", b"abcdefghij"] {
+        for part in *b"abc" {
             tokio::time::sleep(Duration::from_mins(4)).await;
-            writer.write_all(part).await.expect("answer");
+            writer.write_all(&vec![part; PART]).await.expect("answer");
         }
         writer
             .write_all(b")\r\nA0004 OK done\r\n")
             .await
             .expect("answer");
-        // A 4 KiB literal, taken 1 KiB (the pipe's capacity) every 4 minutes.
+        // A 24 MiB literal, taken 8 MiB every 4 minutes.
         assert_eq!(
             read_line(&mut reader).await,
-            r#"A0005 APPEND "Sent" (\Seen) {4096}"#
+            format!(r#"A0005 APPEND "Sent" (\Seen) {{{}}}"#, 3 * PART)
         );
         writer.write_all(b"+ go\r\n").await.expect("answer");
-        let mut literal = vec![0; 4096 + 2];
-        for chunk in literal.chunks_mut(1024) {
+        let mut literal = vec![0; 3 * PART + 2];
+        for chunk in literal.chunks_mut(PART) {
             tokio::time::sleep(Duration::from_mins(4)).await;
             reader.read_exact(chunk).await.expect("literal");
         }
@@ -338,14 +334,148 @@ async fn slow_but_steady_answers_do_not_time_out() {
         .fetch_raw(&UidSet::from_uids(&[Uid(7)]).expect("uids"), usize::MAX)
         .await
         .expect("slow fetch");
-    assert_eq!(fetched[0].bytes, b"Subject: x\n0123456789abcdefghij");
+    assert_eq!(fetched[0].bytes.len(), 3 * PART);
+    assert_eq!(fetched[0].bytes[2 * PART], b'c');
     session
-        .append("Sent", &["\\Seen".to_owned()], &[b'x'; 4096])
+        .append("Sent", &["\\Seen".to_owned()], &vec![b'x'; 3 * PART])
         .await
         .expect("slow append");
 
     assert!(started.elapsed() > Duration::from_mins(20));
     server.await.expect("server");
+}
+
+/// A server that sends a byte every few minutes, never silent long enough for the silence
+/// timeout, still fails the command once it falls behind the pace a command must keep; the
+/// session is dropped.
+#[tokio::test(start_paused = true)]
+async fn a_trickling_server_times_out() {
+    let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn(async move {
+        let (mut reader, mut writer) = logged_in(server_stream).await;
+        read_line(&mut reader).await;
+        writer
+            .write_all(b"* 1 FETCH (UID 7 BODY[] {1000000}\r\n")
+            .await
+            .expect("answer");
+        loop {
+            tokio::time::sleep(Duration::from_mins(4)).await;
+            if writer.write_all(b"x").await.is_err() {
+                return;
+            }
+        }
+    });
+    let mut session = AsyncImapSession::login(client_stream, &credentials(), Greeting::Pending)
+        .await
+        .expect("login");
+    let started = tokio::time::Instant::now();
+
+    let seven = UidSet::from_uids(&[Uid(7)]).expect("uids");
+    let fetch = session.fetch_raw(&seven, usize::MAX);
+    let result = tokio::time::timeout(Duration::from_hours(5), fetch)
+        .await
+        .expect("the fetch ends");
+
+    assert!(
+        matches!(result, Err(hermod_imap::ImapError::ResponseTimeout(_))),
+        "{result:?}"
+    );
+    assert!(started.elapsed() < Duration::from_mins(10));
+    assert!(matches!(
+        session.noop().await,
+        Err(hermod_imap::ImapError::ConnectionClosed)
+    ));
+    server.abort();
+}
+
+/// An answer larger than any message Hermod downloads is cut off before it fills memory; the
+/// session is dropped.
+#[tokio::test]
+async fn an_answer_too_large_is_cut_off() {
+    const SIZE: usize = 100 * 1024 * 1024;
+    let (client_stream, server_stream) = tokio::io::duplex(1024 * 1024);
+    let server = tokio::spawn(async move {
+        let (mut reader, mut writer) = logged_in(server_stream).await;
+        read_line(&mut reader).await;
+        let header = format!("* 1 FETCH (UID 7 BODY[] {{{SIZE}}}\r\n");
+        let chunk = vec![b'x'; 1024 * 1024];
+        let answer = std::iter::once(header.as_bytes())
+            .chain(std::iter::repeat_n(chunk.as_slice(), SIZE / chunk.len()))
+            .chain(std::iter::once(&b")\r\nA0004 OK done\r\n"[..]));
+        // The client hangs up when it has had enough.
+        for part in answer {
+            if writer.write_all(part).await.is_err() {
+                return;
+            }
+        }
+    });
+    let mut session = AsyncImapSession::login(client_stream, &credentials(), Greeting::Pending)
+        .await
+        .expect("login");
+
+    let result = session
+        .fetch_raw(&UidSet::from_uids(&[Uid(7)]).expect("uids"), usize::MAX)
+        .await;
+
+    assert!(
+        matches!(result, Err(hermod_imap::ImapError::AnswerTooLarge(_))),
+        "{:?}",
+        result.map(|messages| messages.len())
+    );
+    assert!(matches!(
+        session.noop().await,
+        Err(hermod_imap::ImapError::ConnectionClosed)
+    ));
+    drop(session);
+    server.await.expect("server");
+}
+
+/// A LIST naming more mailboxes than anyone has fails instead of filling memory.
+#[tokio::test]
+async fn too_many_mailboxes_fail_the_listing() {
+    let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn(async move {
+        let (mut reader, mut writer) = logged_in(server_stream).await;
+        assert_eq!(read_line(&mut reader).await, r#"A0004 LIST "" *"#);
+        for number in 0..=10_000 {
+            let line = format!("* LIST () \"/\" \"box{number}\"\r\n");
+            if writer.write_all(line.as_bytes()).await.is_err() {
+                return;
+            }
+        }
+        let _ = writer.write_all(b"A0004 OK done\r\n").await;
+    });
+    let mut session = AsyncImapSession::login(client_stream, &credentials(), Greeting::Pending)
+        .await
+        .expect("login");
+
+    let result = session.list_mailboxes().await;
+
+    assert!(
+        matches!(result, Err(hermod_imap::ImapError::TooManyMailboxes(_))),
+        "{:?}",
+        result.map(|mailboxes| mailboxes.len())
+    );
+    drop(session);
+    server.await.expect("server");
+}
+
+/// Greets and logs the client in ([`LOGIN_ONLY`]); the halves of the connection for the
+/// test's own answers.
+async fn logged_in(
+    stream: DuplexStream,
+) -> (
+    BufReader<tokio::io::ReadHalf<DuplexStream>>,
+    tokio::io::WriteHalf<DuplexStream>,
+) {
+    let (reader, mut writer) = tokio::io::split(stream);
+    let mut reader = BufReader::with_capacity(64, reader);
+    writer.write_all(b"* OK ready\r\n").await.expect("greeting");
+    for (expected_line, answer) in LOGIN_ONLY {
+        assert_eq!(read_line(&mut reader).await, *expected_line);
+        writer.write_all(answer.as_bytes()).await.expect("answer");
+    }
+    (reader, writer)
 }
 
 async fn read_line(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> String {

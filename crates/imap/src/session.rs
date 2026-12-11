@@ -22,10 +22,14 @@ use async_imap::imap_proto::{MailboxDatum, RequestId, Response, Status};
 use async_imap::types::UnsolicitedResponse;
 use async_imap::{Authenticator, Client, Connection, Session};
 use futures_util::TryStreamExt;
+use futures_util::future::ready;
 use std::fmt;
 use std::future::Future;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+
+/// The most mailboxes a LIST may name; more is a broken or hostile server's.
+const MAX_MAILBOXES: usize = 10_000;
 
 /// What the sync and the replay of offline changes need from an IMAP connection, in domain
 /// terms.
@@ -210,14 +214,21 @@ impl<Stream: Transport> AsyncImapSession<Stream> {
         })
     }
 
+    /// The session for a new command, whose limits start now.
     fn session(&mut self) -> Result<&mut Session<Watched<Stream>>> {
+        self.activity.begin_command();
         self.session.as_mut().ok_or(ImapError::ConnectionClosed)
     }
 
-    /// After a timeout the connection's state is unknown: it is dropped, so every later
-    /// command fails at once and the caller reconnects.
+    /// After a timeout or an answer cut short the connection's state is unknown: it is
+    /// dropped, so every later command fails at once and the caller reconnects.
     fn forget_after_timeout<Output>(&mut self, result: Result<Output>) -> Result<Output> {
-        if matches!(result, Err(ImapError::ResponseTimeout(_))) {
+        if matches!(
+            result,
+            Err(ImapError::ResponseTimeout(_)
+                | ImapError::AnswerTooLarge(_)
+                | ImapError::TooManyMailboxes(_))
+        ) {
             self.session = None;
         }
         result
@@ -230,12 +241,13 @@ impl<Stream: Transport> AsyncImapSession<Stream> {
         command: &str,
         on_response: impl FnMut(&Response<'_>) + Send,
     ) -> Result<()> {
-        let result = match self.session.as_mut() {
-            Some(session) => match within(&self.activity, session.run_command(command)).await {
+        let activity = self.activity.clone();
+        let result = match self.session() {
+            Ok(session) => match within(&activity, session.run_command(command)).await {
                 Ok(tag) => collect_until_tagged(session, &tag, command, on_response).await,
                 Err(error) => Err(error),
             },
-            None => Err(ImapError::ConnectionClosed),
+            Err(error) => Err(error),
         };
         self.forget_after_timeout(result)
     }
@@ -270,9 +282,20 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
         let session = self.session()?;
         let listing = async {
             let names = session.list(Some(""), Some("*")).await?;
-            names.map_ok(|name| mailbox_info(&name)).try_collect().await
+            names
+                .map_ok(|name| mailbox_info(&name))
+                .map_err(ImapError::from)
+                .try_fold(Vec::new(), |mut mailboxes, mailbox| {
+                    mailboxes.push(mailbox);
+                    ready(if mailboxes.len() > MAX_MAILBOXES {
+                        Err(ImapError::TooManyMailboxes(MAX_MAILBOXES))
+                    } else {
+                        Ok(mailboxes)
+                    })
+                })
+                .await
         };
-        let result = within::<Vec<MailboxInfo>, async_imap::error::Error>(&activity, listing).await;
+        let result = within::<Vec<MailboxInfo>, ImapError>(&activity, listing).await;
         self.forget_after_timeout(result)
     }
 
@@ -428,6 +451,7 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
     }
 
     async fn idle(&mut self, timeout: Duration) -> Result<IdleOutcome> {
+        self.activity.begin_command();
         let session = self.session.take().ok_or(ImapError::ConnectionClosed)?;
         let mut idle_handle = session.idle();
         within(&self.activity, idle_handle.init()).await?;
@@ -436,6 +460,7 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
             let (wait_for_change, _interrupt) = idle_handle.wait_with_timeout(timeout);
             wait_for_change.await?
         };
+        self.activity.begin_command();
         self.session = Some(within(&self.activity, idle_handle.done()).await?);
         Ok(match idle_response {
             IdleResponse::NewData(_) => IdleOutcome::Changed,

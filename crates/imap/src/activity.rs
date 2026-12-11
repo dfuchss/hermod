@@ -1,6 +1,8 @@
-//! Inactivity timeout for IMAP commands: a command fails once the connection carried no data
-//! for [`RESPONSE_TIMEOUT`], however long the whole answer (a large message on a slow line)
-//! takes.
+//! Time and size limits for IMAP commands: a command fails once the connection carried no
+//! data for [`RESPONSE_TIMEOUT`], or once it ran longer than [`RESPONSE_TIMEOUT`] plus one
+//! second for each [`MIN_PACE`] bytes it moved (a large message on a slow line is waited for,
+//! a server that trickles a byte now and then is not), or once its answer grew beyond
+//! [`MAX_ANSWER_BYTES`].
 //!
 //! Own code: tokio-io-timeout times out every pending read, also IDLE's intended wait of up to
 //! 29 minutes, and its timeout can only be changed through the stream, which async-imap's IDLE
@@ -10,7 +12,7 @@ use crate::error::{ImapError, Result};
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -21,26 +23,91 @@ use tokio::time::Instant;
 /// keepalive usually notices a dead peer sooner (see `tls::connect_tcp`).
 pub(crate) const RESPONSE_TIMEOUT: Duration = Duration::from_mins(5);
 
-/// When data last moved over a connection; shared between [`Watched`] and its session.
+/// The slowest average pace, in bytes per second, a command's data may move at once it took
+/// longer than [`RESPONSE_TIMEOUT`] (128 kbit/s): the largest answer then takes about 70
+/// minutes at most.
+pub(crate) const MIN_PACE: u64 = 16 * 1024;
+
+/// The most bytes the server may send for one command: room for one message of up to about
+/// 64 MiB, or the flags of about a million messages. A server sending more is broken or
+/// hostile, and would otherwise make Hermod hold it all in memory.
+pub(crate) const MAX_ANSWER_BYTES: u64 = 64 * 1024 * 1024;
+
+/// What a connection did during the current command.
+#[derive(Debug)]
+struct State {
+    /// When data last moved.
+    last: Instant,
+    /// When the current command began.
+    began: Instant,
+    /// Bytes moved either way since then, for its pace.
+    moved: u64,
+    /// Bytes received since then, for its size.
+    received: u64,
+}
+
+/// When data moved over a connection, and how much; shared between [`Watched`] and its
+/// session.
 #[derive(Clone, Debug)]
-pub(crate) struct Activity(Arc<Mutex<Instant>>);
+pub(crate) struct Activity(Arc<Mutex<State>>);
 
 impl Activity {
     fn new() -> Self {
-        Self(Arc::new(Mutex::new(Instant::now())))
+        let now = Instant::now();
+        Self(Arc::new(Mutex::new(State {
+            last: now,
+            began: now,
+            moved: 0,
+            received: 0,
+        })))
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn touch(&self) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        self.state().last = Instant::now();
     }
 
-    fn silent_until(&self) -> Instant {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) + RESPONSE_TIMEOUT
+    /// Starts the limits of a new command.
+    pub(crate) fn begin_command(&self) {
+        let mut state = self.state();
+        let now = Instant::now();
+        state.last = now;
+        state.began = now;
+        state.moved = 0;
+        state.received = 0;
+    }
+
+    /// Records `bytes` moved (`received` from the server, or sent); false once the
+    /// command's answer is over [`MAX_ANSWER_BYTES`].
+    fn moved(&self, bytes: usize, received: bool) -> bool {
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        let mut state = self.state();
+        state.last = Instant::now();
+        state.moved = state.moved.saturating_add(bytes);
+        if received {
+            state.received = state.received.saturating_add(bytes);
+        }
+        state.received <= MAX_ANSWER_BYTES
+    }
+
+    fn too_large(&self) -> bool {
+        self.state().received > MAX_ANSWER_BYTES
+    }
+
+    /// When the current step fails: after [`RESPONSE_TIMEOUT`] of silence, or at the command's
+    /// deadline (its [`RESPONSE_TIMEOUT`] plus the time its data earned at [`MIN_PACE`]).
+    fn deadline(&self) -> Instant {
+        let state = self.state();
+        let earned = Duration::from_secs(state.moved / MIN_PACE);
+        (state.last + RESPONSE_TIMEOUT).min(state.began + RESPONSE_TIMEOUT + earned)
     }
 }
 
 /// Runs one network step of a command, failing once the connection was silent for
-/// [`RESPONSE_TIMEOUT`].
+/// [`RESPONSE_TIMEOUT`], the command ran past its deadline or its answer grew too large.
 pub(crate) async fn within<Output, Failure: Into<ImapError>>(
     activity: &Activity,
     step: impl Future<Output = std::result::Result<Output, Failure>>,
@@ -48,10 +115,16 @@ pub(crate) async fn within<Output, Failure: Into<ImapError>>(
     activity.touch();
     let mut step = std::pin::pin!(step);
     loop {
-        if let Ok(result) = tokio::time::timeout_at(activity.silent_until(), step.as_mut()).await {
-            return result.map_err(Into::into);
+        if let Ok(result) = tokio::time::timeout_at(activity.deadline(), step.as_mut()).await {
+            return result.map_err(|error| {
+                if activity.too_large() {
+                    ImapError::AnswerTooLarge(MAX_ANSWER_BYTES)
+                } else {
+                    error.into()
+                }
+            });
         }
-        if activity.silent_until() <= Instant::now() {
+        if activity.deadline() <= Instant::now() {
             return Err(ImapError::ResponseTimeout(RESPONSE_TIMEOUT));
         }
     }
@@ -86,8 +159,9 @@ impl<Stream: AsyncRead + Unpin> AsyncRead for Watched<Stream> {
         let this = self.get_mut();
         let before = buffer.filled().len();
         let result = Pin::new(&mut this.inner).poll_read(context, buffer);
-        if matches!(result, Poll::Ready(Ok(()))) && buffer.filled().len() > before {
-            this.activity.touch();
+        let read = buffer.filled().len() - before;
+        if matches!(result, Poll::Ready(Ok(()))) && read > 0 && !this.activity.moved(read, true) {
+            return Poll::Ready(Err(io::Error::other("the answer is too large")));
         }
         result
     }
@@ -101,8 +175,10 @@ impl<Stream: AsyncWrite + Unpin> AsyncWrite for Watched<Stream> {
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         let result = Pin::new(&mut this.inner).poll_write(context, data);
-        if matches!(result, Poll::Ready(Ok(written)) if written > 0) {
-            this.activity.touch();
+        if let Poll::Ready(Ok(written)) = result
+            && written > 0
+        {
+            this.activity.moved(written, false);
         }
         result
     }
