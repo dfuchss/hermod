@@ -11,6 +11,7 @@ use crate::config::AccountConfig;
 use crate::connector::Connector;
 use crate::engine::Engine;
 use crate::error::Error;
+use crate::incoming::Checked;
 use hermod_core::MessageId;
 
 impl<C: Connector> Engine<C> {
@@ -23,7 +24,10 @@ impl<C: Connector> Engine<C> {
         part: u32,
         prompt: PassphrasePrompt,
     ) -> Result<Attachment, Error> {
-        let content = self.shown_content(message, prompt).await?;
+        let content = self
+            .shown_content(message, prompt)
+            .await?
+            .ok_or(Error::UnknownAttachment(message))?;
         tokio::task::spawn_blocking(move || hermod_mime::attachment(&content, part))
             .await
             .map_err(|error| Error::StoreTask(error.to_string()))?
@@ -37,29 +41,37 @@ impl<C: Connector> Engine<C> {
         message: MessageId,
         prompt: PassphrasePrompt,
     ) -> Result<Vec<Attachment>, Error> {
-        let content = self.shown_content(message, prompt).await?;
+        let Some(content) = self.shown_content(message, prompt).await? else {
+            return Ok(Vec::new());
+        };
         tokio::task::spawn_blocking(move || hermod_mime::attachments(&content))
             .await
             .map_err(|error| Error::StoreTask(error.to_string()))
     }
 
-    /// The entity the reader shows of the message: the message itself, or its decrypted
-    /// (unwrapped) content.
+    /// The entity whose attachments the reader shows: the message itself, or its decrypted
+    /// (unwrapped) content; None for decrypted content without integrity protection (S/MIME
+    /// `EnvelopedData`), which may have been changed on the way (EFAIL: a CBC gadget can build
+    /// a part of its own), so the reader shows its text only and hands out no attachment.
     async fn shown_content(
         &self,
         message: MessageId,
         prompt: PassphrasePrompt,
-    ) -> Result<Vec<u8>, Error> {
+    ) -> Result<Option<Vec<u8>>, Error> {
         let raw = self.raw_message(message).await?;
+        if hermod_mime::security_structure(&raw).wrapped.is_none() {
+            return Ok(Some(raw));
+        }
         let location = self
             .store
             .run(move |store| store.message_location(message))
             .await?;
         let config = self.account(&location.account).ok();
-        Ok(self
-            .unwrapped_content(&raw, prompt, config.as_ref())
-            .await?
-            .unwrap_or(raw))
+        let checked = self.message_security(&raw, prompt, config.as_ref()).await?;
+        if checked.security.without_integrity {
+            return Ok(None);
+        }
+        Ok(Some(content_of(checked)?.unwrap_or(raw)))
     }
 
     /// The content of the message `raw` if it is encrypted or opaque-signed as a whole and
@@ -75,12 +87,7 @@ impl<C: Connector> Engine<C> {
         if hermod_mime::security_structure(raw).wrapped.is_none() {
             return Ok(None);
         }
-        let checked = self.message_security(raw, prompt, config).await?;
-        match (checked.content, checked.security.encryption) {
-            (Some(content), _) => Ok(Some(content)),
-            (None, EncryptionSummary::Locked { reason, .. }) => Err(Error::StillEncrypted(reason)),
-            (None, _) => Ok(None),
-        }
+        content_of(self.message_security(raw, prompt, config).await?)
     }
 
     /// The remembered HTML choices for mail from `sender` (an address).
@@ -118,6 +125,16 @@ impl<C: Connector> Engine<C> {
         self.store
             .run(move |store| store.set_html_preference(&scope, show))
             .await
+    }
+}
+
+/// The unwrapped content of a checked message; None if it is not wrapped (or a signature
+/// could not be taken off); an error if it stays encrypted.
+fn content_of(checked: Checked) -> Result<Option<Vec<u8>>, Error> {
+    match (checked.content, checked.security.encryption) {
+        (Some(content), _) => Ok(Some(content)),
+        (None, EncryptionSummary::Locked { reason, .. }) => Err(Error::StillEncrypted(reason)),
+        (None, _) => Ok(None),
     }
 }
 

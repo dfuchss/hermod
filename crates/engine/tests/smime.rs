@@ -513,6 +513,28 @@ async fn enveloped_data_without_integrity_is_shown_as_text_only() {
     };
     let entity = "Content-Type: text/html; charset=utf-8\r\n\r\n\
      <p>HTML-SECRET</p><img src=\"https://203.0.113.7/beacon.png\" alt=\"x\">\r\n";
+    let raw = enveloped(&setup, entity);
+    let id = setup.deliver(raw.as_bytes()).await;
+    let shown = setup.open(id, PassphrasePrompt::Allow).await;
+    assert_eq!(shown.security.encryption, EncryptionSummary::Decrypted);
+    assert!(shown.security.without_integrity);
+    assert_eq!(shown.sanitized_html, None);
+    assert!(
+        shown.body_text.contains("HTML-SECRET"),
+        "{}",
+        shown.body_text
+    );
+    let loaded = setup
+        .engine
+        .load_remote_images(MessageId(shown.id), RemoteImageLoad::Once)
+        .await
+        .expect("load");
+    assert_eq!(loaded.sanitized_html, None);
+    assert_eq!(loaded.remote_images.shown, 0);
+}
+
+/// A mail from Alice to the owner with `entity` in `EnvelopedData`, as gpgsm encrypts.
+fn enveloped(setup: &Setup, entity: &str) -> String {
     let output = Command::new(&setup.home.gpgsm)
         .arg("--homedir")
         .arg(setup.home.path())
@@ -533,25 +555,45 @@ async fn enveloped_data_without_integrity_is_shown_as_text_only() {
         .expect("gpgsm encrypts");
     assert!(output.status.success());
     let body = String::from_utf8(hermod_mime::smime_enveloped_body(&output.stdout)).expect("ASCII");
-    let raw =
-        format!("From: <{ALICE}>\r\nTo: <{OWNER}>\r\nSubject: CBC\r\nMIME-Version: 1.0\r\n{body}");
-    let id = setup.deliver(raw.as_bytes()).await;
+    format!("From: <{ALICE}>\r\nTo: <{OWNER}>\r\nSubject: CBC\r\nMIME-Version: 1.0\r\n{body}")
+}
+
+/// Nor does content without integrity offer attachments: a CBC gadget could build a part
+/// of its own (an HTML file that sends the plaintext out when opened).
+#[tokio::test]
+async fn enveloped_data_without_integrity_offers_no_attachments() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let entity = "Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+     --b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nTEXT-SECRET\r\n\
+     --b\r\nContent-Type: text/html\r\nContent-Disposition: attachment; filename=\"x.html\"\r\n\r\n\
+     <img src=\"https://203.0.113.7/beacon.png\">\r\n--b--\r\n";
+    let id = setup.deliver(enveloped(&setup, entity).as_bytes()).await;
     let shown = setup.open(id, PassphrasePrompt::Allow).await;
-    assert_eq!(shown.security.encryption, EncryptionSummary::Decrypted);
     assert!(shown.security.without_integrity);
-    assert_eq!(shown.sanitized_html, None);
     assert!(
-        shown.body_text.contains("HTML-SECRET"),
+        shown.body_text.contains("TEXT-SECRET"),
         "{}",
         shown.body_text
     );
-    let loaded = setup
+    assert_eq!(shown.attachments, []);
+    for part in 0..8 {
+        assert!(
+            setup
+                .engine
+                .attachment(id, part, PassphrasePrompt::Allow)
+                .await
+                .is_err(),
+            "part {part}"
+        );
+    }
+    let all = setup
         .engine
-        .load_remote_images(MessageId(shown.id), RemoteImageLoad::Once)
+        .attachments(id, PassphrasePrompt::Allow)
         .await
-        .expect("load");
-    assert_eq!(loaded.sanitized_html, None);
-    assert_eq!(loaded.remote_images.shown, 0);
+        .expect("attachments");
+    assert_eq!(all.len(), 0);
 }
 
 #[tokio::test]

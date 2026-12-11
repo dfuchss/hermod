@@ -877,11 +877,13 @@ impl<C: Connector> Engine<C> {
 /// content without integrity protection only its text; locked mail shows nothing.
 fn show_content(shown: &mut hermod_mime::DisplayMessage, checked: &crate::incoming::Checked) {
     match &checked.shown {
+        // Content without integrity protection may have been changed on the way (EFAIL): its
+        // text only, no HTML, no images and no attachments (a CBC gadget can build a part).
         Some(inner) if checked.security.without_integrity => {
             shown.body_text.clone_from(&inner.body_text);
             shown.sanitized_html = None;
             shown.remote_images.clear();
-            shown.attachments.clone_from(&inner.attachments);
+            shown.attachments.clear();
         }
         Some(inner) => {
             shown.body_text.clone_from(&inner.body_text);

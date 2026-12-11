@@ -5,7 +5,8 @@
 //! native save dialog, or into a private folder to open them with the system's default app.
 //! A file name is the sender's and untrusted: [`safe_file_name`] makes it one plain name.
 //! Only documents, pictures, audio and video are opened ([`opens_safely`]); anything else,
-//! programs, scripts, installers and web pages above all, is only saved after a warning. Opened files are deleted when Hermod starts and quits.
+//! programs, scripts, installers, web pages and mail messages above all, is only saved after a
+//! warning. Opened files are deleted when Hermod starts and quits.
 
 use crate::mail::CommandResult;
 use hermod_engine::{Connector, Engine, MessageId, PassphrasePrompt};
@@ -49,8 +50,9 @@ const AUDIO_AND_VIDEO: &[&str] = &[
     "mp3", "m4a", "aac", "wav", "flac", "ogg", "oga", "opus", "aif", "aiff", "mp4", "m4v", "mov",
     "webm", "avi", "mkv",
 ];
-/// Calendars, contacts and mail.
-const ORGANISING: &[&str] = &["ics", "vcf", "eml"];
+/// Calendars and contacts. Not mail (`.eml`): the system's mail app would show its HTML and
+/// load its remote content, without Hermod's protections; such a message is only saved.
+const ORGANISING: &[&str] = &["ics", "vcf"];
 
 /// Types of files that run code when opened, whatever their name says (lowercase): a file of
 /// such a type is not opened even with an extension of [`OPENABLE`].
@@ -76,6 +78,9 @@ const RUNS_CODE_TYPES: &[&str] = &[
     "image/svg+xml",
     "application/hta",
 ];
+
+/// Types of mail messages (lowercase), not opened whatever their name says, like `.eml`.
+const MESSAGE_TYPES: &[&str] = &["message/rfc822", "message/global", "message/partial"];
 
 /// Saves attachment `part` of message `id` where the user chooses; true if saved.
 pub(crate) async fn save<C: Connector>(
@@ -198,8 +203,8 @@ async fn confirm_save_instead(app: &AppHandle, name: &str) -> bool {
     app.dialog()
         .message(format!(
             "Hermod opens only documents, pictures, audio and video. \u{201c}{name}\u{201d} \
-             may be a program, script, installer, archive or web page, and opening it could \
-             run code on your computer.\n\nSave it instead, if you trust the sender and know \
+             may be a program, script, installer, archive, web page or mail message, and \
+             opening it could run code on your computer or load remote content.\n\nSave it instead, if you trust the sender and know \
              what it is?"
         ))
         .title("Attachment not opened")
@@ -478,11 +483,13 @@ pub(crate) fn opens_safely(name: &str, mime_type: &str) -> bool {
 fn opens_safely_where(name: &str, mime_type: &str, marked: bool) -> bool {
     let (_, extension) = split_extension(name);
     let extension = extension.trim_start_matches('.').to_ascii_lowercase();
+    let mime_type = mime_type.trim().to_ascii_lowercase();
     OPENABLE
         .iter()
         .any(|extensions| extensions.contains(&extension.as_str()))
         && (marked || !NEEDS_DOWNLOAD_MARK.contains(&extension.as_str()))
-        && !RUNS_CODE_TYPES.contains(&mime_type.trim().to_ascii_lowercase().as_str())
+        && !RUNS_CODE_TYPES.contains(&mime_type.as_str())
+        && !MESSAGE_TYPES.contains(&mime_type.as_str())
 }
 
 #[cfg(test)]
@@ -622,6 +629,9 @@ mod tests {
         "book.epub",
         "library.dylib",
         "Shortcut.shortcut",
+        // Another mail app would show it without Hermod's protections.
+        "forwarded.eml",
+        "Forwarded.EML",
         "README",
         "Makefile",
         "",
@@ -642,6 +652,9 @@ mod tests {
             "TEXT/HTML",
             "image/svg+xml",
             "application/x-sh",
+            "message/rfc822",
+            "Message/RFC822",
+            "message/global",
         ] {
             assert!(!opens_safely("invoice.pdf", mime_type), "{mime_type}");
         }
