@@ -62,10 +62,6 @@ if grep -E 'hermod feature "(demo|ui-bridge)"' <<<"$tree"; then
     echo "hermod's default features turn on demo or ui-bridge (see above)" >&2
     exit 1
 fi
-if sed -n '/^\[features\]/,/^\[/p' app/src-tauri/Cargo.toml | grep -E '^default *=.*ui-bridge'; then
-    echo "hermod's default features include ui-bridge" >&2
-    exit 1
-fi
 
 # The app embeds app/ui/dist, so the UI is built before the app is compiled.
 step "trunk build"
