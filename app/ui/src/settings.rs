@@ -255,15 +255,53 @@ fn GeneralChoices() -> impl IntoView {
     }
 }
 
+thread_local! {
+    /// The last number given to a setting row, for its ids.
+    static ROWS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The ids of a new setting row's label and hint.
+fn row_ids() -> (String, String) {
+    let number = ROWS.with(|rows| {
+        rows.set(rows.get() + 1);
+        rows.get()
+    });
+    (
+        format!("setting-{number}-label"),
+        format!("setting-{number}-hint"),
+    )
+}
+
+/// Names the row's control by its label and describes it by its hint, unless it is named
+/// already: a screen reader otherwise announces a bare "popup button" or "checkbox".
+fn label_control(control: &web_sys::HtmlElement, label: &str, hint: &str) {
+    let Ok(Some(field)) = control.query_selector("input, select, textarea") else {
+        return;
+    };
+    if field.has_attribute("aria-label") || field.has_attribute("aria-labelledby") {
+        return;
+    }
+    let _ = field.set_attribute("aria-labelledby", label);
+    let _ = field.set_attribute("aria-describedby", hint);
+}
+
 #[component]
 fn SettingRow(label: &'static str, hint: &'static str, children: Children) -> impl IntoView {
+    let (label_id, hint_id) = row_ids();
+    let control = NodeRef::<leptos::html::Div>::new();
+    let ids = (label_id.clone(), hint_id.clone());
+    Effect::new(move |_| {
+        if let Some(control) = control.get() {
+            label_control(&control, &ids.0, &ids.1);
+        }
+    });
     view! {
         <div class="setting-row">
             <div class="setting-text">
-                <span class="setting-label">{label}</span>
-                <span class="hint">{hint}</span>
+                <span class="setting-label" id=label_id>{label}</span>
+                <span class="hint" id=hint_id>{hint}</span>
             </div>
-            <div class="setting-control">{children()}</div>
+            <div class="setting-control" node_ref=control>{children()}</div>
         </div>
     }
 }
@@ -942,6 +980,14 @@ fn group_fingerprint(fingerprint: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_setting_row_gets_its_own_label_and_hint() {
+        let (first_label, first_hint) = row_ids();
+        let (second_label, _) = row_ids();
+        assert_ne!(first_label, second_label);
+        assert_ne!(first_label, first_hint);
+    }
 
     #[test]
     fn fingerprints_are_grouped_and_rows_follow_the_density() {
