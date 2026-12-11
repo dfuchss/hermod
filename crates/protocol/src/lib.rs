@@ -11,6 +11,7 @@ mod discovery;
 mod mail;
 mod own_keys;
 mod reader;
+mod rules;
 mod search;
 mod settings;
 mod signature;
@@ -56,6 +57,10 @@ pub use own_keys::{
 pub use reader::{
     HtmlPreference, HtmlScope, RemoteImageLoad, RemoteImageRule, RemoteImageScope,
     RemoteImageSettings, RemoteImageState, RemoteImages,
+};
+pub use rules::{
+    HeaderCondition, MailRule, RuleAction, RuleCondition, RuleMatch, RuleRun, TextCondition,
+    TextTest,
 };
 pub use search::{
     ParsedQuery, SearchDate, SearchFilter, SearchPage, SearchRequest, SearchScope, SearchSort,

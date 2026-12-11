@@ -521,6 +521,16 @@ pub enum EngineEvent {
         account: String,
         title: String,
     },
+    /// A mail rule was turned off: `reason` says why (its folder was deleted, say).
+    RuleDisabled {
+        rule: String,
+        reason: String,
+    },
+    /// The rules could not run on new mail of the account; the mail stays where it arrived.
+    RulesFailed {
+        account: String,
+        error: String,
+    },
 }
 
 /// Outgoing mail the SMTP server refused; kept until the user retries or discards it.
