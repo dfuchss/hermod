@@ -855,6 +855,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_update_deletes_the_keyring_entry_it_made() {
+        let setup = Setup::new();
+        setup.add(account_named("no-entry-edit")).await.unwrap();
+        let id = account_id("no-entry-edit").unwrap();
+        secrets::delete_password(&id).unwrap();
+
+        let mut changed = account_named("no-entry-edit");
+        changed.password = "new-secret".to_owned();
+        changed.pop3 = Some(hermod_protocol::PopOptions {
+            leave_on_server: false,
+            delete_after_days: None,
+            delete_when_deleted_locally: false,
+        });
+        update_account(&setup.engine, &setup.passwords, changed)
+            .await
+            .unwrap_err();
+        assert_eq!(secrets::load_password(&id).unwrap(), None);
+        setup.engine.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn added_pop3_account_downloads_into_local_mailboxes() {
         let setup = Setup::new();
         setup.server.pop().deliver(&mail("postcard"));
