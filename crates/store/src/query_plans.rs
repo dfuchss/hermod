@@ -195,7 +195,9 @@ fn mail(store: &mut Store) -> (MailboxId, MessageId) {
     store.message_state(ids[0]).unwrap();
     store.message_id_of(inbox, Uid(1)).unwrap();
     store.message_flags(inbox).unwrap();
-    store.update_flags(inbox, Uid(1), &Flags::default()).unwrap();
+    store
+        .update_flags(inbox, Uid(1), &Flags::default())
+        .unwrap();
     store.raw_message(ids[0]).unwrap();
     store.set_pending_mailbox(ids[1], Some(archive)).unwrap();
     store.set_hidden(ids[1], true).unwrap();
