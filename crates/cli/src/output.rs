@@ -225,6 +225,26 @@ pub(crate) fn event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> 
         | EngineEvent::CollectionSyncFailed { .. }
         | EngineEvent::DavChangesSaved { .. }
         | EngineEvent::DavConflict { .. } => dav_event(out, event),
+        EngineEvent::RuleDisabled { .. } | EngineEvent::RulesFailed { .. } => {
+            rule_event(out, event)
+        }
+    }
+}
+
+fn rule_event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> {
+    match event {
+        EngineEvent::RuleDisabled { rule, reason } => writeln!(
+            out,
+            "the rule {} was turned off: {}",
+            one_line(rule),
+            one_line(reason)
+        ),
+        EngineEvent::RulesFailed { account, error } => writeln!(
+            out,
+            "{account}: the rules could not run on new mail: {}",
+            one_line(error)
+        ),
+        _ => Ok(()),
     }
 }
 
