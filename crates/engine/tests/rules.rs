@@ -442,6 +442,34 @@ async fn every_action_reaches_the_server_through_the_queue() {
     assert_eq!(setup.subjects("Archive").await, ["report"]);
 }
 
+/// The server copies, but its answer is lost with the connection: the retry finds the copy
+/// in the folder by its Message-ID and does not copy it a second time.
+#[tokio::test]
+async fn a_copy_whose_answer_was_lost_is_not_copied_again() {
+    let mut setup = Setup::new(imap(), Duration::ZERO, &[(ALICE, "report")]).await;
+    let (inbox, archive) = (setup.folder("INBOX").await, setup.folder("Archive").await);
+    setup
+        .engine
+        .set_mail_rules(vec![rule(
+            "Reports",
+            vec![subject("report")],
+            vec![RuleAction::Copy { folder: archive.0 }],
+        )])
+        .await
+        .unwrap();
+    setup.server.lose_next_copy_answer();
+    assert_eq!(setup.engine.run_rules(inbox).await.unwrap().matched, 1);
+    // The replay the run started, or this sync, copies and then loses the connection.
+    let _ = setup.engine.sync(&account_id()).await;
+    assert_eq!(setup.on_server("Archive"), ["report"]);
+
+    setup.sync().await;
+    setup.sync().await;
+    assert_eq!(setup.on_server("Archive"), ["report"], "one copy only");
+    assert_eq!(setup.on_server("INBOX"), ["report"]);
+    assert_eq!(setup.subjects("Archive").await, ["report"]);
+}
+
 #[tokio::test]
 async fn rules_run_in_order_and_stop_or_a_move_ends_the_run() {
     let setup = Setup::new(

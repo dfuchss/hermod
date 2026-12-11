@@ -105,6 +105,8 @@ enum NextMail {
 enum BreakAfter {
     /// Right after a COPY succeeded: the server goes offline.
     Copy,
+    /// A COPY is done, but its answer is lost: the connection breaks.
+    CopyAnswer,
     /// An APPEND is stored, but its answer is lost: the connection breaks.
     Append,
 }
@@ -322,6 +324,11 @@ impl FakeServer {
     /// original.
     pub fn break_after_next_copy(&self) {
         self.state().break_after = Some(BreakAfter::Copy);
+    }
+
+    /// Copies on the next COPY but breaks the connection before the client hears it was done.
+    pub fn lose_next_copy_answer(&self) {
+        self.state().break_after = Some(BreakAfter::CopyAnswer);
     }
 
     /// Lets every STORE fail with `NO`, as for a read-only mailbox.
@@ -931,6 +938,14 @@ impl ImapSession for FakeSession {
             .is_some()
         {
             state.reachable = Reachable::Neither;
+        }
+        if state
+            .break_after
+            .take_if(|after| *after == BreakAfter::CopyAnswer)
+            .is_some()
+        {
+            state.connection_epoch += 1;
+            return Err(ImapError::ConnectionClosed);
         }
         Ok(mapping)
     }

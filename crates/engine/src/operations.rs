@@ -133,6 +133,10 @@ pub(crate) enum Operation {
     Copy {
         target: MessageTarget,
         destination: MailboxId,
+        /// A COPY was sent before: its answer may have been lost after the server copied, so
+        /// a retry first looks for the message in `destination`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sent: bool,
     },
     /// Put the latest saved state of draft `draft` into the Drafts mailbox and delete its older
     /// copy there. Coalesces: while one is queued, saving the draft again queues nothing.
@@ -434,6 +438,7 @@ pub(crate) fn copy_message(
         Operation::Copy {
             target: target_of(store, message)?,
             destination,
+            sent: false,
         }
         .enqueue(store, &account, queueing.batch, queueing.not_before)?;
     }

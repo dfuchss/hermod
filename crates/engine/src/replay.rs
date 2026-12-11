@@ -581,7 +581,10 @@ async fn replay_move<C: Connector>(
     record_moves(context, live, &mapping, expunged).await
 }
 
-/// UID COPY of a rule's copies; the destination's next sync downloads them.
+/// UID COPY of a rule's copies; the destination's next sync downloads them. The copies are
+/// marked sent before the COPY: if its answer is lost (the connection broke after the server
+/// copied), the retry finds them in the destination by Message-ID and does not copy them a
+/// second time. A message without a Message-ID cannot be found and is copied again.
 async fn replay_copy<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
@@ -594,9 +597,121 @@ async fn replay_copy<C: Connector>(
             mailbox: format!("#{}", destination.0),
         });
     };
-    let set = uid_set(&uids_of(live.iter().copied()))?;
+    let pending = not_yet_copied(session, context, live, &destination_name).await?;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    mark_sent(context, &pending).await?;
+    let set = uid_set(&uids_of(pending.iter().copied()))?;
     session.copy_messages(&set, &destination_name).await?;
     Ok(())
+}
+
+/// The copies still to make: those sent before whose Message-ID the destination holds are
+/// done. Leaves the source selected again (None of them if it was renumbered meanwhile).
+async fn not_yet_copied<'steps, C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+    live: &[&'steps Step],
+    destination_name: &str,
+) -> Result<Vec<&'steps Step>, Error> {
+    let sent: Vec<MessageId> = live
+        .iter()
+        .filter(|step| matches!(step.operation, Operation::Copy { sent: true, .. }))
+        .filter_map(|step| step.message())
+        .collect();
+    if sent.is_empty() {
+        return Ok(live.to_vec());
+    }
+    let message_ids: HashMap<MessageId, String> = context
+        .store
+        .run(move |store| {
+            Ok(sent
+                .into_iter()
+                .filter_map(|message| {
+                    let summary = store.message_summary(message).ok()?;
+                    Some((message, summary.envelope.message_id?))
+                })
+                .collect())
+        })
+        .await?;
+    session.select(destination_name).await?;
+    let mut copied = HashSet::new();
+    for (message, message_id) in message_ids {
+        if holds_message_id(session, &message_id).await? {
+            copied.insert(message);
+        }
+    }
+    let Some(target) = live.first().and_then(|step| step.target.clone()) else {
+        return Ok(Vec::new());
+    };
+    let Some(source) = mailbox_name(context, target.mailbox).await? else {
+        return Ok(Vec::new());
+    };
+    let status = session.select(&source).await?;
+    if target
+        .uid_validity
+        .is_some_and(|known| status.uid_validity != Some(known))
+    {
+        return Ok(Vec::new());
+    }
+    Ok(live
+        .iter()
+        .copied()
+        .filter(|step| {
+            step.message()
+                .is_none_or(|message| !copied.contains(&message))
+        })
+        .collect())
+}
+
+/// Whether the selected mailbox holds a message with `message_id` (without angle brackets).
+pub(crate) async fn holds_message_id(
+    session: &mut impl ImapSession,
+    message_id: &str,
+) -> Result<bool, Error> {
+    match session.search_message_id(&format!("<{message_id}>")).await {
+        Ok(found) => Ok(!found.is_empty()),
+        // Not searchable (not plain ASCII, as the ones this engine makes are): nothing to find.
+        Err(hermod_imap::ImapError::InvalidSearchText(_)) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Records that the copies' COPY is sent, before it is: see [`replay_copy`].
+async fn mark_sent<C: Connector>(context: &ActorContext<C>, steps: &[&Step]) -> Result<(), Error> {
+    let marked: Vec<(i64, Operation)> = steps
+        .iter()
+        .filter_map(|step| match &step.operation {
+            Operation::Copy {
+                target,
+                destination,
+                sent: false,
+            } => Some((
+                step.queued.id,
+                Operation::Copy {
+                    target: target.clone(),
+                    destination: *destination,
+                    sent: true,
+                },
+            )),
+            _ => None,
+        })
+        .collect();
+    if marked.is_empty() {
+        return Ok(());
+    }
+    context
+        .store
+        .try_run(move |store| {
+            store.atomically(|store| {
+                for (id, operation) in &marked {
+                    operation.replace(store, *id)?;
+                }
+                Ok::<_, Error>(())
+            })
+        })
+        .await
 }
 
 /// Turns the moves into copied moves before the originals are deleted, so a retry (e.g. after

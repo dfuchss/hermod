@@ -536,12 +536,7 @@ pub(crate) async fn filed(
     message_id: &str,
 ) -> Result<bool, Error> {
     session.select(mailbox).await?;
-    match session.search_message_id(&format!("<{message_id}>")).await {
-        Ok(found) => Ok(!found.is_empty()),
-        // Not one this engine made (they are plain ASCII): nothing to find.
-        Err(hermod_imap::ImapError::InvalidSearchText(_)) => Ok(false),
-        Err(error) => Err(error.into()),
-    }
+    crate::replay::holds_message_id(session, message_id).await
 }
 
 /// The account's Sent mailbox (special use, else by name).
