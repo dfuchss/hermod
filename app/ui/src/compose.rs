@@ -198,8 +198,9 @@ struct ComposeSignature {
 }
 
 impl ComposeSignature {
-    /// New mail gets the signature of the identity it is from; an answer (signed by the
-    /// backend) or a saved draft keeps the one its text carries.
+    /// New mail gets the signature of the identity it is from; a fresh answer starts with it
+    /// (signed by the backend); other text, such as a saved draft, keeps the one it surely
+    /// carries (none if the block might be the forwarded mail's own, which is left alone).
     fn start(ui: Ui, draft: &mut ComposeDraft) -> Self {
         let answering = draft.original.is_some() || draft.in_reply_to.is_some();
         let (offered, default) = ui.accounts.with_untracked(|accounts| {
@@ -213,21 +214,7 @@ impl ComposeSignature {
                 ),
             )
         });
-        let fresh = draft.original.is_none()
-            && draft.draft.is_none()
-            && draft.body_markdown.trim().is_empty();
-        let current = if fresh {
-            draft.body_markdown = crate::signatures::switch(
-                &draft.body_markdown,
-                &offered.0,
-                None,
-                default.as_deref(),
-                offered.1,
-            );
-            default
-        } else {
-            crate::signatures::signature_in(&offered.0, &draft.body_markdown, default.as_deref())
-        };
+        let current = crate::signatures::opening(draft, &offered, default);
         Self {
             offered: StoredValue::new(offered),
             current: RwSignal::new(current),
@@ -460,6 +447,7 @@ impl Form {
                 self.protection.unencrypted_chosen.get_untracked(),
             ),
             draft: self.saved.get_untracked(),
+            signed: hermod_protocol::DraftSigned::InText,
         }
     }
 

@@ -268,6 +268,21 @@ pub struct ComposeDraft {
     /// sending removes it.
     #[serde(default)]
     pub draft: Option<i64>,
+    /// Where the signature of the text is known from.
+    #[serde(default)]
+    pub signed: DraftSigned,
+}
+
+/// Where the signature of a draft's text is known from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DraftSigned {
+    /// Searched for in the text, which a forwarded copy of it can make ambiguous.
+    #[default]
+    InText,
+    /// A fresh reply or forward: the text carries exactly the reply signature of the identity
+    /// it is from, where the settings put it (the backend signed it so).
+    AsAnswer,
 }
 
 /// Whether the user decided against encryption of a message.

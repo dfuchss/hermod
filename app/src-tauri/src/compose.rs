@@ -469,6 +469,7 @@ fn compose_draft(saved: SavedDraft) -> ComposeDraft {
         encrypt,
         encryption_choice: hermod_protocol::EncryptionChoice::of(unencrypted_chosen),
         draft: Some(id),
+        signed: hermod_protocol::DraftSigned::InText,
     }
 }
 

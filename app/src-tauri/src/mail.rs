@@ -295,6 +295,7 @@ pub(crate) async fn reply_draft<C: Connector>(
         encrypt: defaults.encrypt || was_encrypted,
         encryption_choice: EncryptionChoice::Automatic,
         draft: None,
+        signed: hermod_protocol::DraftSigned::AsAnswer,
     })
 }
 
@@ -385,6 +386,7 @@ pub(crate) fn compose_draft_of(failed: FailedDraft, replaces_failed: Option<i64>
         encrypt: options.protection.encrypt,
         encryption_choice: EncryptionChoice::of(options.unencrypted_chosen),
         draft: options.draft,
+        signed: hermod_protocol::DraftSigned::InText,
     }
 }
 

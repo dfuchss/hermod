@@ -162,12 +162,10 @@ pub fn swap_signature(
     let new = new
         .filter(|new| !new.trim().is_empty())
         .map(signature_block);
-    if let Some(old) = old
-        .filter(|old| !old.trim().is_empty())
-        .map(signature_block)
-        && let Some(at) = find_block(body, &old)
+    if let Some(old) = old.filter(|old| !old.trim().is_empty())
+        && let Some(at) = find_signature(body, old, position)
     {
-        let end = at + old.len();
+        let end = at + signature_block(old).len();
         return match new {
             Some(new) => format!("{}{new}{}", &body[..at], &body[end..]),
             None => format!("{}{}", body[..at].trim_end_matches('\n'), &body[end..]),
@@ -193,15 +191,42 @@ pub fn swap_signature(
     }
 }
 
-/// Where `block` starts in `body` as whole lines.
-fn find_block(body: &str, block: &str) -> Option<usize> {
-    whole_blocks(body, block).next()
+/// Where the block of signature `text` starts in `body`, looked for where `position` puts it:
+/// in an answer, before its quoted or forwarded mail ([`SignaturePosition::AboveQuote`]) or
+/// ending it ([`SignaturePosition::BelowQuote`]); anywhere in mail without a quote. Only a
+/// whole block counts, as whole lines: `Ada` is not the start of `Adam`. A copy inside the
+/// quoted or forwarded mail is not the message's own.
+fn find_signature(body: &str, text: &str, position: SignaturePosition) -> Option<usize> {
+    let block = signature_block(text);
+    let mut found = whole_blocks(body, &block);
+    let Some(quote) = quote_start(body) else {
+        return found.next();
+    };
+    match position {
+        SignaturePosition::AboveQuote => found.take_while(|&at| at + block.len() <= quote).last(),
+        SignaturePosition::BelowQuote => found
+            .last()
+            .filter(|&at| body[at + block.len()..].trim().is_empty()),
+    }
 }
 
-/// Whether `body` carries the block of signature `text`, as whole lines: `Ada` is not the
-/// start of `Adam`.
-pub fn carries_signature(body: &str, text: &str) -> bool {
-    find_block(body, &signature_block(text)).is_some()
+/// Whether `body`, a draft opened again, surely carries the block of signature `text` as its
+/// own ([`find_signature`]). Below a forward the block that ends the body may as well be the
+/// forwarded mail's own, which is not to be touched: it counts only if the forwarded mail
+/// ends with the same block right above it (the signature was added under it).
+pub fn carries_signature(body: &str, text: &str, position: SignaturePosition) -> bool {
+    let Some(at) = find_signature(body, text, position) else {
+        return false;
+    };
+    match forward_start(body) {
+        Some(forward) if at >= forward => {
+            let above = body[..at].trim_end();
+            let block = signature_block(text);
+            above.len() >= forward
+                && whole_blocks(above, &block).any(|start| start + block.len() == above.len())
+        }
+        _ => true,
+    }
 }
 
 /// Where `block` starts in `body` as whole lines, front to back.
@@ -215,6 +240,21 @@ fn whole_blocks<'a>(body: &'a str, block: &'a str) -> impl Iterator<Item = usize
         })
 }
 
+/// The forward's separator line.
+const FORWARD_SEPARATOR: &str = "---------- Forwarded message ----------";
+
+/// Where the forward's separator line starts.
+fn forward_start(body: &str) -> Option<usize> {
+    let mut offset = 0;
+    for line in body.split_inclusive('\n') {
+        if line.starts_with(FORWARD_SEPARATOR) {
+            return Some(offset);
+        }
+        offset += line.len();
+    }
+    None
+}
+
 /// Where the quoted or forwarded mail of an answer starts: the attribution line above the
 /// first quoted line, or the forward's separator line.
 fn quote_start(body: &str) -> Option<usize> {
@@ -222,7 +262,7 @@ fn quote_start(body: &str) -> Option<usize> {
     let mut previous: Option<(usize, &str)> = None;
     for line in body.split_inclusive('\n') {
         let text = line.trim_end_matches(['\n', '\r']);
-        if text.starts_with("---------- Forwarded message ----------") {
+        if text.starts_with(FORWARD_SEPARATOR) {
             return Some(offset);
         }
         if text.starts_with('>') {
@@ -335,6 +375,55 @@ mod tests {
         );
     }
 
+    /// A forward carries the forwarded mail unquoted, the user's own signature included: that
+    /// copy is the forwarded mail's, never the one to swap.
+    #[test]
+    fn a_forwarded_copy_of_the_signature_is_left_alone() {
+        let forward = "\n\n---------- Forwarded message ----------\nFrom: Ada\n\nHi\n\n-- \nAda\n";
+        let below = SignaturePosition::BelowQuote;
+        let above = SignaturePosition::AboveQuote;
+        // Signed below the forward: the block ending the body is swapped, not the copy.
+        let signed = swap_signature(forward, None, Some("Ada"), below);
+        assert_eq!(signed, format!("{forward}\n-- \nAda\n"));
+        assert_eq!(
+            swap_signature(&signed, Some("Ada"), Some("Bo"), below),
+            format!("{forward}\n-- \nBo\n")
+        );
+        assert_eq!(swap_signature(&signed, Some("Ada"), None, below), forward);
+        // Signed above it: the block before the separator is the one.
+        let signed = swap_signature(forward, None, Some("Ada"), above);
+        assert_eq!(
+            swap_signature(&signed, Some("Ada"), Some("Bo"), above),
+            format!("\n\n-- \nBo\n\n{}", forward.trim_start())
+        );
+        // Unsigned above, the copy below the separator is not the signature.
+        assert_eq!(swap_signature(forward, Some("Ada"), None, above), forward);
+        // Signed above, text typed under the forwarded copy does not move it.
+        let typed = format!("{forward}\nP.S.\n");
+        assert_eq!(swap_signature(&typed, Some("Ada"), None, below), typed);
+    }
+
+    #[test]
+    fn an_opened_forward_carries_only_a_signature_that_is_surely_its_own() {
+        let forward = "\n\n---------- Forwarded message ----------\nFrom: Ada\n\nHi\n\n-- \nAda\n";
+        let below = SignaturePosition::BelowQuote;
+        let above = SignaturePosition::AboveQuote;
+        // The block ending an unsigned forward may be the forwarded mail's own.
+        assert!(!carries_signature(forward, "Ada", below));
+        assert!(!carries_signature(forward, "Ada", above));
+        // Added under the forwarded copy, it is surely the draft's own.
+        let signed = swap_signature(forward, None, Some("Ada"), below);
+        assert!(carries_signature(&signed, "Ada", below));
+        let signed = swap_signature(forward, None, Some("Ada"), above);
+        assert!(carries_signature(&signed, "Ada", above));
+        // In a reply the quote is marked, so a block under it is the reply's own.
+        let reply = "\n\nOn Tue, Ann wrote:\n> Hi\n\n-- \nAda\n";
+        assert!(carries_signature(reply, "Ada", below));
+        assert!(!carries_signature(reply, "Ada", above));
+        assert!(carries_signature("Hi\n\n-- \nAda\n", "Ada", above));
+        assert!(!carries_signature("Hi\n\n-- \nAdam\n", "Ada", below));
+    }
+
     #[test]
     fn only_a_whole_block_counts() {
         let body = "Hi\n\n-- \nAdam\n";
@@ -342,8 +431,9 @@ mod tests {
             swap_signature(body, Some("Ada"), Some("Bo"), SignaturePosition::BelowQuote),
             "Hi\n\n-- \nAdam\n\n-- \nBo\n"
         );
-        assert!(!carries_signature(body, "Ada"));
-        assert!(carries_signature(body, "Adam"));
-        assert!(carries_signature("-- \nAda", "Ada"));
+        let below = SignaturePosition::BelowQuote;
+        assert!(!carries_signature(body, "Ada", below));
+        assert!(carries_signature(body, "Adam", below));
+        assert!(carries_signature("-- \nAda", "Ada", below));
     }
 }
