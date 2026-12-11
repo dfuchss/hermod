@@ -131,14 +131,24 @@ fn first_value(card: &VCard, property: &VCardProperty) -> String {
 }
 
 /// ADR: post office box; extended address; street; locality; region; postal code; country.
-fn address_of(entry: &VCardEntry) -> PostalAddress {
-    let parts: Vec<String> = match entry.values.as_slice() {
+/// The components of a structured value (N, ADR), however the parser gave them: one list
+/// value, or one value per component.
+fn components(entry: &VCardEntry) -> Vec<String> {
+    match entry.values.as_slice() {
         [VCardValue::Component(parts)] => parts.clone(),
-        values => values
-            .iter()
-            .map(|value| value.as_text().unwrap_or_default().to_owned())
-            .collect(),
-    };
+        values => values.iter().map(value_text).collect(),
+    }
+}
+
+/// A structured value to write: one value per component, as the parser reads N and ADR (a
+/// single list value would be written with commas, which separate the values of one
+/// component).
+fn component_values(parts: Vec<String>) -> Vec<VCardValue> {
+    parts.into_iter().map(VCardValue::Text).collect()
+}
+
+fn address_of(entry: &VCardEntry) -> PostalAddress {
+    let parts = components(entry);
     let part = |index: usize| parts.get(index).cloned().unwrap_or_default();
     PostalAddress {
         label: label(entry),
@@ -503,18 +513,12 @@ fn set_name(card: &mut VCard, given: &str, family: &str) {
         .entries
         .iter()
         .position(|entry| entry.name == VCardProperty::N);
-    let mut parts: Vec<String> = position.map_or_else(Vec::new, |index| {
-        match card.entries[index].values.as_slice() {
-            [VCardValue::Component(parts)] => parts.clone(),
-            values => values.iter().map(value_text).collect(),
-        }
-    });
+    let mut parts: Vec<String> =
+        position.map_or_else(Vec::new, |index| components(&card.entries[index]));
     parts.resize(5.max(parts.len()), String::new());
     family.trim().clone_into(&mut parts[0]);
     given.trim().clone_into(&mut parts[1]);
-    // One value per component, as the parser reads N (a single list value would be written
-    // with commas, which separate the values of one component).
-    let values: Vec<VCardValue> = parts.into_iter().map(VCardValue::Text).collect();
+    let values = component_values(parts);
     if let Some(index) = position {
         card.entries[index].values = values;
     } else {
@@ -625,13 +629,10 @@ fn set_addresses(card: &mut VCard, before: &[PostalAddress], after: &[PostalAddr
             continue;
         }
         let entry = &mut card.entries[position];
-        let mut parts = match entry.values.as_slice() {
-            [VCardValue::Component(parts)] => parts.clone(),
-            _ => Vec::new(),
-        };
+        let mut parts = components(entry);
         parts.resize(7.max(parts.len()), String::new());
         write_address(&mut parts, address);
-        entry.values = vec![VCardValue::Component(parts)];
+        entry.values = component_values(parts);
         if old.label != address.label {
             set_label(entry, address.label.as_deref());
         }
@@ -640,8 +641,8 @@ fn set_addresses(card: &mut VCard, before: &[PostalAddress], after: &[PostalAddr
     for address in added {
         let mut parts = vec![String::new(); 7];
         write_address(&mut parts, address);
-        let mut entry =
-            VCardEntry::new(VCardProperty::Adr).with_value(VCardValue::Component(parts));
+        let mut entry = VCardEntry::new(VCardProperty::Adr);
+        entry.values = component_values(parts);
         set_label(&mut entry, address.label.as_deref());
         insert(card, entry);
     }
@@ -867,6 +868,35 @@ mod editing {
         // Nothing changed: the same text comes back (as calcard writes it).
         let unchanged = edit_card(&text, &read).expect("unchanged");
         assert_eq!(card(&unchanged).map(|(card, _)| card), Some(read));
+    }
+
+    #[test]
+    fn addresses_are_written_one_component_per_value() {
+        let text = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:card-2\r\nFN:Jürgen\r\n\
+            ADR;TYPE=HOME:Postfach 7;Hinterhaus;Alte Gasse 1;Köln;NRW;50667;Deutschland\r\n\
+            END:VCARD\r\n";
+        let (mut edited, _) = card(text).expect("card");
+        "Neue Gasse 2".clone_into(&mut edited.addresses[0].street);
+        edited.addresses.push(PostalAddress {
+            label: Some("work".to_owned()),
+            street: "Hauptstraße 5".to_owned(),
+            locality: "Köln".to_owned(),
+            region: String::new(),
+            postal_code: "50667".to_owned(),
+            country: "Deutschland".to_owned(),
+        });
+        let written = edit_card(text, &edited).expect("edited");
+        let unfolded = written.replace("\r\n ", "");
+        for expected in [
+            ":Postfach 7;Hinterhaus;Neue Gasse 2;Köln;NRW;50667;Deutschland\r\n",
+            ":;;Hauptstraße 5;Köln;;50667;Deutschland\r\n",
+        ] {
+            assert!(
+                unfolded.contains(expected),
+                "{expected} missing:\n{written}"
+            );
+        }
+        assert_eq!(card(&written).map(|(card, _)| card), Some(edited));
     }
 
     #[test]
