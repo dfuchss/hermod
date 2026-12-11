@@ -29,6 +29,7 @@ use state::AppState;
 use std::time::Duration;
 use tauri::{Manager, RunEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 /// How long quitting waits for the IMAP connections to log out before giving up.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -186,7 +187,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     links::start(app.handle());
     attachments::delete_opened(app.handle());
     window::create_main(app)?;
-    let state = AppState::open(app.handle())?;
+    let state = match AppState::open(app.handle()) {
+        Ok(state) => state,
+        Err(error) => {
+            cannot_start(app.handle(), &error);
+            return Ok(());
+        }
+    };
     let engine_events = state.engine.subscribe();
     let notify_events = state.engine.subscribe();
     let badge_events = state.engine.subscribe();
@@ -202,6 +209,34 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     commands::watch_all(app.handle());
     events::app_ready(app.handle());
     Ok(())
+}
+
+/// Tells the user in a dialog why Hermod cannot start (a store it must not open, a broken
+/// accounts file) and quits once they closed it: an error out of `setup` would end the app
+/// without a word.
+fn cannot_start(app: &tauri::AppHandle, error: &dyn std::error::Error) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    let quit = app.clone();
+    app.dialog()
+        .message(startup_failure(error))
+        .title("Hermod cannot start")
+        .kind(MessageDialogKind::Error)
+        .show(move |_| quit.exit(1));
+}
+
+/// The text of [`cannot_start`]'s dialog: the error as a sentence.
+fn startup_failure(error: &dyn std::error::Error) -> String {
+    let text = error.to_string();
+    let mut chars = text.chars();
+    let mut sentence: String = chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    });
+    if !sentence.ends_with('.') {
+        sentence.push('.');
+    }
+    sentence
 }
 
 /// Opens compose for the `mailto:` links Hermod is started with or sent later (macOS hands
@@ -231,6 +266,17 @@ fn shut_down_engine(app: &tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+
+    #[test]
+    fn a_startup_failure_is_told_as_a_sentence() {
+        let error = std::io::Error::other(
+            "the mail store in /data was made by a development build of Hermod; move that \
+             directory away and start Hermod again",
+        );
+        let text = super::startup_failure(&error);
+        assert!(text.starts_with("The mail store in /data"), "{text}");
+        assert!(text.ends_with("start Hermod again."), "{text}");
+    }
 
     /// Commands only a compose window calls; the main window is not granted them.
     const COMPOSE_ONLY: &[&str] = &[
