@@ -1,15 +1,20 @@
-//! SMTP submission for Hermod, done by `lettre`.
+//! SMTP submission for Hermod, done with `lettre`'s SMTP connection.
 //!
-//! [`send`] hands the message bytes to `lettre`'s `send_raw` unchanged (a signed message must
-//! not be re-encoded); `lettre` only dot-stuffs them on the wire, which the server undoes. TLS is
+//! [`send`] hands the message bytes to the server unchanged (a signed message must not be
+//! re-encoded); `lettre` only dot-stuffs them on the wire, which the server undoes. The
+//! transaction (MAIL, RCPT, DATA) is driven here, so a connection that breaks once the message
+//! was handed over is told apart ([`SmtpError::Interrupted`]): the server may have taken it,
+//! and sending it again could deliver it twice. TLS is
 //! rustls with the operating system's certificate verifier (`rustls-platform-verifier`), like
 //! `hermod-imap`; the only unencrypted mode is [`Security::InsecurePlainLoopback`], to this
 //! computer only. Credentials come from the caller.
 
 use lettre::address::{Address, AddressError, Envelope};
 use lettre::transport::smtp::authentication::{Credentials, Mechanism};
-use lettre::transport::smtp::client::{Tls, TlsParameters};
-use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
+use lettre::transport::smtp::client::{AsyncSmtpConnection, TlsParameters};
+use lettre::transport::smtp::commands::{Data, Mail, Rcpt};
+use lettre::transport::smtp::extension::{ClientId, Extension, MailBodyParameter, MailParameter};
+use lettre::transport::smtp::response::Severity;
 use std::time::Duration;
 
 /// How long one SMTP command may take before the send fails.
@@ -65,8 +70,21 @@ pub enum SmtpError {
     NotLoopback(#[from] hermod_core::loopback::LoopbackError),
     #[error("{0} has no address to connect to")]
     Unreachable(String),
+    /// The server does not offer what the message needs.
+    #[error("the SMTP server does not accept {0}")]
+    Unsupported(&'static str),
     #[error("SMTP: {0}")]
     Smtp(#[from] lettre::transport::smtp::Error),
+    /// The connection broke (or the reply made no sense) after the whole message was handed
+    /// over, before the server said whether it took it: it may have been sent.
+    #[error(
+        "the connection broke after the message was handed to the server, so it may have been \
+         sent already: {0}"
+    )]
+    Interrupted(String),
+    /// A positive reply of the wrong kind before the message was handed over.
+    #[error("unexpected SMTP reply {0}")]
+    UnexpectedReply(String),
 }
 
 impl SmtpError {
@@ -75,12 +93,23 @@ impl SmtpError {
     /// credentials are not permanent: the mail can go once the user typed the right password.
     pub fn is_permanent(&self) -> bool {
         match self {
-            Self::InvalidAddress { .. } | Self::NoRecipients | Self::NotLoopback(_) => true,
-            Self::Unreachable(_) => false,
+            Self::InvalidAddress { .. }
+            | Self::NoRecipients
+            | Self::NotLoopback(_)
+            | Self::Unsupported(_) => true,
+            // An interrupted send is never sent again automatically
+            // ([`Self::may_have_been_sent`]), but trying again is up to the user.
+            Self::Unreachable(_) | Self::UnexpectedReply(_) | Self::Interrupted(_) => false,
             Self::Smtp(error) => {
                 (error.is_permanent() && !self.refused_credentials()) || self.tls_failed()
             }
         }
+    }
+
+    /// Whether the server may have taken the message although the send failed: it must not be
+    /// sent again unasked.
+    pub fn may_have_been_sent(&self) -> bool {
+        matches!(self, Self::Interrupted(_))
     }
 
     /// Whether TLS could not be set up: an untrusted certificate, or no TLS at all. lettre
@@ -137,13 +166,13 @@ pub async fn send(
     if server.security == Security::InsecurePlainLoopback {
         return send_plain_loopback(server, credentials, &envelope, raw_message).await;
     }
-    let transport = transport(server, &server.host, credentials)?;
-    deliver(&transport, &envelope, raw_message).await
+    let connection = connection(server, &server.host, credentials)?;
+    deliver(&connection, &envelope, raw_message).await
 }
 
-/// Sends without TLS once every address of the host is known to be a loopback address:
-/// `lettre` gets the checked addresses as IP literals, one after the other while they refuse
-/// the connection, so it never resolves the name again (which could then point elsewhere).
+/// Sends without TLS once every address of the host is known to be a loopback address: the
+/// connection goes to the checked addresses as IP literals, one after the other while they
+/// refuse it, so the name is never resolved again (which could then point elsewhere).
 async fn send_plain_loopback(
     server: &SmtpServer,
     credentials: &SmtpCredentials,
@@ -153,15 +182,14 @@ async fn send_plain_loopback(
     let addresses = hermod_core::loopback::resolve_loopback(&server.host, server.port).await?;
     let mut outcome = Err(SmtpError::Unreachable(server.host.clone()));
     for address in addresses {
-        let transport = transport(server, &address.ip().to_string(), credentials)?;
-        outcome = deliver(&transport, envelope, raw_message).await;
+        let connection = connection(server, &address.ip().to_string(), credentials)?;
+        outcome = deliver(&connection, envelope, raw_message).await;
         if !outcome.as_ref().is_err_and(SmtpError::connection_refused) {
             break;
         }
     }
     outcome
 }
-
 /// The SMTP envelope: `MAIL FROM` and one `RCPT TO` per recipient.
 pub fn envelope(envelope_from: &str, recipients: &[String]) -> Result<Envelope, SmtpError> {
     if recipients.is_empty() {
@@ -184,30 +212,43 @@ fn parse_address(address: &str) -> Result<Address, SmtpError> {
         })
 }
 
-/// The transport to `host` (the server's name, or with
-/// [`Security::InsecurePlainLoopback`] one of its checked addresses).
-fn transport(
+/// How the connection is secured.
+enum Encryption {
+    /// Only with [`Security::InsecurePlainLoopback`] (and in tests).
+    None,
+    StartTls(TlsParameters),
+    Wrapper(TlsParameters),
+}
+
+/// Where and how to connect, and the login.
+struct Connection {
+    host: String,
+    port: u16,
+    encryption: Encryption,
+    credentials: Option<Credentials>,
+}
+
+/// The connection to `host` (the server's name, or with [`Security::InsecurePlainLoopback`]
+/// one of its checked addresses).
+fn connection(
     server: &SmtpServer,
     host: &str,
     credentials: &SmtpCredentials,
-) -> Result<AsyncSmtpTransport<Tokio1Executor>, SmtpError> {
-    let tls = match server.security {
-        Security::StartTls => Tls::Required(tls_parameters(&server.host)?),
-        Security::ImplicitTls => Tls::Wrapper(tls_parameters(&server.host)?),
-        Security::InsecurePlainLoopback => Tls::None,
+) -> Result<Connection, SmtpError> {
+    let encryption = match server.security {
+        Security::StartTls => Encryption::StartTls(tls_parameters(&server.host)?),
+        Security::ImplicitTls => Encryption::Wrapper(tls_parameters(&server.host)?),
+        Security::InsecurePlainLoopback => Encryption::None,
     };
-    Ok(
-        AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host)
-            .port(server.port)
-            .tls(tls)
-            .credentials(Credentials::new(
-                credentials.username.clone(),
-                credentials.password.clone(),
-            ))
-            .authentication(vec![Mechanism::Plain, Mechanism::Login])
-            .timeout(Some(COMMAND_TIMEOUT))
-            .build(),
-    )
+    Ok(Connection {
+        host: host.to_owned(),
+        port: server.port,
+        encryption,
+        credentials: Some(Credentials::new(
+            credentials.username.clone(),
+            credentials.password.clone(),
+        )),
+    })
 }
 
 /// rustls with the platform verifier; with the test-only feature `test-roots`, it also trusts
@@ -227,13 +268,109 @@ fn tls_parameters(host: &str) -> Result<TlsParameters, SmtpError> {
     Ok(builder.build_rustls()?)
 }
 
+/// Connects, logs in and sends one message; the connection is closed in any case.
 async fn deliver(
-    transport: &AsyncSmtpTransport<Tokio1Executor>,
+    connection: &Connection,
     envelope: &Envelope,
     raw_message: &[u8],
 ) -> Result<(), SmtpError> {
-    transport.send_raw(envelope, raw_message).await?;
-    Ok(())
+    let mut session = connect(connection).await?;
+    let result = match &connection.credentials {
+        Some(credentials) => session
+            .auth(&[Mechanism::Plain, Mechanism::Login], credentials)
+            .await
+            .map(drop)
+            .map_err(SmtpError::from),
+        None => Ok(()),
+    };
+    let result = match result {
+        Ok(()) => transaction(&mut session, envelope, raw_message).await,
+        Err(error) => Err(error),
+    };
+    // A broken connection is dropped as it is: QUIT could only wait for the timeout.
+    if result.is_ok() {
+        session.abort().await;
+    }
+    result
+}
+
+/// The SMTP session, TLS set up as `connection` asks (STARTTLS must succeed).
+async fn connect(connection: &Connection) -> Result<AsyncSmtpConnection, SmtpError> {
+    let hello = ClientId::default();
+    let wrapper = match &connection.encryption {
+        Encryption::Wrapper(parameters) => Some(parameters.clone()),
+        Encryption::None | Encryption::StartTls(_) => None,
+    };
+    let address = (connection.host.as_str(), connection.port);
+    let mut session =
+        AsyncSmtpConnection::connect_tokio1(address, Some(COMMAND_TIMEOUT), &hello, wrapper, None)
+            .await?;
+    if let Encryption::StartTls(parameters) = &connection.encryption {
+        session.starttls(parameters.clone(), &hello).await?;
+    }
+    Ok(session)
+}
+
+/// MAIL, RCPT and DATA, then the message. A refusal before the message is handed over leaves
+/// it unsent; after it, only the server's reply says whether it took the message: without
+/// one, it is [`SmtpError::Interrupted`].
+async fn transaction(
+    session: &mut AsyncSmtpConnection,
+    envelope: &Envelope,
+    raw_message: &[u8],
+) -> Result<(), SmtpError> {
+    let parameters = mail_parameters(session, envelope, raw_message)?;
+    session
+        .command(Mail::new(envelope.from().cloned(), parameters))
+        .await?;
+    for recipient in envelope.to() {
+        session
+            .command(Rcpt::new(recipient.clone(), Vec::new()))
+            .await?;
+    }
+    let data = session.command(Data).await?;
+    if data.code().severity != Severity::PositiveIntermediate {
+        return Err(SmtpError::UnexpectedReply(data.code().to_string()));
+    }
+    match session.message(raw_message).await {
+        Ok(reply) if reply.code().severity == Severity::PositiveCompletion => Ok(()),
+        Ok(reply) => Err(SmtpError::Interrupted(format!(
+            "unexpected reply {}",
+            reply.code()
+        ))),
+        // A 4xx or 5xx reply: the server says it did not take the message.
+        Err(error) if error.status().is_some() => Err(SmtpError::Smtp(error)),
+        Err(error) => Err(SmtpError::Interrupted(error.to_string())),
+    }
+}
+
+/// SMTPUTF8 for addresses that are not ASCII, 8BITMIME for such a message, as the server offers
+/// them (else the message cannot be sent there).
+fn mail_parameters(
+    session: &AsyncSmtpConnection,
+    envelope: &Envelope,
+    raw_message: &[u8],
+) -> Result<Vec<MailParameter>, SmtpError> {
+    let offers = |extension| session.server_info().supports_feature(extension);
+    let mut parameters = Vec::new();
+    let ascii_addresses = envelope
+        .from()
+        .into_iter()
+        .chain(envelope.to())
+        .all(|address| AsRef::<str>::as_ref(address).is_ascii());
+    if !ascii_addresses {
+        if !offers(Extension::SmtpUtfEight) {
+            return Err(SmtpError::Unsupported("addresses that are not ASCII"));
+        }
+        parameters.push(MailParameter::SmtpUtfEight);
+    }
+    if !raw_message.is_ascii() {
+        if !offers(Extension::EightBitMime) {
+            return Err(SmtpError::Unsupported("8-bit messages"));
+        }
+        parameters.push(MailParameter::Body(MailBodyParameter::EightBitMime));
+    }
+    Ok(parameters)
 }
 
 #[cfg(test)]

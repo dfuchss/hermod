@@ -75,6 +75,8 @@ struct ServerState {
     expunge_commands: usize,
     reachable: Reachable,
     reject_mail: bool,
+    /// The next message is taken, but the connection breaks before the client hears so.
+    interrupt_next_mail: bool,
     refuse_flag_changes: bool,
     /// The command after which the connection breaks once.
     break_after: Option<BreakAfter>,
@@ -193,6 +195,7 @@ impl FakeServer {
                 expunge_commands: 0,
                 reachable: Reachable::Both,
                 reject_mail: false,
+                interrupt_next_mail: false,
                 refuse_flag_changes: false,
                 break_after: None,
                 permanent_flags: None,
@@ -265,6 +268,12 @@ impl FakeServer {
     /// Lets the SMTP side refuse every message for good (like a 5xx answer).
     pub fn reject_mail(&self, reject: bool) {
         self.state().reject_mail = reject;
+    }
+
+    /// Takes the next message, then breaks the connection before the client hears that it did
+    /// (a reset after the end of DATA, before the 250).
+    pub fn interrupt_next_mail(&self) {
+        self.state().interrupt_next_mail = true;
     }
 
     /// Announces PERMANENTFLAGS on SELECT, e.g. without `\\*` so keywords are not kept.
@@ -527,6 +536,11 @@ impl Connector for FakeConnector {
             return Err(failure(true));
         }
         state.sent_mail.push(mail.clone());
+        if std::mem::take(&mut state.interrupt_next_mail) {
+            return Err(Error::SendInterrupted(
+                "the connection broke, so it may have been sent already".to_owned(),
+            ));
+        }
         Ok(())
     }
 }

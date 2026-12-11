@@ -59,9 +59,36 @@ struct Received {
     data: Vec<u8>,
 }
 
+/// A plaintext connection to the local test server on `port`, without login.
+fn plain(port: u16) -> Connection {
+    Connection {
+        host: "127.0.0.1".to_owned(),
+        port,
+        encryption: Encryption::None,
+        credentials: None,
+    }
+}
+
+/// What the test server does once it has the whole message, or at RCPT.
+#[derive(Clone, Copy)]
+enum Script {
+    /// Takes it (250).
+    Accept,
+    /// Answers the end of the message with this reply.
+    AnswerData(&'static [u8]),
+    /// Closes the connection before answering the end of the message.
+    DropAfterData,
+    /// Closes the connection instead of answering RCPT.
+    DropAtRcpt,
+}
+
 /// Starts a plaintext SMTP server on a free local port that records one mail; smtp-proto
 /// parses the commands and removes the dot-stuffing, so only the replies are scripted.
 async fn start_server() -> (u16, Arc<Mutex<Received>>) {
+    start_scripted(Script::Accept).await
+}
+
+async fn start_scripted(script: Script) -> (u16, Arc<Mutex<Received>>) {
     let received = Arc::new(Mutex::new(Received::default()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -84,7 +111,11 @@ async fn start_server() -> (u16, Arc<Mutex<Received>>) {
                         continue;
                     }
                     data = None;
-                    b"250 queued\r\n"
+                    match script {
+                        Script::DropAfterData => return,
+                        Script::AnswerData(reply) => reply,
+                        Script::Accept | Script::DropAtRcpt => b"250 queued\r\n",
+                    }
                 } else {
                     match requests.ingest(&mut bytes) {
                         Ok(Request::Ehlo { .. }) => b"250-localhost\r\n250 AUTH PLAIN\r\n",
@@ -92,6 +123,9 @@ async fn start_server() -> (u16, Arc<Mutex<Received>>) {
                         Ok(Request::Mail { from }) => {
                             record.lock().unwrap().from = from.address.into_owned();
                             b"250 ok\r\n"
+                        }
+                        Ok(Request::Rcpt { .. }) if matches!(script, Script::DropAtRcpt) => {
+                            return;
                         }
                         Ok(Request::Rcpt { to }) => {
                             record.lock().unwrap().to.push(to.address.into_owned());
@@ -134,10 +168,10 @@ async fn failed_tls_handshake_is_permanent() {
         username: "ada".to_owned(),
         password: "secret".to_owned(),
     };
-    let transport = transport(&server, &server.host, &credentials).unwrap();
+    let connection = connection(&server, &server.host, &credentials).unwrap();
     let envelope = envelope("ada@example.org", &strings(&["bob@example.com"])).unwrap();
 
-    let error = deliver(&transport, &envelope, b"Subject: x\r\n\r\nx\r\n")
+    let error = deliver(&connection, &envelope, b"Subject: x\r\n\r\nx\r\n")
         .await
         .unwrap_err();
 
@@ -168,15 +202,13 @@ async fn refused_login_is_not_a_permanent_failure() {
             writer.write_all(answer).await.unwrap();
         }
     });
-    let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous("127.0.0.1")
-        .port(port)
-        .credentials(Credentials::new("ada".to_owned(), "wrong".to_owned()))
-        .authentication(vec![Mechanism::Plain])
-        .timeout(Some(COMMAND_TIMEOUT))
-        .build();
+    let connection = Connection {
+        credentials: Some(Credentials::new("ada".to_owned(), "wrong".to_owned())),
+        ..plain(port)
+    };
     let envelope = envelope("ada@example.org", &strings(&["bob@example.com"])).unwrap();
 
-    let error = deliver(&transport, &envelope, b"Subject: x\r\n\r\nx\r\n")
+    let error = deliver(&connection, &envelope, b"Subject: x\r\n\r\nx\r\n")
         .await
         .unwrap_err();
 
@@ -191,10 +223,6 @@ async fn refused_login_is_not_a_permanent_failure() {
 #[tokio::test]
 async fn deliver_sends_the_raw_bytes_unchanged() {
     let (port, received) = start_server().await;
-    let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous("127.0.0.1")
-        .port(port)
-        .timeout(Some(COMMAND_TIMEOUT))
-        .build();
     let raw = b"From: <ada@example.org>\r\nTo: <bob@example.com>\r\nSubject: Hi\r\n\r\n\
         .leading dot\r\n..two dots\r\nend\r\n";
     let envelope = envelope(
@@ -203,7 +231,7 @@ async fn deliver_sends_the_raw_bytes_unchanged() {
     )
     .unwrap();
 
-    deliver(&transport, &envelope, raw).await.unwrap();
+    deliver(&plain(port), &envelope, raw).await.unwrap();
 
     let received = received.lock().unwrap();
     assert_eq!(received.from, "ada@example.org");
@@ -214,8 +242,44 @@ async fn deliver_sends_the_raw_bytes_unchanged() {
     );
 }
 
+/// The connection breaks after the whole message went to the server, before its reply: the
+/// server may have taken it, so it must not be sent again unasked.
+#[tokio::test]
+async fn a_connection_lost_after_the_message_may_have_sent_it() {
+    let (port, received) = start_scripted(Script::DropAfterData).await;
+    let envelope = envelope("ada@example.org", &strings(&["bob@example.com"])).unwrap();
+
+    let error = deliver(&plain(port), &envelope, b"Subject: x\r\n\r\nx\r\n")
+        .await
+        .unwrap_err();
+
+    assert!(error.may_have_been_sent(), "{error:?}");
+    assert!(!error.is_permanent());
+    assert_eq!(received.lock().unwrap().data, b"Subject: x\r\n\r\nx\r\n");
+}
+
+/// Before the message is handed over, or with a refusal after it, the mail was not taken:
+/// it may be sent again.
+#[tokio::test]
+async fn a_failure_the_server_answered_or_before_data_was_not_sent() {
+    let envelope = envelope("ada@example.org", &strings(&["bob@example.com"])).unwrap();
+    let (port, _) = start_scripted(Script::DropAtRcpt).await;
+    let error = deliver(&plain(port), &envelope, b"Subject: x\r\n\r\nx\r\n")
+        .await
+        .unwrap_err();
+    assert!(!error.may_have_been_sent(), "{error:?}");
+    assert!(!error.is_permanent());
+
+    let (port, _) = start_scripted(Script::AnswerData(b"451 try again later\r\n")).await;
+    let error = deliver(&plain(port), &envelope, b"Subject: x\r\n\r\nx\r\n")
+        .await
+        .unwrap_err();
+    assert!(!error.may_have_been_sent(), "{error:?}");
+    assert!(!error.is_permanent());
+}
+
 #[test]
-fn tls_transport_builds_with_the_platform_verifier() {
+fn tls_connection_builds_with_the_platform_verifier() {
     let credentials = SmtpCredentials {
         username: "ada".to_owned(),
         password: "secret".to_owned(),
@@ -226,7 +290,7 @@ fn tls_transport_builds_with_the_platform_verifier() {
             port: 587,
             security,
         };
-        assert!(transport(&server, &server.host, &credentials).is_ok());
+        assert!(connection(&server, &server.host, &credentials).is_ok());
     }
 }
 

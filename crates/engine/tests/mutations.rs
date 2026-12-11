@@ -978,6 +978,38 @@ async fn refused_message_is_kept_to_retry_edit_or_discard() {
     setup.engine.shutdown().await;
 }
 
+/// The connection breaks after the server took the message, before its 250: the mail is
+/// parked for the user ("may have been sent"), never sent a second time on its own.
+#[tokio::test]
+async fn mail_interrupted_after_data_is_parked_not_sent_again() {
+    let setup = Setup::new(PLAIN, &[], &SENT).await;
+    setup.server.interrupt_next_mail();
+    setup
+        .engine
+        .send(&account_id(), draft("Once"), SendOptions::default())
+        .await
+        .unwrap();
+    setup.sync().await;
+    setup.sync().await;
+
+    assert_eq!(setup.server.sent_mail().len(), 1);
+    let failed = setup.engine.failed_mail().await.unwrap();
+    assert_eq!(failed.len(), 1);
+    assert!(
+        failed[0].error.contains("may have been sent"),
+        "{}",
+        failed[0].error
+    );
+    assert_eq!(setup.server.uids("Gesendet"), []);
+
+    // Only the user sends it again.
+    setup.engine.retry_failed_mail(failed[0].id).await.unwrap();
+    setup.sync().await;
+    assert_eq!(setup.server.sent_mail().len(), 2);
+    assert_eq!(setup.engine.failed_mail().await.unwrap(), []);
+    setup.engine.shutdown().await;
+}
+
 /// Sending the edit of refused mail discards the refused one: a later Retry finds nothing, so
 /// the mail goes out once, as edited.
 #[tokio::test]

@@ -379,6 +379,9 @@ impl Connector for TlsConnector {
             if error.refused_credentials() {
                 self.passwords.rejected(&account.id, &credentials.password);
             }
+            if error.may_have_been_sent() {
+                return Error::SendInterrupted(error.to_string());
+            }
             Error::Smtp {
                 reason: error.to_string(),
                 permanent: error.is_permanent(),

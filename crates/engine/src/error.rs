@@ -53,6 +53,10 @@ pub enum Error {
     StoreTask(String),
     #[error("sending failed: {reason}")]
     Smtp { reason: String, permanent: bool },
+    /// The connection broke after the message was handed to the SMTP server: it may have been
+    /// sent, so it is never sent again unasked.
+    #[error("{0}; send it again only if the recipients did not get it")]
+    SendInterrupted(String),
     #[error("account {0} has no SMTP server or sender address")]
     NotSendingAccount(String),
     #[error(transparent)]
@@ -183,6 +187,12 @@ fn no_crypto(scheme: hermod_protocol::ProtectionScheme) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Mail that may have reached the server is parked for the user, never queued again.
+    #[test]
+    fn an_interrupted_send_is_not_retried() {
+        assert!(!Error::SendInterrupted("reset".to_owned()).is_transient());
+    }
 
     #[test]
     fn tls_failures_are_not_retried_silently() {
