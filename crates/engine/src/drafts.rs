@@ -528,10 +528,6 @@ fn delete_copy_later(
     Ok(())
 }
 
-/// Replays a queued save: APPENDs the latest state of the draft to Drafts, records the new
-/// copy and queues the deletion of the one it replaces. The change stays queued if the draft
-/// was saved again meanwhile (the newer state goes next), and is dropped if it was sent or
-/// discarded (then the new copy is deleted too).
 /// A saved draft as its replay needs it.
 struct DraftToSave {
     revision: i64,
@@ -543,6 +539,10 @@ struct DraftToSave {
     previous: Option<ServerCopy>,
 }
 
+/// Replays a queued save: APPENDs the latest state of the draft to Drafts, records the new
+/// copy and queues the deletion of the one it replaces. The change stays queued if the draft
+/// was saved again meanwhile (the newer state goes next), and is dropped if it was sent or
+/// discarded (then the new copy is deleted too).
 pub(crate) async fn replay_save<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
@@ -598,8 +598,11 @@ pub(crate) async fn replay_save<C: Connector>(
 
 /// Deletes the copies of the draft an earlier APPEND left behind: when the connection broke
 /// before its answer came, the server had stored the copy all the same, and the retry stored
-/// another. Every copy carries the draft's Message-ID, so all but the new one (`kept`) and the
-/// replaced one (already queued for deletion) go.
+/// another. Only byte-identical copies go, besides the new one (`kept`) and the replaced one
+/// (already queued for deletion): another client may keep its own edit of the same draft
+/// under the same Message-ID (an adopted draft keeps the other client's), and the server's
+/// search may match loosely. A copy of an earlier state whose answer was lost stays: one copy
+/// too many is better than losing someone's edit.
 async fn remove_strays<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
@@ -612,11 +615,23 @@ async fn remove_strays<C: Connector>(
         .previous
         .filter(|copy| copy.mailbox == mailbox && copy.uid_validity == uid_validity)
         .map(|copy| copy.uid);
-    let strays: Vec<ServerCopy> = session
+    let found = match session
         .search_message_id(&format!("<{}>", saved.message_id))
-        .await?
+        .await
+    {
+        Ok(found) => found,
+        // Adopted from another client with a Message-ID that cannot be searched for: this
+        // engine's APPENDs of it cannot be told apart, so none is deleted.
+        Err(hermod_imap::ImapError::InvalidSearchText(_)) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let candidates: Vec<hermod_imap::Uid> = found
         .into_iter()
         .filter(|uid| *uid != kept && Some(*uid) != replaced)
+        .collect();
+    let strays: Vec<ServerCopy> = identical_copies(session, &candidates, &saved.raw)
+        .await?
+        .into_iter()
         .map(|uid| ServerCopy {
             mailbox,
             uid,
@@ -639,6 +654,35 @@ async fn remove_strays<C: Connector>(
             })
         })
         .await
+}
+
+/// Those of `candidates` in the selected mailbox whose bytes are exactly `raw`: sizes first,
+/// so only copies that may match are downloaded.
+async fn identical_copies(
+    session: &mut impl ImapSession,
+    candidates: &[hermod_imap::Uid],
+    raw: &[u8],
+) -> Result<Vec<hermod_imap::Uid>, Error> {
+    let Some(set) = hermod_imap::UidSet::from_uids(candidates) else {
+        return Ok(Vec::new());
+    };
+    let same_size: Vec<hermod_imap::Uid> = session
+        .fetch_sizes(&set)
+        .await?
+        .into_iter()
+        .filter(|size| usize::try_from(size.size).is_ok_and(|size| size == raw.len()))
+        .map(|size| size.uid)
+        .collect();
+    let Some(set) = hermod_imap::UidSet::from_uids(&same_size) else {
+        return Ok(Vec::new());
+    };
+    Ok(session
+        .fetch_raw(&set, usize::MAX)
+        .await?
+        .into_iter()
+        .filter(|message| message.bytes == raw && same_size.contains(&message.uid))
+        .map(|message| message.uid)
+        .collect())
 }
 
 /// Records the copy of `revision` just made (in one transaction).

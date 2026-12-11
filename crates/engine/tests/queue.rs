@@ -656,6 +656,35 @@ async fn a_draft_copy_whose_append_answer_was_lost_is_not_left_behind() {
 }
 
 #[tokio::test]
+async fn another_clients_copy_of_a_draft_survives_the_removal_of_lost_appends() {
+    let setup = Setup::new(PLAIN_UIDPLUS, &[], Duration::ZERO).await;
+    let id = setup
+        .engine
+        .save_draft(&account_id(), None, draft("v1"), SendOptions::default())
+        .await
+        .unwrap();
+    setup.sync().await;
+    // Another client edits the draft and keeps its Message-ID, as many do.
+    let first = setup.server.uids("Drafts")[0];
+    let ours = String::from_utf8(setup.server.raw("Drafts", first).unwrap()).unwrap();
+    let theirs = ours.replace("Subject: v1", "Subject: elsewhere");
+    assert_ne!(ours, theirs);
+    setup.server.deliver("Drafts", theirs.as_bytes());
+
+    setup.server.break_after_next_append();
+    setup
+        .engine
+        .save_draft(&account_id(), Some(id), draft("v2"), SendOptions::default())
+        .await
+        .unwrap();
+    setup.sync().await;
+    setup.sync().await;
+    assert_eq!(setup.server_subjects("Drafts"), ["elsewhere", "v2"]);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_sent_copy_whose_append_answer_was_lost_is_filed_once() {
     let setup = Setup::new(PLAIN_UIDPLUS, &[], Duration::ZERO).await;
     // The server files the copy, but the connection breaks before its answer.
