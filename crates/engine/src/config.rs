@@ -685,6 +685,89 @@ mod tests {
     }
 
     #[test]
+    fn every_account_and_app_setting_round_trips_through_the_file() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("accounts.toml");
+        let mut full = account("full");
+        full.incoming = Incoming::Pop3(PopServer {
+            host: "pop.example.org".to_owned(),
+            port: 110,
+            security: ConnectionSecurity::StartTls,
+            username: "me".to_owned(),
+            leave_on_server: true,
+            delete_after_days: Some(30),
+            delete_when_deleted_locally: true,
+        });
+        full.smtp = Some(SmtpServer {
+            host: "smtp.example.org".to_owned(),
+            port: 465,
+            security: ConnectionSecurity::Tls,
+            username: "sender@example.org".to_owned(),
+        });
+        full.sender = Some(Sender {
+            name: Some("Ada".to_owned()),
+            email: "ada@example.org".to_owned(),
+        });
+        full.openpgp = OpenPgpSettings {
+            signing_key: Some("ABCD1234ABCD1234ABCD1234ABCD1234ABCD1234".to_owned()),
+            sign_by_default: true,
+            encrypt_by_default: true,
+            autocrypt: AutocryptMode::Mutual,
+        };
+        full.smime = SmimeSettings {
+            certificate: Some("0123456789ABCDEF0123456789ABCDEF01234567".to_owned()),
+            preferred: true,
+            sign_by_default: true,
+            encrypt_by_default: false,
+            revocation: hermod_gpg::RevocationChecks::Online,
+        };
+        full.authentication = AuthenticationSettings {
+            check_dkim: false,
+            authserv_id: Some("mx.example.org".to_owned()),
+        };
+        let config = Config {
+            accounts: vec![full],
+            dav: vec![DavAccountConfig {
+                id: AccountId::new("cloud").unwrap(),
+                url: "https://cloud.example.org/remote.php/dav".to_owned(),
+                username: "ada".to_owned(),
+                contacts: false,
+                calendars: true,
+                insecure_plain_loopback: false,
+            }],
+            notifications: Notifications { enabled: false },
+            undo: Undo { seconds: 25 },
+            reading: crate::settings::Reading {
+                mark_read_seconds: 7,
+            },
+            appearance: crate::settings::Appearance {
+                density: hermod_protocol::Density::Compact,
+            },
+            compose: crate::settings::ComposeSettings {
+                signature_position: hermod_protocol::SignaturePosition::AboveQuote,
+            },
+            discovery: DiscoverySettings {
+                provider_database: false,
+            },
+            identities: vec![crate::settings::IdentityConfig {
+                account: AccountId::new("full").unwrap(),
+                name: Some("Sales".to_owned()),
+                email: "sales@example.org".to_owned(),
+                signature: Some("The sales team".to_owned()),
+                default: true,
+            }],
+        };
+        config.save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), config);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "the accounts file is the user's alone");
+        }
+    }
+
+    #[test]
     fn undo_waits_ten_seconds_unless_set() {
         assert_eq!(
             Config::default().undo.window(),

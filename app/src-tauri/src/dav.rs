@@ -26,16 +26,32 @@ pub(crate) async fn add_dav_account<C: Connector>(
     dav_account_added(engine, &account, keyring_error).await
 }
 
-/// Changes the settings of the DAV account `new.id` (an empty password keeps the stored one).
+/// Changes the settings of the DAV account `new.id` (an empty password keeps the stored one,
+/// unless the server or user changes: the password must be typed again before it goes there).
+/// An unchanged URL stays as the accounts file has it (a local test server's `http://` with
+/// it); a new one must be `https://`.
 pub(crate) async fn update_dav_account<C: Connector>(
     engine: &Engine<C>,
     passwords: &SessionPasswords,
     new: NewDavAccount,
 ) -> CommandResult<AddedDavAccount> {
-    let account = dav_config(&new)?;
+    let id = account_id(new.id.trim())?;
     // Checked before the password is stored under the id: it may name a mail account.
-    if !engine.is_dav_account(&account.id) {
-        return Err(format!("no DAV account {}", account.id));
+    let current = engine
+        .config()
+        .dav
+        .into_iter()
+        .find(|known| known.id == id)
+        .ok_or_else(|| format!("no DAV account {id}"))?;
+    let account = if new.url.trim() == current.url {
+        dav_config_with(&new, current.url.clone(), current.insecure_plain_loopback)?
+    } else {
+        dav_config(&new)?
+    };
+    let elsewhere =
+        url_host(&account.url) != url_host(&current.url) || account.username != current.username;
+    if new.password.is_empty() && elsewhere {
+        return Err(crate::mail::PASSWORD_AGAIN.to_owned());
     }
     let keyring_error = if new.password.is_empty() {
         None
@@ -47,6 +63,12 @@ pub(crate) async fn update_dav_account<C: Connector>(
         .await
         .map_err(|error| error.to_string())?;
     dav_account_added(engine, &account, keyring_error).await
+}
+
+/// The host a URL names, in lower case; None if it names none.
+fn url_host(url: &str) -> Option<String> {
+    let parsed = tauri::Url::parse(url).ok()?;
+    parsed.host_str().map(str::to_ascii_lowercase)
 }
 
 async fn dav_account_added<C: Connector>(
@@ -69,8 +91,7 @@ async fn dav_account_added<C: Connector>(
 
 fn dav_config(new: &NewDavAccount) -> CommandResult<DavAccountConfig> {
     let url = new.url.trim();
-    let username = new.username.trim();
-    if url.is_empty() || username.is_empty() {
+    if url.is_empty() {
         return Err("server address and user name are required".to_owned());
     }
     let url = if url.contains("://") {
@@ -81,6 +102,19 @@ fn dav_config(new: &NewDavAccount) -> CommandResult<DavAccountConfig> {
     if !url.starts_with("https://") {
         return Err("Hermod syncs contacts and calendars over https:// only".to_owned());
     }
+    dav_config_with(new, url, false)
+}
+
+/// The account `new` describes, at the (checked) `url`.
+fn dav_config_with(
+    new: &NewDavAccount,
+    url: String,
+    insecure_plain_loopback: bool,
+) -> CommandResult<DavAccountConfig> {
+    let username = new.username.trim();
+    if username.is_empty() {
+        return Err("server address and user name are required".to_owned());
+    }
     if !new.contacts && !new.calendars {
         return Err("choose contacts, calendars or both".to_owned());
     }
@@ -90,7 +124,7 @@ fn dav_config(new: &NewDavAccount) -> CommandResult<DavAccountConfig> {
         username: username.to_owned(),
         contacts: new.contacts,
         calendars: new.calendars,
-        insecure_plain_loopback: false,
+        insecure_plain_loopback,
     })
 }
 
@@ -190,6 +224,82 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.contains("contacts, calendars or both"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_dav_edit_keeps_an_unchanged_url_and_wants_the_password_for_a_new_server() {
+        crate::passwords::use_mock_keyring();
+        let directory = TempDir::new().unwrap();
+        let config_file = directory.path().join("accounts.toml");
+        let local = DavAccountConfig {
+            id: AccountId::new("dav-edit").unwrap(),
+            url: "http://127.0.0.1:10080/".to_owned(),
+            username: "ada".to_owned(),
+            contacts: true,
+            calendars: true,
+            insecure_plain_loopback: true,
+        };
+        hermod_engine::Config {
+            dav: vec![local.clone()],
+            ..hermod_engine::Config::default()
+        }
+        .save(&config_file)
+        .unwrap();
+        let engine = engine(&directory);
+        let passwords = SessionPasswords::new(|_| {});
+        let form = |url: &str, username: &str, password: &str| NewDavAccount {
+            id: "dav-edit".to_owned(),
+            url: url.to_owned(),
+            username: username.to_owned(),
+            password: password.to_owned(),
+            contacts: true,
+            calendars: false,
+        };
+
+        // Only the calendars switched off: the local test server stays as the file has it.
+        update_dav_account(&engine, &passwords, form(&local.url, "ada", ""))
+            .await
+            .unwrap();
+        let saved = hermod_engine::Config::load(&config_file).unwrap();
+        assert_eq!(
+            saved.dav[0],
+            DavAccountConfig {
+                calendars: false,
+                ..local.clone()
+            }
+        );
+
+        // Another server or user wants the password again; a new URL must be https.
+        for (url, username) in [
+            ("https://cloud.example.invalid", "ada"),
+            (local.url.as_str(), "grace"),
+        ] {
+            let error = update_dav_account(&engine, &passwords, form(url, username, ""))
+                .await
+                .unwrap_err();
+            assert_eq!(error, crate::mail::PASSWORD_AGAIN);
+        }
+        let error = update_dav_account(
+            &engine,
+            &passwords,
+            form("http://127.0.0.1:10081/", "ada", "typed"),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("https://"), "{error}");
+        update_dav_account(
+            &engine,
+            &passwords,
+            form("https://cloud.example.invalid", "ada", "typed"),
+        )
+        .await
+        .unwrap();
+        let saved = hermod_engine::Config::load(&config_file).unwrap();
+        assert_eq!(saved.dav[0].url, "https://cloud.example.invalid");
+        assert!(!saved.dav[0].insecure_plain_loopback);
+        let text = std::fs::read_to_string(&config_file).unwrap();
+        assert!(!text.contains("typed"), "{text}");
+        engine.shutdown().await;
     }
 
     #[tokio::test]

@@ -360,6 +360,7 @@ impl Fields {
             smtp_host: self.smtp_host.get_untracked(),
             smtp_port,
             smtp_starttls: self.smtp_starttls.get_untracked(),
+            smtp_username: String::new(),
         })
     }
 }

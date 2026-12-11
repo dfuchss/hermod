@@ -267,40 +267,23 @@ impl<C: Connector> Engine<C> {
                 hermod_gpg::RevocationChecks::Offline => RevocationChoice::Offline,
                 hermod_gpg::RevocationChecks::Online => RevocationChoice::Online,
             },
+            signing_key: config.openpgp.signing_key,
+            smime_certificate: config.smime.certificate,
+            smime_sign_by_default: config.smime.sign_by_default,
+            smime_encrypt_by_default: config.smime.encrypt_by_default,
+            authserv_id: config.authentication.authserv_id,
         })
     }
 
-    /// Changes the security settings of the account (its actor restarts with them).
+    /// Changes the security settings of the account (its actor restarts with them). The own
+    /// key and certificate are fingerprints (spaces are dropped), the authserv-id one token.
     pub async fn set_account_security(
         &self,
         account: &AccountId,
         security: AccountSecurity,
     ) -> Result<(), Error> {
         let mut config = self.account(account)?;
-        config.smime.preferred = security.scheme == ProtectionScheme::Smime;
-        for (sign, encrypt) in [
-            (
-                &mut config.openpgp.sign_by_default,
-                &mut config.openpgp.encrypt_by_default,
-            ),
-            (
-                &mut config.smime.sign_by_default,
-                &mut config.smime.encrypt_by_default,
-            ),
-        ] {
-            *sign = security.sign_by_default;
-            *encrypt = security.encrypt_by_default;
-        }
-        config.openpgp.autocrypt = match security.autocrypt {
-            AutocryptChoice::Off => AutocryptMode::Off,
-            AutocryptChoice::On => AutocryptMode::On,
-            AutocryptChoice::Mutual => AutocryptMode::Mutual,
-        };
-        config.authentication.check_dkim = security.check_dkim;
-        config.smime.revocation = match security.revocation {
-            RevocationChoice::Offline => hermod_gpg::RevocationChecks::Offline,
-            RevocationChoice::Online => hermod_gpg::RevocationChecks::Online,
-        };
+        apply_security(&mut config, security)?;
         self.update_account(config).await
     }
 
@@ -320,6 +303,73 @@ impl<C: Connector> Engine<C> {
         self.store
             .run(move |store| store.forget_pin(scheme, &address))
             .await
+    }
+}
+
+/// Puts `security` into the account's `[account.openpgp]`, `[account.smime]` and
+/// `[account.authentication]`, checked.
+fn apply_security(config: &mut AccountConfig, security: AccountSecurity) -> Result<(), Error> {
+    let openpgp = &mut config.openpgp;
+    openpgp.signing_key = fingerprint_setting(security.signing_key, "OpenPGP key")?;
+    openpgp.sign_by_default = security.sign_by_default;
+    openpgp.encrypt_by_default = security.encrypt_by_default;
+    openpgp.autocrypt = match security.autocrypt {
+        AutocryptChoice::Off => AutocryptMode::Off,
+        AutocryptChoice::On => AutocryptMode::On,
+        AutocryptChoice::Mutual => AutocryptMode::Mutual,
+    };
+    let smime = &mut config.smime;
+    smime.certificate = fingerprint_setting(security.smime_certificate, "S/MIME certificate")?;
+    smime.preferred = security.scheme == ProtectionScheme::Smime;
+    smime.sign_by_default = security.smime_sign_by_default;
+    smime.encrypt_by_default = security.smime_encrypt_by_default;
+    smime.revocation = match security.revocation {
+        RevocationChoice::Offline => hermod_gpg::RevocationChecks::Offline,
+        RevocationChoice::Online => hermod_gpg::RevocationChecks::Online,
+    };
+    config.authentication.check_dkim = security.check_dkim;
+    config.authentication.authserv_id = authserv_id_setting(security.authserv_id)?;
+    Ok(())
+}
+
+/// A fingerprint as typed (in groups or not): None if empty, else 40 or 64 hex digits.
+fn fingerprint_setting(text: Option<String>, what: &str) -> Result<Option<String>, Error> {
+    let compact: String = text
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if compact.is_empty() {
+        return Ok(None);
+    }
+    hermod_gpg::Fingerprint::parse(&compact)
+        .map(|fingerprint| Some(fingerprint.into()))
+        .map_err(|_| {
+            Error::InvalidSettings(format!(
+                "the {what} must be a fingerprint of 40 or 64 hex digits"
+            ))
+        })
+}
+
+/// An authserv-id (RFC 8601, usually the receiving server's host name): None if empty, else
+/// one token without spaces, quotes, comments or semicolons.
+fn authserv_id_setting(text: Option<String>) -> Result<Option<String>, Error> {
+    let id = text.unwrap_or_default().trim().to_owned();
+    if id.is_empty() {
+        return Ok(None);
+    }
+    let fits = id.len() <= 255
+        && id
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !matches!(c, ';' | '(' | ')' | '"' | '\\'));
+    if fits {
+        Ok(Some(id))
+    } else {
+        Err(Error::InvalidSettings(
+            "the authserv-id is one name such as mx.example.org, without spaces, quotes, \
+             brackets or semicolons"
+                .to_owned(),
+        ))
     }
 }
 
@@ -605,6 +655,137 @@ mod tests {
         .unwrap();
         assert_eq!(entries[0].email, "a@example.org");
         assert_eq!(entries[0].signature, None);
+    }
+
+    /// An engine on an accounts file in `directory` with the IMAP account `work`.
+    fn engine_with_file(directory: &std::path::Path) -> Engine<crate::fake::FakeConnector> {
+        use crate::config::{ImapServer, Incoming};
+        use crate::fake::{FakeConnector, FakeServer, PLAIN};
+        let account = AccountConfig {
+            id: AccountId::new("work").unwrap(),
+            incoming: Incoming::Imap(ImapServer {
+                host: "imap.example.org".to_owned(),
+                port: 993,
+                security: crate::ConnectionSecurity::Tls,
+                username: "me".to_owned(),
+            }),
+            smtp: None,
+            sender: None,
+            openpgp: crate::OpenPgpSettings::default(),
+            smime: crate::SmimeSettings::default(),
+            authentication: crate::AuthenticationSettings::default(),
+        };
+        let file = directory.join("accounts.toml");
+        crate::Config {
+            accounts: vec![account],
+            ..crate::Config::default()
+        }
+        .save(&file)
+        .unwrap();
+        Engine::from_config_file(
+            &directory.join("data"),
+            &file,
+            FakeConnector(FakeServer::new(PLAIN)),
+            crate::EngineSettings::default(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn every_security_setting_round_trips_through_the_file() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let engine = engine_with_file(directory.path());
+        let id = AccountId::new("work").unwrap();
+        let key = "ABCD 1234 ABCD 1234 ABCD  1234 ABCD 1234 abcd 1234";
+        let security = AccountSecurity {
+            scheme: ProtectionScheme::Smime,
+            sign_by_default: true,
+            encrypt_by_default: false,
+            autocrypt: AutocryptChoice::Off,
+            check_dkim: false,
+            revocation: RevocationChoice::Online,
+            signing_key: Some(key.to_owned()),
+            smime_certificate: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
+            smime_sign_by_default: false,
+            smime_encrypt_by_default: true,
+            authserv_id: Some(" mx.example.org ".to_owned()),
+        };
+        engine
+            .set_account_security(&id, security.clone())
+            .await
+            .unwrap();
+        let saved = crate::Config::load(&directory.path().join("accounts.toml")).unwrap();
+        let account = &saved.accounts[0];
+        let fingerprint = "ABCD1234ABCD1234ABCD1234ABCD1234ABCD1234";
+        assert_eq!(account.openpgp.signing_key.as_deref(), Some(fingerprint));
+        assert!(account.openpgp.sign_by_default && !account.openpgp.encrypt_by_default);
+        assert_eq!(account.openpgp.autocrypt, AutocryptMode::Off);
+        assert!(account.smime.preferred && account.smime.encrypt_by_default);
+        assert!(!account.smime.sign_by_default);
+        assert_eq!(
+            account.smime.certificate.as_deref(),
+            Some("0123456789ABCDEF0123456789ABCDEF01234567")
+        );
+        assert_eq!(
+            account.smime.revocation,
+            hermod_gpg::RevocationChecks::Online
+        );
+        assert!(!account.authentication.check_dkim);
+        assert_eq!(
+            account.authentication.authserv_id.as_deref(),
+            Some("mx.example.org")
+        );
+        // What the settings screen reads back is what was saved, in its normal form.
+        let read = engine.account_security(&id).unwrap();
+        assert_eq!(read.signing_key.as_deref(), Some(fingerprint));
+        assert_eq!(read.authserv_id.as_deref(), Some("mx.example.org"));
+
+        // Emptied, they are gone from the file again.
+        let cleared = AccountSecurity {
+            signing_key: Some("  ".to_owned()),
+            smime_certificate: None,
+            authserv_id: Some(String::new()),
+            ..read
+        };
+        engine.set_account_security(&id, cleared).await.unwrap();
+        let text = std::fs::read_to_string(directory.path().join("accounts.toml")).unwrap();
+        assert!(
+            !text.contains("signing_key") && !text.contains("authserv_id"),
+            "{text}"
+        );
+        assert!(!text.contains("certificate"), "{text}");
+        engine.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn malformed_keys_and_authserv_ids_are_refused_and_change_nothing() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let engine = engine_with_file(directory.path());
+        let id = AccountId::new("work").unwrap();
+        let before = engine.account_security(&id).unwrap();
+        for bad in [
+            AccountSecurity {
+                signing_key: Some("ABCD".to_owned()),
+                ..before.clone()
+            },
+            AccountSecurity {
+                smime_certificate: Some("not a fingerprint at all, not a fingerprint".to_owned()),
+                ..before.clone()
+            },
+            AccountSecurity {
+                authserv_id: Some("mx.example.org; dkim=pass".to_owned()),
+                ..before.clone()
+            },
+            AccountSecurity {
+                authserv_id: Some("mx example".to_owned()),
+                ..before.clone()
+            },
+        ] {
+            let error = engine.set_account_security(&id, bad).await.unwrap_err();
+            assert!(matches!(error, Error::InvalidSettings(_)), "{error}");
+        }
+        assert_eq!(engine.account_security(&id).unwrap(), before);
+        engine.shutdown().await;
     }
 
     #[test]

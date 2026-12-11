@@ -505,7 +505,8 @@ pub(crate) async fn add_account<C: Connector>(
 }
 
 /// Changes the settings of the account `new.id` (an empty password keeps the stored one); its
-/// `OpenPGP`, S/MIME and authentication settings stay as they are.
+/// `OpenPGP`, S/MIME and authentication settings stay as they are. A password must be typed
+/// again before it goes to another server or user than before.
 pub(crate) async fn update_account<C: Connector>(
     engine: &Engine<C>,
     passwords: &SessionPasswords,
@@ -518,9 +519,10 @@ pub(crate) async fn update_account<C: Connector>(
         .into_iter()
         .find(|known| known.id == account.id)
         .ok_or_else(|| format!("no account {}", account.id))?;
-    account.openpgp = current.openpgp;
-    account.smime = current.smime;
-    account.authentication = current.authentication;
+    keep_unshown_settings(&mut account, &current);
+    if new.password.is_empty() && password_goes_elsewhere(&current, &account) {
+        return Err(PASSWORD_AGAIN.to_owned());
+    }
     let keyring_error = if new.password.is_empty() {
         None
     } else {
@@ -531,6 +533,62 @@ pub(crate) async fn update_account<C: Connector>(
         .await
         .map_err(|error| error.to_string())?;
     account_added(engine, &account, keyring_error)
+}
+
+/// Why an edit without a password is refused (see [`password_goes_elsewhere`]).
+pub(crate) const PASSWORD_AGAIN: &str =
+    "Type the password again: Hermod sends it to a new server or user only once you do.";
+
+/// Puts back what the edit form does not show: the security settings, and a connection
+/// without TLS to a test server on this computer (only the accounts file sets that), which
+/// stays while its server does. A new server always gets TLS or STARTTLS.
+fn keep_unshown_settings(account: &mut AccountConfig, current: &AccountConfig) {
+    account.openpgp = current.openpgp.clone();
+    account.smime = current.smime.clone();
+    account.authentication = current.authentication.clone();
+    match (&mut account.incoming, &current.incoming) {
+        (Incoming::Imap(new), Incoming::Imap(old)) => {
+            keep_plain_loopback(&mut new.security, &new.host, old.security, &old.host);
+        }
+        (Incoming::Pop3(new), Incoming::Pop3(old)) => {
+            keep_plain_loopback(&mut new.security, &new.host, old.security, &old.host);
+        }
+        _ => {}
+    }
+    if let (Some(new), Some(old)) = (&mut account.smtp, &current.smtp) {
+        keep_plain_loopback(&mut new.security, &new.host, old.security, &old.host);
+    }
+}
+
+fn keep_plain_loopback(
+    security: &mut ConnectionSecurity,
+    host: &str,
+    old_security: ConnectionSecurity,
+    old_host: &str,
+) {
+    if old_security == ConnectionSecurity::InsecurePlainLoopback && same_host(host, old_host) {
+        *security = old_security;
+    }
+}
+
+/// Whether the changed account would log in somewhere the stored password never went: another
+/// incoming server or user, or another (or a first) SMTP server or user.
+fn password_goes_elsewhere(current: &AccountConfig, changed: &AccountConfig) -> bool {
+    let incoming =
+        !same_host(current.host(), changed.host()) || current.username() != changed.username();
+    let smtp = changed.smtp.as_ref().is_some_and(|new| {
+        current
+            .smtp
+            .as_ref()
+            .is_none_or(|old| !same_host(&old.host, &new.host) || old.username != new.username)
+    });
+    incoming || smtp
+}
+
+/// Host names compared as DNS does: without case or a trailing dot.
+pub(crate) fn same_host(one: &str, other: &str) -> bool {
+    let normal = |host: &str| host.trim().trim_end_matches('.').to_ascii_lowercase();
+    normal(one) == normal(other)
 }
 
 /// Removes the (mail or DAV) account with everything stored for it and its password.
@@ -611,7 +669,7 @@ fn account_config(new: &NewAccount) -> CommandResult<AccountConfig> {
             host: smtp_host,
             port: new.smtp_port,
             security: security(new.smtp_starttls),
-            username: username.to_owned(),
+            username: non_empty(&new.smtp_username).unwrap_or_else(|| username.to_owned()),
         }),
         sender: non_empty(&new.email).map(|email| Sender {
             name: non_empty(&new.display_name),
@@ -662,6 +720,7 @@ mod tests {
             smtp_host: "smtp.example.org".to_owned(),
             smtp_port: 587,
             smtp_starttls: true,
+            smtp_username: String::new(),
             pop3: None,
         }
     }
@@ -844,6 +903,116 @@ mod tests {
                 .is_err()
         );
         setup.engine.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn server_settings_are_edited_and_a_new_server_needs_the_password_again() {
+        let setup = Setup::new();
+        setup.add(account_named("edited")).await.unwrap();
+        let id = account_id("edited").unwrap();
+
+        // Another server without the password: refused, nothing changes.
+        let mut moved = account_named("edited");
+        moved.password = String::new();
+        moved.host = "imap.elsewhere.example".to_owned();
+        let error = update_account(&setup.engine, &setup.passwords, moved.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error, PASSWORD_AGAIN);
+        let saved = Config::load(&setup.config_file()).unwrap();
+        assert_eq!(saved.accounts[0].host(), "imap.example.org");
+
+        // Security, ports and a separate SMTP user, on the same servers: no password needed.
+        let mut tuned = account_named("edited");
+        tuned.password = String::new();
+        tuned.starttls = false;
+        tuned.port = 993;
+        tuned.smtp_starttls = false;
+        tuned.smtp_port = 465;
+        tuned.host = "IMAP.example.org.".to_owned();
+        update_account(&setup.engine, &setup.passwords, tuned)
+            .await
+            .unwrap();
+        let saved = Config::load(&setup.config_file()).unwrap();
+        let smtp = saved.accounts[0].smtp.clone().unwrap();
+        assert_eq!(
+            (smtp.port, smtp.security, smtp.username.as_str()),
+            (465, ConnectionSecurity::Tls, "me")
+        );
+        let mut other_user = account_named("edited");
+        other_user.password = String::new();
+        other_user.smtp_username = "submit@example.org".to_owned();
+        assert_eq!(
+            update_account(&setup.engine, &setup.passwords, other_user.clone())
+                .await
+                .unwrap_err(),
+            PASSWORD_AGAIN
+        );
+        other_user.password = "new secret".to_owned();
+        update_account(&setup.engine, &setup.passwords, other_user)
+            .await
+            .unwrap();
+        let saved = Config::load(&setup.config_file()).unwrap();
+        assert_eq!(
+            saved.accounts[0].smtp.as_ref().unwrap().username,
+            "submit@example.org"
+        );
+        let form = crate::settings::account_form(&setup.engine, "edited").unwrap();
+        assert_eq!(form.smtp_username, "submit@example.org");
+
+        // With the password typed, the new server is taken; the password is in the keyring,
+        // never in the file.
+        moved.password = "moved secret".to_owned();
+        update_account(&setup.engine, &setup.passwords, moved)
+            .await
+            .unwrap();
+        let text = std::fs::read_to_string(setup.config_file()).unwrap();
+        assert!(text.contains("imap.elsewhere.example"), "{text}");
+        assert!(!text.contains("secret"), "{text}");
+        assert_eq!(
+            secrets::load_password(&id).unwrap().as_deref(),
+            Some("moved secret")
+        );
+        setup.engine.shutdown().await;
+    }
+
+    #[test]
+    fn a_plain_test_connection_stays_only_while_its_server_does() {
+        let plain = |host: &str| ImapServer {
+            host: host.to_owned(),
+            port: 10143,
+            security: ConnectionSecurity::InsecurePlainLoopback,
+            username: "me".to_owned(),
+        };
+        let mut current = account_config(&account_named("local")).unwrap();
+        current.incoming = Incoming::Imap(plain("127.0.0.1"));
+        // The form knows TLS and STARTTLS only.
+        let mut edited = account_config(&account_named("local")).unwrap();
+        edited.incoming = Incoming::Imap(ImapServer {
+            security: ConnectionSecurity::Tls,
+            ..plain("127.0.0.1")
+        });
+        keep_unshown_settings(&mut edited, &current);
+        let Incoming::Imap(server) = &edited.incoming else {
+            panic!("IMAP");
+        };
+        assert_eq!(server.security, ConnectionSecurity::InsecurePlainLoopback);
+
+        let mut elsewhere = account_config(&account_named("local")).unwrap();
+        elsewhere.incoming = Incoming::Imap(ImapServer {
+            security: ConnectionSecurity::StartTls,
+            ..plain("localhost")
+        });
+        keep_unshown_settings(&mut elsewhere, &current);
+        let Incoming::Imap(server) = &elsewhere.incoming else {
+            panic!("IMAP");
+        };
+        assert_eq!(server.security, ConnectionSecurity::StartTls);
+        // An SMTP server that was TLS stays TLS.
+        assert_eq!(
+            elsewhere.smtp.as_ref().unwrap().security,
+            ConnectionSecurity::StartTls
+        );
     }
 
     #[tokio::test]

@@ -824,7 +824,7 @@ fn save_security(
         return;
     };
     change(&mut changed);
-    security.set(Some(changed));
+    security.set(Some(changed.clone()));
     let id = account.get_untracked();
     leptos::task::spawn_local(async move {
         #[derive(Serialize)]

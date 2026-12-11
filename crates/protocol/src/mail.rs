@@ -79,6 +79,9 @@ pub struct NewAccount {
     pub smtp_port: u16,
     /// STARTTLS (port 587) instead of TLS from the first byte (port 465).
     pub smtp_starttls: bool,
+    /// The SMTP user name if it is not `username`; empty: the same.
+    #[serde(default)]
+    pub smtp_username: String,
 }
 
 impl std::fmt::Debug for NewAccount {
@@ -97,6 +100,7 @@ impl std::fmt::Debug for NewAccount {
             .field("smtp_host", &self.smtp_host)
             .field("smtp_port", &self.smtp_port)
             .field("smtp_starttls", &self.smtp_starttls)
+            .field("smtp_username", &self.smtp_username)
             .finish()
     }
 }

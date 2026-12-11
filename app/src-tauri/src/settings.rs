@@ -80,6 +80,12 @@ pub(crate) fn account_form<C: Connector>(
             .smtp
             .as_ref()
             .is_none_or(|smtp| starttls(smtp.security)),
+        // Empty while it is the incoming user name, which it follows then.
+        smtp_username: config
+            .smtp
+            .as_ref()
+            .filter(|smtp| smtp.username != *username)
+            .map_or_default(|smtp| smtp.username.clone()),
     })
 }
 
@@ -170,6 +176,7 @@ mod tests {
                 smtp_host: "smtp.example.org".to_owned(),
                 smtp_port: 465,
                 smtp_starttls: false,
+                smtp_username: String::new(),
             };
             add_account(&engine, &passwords, new).await.expect("added");
             Self {
@@ -258,7 +265,7 @@ mod tests {
             check_dkim: false,
             ..account_security(&setup.engine, "work").unwrap()
         };
-        set_account_security(&setup.engine, "work", security)
+        set_account_security(&setup.engine, "work", security.clone())
             .await
             .unwrap();
         assert_eq!(account_security(&setup.engine, "work").unwrap(), security);
