@@ -216,7 +216,7 @@ impl Search<'_> {
         for fetched in [first, second] {
             match read_config(fetched) {
                 Ok(Some(config)) => {
-                    if let Some(settings) = self.settings_of(&config, source.clone(), &[]).await {
+                    if let Some(settings) = self.settings_of(&config, source.clone(), &[]) {
                         return Ok(Some(settings));
                     }
                 }
@@ -248,14 +248,14 @@ impl Search<'_> {
             Vec::new()
         };
         let source = SettingsSource::ProviderDatabase(domain.to_owned());
-        Ok(self.settings_of(&config, source, &trusted).await)
+        Ok(self.settings_of(&config, source, &trusted))
     }
 
     /// Settings from an autoconfig file, if it names a usable incoming server (or says the
     /// provider takes `OAuth2` only); `trusted` are the provider's domains when the source is
     /// curated.
-    async fn settings_of(
-        &mut self,
+    fn settings_of(
+        &self,
         config: &ProviderConfig,
         source: SettingsSource,
         trusted: &[String],
