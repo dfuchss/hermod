@@ -4,7 +4,7 @@ import { test as base, expect } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { extname, join, normalize } from 'node:path';
+import { extname, isAbsolute, join, normalize, relative } from 'node:path';
 import { Bridge } from './bridge.js';
 import { fakeTauri } from './fake-tauri.js';
 import { distDir, outputDir, repoRoot } from './paths.js';
@@ -29,6 +29,16 @@ function contentSecurityPolicy() {
 }
 
 /**
+ * The file under `root` that the URL path `urlPath` names, or null if it names something
+ * outside `root` (`..`, or a sibling directory that merely starts with root's name).
+ */
+export function servedFile(root, urlPath) {
+  const file = normalize(join(root, urlPath === '/' ? 'index.html' : decodeURIComponent(urlPath)));
+  const inside = relative(root, file);
+  return inside && !inside.startsWith('..') && !isAbsolute(inside) ? file : null;
+}
+
+/**
  * Serves app/ui/dist on a loopback port, streamed (the debug wasm is some 200 MB, too much to
  * hand through Playwright's routing), with the app's CSP on the page.
  */
@@ -36,8 +46,8 @@ async function startServer() {
   const csp = contentSecurityPolicy();
   const server = createServer((request, response) => {
     const path = new URL(request.url, 'http://localhost').pathname;
-    const file = normalize(join(distDir, path === '/' ? 'index.html' : decodeURIComponent(path)));
-    if (!file.startsWith(distDir) || !existsSync(file) || !statSync(file).isFile()) {
+    const file = servedFile(distDir, path);
+    if (file === null || !existsSync(file) || !statSync(file).isFile()) {
       response.writeHead(404).end('not found');
       return;
     }
