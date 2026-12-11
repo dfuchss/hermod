@@ -139,8 +139,13 @@ async fn start_nextcloud() -> DavServer {
     server
 }
 
+/// Where the configuration goes: not the image's `/config`, a volume, which shadows files
+/// copied into a created container under Podman (Radicale then runs with its default
+/// `[auth] type = none` and takes any password).
+const RADICALE_CONFIG_DIR: &str = "/etc/hermod-testkit";
+
 const RADICALE_CONFIG: &str = "[server]\nhosts = 0.0.0.0:5232\n\n[auth]\ntype = htpasswd\n\
-    htpasswd_filename = /config/users\nhtpasswd_encryption = plain\n\n[storage]\n\
+    htpasswd_filename = /etc/hermod-testkit/users\nhtpasswd_encryption = plain\n\n[storage]\n\
     filesystem_folder = /data/collections\n";
 
 const MKCOL_ADDRESS_BOOK: &str = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -155,11 +160,19 @@ const MKCALENDAR: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 async fn start_radicale() -> DavServer {
     let request = GenericImage::new("tomsquest/docker-radicale", "3.9.3.1")
         .with_wait_for(WaitFor::message_on_either_std("Radicale server ready"))
-        .with_copy_to("/config/config", RADICALE_CONFIG.as_bytes().to_vec())
         .with_copy_to(
-            "/config/users",
+            format!("{RADICALE_CONFIG_DIR}/config"),
+            RADICALE_CONFIG.as_bytes().to_vec(),
+        )
+        .with_copy_to(
+            format!("{RADICALE_CONFIG_DIR}/users"),
             format!("{USER}:{RADICALE_PASSWORD}\n").into_bytes(),
-        );
+        )
+        .with_cmd([
+            "/venv/bin/radicale".to_owned(),
+            "--config".to_owned(),
+            format!("{RADICALE_CONFIG_DIR}/config"),
+        ]);
     let container = Container::start(request, &[5232]).await;
     let port = container.port(5232).await;
     wait::http_ok(port, "/.web/").await;
