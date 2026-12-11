@@ -833,7 +833,7 @@ fn handle_keys(
     close_failed: RwSignal<bool>,
 ) {
     let form = *form;
-    let _keys = window_event_listener(leptos::ev::keydown, move |event| {
+    let keys = window_event_listener(leptos::ev::keydown, move |event| {
         if event.default_prevented() {
             return;
         }
@@ -857,6 +857,7 @@ fn handle_keys(
             _ => {}
         }
     });
+    on_cleanup(move || keys.remove());
 }
 
 /// Whether a modal dialog (the key review) is open: its Escape is its own.
