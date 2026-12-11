@@ -72,15 +72,22 @@ struct ServerState {
     reachable: Reachable,
     reject_mail: bool,
     refuse_flag_changes: bool,
-    /// The connection breaks right after the next COPY succeeded.
-    break_after_copy: bool,
-    /// The next APPEND is stored, but its answer is lost: the connection breaks.
-    break_after_append: bool,
+    /// The command after which the connection breaks once.
+    break_after: Option<BreakAfter>,
     /// What SELECT reports as PERMANENTFLAGS; None sends none (all flags are kept).
     permanent_flags: Option<Flags>,
     sent_mail: Vec<OutgoingMail>,
     /// Raised by [`FakeServer::drop_connections`]: sessions opened before are dead.
     connection_epoch: u64,
+}
+
+/// Where [`FakeServer`] breaks the connection once.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BreakAfter {
+    /// Right after a COPY succeeded: the server goes offline.
+    Copy,
+    /// An APPEND is stored, but its answer is lost: the connection breaks.
+    Append,
 }
 
 /// Which side of the server answers.
@@ -179,8 +186,7 @@ impl FakeServer {
                 reachable: Reachable::Both,
                 reject_mail: false,
                 refuse_flag_changes: false,
-                break_after_copy: false,
-                break_after_append: false,
+                break_after: None,
                 permanent_flags: None,
                 sent_mail: Vec::new(),
                 connection_epoch: 0,
@@ -259,7 +265,7 @@ impl FakeServer {
 
     /// Stores the next APPEND but breaks the connection before the client hears it was done.
     pub fn break_after_next_append(&self) {
-        self.state().break_after_append = true;
+        self.state().break_after = Some(BreakAfter::Append);
     }
 
     /// Cuts every open IMAP connection (a network change, a laptop waking up): those sessions
@@ -271,7 +277,7 @@ impl FakeServer {
     /// Takes the server offline right after the next COPY, before the client can delete the
     /// original.
     pub fn break_after_next_copy(&self) {
-        self.state().break_after_copy = true;
+        self.state().break_after = Some(BreakAfter::Copy);
     }
 
     /// Lets every STORE fail with `NO`, as for a read-only mailbox.
@@ -817,7 +823,11 @@ impl ImapSession for FakeSession {
             );
         }
         let mut state = self.server.state();
-        if std::mem::take(&mut state.break_after_copy) {
+        if state
+            .break_after
+            .take_if(|after| *after == BreakAfter::Copy)
+            .is_some()
+        {
             state.reachable = Reachable::Neither;
         }
         Ok(mapping)
@@ -892,7 +902,11 @@ impl ImapSession for FakeSession {
             None,
         )?;
         let mut state = self.server.state();
-        if std::mem::take(&mut state.break_after_append) {
+        if state
+            .break_after
+            .take_if(|after| *after == BreakAfter::Append)
+            .is_some()
+        {
             state.connection_epoch += 1;
             return Err(ImapError::ConnectionClosed);
         }
