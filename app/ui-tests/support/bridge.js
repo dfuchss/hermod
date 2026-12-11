@@ -24,6 +24,17 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   });
 }
 
+/**
+ * What GTK and WebKitGTK need on Linux to start at all (the windows stay hidden): the display,
+ * e.g. a private Xvfb, and the session bus. Unset on macOS.
+ */
+const DISPLAY_ENV = ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'];
+function displayEnv() {
+  return Object.fromEntries(
+    DISPLAY_ENV.filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]]),
+  );
+}
+
 let checked = false;
 /** Whether `file` contains `text`, read in chunks (the debug app is over 100 MB). */
 function contains(file, text) {
@@ -79,6 +90,7 @@ export class Bridge {
       cwd: dir,
       env: {
         PATH: process.env.PATH,
+        ...displayEnv(),
         HOME: home,
         TMPDIR: `${dir}/`,
         GNUPGHOME: join(home, 'gnupg'),
