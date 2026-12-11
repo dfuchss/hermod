@@ -61,6 +61,7 @@ mod tests {
                 validity,
                 can_encrypt: true,
                 can_sign: true,
+                primary_usage: hermod_gpg::Usage::default(),
                 created: Some(1),
                 expires: None,
                 user_ids: vec![UserId {

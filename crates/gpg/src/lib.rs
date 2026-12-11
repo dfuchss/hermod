@@ -32,11 +32,12 @@ pub use error::{GpgError, InvalidKey};
 pub use gpg::{DEFAULT_TIMEOUT, GpgBackend, PROMPT_TIMEOUT};
 pub use gpgsm::{GpgsmBackend, RevocationChecks};
 pub use keys::{
-    Fingerprint, Key, Subkey, UserId, Validity, email_of_user_id, parse_certificate_listing,
+    Fingerprint, Key, Subkey, Usage, UserId, Validity, email_of_user_id, parse_certificate_listing,
     parse_key_listing,
 };
 pub use own_keys::{
-    NewKey, expires_within, is_usable_own_key, matching_user_ids, own_key_candidates,
+    NewKey, effective_expiry, expires_within, is_usable_own_key, matching_user_ids,
+    own_key_candidates,
 };
 pub use resolution::{
     RecipientKey, RecipientRequest, RecipientResolution, Resolution, resolve, usable_keys,

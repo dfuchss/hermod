@@ -9,7 +9,7 @@
 use hermod_core::AccountId;
 use hermod_gpg::{
     CryptoBackend, Fingerprint, GpgBackend, GpgsmBackend, Key, NewKey, PassphrasePrompt,
-    expires_within, matching_user_ids, own_key_candidates,
+    effective_expiry, expires_within, matching_user_ids, own_key_candidates,
 };
 use hermod_protocol::{
     EXPIRY_WARNING_DAYS, ImportedCertificate, KeyExpiryWarning, NewOwnKey, OwnKey, OwnKeyChoice,
@@ -232,9 +232,8 @@ impl<C: Connector> Engine<C> {
             let Ok(key) = self.own_key(&config, ProtectionScheme::OpenPgp).await else {
                 continue;
             };
-            if let Some(expires) = key
-                .expires
-                .filter(|_| expires_within(&key, now, WARNING_WINDOW))
+            if let Some(expires) =
+                effective_expiry(&key, now).filter(|_| expires_within(&key, now, WARNING_WINDOW))
             {
                 warnings.push(KeyExpiryWarning {
                     account: config.id.to_string(),
@@ -296,7 +295,8 @@ fn own_key(key: &Key, addresses: &[String], now: i64) -> OwnKey {
             .map(|user_id| user_id.text.clone())
             .collect(),
         created: key.created,
-        expires: key.expires,
+        // When it stops signing or encrypting, which may be before the key itself expires.
+        expires: effective_expiry(key, now),
         expiring_soon: expires_within(key, now, WARNING_WINDOW),
     }
 }

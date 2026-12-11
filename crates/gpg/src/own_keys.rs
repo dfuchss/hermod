@@ -10,7 +10,7 @@ use crate::GpgError;
 use crate::backend::{ImportSummary, PassphrasePrompt};
 use crate::evaluation::{failure, import_summary};
 use crate::gpg::{GpgBackend, Network, arguments, run_gpg, validated_email};
-use crate::keys::{Fingerprint, Key, UserId, parse_key_listing};
+use crate::keys::{Fingerprint, Key, Subkey, UserId, parse_key_listing};
 use crate::status::StatusEvent;
 
 /// gpg's current default for new keys: Ed25519 to sign and certify, a Cv25519 subkey to
@@ -124,10 +124,48 @@ fn keep_uid_expression(addresses: &[String]) -> Result<String, GpgError> {
     Ok(terms.join(" || "))
 }
 
-/// Whether `key` expires within `seconds` after `now` (and has not expired yet).
+/// When `key` stops working as an own key, in Unix seconds; `None`: never. That is its own
+/// expiry, or earlier, when the last usable part that signs (or encrypts) expires: a primary
+/// key extended without its subkeys still loses its encryption subkey on the old date.
+pub fn effective_expiry(key: &Key, now: i64) -> Option<i64> {
+    let signing = capability_expiry(key, now, key.primary_usage.sign, |subkey| subkey.can_sign);
+    let encryption = capability_expiry(key, now, key.primary_usage.encrypt, |subkey| {
+        subkey.can_encrypt
+    });
+    [key.expires, signing, encryption]
+        .into_iter()
+        .flatten()
+        .min()
+        .filter(|expires| *expires != NEVER)
+}
+
+/// [`capability_expiry`]'s "does not expire".
+const NEVER: i64 = i64::MAX;
+
+/// Until when some usable part of `key` has a capability: the primary key (if `primary`) and
+/// the valid subkeys `has` picks; [`NEVER`] if one does not expire, `None` if no part has it.
+fn capability_expiry(key: &Key, now: i64, primary: bool, has: fn(&Subkey) -> bool) -> Option<i64> {
+    let subkeys = key
+        .subkeys
+        .iter()
+        .filter(|subkey| {
+            has(subkey)
+                && !subkey.validity.is_unusable()
+                && subkey.expires.is_none_or(|expires| expires > now)
+        })
+        .map(|subkey| subkey.expires);
+    primary
+        .then_some(key.expires)
+        .into_iter()
+        .chain(subkeys)
+        .map(|expires| expires.unwrap_or(NEVER))
+        .max()
+}
+
+/// Whether `key` stops working (see [`effective_expiry`]) within `seconds` after `now`, and
+/// has not yet.
 pub fn expires_within(key: &Key, now: i64, seconds: i64) -> bool {
-    key.expires
-        .is_some_and(|expires| expires > now && expires - now <= seconds)
+    effective_expiry(key, now).is_some_and(|expires| expires > now && expires - now <= seconds)
 }
 
 impl GpgBackend {
@@ -267,6 +305,10 @@ mod tests {
             validity: Validity::Ultimate,
             can_encrypt: true,
             can_sign: true,
+            primary_usage: crate::keys::Usage {
+                sign: true,
+                encrypt: false,
+            },
             created: Some(NOW - DAY),
             expires: Some(NOW + 365 * DAY),
             user_ids: vec![user_id(&format!("Alice <{email}>"), Validity::Ultimate)],
@@ -371,6 +413,57 @@ mod tests {
         let listing =
             "sec:u:255:22:AA:1::::::scSC:\nuid:u::::::::A <a@x.org>:\npub:-:1:1:BB:1::::::e:\n";
         assert_eq!(primary_key_count(listing), 2);
+    }
+
+    fn subkey(can_sign: bool, expires: Option<i64>, validity: Validity) -> Subkey {
+        Subkey {
+            fingerprint: String::new(),
+            key_id: String::new(),
+            keygrip: None,
+            validity,
+            can_encrypt: !can_sign,
+            can_sign,
+            created: Some(NOW - DAY),
+            expires,
+        }
+    }
+
+    #[test]
+    fn a_subkey_expiring_before_the_key_counts() {
+        // Extended without its encryption subkey: it stops encrypting in ten days.
+        let mut stale = key("alice@example.org");
+        stale.subkeys = vec![subkey(false, Some(NOW + 10 * DAY), Validity::Ultimate)];
+        assert_eq!(effective_expiry(&stale, NOW), Some(NOW + 10 * DAY));
+        assert!(expires_within(&stale, NOW, 30 * DAY));
+        // A newer encryption subkey that lasts keeps it working.
+        stale
+            .subkeys
+            .push(subkey(false, Some(NOW + 300 * DAY), Validity::Ultimate));
+        assert_eq!(effective_expiry(&stale, NOW), Some(NOW + 300 * DAY));
+        assert!(!expires_within(&stale, NOW, 30 * DAY));
+        // Expired or revoked subkeys do not.
+        let mut gone = key("alice@example.org");
+        gone.subkeys = vec![
+            subkey(false, Some(NOW + 10 * DAY), Validity::Ultimate),
+            subkey(false, Some(NOW - DAY), Validity::Expired),
+            subkey(false, None, Validity::Revoked),
+        ];
+        assert_eq!(effective_expiry(&gone, NOW), Some(NOW + 10 * DAY));
+        // A certify-only primary key signs through its subkey.
+        let mut certifying = Key {
+            primary_usage: crate::keys::Usage::default(),
+            expires: None,
+            ..key("alice@example.org")
+        };
+        certifying.subkeys = vec![
+            subkey(true, Some(NOW + 20 * DAY), Validity::Ultimate),
+            subkey(false, None, Validity::Ultimate),
+        ];
+        assert_eq!(effective_expiry(&certifying, NOW), Some(NOW + 20 * DAY));
+        // A primary key that signs itself is not limited by a signing subkey.
+        let mut signing = key("alice@example.org");
+        signing.subkeys = vec![subkey(true, Some(NOW + 20 * DAY), Validity::Ultimate)];
+        assert_eq!(effective_expiry(&signing, NOW), Some(NOW + 365 * DAY));
     }
 
     #[test]

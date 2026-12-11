@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use hermod_gpg::testing::TestHome;
 use hermod_gpg::{
     CryptoBackend, DEFAULT_TIMEOUT, Fingerprint, GpgBackend, NewKey, ProcessRunner,
-    SystemEnvironment, Validity, expires_within, find_gpg, own_key_candidates,
+    SystemEnvironment, Validity, effective_expiry, expires_within, find_gpg, own_key_candidates,
 };
 
 const ALICE: &str = "alice@example.org";
@@ -191,6 +191,39 @@ async fn warns_of_a_key_that_expires_soon() {
         .map(|key| expires_within(key, now(), 30 * DAY))
         .collect();
     assert_eq!(soon, [true, false]);
+}
+
+#[tokio::test]
+async fn warns_of_an_encryption_subkey_that_expires_before_its_key() {
+    let Some(home) = Home::new() else { return };
+    let fingerprint = home.unprotected_key("Alice <alice@example.org>", "1y", &[]);
+    let backend = home.backend();
+    let keys = backend.list_keys(true).await.unwrap();
+    assert!(!expires_within(&keys[0], now(), 30 * DAY));
+    let encryption = keys[0]
+        .subkeys
+        .iter()
+        .find(|subkey| subkey.can_encrypt)
+        .expect("an encryption subkey")
+        .fingerprint
+        .clone();
+    home.gpg(
+        &[
+            "--passphrase",
+            "",
+            "--pinentry-mode",
+            "loopback",
+            "--quick-set-expire",
+            &fingerprint,
+            "10d",
+            &encryption,
+        ],
+        None,
+    );
+    let keys = backend.list_keys(true).await.unwrap();
+    assert!(expires_within(&keys[0], now(), 30 * DAY));
+    let expires = effective_expiry(&keys[0], now()).expect("an expiry");
+    assert!((expires - now() - 10 * DAY).abs() < DAY);
 }
 
 #[tokio::test]

@@ -113,6 +113,13 @@ pub struct Subkey {
     pub expires: Option<i64>,
 }
 
+/// What a key or subkey itself can be used for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub sign: bool,
+    pub encrypt: bool,
+}
+
 /// A key from a gpg listing. Times are seconds since the Unix epoch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Key {
@@ -126,6 +133,9 @@ pub struct Key {
     pub can_encrypt: bool,
     /// Usable for signing (key-wide, subkeys included).
     pub can_sign: bool,
+    /// What the primary key itself can do (not counting its subkeys).
+    #[serde(default)]
+    pub primary_usage: Usage,
     pub created: Option<i64>,
     pub expires: Option<i64>,
     pub user_ids: Vec<UserId>,
@@ -296,6 +306,10 @@ fn primary_key(fields: &[&str]) -> Key {
         },
         can_encrypt: capabilities.contains('E'),
         can_sign: capabilities.contains('S'),
+        primary_usage: Usage {
+            sign: capabilities.contains('s'),
+            encrypt: capabilities.contains('e'),
+        },
         created: parse_time(field(5)),
         expires: parse_time(field(6)),
         user_ids: Vec::new(),
@@ -391,6 +405,7 @@ uid:f::::1796777143::CE9C::Bob only a name::::::::::0:
         assert_eq!(alice.keygrip.as_deref(), Some("AAAA"));
         assert_eq!(alice.validity, Validity::Ultimate);
         assert!(alice.can_encrypt && alice.can_sign);
+        assert!(alice.primary_usage.sign && !alice.primary_usage.encrypt);
         assert_eq!(alice.expires, Some(1_900_000_000));
         assert_eq!(alice.user_ids.len(), 1);
         assert_eq!(alice.user_ids[0].text, "Alice: Work <Alice@Example.org>");

@@ -125,6 +125,7 @@ mod tests {
             validity,
             can_encrypt: true,
             can_sign: true,
+            primary_usage: crate::keys::Usage::default(),
             created: Some(created),
             expires: None,
             user_ids: vec![UserId {
