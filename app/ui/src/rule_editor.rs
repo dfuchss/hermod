@@ -44,10 +44,15 @@ fn RuleEditor(editing: Editing) -> impl IntoView {
             Ok(rule) => rule,
             Err(message) => return error.set(Some(message)),
         };
+        // By id: the list may have changed since the editor opened (a rule turned off).
         let mut list = rules.list.get_untracked();
-        match index {
-            Some(at) if at < list.len() => list[at] = rule,
-            _ => list.push(rule),
+        let at = index
+            .and(Some(rule.id.as_str()))
+            .filter(|id| !id.is_empty())
+            .and_then(|id| list.iter().position(|known| known.id == id));
+        match at {
+            Some(at) => list[at] = rule,
+            None => list.push(rule),
         }
         leptos::task::spawn_local(async move {
             match rules.save(list).await {
