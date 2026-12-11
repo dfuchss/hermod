@@ -257,15 +257,32 @@ fn shut_down_engine(app: &tauri::AppHandle) {
         return;
     };
     // A timeout only means the connections are dropped without LOGOUT.
-    let _ = tauri::async_runtime::block_on(tokio::time::timeout(
-        SHUTDOWN_TIMEOUT,
-        state.engine.shutdown(),
-    ));
+    let _ = block_on_at_most(SHUTDOWN_TIMEOUT, state.engine.shutdown());
+}
+
+/// Runs `future` to its end on the async runtime, from a thread outside it (the exit handler
+/// runs on the main thread), giving up after `limit`. The timer is made inside the runtime:
+/// one made outside panics for want of a reactor.
+fn block_on_at_most<F: std::future::Future>(limit: Duration, future: F) -> Option<F::Output> {
+    tauri::async_runtime::block_on(async move { tokio::time::timeout(limit, future).await.ok() })
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+
+    /// The exit handler runs outside the async runtime; its shutdown wait must not panic
+    /// there (a timer made outside the runtime did, so quitting never logged out).
+    #[test]
+    fn the_shutdown_wait_runs_outside_the_runtime() {
+        let done = super::block_on_at_most(std::time::Duration::from_secs(1), async { 7 });
+        assert_eq!(done, Some(7));
+        let late = super::block_on_at_most(
+            std::time::Duration::from_millis(10),
+            std::future::pending::<()>(),
+        );
+        assert_eq!(late, None);
+    }
 
     #[test]
     fn a_startup_failure_is_told_as_a_sentence() {
