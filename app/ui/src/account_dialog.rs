@@ -203,6 +203,11 @@ fn AccountForm(
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let trusted = RwSignal::new(false);
+    // The form replaces the address step in an open dialog, where `autofocus` does nothing.
+    let name = NodeRef::<leptos::html::Input>::new();
+    name.on_load(|name| {
+        let _ = name.focus();
+    });
     let settings = discovery.as_ref().and_then(|found| found.settings.clone());
     let domain = discovery
         .as_ref()
@@ -282,7 +287,7 @@ fn AccountForm(
             </div>
             <AccountKindPicker contacts />
             {discovery.map(|discovery| view! { <FoundSummary discovery foreign trusted /> })}
-            <label>"Account name" <input required autofocus placeholder="Work" bind:value=fields.id /></label>
+            <label>"Account name" <input required node_ref=name placeholder="Work" bind:value=fields.id /></label>
             <IncomingFields fields pop password />
             <SendingFields fields />
             {move || {

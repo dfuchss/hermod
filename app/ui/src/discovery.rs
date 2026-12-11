@@ -306,6 +306,23 @@ pub(crate) fn EmailStep(
     let ui = expect_context::<Ui>();
     let search = Search::new(ui);
     on_cleanup(move || search.stop());
+    // `autofocus` only counts for what a modal shows as it opens; this step is also shown
+    // again ("Change address"), and the focus comes back here when a search ends without an
+    // answer (Stop, an error), as the Stop button it was on is gone.
+    let input = NodeRef::<leptos::html::Input>::new();
+    input.on_load(|input| {
+        let _ = input.focus();
+    });
+    Effect::new(move |was_running: Option<bool>| {
+        let running = search.is_running();
+        if was_running == Some(true)
+            && !running
+            && let Some(input) = input.get_untracked()
+        {
+            let _ = input.focus();
+        }
+        running
+    });
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         search.start(address.get_untracked(), done);
@@ -318,6 +335,7 @@ pub(crate) fn EmailStep(
                     type="email"
                     required
                     autofocus
+                    node_ref=input
                     autocomplete="email"
                     placeholder="you@example.org"
                     readonly=move || search.is_running()
@@ -339,6 +357,14 @@ pub(crate) fn EmailStep(
 #[component]
 fn EmailActions(search: Search, done: Callback<Option<Discovery>>) -> impl IntoView {
     let ui = expect_context::<Ui>();
+    // Swapped in for "Find settings", which had the focus: Escape and Enter keep working.
+    let stop_button = move || {
+        let stop = NodeRef::<leptos::html::Button>::new();
+        stop.on_load(|stop| {
+            let _ = stop.focus();
+        });
+        view! { <button type="button" node_ref=stop on:click=move |_| search.stop()>"Stop"</button> }
+    };
     view! {
         <div class="dialog-actions">
             <button
@@ -361,7 +387,7 @@ fn EmailActions(search: Search, done: Callback<Option<Discovery>>) -> impl IntoV
                     </button>
                 }
             >
-                <button type="button" autofocus on:click=move |_| search.stop()>"Stop"</button>
+                {stop_button()}
             </Show>
         </div>
     }
