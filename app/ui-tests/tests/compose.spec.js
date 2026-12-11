@@ -1,0 +1,114 @@
+// Flow 3: writing mail in the compose window.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test, expect, shoot } from '../support/fixtures.js';
+import { mailbox, openMessage, row, waitForInbox } from '../support/ui.js';
+
+const composeFields = (page) => ({
+  from: page.getByRole('combobox', { name: 'From' }),
+  to: page.getByRole('combobox', { name: 'To' }),
+  subject: page.getByRole('textbox', { name: 'Subject' }),
+  body: page.getByRole('textbox', { name: 'Message (Markdown)' }),
+});
+
+test('compose: autocomplete, Markdown, attachment, send, undo send', async ({ app }, testInfo) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await page.keyboard.press('c');
+  const compose = await app.compose();
+  const fields = composeFields(compose);
+  await expect(fields.to).toBeVisible();
+
+  // Recipient autocomplete from the demo address book.
+  await fields.to.pressSequentially('farah');
+  const suggestions = compose.getByRole('listbox', { name: 'Suggested recipients' });
+  await expect(suggestions.getByRole('option').first()).toContainText('Farah Haddad');
+  await shoot(compose, 'compose-autocomplete');
+  await fields.to.press('Enter');
+  await expect(fields.to).toHaveValue(/Farah Haddad <farah\.haddad@larkspur\.example\.invalid>/);
+
+  await fields.subject.fill('Daylight figures for the north wing');
+  await fields.body.fill('Hi Farah,\n\nthe **new figures** are attached:\n\n- level 2: 340 lx\n- level 3: 410 lx\n');
+  mkdirSync(testInfo.outputDir, { recursive: true });
+  const file = join(testInfo.outputDir, 'daylight.csv');
+  writeFileSync(file, 'level,lux\n2,340\n3,410\n');
+  await compose.locator('input.file-input').setInputFiles(file);
+  await expect(compose.getByText('daylight.csv')).toBeVisible();
+  await shoot(compose, 'compose-filled');
+
+  // Send: the window closes and the main window offers Undo.
+  await compose.keyboard.press('Meta+Enter');
+  await app.bridge.waitForWindow(/^compose-/, { gone: true });
+  await expect(page.getByText('Message queued for sending')).toBeVisible();
+  await shoot(page, 'compose-queued');
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(page.getByText('Not sent: the message is open again')).toBeVisible();
+
+  // The message is open again, as it was; this time it goes.
+  const again = await app.compose();
+  await expect(composeFields(again).subject).toHaveValue('Daylight figures for the north wing');
+  await expect(again.getByText('daylight.csv')).toBeVisible();
+  await again.getByRole('button', { name: /^Send/ }).click();
+  await app.bridge.waitForWindow(/^compose-/, { gone: true });
+  await expect(page.getByText('Message queued for sending')).toBeVisible();
+  // After the undo window it is in Sent.
+  await mailbox(page, 'Work', 'Sent').click();
+  await expect(row(page, /Daylight figures/)).toBeVisible({ timeout: 30_000 });
+  await openMessage(page, /Daylight figures/);
+  await expect(page.getByRole('region', { name: 'Message', exact: true })).toContainText('new figures');
+});
+
+test('drafts save on their own; discarding asks first', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await page.getByRole('button', { name: 'New message' }).click();
+  const compose = await app.compose();
+  const fields = composeFields(compose);
+  await fields.subject.fill('Notes for the Harbor kickoff');
+  await fields.body.fill('Agenda: scope, budget, timeline.');
+  await expect(compose.getByText('Saved', { exact: true })).toBeVisible({ timeout: 15_000 });
+  await mailbox(page, 'Work', 'Drafts').click();
+  const drafts = page.getByRole('list', { name: 'Drafts' });
+  await expect(drafts.getByRole('listitem').filter({ hasText: 'Harbor kickoff' })).toBeVisible();
+  await shoot(page, 'compose-drafts-list');
+
+  await compose.getByRole('button', { name: 'Discard draft' }).click();
+  const confirm = compose.getByRole('alertdialog', { name: 'Discard draft' });
+  await expect(confirm).toBeVisible();
+  await shoot(compose, 'compose-discard-confirm');
+  await confirm.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(confirm).toBeHidden();
+  await expect(fields.subject).toHaveValue('Notes for the Harbor kickoff');
+
+  await compose.getByRole('button', { name: 'Discard draft' }).click();
+  await confirm.getByRole('button', { name: 'Discard' }).click();
+  await app.bridge.waitForWindow(/^compose-/, { gone: true });
+  await expect(drafts.getByRole('listitem').filter({ hasText: 'Harbor kickoff' })).toHaveCount(0);
+});
+
+test('a reply comes from the address the mail went to, with its signature', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  // Give the Personal address a signature.
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const settings = page.getByRole('region', { name: 'Settings' });
+  await settings.getByRole('button', { name: 'Identities & signatures' }).click();
+  const picker = settings.getByRole('combobox').first();
+  const personal = await picker.locator('option', { hasText: 'Personal' }).getAttribute('value');
+  await picker.selectOption(personal);
+  await settings.getByLabel('Signature').first().fill('Robin Vale · rowing and reading');
+  await settings.getByRole('button', { name: 'Save identities' }).click();
+  await expect(page.getByText('Identities saved')).toBeVisible();
+  await shoot(page, 'compose-identity-signature');
+  await settings.getByRole('button', { name: 'Close settings' }).click();
+
+  await mailbox(page, 'Personal', /^Inbox/).click();
+  await openMessage(page, /Sunday dinner/);
+  await page.keyboard.press('r');
+  const compose = await app.compose();
+  const fields = composeFields(compose);
+  await expect(fields.from).toHaveValue(/fjordmail/);
+  await expect(fields.from.locator('option:checked')).toContainText('robin.vale@fjordmail.example');
+  await expect(fields.body).toHaveValue(/Robin Vale · rowing and reading/);
+  await shoot(compose, 'compose-reply-signature');
+});

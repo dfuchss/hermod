@@ -1,0 +1,42 @@
+// Flow 7: accessibility smoke test with axe-core on the main views, in both themes.
+import AxeBuilder from '@axe-core/playwright';
+import { test, expect } from '../support/fixtures.js';
+import { openMessage, waitForInbox } from '../support/ui.js';
+
+/** Serious and critical violations, as `rule: target` lines. */
+async function violations(page) {
+  const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  return results.violations
+    .filter((violation) => ['serious', 'critical'].includes(violation.impact))
+    .flatMap((violation) => violation.nodes.map((node) => `${violation.id}: ${node.target.join(' ')}`));
+}
+
+async function check(page, view) {
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: scheme });
+    expect(await violations(page), `${view} (${scheme})`).toEqual([]);
+  }
+  await page.emulateMedia({ colorScheme: 'light' });
+}
+
+test('axe: inbox, reader, settings, contacts, calendar, compose', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await check(page, 'inbox');
+  await openMessage(page, /revised floor plan/);
+  await check(page, 'reader');
+  await page.keyboard.press('Meta+,');
+  await expect(page.getByRole('region', { name: 'Settings' })).toBeVisible();
+  await check(page, 'settings');
+  await page.getByRole('button', { name: 'Close settings' }).click();
+  await page.keyboard.press('p');
+  await expect(page.getByRole('region', { name: 'Contacts' })).toBeVisible();
+  await check(page, 'contacts');
+  await page.getByRole('button', { name: 'Calendar' }).click();
+  await expect(page.getByRole('region', { name: 'Calendar' })).toBeVisible();
+  await check(page, 'calendar');
+  await page.getByRole('button', { name: 'New message' }).click();
+  const compose = await app.compose();
+  await expect(compose.getByRole('combobox', { name: 'To' })).toBeVisible();
+  await check(compose, 'compose');
+});
