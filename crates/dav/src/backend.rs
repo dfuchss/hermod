@@ -533,7 +533,14 @@ impl<K: Kind> CollectionBackend for DavBackend<K> {
                 batch.contains(&resource.href) && is_member(collection, &resource.href)
             });
             for resource in asked {
-                items.extend(remote_item(resource)?);
+                let Some(item) = remote_item(resource)? else {
+                    continue;
+                };
+                let item = match K::PROTOCOL {
+                    Protocol::CardDav => crate::carddav::as_stored(self, item).await?,
+                    Protocol::CalDav => Some(item),
+                };
+                items.extend(item);
             }
         }
         Ok(items)

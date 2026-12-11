@@ -12,7 +12,7 @@
 use hermod_engine::fake::{FakeConnector, FakeServer, PLAIN};
 use hermod_engine::{
     AddressBookId, ConflictChoice, ContactCard, ContactId, DavAccountConfig, DavConflict,
-    DavProblem, Engine, EngineSettings, Error, LabeledValue,
+    DavProblem, Engine, EngineSettings, Error, LabeledValue, PostalAddress,
 };
 use hermod_testkit::accounts::{Passwords, account_id};
 use hermod_testkit::dav::{self, DavServer, USER};
@@ -559,7 +559,7 @@ fn assert_untouched_lines_kept(before: &str, after: &str, property: &str) {
 async fn round_trips(server: &DavServer, uid: &str, card: &str, name: &str) {
     server.put_contact(uid, card).await;
     let path = server.contact_path(uid);
-    let before = server.get(&path).await;
+    let before = stored(server, &path, card).await;
     let setup = Setup::new(server).await;
     let contact = setup.contact_named(name).await;
     let details = setup.engine.contact_details(contact).await;
@@ -570,12 +570,30 @@ async fn round_trips(server: &DavServer, uid: &str, card: &str, name: &str) {
         .edit(contact, |card| note.clone_into(&mut card.note))
         .await;
     setup.replay().await;
-    let after = server.get(&path).await;
+    assert_eq!(setup.pending().await, []);
+    let after = stored(server, &path, card).await;
     assert_has(&after, &[note]);
     assert_untouched_lines_kept(&before, &after, "NOTE");
     let card = setup.card(contact).await;
     setup.shutdown().await;
     reads_the_same(server, name, &card).await;
+}
+
+/// The card at `path` as the server stores it, in the version of `original`: Nextcloud
+/// converts to vCard 3 unless asked for another.
+async fn stored(server: &DavServer, path: &str, original: &str) -> String {
+    let four = original.contains("VERSION:4.0");
+    let accept: &[(&str, &str)] = if four {
+        &[("Accept", "text/vcard; version=4.0")]
+    } else {
+        &[]
+    };
+    let (status, text) = server.get_with(path, accept).await;
+    assert_eq!(status, 200, "{text}");
+    if four {
+        assert_has(&text, &["VERSION:4.0", "KIND:individual"]);
+    }
+    text
 }
 
 /// A fresh engine reads `card` back from the server.
@@ -615,4 +633,83 @@ async fn nextcloud_keeps_untouched_vcard_lines_byte_for_byte() {
 #[ignore = "needs Docker (scripts/integration.sh)"]
 async fn radicale_keeps_untouched_vcard_lines_byte_for_byte() {
     round_trips_vcard_3_and_4(&*dav::radicale().await, "trip").await;
+}
+
+/// Grouped properties of another client edited: the changed lines keep their group (so the
+/// group's label still belongs to them), a yearless birthday and a new address are stored
+/// in a form the server takes and a fresh engine reads back.
+async fn edits_grouped_and_dated_fields(server: &DavServer, uid: &str, card: &Grouped<'_>) {
+    let Grouped { text, name, group } = *card;
+    server.put_contact(uid, text).await;
+    let setup = Setup::new(server).await;
+    let contact = setup.contact_named(name).await;
+    setup
+        .edit(contact, |card| {
+            "changed@example.org".clone_into(&mut card.emails[0].value);
+            "+49 221 555 0100".clone_into(&mut card.phones[0].value);
+            card.birthday = Some("--12-09".to_owned());
+            card.addresses.push(PostalAddress {
+                label: Some("work".to_owned()),
+                street: "Hauptstraße 5".to_owned(),
+                locality: "Köln".to_owned(),
+                region: String::new(),
+                postal_code: "50667".to_owned(),
+                country: "Deutschland".to_owned(),
+            });
+        })
+        .await;
+    setup.replay().await;
+    let after = stored(server, &server.contact_path(uid), text).await;
+    let grouped = lines(&after);
+    let group_of = |value: &str| {
+        let line = grouped.iter().find(|line| line.contains(value));
+        let line = line.unwrap_or_else(|| panic!("{value} missing:\n{after}"));
+        line.split_once('.').map(|(group, _)| group.to_owned())
+    };
+    assert_eq!(group_of("changed@example.org").as_deref(), Some(group));
+    assert_has(&after, &["Hauptstraße 5", "--1209"]);
+    let card = setup.card(contact).await;
+    setup.shutdown().await;
+    reads_the_same(server, name, &card).await;
+    // The byte-for-byte tests use cards of the same names.
+    server.delete_contact(uid).await;
+}
+
+/// A vCard with grouped properties: its text, its FN and the group of its first email.
+#[derive(Clone, Copy)]
+struct Grouped<'a> {
+    text: &'a str,
+    name: &'a str,
+    group: &'a str,
+}
+
+async fn edits_grouped_fields_of_vcard_3_and_4(server: &DavServer, prefix: &str) {
+    let three = format!("{prefix}-three");
+    let text = vcard3_with_groups(&three);
+    let card = Grouped {
+        text: &text,
+        name: "Dr. Jürgen Müller",
+        group: "item1",
+    };
+    edits_grouped_and_dated_fields(server, &three, &card).await;
+    let four = format!("{prefix}-four");
+    let text = vcard4_with_groups(&four);
+    let card = Grouped {
+        text: &text,
+        name: "Søren Kierkegård",
+        group: "work",
+    };
+    edits_grouped_and_dated_fields(server, &four, &card).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn nextcloud_keeps_groups_of_edited_vcard_lines() {
+    edits_grouped_fields_of_vcard_3_and_4(&*dav::nextcloud().await, "group").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn radicale_keeps_groups_of_edited_vcard_lines() {
+    edits_grouped_fields_of_vcard_3_and_4(&*dav::radicale().await, "group").await;
 }

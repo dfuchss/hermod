@@ -289,6 +289,18 @@ impl DavServer {
         body
     }
 
+    /// The status and body of a GET of `path` with `headers` (e.g. `Accept`).
+    pub async fn get_with(&self, path: &str, headers: &[(&str, &str)]) -> (u16, String) {
+        self.exchange(&Request {
+            login: (USER, &self.login_password),
+            method: "GET",
+            path,
+            headers,
+            body: "",
+        })
+        .await
+    }
+
     /// Whether `path` is there.
     pub async fn exists(&self, path: &str) -> bool {
         let status = self.request("GET", path, &[], "").await;
