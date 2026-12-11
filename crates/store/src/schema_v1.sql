@@ -1,4 +1,15 @@
--- Initial schema: index of the offline mail store. Raw messages live in content-addressed blobs.
+-- Schema version 1: index of the offline mail store. Raw messages live in content-addressed blobs.
+--
+-- FROZEN since 2026-12-11: this is the v1 baseline that stores in use were built from. Never
+-- edit this file; tests/fixtures/v1/schema.sql is its canonical dump, and the tests fail if
+-- the two differ. Every schema change is a new step appended in migrations.rs.
+--
+-- Conventions: tables are STRICT; times are INTEGER Unix seconds, except not_before (Unix
+-- milliseconds); blob hashes are the lowercase hex BLAKE3 hash of the blob (its file name);
+-- booleans are INTEGER 0 or 1; addresses compared case-insensitively are stored lowercase.
+
+-- 'Hrmd': marks the file as a Hermod store; Store::open refuses any other.
+PRAGMA application_id = 1215458660;
 
 CREATE TABLE accounts (
     id TEXT PRIMARY KEY NOT NULL
@@ -26,7 +37,7 @@ CREATE TABLE messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     mailbox_id INTEGER NOT NULL REFERENCES mailboxes (id) ON DELETE CASCADE,
     uid INTEGER NOT NULL,
-    blob_hash TEXT NOT NULL,
+    blob_hash TEXT NOT NULL CHECK (length(blob_hash) = 64 AND blob_hash NOT GLOB '*[^0-9a-f]*'),
     flags TEXT NOT NULL,
     internal_date INTEGER NOT NULL,
     size INTEGER NOT NULL,
@@ -39,12 +50,12 @@ CREATE TABLE messages (
     in_reply_to TEXT,
     references_header TEXT,
     -- The message has attachments to show in the list (hermod-mime decides at insert time).
-    has_attachments INTEGER NOT NULL DEFAULT 0,
+    has_attachments INTEGER NOT NULL DEFAULT 0 CHECK (has_attachments IN (0, 1)),
     -- The modseq the server reported for the last change Hermod stored itself (CONDSTORE); a
     -- conditional STORE starts from the larger of this and the mailbox's HIGHESTMODSEQ.
     modseq INTEGER,
     -- Deleted locally and not yet done on the server: no longer listed or found.
-    hidden INTEGER NOT NULL DEFAULT 0,
+    hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),
     -- Moved locally to this mailbox and not yet done on the server: listed there instead of in
     -- mailbox_id, where the server (and so the sync) still has it under uid.
     pending_mailbox_id INTEGER REFERENCES mailboxes (id) ON DELETE SET NULL,
@@ -63,8 +74,10 @@ CREATE INDEX messages_by_date
 -- Whether a blob is still used (blob collection, purging local mail).
 CREATE INDEX messages_by_blob ON messages (blob_hash);
 CREATE INDEX messages_unread
-    ON messages (coalesce(pending_mailbox_id, mailbox_id))
+    ON messages (coalesce(pending_mailbox_id, mailbox_id), internal_date DESC, id DESC)
     WHERE seen = 0 AND hidden = 0;
+-- All mail newest first: searches beyond one mailbox walk it page by page (keyset).
+CREATE INDEX messages_by_arrival ON messages (internal_date DESC, id DESC) WHERE hidden = 0;
 -- For ON DELETE SET NULL of pending_mailbox_id: deleting a mailbox must not scan every message.
 CREATE INDEX messages_by_pending ON messages (pending_mailbox_id)
     WHERE pending_mailbox_id IS NOT NULL;
@@ -77,6 +90,10 @@ CREATE VIRTUAL TABLE message_search USING fts5 (
     tokenize = 'unicode61 remove_diacritics 2',
     prefix = '2 3'
 );
+
+-- Deleted messages' words leave the index at once (FTS5 otherwise keeps them in its segments
+-- until a merge).
+INSERT INTO message_search (message_search, rank) VALUES ('secure-delete', 1);
 
 CREATE TRIGGER messages_leave_search AFTER DELETE ON messages BEGIN
     DELETE FROM message_search WHERE rowid = old.id;
@@ -121,7 +138,7 @@ CREATE TABLE outbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
     batch INTEGER NOT NULL,
-    blob_hash TEXT NOT NULL,
+    blob_hash TEXT NOT NULL CHECK (length(blob_hash) = 64 AND blob_hash NOT GLOB '*[^0-9a-f]*'),
     -- SMTP envelope and what follows the sending, as the engine wrote it.
     envelope TEXT NOT NULL CHECK (json_valid(envelope)),
     state TEXT NOT NULL CHECK (state IN ('queued', 'sending', 'sent', 'failed')),
@@ -140,7 +157,7 @@ CREATE INDEX outbox_by_batch ON outbox (batch);
 CREATE TABLE drafts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
-    blob_hash TEXT NOT NULL,
+    blob_hash TEXT NOT NULL CHECK (length(blob_hash) = 64 AND blob_hash NOT GLOB '*[^0-9a-f]*'),
     fields TEXT NOT NULL CHECK (json_valid(fields)),
     -- Grows with every save; the server copy is current when server_revision equals it.
     revision INTEGER NOT NULL,
@@ -154,6 +171,9 @@ CREATE TABLE drafts (
 ) STRICT;
 
 CREATE INDEX drafts_by_account ON drafts (account_id);
+-- For ON DELETE SET NULL of server_mailbox_id.
+CREATE INDEX drafts_by_server_mailbox ON drafts (server_mailbox_id)
+    WHERE server_mailbox_id IS NOT NULL;
 
 -- The key (OpenPGP) or certificate (S/MIME) used for a recipient address, per protection
 -- scheme (pinned when first used, confirmed by the user, or for S/MIME when a signature by it
@@ -183,9 +203,10 @@ CREATE TABLE pop_messages (
 CREATE INDEX pop_messages_by_message ON pop_messages (message_id);
 
 -- Contacts accounts (CardDAV now): their address books. Ids, versions and sync tokens come from
--- the contacts backend and are opaque here.
+-- the contacts backend and are opaque here. AUTOINCREMENT: queued DAV changes name address
+-- books by id, so the id of a removed one must never come back as another's.
 CREATE TABLE address_books (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
     remote_id TEXT NOT NULL,
     display_name TEXT,
@@ -227,14 +248,16 @@ CREATE VIRTUAL TABLE contact_search USING fts5 (
     prefix = '1 2 3'
 );
 
+INSERT INTO contact_search (contact_search, rank) VALUES ('secure-delete', 1);
+
 CREATE TRIGGER contact_emails_leave_search AFTER DELETE ON contact_emails BEGIN
     DELETE FROM contact_search WHERE rowid = old.id;
 END;
 
 -- Calendars of DAV accounts. Ids, versions and sync tokens come from the calendar backend and
--- are opaque here.
+-- are opaque here. AUTOINCREMENT: as for address books (queued DAV changes name them by id).
 CREATE TABLE calendars (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
     remote_id TEXT NOT NULL,
     display_name TEXT,
@@ -275,8 +298,8 @@ CREATE TABLE occurrences (
     event_id INTEGER NOT NULL REFERENCES events (id) ON DELETE CASCADE,
     start INTEGER NOT NULL,
     end INTEGER NOT NULL,
-    floating INTEGER NOT NULL,
-    all_day INTEGER NOT NULL,
+    floating INTEGER NOT NULL CHECK (floating IN (0, 1)),
+    all_day INTEGER NOT NULL CHECK (all_day IN (0, 1)),
     summary TEXT,
     location TEXT,
     -- STATUS of the occurrence, e.g. CANCELLED or TENTATIVE; NULL if not given.
@@ -290,7 +313,7 @@ CREATE INDEX occurrences_by_end ON occurrences (floating, end);
 -- a replaced draft revision): the routine blob collection checks only these. A full sweep at
 -- startup also finds the ones orphaned by a crash between a blob write and its row.
 CREATE TABLE blob_candidates (
-    hash TEXT PRIMARY KEY
+    hash TEXT PRIMARY KEY CHECK (length(hash) = 64 AND hash NOT GLOB '*[^0-9a-f]*')
 ) STRICT, WITHOUT ROWID;
 
 CREATE TRIGGER messages_blob_candidate AFTER DELETE ON messages BEGIN
@@ -326,7 +349,7 @@ CREATE TABLE autocrypt_peers (
     -- The newest mail with a valid Autocrypt header, and what that header said.
     autocrypt_timestamp INTEGER,
     keydata BLOB,
-    prefer_encrypt_mutual INTEGER NOT NULL DEFAULT 0,
+    prefer_encrypt_mutual INTEGER NOT NULL DEFAULT 0 CHECK (prefer_encrypt_mutual IN (0, 1)),
     -- The newest Autocrypt-Gossip about the address in verified encrypted mail.
     gossip_timestamp INTEGER,
     gossip_keydata BLOB
@@ -336,7 +359,7 @@ CREATE TABLE autocrypt_peers (
 -- per stored message bytes: a key rotated later must not turn an old pass into a fail. Never
 -- anything decrypted.
 CREATE TABLE message_authentication (
-    blob_hash TEXT PRIMARY KEY NOT NULL,
+    blob_hash TEXT PRIMARY KEY NOT NULL CHECK (length(blob_hash) = 64 AND blob_hash NOT GLOB '*[^0-9a-f]*'),
     result TEXT NOT NULL CHECK (json_valid(result)),
     checked_at INTEGER NOT NULL DEFAULT (unixepoch())
 ) STRICT, WITHOUT ROWID;

@@ -1,63 +1,146 @@
-//! Schema migrations, tracked in SQLite's `user_version` by `rusqlite_migration`, and the guard
-//! that refuses a store whose schema is not what the migrations build.
+//! Schema migrations, tracked in SQLite's `user_version` by `rusqlite_migration`, and the guards
+//! that refuse a database that is not a Hermod store, one made by a newer Hermod, and one whose
+//! schema is not exactly what the migrations build.
+//!
+//! # Schema changes after the v1 freeze are append-only migrations
+//!
+//! `schema_v1.sql` (step 1) was frozen on 2026-12-11, before Hermod's first real use. Since then:
+//!
+//! - A committed step in [`STEPS`] is never edited, reordered or removed, and neither is the SQL
+//!   file it includes. Every schema change is a new step appended at the end:
+//!   `M::up(include_str!("schema_v2.sql")).foreign_key_check()` brings version 1 to 2.
+//! - Every version `n` has two fixtures, each written once and never again (the writers refuse
+//!   to overwrite): `tests/fixtures/v<n>/schema.sql`, its canonical dump ([`dump`];
+//!   `cargo test -p hermod-store --lib -- --ignored write_frozen_dump`), and
+//!   `tests/fixtures/v<n>/index.sqlite`, a store as version `n` made it
+//!   (`cargo test -p hermod-store --test migrations -- --ignored`). The tests check that the
+//!   steps up to `n` still build exactly that dump, and that every fixture store migrates to
+//!   the fresh schema with its data.
+//! - The pending steps run in one transaction with foreign keys off, so a step may rebuild a
+//!   table as <https://sqlite.org/lang_altertable.html#otheralter> describes (create the new
+//!   table, copy, drop the old one, rename) without cascading deletes; `foreign_key_check`
+//!   makes the step fail if it left a dangling reference.
+//! - A step that needs more than SQL (re-indexing mail from its blobs, say) is an
+//!   `M::up_with_hook`. Changing the FTS5 configuration means such a re-index: the indexes are
+//!   contentless.
+//! - A store from a newer version is refused, never downgraded: there are no down steps.
 
 use crate::Error;
 use rusqlite::Connection;
-use rusqlite_migration::{M, MigrationDefinitionError, Migrations, SchemaVersion};
+use rusqlite_migration::{M, MigrationDefinitionError, Migrations};
 use std::collections::HashSet;
 use std::path::Path;
 
-/// Step `n` brings the schema from version `n` to `n + 1`. Only ever append (see the crate docs).
+/// Step `n` (1-based) brings the schema from version `n - 1` to `n`. Append only (see the
+/// module docs).
+const STEPS: &[M<'static>] = &[M::up(include_str!("schema_v1.sql")).foreign_key_check()];
+
+/// The schema version this code builds.
+pub(crate) const LATEST_VERSION: usize = STEPS.len();
+
+/// `PRAGMA application_id` of every Hermod store ('Hrmd'), set by step 1.
+pub(crate) const APPLICATION_ID: i32 = 0x4872_6d64;
+
 pub(crate) fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(include_str!("schema_v1.sql"))])
+    Migrations::from_slice(STEPS)
 }
 
 /// `PRAGMA auto_vacuum` of every store: incremental, set when it is created.
 const AUTO_VACUUM_INCREMENTAL: i64 = 2;
 
-/// Migrates the store's schema to the latest version, then checks that it is exactly the schema
-/// the migrations build: a store made from an edited migration (a development version) is
-/// refused, not used with a schema the code does not expect.
+/// Refuses, before anything is written to it, a database that is not a Hermod store (another
+/// `application_id`, or none and not empty) and one made by a newer Hermod (a later schema
+/// version: this code must not touch a schema it does not know, and it has no way back).
+pub(crate) fn check_identity(connection: &Connection, data_dir: &Path) -> Result<(), Error> {
+    let foreign = || Error::ForeignDatabase(data_dir.to_owned());
+    let application_id: i32 =
+        connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let version = usize::try_from(version).map_err(|_| foreign())?;
+    let empty: bool = connection.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema)",
+        [],
+        |row| row.get(0),
+    )?;
+    let new_store = application_id == 0 && version == 0 && empty;
+    if application_id != APPLICATION_ID && !new_store {
+        return Err(foreign());
+    }
+    if version > LATEST_VERSION {
+        return Err(Error::NewerSchema {
+            path: data_dir.to_owned(),
+            found: version,
+            supported: LATEST_VERSION,
+        });
+    }
+    Ok(())
+}
+
+/// Migrates the store's schema to the latest version (with foreign keys off while the steps
+/// run, on afterwards), then checks that it is exactly the schema the migrations build: a store
+/// whose schema was changed by other means is refused, not used with a schema the code does not
+/// expect. Call [`check_identity`] first.
 pub(crate) fn migrate(connection: &mut Connection, data_dir: &Path) -> Result<(), Error> {
     let mismatch = || Error::SchemaMismatch(data_dir.to_owned());
-    let migrations = migrations();
-    match migrations.to_latest(connection) {
+    connection.pragma_update(None, "foreign_keys", false)?;
+    let migrated = migrations().to_latest(connection);
+    connection.pragma_update(None, "foreign_keys", true)?;
+    match migrated {
+        // check_identity refuses these first, with the versions.
         Err(rusqlite_migration::Error::MigrationDefinition(
             MigrationDefinitionError::DatabaseTooFarAhead,
         )) => return Err(mismatch()),
         result => result?,
     }
     let auto_vacuum: i64 = connection.pragma_query_value(None, "auto_vacuum", |row| row.get(0))?;
-    if auto_vacuum != AUTO_VACUUM_INCREMENTAL || fingerprint(connection)? != expected(&migrations)?
+    let encoding: String = connection.pragma_query_value(None, "encoding", |row| row.get(0))?;
+    if auto_vacuum != AUTO_VACUUM_INCREMENTAL
+        || encoding != "UTF-8"
+        || dump(connection)? != built(LATEST_VERSION)?
     {
         return Err(mismatch());
     }
     Ok(())
 }
 
-/// The fingerprint of a store freshly built by the migrations at their latest version.
-fn expected(migrations: &Migrations<'_>) -> Result<String, Error> {
+/// The dump of a database freshly built by the steps up to `version`.
+fn built(version: usize) -> Result<String, Error> {
     let mut fresh = Connection::open_in_memory()?;
-    migrations.to_latest(&mut fresh)?;
-    fingerprint(&fresh)
+    fresh.pragma_update(None, "foreign_keys", false)?;
+    migrations().to_version(&mut fresh, version)?;
+    dump(&fresh)
 }
 
-/// A hash of the schema (every table, index, trigger and view with its SQL, see
-/// [`schema_entries`]) and its version.
+/// A hash of the schema's [`dump`].
 pub(crate) fn fingerprint(connection: &Connection) -> Result<String, Error> {
-    let mut hasher = blake3::Hasher::new();
-    let version = match migrations().current_version(connection)? {
-        SchemaVersion::NoneSet => 0,
-        SchemaVersion::Inside(version) | SchemaVersion::Outside(version) => version.get(),
-    };
-    hasher.update(&version.to_le_bytes());
-    for entry in schema_entries(connection)? {
-        for text in entry {
-            hasher.update(text.as_bytes());
-            hasher.update(&[0]);
-        }
-    }
-    Ok(hasher.finalize().to_hex().to_string())
+    Ok(blake3::hash(dump(connection)?.as_bytes())
+        .to_hex()
+        .to_string())
+}
+
+/// The canonical dump of the schema: `application_id` and `user_version`, then every table,
+/// index, trigger and view ([`schema_entries`]) with its normalized SQL, one per line (an index
+/// SQLite made itself for a UNIQUE or PRIMARY KEY constraint, which has no SQL, as a comment).
+pub(crate) fn dump(connection: &Connection) -> Result<String, Error> {
+    let application_id: i64 =
+        connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let mut lines = vec![
+        format!("PRAGMA application_id = {application_id};"),
+        format!("PRAGMA user_version = {version};"),
+    ];
+    lines.extend(
+        schema_entries(connection)?
+            .into_iter()
+            .map(|[kind, name, table, sql]| {
+                if sql.is_empty() {
+                    format!("-- {kind} {name} ON {table}, made by SQLite")
+                } else {
+                    format!("{sql};")
+                }
+            }),
+    );
+    Ok(lines.join("\n") + "\n")
 }
 
 /// The schema as the guard compares it: type, name, table and normalized SQL
@@ -164,11 +247,70 @@ fn copy_quoted(
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_sql;
+    use super::{LATEST_VERSION, built, dump, normalize_sql};
+    use std::path::PathBuf;
+
+    /// What a frozen dump file starts with, above the dump itself.
+    const FROZEN_HEADER: &str = "\
+-- FROZEN. NEVER EDIT OR REWRITE THIS FILE.
+--
+-- The canonical dump of Hermod's store schema at this version, as the migration steps up to it
+-- build it (crates/store/src/migrations.rs). Stores in use have exactly this schema. If a test
+-- reports that the steps no longer build it, a frozen step was edited: undo that edit and
+-- append a new step instead.
+
+";
+
+    fn frozen_dump_path(version: usize) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("tests/fixtures/v{version}/schema.sql"))
+    }
+
+    /// The dump in the frozen file of `version`, without its header.
+    fn frozen_dump(version: usize) -> String {
+        let path = frozen_dump_path(version);
+        let file = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let dump = file.strip_prefix(FROZEN_HEADER);
+        dump.unwrap_or_else(|| panic!("{} lost its header", path.display()))
+            .to_owned()
+    }
 
     #[test]
     fn migrations_are_valid() {
         super::migrations().validate().unwrap();
+    }
+
+    /// The guard of the freeze: a frozen step that was edited builds another schema.
+    #[test]
+    fn every_version_still_builds_its_frozen_dump() {
+        for version in 1..=LATEST_VERSION {
+            assert_eq!(built(version).unwrap(), frozen_dump(version), "v{version}");
+        }
+    }
+
+    /// The fixture stores are what their version made.
+    #[test]
+    fn every_fixture_store_has_its_frozen_dump() {
+        for version in 1..=LATEST_VERSION {
+            let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("tests/fixtures/v{version}/index.sqlite"));
+            let copy = tempfile::NamedTempFile::new().unwrap();
+            std::fs::copy(&fixture, copy.path()).unwrap();
+            let store = rusqlite::Connection::open(copy.path()).unwrap();
+            assert_eq!(dump(&store).unwrap(), frozen_dump(version), "v{version}");
+        }
+    }
+
+    /// Writes the frozen dump of the latest version, once: when a new step is appended.
+    #[test]
+    #[ignore = "writes tests/fixtures; run once when a new schema version is added"]
+    fn write_frozen_dump() {
+        let path = frozen_dump_path(LATEST_VERSION);
+        assert!(!path.exists(), "{} is frozen", path.display());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let dump = built(LATEST_VERSION).unwrap();
+        std::fs::write(path, format!("{FROZEN_HEADER}{dump}")).unwrap();
     }
 
     #[test]

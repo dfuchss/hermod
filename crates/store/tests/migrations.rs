@@ -1,10 +1,9 @@
-//! The schema guard: stores of an older version migrate to exactly the fresh schema, and a
-//! store whose schema differs is refused.
+//! The schema guards: stores of every older version migrate to exactly the fresh schema, and
+//! a store whose schema differs, one of a newer version and a foreign database are refused.
 //!
-//! `fixtures/v<n>/index.sqlite` is a store as version `n` made it, written by
-//! `cargo test -p hermod-store --test migrations -- --ignored`. Until the baseline is frozen,
-//! the v1 fixture is rewritten with it; after that, a fixture is written once per version and
-//! never rewritten.
+//! `fixtures/v<n>/index.sqlite` is a store as version `n` made it, written once per version by
+//! `cargo test -p hermod-store --test migrations -- --ignored` when that version is added, and
+//! never rewritten (the schema is frozen since v1: see `src/migrations.rs`).
 
 use hermod_core::AccountId;
 use hermod_store::{Error, Store};
@@ -68,7 +67,7 @@ fn a_store_with_another_schema_is_refused() {
         refused.err()
     );
     let message = refused.err().map(|error| error.to_string()).unwrap();
-    assert!(message.contains("delete that directory"), "{message}");
+    assert!(message.contains("left unchanged"), "{message}");
 }
 
 #[test]
@@ -100,24 +99,78 @@ fn the_layout_of_the_schema_and_shadow_tables_written_by_sqlite_do_not_count() {
     assert_eq!(store.schema_fingerprint().unwrap(), fresh_fingerprint());
 }
 
+/// The `user_version` and `journal_mode` of the store in `data_dir`.
+fn version_and_journal(data_dir: &Path) -> (i64, String) {
+    let index = rusqlite::Connection::open(data_dir.join("index.sqlite")).expect("index");
+    let version = index
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("user_version");
+    let journal = index
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .expect("journal_mode");
+    (version, journal)
+}
+
 #[test]
-fn a_store_of_a_newer_version_is_refused() {
+fn a_store_of_a_newer_version_is_refused_not_downgraded() {
     let data_dir = TempDir::new().expect("temp dir");
     drop(Store::open(data_dir.path()).expect("fresh store"));
     let index = rusqlite::Connection::open(data_dir.path().join("index.sqlite")).unwrap();
     index.pragma_update(None, "user_version", 99).unwrap();
     drop(index);
 
-    assert!(matches!(
-        Store::open(data_dir.path()),
-        Err(Error::SchemaMismatch(_))
-    ));
+    let refused = Store::open(data_dir.path()).err();
+    assert!(
+        matches!(
+            &refused,
+            Some(Error::NewerSchema { path, found: 99, supported })
+                if path == data_dir.path() && *supported == CURRENT_VERSION as usize
+        ),
+        "{refused:?}"
+    );
+    let message = refused.map(|error| error.to_string()).unwrap();
+    assert!(message.contains("newer version of Hermod"), "{message}");
+    assert_eq!(version_and_journal(data_dir.path()).0, 99, "left as it was");
 }
 
-/// Writes the fixture of the current version (once, when it is frozen).
 #[test]
-#[ignore = "writes tests/fixtures; run once when a schema version is frozen"]
+fn a_database_of_another_application_is_refused_untouched() {
+    for application_id in [0, 0x4d50_4246] {
+        let data_dir = TempDir::new().expect("temp dir");
+        let index = rusqlite::Connection::open(data_dir.path().join("index.sqlite")).unwrap();
+        index
+            .pragma_update(None, "application_id", application_id)
+            .unwrap();
+        index.execute("CREATE TABLE notes (text TEXT)", []).unwrap();
+        drop(index);
+
+        let refused = Store::open(data_dir.path()).err();
+        assert!(
+            matches!(&refused, Some(Error::ForeignDatabase(path)) if path == data_dir.path()),
+            "{application_id}: {refused:?}"
+        );
+        // Not switched to WAL, not migrated.
+        assert_eq!(
+            version_and_journal(data_dir.path()),
+            (0, "delete".to_owned())
+        );
+    }
+}
+
+#[test]
+fn an_empty_database_becomes_a_store() {
+    let data_dir = TempDir::new().expect("temp dir");
+    drop(rusqlite::Connection::open(data_dir.path().join("index.sqlite")).unwrap());
+    let store = Store::open(data_dir.path()).expect("an empty file is a new store");
+    assert_eq!(store.schema_fingerprint().unwrap(), fresh_fingerprint());
+}
+
+/// Writes the fixture of the current version, once: when a new schema version is added.
+#[test]
+#[ignore = "writes tests/fixtures; run once when a new schema version is added"]
 fn write_current_fixture() {
+    let target = fixture(CURRENT_VERSION);
+    assert!(!target.exists(), "{} is frozen", target.display());
     let data_dir = TempDir::new().expect("temp dir");
     let mut store = Store::open(data_dir.path()).expect("fresh store");
     let account = AccountId::new("fixture").unwrap();
@@ -137,7 +190,6 @@ fn write_current_fixture() {
     };
     store.insert_messages(inbox, &[message]).unwrap();
     drop(store);
-    let target = fixture(CURRENT_VERSION);
     std::fs::create_dir_all(target.parent().unwrap()).unwrap();
     // Closing checkpointed the WAL into the main file.
     std::fs::copy(data_dir.path().join("index.sqlite"), target).unwrap();

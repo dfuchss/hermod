@@ -9,14 +9,15 @@
 //! The full-text index sees exactly the body text the caller passes to [`Store::insert_messages`];
 //! the store does not parse MIME. Callers must never pass decrypted plaintext of encrypted mail.
 //!
-//! # Schema changes
+//! # Schema changes after the v1 freeze are append-only migrations
 //!
-//! `schema_v1.sql` is the baseline. Once the schema is frozen, it is never edited again: every
-//! change is a new `M::up` step appended in `migrations.rs` (and a fixture of the old version
-//! stays under `tests/fixtures`, so `tests/migrations.rs` proves the steps lead to the fresh
-//! schema). [`Store::open`] compares the schema it finds with the one the migrations build for
-//! the same version and refuses a store that differs ([`Error::SchemaMismatch`]): until the
-//! freeze, an edited baseline means the data directory is recreated (the mail is fetched again).
+//! `schema_v1.sql` is the frozen baseline (since 2026-12-11) and is never edited again: every
+//! schema change is a new step appended in `migrations.rs`, with a frozen dump and a fixture
+//! store of each version under `tests/fixtures` (the module docs of `migrations.rs` say how).
+//! [`Store::open`] refuses a database that is not a Hermod store ([`Error::ForeignDatabase`]),
+//! one made by a newer Hermod ([`Error::NewerSchema`]; never downgraded), and one whose schema
+//! differs from what the steps build for its version ([`Error::SchemaMismatch`]), before it
+//! writes anything to it.
 
 mod autocrypt;
 mod blobs;
@@ -71,13 +72,32 @@ pub enum Error {
     /// Another process (a second app window, the CLI) has the store open.
     #[error("the mail store in {0} is in use by another Hermod process; close it first")]
     InUse(PathBuf),
-    /// The store was made by another development version (its schema differs from what this
-    /// version builds); pre-release, it is recreated rather than migrated.
+    /// The store's schema differs from what this version builds for its schema version (it was
+    /// changed by hand, or by a development build). It is left as it is.
     #[error(
-        "the mail store in {0} was made by a different development version of Hermod; \
-         delete that directory (the mail is fetched again) and start Hermod again"
+        "the mail store in {0} has a schema this version of Hermod does not build (changed by \
+         hand or by a development build); it was left unchanged. Restore a backup, or move \
+         that directory away to start over: mail on the servers is fetched again, but local \
+         mail, drafts and unsent mail in it are not"
     )]
     SchemaMismatch(PathBuf),
+    /// The store was made by a newer version of Hermod; it is never downgraded.
+    #[error(
+        "the mail store in {path} was made by a newer version of Hermod (schema version \
+         {found}; this version knows up to {supported}); it was left unchanged. Update Hermod"
+    )]
+    NewerSchema {
+        path: PathBuf,
+        found: usize,
+        supported: usize,
+    },
+    /// `index.sqlite` in the data directory is not a Hermod store (another application's
+    /// database, or one of a development build from before the schema freeze).
+    #[error(
+        "{0} holds an index.sqlite that is not a Hermod mail store; it was left unchanged. \
+         Move it away or choose another data directory"
+    )]
+    ForeignDatabase(PathBuf),
     /// A search the store refuses to run, and why (too long, too many terms).
     #[error("invalid search: {0}")]
     InvalidSearch(String),
@@ -238,6 +258,9 @@ fn lock_data_dir(data_dir: &Path) -> Result<std::fs::File, Error> {
     Err(Error::InUse(data_dir.to_owned()))
 }
 
+/// The size (bytes) a checkpoint truncates the WAL to.
+const WAL_SIZE_LIMIT: i64 = 32 * 1024 * 1024;
+
 /// How often and how far apart a taken lock is tried (two seconds in all).
 const LOCK_ATTEMPTS: u32 = 200;
 const LOCK_RETRY_PAUSE: Duration = Duration::from_millis(10);
@@ -252,22 +275,25 @@ impl Store {
         let blobs = BlobStore::open(data_dir.join("blobs"))?;
         let mut connection = Connection::open(data_dir.join("index.sqlite"))?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        // Only takes effect before the first table is created (a new store).
+        // Before anything below writes to the file.
+        migrations::check_identity(&connection, data_dir)?;
+        // These two only take effect before the first table is created (a new store); the
+        // schema guard checks them.
         connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        connection.pragma_update(None, "encoding", "UTF-8")?;
         connection
             .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
+        // WAL: a commit is safe from a crash of the process, and only the outbox's (see
+        // `Store::durably`) is synced to disk at once.
         connection.pragma_update(None, "synchronous", "NORMAL")?;
-        connection.pragma_update(None, "foreign_keys", true)?;
+        // A large sync can grow the WAL far; a checkpoint truncates it back to this.
+        connection.pragma_update(None, "journal_size_limit", WAL_SIZE_LIMIT)?;
         // Deleted rows are overwritten, not left in free space: a plaintext draft replaced by
-        // its sealed state must not stay readable in the file.
+        // its sealed state must not stay readable in the file. (The full-text indexes do the
+        // same, see `schema_v1.sql`.)
         connection.pragma_update(None, "secure_delete", true)?;
+        // Turns foreign keys on once the schema is current.
         migrations::migrate(&mut connection, data_dir)?;
-        // Likewise the search index: a deleted message's words leave it at once (FTS5 keeps
-        // them in its segments until a merge otherwise).
-        connection.execute(
-            "INSERT INTO message_search (message_search, rank) VALUES ('secure-delete', 1)",
-            [],
-        )?;
         Ok(Self {
             connection,
             blobs,
