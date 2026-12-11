@@ -210,7 +210,7 @@ impl Store {
         };
         let mut statement = self.connection.prepare_cached(
             "SELECT rowid FROM message_search WHERE message_search MATCH ?1
-             AND rowid NOT IN (SELECT id FROM messages WHERE hidden = 1)
+             AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.id = message_search.rowid AND hidden = 1)
              ORDER BY rank LIMIT ?2",
         )?;
         let ids = statement

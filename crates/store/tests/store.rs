@@ -377,16 +377,24 @@ fn hidden_messages_are_neither_listed_nor_found() {
             &message(1, "Hidden", b"Subject: Hidden\r\n\r\nx", "needle"),
         )
         .unwrap();
+    let shown = store
+        .insert_message(
+            inbox,
+            &message(2, "Shown", b"Subject: Shown\r\n\r\ny", "needle"),
+        )
+        .unwrap();
     store.set_hidden(id, true).unwrap();
-    assert_eq!(store.list_messages(inbox, 0, 10).unwrap(), []);
-    assert_eq!(store.search("needle", 10).unwrap(), []);
+    assert_eq!(store.list_messages(inbox, 0, 10).unwrap().len(), 1);
+    assert_eq!(store.search("needle", 10).unwrap(), [shown]);
     let account = AccountId::new("private").unwrap();
-    assert_eq!(store.mailboxes(&account).unwrap()[0].message_count, 0);
+    assert_eq!(store.mailboxes(&account).unwrap()[0].message_count, 1);
     // The sync still sees it, so it is not downloaded again.
-    assert_eq!(store.message_flags(inbox).unwrap().len(), 1);
+    assert_eq!(store.message_flags(inbox).unwrap().len(), 2);
 
     store.set_hidden(id, false).unwrap();
-    assert_eq!(store.search("needle", 10).unwrap(), [id]);
+    let mut found = store.search("needle", 10).unwrap();
+    found.sort_unstable_by_key(|id| id.0);
+    assert_eq!(found, [id, shown]);
 }
 
 #[test]
