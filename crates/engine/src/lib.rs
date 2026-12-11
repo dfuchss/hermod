@@ -33,6 +33,7 @@ mod dav;
 mod dav_actor;
 mod dav_queue;
 mod dav_replay;
+mod discovery;
 mod drafts;
 mod dto;
 mod engine;
@@ -71,11 +72,14 @@ mod vcard;
 pub use authentication::MailAuthenticator;
 pub use config::{
     AccountConfig, AuthenticationSettings, AutocryptMode, Config, ConnectionSecurity,
-    DavAccountConfig, ImapServer, Incoming, Notifications, OpenPgpSettings, Paths, PopServer,
-    Preferences, Sender, SmimeSettings, SmtpServer, Undo,
+    DavAccountConfig, DiscoverySettings, ImapServer, Incoming, Notifications, OpenPgpSettings,
+    Paths, PopServer, Preferences, Sender, SmimeSettings, SmtpServer, Undo,
 };
 pub use connector::{CheckedLogin, Connector, PasswordSource, PopMaildrop, TlsConnector};
 pub use crypto::Protection;
+pub use discovery::Discoverer;
+#[cfg(any(test, feature = "test-dns"))]
+pub use discovery::PlantedDns;
 pub use drafts::SavedDraft;
 pub use engine::{ActionId, Engine, EngineSettings, FailedDraft, SendOptions};
 pub use error::Error;

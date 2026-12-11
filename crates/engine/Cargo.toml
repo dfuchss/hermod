@@ -16,7 +16,13 @@ fake = ["hermod-dav/fake"]
 it = []
 # The offline DKIM/DMARC checker with planted DNS records (`MailAuthenticator::offline`) for
 # tests. Never in the app or the CLI (scripts/check.sh): it could be told any DKIM key.
+#
+# Also the planted DNS answers and loopback servers of mail server discovery
+# (`discovery::PlantedDns`).
 test-dns = []
+# Test only: discovery's HTTPS and TLS probes trust the extra roots of
+# `hermod_core::test_roots` (never in the app or the CLI, see scripts/check.sh).
+test-roots = ["hermod-core/test-roots"]
 
 [dependencies]
 base64.workspace = true
@@ -38,13 +44,16 @@ http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-rustls.workspace = true
 hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
+idna.workspace = true
 keyring-core.workspace = true
 mail-auth.workspace = true
+psl.workspace = true
+quick-xml.workspace = true
 rustls-platform-verifier.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net", "io-util"] }
 tokio-rustls.workspace = true
 toml.workspace = true
 tower-service.workspace = true
@@ -70,7 +79,9 @@ hyper = { workspace = true, features = ["server"] }
 hyper-util = { workspace = true, features = ["server"] }
 rusqlite.workspace = true
 hermod-mime.workspace = true
-hermod-engine = { workspace = true, features = ["fake", "test-dns"] }
+hermod-engine = { workspace = true, features = ["fake", "test-dns", "test-roots"] }
+# The test CA of discovery's HTTPS and TLS test servers.
+rcgen.workspace = true
 hermod-imap.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }

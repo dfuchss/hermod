@@ -72,6 +72,7 @@ impl<C: Connector> Engine<C> {
             reading: preferences.reading,
             appearance: preferences.appearance,
             compose: preferences.compose,
+            discovery: preferences.discovery,
             identities,
         }
     }

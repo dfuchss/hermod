@@ -7,6 +7,7 @@ mod calendar;
 mod contacts;
 mod crypto;
 mod dav;
+mod discovery;
 mod mail;
 mod reader;
 mod search;
@@ -34,6 +35,10 @@ pub use crypto::{
 pub use dav::{
     AddedDavAccount, ConflictChoice, DavAccountSummary, DavConflict, DavItemKind, DavProblem,
     ItemCounts, NewDavAccount,
+};
+pub use discovery::{
+    Attempt, Discovery, DiscoveryProgress, DiscoveryStep, FoundDav, FoundServer, FoundSettings,
+    MailProtocol, SettingsSource, SignIn, StepOutcome,
 };
 
 pub use mail::{
@@ -76,6 +81,9 @@ pub mod event {
     pub const MAIL_QUEUED: &str = "mail-queued";
     /// Engine events were dropped (the UI fell behind): the UI reloads what it shows.
     pub const RESYNC: &str = "resync";
+    /// A search for server settings went on to its next step (payload: a
+    /// [`DiscoveryProgress`](crate::DiscoveryProgress)).
+    pub const DISCOVERY: &str = "discovery";
 }
 
 /// Name and version of the running app, shown by the UI.

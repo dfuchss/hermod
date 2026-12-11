@@ -348,6 +348,8 @@ pub struct Config {
     pub appearance: crate::settings::Appearance,
     #[serde(default)]
     pub compose: crate::settings::ComposeSettings,
+    #[serde(default)]
+    pub discovery: DiscoverySettings,
     /// Sender identities of the accounts (`[[identity]]`).
     #[serde(default, rename = "identity", skip_serializing_if = "Vec::is_empty")]
     pub identities: Vec<crate::settings::IdentityConfig>,
@@ -362,6 +364,23 @@ pub struct Preferences {
     pub reading: crate::settings::Reading,
     pub appearance: crate::settings::Appearance,
     pub compose: crate::settings::ComposeSettings,
+    pub discovery: DiscoverySettings,
+}
+
+/// The `[discovery]` table: how the add-account dialog finds server settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoverySettings {
+    /// Look the domain up in Thunderbird's provider database at Mozilla (default: yes).
+    #[serde(default = "enabled_by_default")]
+    pub provider_database: bool,
+}
+
+impl Default for DiscoverySettings {
+    fn default() -> Self {
+        Self {
+            provider_database: enabled_by_default(),
+        }
+    }
 }
 
 /// The `[undo]` table: how long moves, deletes and sent mail wait before they reach the server,
@@ -421,6 +440,7 @@ impl Config {
             reading: self.reading,
             appearance: self.appearance,
             compose: self.compose,
+            discovery: self.discovery,
         }
     }
 

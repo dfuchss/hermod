@@ -35,6 +35,14 @@ pub struct GeneralSettings {
     pub mark_read_seconds: u32,
     pub density: Density,
     pub signature_position: SignaturePosition,
+    /// Adding an account may look up the domain (never the address) in Thunderbird's
+    /// provider database at Mozilla.
+    #[serde(default = "provider_database_by_default")]
+    pub provider_database: bool,
+}
+
+fn provider_database_by_default() -> bool {
+    true
 }
 
 impl Default for GeneralSettings {
@@ -46,6 +54,7 @@ impl Default for GeneralSettings {
             mark_read_seconds: 0,
             density: Density::default(),
             signature_position: SignaturePosition::default(),
+            provider_database: provider_database_by_default(),
         }
     }
 }

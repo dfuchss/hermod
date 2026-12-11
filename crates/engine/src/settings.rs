@@ -133,6 +133,7 @@ impl<C: Connector> Engine<C> {
             mark_read_seconds: preferences.reading.mark_read_seconds,
             density: preferences.appearance.density,
             signature_position: preferences.compose.signature_position,
+            provider_database: preferences.discovery.provider_database,
         })
     }
 
@@ -152,6 +153,7 @@ impl<C: Connector> Engine<C> {
             preferences.reading.mark_read_seconds = general.mark_read_seconds;
             preferences.appearance.density = general.density;
             preferences.compose.signature_position = general.signature_position;
+            preferences.discovery.provider_database = general.provider_database;
             user.undo_window = Duration::from_secs(general.undo_seconds);
             old
         };

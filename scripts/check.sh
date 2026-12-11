@@ -24,13 +24,14 @@ for package in hermod hermod-cli; do
     fi
 done
 
-# Likewise the planted DNS answers of the DKIM/DMARC checker (hermod-engine feature
-# `test-dns`): an app with them could be told any DKIM key.
-step "test-dns stays out of the app and the CLI"
+# Likewise the planted DNS answers of the DKIM/DMARC checker and of mail server discovery
+# (hermod-engine feature `test-dns`): an app with them could be told any DKIM key, and its
+# discovery would connect to this machine. And discovery's own `test-roots`.
+step "test-dns and test-roots stay out of the app's and the CLI's engine"
 for package in hermod hermod-cli; do
     tree=$(cargo tree --offline --target all -e features -i hermod-engine -p "$package")
-    if grep -F 'test-dns' <<<"$tree"; then
-        echo "$package pulls in the test-only feature test-dns (see above)" >&2
+    if grep -E 'test-dns|test-roots' <<<"$tree"; then
+        echo "$package pulls in a test-only feature of hermod-engine (see above)" >&2
         exit 1
     fi
 done

@@ -61,6 +61,8 @@ pub enum Error {
     NoSentMailbox(String),
     #[error("{0}")]
     InvalidAddress(String),
+    #[error("finding the server settings failed: {0}")]
+    Discovery(String),
     #[error(
         "the message was moved to {0} before this change, and the server did not say where it \
          is now; repeat the change once it shows up there"
