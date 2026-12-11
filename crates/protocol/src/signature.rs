@@ -195,11 +195,24 @@ pub fn swap_signature(
 
 /// Where `block` starts in `body` as whole lines.
 fn find_block(body: &str, block: &str) -> Option<usize> {
-    body.match_indices(block).map(|(at, _)| at).find(|&at| {
-        let starts_line = at == 0 || body[..at].ends_with('\n');
-        let rest = &body[at + block.len()..];
-        starts_line && (rest.is_empty() || rest.starts_with(['\n', '\r']))
-    })
+    whole_blocks(body, block).next()
+}
+
+/// Whether `body` carries the block of signature `text`, as whole lines: `Ada` is not the
+/// start of `Adam`.
+pub fn carries_signature(body: &str, text: &str) -> bool {
+    find_block(body, &signature_block(text)).is_some()
+}
+
+/// Where `block` starts in `body` as whole lines, front to back.
+fn whole_blocks<'a>(body: &'a str, block: &'a str) -> impl Iterator<Item = usize> + 'a {
+    body.match_indices(block)
+        .map(|(at, _)| at)
+        .filter(move |&at| {
+            let starts_line = at == 0 || body[..at].ends_with('\n');
+            let rest = &body[at + block.len()..];
+            starts_line && (rest.is_empty() || rest.starts_with(['\n', '\r']))
+        })
 }
 
 /// Where the quoted or forwarded mail of an answer starts: the attribution line above the
@@ -329,5 +342,8 @@ mod tests {
             swap_signature(body, Some("Ada"), Some("Bo"), SignaturePosition::BelowQuote),
             "Hi\n\n-- \nAdam\n\n-- \nBo\n"
         );
+        assert!(!carries_signature(body, "Ada"));
+        assert!(carries_signature(body, "Adam"));
+        assert!(carries_signature("-- \nAda", "Ada"));
     }
 }

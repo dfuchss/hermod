@@ -179,11 +179,8 @@ pub(crate) fn signature_in(
     body: &str,
     expected: Option<&str>,
 ) -> Option<String> {
-    let carried = |signature: &&Signature| {
-        let block = hermod_protocol::signature_block(&signature.text);
-        body.match_indices(&block)
-            .any(|(at, _)| at == 0 || body[..at].ends_with('\n'))
-    };
+    let carried =
+        |signature: &&Signature| hermod_protocol::carries_signature(body, &signature.text);
     let expected = signatures
         .iter()
         .find(|signature| Some(signature.id.as_str()) == expected);
@@ -281,6 +278,16 @@ mod tests {
             "Hi Bob\n"
         );
         assert_eq!(signature_in(&signatures, "Hi Bob\n", Some("s2")), None);
+        // Only a whole block counts: "Ada" is not "Adam".
+        let signatures = [signature("s1", "Ada"), signature("s2", "Adam")];
+        assert_eq!(
+            signature_in(&signatures, "Hi\n\n-- \nAdam\n", Some("s1")).as_deref(),
+            Some("s2")
+        );
+        assert_eq!(
+            signature_in(&signatures[..1], "Hi\n\n-- \nAdam\n", None),
+            None
+        );
         // An unknown id is no signature.
         assert_eq!(switch("Hi", &signatures, None, Some("gone"), below), "Hi");
     }

@@ -60,7 +60,8 @@ pub use settings::{
     RevocationChoice, SchemeDefaults, SignaturePosition,
 };
 pub use signature::{
-    Signature, literal_markdown, plain_text_markdown, signature_block, swap_signature,
+    Signature, carries_signature, literal_markdown, plain_text_markdown, signature_block,
+    swap_signature,
 };
 
 /// Names of the events the backend sends to the UI.
