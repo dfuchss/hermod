@@ -7,8 +7,9 @@
 
 use hermod_engine::{ConnectionSecurity, Incoming, MessageId, PopServer};
 use hermod_testkit::accounts::{
-    Passwords, account_id, engine, mail_to, message, pop_account, subjects,
+    Passwords, account_id, engine, incoming_on, mail_to, message, pop_account, subjects,
 };
+use hermod_testkit::gate::Gate;
 use hermod_testkit::mail::{self, Bulk, MailServer, PASSWORD};
 use tempfile::TempDir;
 
@@ -224,4 +225,46 @@ async fn listed(engine: &hermod_engine::Engine<hermod_engine::TlsConnector>) -> 
         .await
         .expect("list the Inbox")
         .len()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn a_connection_cut_during_a_download_loses_and_doubles_nothing() {
+    const COUNT: usize = 300;
+    let server = mail::shared().await;
+    let bulk = Bulk {
+        prefix: "Cut",
+        count: COUNT,
+        padding: 20_000,
+    };
+    server.deliver_many("bob", "INBOX", bulk).await;
+    let gate = Gate::new(server.pop3s).await;
+    let data = TempDir::new().unwrap();
+    let account = incoming_on(
+        pop_account(server, "bob", |pop| pop.leave_on_server = false),
+        gate.port(),
+    );
+    let engine = engine(data.path(), account, Passwords::new(PASSWORD));
+    let id = account_id();
+    for cut_after in [50, 150, 400] {
+        let polling = engine.sync(&id);
+        let cutting = async {
+            tokio::time::sleep(std::time::Duration::from_millis(cut_after)).await;
+            gate.close();
+        };
+        let (result, ()) = tokio::join!(polling, cutting);
+        eprintln!(
+            "cut after {cut_after} ms: {result:?}, {} stored",
+            listed(&engine).await
+        );
+        gate.open();
+    }
+    engine.sync(&account_id()).await.unwrap();
+    engine.sync(&account_id()).await.unwrap();
+    assert_eq!(listed(&engine).await, COUNT);
+    assert_eq!(server.count("bob", "INBOX", &["all"]).await, 0);
+    let mut subjects = subjects(&engine, "INBOX").await;
+    subjects.dedup();
+    assert_eq!(subjects.len(), COUNT, "no message twice");
+    engine.shutdown().await;
 }
