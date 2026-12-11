@@ -500,10 +500,11 @@ async fn nextcloud_address_books_shared_read_only_refuse_changes() {
 /// A tiny PNG (1x1), base64.
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-fn vcard3_with_groups(uid: &str) -> String {
+/// A vCard 3 of Apple Contacts with the FN `name`.
+fn vcard3_with_groups(uid: &str, name: &str) -> String {
     format!(
         "BEGIN:VCARD\r\nVERSION:3.0\r\nPRODID:-//Apple Inc.//macOS 15.0//EN\r\nUID:{uid}\r\n\
-         N:Müller;Jürgen;;Dr.;\r\nFN:Dr. Jürgen Müller\r\nORG:Bäckerei Müller;Backstube\r\n\
+         N:Müller;Jürgen;;Dr.;\r\nFN:{name}\r\nORG:Bäckerei Müller;Backstube\r\n\
          item1.EMAIL;type=INTERNET;type=pref:juergen@bäckerei.example\r\n\
          item1.X-ABLabel:_$!<Other>!$_\r\n\
          item2.TEL;type=pref:+49 221 555 0199\r\nitem2.X-ABLabel:Laden\r\n\
@@ -514,10 +515,11 @@ fn vcard3_with_groups(uid: &str) -> String {
     )
 }
 
-fn vcard4_with_groups(uid: &str) -> String {
+/// A vCard 4 with the FN `name`.
+fn vcard4_with_groups(uid: &str, name: &str) -> String {
     format!(
         "BEGIN:VCARD\r\nVERSION:4.0\r\nPRODID:-//hermod-testkit//EN\r\nUID:{uid}\r\nKIND:individual\r\n\
-         FN:Søren Kierkegård\r\nN:Kierkegård;Søren;;;\r\n\
+         FN:{name}\r\nN:Kierkegård;Søren;;;\r\n\
          work.EMAIL;TYPE=work;PREF=1:soren@example.dk\r\nwork.X-ABLabel:Arbejde\r\n\
          TEL;VALUE=uri;TYPE=cell:tel:+45-1234-5678\r\n\
          PHOTO:data:image/png;base64,{PNG}\r\nNOTE:Ærlig talt – 日本語 too\r\n\
@@ -606,21 +608,13 @@ async fn reads_the_same(server: &DavServer, name: &str, card: &ContactCard) {
 
 async fn round_trips_vcard_3_and_4(server: &DavServer, prefix: &str) {
     let three = format!("{prefix}-three");
-    round_trips(
-        server,
-        &three,
-        &vcard3_with_groups(&three),
-        "Dr. Jürgen Müller",
-    )
-    .await;
+    let name = "Dr. Jürgen Müller";
+    round_trips(server, &three, &vcard3_with_groups(&three, name), name).await;
+    server.delete_contact(&three).await;
     let four = format!("{prefix}-four");
-    round_trips(
-        server,
-        &four,
-        &vcard4_with_groups(&four),
-        "Søren Kierkegård",
-    )
-    .await;
+    let name = "Søren Kierkegård";
+    round_trips(server, &four, &vcard4_with_groups(&four, name), name).await;
+    server.delete_contact(&four).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -671,7 +665,6 @@ async fn edits_grouped_and_dated_fields(server: &DavServer, uid: &str, card: &Gr
     let card = setup.card(contact).await;
     setup.shutdown().await;
     reads_the_same(server, name, &card).await;
-    // The byte-for-byte tests use cards of the same names.
     server.delete_contact(uid).await;
 }
 
@@ -685,18 +678,21 @@ struct Grouped<'a> {
 
 async fn edits_grouped_fields_of_vcard_3_and_4(server: &DavServer, prefix: &str) {
     let three = format!("{prefix}-three");
-    let text = vcard3_with_groups(&three);
+    // Other names than the byte-for-byte tests, which run at the same time on the same server.
+    let name = "Dr. Jürgen Müller-Lang";
+    let text = vcard3_with_groups(&three, name);
     let card = Grouped {
         text: &text,
-        name: "Dr. Jürgen Müller",
+        name,
         group: "item1",
     };
     edits_grouped_and_dated_fields(server, &three, &card).await;
     let four = format!("{prefix}-four");
-    let text = vcard4_with_groups(&four);
+    let name = "Søren Aabye Kierkegård";
+    let text = vcard4_with_groups(&four, name);
     let card = Grouped {
         text: &text,
-        name: "Søren Kierkegård",
+        name,
         group: "work",
     };
     edits_grouped_and_dated_fields(server, &four, &card).await;
