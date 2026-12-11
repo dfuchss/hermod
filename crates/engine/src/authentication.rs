@@ -21,12 +21,10 @@ use hermod_protocol::{
     DomainVerification, MessageAuthentication, ServerAuthentication,
 };
 use mail_auth::dmarc::verify::DmarcParameters;
-use mail_auth::dns::TxtRecordParser;
 use mail_auth::hickory_resolver::config::{ResolverConfig, ResolverOpts};
-use mail_auth::hickory_resolver::proto::op::ResponseCode;
 use mail_auth::{
-    AuthenticatedMessage, DkimOutput, DkimResult, DmarcResult, DnsCache, DnsError, Mx, Negative,
-    Parameters, RecordSet, ResolverCache, SpfOutput, TxtRecord,
+    AuthenticatedMessage, DkimOutput, DkimResult, DmarcResult, DnsCache, Mx, Negative, Parameters,
+    RecordSet, ResolverCache, SpfOutput, TxtRecord,
 };
 
 use crate::config::AccountConfig;
@@ -70,16 +68,6 @@ impl MailAuthenticator {
         Self::with_resolver(config, options)
     }
 
-    /// Without any name server: only what the cache holds is known (tests put records there
-    /// with [`Self::with_txt_record`]), every other lookup fails at once. Never touches the
-    /// network.
-    pub fn offline() -> Result<Self, Error> {
-        Self::with_resolver(
-            ResolverConfig::from_parts(None, Vec::new(), Vec::new()),
-            ResolverOpts::default(),
-        )
-    }
-
     fn with_resolver(config: ResolverConfig, options: ResolverOpts) -> Result<Self, Error> {
         let authenticator = mail_auth::MessageAuthenticator::new(config, options)
             .map_err(|error| Error::Authentication(error.to_string()))?
@@ -89,32 +77,6 @@ impl MailAuthenticator {
             cache: DnsCaches::default(),
             check_timeout: CHECK_TIMEOUT,
         })
-    }
-
-    /// Puts the TXT record `value` (a DKIM key `v=DKIM1; ...` or a DMARC policy
-    /// `v=DMARC1; ...`) for `name` into the cache, or with `None` the answer that `name` does
-    /// not exist; it stays for an hour.
-    pub fn with_txt_record(self, name: &str, value: Option<&str>) -> Result<Self, Error> {
-        let record = match value {
-            None => TxtRecord::Error(mail_auth::Error::Dns(DnsError::RecordNotFound(
-                ResponseCode::NXDomain,
-            ))),
-            Some(value) if value.trim_start().starts_with("v=DMARC1") => {
-                mail_auth::dmarc::DmarcRecord::parse(value.as_bytes())
-                    .map(TxtRecord::from)
-                    .map_err(|error| Error::Authentication(error.to_string()))?
-            }
-            Some(value) => mail_auth::dkim::DomainKey::parse(value.as_bytes())
-                .map(TxtRecord::from)
-                .map_err(|error| Error::Authentication(error.to_string()))?,
-        };
-        let key = fqdn(name);
-        self.cache.txt.insert(
-            key.into_boxed_str(),
-            record,
-            Instant::now() + Duration::from_hours(1),
-        );
-        Ok(self)
     }
 
     /// Checks the DKIM signatures of `raw` and DMARC for its From domain, all lookups together
@@ -233,14 +195,6 @@ fn temporary_failure(check: &DomainCheck) -> Option<String> {
                 )
             })
     })
-}
-
-fn fqdn(name: &str) -> String {
-    let mut name = name.trim().to_ascii_lowercase();
-    if !name.ends_with('.') {
-        name.push('.');
-    }
-    name
 }
 
 /// Whether `authserv_id` names the account's own receiving server: the configured id, else
@@ -441,10 +395,67 @@ impl DnsCache for DnsCaches {
     }
 }
 
+/// Planted DNS answers for tests (feature `test-dns`): an authenticator that trusts them could
+/// be told any DKIM key, so they never reach the app or the CLI (scripts/check.sh).
+#[cfg(any(test, feature = "test-dns"))]
+mod planted {
+    use super::{Duration, Error, Instant, MailAuthenticator, ResolverConfig, ResolverOpts};
+    use mail_auth::dns::TxtRecordParser;
+    use mail_auth::hickory_resolver::proto::op::ResponseCode;
+    use mail_auth::{DnsError, ResolverCache, TxtRecord};
+
+    impl MailAuthenticator {
+        /// Without any name server: only what the cache holds is known (tests put records there
+        /// with [`Self::with_txt_record`]), every other lookup fails at once. Never touches the
+        /// network.
+        pub fn offline() -> Result<Self, Error> {
+            Self::with_resolver(
+                ResolverConfig::from_parts(None, Vec::new(), Vec::new()),
+                ResolverOpts::default(),
+            )
+        }
+
+        /// Puts the TXT record `value` (a DKIM key `v=DKIM1; ...` or a DMARC policy
+        /// `v=DMARC1; ...`) for `name` into the cache, or with `None` the answer that `name` does
+        /// not exist; it stays for an hour.
+        pub fn with_txt_record(self, name: &str, value: Option<&str>) -> Result<Self, Error> {
+            let record = match value {
+                None => TxtRecord::Error(mail_auth::Error::Dns(DnsError::RecordNotFound(
+                    ResponseCode::NXDomain,
+                ))),
+                Some(value) if value.trim_start().starts_with("v=DMARC1") => {
+                    mail_auth::dmarc::DmarcRecord::parse(value.as_bytes())
+                        .map(TxtRecord::from)
+                        .map_err(|error| Error::Authentication(error.to_string()))?
+                }
+                Some(value) => mail_auth::dkim::DomainKey::parse(value.as_bytes())
+                    .map(TxtRecord::from)
+                    .map_err(|error| Error::Authentication(error.to_string()))?,
+            };
+            let key = fqdn(name);
+            self.cache.txt.insert(
+                key.into_boxed_str(),
+                record,
+                Instant::now() + Duration::from_hours(1),
+            );
+            Ok(self)
+        }
+    }
+
+    fn fqdn(name: &str) -> String {
+        let mut name = name.trim().to_ascii_lowercase();
+        if !name.ends_with('.') {
+            name.push('.');
+        }
+        name
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use mail_auth::hickory_resolver::config::{ConnectionConfig, NameServerConfig};
+    use mail_auth::hickory_resolver::proto::op::ResponseCode;
     use mail_auth::hickory_resolver::proto::op::{Message, OpCode};
     use mail_auth::hickory_resolver::proto::rr::rdata::SOA;
     use mail_auth::hickory_resolver::proto::rr::{Name, RData, Record};

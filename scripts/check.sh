@@ -24,6 +24,17 @@ for package in hermod hermod-cli; do
     fi
 done
 
+# Likewise the planted DNS answers of the DKIM/DMARC checker (hermod-engine feature
+# `test-dns`): an app with them could be told any DKIM key.
+step "test-dns stays out of the app and the CLI"
+for package in hermod hermod-cli; do
+    tree=$(cargo tree --offline --target all -e features -i hermod-engine -p "$package")
+    if grep -F 'test-dns' <<<"$tree"; then
+        echo "$package pulls in the test-only feature test-dns (see above)" >&2
+        exit 1
+    fi
+done
+
 # The app embeds app/ui/dist, so the UI is built before the app is compiled.
 step "trunk build"
 (cd app/ui && trunk build)

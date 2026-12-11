@@ -14,6 +14,9 @@ fake = ["hermod-dav/fake"]
 # Integration tests against a real IMAP server (env HERMOD_IT_IMAP_*); run with
 # `cargo test -p hermod-engine --features it -- --ignored`.
 it = []
+# The offline DKIM/DMARC checker with planted DNS records (`MailAuthenticator::offline`) for
+# tests. Never in the app or the CLI (scripts/check.sh): it could be told any DKIM key.
+test-dns = []
 
 [dependencies]
 base64.workspace = true
@@ -67,7 +70,7 @@ hyper = { workspace = true, features = ["server"] }
 hyper-util = { workspace = true, features = ["server"] }
 rusqlite.workspace = true
 hermod-mime.workspace = true
-hermod-engine = { workspace = true, features = ["fake"] }
+hermod-engine = { workspace = true, features = ["fake", "test-dns"] }
 hermod-imap.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
