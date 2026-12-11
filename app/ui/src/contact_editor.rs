@@ -4,10 +4,10 @@
 
 use crate::contacts::ContactsView;
 use crate::dav_api;
+use crate::icon::Icon;
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{ContactCard, LabeledValue, PostalAddress};
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 /// A contact in the editor: an existing one (`id`) or a new one for the address book `book`.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -3,10 +3,10 @@
 //! the same action (`data-shortcut`); the list handles j/k and selection keys itself.
 
 use crate::dialog::Modal;
+use crate::icon::Icon;
 use crate::keys;
 use crate::state::{Dialog, Ui};
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 /// What a key press does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -4,12 +4,12 @@
 
 use crate::api;
 use crate::dialog::Modal;
+use crate::icon::Icon;
 use crate::state::Ui;
 use crate::triage::{self, Triage};
 use hermod_protocol::MailboxSummary;
 use leptos::html;
 use leptos::prelude::*;
-use leptos_icons::Icon;
 use std::cell::RefCell;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{HtmlElement, KeyboardEvent, MouseEvent};

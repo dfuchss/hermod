@@ -6,13 +6,13 @@
 use crate::api;
 use crate::calendar_time::{Placed, event_time_label, safe_color, time_label};
 use crate::format;
+use crate::icon::Icon;
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{
     CancelAction, Invitation, InvitationMethod, InvitationResponse, Participation, Person,
     Recurrence,
 };
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 fn offset(utc: i64) -> i32 {
     format::local_offset_seconds(utc)

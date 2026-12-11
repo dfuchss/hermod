@@ -2,11 +2,11 @@
 //! sender's mail as HTML. The files never come to the page: the backend saves or opens them.
 
 use crate::format;
+use crate::icon::Icon;
 use crate::state::Ui;
 use crate::tauri::call;
 use hermod_protocol::{AttachmentSummary, HtmlPreference, HtmlScope};
 use leptos::prelude::*;
-use leptos_icons::Icon;
 use serde::Serialize;
 
 #[derive(Clone, Copy, Serialize)]

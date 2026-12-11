@@ -7,6 +7,7 @@
 
 use crate::api;
 use crate::format;
+use crate::icon::Icon;
 use crate::keys;
 use crate::selection::Selection;
 use crate::state::{ListData, ListSource, SearchSpec, Ui};
@@ -16,7 +17,6 @@ use hermod_protocol::{
 };
 use leptos::html;
 use leptos::prelude::*;
-use leptos_icons::Icon;
 use std::collections::HashSet;
 use wasm_bindgen::JsCast;
 

@@ -3,13 +3,13 @@
 
 use crate::api;
 use crate::folders::{self, FolderActions, FolderMenu};
+use crate::icon::Icon;
 use crate::state::{Connection, NoticeKind, Ui};
 use crate::status::{self, AccountStatus};
 use crate::tree::{TreeEntry, mailbox_tree};
 use hermod_protocol::{AccountSummary, ConnectionState, DavAccountSummary, MailboxSummary};
 use icondata::Icon as IconData;
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 /// The logo, copied into the page's assets by Trunk (index.html).
 pub(crate) const LOGO: &str = "/assets/hermod-logo.png";

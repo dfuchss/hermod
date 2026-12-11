@@ -4,10 +4,10 @@
 
 use crate::account_dialog::AccountKindPicker;
 use crate::api;
+use crate::icon::Icon;
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{AddedDavAccount, FoundDav, NewDavAccount};
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 /// `prefill`: a server the address search found (its URL and user name).
 #[component]

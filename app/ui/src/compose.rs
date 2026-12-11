@@ -9,6 +9,7 @@
 use crate::api;
 use crate::compose_api;
 use crate::format;
+use crate::icon::Icon;
 use crate::protection::{Protection, ProtectionToggles, RecipientKeys};
 use crate::recipients::RecipientInput;
 use crate::state::{NoticeKind, Ui};
@@ -18,7 +19,6 @@ use hermod_protocol::{
 };
 use leptos::html;
 use leptos::prelude::*;
-use leptos_icons::Icon;
 use std::time::Duration;
 use wasm_bindgen_futures::JsFuture;
 

@@ -12,11 +12,11 @@ use crate::calendar_time::{
 use crate::conflicts::ConflictBanner;
 use crate::event_editor::{EventEditor, EventEditorDialog, Target};
 use crate::format;
+use crate::icon::Icon;
 use crate::keys;
 use crate::state::Ui;
 use hermod_protocol::{AgendaItem, EventStatus, OccurrenceRef};
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 /// Days the list shows.
 const LIST_DAYS: i64 = 14;

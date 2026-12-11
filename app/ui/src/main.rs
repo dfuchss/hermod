@@ -28,6 +28,7 @@ mod event_editor;
 mod event_fields;
 mod folders;
 mod format;
+mod icon;
 mod invitation;
 mod keys;
 mod links;
@@ -54,13 +55,13 @@ mod tree;
 mod triage;
 
 use crate::account_dialog::AddAccountDialog;
+use crate::icon::Icon;
 use crate::password_dialog::PasswordDialog;
 use crate::reader::Reader;
 use crate::sidebar::Sidebar;
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{DiscoveryProgress, EngineEvent, event};
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 /// Listens for the backend events, then loads the accounts and the pending password requests
 /// (events sent before the listeners were registered are missed).

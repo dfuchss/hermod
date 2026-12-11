@@ -3,6 +3,7 @@
 //! ([`RemoteImageList`], for the settings). The backend fetches the images and sends them
 //! inside the HTML; the page itself never loads anything remote.
 
+use crate::icon::Icon;
 use crate::state::Ui;
 use crate::tauri::call;
 use hermod_protocol::{
@@ -10,7 +11,6 @@ use hermod_protocol::{
     RemoteImageState, RemoteImages,
 };
 use leptos::prelude::*;
-use leptos_icons::Icon;
 use serde::Serialize;
 
 #[derive(Serialize)]

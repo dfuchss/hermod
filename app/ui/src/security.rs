@@ -4,6 +4,7 @@
 //! header fields were protected (RFC 9788), with a warning when the outer ones differ.
 
 use crate::format;
+use crate::icon::Icon;
 use crate::reader::Decryption;
 use crate::state::Ui;
 use hermod_protocol::{
@@ -11,7 +12,6 @@ use hermod_protocol::{
     MessageSecurity, ProtectionScheme, SignatureLevel, SignatureSummary,
 };
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 /// The chips and, for mail that stays (partly) encrypted, a banner saying why.
 #[component]

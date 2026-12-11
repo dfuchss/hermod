@@ -4,9 +4,9 @@
 
 use crate::api;
 use crate::dialog::Modal;
+use crate::icon::Icon;
 use crate::state::Ui;
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 #[component]
 pub(crate) fn PasswordDialog() -> impl IntoView {

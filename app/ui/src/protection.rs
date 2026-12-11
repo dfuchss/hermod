@@ -6,6 +6,7 @@
 use crate::api;
 use crate::dialog::Modal;
 use crate::format;
+use crate::icon::Icon;
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{
     AutocryptAdvice, AutocryptRecommendation, FoundKey, KeySource, ProtectionScheme, RecipientKey,
@@ -13,7 +14,6 @@ use hermod_protocol::{
 };
 use icondata::Icon as IconData;
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 /// Sign and encrypt state of one compose form.
 #[derive(Clone, Copy)]

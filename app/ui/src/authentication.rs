@@ -4,13 +4,13 @@
 //! quarantined gets a warning.
 
 use crate::api;
+use crate::icon::Icon;
 use crate::state::Ui;
 use hermod_protocol::{
     DkimOutcome, DkimSignatureResult, DmarcOutcome, DmarcPolicy, DmarcSummary, DomainCheck,
     DomainVerification, MessageAuthentication, ServerAuthentication,
 };
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 /// The domain row and its warning; asks for the check if it is still pending.
 #[component]

@@ -8,11 +8,11 @@ use crate::contact_editor::{ContactEditor, Editing};
 use crate::dav_api;
 use crate::dialog::Modal;
 use crate::format;
+use crate::icon::Icon;
 use crate::keys;
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{ContactCard, ContactDetails, ContactListEntry, LabeledValue};
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 /// What the contacts view shows: the search, the selected contact and the open editor.
 #[derive(Clone, Copy)]

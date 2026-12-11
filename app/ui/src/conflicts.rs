@@ -3,10 +3,10 @@
 //! the server's version) or take theirs (drop the change). Nothing is overwritten silently.
 
 use crate::dav_api;
+use crate::icon::Icon;
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{ConflictChoice, DavConflict, DavItemKind, DavProblem};
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 /// The banner above the contacts and the agenda; nothing while no change waits.
 #[component]

@@ -4,6 +4,7 @@
 
 use crate::api;
 use crate::dialog::Modal;
+use crate::icon::Icon;
 use crate::roles::Role;
 use crate::sidebar::mailbox_icon;
 use crate::state::{Dialog, ListData, Ui};
@@ -11,7 +12,6 @@ use crate::tree::mailbox_tree;
 use crate::triage::{self, Availability, FLAGGED, SEEN, Triage};
 use hermod_protocol::ReplyKind;
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 /// The open message's identity and flags, shared by its actions.
 #[derive(Clone, Copy)]

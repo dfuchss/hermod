@@ -5,11 +5,11 @@
 
 use crate::compose_api;
 use crate::format;
+use crate::icon::Icon;
 use crate::message_list::MessageList;
 use crate::state::Ui;
 use hermod_protocol::{ComposeOpen, DraftSummary, MailboxSummary};
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 /// Whether `mailbox` is its account's Drafts mailbox, found as the engine finds it: by special
 /// use, else by the name `Drafts` (also the local one of a POP3 account).

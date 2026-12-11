@@ -7,10 +7,10 @@
 use crate::dav_api;
 use crate::dialog::Modal;
 use crate::event_fields::{DraftForm, ReminderField, RepeatFields, TimeFields};
+use crate::icon::Icon;
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{EventDetails, EventDraft, InvitationResponse, OccurrenceRef, Participation};
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 /// What the editor is open for.
 #[derive(Debug, Clone, PartialEq, Eq)]

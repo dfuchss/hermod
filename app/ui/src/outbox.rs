@@ -3,10 +3,10 @@
 
 use crate::api;
 use crate::compose_api;
+use crate::icon::Icon;
 use crate::state::Ui;
 use hermod_protocol::{ComposeOpen, FailedMail};
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 /// The banner line of one refused message: its subject, or the recipients without one.
 pub(crate) fn failed_title(mail: &FailedMail) -> String {

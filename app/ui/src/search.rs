@@ -1,10 +1,10 @@
 //! The search box over the list and, while a search runs, its options: the filters it
 //! understood as chips (× removes one), where it looks and how it sorts.
 
+use crate::icon::Icon;
 use crate::state::{ScopeChoice, SearchOptions, Ui};
 use hermod_protocol::{ParsedQuery, SearchSort};
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 /// What the filters look like, for the box's tooltip.
 const SYNTAX: &str = "Filters: from:  to:  subject:  has:attachment  is:unread  is:flagged  \

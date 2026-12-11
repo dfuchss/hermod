@@ -3,6 +3,7 @@
 //! images. Every change is saved at once (forms on their Save button).
 
 use crate::dialog::Modal;
+use crate::icon::Icon;
 use crate::state::{NoticeKind, Ui};
 use crate::tauri::call;
 use hermod_protocol::{
@@ -11,7 +12,6 @@ use hermod_protocol::{
     SignaturePosition,
 };
 use leptos::prelude::*;
-use leptos_icons::Icon;
 use serde::Serialize;
 use std::cell::Cell;
 

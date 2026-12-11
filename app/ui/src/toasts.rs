@@ -4,9 +4,9 @@
 //! window, Reconnect, or Enter password.
 
 use crate::errors::ErrorKind;
+use crate::icon::Icon;
 use crate::state::{NoticeKind, Ui};
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 /// What the button on a toast does.
 #[derive(Debug, Clone, PartialEq, Eq)]
