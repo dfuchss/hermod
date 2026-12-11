@@ -89,7 +89,8 @@ pub(crate) async fn discover_settings(
     let emitter = app.clone();
     let task = tauri::async_runtime::spawn(async move {
         let progress = move |step: &DiscoveryStep| {
-            let _ = emitter.emit(
+            let _ = emitter.emit_to(
+                crate::events::MAIN_WINDOW,
                 event::DISCOVERY,
                 DiscoveryProgress {
                     request,

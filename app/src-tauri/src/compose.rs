@@ -15,6 +15,7 @@
     reason = "Tauri injects windows and `State` and deserializes arguments by value"
 )]
 
+use crate::events::MAIN_WINDOW;
 use crate::mail::{CommandResult, account_id};
 use crate::state::AppState;
 use hermod_engine::{MessageId, Protection, SavedDraft, SendOptions};
@@ -207,7 +208,7 @@ fn build(app: &AppHandle, label: &str) -> Result<(), Box<dyn std::error::Error>>
                 .with(|registry| registry.remove(&label));
             if edited_failed {
                 // Unless it was sent, the refused mail shows in the main window again.
-                let _ = handle.emit_to("main", event::FAILED_MAIL_CHANGED, ());
+                let _ = handle.emit_to(MAIN_WINDOW, event::FAILED_MAIL_CHANGED, ());
             }
             if handle
                 .state::<ComposeWindows>()
@@ -247,7 +248,7 @@ pub(crate) async fn compose_start(
                 .await
                 .map_err(|error| error.to_string())?;
             windows.with(|registry| registry.saved(&label, id));
-            let _ = window.emit(event::DRAFTS_CHANGED, ());
+            let _ = window.emit_to(MAIN_WINDOW, event::DRAFTS_CHANGED, ());
             id
         }
     };
@@ -277,7 +278,7 @@ pub(crate) async fn save_draft(
         .await
         .map_err(|error| error.to_string())?;
     windows.with(|registry| registry.saved(window.label(), saved));
-    let _ = window.emit(event::DRAFTS_CHANGED, ());
+    let _ = window.emit_to(MAIN_WINDOW, event::DRAFTS_CHANGED, ());
     Ok(DraftSaved {
         draft: saved,
         saved_at: unix_now(),
@@ -293,8 +294,8 @@ pub(crate) async fn send_compose(
     draft: ComposeDraft,
 ) -> CommandResult<i64> {
     let action = crate::mail::send(&state.engine, draft).await?;
-    let _ = app.emit_to("main", event::MAIL_QUEUED, action);
-    let _ = app.emit(event::DRAFTS_CHANGED, ());
+    let _ = app.emit_to(MAIN_WINDOW, event::MAIL_QUEUED, action);
+    let _ = app.emit_to(MAIN_WINDOW, event::DRAFTS_CHANGED, ());
     Ok(action)
 }
 
@@ -310,7 +311,7 @@ pub(crate) async fn discard_draft(
         .discard_draft(id)
         .await
         .map_err(|error| error.to_string())?;
-    let _ = app.emit(event::DRAFTS_CHANGED, ());
+    let _ = app.emit_to(MAIN_WINDOW, event::DRAFTS_CHANGED, ());
     Ok(())
 }
 
