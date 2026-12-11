@@ -426,6 +426,142 @@ async fn stores_zones_and_floating_times(setup: &Setup<'_>) {
     reads_the_same(setup.server, "Wherever I am", &floating).await;
 }
 
+/// An all-day weekly series until a day: UNTIL and EXDATE as DATE values, and moving the
+/// series one day later moves the EXDATE along.
+async fn edits_an_all_day_series(setup: &Setup<'_>) {
+    let year = year();
+    let series = EventDraft {
+        all_day: true,
+        time_zone: None,
+        reminder_minutes: None,
+        repeat: Some(Repeat {
+            frequency: Frequency::Weekly,
+            interval: 1,
+            weekdays: Vec::new(),
+            end: RepeatEnd::Until(format!("{year}-06-22")),
+        }),
+        ..draft(
+            setup.calendar().await,
+            "Garden day",
+            &format!("{year}-06-01"),
+            &format!("{year}-06-01"),
+        )
+    };
+    let (event, text) = setup.create(&series).await;
+    let until = format!("RRULE:FREQ=WEEKLY;UNTIL={year}0622");
+    assert_has(&text, &[&format!("DTSTART;VALUE=DATE:{year}0601"), &until]);
+    let items = setup.occurrences(event).await;
+    assert_eq!(items.len(), 4, "{items:?}");
+    let second = occurrence(&items[1]);
+    setup
+        .engine
+        .delete_event_occurrence(event, second)
+        .await
+        .expect("delete one");
+    setup.replay().await;
+    let exdate = format!("EXDATE;VALUE=DATE:{year}0608");
+    assert_has(&setup.stored(event).await, &[&exdate]);
+
+    let moved = EventDraft {
+        start: format!("{year}-06-02"),
+        end: format!("{year}-06-02"),
+        ..setup.draft(event, None).await
+    };
+    setup.update(event, None, &moved).await;
+    let text = setup.stored(event).await;
+    let expected = [
+        format!("DTSTART;VALUE=DATE:{year}0602"),
+        format!("EXDATE;VALUE=DATE:{year}0609"),
+    ];
+    assert_has(&text, &[&expected[0], &expected[1]]);
+    assert_eq!(setup.occurrences(event).await.len(), 2);
+    // The series moves along to the Tuesday of the new start.
+    reads_the_same(setup.server, "Garden day", &a_day_later(&moved)).await;
+}
+
+/// `draft` with its weekly weekdays one day later.
+fn a_day_later(draft: &EventDraft) -> EventDraft {
+    let mut later = draft.clone();
+    if let Some(repeat) = &mut later.repeat {
+        for day in &mut repeat.weekdays {
+            *day = (*day + 1) % 7;
+        }
+    }
+    later
+}
+
+/// A floating daily series with one occurrence changed, then put into a zone for all events:
+/// the override's RECURRENCE-ID follows the new DTSTART form.
+async fn puts_a_floating_series_into_a_zone(setup: &Setup<'_>) {
+    let year = year();
+    let series = EventDraft {
+        time_zone: None,
+        repeat: Some(Repeat {
+            frequency: Frequency::Daily,
+            interval: 1,
+            weekdays: Vec::new(),
+            end: RepeatEnd::Count(3),
+        }),
+        ..draft(
+            setup.calendar().await,
+            "Stretching",
+            &format!("{year}-08-03T07:00"),
+            &format!("{year}-08-03T07:30"),
+        )
+    };
+    let (event, _) = setup.create(&series).await;
+    let items = setup.occurrences(event).await;
+    let second = occurrence(&items[1]);
+    let changed = EventDraft {
+        location: "Park".to_owned(),
+        ..setup.draft(event, Some(second)).await
+    };
+    setup.update(event, Some(second), &changed).await;
+    assert_has(
+        &setup.stored(event).await,
+        &[&format!("RECURRENCE-ID:{year}0804T070000\r\n")],
+    );
+    let zoned = EventDraft {
+        time_zone: Some("Europe/Berlin".to_owned()),
+        ..setup.draft(event, None).await
+    };
+    setup.update(event, None, &zoned).await;
+    let text = setup.stored(event).await;
+    let expected = [
+        format!("DTSTART;TZID=Europe/Berlin:{year}0803T070000"),
+        format!("RECURRENCE-ID;TZID=Europe/Berlin:{year}0804T070000"),
+        "LOCATION:Park".to_owned(),
+    ];
+    assert_has(&text, &[&expected[0], &expected[1], &expected[2]]);
+    let starts: Vec<i64> = setup
+        .occurrences(event)
+        .await
+        .iter()
+        .map(|item| item.start)
+        .collect();
+    assert_eq!(starts, [utc(8, 3, 5, 0), utc(8, 4, 5, 0), utc(8, 5, 5, 0)]);
+    reads_the_same(setup.server, "Stretching", &zoned).await;
+}
+
+async fn edits_more_series(server: &DavServer) {
+    let setup = Setup::new(server).await;
+    edits_an_all_day_series(&setup).await;
+    puts_a_floating_series_into_a_zone(&setup).await;
+    setup.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn nextcloud_all_day_and_floating_series_are_edited() {
+    edits_more_series(&*dav::nextcloud().await).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn radicale_all_day_and_floating_series_are_edited() {
+    edits_more_series(&*dav::radicale().await).await;
+}
+
 async fn stores_times(server: &DavServer) {
     let setup = Setup::new(server).await;
     stores_all_day_events(&setup).await;
