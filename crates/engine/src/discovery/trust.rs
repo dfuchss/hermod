@@ -1,7 +1,8 @@
 //! Which found hosts lie outside the domains the user already trusts with mail: the address's
-//! own domain, its mail exchangers' (MX) and, for the provider database, the provider's. A
-//! host outside them is shown to the user before anything is saved, so a hijacked autoconfig
-//! file cannot quietly send the password elsewhere.
+//! own domain and, for the provider database's entry of that domain, the provider's. Nothing
+//! learnt from DNS (MX, SRV) widens them: without DNSSEC it can be forged. A host outside them
+//! is shown to the user before anything is saved, so a hijacked autoconfig file or forged DNS
+//! answer cannot quietly send the password elsewhere.
 
 /// The registrable domain of `name` (its public suffix plus one label), from the public
 /// suffix list; None for a public suffix itself.

@@ -327,7 +327,7 @@ async fn the_well_known_file_is_used_when_the_subdomain_has_none() {
 }
 
 #[tokio::test]
-async fn a_host_outside_the_domain_is_flagged_unless_it_is_the_mail_exchangers() {
+async fn a_host_outside_the_domain_is_flagged_even_if_it_is_the_mail_exchangers() {
     let server = HttpsServer::start(|host, _| match host {
         "autoconfig.example.com" => ok(&config("imap.attacker.example", &[])),
         _ => missing(),
@@ -343,7 +343,30 @@ async fn a_host_outside_the_domain_is_flagged_unless_it_is_the_mail_exchangers()
         true,
     )
     .await;
-    assert_eq!(hosted.settings.unwrap().foreign_hosts, Vec::<String>::new());
+    // MX records can be forged as easily as the rest of DNS: they vouch for nothing.
+    assert_eq!(
+        hosted.settings.unwrap().foreign_hosts,
+        ["imap.attacker.example"]
+    );
+}
+
+#[tokio::test]
+async fn srv_targets_outside_the_domain_are_flagged_even_with_a_matching_mx() {
+    let server = HttpsServer::start(|_, _| missing()).await;
+    // A forged answer: SRV and MX both point at the attacker.
+    let dns = server
+        .dns()
+        .srv("_imaps._tcp.example.com", [0, 0, 993], "imap.attacker.example.")
+        .srv(
+            "_submissions._tcp.example.com",
+            [0, 0, 465],
+            "smtp.example.com.",
+        )
+        .mx("example.com", 10, "mx.attacker.example.");
+    let discovery = discover(dns, false).await;
+    let settings = discovery.settings.unwrap();
+    assert_eq!(settings.source, SettingsSource::Dns);
+    assert_eq!(settings.foreign_hosts, ["imap.attacker.example"]);
 }
 
 #[tokio::test]
@@ -490,8 +513,8 @@ async fn the_provider_database_comes_third_then_by_mail_exchanger() {
         settings.source,
         SettingsSource::ProviderDatabase("hosted.example".to_owned())
     );
-    // The curated entry's own domains are trusted.
-    assert_eq!(settings.foreign_hosts, Vec::<String>::new());
+    // Found through the MX, which can be forged: the entry's domains are not trusted.
+    assert_eq!(settings.foreign_hosts, ["imap.elsewhere.example.org"]);
     // Only the domain went to the database, never the address.
     assert!(
         server
@@ -502,6 +525,24 @@ async fn the_provider_database_comes_third_then_by_mail_exchanger() {
         "{:?}",
         server.requests()
     );
+}
+
+#[tokio::test]
+async fn the_database_entry_of_the_domain_itself_vouches_for_its_provider() {
+    let server = HttpsServer::start(|host, path| match (host, path) {
+        ("autoconfig.thunderbird.net", "/v1.1/example.com") => ok(r#"<clientConfig><emailProvider id="example.com">
+            <domain>example.com</domain><domain>elsewhere.example.org</domain>
+            <incomingServer type="imap"><hostname>imap.elsewhere.example.org</hostname><port>993</port><socketType>SSL</socketType></incomingServer>
+        </emailProvider></clientConfig>"#),
+        _ => missing(),
+    })
+    .await;
+    let settings = discover(server.dns(), true).await.settings.unwrap();
+    assert_eq!(
+        settings.source,
+        SettingsSource::ProviderDatabase("example.com".to_owned())
+    );
+    assert_eq!(settings.foreign_hosts, Vec::<String>::new());
 }
 
 #[tokio::test]

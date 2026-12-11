@@ -12,8 +12,8 @@
 //!
 //! Nothing here logs in or touches a password; the user sees and confirms what was found.
 //! Plaintext servers are never offered, implicit TLS goes before STARTTLS, and hosts outside
-//! the domain and its provider's are listed for a warning (see `trust`). Everything is time
-//! limited ([`net::Limits`]).
+//! the address's domain (and, for the database's entry of that domain, the provider's) are
+//! listed for a warning (see `trust`). Everything is time limited ([`net::Limits`]).
 
 mod address;
 mod autoconfig;
@@ -103,7 +103,6 @@ impl Discoverer {
             attempts: Vec::new(),
             current: None,
             progress,
-            exchangers: None,
         };
         let deadline = tokio::time::Instant::now() + self.network.limits.lookup;
         let looked_up = Box::pin(search.look_up(provider_database));
@@ -131,8 +130,6 @@ struct Search<'a> {
     /// The step running now.
     current: Option<DiscoveryStep>,
     progress: &'a (dyn Fn(&DiscoveryStep) + Send + Sync),
-    /// The domain's mail exchangers, once looked up.
-    exchangers: Option<Vec<String>>,
 }
 
 impl Search<'_> {
@@ -182,19 +179,20 @@ impl Search<'_> {
             return None;
         }
         self.start(DiscoveryStep::ProviderDatabase(domain.clone()));
-        let found = self.provider_entry(&domain).await;
+        let found = self.provider_entry(&domain, true).await;
         if let Some(settings) = self.conclude(found) {
             return Some(settings);
         }
         // Only a host name: DNS allows any octet in a label, and `\/\/evil.example` would
         // make the database's address scheme-relative.
-        let exchanger = self.mail_exchangers().await.first().cloned()?;
+        let exchanger = self.mail_exchangers().await.into_iter().next()?;
         let provider = trust::registrable(&host_name(&exchanger)?)?;
         if trust::registrable(&domain).as_deref() == Some(provider.as_str()) {
             return None;
         }
         self.start(DiscoveryStep::ProviderDatabase(provider.clone()));
-        let found = self.provider_entry(&provider).await;
+        // Found through DNS, which can be forged: the entry's domains are not the user's.
+        let found = self.provider_entry(&provider, false).await;
         self.conclude(found)
     }
 
@@ -229,8 +227,13 @@ impl Search<'_> {
         failure.map_or(Ok(None), Err)
     }
 
-    /// Step 3: the provider database's entry for `domain`.
-    async fn provider_entry(&mut self, domain: &str) -> Result<Option<FoundSettings>, String> {
+    /// Step 3: the provider database's entry for `domain`; its own domains are trusted if
+    /// `own` (the entry is the address's domain's, not one found through its MX).
+    async fn provider_entry(
+        &mut self,
+        domain: &str,
+        own: bool,
+    ) -> Result<Option<FoundSettings>, String> {
         let database = &self.discoverer.provider_database;
         let url = host_name(domain)
             .and_then(|name| database.join(&name).ok())
@@ -239,8 +242,11 @@ impl Search<'_> {
         let Some(config) = read_config(self.discoverer.network.fetch(url).await)? else {
             return Ok(None);
         };
-        let mut trusted = config.domains.clone();
-        trusted.push(domain.to_owned());
+        let trusted = if own {
+            config.domains.clone()
+        } else {
+            Vec::new()
+        };
         let source = SettingsSource::ProviderDatabase(domain.to_owned());
         Ok(self.settings_of(&config, source, &trusted).await)
     }
@@ -279,7 +285,7 @@ impl Search<'_> {
             foreign_hosts: Vec::new(),
             dav,
         };
-        settings.foreign_hosts = self.foreign_hosts(&settings, trusted).await;
+        settings.foreign_hosts = self.foreign_hosts(&settings, trusted);
         Some(settings)
     }
 
@@ -322,7 +328,8 @@ impl Search<'_> {
             foreign_hosts: Vec::new(),
             dav: None,
         };
-        settings.foreign_hosts = self.foreign_hosts(&settings, &[]).await;
+        // RFC 6186: a target outside the domain is confirmed by the user (DNS can be forged).
+        settings.foreign_hosts = self.foreign_hosts(&settings, &[]);
         Ok(Some(settings))
     }
 
@@ -351,24 +358,19 @@ impl Search<'_> {
         self.conclude(Ok(found))
     }
 
-    /// The domain's mail exchangers (looked up once; none if that fails).
-    async fn mail_exchangers(&mut self) -> &[String] {
-        if self.exchangers.is_none() {
-            let found = self
-                .discoverer
-                .network
-                .dns
-                .mx(&self.address.domain)
-                .await
-                .unwrap_or_default();
-            self.exchangers = Some(found);
-        }
-        self.exchangers.as_deref().unwrap_or_default()
+    /// The domain's mail exchangers (none if that fails).
+    async fn mail_exchangers(&self) -> Vec<String> {
+        self.discoverer
+            .network
+            .dns
+            .mx(&self.address.domain)
+            .await
+            .unwrap_or_default()
     }
 
-    /// The hosts of `settings` outside the address's domain, `trusted` and the registrable
-    /// domains of the mail exchangers (only looked up if needed).
-    async fn foreign_hosts(&mut self, settings: &FoundSettings, trusted: &[String]) -> Vec<String> {
+    /// The hosts of `settings` outside the address's domain and `trusted`. Nothing found
+    /// through DNS (MX) is trusted: without DNSSEC it can be forged along with SRV records.
+    fn foreign_hosts(&self, settings: &FoundSettings, trusted: &[String]) -> Vec<String> {
         let dav_host = settings
             .dav
             .as_ref()
@@ -381,17 +383,7 @@ impl Search<'_> {
             .collect();
         let mut domains = vec![self.address.domain.clone()];
         domains.extend_from_slice(trusted);
-        let outside = trust::foreign_hosts(hosts.iter().map(String::as_str), &domains);
-        if outside.is_empty() {
-            return outside;
-        }
-        let exchangers = self.mail_exchangers().await.to_vec();
-        domains.extend(
-            exchangers
-                .iter()
-                .filter_map(|host| trust::registrable(&host_name(host)?)),
-        );
-        trust::foreign_hosts(outside.iter().map(String::as_str), &domains)
+        trust::foreign_hosts(hosts.iter().map(String::as_str), &domains)
     }
 }
 
