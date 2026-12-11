@@ -862,6 +862,63 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent-ri
 .message-list .list-empty { position: absolute; inset: 0; height: auto; }
 .form .row-fields.server { grid-template-columns: 1fr 118px 76px; }
 .dialog:has(.account-form) { width: min(560px, 94vw); }
+
+/* Add account: the address step and what the search found */
+.email-step { display: flex; flex-direction: column; gap: var(--space-3); }
+.email-step input[type="email"] { height: 40px; font-size: var(--text-md); }
+.email-step .dialog-actions { align-items: center; }
+.email-step .dialog-actions button.primary { display: inline-flex; align-items: center; gap: 6px; }
+.email-step .dialog-actions button.primary svg { width: 15px; height: 15px; }
+.dialog-actions .manual-entry { margin-right: auto; min-width: 0; font-size: var(--text-sm); }
+.lookup-note { line-height: 1.45; }
+.search-steps {
+  list-style: none; margin: 0; padding: var(--space-3); display: flex; flex-direction: column; gap: 6px;
+  border-radius: var(--radius-md); background: var(--surface-sunken); font-size: var(--text-sm); color: var(--text-tertiary);
+}
+.search-steps li { display: flex; align-items: center; gap: var(--space-2); }
+.search-steps li.current { color: var(--text); font-weight: var(--weight-medium); }
+.search-steps .step-icon { display: inline-flex; width: 16px; height: 16px; flex: none; }
+.search-steps .step-icon svg { width: 16px; height: 16px; }
+.search-steps li.current .step-icon { color: var(--accent-text); }
+.search-steps li.database.current::after {
+  content: "sends the domain to Mozilla"; margin-left: auto; padding: 1px 6px; border-radius: var(--radius-pill);
+  background: var(--accent-soft); color: var(--accent-text); font-size: var(--text-xs); font-weight: var(--weight-medium);
+}
+.dialog-header .change-address {
+  margin-left: auto; align-self: flex-start; display: inline-flex; align-items: center; gap: 4px;
+  height: 28px; padding: 0 var(--space-2); font-size: var(--text-sm); color: var(--text-secondary);
+}
+.dialog-header .change-address svg { width: 14px; height: 14px; }
+.found-summary { display: flex; flex-direction: column; gap: var(--space-2); }
+.found-chip {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; margin: 0; height: 26px; padding: 0 10px;
+  border-radius: var(--radius-pill); background: var(--success-soft); color: var(--success);
+  border: 1px solid color-mix(in srgb, var(--success), transparent 70%); font-size: var(--text-sm); font-weight: var(--weight-medium);
+}
+.found-chip svg { width: 14px; height: 14px; }
+.found-chip.guessed { background: var(--warning-soft); color: var(--warning); border-color: color-mix(in srgb, var(--warning), transparent 65%); }
+.found-banner {
+  display: flex; gap: var(--space-3); align-items: flex-start; padding: var(--space-3);
+  border-radius: var(--radius-md); background: var(--info-soft); font-size: var(--text-sm);
+  border: 1px solid color-mix(in srgb, var(--accent), transparent 78%);
+}
+.found-banner > svg { width: 18px; height: 18px; flex: none; margin-top: 1px; color: var(--accent-text); }
+.found-banner strong { display: block; font-weight: var(--weight-semibold); color: var(--text); overflow-wrap: anywhere; }
+.found-banner p { margin: 2px 0 0; color: var(--text-secondary); line-height: 1.45; }
+.found-banner .check-row { margin-top: var(--space-2); color: var(--text); font-weight: var(--weight-medium); }
+.found-banner.foreign, .found-banner.blocked {
+  background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger), transparent 65%);
+}
+.found-banner.foreign > svg, .found-banner.blocked > svg { color: var(--danger); }
+.attempts { font-size: var(--text-sm); color: var(--text-tertiary); }
+.attempts > summary { cursor: pointer; width: fit-content; border-radius: var(--radius-sm); }
+.attempts > summary:hover { color: var(--text-secondary); }
+.attempts ul { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.attempts li { display: flex; align-items: center; gap: var(--space-2); }
+.attempts li svg { width: 14px; height: 14px; flex: none; }
+.attempts li.found svg { color: var(--success); }
+.attempts li.failed svg { color: var(--danger); }
+.attempts .attempt-outcome { margin-left: auto; text-align: right; color: var(--text-tertiary); overflow-wrap: anywhere; }
 .form .form-section + .form-section { margin-top: var(--space-1); }
 
 /* ---------------------------------------------------------------- OpenPGP: reader */
@@ -1566,3 +1623,4 @@ button.danger-button:hover:not(:disabled) { background: color-mix(in srgb, var(-
 }
 .insecure-notice svg { flex-shrink: 0; margin-top: 1px; }
 .account-header .account-tag.insecure { border-color: var(--danger); color: var(--danger); font-weight: 700; }
+.form .found-banner label.check-row { flex-direction: row; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }

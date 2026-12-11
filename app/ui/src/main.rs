@@ -21,6 +21,7 @@ mod dav_api;
 mod dav_dialog;
 mod demo;
 mod dialog;
+mod discovery;
 mod drafts;
 mod errors;
 mod event_editor;
@@ -57,7 +58,7 @@ use crate::password_dialog::PasswordDialog;
 use crate::reader::Reader;
 use crate::sidebar::Sidebar;
 use crate::state::{NoticeKind, Ui};
-use hermod_protocol::{EngineEvent, event};
+use hermod_protocol::{DiscoveryProgress, EngineEvent, event};
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
@@ -83,6 +84,10 @@ fn connect(ui: Ui) {
             .await?;
             tauri::listen(event::RESYNC, move |(): ()| {
                 leptos::task::spawn_local(ui.resync());
+            })
+            .await?;
+            tauri::listen(event::DISCOVERY, move |progress: DiscoveryProgress| {
+                ui.discovery_progress().set(Some(progress));
             })
             .await?;
             compose::listen(ui).await

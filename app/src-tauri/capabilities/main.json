@@ -13,6 +13,8 @@
     "allow-add-account",
     "allow-list-dav-accounts",
     "allow-add-dav-account",
+    "allow-discover-settings",
+    "allow-cancel-discovery",
     "allow-list-calendars",
     "allow-agenda",
     "allow-get-invitation",

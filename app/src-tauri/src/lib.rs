@@ -12,7 +12,10 @@ mod demo;
 #[cfg(feature = "demo")]
 mod demo_dav;
 #[cfg(feature = "demo")]
+mod demo_discovery;
+#[cfg(feature = "demo")]
 mod demo_pgp;
+mod discovery;
 mod events;
 mod links;
 mod mail;
@@ -55,6 +58,8 @@ pub fn run() {
             commands::remove_account,
             commands::list_dav_accounts,
             commands::add_dav_account,
+            discovery::discover_settings,
+            discovery::cancel_discovery,
             commands::update_dav_account,
             commands::list_calendars,
             commands::agenda,
@@ -362,6 +367,7 @@ mod tests {
         handler.extend(names(source, "compose::", ','));
         handler.extend(names(source, "remote_images::", ','));
         handler.extend(names(source, "dav_edit::", ','));
+        handler.extend(names(source, "discovery::", ','));
         let manifest = names(include_str!("../build.rs"), "\"", '"');
         assert!(handler.len() > 10);
         assert_eq!(handler, manifest);

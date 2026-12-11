@@ -1,12 +1,15 @@
-//! The add-account dialog: the IMAP or POP3 server (with what happens to mail on a POP3
-//! server), user name and password, and optionally the sender address and SMTP server for
-//! sending. Or, switched to contacts and calendars, a DAV account (see `dav_dialog`).
+//! The add-account dialog: first the address, whose server settings Hermod looks up (see
+//! `discovery`), or straight to typing them in; then the form: the IMAP or POP3 server (with
+//! what happens to mail on a POP3 server), user name and password, and optionally the sender
+//! address and SMTP server for sending. Or, switched to contacts and calendars, a DAV account
+//! (see `dav_dialog`), filled in with a server the search found.
 
 use crate::api;
 use crate::dav_dialog::DavAccountForm;
 use crate::dialog::Modal;
+use crate::discovery::{EmailStep, FoundSummary, Prefill, may_save};
 use crate::state::{NoticeKind, Ui};
-use hermod_protocol::{NewAccount, PopOptions};
+use hermod_protocol::{Discovery, FoundDav, NewAccount, PopOptions};
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
@@ -34,9 +37,9 @@ struct PopChoices {
 }
 
 impl PopChoices {
-    fn new() -> Self {
+    fn new(pop3: bool) -> Self {
         Self {
-            pop3: RwSignal::new(false),
+            pop3: RwSignal::new(pop3),
             leave_on_server: RwSignal::new(true),
             delete_after: RwSignal::new(false),
             days: RwSignal::new(DEFAULT_DELETE_AFTER_DAYS.to_owned()),
@@ -83,19 +86,74 @@ fn parse_port(text: &str) -> Result<u16, String> {
         .map_err(|_| "A port must be a number up to 65535.".to_owned())
 }
 
+/// Where the mail side of the dialog is: the address step, or the form (with what the search
+/// found, if it ran).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Stage {
+    Address,
+    Form(Option<Box<Discovery>>),
+}
+
 #[component]
 pub(crate) fn AddAccountDialog() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let contacts = RwSignal::new(false);
+    let stage = RwSignal::new(Stage::Address);
+    let address = RwSignal::new(String::new());
+    // A contacts and calendars server the search found, for the DAV form.
+    let found_dav = RwSignal::new(None::<FoundDav>);
+    Effect::new(move |_| {
+        if ui.adding_account().get() {
+            stage.set(Stage::Address);
+            found_dav.set(None);
+        }
+    });
+    let mail = move || match stage.get() {
+        Stage::Address => view! {
+            <AddressStep contacts address stage found_dav />
+        }
+        .into_any(),
+        Stage::Form(discovery) => view! {
+            <AccountForm contacts discovery=discovery.map(|found| *found) stage found_dav address />
+        }
+        .into_any(),
+    };
     view! {
         <Modal open=ui.adding_account() on_close=move || ui.adding_account().set(false)>
-            <Show
-                when=move || contacts.get()
-                fallback=move || view! { <AccountForm contacts/> }
-            >
-                <DavAccountForm contacts/>
+            <Show when=move || contacts.get() fallback=mail>
+                <DavAccountForm contacts prefill=found_dav.get_untracked() />
             </Show>
         </Modal>
+    }
+}
+
+/// The first step: the address and the search for its settings.
+#[component]
+fn AddressStep(
+    contacts: RwSignal<bool>,
+    address: RwSignal<String>,
+    stage: RwSignal<Stage>,
+    found_dav: RwSignal<Option<FoundDav>>,
+) -> impl IntoView {
+    let done = move |discovery: Option<Discovery>| {
+        let dav = discovery
+            .as_ref()
+            .and_then(|discovery| discovery.settings.as_ref()?.dav.clone());
+        found_dav.set(dav);
+        stage.set(Stage::Form(discovery.map(Box::new)));
+    };
+    view! {
+        <div class="dialog-body form account-form">
+            <div class="dialog-header">
+                <div class="dialog-icon"><Icon icon=icondata::LuUserPlus /></div>
+                <div>
+                    <h3>"Add account"</h3>
+                    <p>"Enter your address; Hermod finds your mail server's settings."</p>
+                </div>
+            </div>
+            <AccountKindPicker contacts />
+            <EmailStep address done />
+        </div>
     }
 }
 
@@ -126,48 +184,37 @@ pub(crate) fn AccountKindPicker(contacts: RwSignal<bool>) -> impl IntoView {
 }
 
 #[component]
-fn AccountForm(contacts: RwSignal<bool>) -> impl IntoView {
+fn AccountForm(
+    contacts: RwSignal<bool>,
+    discovery: Option<Discovery>,
+    stage: RwSignal<Stage>,
+    found_dav: RwSignal<Option<FoundDav>>,
+    address: RwSignal<String>,
+) -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let id = RwSignal::new(String::new());
-    let host = RwSignal::new(String::new());
-    let starttls = RwSignal::new(false);
-    let pop = PopChoices::new();
-    let port = RwSignal::new(default_port(false, false).to_string());
-    let username = RwSignal::new(String::new());
+    let prefill = discovery
+        .as_ref()
+        .map_or_else(|| Prefill::manual(&address.get_untracked()), Prefill::found);
+    let fields = Fields::new(&prefill);
+    let pop = PopChoices::new(prefill.pop3);
     let password = RwSignal::new(String::new());
-    let email = RwSignal::new(String::new());
-    let display_name = RwSignal::new(String::new());
-    let smtp_host = RwSignal::new(String::new());
-    let smtp_starttls = RwSignal::new(true);
-    let smtp_port = RwSignal::new(default_smtp_port(true).to_string());
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
+    let trusted = RwSignal::new(false);
+    let settings = discovery.as_ref().and_then(|found| found.settings.clone());
+    let allowed = move || {
+        settings
+            .as_ref()
+            .is_none_or(|found| may_save(Some(found), trusted.get()))
+    };
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let checked = parse_port(&port.get_untracked()).and_then(|incoming| {
-            let smtp = parse_port(&smtp_port.get_untracked())?;
-            Ok((incoming, smtp, pop.options()?))
-        });
-        let (port, smtp_port, pop3) = match checked {
-            Ok(checked) => checked,
+        let account = match fields.account(pop, password.get_untracked()) {
+            Ok(account) => account,
             Err(message) => {
                 error.set(Some(message));
                 return;
             }
-        };
-        let account = NewAccount {
-            id: id.get_untracked(),
-            host: host.get_untracked(),
-            port,
-            starttls: starttls.get_untracked(),
-            pop3,
-            username: username.get_untracked(),
-            password: password.get_untracked(),
-            email: email.get_untracked(),
-            display_name: display_name.get_untracked(),
-            smtp_host: smtp_host.get_untracked(),
-            smtp_port,
-            smtp_starttls: smtp_starttls.get_untracked(),
         };
         busy.set(true);
         leptos::task::spawn_local(async move {
@@ -183,27 +230,20 @@ fn AccountForm(contacts: RwSignal<bool>) -> impl IntoView {
                             ),
                         );
                     }
+                    let id = added.account.id.clone();
                     ui.accounts.update(|accounts| accounts.push(added.account));
-                    ui.adding_account().set(false);
+                    if found_dav.get_untracked().is_some() {
+                        // The search also found contacts and calendars: offer them next.
+                        ui.notify(NoticeKind::Success, format!("Added {id}."));
+                        contacts.set(true);
+                    } else {
+                        ui.adding_account().set(false);
+                    }
                 }
                 Err(message) => error.set(Some(message)),
             }
             busy.set(false);
         });
-    };
-    let on_security = move |event| {
-        let uses_starttls = event_target_value(&event) == "starttls";
-        starttls.set(uses_starttls);
-        port.set(default_port(pop.pop3.get_untracked(), uses_starttls).to_string());
-    };
-    let choose_protocol = move |pop3: bool| {
-        pop.pop3.set(pop3);
-        port.set(default_port(pop3, starttls.get_untracked()).to_string());
-    };
-    let on_smtp_security = move |event| {
-        let uses_starttls = event_target_value(&event) == "starttls";
-        smtp_starttls.set(uses_starttls);
-        smtp_port.set(default_smtp_port(uses_starttls).to_string());
     };
     view! {
         <form class="dialog-body form account-form" on:submit=submit>
@@ -211,62 +251,18 @@ fn AccountForm(contacts: RwSignal<bool>) -> impl IntoView {
                 <div class="dialog-icon"><Icon icon=icondata::LuUserPlus /></div>
                 <div>
                     <h3>"Add account"</h3>
-                    <p>"Hermod connects to your mail server directly."</p>
+                    <p>"Check the settings, then add the account; Hermod connects to your mail server directly."</p>
                 </div>
+                <button type="button" class="change-address" on:click=move |_| stage.set(Stage::Address)>
+                    <Icon icon=icondata::LuArrowLeft />
+                    "Change address"
+                </button>
             </div>
             <AccountKindPicker contacts />
-            <label>"Account name" <input required autofocus placeholder="Work" bind:value=id /></label>
-            <fieldset class="form-section">
-                <legend>"Incoming mail"</legend>
-                <ProtocolPicker pop3=pop.pop3 choose=choose_protocol />
-                <div class="row-fields server">
-                    <label>
-                        "Server"
-                        <input
-                            required
-                            placeholder=move || if pop.pop3.get() { "pop.example.org" } else { "imap.example.org" }
-                            bind:value=host
-                        />
-                    </label>
-                    <label>
-                        "Security"
-                        <select on:change=on_security>
-                            <option value="tls" selected>"TLS"</option>
-                            <option value="starttls">"STARTTLS"</option>
-                        </select>
-                    </label>
-                    <label>"Port" <input required inputmode="numeric" bind:value=port /></label>
-                </div>
-                <div class="row-fields equal">
-                    <label>"User name" <input required autocomplete="username" bind:value=username /></label>
-                    <label>
-                        "Password"
-                        <input required type="password" autocomplete="current-password" bind:value=password />
-                    </label>
-                </div>
-                <Show when=move || pop.pop3.get()>
-                    <PopOptionsFields pop />
-                </Show>
-            </fieldset>
-            <fieldset class="form-section">
-                <legend>"Sending (optional)"</legend>
-                <div class="row-fields equal">
-                    <label>"Your name" <input placeholder="Ada Lovelace" bind:value=display_name /></label>
-                    <label>"Email address" <input type="email" placeholder="me@example.org" bind:value=email /></label>
-                </div>
-                <div class="row-fields server">
-                    <label>"SMTP server" <input placeholder="smtp.example.org" bind:value=smtp_host /></label>
-                    <label>
-                        "Security"
-                        <select on:change=on_smtp_security>
-                            <option value="starttls" selected>"STARTTLS"</option>
-                            <option value="tls">"TLS"</option>
-                        </select>
-                    </label>
-                    <label>"Port" <input inputmode="numeric" bind:value=smtp_port /></label>
-                </div>
-                <p class="hint">"SMTP logs in with the user name and password above."</p>
-            </fieldset>
+            {discovery.map(|discovery| view! { <FoundSummary discovery trusted /> })}
+            <label>"Account name" <input required autofocus placeholder="Work" bind:value=fields.id /></label>
+            <IncomingFields fields pop password />
+            <SendingFields fields />
             {move || {
                 error
                     .get()
@@ -281,11 +277,148 @@ fn AccountForm(contacts: RwSignal<bool>) -> impl IntoView {
             }}
             <div class="dialog-actions">
                 <button type="button" on:click=move |_| ui.adding_account().set(false)>"Cancel"</button>
-                <button type="submit" class="primary" disabled=busy>
+                <button type="submit" class="primary" disabled=move || busy.get() || !allowed()>
                     {move || if busy.get() { "Adding…" } else { "Add account" }}
                 </button>
             </div>
         </form>
+    }
+}
+
+/// The form's fields (but the password and the POP3 choices).
+#[derive(Clone, Copy)]
+struct Fields {
+    id: RwSignal<String>,
+    host: RwSignal<String>,
+    starttls: RwSignal<bool>,
+    port: RwSignal<String>,
+    username: RwSignal<String>,
+    email: RwSignal<String>,
+    display_name: RwSignal<String>,
+    smtp_host: RwSignal<String>,
+    smtp_starttls: RwSignal<bool>,
+    smtp_port: RwSignal<String>,
+}
+
+impl Fields {
+    fn new(prefill: &Prefill) -> Self {
+        Self {
+            id: RwSignal::new(prefill.id.clone()),
+            host: RwSignal::new(prefill.host.clone()),
+            starttls: RwSignal::new(prefill.starttls),
+            port: RwSignal::new(prefill.port.to_string()),
+            username: RwSignal::new(prefill.username.clone()),
+            email: RwSignal::new(prefill.email.clone()),
+            display_name: RwSignal::new(String::new()),
+            smtp_host: RwSignal::new(prefill.smtp_host.clone()),
+            smtp_starttls: RwSignal::new(prefill.smtp_starttls),
+            smtp_port: RwSignal::new(prefill.smtp_port.to_string()),
+        }
+    }
+
+    /// The account to add, if the ports and POP3 options are valid.
+    fn account(self, pop: PopChoices, password: String) -> Result<NewAccount, String> {
+        let port = parse_port(&self.port.get_untracked())?;
+        let smtp_port = parse_port(&self.smtp_port.get_untracked())?;
+        Ok(NewAccount {
+            id: self.id.get_untracked(),
+            host: self.host.get_untracked(),
+            port,
+            starttls: self.starttls.get_untracked(),
+            pop3: pop.options()?,
+            username: self.username.get_untracked(),
+            password,
+            email: self.email.get_untracked(),
+            display_name: self.display_name.get_untracked(),
+            smtp_host: self.smtp_host.get_untracked(),
+            smtp_port,
+            smtp_starttls: self.smtp_starttls.get_untracked(),
+        })
+    }
+}
+
+#[component]
+fn IncomingFields(fields: Fields, pop: PopChoices, password: RwSignal<String>) -> impl IntoView {
+    let on_security = move |event| {
+        let uses_starttls = event_target_value(&event) == "starttls";
+        fields.starttls.set(uses_starttls);
+        fields
+            .port
+            .set(default_port(pop.pop3.get_untracked(), uses_starttls).to_string());
+    };
+    let choose_protocol = move |pop3: bool| {
+        pop.pop3.set(pop3);
+        fields
+            .port
+            .set(default_port(pop3, fields.starttls.get_untracked()).to_string());
+    };
+    let starttls = fields.starttls;
+    view! {
+        <fieldset class="form-section">
+            <legend>"Incoming mail"</legend>
+            <ProtocolPicker pop3=pop.pop3 choose=choose_protocol />
+            <div class="row-fields server">
+                <label>
+                    "Server"
+                    <input
+                        required
+                        placeholder=move || if pop.pop3.get() { "pop.example.org" } else { "imap.example.org" }
+                        bind:value=fields.host
+                    />
+                </label>
+                <label>
+                    "Security"
+                    <select on:change=on_security>
+                        <option value="tls" selected=move || !starttls.get()>"TLS"</option>
+                        <option value="starttls" selected=move || starttls.get()>"STARTTLS"</option>
+                    </select>
+                </label>
+                <label>"Port" <input required inputmode="numeric" bind:value=fields.port /></label>
+            </div>
+            <div class="row-fields equal">
+                <label>"User name" <input required autocomplete="username" bind:value=fields.username /></label>
+                <label>
+                    "Password"
+                    <input required type="password" autocomplete="current-password" bind:value=password />
+                </label>
+            </div>
+            <Show when=move || pop.pop3.get()>
+                <PopOptionsFields pop />
+            </Show>
+        </fieldset>
+    }
+}
+
+#[component]
+fn SendingFields(fields: Fields) -> impl IntoView {
+    let on_smtp_security = move |event| {
+        let uses_starttls = event_target_value(&event) == "starttls";
+        fields.smtp_starttls.set(uses_starttls);
+        fields
+            .smtp_port
+            .set(default_smtp_port(uses_starttls).to_string());
+    };
+    let starttls = fields.smtp_starttls;
+    view! {
+        <fieldset class="form-section">
+            <legend>"Sending (optional)"</legend>
+            <div class="row-fields equal">
+                <label>"Your name" <input placeholder="Ada Lovelace" bind:value=fields.display_name /></label>
+                <label>"Email address" <input type="email" placeholder="me@example.org" bind:value=fields.email /></label>
+            </div>
+            <div class="row-fields server">
+                <label>"SMTP server" <input placeholder="smtp.example.org" bind:value=fields.smtp_host /></label>
+                <label>
+                    "Security"
+                    <select on:change=on_smtp_security>
+                        <option value="starttls" selected=move || starttls.get()>"STARTTLS"</option>
+                        <option value="tls" selected=move || !starttls.get()>"TLS"</option>
+                    </select>
+                </label>
+                <label>"Port" <input inputmode="numeric" bind:value=fields.smtp_port /></label>
+            </div>
+            <p class="hint">"SMTP logs in with the user name and password above."</p>
+        </fieldset>
     }
 }
 

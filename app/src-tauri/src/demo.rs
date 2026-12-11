@@ -6,7 +6,9 @@
 //!
 //! Environment (only read in demo mode):
 //! - `HERMOD_DEMO_VIEW`: what the UI shows first: `inbox` (default), `reader`, `html`,
-//!   `compose`, `add-account`, `add-pop3` (the form set to POP3), `pop3` (the POP3 account's
+//!   `compose`, `add-account`, `add-pop3` (the form set to POP3), `discover`,
+//!   `discover-warning` and `discover-oauth` (the account search with made-up results, see
+//!   `demo_discovery`), `pop3` (the POP3 account's
 //!   local Inbox), `welcome` (no accounts), `outbox` (a message the SMTP
 //!   server refused), the `OpenPGP` states `signed`, `unverified`, `tampered`, `encrypted`,
 //!   `locked` (decrypted on request; the passphrase is `hermod-demo`), or the encrypted draft

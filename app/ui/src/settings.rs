@@ -338,7 +338,29 @@ fn AccountsSection() -> impl IntoView {
         <button type="button" class="settings-add" on:click=move |_| ui.adding_account().set(true)>
             <Icon icon=icondata::LuUserPlus />"Add account"
         </button>
+        <AccountLookup />
         <AccountTaskDialog task dav />
+    }
+}
+
+/// How adding an account finds server settings.
+#[component]
+fn AccountLookup() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let settings = expect_context::<Settings>();
+    let general = settings.general;
+    view! {
+        <h3 class="settings-subheading">"Adding accounts"</h3>
+        <div class="settings-group">
+            <SettingRow
+                label="Look up settings in Thunderbird's provider database"
+                hint="When your domain publishes no settings, Hermod asks Mozilla's database for them. Mozilla learns the domain, never your address."
+            >
+                <input type="checkbox" class="switch" aria-label="Look up settings in Thunderbird's provider database"
+                    prop:checked=move || general.with(|g| g.provider_database)
+                    on:change=move |event| { let on = event_target_checked(&event); save_general(ui, settings, |g| g.provider_database = on); } />
+            </SettingRow>
+        </div>
     }
 }
 

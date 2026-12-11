@@ -1,5 +1,6 @@
 //! The engine and what the commands share, opened once at startup.
 
+use crate::discovery::Discoveries;
 use crate::events;
 use crate::passwords::SessionPasswords;
 use hermod_engine::{Config, Engine, EngineSettings, GpgBackend, GpgsmBackend, Paths};
@@ -23,6 +24,8 @@ struct Backends {
 pub(crate) struct AppState {
     pub engine: Engine<AppConnector>,
     pub passwords: Arc<SessionPasswords>,
+    /// The add-account dialog's search for server settings.
+    pub discoveries: Discoveries,
 }
 
 impl AppState {
@@ -106,7 +109,11 @@ impl AppState {
         if let Ok(authenticator) = hermod_engine::MailAuthenticator::system() {
             engine = engine.with_authentication(authenticator);
         }
-        Ok(Self { engine, passwords })
+        Ok(Self {
+            engine,
+            passwords,
+            discoveries: Discoveries::default(),
+        })
     }
 }
 

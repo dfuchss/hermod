@@ -5,18 +5,20 @@
 use crate::account_dialog::AccountKindPicker;
 use crate::api;
 use crate::state::{NoticeKind, Ui};
-use hermod_protocol::{AddedDavAccount, NewDavAccount};
+use hermod_protocol::{AddedDavAccount, FoundDav, NewDavAccount};
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
+/// `prefill`: a server the address search found (its URL and user name).
 #[component]
-pub(crate) fn DavAccountForm(contacts: RwSignal<bool>) -> impl IntoView {
+pub(crate) fn DavAccountForm(contacts: RwSignal<bool>, prefill: Option<FoundDav>) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let id = RwSignal::new("Cloud".to_owned());
     let sync_contacts = RwSignal::new(true);
     let sync_calendars = RwSignal::new(true);
-    let url = RwSignal::new(String::new());
-    let username = RwSignal::new(String::new());
+    let found = prefill.is_some();
+    let (url, username) = prefill.map_or_else(Default::default, |dav| (dav.url, dav.username));
+    let (url, username) = (RwSignal::new(url), RwSignal::new(username));
     let password = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
@@ -52,6 +54,7 @@ pub(crate) fn DavAccountForm(contacts: RwSignal<bool>) -> impl IntoView {
                 </div>
             </div>
             <AccountKindPicker contacts />
+            {found.then(|| view! { <FoundNote /> })}
             <label>"Account name" <input required bind:value=id /></label>
             <ServerFields url username password />
             <SyncChoices sync_contacts sync_calendars />
@@ -67,6 +70,17 @@ pub(crate) fn DavAccountForm(contacts: RwSignal<bool>) -> impl IntoView {
                 </button>
             </div>
         </form>
+    }
+}
+
+/// The server came from the search for the mail settings.
+#[component]
+fn FoundNote() -> impl IntoView {
+    view! {
+        <p class="found-chip">
+            <Icon icon=icondata::LuSparkles />
+            "Found with your mail settings — please check"
+        </p>
     }
 }
 

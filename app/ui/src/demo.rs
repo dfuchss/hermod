@@ -20,8 +20,9 @@ pub(crate) async fn open_view(ui: Ui) {
     };
     match view.as_str() {
         "compose" => compose_reply(ui).await,
-        "add-account" => ui.adding_account().set(true),
-        "add-pop3" => add_pop3(ui).await,
+        "add-account" | "add-pop3" | "discover" | "discover-warning" | "discover-oauth" => {
+            open_add_account(ui, &view).await;
+        }
         "pop3" => open_pop3_inbox(ui).await,
         "signed" | "unverified" | "tampered" | "encrypted" | "locked" => {
             open_subject(ui, security_example(&view)).await;
@@ -156,11 +157,46 @@ async fn open_subject(ui: Ui, subject: &str) {
     }
 }
 
-/// The add-account dialog set to POP3.
+/// The add-account dialog: its address step (`add-account`), the form typed in by hand set
+/// to POP3 (`add-pop3`), or a search for settings.
+async fn open_add_account(ui: Ui, view: &str) {
+    match view {
+        "add-account" => ui.adding_account().set(true),
+        "add-pop3" => add_pop3(ui).await,
+        _ => discover(ui, view).await,
+    }
+}
+
+/// The add-account dialog's form, typed in by hand, set to POP3.
 async fn add_pop3(ui: Ui) {
     ui.adding_account().set(true);
     TimeoutFuture::new(300).await;
+    click(".manual-entry");
+    TimeoutFuture::new(300).await;
     click("button[data-protocol=\"pop3\"]");
+}
+
+/// The add-account dialog searching settings for a demo address (see the backend's
+/// `demo_discovery`): found ones, ones on a foreign server, or an `OAuth2`-only provider.
+async fn discover(ui: Ui, view: &str) {
+    let address = match view {
+        "discover-warning" => "robin@hosted.example",
+        "discover-oauth" => "robin@oauth.example",
+        _ => "robin@fjordmail.example",
+    };
+    ui.adding_account().set(true);
+    TimeoutFuture::new(300).await;
+    let input = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.query_selector(".email-step input").ok().flatten())
+        .and_then(|element| element.dyn_into::<web_sys::HtmlInputElement>().ok());
+    if let Some(input) = input {
+        input.set_value(address);
+        if let Ok(event) = web_sys::Event::new("input") {
+            let _ = input.dispatch_event(&event);
+        }
+    }
+    click(".email-step button[type=\"submit\"]");
 }
 
 /// The first Personal message in its HTML view.
