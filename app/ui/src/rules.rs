@@ -69,12 +69,15 @@ impl Rules {
         Ok(())
     }
 
-    /// Saves a change of the list, reporting a failure (the list stays as it was).
+    /// Saves a change of the list, reporting a failure (the list stays as it was, and the
+    /// rows show it so again: a switch the click flipped flips back).
     fn change(self, ui: Ui, change: impl FnOnce(&mut Vec<MailRule>)) {
         let mut list = self.list.get_untracked();
         change(&mut list);
         leptos::task::spawn_local(async move {
-            ui.report(self.save(list).await);
+            if ui.report(self.save(list).await).is_none() {
+                self.list.update(|_| ());
+            }
         });
     }
 
