@@ -432,7 +432,9 @@ impl CryptoBackend for GpgsmBackend {
 
     /// Encrypts to the recipients and the sender's certificate (DER `EnvelopedData`). Hidden
     /// recipients and signing in the same step are refused: CMS names every recipient, and
-    /// S/MIME signs the MIME entity before encrypting it.
+    /// S/MIME signs the MIME entity before encrypting it. Not `AuthEnvelopedData`: gpgsm's
+    /// AES-GCM output is not RFC 5084 (see `gpgsm_gcm_encryption_is_not_usable_yet` in the
+    /// tests), so readers show this mail as text only.
     async fn encrypt(&self, data: &[u8], request: &EncryptRequest) -> Result<Vec<u8>, GpgError> {
         if !request.hidden_recipients.is_empty() {
             return Err(GpgError::CannotHideRecipients);

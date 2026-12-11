@@ -504,3 +504,57 @@ fn base64_decode(text: &str) -> Vec<u8> {
         .decode(compact)
         .expect("base64")
 }
+
+/// The DER of the algorithm identifier of AES-256-GCM (2.16.840.1.101.3.4.1.46).
+const AES_256_GCM: &[u8] = &[
+    0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2e,
+];
+
+/// Why Hermod sends S/MIME as `EnvelopedData` (shown as text only, EFAIL) and not as
+/// `AuthEnvelopedData`: gpgsm's GCM encryption (2.5.20 and later) is not RFC 5084. Its
+/// parameters are a bare 16-byte nonce instead of the `GCMParameters` sequence (OpenSSL cannot
+/// read them) and it pads the content as for CBC, so even gpgsm's own decryption returns the
+/// padding as part of the message. When this test fails, gpgsm got fixed: encrypt with
+/// `--cipher-algo AES256-GCM` from then on.
+#[tokio::test]
+async fn gpgsm_gcm_encryption_is_not_usable_yet() {
+    let Some(home) = Home::new().await else {
+        return;
+    };
+    let owner = home.import_owner().await;
+    let output = Command::new(&home.gpgsm)
+        .arg("--homedir")
+        .arg(home.path())
+        .args(["--batch", "--no-tty", "--pinentry-mode", "error"])
+        .args(["--cipher-algo", "AES256-GCM", "--recipient", owner.as_str()])
+        .args(["--encrypt", "--output", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write as _;
+            child.stdin.take().expect("stdin").write_all(MESSAGE)?;
+            child.wait_with_output()
+        })
+        .expect("gpgsm encrypts");
+    assert!(output.status.success());
+    let ciphertext = output.stdout;
+    let parameters = ciphertext
+        .windows(AES_256_GCM.len())
+        .position(|window| window == AES_256_GCM)
+        .and_then(|at| ciphertext.get(at + AES_256_GCM.len()).copied())
+        .expect("AES-256-GCM");
+    let decrypted = home
+        .backend()
+        .decrypt(&ciphertext, PassphrasePrompt::Allow)
+        .await
+        .expect("decrypt");
+    assert!(decrypted.integrity_protected);
+    let padded = decrypted.plaintext.starts_with(MESSAGE) && decrypted.plaintext != MESSAGE;
+    let bare_nonce = parameters == 0x04;
+    assert!(
+        padded || bare_nonce,
+        "gpgsm now writes RFC 5084 AES-GCM: let GpgsmBackend::encrypt use it"
+    );
+}
