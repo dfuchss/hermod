@@ -79,6 +79,13 @@ pub(crate) fn edit_series(text: &str, draft: &EventDraft, now: i64) -> Result<St
     let index = master_index(&calendar).ok_or("the event has no series to change")?;
     let before = draft_of(&calendar, index, draft.calendar).ok_or("the event cannot be read")?;
     let draft = &follow_weekdays(&before, draft);
+    if moves_off_kept_rule(&calendar.components[index], &before, draft) {
+        return Err(
+            "Hermod cannot move a series with this repeat rule to another day; \
+            change the rule first"
+                .to_owned(),
+        );
+    }
     let index = apply(&mut calendar, index, &before, draft, Times::IfChanged)?;
     follow_series_start(&mut calendar, index, &before, draft, now)?;
     stamp(&mut calendar.components[index], now, true);
@@ -115,6 +122,31 @@ fn moved_days(before: &EventDraft, after: &EventDraft) -> i64 {
         (Some((old, _)), Some((new, _))) => (new.date() - old.date()).num_days(),
         _ => 0,
     }
+}
+
+/// The start moves to another day while a rule the editor cannot show stays as it is and
+/// names days (BYDAY such as 2TU, BYMONTHDAY, ...): the rule would no longer match DTSTART.
+fn moves_off_kept_rule(
+    master: &ICalendarComponent,
+    before: &EventDraft,
+    after: &EventDraft,
+) -> bool {
+    let names_days = |rule: &ICalendarRecurrenceRule| {
+        !(rule.byday.is_empty()
+            && rule.bymonthday.is_empty()
+            && rule.byyearday.is_empty()
+            && rule.byweekno.is_empty()
+            && rule.bymonth.is_empty())
+    };
+    after.repeat.is_none()
+        && after.custom_repeat
+        && moved_days(before, after) != 0
+        && master
+            .properties(&ICalendarProperty::Rrule)
+            .any(|entry| match entry.values.first() {
+                Some(ICalendarValue::RecurrenceRule(rule)) => names_days(rule),
+                _ => false,
+            })
 }
 
 /// After the series' start moved (or changed between all-day and timed, or to another zone):
@@ -1260,6 +1292,25 @@ mod tests {
                 utc_of("2026-06-06 22:30"),
             ]
         );
+    }
+
+    #[test]
+    fn a_rule_the_editor_cannot_show_refuses_to_move_to_another_day() {
+        let text = new_event(&draft("2026-06-09T18:00", "2026-06-09T19:00"), NOW)
+            .expect("new")
+            .replace(
+                "END:VEVENT",
+                "RRULE:FREQ=MONTHLY;COUNT=3;BYDAY=2TU\r\nEND:VEVENT",
+            );
+        let series = super::draft(&text, 1, None).expect("series");
+        assert!(series.custom_repeat && series.repeat.is_none());
+        let mut later = series.clone();
+        (later.start, later.end) = ("2026-06-09T19:00".to_owned(), "2026-06-09T20:00".to_owned());
+        let edited = edit_series(&text, &later, NOW + 60).expect("same day");
+        assert!(edited.contains("BYDAY=2TU"), "{edited}");
+        let mut moved = series;
+        (moved.start, moved.end) = ("2026-06-10T18:00".to_owned(), "2026-06-10T19:00".to_owned());
+        assert!(edit_series(&text, &moved, NOW + 60).is_err());
     }
 
     #[test]
