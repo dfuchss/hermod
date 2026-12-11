@@ -47,11 +47,19 @@ for package in hermod hermod-cli; do
 done
 
 # The UI tests' bridge (hermod feature `ui-bridge`, see app/src-tauri/src/ui_bridge.rs) runs
-# any command a test sends; only `scripts/ui-test.sh` may turn it on. It refuses release
-# builds itself; here: no default and no other package turns it on.
-step "ui-bridge stays out of the app"
+# any command a test sends; only `scripts/ui-test.sh` may turn it on. It refuses builds
+# without debug assertions itself, which a release profile with debug-assertions = true
+# would get past; here: no other package turns it on, and neither it nor the demo accounts
+# (feature `demo`) are among hermod's default features. Inverted on hermod, as the plain tree
+# omits repeated feature nodes.
+step "ui-bridge and demo stay out of the app"
 if git ls-files '*Cargo.toml' | grep -vx 'app/src-tauri/Cargo.toml' | xargs grep -n 'ui-bridge'; then
     echo "a package turns on hermod/ui-bridge" >&2
+    exit 1
+fi
+tree=$(cargo tree --offline --target all -e features -i hermod -p hermod)
+if grep -E 'hermod feature "(demo|ui-bridge)"' <<<"$tree"; then
+    echo "hermod's default features turn on demo or ui-bridge (see above)" >&2
     exit 1
 fi
 if sed -n '/^\[features\]/,/^\[/p' app/src-tauri/Cargo.toml | grep -E '^default *=.*ui-bridge'; then
