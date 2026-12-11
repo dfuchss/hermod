@@ -526,7 +526,10 @@ pub(crate) async fn update_account<C: Connector>(
     }
     let (keyring_error, backup) = keep_new_password(passwords, &account.id, new.password);
     if let Err(error) = engine.update_account(account.clone()).await {
-        restore_password(passwords, &account.id, backup);
+        // An error after the new settings took effect (the store, watching) leaves them on.
+        if engine.config().account(&account.id) == Some(&current) {
+            restore_password(passwords, &account.id, backup);
+        }
         return Err(error.to_string());
     }
     account_added(engine, &account, keyring_error)
@@ -561,7 +564,8 @@ pub(crate) fn keep_new_password(
     (keep_password(passwords, account, password), Some(backup))
 }
 
-/// Puts back the password an edit that failed had replaced, so the old server keeps the old one.
+/// Puts back the password a failed edit had replaced, so the old server keeps the old one;
+/// only while the engine still has the old settings.
 pub(crate) fn restore_password(
     passwords: &SessionPasswords,
     account: &AccountId,

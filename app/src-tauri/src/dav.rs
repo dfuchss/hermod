@@ -58,7 +58,10 @@ pub(crate) async fn update_dav_account<C: Connector>(
     }
     let (keyring_error, backup) = keep_new_password(passwords, &account.id, new.password);
     if let Err(error) = engine.update_dav_account(account.clone()).await {
-        restore_password(passwords, &account.id, backup);
+        // An error after the new settings took effect (the store, watching) leaves them on.
+        if engine.config().dav_account(&account.id) == Some(&current) {
+            restore_password(passwords, &account.id, backup);
+        }
         return Err(error.to_string());
     }
     dav_account_added(engine, &account, keyring_error).await
