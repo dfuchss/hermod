@@ -224,24 +224,34 @@ fn read_key_file(path: &Path) -> CommandResult<Vec<u8>> {
     std::fs::read(path).map_err(cannot_read)
 }
 
-/// Writes `data` to `path`, readable and writable by the user only (mode 0600), also when it
-/// replaces a file (the save dialog asked first).
+/// Writes `data` to `path`, readable and writable by the user only (mode 0600): into a new
+/// temporary file next to it (created 0600, so no one can open it in between), then renamed
+/// over `path`. A file there is replaced, never written into: no reader that opened it earlier
+/// sees the key, and a symbolic link is replaced rather than followed.
 fn write_private_file(path: &Path, data: &[u8]) -> CommandResult<()> {
     let cannot_write =
         |error: std::io::Error| format!("{} could not be written: {error}", path.display());
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path).map_err(cannot_write)?;
-    // A replaced file keeps its old mode: narrow it before anything is written.
+    let directory = match path.parent() {
+        Some(directory) if !directory.as_os_str().is_empty() => directory,
+        _ => Path::new("."),
+    };
+    let mut file = tempfile::Builder::new()
+        .prefix(".hermod-key-")
+        .tempfile_in(directory)
+        .map_err(cannot_write)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        file.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))
             .map_err(cannot_write)?;
     }
-    std::io::Write::write_all(&mut file, data).map_err(cannot_write)
+    std::io::Write::write_all(&mut file, data)
+        .and_then(|()| file.as_file().sync_all())
+        .map_err(cannot_write)?;
+    file.persist(path)
+        .map_err(|error| cannot_write(error.error))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -276,6 +286,36 @@ mod tests {
         write_private_file(&fresh, b"key").unwrap();
         let mode = std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backup_replaces_a_symbolic_link_instead_of_following_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let elsewhere = directory.path().join("elsewhere.txt");
+        std::fs::write(&elsewhere, "untouched").unwrap();
+        let path = directory.path().join("key.asc");
+        std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+        write_private_file(&path, b"key").unwrap();
+        assert_eq!(std::fs::read(&elsewhere).unwrap(), b"untouched");
+        assert!(!std::fs::symlink_metadata(&path).unwrap().is_symlink());
+        assert_eq!(std::fs::read(&path).unwrap(), b"key");
+        let names: Vec<_> = std::fs::read_dir(directory.path()).unwrap().collect();
+        assert_eq!(names.len(), 2, "no temporary file is left");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reader_of_the_replaced_file_does_not_see_the_key() {
+        use std::io::Read;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("key.asc");
+        std::fs::write(&path, "old").unwrap();
+        let mut early = std::fs::File::open(&path).unwrap();
+        write_private_file(&path, b"secret key").unwrap();
+        let mut seen = String::new();
+        early.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, "old");
     }
 
     #[test]
