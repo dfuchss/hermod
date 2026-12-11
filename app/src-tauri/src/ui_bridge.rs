@@ -39,6 +39,9 @@ const REFUSED: &[&str] = &[
     "open_attachment",
     "save_attachment",
     "save_all_attachments",
+    "import_own_key",
+    "export_own_key",
+    "import_smime_certificate",
 ];
 
 /// One request line.

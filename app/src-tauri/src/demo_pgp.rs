@@ -5,7 +5,9 @@
 //! Robin's (keys made in a home count as the owner's own and would all be trusted). The user's
 //! own `GnuPG` home is never used; both homes' agents are stopped when the app quits.
 
-use hermod_engine::GpgBackend;
+use crate::state::AppConnector;
+use hermod_engine::{AccountId, Engine, GpgBackend};
+use hermod_protocol::{NewOwnKey, OwnKey};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -92,6 +94,17 @@ impl Keyring {
     /// Generates a key with `passphrase`; returns its fingerprint (`KEY_CREATED` status).
     fn generate_protected(&self, name: &str, email: &str, passphrase: &str) -> Option<String> {
         let user_id = format!("{name} <{email}>");
+        self.generate_with(&user_id, ["default", "never"], passphrase)
+    }
+
+    /// Generates a key for `user_id` with the algorithm and expiry `[algorithm, expiry]` and
+    /// `passphrase` (on the command line: no pinentry); returns its fingerprint.
+    fn generate_with(
+        &self,
+        user_id: &str,
+        [algorithm, expiry]: [&str; 2],
+        passphrase: &str,
+    ) -> Option<String> {
         let arguments = [
             "--status-fd",
             "1",
@@ -100,10 +113,11 @@ impl Keyring {
             "--pinentry-mode",
             "loopback",
             "--quick-gen-key",
-            &user_id,
+            "--",
+            user_id,
+            algorithm,
             "default",
-            "default",
-            "never",
+            expiry,
         ];
         String::from_utf8(self.run(&arguments, b"")?)
             .ok()?
@@ -204,6 +218,41 @@ impl DemoGpg {
     pub(crate) fn backend(&self) -> Option<GpgBackend> {
         GpgBackend::discover(Some(&self.robin.gpg), Some(self.robin.home.clone())).ok()
     }
+}
+
+/// Makes a key for one of the demo account's addresses like the engine's `create_own_key`, but
+/// with the demo passphrase (`hermod-demo`) on the command line: the demo shows no pinentry.
+pub(crate) async fn create_own_key(
+    engine: &Engine<AppConnector>,
+    account: &AccountId,
+    request: NewOwnKey,
+) -> Result<OwnKey, String> {
+    let new_key = engine
+        .new_own_key(account, request)
+        .map_err(|error| error.to_string())?;
+    let user_id = new_key.user_id().map_err(|error| error.to_string())?;
+    let expiry = new_key
+        .expires_in_days
+        .map_or_else(|| "never".to_owned(), |days| format!("{days}d"));
+    let gpg = GpgBackend::discover(None, None)
+        .map_err(|error| error.to_string())?
+        .runner()
+        .program()
+        .to_path_buf();
+    let made = tauri::async_runtime::spawn_blocking(move || {
+        let keyring = Keyring {
+            gpg,
+            home: robin_home(),
+        };
+        keyring.generate_with(&user_id, ["future-default", &expiry], BOARD_PASSPHRASE)
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    let fingerprint = made.ok_or("gpg could not make the demo key")?;
+    engine
+        .own_key_of(account, &fingerprint)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Stops the demo homes' gpg-agents (and keyboxd, dirmngr) when the app quits, and removes

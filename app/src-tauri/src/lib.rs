@@ -25,6 +25,7 @@ mod links;
 mod mail;
 mod mailto;
 mod notify;
+mod own_keys;
 mod passwords;
 mod printing;
 mod remote_images;
@@ -65,6 +66,13 @@ pub fn run() {
             commands::set_account_security,
             commands::pinned_keys,
             commands::forget_pinned_key,
+            own_keys::own_keys,
+            own_keys::create_own_key,
+            own_keys::use_own_key,
+            own_keys::import_own_key,
+            own_keys::export_own_key,
+            own_keys::own_key_warnings,
+            own_keys::import_smime_certificate,
             commands::remove_account,
             commands::list_dav_accounts,
             commands::add_dav_account,
@@ -397,6 +405,7 @@ mod tests {
         handler.extend(names(source, "remote_images::", ','));
         handler.extend(names(source, "dav_edit::", ','));
         handler.extend(names(source, "discovery::", ','));
+        handler.extend(names(source, "own_keys::", ','));
         let manifest = names(include_str!("../build.rs"), "\"", '"');
         assert!(handler.len() > 10);
         assert_eq!(handler, manifest);

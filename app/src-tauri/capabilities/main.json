@@ -100,6 +100,13 @@
     "allow-pinned-keys",
     "allow-forget-pinned-key",
     "allow-remove-account",
-    "allow-update-dav-account"
+    "allow-update-dav-account",
+    "allow-own-keys",
+    "allow-create-own-key",
+    "allow-use-own-key",
+    "allow-import-own-key",
+    "allow-export-own-key",
+    "allow-own-key-warnings",
+    "allow-import-smime-certificate"
   ]
 }

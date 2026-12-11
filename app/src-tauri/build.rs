@@ -103,6 +103,13 @@ const COMMANDS: &[&str] = &[
     "forget_pinned_key",
     "remove_account",
     "update_dav_account",
+    "own_keys",
+    "create_own_key",
+    "use_own_key",
+    "import_own_key",
+    "export_own_key",
+    "own_key_warnings",
+    "import_smime_certificate",
 ];
 
 fn main() {
