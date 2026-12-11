@@ -472,8 +472,9 @@ fn protected_body(gpg: &DemoGpg, mail: &DemoMail, sender: &str) -> Option<Vec<u8
     }
 }
 
-/// A newsletter as clubs send it: text, and HTML with an inline banner (`cid:`) and links;
-/// the GPX file of the routes attached.
+/// A newsletter as clubs send it: text, and HTML with an inline banner (`cid:`), a remote
+/// map (on a `.invalid` host: loading it fails without asking the internet) and links; the
+/// GPX file of the routes attached.
 fn newsletter_body(text: &str) -> MimePart<'_> {
     MimePart::new(
         "multipart/mixed",
@@ -538,6 +539,7 @@ const NEWSLETTER_HTML: &str = r#"<!doctype html><html><body style="margin:0;back
 <p>The first frost is here, and so is our favourite season for quiet roads. This issue collects three coastal loops our mechanics ride every December, a checklist for studded tyres, and a recipe for the cardamom buns we hand out at the Saturday group ride.</p>
 <h2 style="font-size:20px;margin:24px 0 8px">1. The lighthouse loop · 42 km</h2>
 <p>Flat, sheltered from the westerly wind and finishing at the harbour café. Ideal for a first winter ride.</p>
+<p><img src="https://maps.tidewater-bikes.invalid/issue-48/lighthouse-loop.png" width="496" height="220" alt="Map of the lighthouse loop"></p>
 <h2 style="font-size:20px;margin:24px 0 8px">2. Pine ridge climb · 61 km</h2>
 <p>Two long climbs with views over the bay. Bring a second layer for the descent.</p>
 <p style="margin:28px 0"><a href="https://tidewater-bikes.example/routes" style="background:#2f6f5e;color:#fff;padding:12px 20px;border-radius:6px;text-decoration:none;font-family:Helvetica,Arial,sans-serif">See all routes</a></p>
@@ -1085,6 +1087,11 @@ mod tests {
             "{html:.400}"
         );
         assert!(html.contains("href=\"https://click.mailtrack.example/u/48?r=robin\""));
+        assert_eq!(
+            hermod_mime::display_with_remote_images(&raw).remote_images,
+            ["https://maps.tidewater-bikes.invalid/issue-48/lighthouse-loop.png"],
+            "a remote image to block"
+        );
         let files: Vec<_> = shown
             .attachments
             .iter()
