@@ -6,7 +6,8 @@
 /// The registrable domain of `name` (its public suffix plus one label), from the public
 /// suffix list; None for a public suffix itself.
 pub(crate) fn registrable(name: &str) -> Option<String> {
-    psl::domain_str(name.trim_end_matches('.')).map(str::to_ascii_lowercase)
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    psl::domain_str(&name).map(str::to_owned)
 }
 
 /// Whether `host` lies within `domain`: the same name, a name below it, or a name of the same
@@ -62,6 +63,15 @@ mod tests {
             Some("example.co.uk")
         );
         assert_eq!(registrable("co.uk"), None);
+        // The list is lower case: an upper-case name still finds its multi-level suffix.
+        assert_eq!(
+            registrable("MX.Example.CO.UK.").as_deref(),
+            Some("example.co.uk")
+        );
+        assert_eq!(
+            registrable("mail.xn--bcher-kva.xn--p1ai").as_deref(),
+            Some("xn--bcher-kva.xn--p1ai")
+        );
     }
 
     #[test]
