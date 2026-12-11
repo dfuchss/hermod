@@ -126,6 +126,8 @@ pub(crate) fn run(store: &mut Store, book: &RuleBook, run: Run) -> Result<Outcom
         .collect();
     if run.local {
         change_locally(store, &run.account, &changing, &mut outcome)?;
+        // Local mail moves back only while the undo window holds the action.
+        outcome.undoable &= run.hold != 0;
     } else {
         queue(store, &run.account, &changing, run.hold, &mut outcome)?;
     }
