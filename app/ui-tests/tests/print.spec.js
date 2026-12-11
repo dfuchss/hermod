@@ -42,6 +42,9 @@ test('print: the open message, from the toolbar and with Cmd+P, text and HTML', 
   // Cmd+P prints too, the message now open; never the webview's own printing.
   await mailbox(page, 'Personal', /^Inbox/).click();
   await openMessage(page, /Tidewater Dispatch/);
+  // The message left, its printout is gone from the page too.
+  await expect(printView.locator('.print-subject')).toHaveCount(0);
+  await expect(printView).toBeEmpty();
   const message = reader(page);
   await message.getByRole('group', { name: 'Show the message as' }).getByRole('button', { name: 'HTML' }).click();
   await expect(message.locator('iframe[title="Message as HTML"]')).toBeVisible();
@@ -61,4 +64,10 @@ test('print: the open message, from the toolbar and with Cmd+P, text and HTML', 
   // Remote images were neither asked for nor loaded.
   expect(app.bridge.callsOf('load_remote_images')).toHaveLength(0);
   expect(remote).toEqual([]);
+
+  // Leaving the printed message takes the HTML printout out of the DOM as well.
+  await mailbox(page, 'Work', /^Inbox/).click();
+  await openMessage(page, /revised floor plan/);
+  await expect(printView.locator('.print-html')).toHaveCount(0);
+  await expect(printView).toBeEmpty();
 });

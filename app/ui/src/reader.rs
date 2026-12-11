@@ -237,14 +237,15 @@ fn Message(message: DisplayMessage) -> impl IntoView {
 }
 
 /// Prints `document` with the body as shown now: the text, or the HTML as the frame has it
-/// (with the remote images the user already loaded, never fetching any).
+/// (with the remote images the user already loaded, never fetching any). Leaving the message
+/// takes it out of the print view again.
 fn print_action(
     ui: Ui,
     document: PrintDocument,
     show_html: RwSignal<bool>,
     remote: RemoteView,
 ) -> Callback<()> {
-    let printing = expect_context::<Printing>();
+    let printing = expect_context::<Printing>().for_view();
     let document = StoredValue::new(document);
     Callback::new(move |()| {
         let mut document = document.get_value();
