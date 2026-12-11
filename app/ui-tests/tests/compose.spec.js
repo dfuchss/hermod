@@ -96,6 +96,17 @@ test('a reply comes from the address the mail went to, with its signature', asyn
   const picker = settings.getByRole('combobox').first();
   const personal = await picker.locator('option', { hasText: 'Personal' }).getAttribute('value');
   await picker.selectOption(personal);
+  // The default radios of all addresses form one group (arrow keys move between them).
+  const cards = settings.locator('.identity-card');
+  const count = await cards.count();
+  await settings.getByRole('button', { name: 'Add address' }).click();
+  await expect(cards).toHaveCount(count + 1);
+  const defaults = settings.getByRole('radio', { name: 'Default for new mail' });
+  const names = await defaults.evaluateAll((radios) => radios.map((radio) => radio.name));
+  expect(names[0]).toBeTruthy();
+  expect(new Set(names).size).toBe(1);
+  await cards.last().getByRole('button', { name: 'Remove' }).click();
+  await expect(cards).toHaveCount(count);
   await settings.getByLabel('Signature').first().fill('Robin Vale · rowing and reading');
   await settings.getByRole('button', { name: 'Save identities' }).click();
   await expect(page.getByText('Identities saved')).toBeVisible();

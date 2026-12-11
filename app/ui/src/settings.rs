@@ -780,7 +780,7 @@ fn IdentityCard(rows: RwSignal<Vec<Identity>>, index: usize) -> impl IntoView {
                 <textarea rows="3" placeholder="Ada Lovelace · Analytical Engines Ltd." prop:value=field(|i| i.signature.clone().unwrap_or_default()) on:input=edit(|i, v| i.signature = Some(v))></textarea>
             </label>
             <div class="identity-footer">
-                <label class="check"><input type="radio" prop:checked=is_default on:change=make_default />"Default for new mail"</label>
+                <label class="check"><input type="radio" name="identity-default" prop:checked=is_default on:change=make_default />"Default for new mail"</label>
                 <button type="button" class="danger-text" on:click=move |_| rows.update(|rows| { if index < rows.len() { rows.remove(index); } })>"Remove"</button>
             </div>
         </div>
