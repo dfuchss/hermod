@@ -26,8 +26,7 @@ pub(crate) fn checked(
     if rules.len() > MAX_RULES {
         return Err(invalid(format!("at most {MAX_RULES} rules")));
     }
-    let mut ids = HashSet::new();
-    rules
+    let mut rules = rules
         .into_iter()
         .map(|mut rule| {
             rule.name = rule.name.trim().to_owned();
@@ -37,13 +36,35 @@ pub(crate) fn checked(
                 check_folders(store, &rule).map_err(|reason| named(&rule, &reason))?;
                 rule.problem = None;
             }
-            if rule.id.trim().is_empty() || !ids.insert(rule.id.clone()) {
-                rule.id = uuid::Uuid::new_v4().to_string();
-                ids.insert(rule.id.clone());
-            }
             Ok(rule)
         })
-        .collect()
+        .collect::<Result<Vec<_>, Error>>()?;
+    give_ids(&mut rules);
+    Ok(rules)
+}
+
+/// Gives a new id to every rule without a usable one: none, one an earlier rule has, or one
+/// that is not a short token (ids name rules in the memory of handled mail). True if any
+/// rule got one.
+pub(crate) fn give_ids(rules: &mut [MailRule]) -> bool {
+    let mut ids = HashSet::new();
+    let mut given = false;
+    for rule in rules {
+        if !is_rule_id(&rule.id) || !ids.insert(rule.id.clone()) {
+            rule.id = uuid::Uuid::new_v4().to_string();
+            ids.insert(rule.id.clone());
+            given = true;
+        }
+    }
+    given
+}
+
+/// A rule id: 1 to 64 ASCII letters, digits, `-` and `_` (the engine gives UUIDs).
+fn is_rule_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 fn invalid(reason: String) -> Error {
@@ -171,6 +192,21 @@ mod tests {
         assert!(!is_field_name("Subject:"));
         assert!(!is_field_name("Two words"));
         assert!(!is_field_name("Ünïcode"));
+    }
+
+    #[test]
+    fn rules_without_a_usable_id_get_a_new_one() {
+        let named = |id: &str| MailRule {
+            id: id.to_owned(),
+            ..MailRule::default()
+        };
+        let mut rules = vec![named("r-1"), named(""), named("r-1"), named("has space")];
+        assert!(give_ids(&mut rules));
+        assert_eq!(rules[0].id, "r-1");
+        let ids: HashSet<&str> = rules.iter().map(|rule| rule.id.as_str()).collect();
+        assert_eq!(ids.len(), 4);
+        assert!(rules.iter().all(|rule| is_rule_id(&rule.id)));
+        assert!(!give_ids(&mut rules));
     }
 
     #[test]

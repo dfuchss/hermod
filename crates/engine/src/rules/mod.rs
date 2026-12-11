@@ -204,9 +204,13 @@ fn folder_messages(store: &Store, folder: MailboxId) -> Result<Vec<MessageId>, E
 
 impl<C: Connector> Engine<C> {
     /// Takes the rules of the accounts file (`[[rule]]`), as they are: they were checked when
-    /// saved (a hand-edited rule that cannot run is turned off when it would).
+    /// saved (a hand-edited rule that cannot run is turned off when it would). A hand-written
+    /// rule without a usable id gets one, saved with the next save.
     #[must_use]
-    pub fn with_rules(self, rules: Vec<MailRule>) -> Self {
+    pub fn with_rules(self, mut rules: Vec<MailRule>) -> Self {
+        if validate::give_ids(&mut rules) {
+            self.rules.unsaved.store(true, Ordering::SeqCst);
+        }
         self.rules.replace(rules);
         self
     }

@@ -91,7 +91,7 @@ impl Applied {
         self.load();
         self.order.retain(|entry| {
             entry
-                .split_once(' ')
+                .rsplit_once(' ')
                 .is_some_and(|(rule, _)| kept.contains(rule))
         });
         self.known = self.order.iter().cloned().collect();
