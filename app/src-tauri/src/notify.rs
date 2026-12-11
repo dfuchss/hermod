@@ -155,6 +155,13 @@ fn show(app: &AppHandle, burst: &[NewMailItem]) {
         .try_state::<AppState>()
         .is_some_and(|state| state.engine.preferences().notifications.enabled);
     for toast in plan(burst, enabled) {
+        // Linux notification servers (KDE's above all) read the text as markup, so a sender's
+        // `<a href>` would become a link that opens without Hermod asking.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let toast = Toast {
+            title: markup_escaped(&toast.title),
+            body: markup_escaped(&toast.body),
+        };
         // A refused notification (e.g. denied in the system settings) is not worth an error.
         let _ = app
             .notification()
@@ -165,9 +172,36 @@ fn show(app: &AppHandle, burst: &[NewMailItem]) {
     }
 }
 
+/// `text` with `&`, `<` and `>` escaped, so a notification server that reads markup shows it
+/// as text.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn markup_escaped(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A subject with markup shows as text on a server that reads markup.
+    #[test]
+    fn markup_is_escaped() {
+        assert_eq!(
+            markup_escaped("<a href=\"https://evil.example\">Tom & Jerry</a> <b>"),
+            "&lt;a href=\"https://evil.example\"&gt;Tom &amp; Jerry&lt;/a&gt; &lt;b&gt;"
+        );
+        assert_eq!(markup_escaped("&amp;"), "&amp;amp;");
+        assert_eq!(markup_escaped("Lunch?"), "Lunch?");
+    }
 
     fn item(from: &str, subject: &str) -> NewMailItem {
         NewMailItem {
