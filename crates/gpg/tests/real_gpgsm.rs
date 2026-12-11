@@ -168,6 +168,11 @@ async fn decrypts_openssl_mail_and_refuses_mail_for_others() {
         ("openssl-authenveloped.eml", true),
     ] {
         let der = body_of(name);
+        if integrity_protected && !ksba_reads_openssl_gcm(&home.gpgsm) {
+            let refused = backend.decrypt(&der, PassphrasePrompt::Allow).await;
+            assert!(refused.is_err(), "{name}: {refused:?}");
+            continue;
+        }
         let decrypted = backend
             .decrypt(&der, PassphrasePrompt::Allow)
             .await
@@ -505,6 +510,27 @@ fn base64_decode(text: &str) -> Vec<u8> {
         .expect("base64")
 }
 
+/// Whether `gpgsm`'s libksba reads OpenSSL's AES-GCM `AuthEnvelopedData`: 1.9.2 (macOS) does,
+/// 1.8.0 (Fedora 45) fails with "error getting IV: Buffer too short".
+fn ksba_reads_openssl_gcm(gpgsm: &Path) -> bool {
+    let output = Command::new(gpgsm)
+        .arg("--version")
+        .output()
+        .expect("gpgsm --version");
+    let version = String::from_utf8_lossy(&output.stdout);
+    let Some(ksba) = version
+        .lines()
+        .find_map(|line| line.strip_prefix("libksba "))
+    else {
+        return false;
+    };
+    let mut parts = ksba
+        .trim()
+        .split('.')
+        .map(|part| part.parse::<u32>().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= (1, 9)
+}
+
 /// The DER of the algorithm identifier of AES-256-GCM (2.16.840.1.101.3.4.1.46).
 const AES_256_GCM: &[u8] = &[
     0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2e,
@@ -538,7 +564,10 @@ async fn gpgsm_gcm_encryption_is_not_usable_yet() {
             child.wait_with_output()
         })
         .expect("gpgsm encrypts");
-    assert!(output.status.success());
+    if !output.status.success() {
+        // gpgsm before 2.5.20 (2.4.9 on Fedora 45) has no GCM encryption at all.
+        return;
+    }
     let ciphertext = output.stdout;
     let parameters = ciphertext
         .windows(AES_256_GCM.len())
