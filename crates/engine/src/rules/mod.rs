@@ -104,6 +104,19 @@ impl RuleBook {
         let _ = applied.save();
     }
 
+    /// Keeps on a rule only the problem the engine gave it: the settings screen sends it back
+    /// as it got it, and no other text belongs there.
+    fn known_problems(&self, mut rules: Vec<MailRule>) -> Vec<MailRule> {
+        let current = self.snapshot();
+        for rule in rules.iter_mut().filter(|rule| rule.problem.is_some()) {
+            rule.problem = current
+                .iter()
+                .find(|known| known.id == rule.id)
+                .and_then(|known| known.problem.clone());
+        }
+        rules
+    }
+
     /// Turns the rule off, with the reason.
     fn disable(&self, id: &str, reason: &str) {
         let mut rules = self.rules.write().unwrap_or_else(PoisonError::into_inner);
@@ -240,6 +253,7 @@ impl<C: Connector> Engine<C> {
             .store
             .try_read(move |store| validate::checked(store, &accounts, rules))
             .await?;
+        let rules = self.rules.known_problems(rules);
         let old = self.rules.replace(rules);
         if let Err(error) = self.save_config().await {
             self.rules.replace(old);

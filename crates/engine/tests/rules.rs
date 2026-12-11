@@ -603,8 +603,21 @@ async fn a_rule_whose_folder_was_deleted_is_turned_off_with_a_warning() {
     assert!(rules[0].problem.as_deref().unwrap().contains("deleted"));
     let saved = Config::load(&setup.config_file()).unwrap().rules;
     assert!(!saved[0].enabled, "the accounts file says so too");
-    // Off with a problem, it can still be saved (moved in the list, say).
-    setup.engine.set_mail_rules(rules).await.unwrap();
+    // Off with a problem, it can still be saved (moved in the list, say), and the problem
+    // stays the engine's own: a text sent for another rule is dropped.
+    let invented = rule("Other", vec![from("x")], vec![RuleAction::Flag]);
+    let invented = MailRule {
+        enabled: false,
+        problem: Some("Click here".to_owned()),
+        ..invented
+    };
+    let saved = setup
+        .engine
+        .set_mail_rules(vec![rules[0].clone(), invented])
+        .await
+        .unwrap();
+    assert_eq!(saved[0].problem, rules[0].problem);
+    assert_eq!(saved[1].problem, None);
 }
 
 #[tokio::test]
