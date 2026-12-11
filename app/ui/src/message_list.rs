@@ -298,10 +298,17 @@ fn identity(source: Option<&ListSource>) -> Option<(String, String)> {
 
 /// Starts afresh for another mailbox or query, and loads the order again whenever the source
 /// changes (a sync, a local change) or the list is asked to.
-fn follow_source(ui: Ui, loading: Loading, container: NodeRef<html::Div>) {
+fn follow_source(
+    ui: Ui,
+    loading: Loading,
+    container: NodeRef<html::Div>,
+    scroll_top: RwSignal<i32>,
+) {
     let list_identity = Memo::new(move |_| loading.source.with(|source| identity(source.as_ref())));
     Effect::new(move |_| {
-        list_identity.track();
+        // Read, not just tracked: `track` alone left the effect asleep when the memo changed,
+        // so the list kept the previous list's scroll position.
+        let _identity = list_identity.get();
         ui.selection().set(Selection::default());
         ui.list().update(|list| list.order.clear());
         ui.list().update(|list| list.rows.clear());
@@ -309,6 +316,9 @@ fn follow_source(ui: Ui, loading: Loading, container: NodeRef<html::Div>) {
         if let Some(element) = container.get_untracked() {
             element.set_scroll_top(0);
         }
+        // Emptied, the list may already sit at the top, so no scroll event says so: the rows
+        // in view would still be those far down the previous list.
+        scroll_top.set(0);
     });
     let revision = Memo::new(move |_| ui.list().with(|list| list.revision));
     Effect::new(move |_| {
@@ -687,7 +697,7 @@ pub(crate) fn MessageList() -> impl IntoView {
     };
     let container = NodeRef::<html::Div>::new();
     let (scroll_top, viewport) = (RwSignal::new(0), RwSignal::new(800));
-    follow_source(ui, loading, container);
+    follow_source(ui, loading, container, scroll_top);
     follow_selection(ui);
     navigate_with_keys(ui, container);
     let measure = move || measure(container, scroll_top, viewport);
