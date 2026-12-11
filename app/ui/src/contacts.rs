@@ -623,32 +623,7 @@ pub(crate) fn AddSenderButton(name: String, address: Option<String>) -> impl Int
             .with(|books| books.iter().any(|book| !book.read_only))
     };
     let add = move |_| {
-        let named = Some(&name) != address.as_ref();
-        let (given_name, family_name) = if named {
-            split_name(&name)
-        } else {
-            Default::default()
-        };
-        let card = ContactCard {
-            formatted_name: if !named {
-                String::new()
-            } else if name.contains(',') {
-                // "Lovelace, Ada" shows as "Ada Lovelace".
-                format!("{given_name} {family_name}").trim().to_owned()
-            } else {
-                name.trim().to_owned()
-            },
-            given_name,
-            family_name,
-            emails: address
-                .iter()
-                .map(|email| LabeledValue {
-                    label: None,
-                    value: email.clone(),
-                })
-                .collect(),
-            ..ContactCard::default()
-        };
+        let card = sender_card(&name, address.as_deref());
         ui.message.set(None);
         ui.calendar_open().set(false);
         ui.contact_prefill().set(Some(card));
@@ -661,6 +636,36 @@ pub(crate) fn AddSenderButton(name: String, address: Option<String>) -> impl Int
                 <Icon icon=icondata::LuUserPlus />
             </button>
         </Show>
+    }
+}
+
+/// A new contact for the sender `name` <`address`>; a name that is just the address is none.
+fn sender_card(name: &str, address: Option<&str>) -> ContactCard {
+    let named = Some(name) != address;
+    let (given_name, family_name) = if named {
+        split_name(name)
+    } else {
+        Default::default()
+    };
+    ContactCard {
+        formatted_name: if !named {
+            String::new()
+        } else if name.contains(',') {
+            // "Lovelace, Ada" shows as "Ada Lovelace".
+            format!("{given_name} {family_name}").trim().to_owned()
+        } else {
+            name.trim().to_owned()
+        },
+        given_name,
+        family_name,
+        emails: address
+            .iter()
+            .map(|email| LabeledValue {
+                label: None,
+                value: (*email).to_owned(),
+            })
+            .collect(),
+        ..ContactCard::default()
     }
 }
 
@@ -696,6 +701,15 @@ mod tests {
         assert_eq!(split("Ada"), pair("Ada", ""));
         assert_eq!(split("Ada,"), pair("Ada", ""));
         assert_eq!(split(""), pair("", ""));
+        let card = sender_card("Lovelace, Ada", Some("ada@example.org"));
+        assert_eq!(
+            (card.formatted_name.as_str(), card.given_name.as_str()),
+            ("Ada Lovelace", "Ada")
+        );
+        assert_eq!(card.emails[0].value, "ada@example.org");
+        let unnamed = sender_card("ada@example.org", Some("ada@example.org"));
+        assert_eq!(unnamed.formatted_name, "");
+        assert_eq!(unnamed.family_name, "");
     }
 
     #[test]
