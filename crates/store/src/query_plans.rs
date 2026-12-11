@@ -63,11 +63,11 @@ const HOT: &[(&str, &str)] = &[
     ),
     (
         "WHERE hidden = 0 AND seen = 0 AND (internal_date, id) < (?, ?)",
-        "messages_by_arrival",
+        "messages_unread_by_arrival",
     ),
     (
         "WHERE hidden = 0 AND flagged = 1 AND internal_date >= ?",
-        "messages_by_arrival",
+        "messages_flagged",
     ),
     (
         "FROM operations WHERE account_id = ?1 ORDER BY id LIMIT 1",
@@ -124,10 +124,19 @@ fn scanned_table(step: &str) -> Option<&str> {
     (!step.contains("VIRTUAL TABLE")).then_some(table)
 }
 
-/// Whether `step` walks an index in the order `sql` asks for, so that it stops after one page:
-/// the first page of a keyset search (the next ones search from the cursor).
+/// Partial indexes that hold only the rows of a filter, newest first: a walk of one in the
+/// order a keyset search asks for stops after one page (one beyond the filter, such as an
+/// account scope, passes over at most the other unread or flagged mail). A walk of any other
+/// index may pass over every row the filter rejects, so it counts as a scan.
+const ONE_PAGE_WALKS: &[&str] = &["messages_unread_by_arrival", "messages_flagged"];
+
+/// Whether `step` walks one of [`ONE_PAGE_WALKS`] in the order `sql` asks for, so that it
+/// stops after one page: the first page of a keyset search (the next ones search from the
+/// cursor).
 fn walks_one_page(sql: &str, steps: &[String], step: &str) -> bool {
-    step.contains(" USING INDEX ")
+    ONE_PAGE_WALKS
+        .iter()
+        .any(|index| step.contains(&format!(" USING INDEX {index}")))
         && sql.contains(" ORDER BY ")
         && sql.contains(" LIMIT ")
         && !steps.iter().any(|step| step.contains("TEMP B-TREE"))

@@ -78,6 +78,12 @@ CREATE INDEX messages_unread
     WHERE seen = 0 AND hidden = 0;
 -- All mail newest first: searches beyond one mailbox walk it page by page (keyset).
 CREATE INDEX messages_by_arrival ON messages (internal_date DESC, id DESC) WHERE hidden = 0;
+-- Unread and flagged mail newest first, for is:unread and is:flagged beyond one mailbox: a
+-- walk of messages_by_arrival would pass over all the read (unflagged) mail to fill a page.
+CREATE INDEX messages_unread_by_arrival ON messages (internal_date DESC, id DESC)
+    WHERE seen = 0 AND hidden = 0;
+CREATE INDEX messages_flagged ON messages (internal_date DESC, id DESC)
+    WHERE flagged = 1 AND hidden = 0;
 -- For ON DELETE SET NULL of pending_mailbox_id: deleting a mailbox must not scan every message.
 CREATE INDEX messages_by_pending ON messages (pending_mailbox_id)
     WHERE pending_mailbox_id IS NOT NULL;

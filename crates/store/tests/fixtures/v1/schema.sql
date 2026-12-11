@@ -16,7 +16,9 @@ CREATE INDEX messages_by_arrival ON messages(internal_date DESC,id DESC)WHERE hi
 CREATE INDEX messages_by_blob ON messages(blob_hash);
 CREATE INDEX messages_by_date ON messages(coalesce(pending_mailbox_id,mailbox_id),internal_date DESC,id DESC)WHERE hidden = 0;
 CREATE INDEX messages_by_pending ON messages(pending_mailbox_id)WHERE pending_mailbox_id IS NOT NULL;
+CREATE INDEX messages_flagged ON messages(internal_date DESC,id DESC)WHERE flagged = 1 AND hidden = 0;
 CREATE INDEX messages_unread ON messages(coalesce(pending_mailbox_id,mailbox_id),internal_date DESC,id DESC)WHERE seen = 0 AND hidden = 0;
+CREATE INDEX messages_unread_by_arrival ON messages(internal_date DESC,id DESC)WHERE seen = 0 AND hidden = 0;
 CREATE INDEX occurrences_by_end ON occurrences(floating,end);
 CREATE INDEX occurrences_by_event ON occurrences(event_id);
 CREATE INDEX operations_by_batch ON operations(batch,kind,id);
