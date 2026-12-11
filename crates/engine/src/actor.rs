@@ -447,6 +447,8 @@ impl<C: Connector> AccountActor<C> {
     /// Sends the outbox if SMTP is reachable, then replays the queue if IMAP is connected or
     /// connectable; offline the changes stay queued and failures of single changes are
     /// reported as events, so there is nothing to return.
+    /// A Sent copy filed here is downloaded by a sync right after, so the mail shows in Sent
+    /// at once rather than at the next scheduled sync.
     async fn replay(&mut self) {
         let context = &self.context;
         let _ = outbox::send_outbox(context).await;
@@ -459,6 +461,9 @@ impl<C: Connector> AccountActor<C> {
                 Err(error) => Err(error),
             };
             self.forget_broken_session(&result);
+            if matches!(result, Ok(true)) {
+                self.request_sync(false, None);
+            }
         }
         self.schedule_wakeup().await;
     }

@@ -450,29 +450,30 @@ async fn park<C: Connector>(context: &ActorContext<C>, id: i64, reason: &str) ->
 
 /// Appends the sent bytes unchanged to the Sent mailbox, marked `\Seen` (the next sync of Sent
 /// downloads them), then forgets the mail. A copy the server refuses (or no Sent mailbox) is
-/// reported and forgotten: the mail itself went out.
+/// reported and forgotten: the mail itself went out. True if a copy was filed.
 pub(crate) async fn append_sent_copies<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let account = context.account.id.clone();
     let sent = context
         .store
         .run(move |store| store.outgoing_in_state(Some(&account), OutboxState::Sent))
         .await?;
+    let mut filed = false;
     for entry in sent {
         let id = entry.id;
         match append_sent_copy(session, context, id).await {
             Err(error) if error.is_transient() => return Err(error),
             Err(error) => report(context, &error),
-            Ok(()) => {}
+            Ok(()) => filed = true,
         }
         context
             .store
             .run(move |store| store.remove_outgoing(id, OutboxState::Sent).map(drop))
             .await?;
     }
-    Ok(())
+    Ok(filed)
 }
 
 async fn append_sent_copy<C: Connector>(

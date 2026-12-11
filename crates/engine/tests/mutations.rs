@@ -777,6 +777,27 @@ async fn sent_message_is_appended_to_sent_unchanged() {
     setup.engine.shutdown().await;
 }
 
+/// The Sent copy is downloaded right after it was filed, not at the next scheduled sync.
+#[tokio::test]
+async fn sent_mail_shows_in_sent_without_another_sync() {
+    let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &[], &SENT).await;
+    setup
+        .engine
+        .send(&account_id(), draft("Hi"), SendOptions::default())
+        .await
+        .unwrap();
+    let mut listed = false;
+    for _ in 0..100 {
+        listed = setup.message("Gesendet", "Hi").await.is_some();
+        if listed {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(listed, "the sent mail is not in Sent");
+    setup.engine.shutdown().await;
+}
+
 #[tokio::test]
 async fn offline_send_waits_in_the_outbox() {
     let setup = Setup::new(PLAIN, &[], &SENT).await;
