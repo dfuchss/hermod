@@ -673,3 +673,103 @@ async fn non_ascii_folders_are_created_and_renamed_offline() {
     assert_eq!(subjects(&setup.engine, &inner_name).await, ["Sorted"]);
     setup.engine.shutdown().await;
 }
+
+/// The ids `mailbox` lists here.
+async fn listed_ids(setup: &Setup, mailbox: &str) -> Vec<MessageId> {
+    setup
+        .engine
+        .messages_named(&account_id(), mailbox, 0, 100_000)
+        .await
+        .expect("list")
+        .into_iter()
+        .map(|message| MessageId(message.id))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn a_connection_cut_during_a_bulk_move_loses_and_doubles_nothing() {
+    const COUNT: usize = 1_500;
+    let server = mail::shared().await;
+    let bulk = Bulk {
+        prefix: "Cut",
+        count: COUNT,
+        padding: 500,
+    };
+    server.deliver_many("mia", "INBOX", bulk).await;
+    server
+        .doveadm("mia", &["mailbox", "create"], &["Pile"])
+        .await;
+    let setup = Setup::new(server, "mia", EngineSettings::default()).await;
+    let (mut from, mut to) = ("INBOX", "Pile");
+    for cut_after in [5, 40, 120, 300] {
+        let ids = listed_ids(&setup, from).await;
+        assert_eq!(ids.len(), COUNT, "{from} before the move");
+        let target = setup.mailbox(to).await;
+        setup.engine.move_messages(&ids, target).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(cut_after)).await;
+        setup.gate.close();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        setup.gate.open();
+        setup.settle().await;
+        setup.settle().await;
+        assert_eq!(
+            server.count("mia", from, &["all"]).await,
+            0,
+            "cut after {cut_after} ms"
+        );
+        assert_eq!(
+            server.count("mia", to, &["all"]).await,
+            COUNT,
+            "cut after {cut_after} ms"
+        );
+        assert_eq!(
+            listed_ids(&setup, from).await.len(),
+            0,
+            "cut after {cut_after} ms"
+        );
+        assert_eq!(
+            listed_ids(&setup, to).await.len(),
+            COUNT,
+            "cut after {cut_after} ms"
+        );
+        (from, to) = (to, from);
+    }
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn a_connection_cut_while_a_draft_is_saved_leaves_one_copy() {
+    let server = mail::shared().await;
+    let setup = Setup::new(server, "nina", EngineSettings::default()).await;
+    let account = account_id();
+    let mut id = None;
+    for (round, cut_after) in [0_u64, 2, 5, 10, 20, 40, 80].into_iter().enumerate() {
+        let draft = hermod_mime::Draft {
+            subject: "Cut draft".to_owned(),
+            // Big enough that the APPEND takes a moment.
+            body_markdown: format!("Round {round}.\n{}", "words ".repeat(50_000)),
+            ..hermod_mime::Draft::default()
+        };
+        let saved = setup
+            .engine
+            .save_draft(&account, id, draft, hermod_engine::SendOptions::default())
+            .await
+            .unwrap();
+        id = Some(saved);
+        tokio::time::sleep(Duration::from_millis(cut_after)).await;
+        setup.gate.close();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        setup.gate.open();
+        setup.settle().await;
+        setup.settle().await;
+        assert_eq!(
+            server.count("nina", "Drafts", &["all"]).await,
+            1,
+            "round {round}, cut after {cut_after} ms"
+        );
+    }
+    assert_eq!(setup.engine.drafts(&account_id()).await.unwrap().len(), 1);
+    setup.engine.shutdown().await;
+}
