@@ -116,13 +116,33 @@ pub fn engine(
     account: AccountConfig,
     passwords: Arc<Passwords>,
 ) -> Engine<TlsConnector> {
+    engine_with(data_dir, account, passwords, EngineSettings::default())
+}
+
+/// [`engine`] with `settings` (an undo window, quicker reconnects).
+pub fn engine_with(
+    data_dir: &Path,
+    account: AccountConfig,
+    passwords: Arc<Passwords>,
+    settings: EngineSettings,
+) -> Engine<TlsConnector> {
     Engine::open(
         data_dir,
         vec![account],
         TlsConnector::new(passwords),
-        EngineSettings::default(),
+        settings,
     )
     .expect("open engine")
+}
+
+/// `account` with its incoming server (IMAP or POP3) reached on `port` instead, e.g. through
+/// a [`crate::gate::Gate`] or on a port nothing listens on.
+pub fn incoming_on(mut account: AccountConfig, port: u16) -> AccountConfig {
+    match &mut account.incoming {
+        Incoming::Imap(imap) => imap.port = port,
+        Incoming::Pop3(pop) => pop.port = port,
+    }
+    account
 }
 
 /// The messages of `mailbox` (server name), newest first.
@@ -186,4 +206,11 @@ pub fn mail_to(user: &str, subject: &str) -> String {
          All about {subject}.\r\n",
         mail::address(user)
     )
+}
+
+/// A port on 127.0.0.1 nothing listens on (it was free a moment ago): a server that is gone.
+pub fn closed_port() -> u16 {
+    let listener =
+        std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).expect("bind a free port");
+    listener.local_addr().expect("free port").port()
 }

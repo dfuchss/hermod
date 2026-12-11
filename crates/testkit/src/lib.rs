@@ -23,6 +23,8 @@ pub mod ca;
 pub mod dav;
 #[cfg(feature = "it")]
 pub mod docker;
+#[cfg(feature = "it")]
+pub mod gate;
 #[cfg(any(feature = "it", feature = "dev"))]
 pub mod gnupg;
 #[cfg(feature = "it")]

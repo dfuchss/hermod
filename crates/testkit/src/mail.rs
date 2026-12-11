@@ -46,6 +46,16 @@ pub struct MailServer {
     pub submissions: u16,
 }
 
+/// Many plain messages for [`MailServer::deliver_many`]: message `n` (from 1) has the subject
+/// `"{prefix} {n}"`, a `Date` one minute after the one before, the words `topic{n % 50}` and
+/// `serial{n}` in its text, and `padding` more bytes of filler. It arrived at its `Date`.
+#[derive(Debug, Clone, Copy)]
+pub struct Bulk<'a> {
+    pub prefix: &'a str,
+    pub count: usize,
+    pub padding: usize,
+}
+
 static SHARED: OnceCell<MailServer> = OnceCell::const_new();
 
 /// The mail server shared by the tests of this test binary.
@@ -122,6 +132,64 @@ impl MailServer {
         self.container.exec(&argv).await
     }
 
+    /// The subjects `user` has in `mailbox` on the server, sorted.
+    pub async fn subjects(&self, user: &str, mailbox: &str) -> Vec<String> {
+        let output = self
+            .doveadm(
+                user,
+                &["fetch"],
+                &["hdr.subject", "mailbox", mailbox, "all"],
+            )
+            .await;
+        let mut subjects: Vec<String> = output
+            .lines()
+            .filter_map(|line| line.strip_prefix("hdr.subject:"))
+            .map(|subject| subject.trim().to_owned())
+            .collect();
+        subjects.sort();
+        subjects
+    }
+
+    /// How many messages `user` has in `mailbox` on the server that match the `doveadm`
+    /// search `query` (e.g. `["all"]`, `["seen"]`).
+    pub async fn count(&self, user: &str, mailbox: &str, query: &[&str]) -> usize {
+        let mut arguments = vec!["mailbox", mailbox];
+        arguments.extend_from_slice(query);
+        self.doveadm(user, &["search"], &arguments)
+            .await
+            .lines()
+            .count()
+    }
+
+    /// The server's flags of the message with `subject` in `mailbox`, e.g. `\Seen \Flagged`.
+    pub async fn flags(&self, user: &str, mailbox: &str, subject: &str) -> String {
+        let output = self
+            .doveadm(
+                user,
+                &["fetch"],
+                &["flags", "mailbox", mailbox, "subject", subject],
+            )
+            .await;
+        output
+            .lines()
+            .find_map(|line| line.strip_prefix("flags:"))
+            .unwrap_or_else(|| panic!("{subject:?} not in {mailbox}: {output}"))
+            .trim()
+            .to_owned()
+    }
+
+    /// The mailboxes `user` has on the server, sorted (as `doveadm` names them, UTF-8).
+    pub async fn mailboxes(&self, user: &str) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .doveadm(user, &["mailbox", "list"], &[])
+            .await
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        names.sort();
+        names
+    }
+
     /// Stores `raw` in `user`'s `mailbox` as if it had been delivered.
     pub async fn deliver(&self, user: &str, mailbox: &str, raw: &str) {
         self.container
@@ -144,6 +212,57 @@ impl MailServer {
 } | doveadm save -u "$1" -m INBOX"#;
         self.container
             .shell(script, &[&address(user), subject, &megabytes.to_string()])
+            .await;
+    }
+
+    /// Stores the `bulk` messages in `user`'s `mailbox` (which must exist) at once: written as
+    /// Maildir files, which Dovecot picks up on the next access (thousands in seconds, where
+    /// `doveadm save` takes a process each).
+    pub async fn deliver_many(&self, user: &str, mailbox: &str, bulk: Bulk<'_>) {
+        const SCRIPT: &str = r"
+import os, sys, time
+path, count, to, prefix, padding = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], int(sys.argv[5])
+for sub in ('new', 'cur', 'tmp'):
+    os.makedirs(os.path.join(path, sub), exist_ok=True)
+filler = ('lorem ipsum dolor sit amet ' * (padding // 27 + 1))[:padding]
+tag = ''.join(c for c in prefix if c.isalnum())
+for n in range(1, count + 1):
+    stamp = 1796000000 + n * 60
+    date = time.strftime('%a, %d %b %Y %H:%M:%S +0000', time.gmtime(stamp))
+    raw = (f'From: Bob <bob@example.org>\r\nTo: {to}\r\nSubject: {prefix} {n}\r\n'
+           f'Date: {date}\r\nMessage-ID: <{tag}.{n}@example.org>\r\nMIME-Version: 1.0\r\n'
+           f'Content-Type: text/plain; charset=utf-8\r\n\r\n'
+           f'Message {n} about topic{n % 50} and serial{n}.\r\n{filler}\r\n')
+    name = os.path.join(path, 'new', f'{stamp}.M{n}P1.{tag}')
+    with open(name, 'w', newline='') as file:
+        file.write(raw)
+    # Dovecot takes the arrival time (INTERNALDATE) of Maildir mail from the file.
+    os.utime(name, (stamp, stamp))
+";
+        let address = address(user);
+        let path = self
+            .doveadm(user, &["mailbox", "path"], &[mailbox])
+            .await
+            .trim()
+            .to_owned();
+        let (count, padding) = (bulk.count.to_string(), bulk.padding.to_string());
+        self.container
+            .exec(&[
+                "python3",
+                "-c",
+                SCRIPT,
+                &path,
+                &count,
+                &address,
+                bulk.prefix,
+                &padding,
+            ])
+            .await;
+        self.container
+            .exec(&["chown", "-R", "docker:docker", &path])
+            .await;
+        // Dovecot reads the new files now, so the first IMAP access does not have to.
+        self.doveadm(user, &["mailbox", "status"], &["messages", mailbox])
             .await;
     }
 
