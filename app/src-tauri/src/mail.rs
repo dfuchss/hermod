@@ -544,7 +544,7 @@ pub(crate) static ACCOUNT_EDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::con
 pub(crate) struct PasswordBackup {
     /// The keyring entry; None if it could not be read (then it is not touched again).
     keyring: Result<Option<String>, ()>,
-    typed: Option<String>,
+    session: crate::passwords::Snapshot,
 }
 
 /// Stores a typed `password` (nothing if empty) for the engine to log in with, and returns
@@ -559,7 +559,7 @@ pub(crate) fn keep_new_password(
     }
     let backup = PasswordBackup {
         keyring: secrets::load_password(account).map_err(|_| ()),
-        typed: passwords.typed(account),
+        session: passwords.snapshot(account),
     };
     (keep_password(passwords, account, password), Some(backup))
 }
@@ -578,10 +578,7 @@ pub(crate) fn restore_password(
         Ok(None) => secrets::delete_password(account),
         Err(()) => Ok(()),
     };
-    match backup.typed {
-        Some(old) => passwords.remember(account.clone(), old),
-        None => passwords.forget(account),
-    }
+    passwords.restore(account, backup.session);
 }
 
 /// Why an edit without a password is refused (see [`password_goes_elsewhere`]).

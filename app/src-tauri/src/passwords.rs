@@ -8,6 +8,13 @@ use std::sync::{Mutex, PoisonError};
 /// Called with an account whose password is neither known nor in the keyring.
 type OnMissing = Box<dyn Fn(&AccountId) + Send + Sync>;
 
+/// One account's password state in a [`SessionPasswords`].
+pub(crate) struct Snapshot {
+    typed: Option<String>,
+    missing: bool,
+    rejected: bool,
+}
+
 pub(crate) struct SessionPasswords {
     typed: Mutex<HashMap<AccountId, String>>,
     /// Accounts that needed a password and got none yet, for a UI that starts late.
@@ -39,8 +46,41 @@ impl SessionPasswords {
     }
 
     /// The password typed (or kept) for this session, if any.
+    #[cfg(test)]
     pub(crate) fn typed(&self, account: &AccountId) -> Option<String> {
         lock(&self.typed).get(account).cloned()
+    }
+
+    /// What this session knows about the account's password, for [`Self::restore`].
+    pub(crate) fn snapshot(&self, account: &AccountId) -> Snapshot {
+        let typed = lock(&self.typed);
+        Snapshot {
+            typed: typed.get(account).cloned(),
+            missing: lock(&self.missing).contains(account),
+            rejected: lock(&self.rejected).contains(account),
+        }
+    }
+
+    /// Puts back what [`Self::snapshot`] took: also a refusal, so a password the server
+    /// refused is not tried again.
+    pub(crate) fn restore(&self, account: &AccountId, snapshot: Snapshot) {
+        let mut typed = lock(&self.typed);
+        let mut missing = lock(&self.missing);
+        let mut rejected = lock(&self.rejected);
+        match snapshot.typed {
+            Some(password) => typed.insert(account.clone(), password),
+            None => typed.remove(account),
+        };
+        if snapshot.missing {
+            missing.insert(account.clone());
+        } else {
+            missing.remove(account);
+        }
+        if snapshot.rejected {
+            rejected.insert(account.clone());
+        } else {
+            rejected.remove(account);
+        }
     }
 
     /// Forgets everything about a removed account.
@@ -174,6 +214,22 @@ mod tests {
         passwords.remember(account.clone(), "fresh".to_owned());
         assert_eq!(passwords.password(&account).unwrap(), "fresh");
         assert_eq!(passwords.missing(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn restoring_a_snapshot_keeps_a_refusal() {
+        use_mock_keyring();
+        let account = AccountId::new("refused-before-edit").unwrap();
+        let passwords = SessionPasswords::new(|_| {});
+        passwords.remember(account.clone(), "wrong".to_owned());
+        passwords.rejected(&account, "wrong");
+        let before = passwords.snapshot(&account);
+
+        passwords.remember(account.clone(), "edited".to_owned());
+        passwords.restore(&account, before);
+
+        assert!(passwords.password(&account).is_err());
+        assert_eq!(passwords.missing(), vec!["refused-before-edit".to_owned()]);
     }
 
     #[test]
