@@ -5,48 +5,19 @@
 //! `scripts/integration.sh imap` (it removes the containers afterwards)
 #![cfg(feature = "it")]
 
-use hermod_engine::{ConnectionSecurity, EngineEvent, Incoming, MessageId};
-use hermod_testkit::accounts::{
-    Passwords, account_id, engine, eventually, imap_account, mail_to, message, subjects,
+use hermod_engine::{ConnectionSecurity, Engine, EngineEvent, Incoming, MessageId, TlsConnector};
+use hermod_protocol::{
+    RemoteImageLoad, RemoteImageSettings, RemoteImageState, SearchRequest, SearchScope, SearchSort,
 };
-use hermod_testkit::mail::{self, MailServer, PASSWORD};
-use std::time::Duration;
+use hermod_testkit::accounts::{
+    Passwords, account_id, closed_port, engine, eventually, imap_account, incoming_on, mail_to,
+    message, messages, subjects,
+};
+use hermod_testkit::mail::{self, Bulk, MailServer, PASSWORD};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
-
-/// The server's flags of the message with `subject` in `mailbox`, e.g. `\Seen \Flagged`.
-async fn server_flags(server: &MailServer, user: &str, mailbox: &str, subject: &str) -> String {
-    let output = server
-        .doveadm(
-            user,
-            &["fetch"],
-            &["flags", "mailbox", mailbox, "subject", subject],
-        )
-        .await;
-    output
-        .lines()
-        .find_map(|line| line.strip_prefix("flags:"))
-        .unwrap_or_else(|| panic!("{subject:?} not in {mailbox}: {output}"))
-        .trim()
-        .to_owned()
-}
-
-/// The subjects the server has in `mailbox`.
-async fn server_subjects(server: &MailServer, user: &str, mailbox: &str) -> Vec<String> {
-    let output = server
-        .doveadm(
-            user,
-            &["fetch"],
-            &["hdr.subject", "mailbox", mailbox, "all"],
-        )
-        .await;
-    let mut subjects: Vec<String> = output
-        .lines()
-        .filter_map(|line| line.strip_prefix("hdr.subject:"))
-        .map(|subject| subject.trim().to_owned())
-        .collect();
-    subjects.sort();
-    subjects
-}
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Docker (scripts/integration.sh)"]
@@ -155,7 +126,7 @@ async fn flags_go_to_the_server_and_come_back_from_it() {
     engine.set_flag(id, "\\Seen", true).await.unwrap();
     engine.sync(&account_id()).await.unwrap();
     assert_eq!(engine.pending_operations(&account_id()).await.unwrap(), 0);
-    let flags = server_flags(server, "carol", "INBOX", "Flag me").await;
+    let flags = server.flags("carol", "INBOX", "Flag me").await;
     assert!(
         flags.contains("\\Flagged") && flags.contains("\\Seen"),
         "{flags}"
@@ -212,20 +183,14 @@ async fn move_delete_and_expunge_reach_the_server() {
     engine.delete_message(deleted).await.unwrap();
     engine.sync(&account_id()).await.unwrap();
     assert_eq!(engine.pending_operations(&account_id()).await.unwrap(), 0);
-    assert_eq!(
-        server_subjects(server, "dave", "Archive").await,
-        ["Archive me"]
-    );
-    assert_eq!(
-        server_subjects(server, "dave", "Trash").await,
-        ["Delete me"]
-    );
+    assert_eq!(server.subjects("dave", "Archive").await, ["Archive me"]);
+    assert_eq!(server.subjects("dave", "Trash").await, ["Delete me"]);
 
     // Deleting it in Trash deletes it for good.
     let trashed = MessageId(message(&engine, "Trash", "Delete me").await.id);
     engine.delete_message(trashed).await.unwrap();
     engine.sync(&account_id()).await.unwrap();
-    assert_eq!(server_subjects(server, "dave", "Trash").await, [""; 0]);
+    assert_eq!(server.subjects("dave", "Trash").await, [""; 0]);
 
     // Another client expunges a message.
     server
@@ -288,10 +253,7 @@ async fn mailboxes_with_non_ascii_names_are_shown_decoded_and_addressed_encoded(
     engine.move_message(moved, overview).await.unwrap();
     engine.sync(&account_id()).await.unwrap();
     assert_eq!(engine.pending_operations(&account_id()).await.unwrap(), 0);
-    assert_eq!(
-        server_subjects(server, "erin", "Übersicht & Co").await,
-        ["Move me"]
-    );
+    assert_eq!(server.subjects("erin", "Übersicht & Co").await, ["Move me"]);
     engine.shutdown().await;
 }
 
@@ -429,5 +391,412 @@ async fn a_recreated_mailbox_with_a_new_uidvalidity_is_downloaded_afresh() {
         }
     }
     assert!(reset, "the mailbox was reset");
+    engine.shutdown().await;
+}
+
+/// How many messages INBOX lists, however many.
+async fn inbox_count(engine: &Engine<TlsConnector>) -> usize {
+    engine
+        .messages_named(&account_id(), "INBOX", 0, 1_000_000)
+        .await
+        .expect("list INBOX")
+        .len()
+}
+
+/// How long a search may take (M1).
+const SEARCH_BUDGET: Duration = Duration::from_millis(100);
+
+/// Runs `query` as the search box does (keyset page) and as the quick search; returns the
+/// slower time and the hits of the page.
+async fn timed_search(engine: &Engine<TlsConnector>, query: &str) -> (Duration, usize) {
+    let request = SearchRequest {
+        query: query.to_owned(),
+        scope: SearchScope::Everywhere,
+        sort: SearchSort::Date,
+        after: None,
+        limit: 50,
+    };
+    let started = Instant::now();
+    let page = engine.search_page(&request).await.expect("search page");
+    let paged = started.elapsed();
+    let started = Instant::now();
+    engine.search(query, 50).await.expect("quick search");
+    (paged.max(started.elapsed()), page.messages.len())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn ten_thousand_messages_sync_and_stay_readable_and_searchable_offline() {
+    const COUNT: usize = 10_000;
+    let server = mail::shared().await;
+    server
+        .deliver_many(
+            "grace",
+            "INBOX",
+            Bulk {
+                prefix: "Bulk",
+                count: COUNT,
+                padding: 1_000,
+            },
+        )
+        .await;
+    let data = TempDir::new().unwrap();
+    let engine = engine(
+        data.path(),
+        imap_account(server, "grace"),
+        Passwords::new(PASSWORD),
+    );
+    let started = Instant::now();
+    engine.sync(&account_id()).await.unwrap();
+    eprintln!("initial sync of {COUNT} messages: {:?}", started.elapsed());
+    engine.shutdown().await;
+    drop(engine);
+
+    // Restarted with the server out of reach.
+    let account = incoming_on(imap_account(server, "grace"), closed_port());
+    let offline = self::engine(data.path(), account, Passwords::new(PASSWORD));
+    assert!(offline.sync(&account_id()).await.is_err(), "no server");
+    let listed = offline
+        .messages_named(&account_id(), "INBOX", 0, COUNT + 1)
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), COUNT);
+    assert_eq!(listed[0].subject.as_deref(), Some("Bulk 10000"));
+    let oldest = listed.last().expect("messages");
+    assert_eq!(oldest.subject.as_deref(), Some("Bulk 1"));
+    let shown = offline.message(MessageId(oldest.id)).await.unwrap();
+    assert!(
+        shown
+            .body_text
+            .contains("Message 1 about topic1 and serial1."),
+        "{shown:?}"
+    );
+
+    for (query, expected) in [
+        ("serial4242", 1),
+        ("topic7", 50),
+        ("from:bob subject:bulk topic13", 50),
+        ("lorem", 50),
+        ("seri", 50),
+    ] {
+        // The first query warms the page cache, as a user's first keystrokes would.
+        timed_search(&offline, query).await;
+        let (took, hits) = timed_search(&offline, query).await;
+        eprintln!("search {query:?}: {hits} hits in {took:?}");
+        assert_eq!(hits, expected, "{query}");
+        assert!(took < SEARCH_BUDGET, "{query:?} took {took:?}");
+    }
+    offline.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn html_mail_is_shown_as_text() {
+    let server = mail::shared().await;
+    let raw = "From: Shop <news@shop.example>\r\nTo: heidi@example.test\r\n\
+               Subject: Only HTML\r\nMessage-ID: <html.heidi@example.test>\r\n\
+               MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+               <html><head><style>p { color: red }</style><script>alert('x')</script></head>\
+               <body><h1>Quarterly results</h1><p>Sales &amp; profits rose by 5&nbsp;%.<br>\
+               See <a href=\"https://shop.example/q3\">the report</a>.</p>\
+               <ul><li>First point</li><li>Second point</li></ul></body></html>\r\n";
+    server.deliver("heidi", "INBOX", raw).await;
+    let data = TempDir::new().unwrap();
+    let engine = engine(
+        data.path(),
+        imap_account(server, "heidi"),
+        Passwords::new(PASSWORD),
+    );
+    engine.sync(&account_id()).await.unwrap();
+    let id = MessageId(message(&engine, "INBOX", "Only HTML").await.id);
+    let shown = engine.message(id).await.unwrap();
+
+    let text = &shown.body_text;
+    for expected in [
+        "Quarterly results",
+        "Sales & profits rose",
+        "the report",
+        "Second point",
+    ] {
+        assert!(text.contains(expected), "{expected:?} in {text:?}");
+    }
+    for leaked in ["<p>", "<br>", "&amp;", "alert(", "color: red"] {
+        assert!(!text.contains(leaked), "{leaked:?} in {text:?}");
+    }
+    let html = shown
+        .sanitized_html
+        .as_deref()
+        .expect("the HTML for the viewer");
+    assert!(!html.contains("<script"), "{html}");
+    // Found by the words of its text.
+    let hits = engine.search("quarterly profits", 10).await.unwrap();
+    assert_eq!(hits.len(), 1);
+    engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn remote_images_on_this_machine_are_refused_without_a_connection() {
+    let server = mail::shared().await;
+    // A listener on loopback that counts who connects: nobody may.
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&connections);
+    let watcher = tokio::spawn(async move {
+        while listener.accept().await.is_ok() {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let imaps = server.imaps;
+    let raw = format!(
+        "From: Shop <news@shop.example>\r\nTo: judy@example.test\r\nSubject: Images\r\n\
+         Message-ID: <images.judy@example.test>\r\nMIME-Version: 1.0\r\n\
+         Content-Type: text/html; charset=utf-8\r\n\r\n<p>Sale!</p>\
+         <img src=\"https://127.0.0.1:{port}/a.png\" alt=\"A\">\
+         <img src=\"http://localhost:{port}/b.png\" alt=\"B\">\
+         <img src=\"https://[::1]:{port}/c.png\" alt=\"C\">\
+         <img src=\"https://localhost:{imaps}/d.png\" alt=\"D\">\r\n"
+    );
+    server.deliver("judy", "INBOX", &raw).await;
+    let data = TempDir::new().unwrap();
+    let engine = engine(
+        data.path(),
+        imap_account(server, "judy"),
+        Passwords::new(PASSWORD),
+    );
+    engine.sync(&account_id()).await.unwrap();
+    engine
+        .set_remote_image_settings(RemoteImageSettings { allow_http: true })
+        .await
+        .unwrap();
+    let id = MessageId(message(&engine, "INBOX", "Images").await.id);
+    let blocked = engine.message(id).await.unwrap();
+    assert_eq!(blocked.remote_images.state, RemoteImageState::Blocked);
+    assert_eq!(blocked.remote_images.count, 4);
+
+    let loaded = engine
+        .load_remote_images(id, RemoteImageLoad::Once)
+        .await
+        .unwrap();
+    assert_eq!(loaded.remote_images.state, RemoteImageState::Loaded);
+    assert_eq!(loaded.remote_images.shown, 0, "{:?}", loaded.remote_images);
+    let html = loaded.sanitized_html.as_deref().expect("HTML");
+    for leaked in [port.to_string(), imaps.to_string()] {
+        assert!(!html.contains(&leaked), "{leaked} in {html}");
+    }
+    assert_eq!(connections.load(Ordering::SeqCst), 0, "a fetch connected");
+    watcher.abort();
+    engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn a_flag_change_reaches_the_server_quickly_during_a_large_initial_sync() {
+    const COUNT: usize = 3_000;
+    let server = mail::shared().await;
+    server
+        .deliver_many(
+            "ivan",
+            "INBOX",
+            Bulk {
+                prefix: "Large",
+                count: COUNT,
+                padding: 20_000,
+            },
+        )
+        .await;
+    let data = TempDir::new().unwrap();
+    let engine = Arc::new(engine(
+        data.path(),
+        imap_account(server, "ivan"),
+        Passwords::new(PASSWORD),
+    ));
+    let syncing = Arc::clone(&engine);
+    let started = Instant::now();
+    let sync = tokio::spawn(async move { syncing.sync(&account_id()).await });
+
+    // The newest mail comes first; flag it as soon as it is there.
+    eventually("the first batch", Duration::from_mins(2), || async {
+        // INBOX itself is stored with the first batch.
+        engine
+            .messages_named(&account_id(), "INBOX", 0, 1)
+            .await
+            .is_ok_and(|listed| !listed.is_empty())
+    })
+    .await;
+    let first = messages(&engine, "INBOX").await.remove(0);
+    let subject = first.subject.clone().expect("subject");
+    let flagged = Instant::now();
+    engine
+        .set_flag(MessageId(first.id), "\\Flagged", true)
+        .await
+        .unwrap();
+    eventually(
+        "the flag on the server",
+        Duration::from_secs(30),
+        || async {
+            server
+                .flags("ivan", "INBOX", &subject)
+                .await
+                .contains("\\Flagged")
+        },
+    )
+    .await;
+    let took = flagged.elapsed();
+    let still_syncing = !sync.is_finished();
+    let stored = messages(&engine, "INBOX").await.len();
+    sync.await.unwrap().unwrap();
+    eprintln!(
+        "flag on the server after {took:?} (sync still running: {still_syncing}, \
+         {stored} stored then); whole sync {:?}",
+        started.elapsed()
+    );
+    assert!(still_syncing, "the sync ended before the flag was replayed");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert_eq!(inbox_count(&engine).await, COUNT);
+    engine.shutdown().await;
+}
+
+/// A message to Ken from `from` with `subject`; `attachment` adds a PDF.
+fn to_ken(from: &str, subject: &str, body: &str, attachment: bool) -> String {
+    let id: String = subject
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    let head = format!(
+        "From: {from}\r\nTo: ken@example.test\r\nSubject: {subject}\r\n\
+         Message-ID: <{id}.ken@example.test>\r\nMIME-Version: 1.0\r\n"
+    );
+    if attachment {
+        format!(
+            "{head}Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n--b\r\n\
+             Content-Type: application/pdf\r\nContent-Transfer-Encoding: base64\r\n\
+             Content-Disposition: attachment; filename=report.pdf\r\n\r\nJVBERi0xLjQK\r\n--b--\r\n"
+        )
+    } else {
+        format!("{head}Content-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n")
+    }
+}
+
+/// The subjects of the hits of `query` in `scope`, sorted.
+async fn found(engine: &Engine<TlsConnector>, query: &str, scope: SearchScope) -> Vec<String> {
+    let request = SearchRequest {
+        query: query.to_owned(),
+        scope,
+        sort: SearchSort::Date,
+        after: None,
+        limit: 100,
+    };
+    let page = engine.search_page(&request).await.expect("search");
+    let mut subjects: Vec<String> = page
+        .messages
+        .into_iter()
+        .filter_map(|message| message.subject)
+        .collect();
+    subjects.sort();
+    subjects
+}
+
+/// Ken's mail for the search test: four messages arriving today in INBOX and Reports, one on
+/// 2026-11-30; Lunch is read and flagged, Annual report read.
+async fn seed_searchable_mail(server: &MailServer) {
+    let alice = "Alice <alice@example.org>";
+    let bob = "Bob <bob@example.org>";
+    server
+        .doveadm("ken", &["mailbox", "create"], &["Reports"])
+        .await;
+    for (mailbox, raw) in [
+        (
+            "INBOX",
+            to_ken(alice, "Quarterly report", "The budget numbers.", false),
+        ),
+        ("INBOX", to_ken(bob, "Lunch", "Pizza today?", false)),
+        (
+            "INBOX",
+            to_ken(alice, "Report with file", "See the file.", true),
+        ),
+        (
+            "Reports",
+            to_ken(alice, "Annual report", "All of the year.", false),
+        ),
+    ] {
+        server.deliver("ken", mailbox, &raw).await;
+    }
+    // Arrived on 2026-11-30, the others today (the date filters go by arrival).
+    let old = Bulk {
+        prefix: "Old report",
+        count: 1,
+        padding: 0,
+    };
+    server.deliver_many("ken", "Reports", old).await;
+    for (flags, mailbox, subject) in [
+        ("\\Seen \\Flagged", "INBOX", "Lunch"),
+        ("\\Seen", "Reports", "Annual report"),
+    ] {
+        server
+            .doveadm(
+                "ken",
+                &["flags", "add"],
+                &[flags, "mailbox", mailbox, "subject", subject],
+            )
+            .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn search_filters_and_scopes_find_the_right_mail() {
+    let server = mail::shared().await;
+    seed_searchable_mail(server).await;
+    let data = TempDir::new().unwrap();
+    let engine = engine(
+        data.path(),
+        imap_account(server, "ken"),
+        Passwords::new(PASSWORD),
+    );
+    engine.sync(&account_id()).await.unwrap();
+    let inbox = engine.mailbox_named(&account_id(), "INBOX").await.unwrap();
+    let everywhere = || SearchScope::Everywhere;
+
+    let all_reports = [
+        "Annual report",
+        "Old report 1",
+        "Quarterly report",
+        "Report with file",
+    ];
+    assert_eq!(found(&engine, "report", everywhere()).await, all_reports);
+    assert_eq!(
+        found(&engine, "report", SearchScope::Account("it".to_owned())).await,
+        all_reports
+    );
+    assert_eq!(
+        found(&engine, "report", SearchScope::Mailbox(inbox.0)).await,
+        ["Quarterly report", "Report with file"]
+    );
+    for (query, expected) in [
+        ("budget", &["Quarterly report"][..]),
+        ("from:alice has:attachment", &["Report with file"]),
+        ("from:bob is:flagged", &["Lunch"]),
+        ("subject:lunch", &["Lunch"]),
+        (
+            "is:unread report",
+            &["Old report 1", "Quarterly report", "Report with file"],
+        ),
+        ("report before:2026-12-01", &["Old report 1"]),
+        (
+            "from:alice after:2026-12-01",
+            &["Annual report", "Quarterly report", "Report with file"],
+        ),
+    ] {
+        assert_eq!(
+            found(&engine, query, everywhere()).await,
+            expected,
+            "{query}"
+        );
+    }
     engine.shutdown().await;
 }
