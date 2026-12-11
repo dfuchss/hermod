@@ -15,7 +15,8 @@
 //! schema change is a new step appended in `migrations.rs`, with a frozen dump and a fixture
 //! store of each version under `tests/fixtures` (the module docs of `migrations.rs` say how).
 //! [`Store::open`] refuses a database that is not a Hermod store ([`Error::ForeignDatabase`]),
-//! one made by a newer Hermod ([`Error::NewerSchema`]; never downgraded), and one whose schema
+//! one of a development build from before the freeze ([`Error::PreFreezeStore`]), one made by
+//! a newer Hermod ([`Error::NewerSchema`]; never downgraded), and one whose schema
 //! differs from what the steps build for its version ([`Error::SchemaMismatch`]), before it
 //! writes anything to it.
 
@@ -92,12 +93,22 @@ pub enum Error {
         supported: usize,
     },
     /// `index.sqlite` in the data directory is not a Hermod store (another application's
-    /// database, or one of a development build from before the schema freeze).
+    /// database, or no SQLite database at all).
     #[error(
         "{0} holds an index.sqlite that is not a Hermod mail store; it was left unchanged. \
          Move it away or choose another data directory"
     )]
     ForeignDatabase(PathBuf),
+    /// The store was made by a development build from before the schema was frozen
+    /// (2026-12-11): it has no `application_id`, and its schema is not migrated.
+    #[error(
+        "the mail store in {0} was made by a development build of Hermod from before its \
+         schema was frozen, and this version cannot use it; it was left unchanged. Quit \
+         Hermod, move that directory away (or delete it) and start Hermod again: mail on the \
+         servers is fetched again, but local mail (POP3, local folders), drafts and unsent \
+         mail in it are not"
+    )]
+    PreFreezeStore(PathBuf),
     /// A search the store refuses to run, and why (too long, too many terms).
     #[error("invalid search: {0}")]
     InvalidSearch(String),

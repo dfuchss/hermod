@@ -49,19 +49,29 @@ pub(crate) fn migrations() -> Migrations<'static> {
 const AUTO_VACUUM_INCREMENTAL: i64 = 2;
 
 /// Refuses, before anything is written to it, a database that is not a Hermod store (another
-/// `application_id`, or none and not empty) and one made by a newer Hermod (a later schema
-/// version: this code must not touch a schema it does not know, and it has no way back).
+/// `application_id`, or none and not empty; no SQLite file at all), a store of a development
+/// build from before the freeze (no `application_id`, but a schema version and Hermod's
+/// `messages` table), and one made by a newer Hermod (a later schema version: this code must
+/// not touch a schema it does not know, and it has no way back).
 pub(crate) fn check_identity(connection: &Connection, data_dir: &Path) -> Result<(), Error> {
     let foreign = || Error::ForeignDatabase(data_dir.to_owned());
-    let application_id: i32 =
-        connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    let application_id: i32 = connection
+        .pragma_query_value(None, "application_id", |row| row.get(0))
+        .map_err(|error| match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::NotADatabase) => foreign(),
+            _ => error.into(),
+        })?;
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let version = usize::try_from(version).map_err(|_| foreign())?;
-    let empty: bool = connection.query_row(
-        "SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema)",
+    let (empty, has_messages): (bool, bool) = connection.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema),
+                EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'messages')",
         [],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
+    if application_id == 0 && version > 0 && has_messages {
+        return Err(Error::PreFreezeStore(data_dir.to_owned()));
+    }
     let new_store = application_id == 0 && version == 0 && empty;
     if application_id != APPLICATION_ID && !new_store {
         return Err(foreign());

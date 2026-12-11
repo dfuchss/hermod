@@ -157,6 +157,54 @@ fn a_database_of_another_application_is_refused_untouched() {
     }
 }
 
+/// A store of a development build from before the freeze: Hermod's tables at schema version
+/// 1, but no `application_id`.
+#[test]
+fn a_store_from_before_the_freeze_is_refused_with_what_to_do() {
+    let data_dir = TempDir::new().expect("temp dir");
+    let index = rusqlite::Connection::open(data_dir.path().join("index.sqlite")).unwrap();
+    index
+        .execute_batch(
+            "CREATE TABLE accounts (id TEXT PRIMARY KEY NOT NULL) STRICT;
+             CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT) STRICT;
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    drop(index);
+    let before = std::fs::read(data_dir.path().join("index.sqlite")).unwrap();
+
+    let refused = Store::open(data_dir.path()).err();
+    assert!(
+        matches!(&refused, Some(Error::PreFreezeStore(path)) if path == data_dir.path()),
+        "{refused:?}"
+    );
+    let message = refused.map(|error| error.to_string()).unwrap();
+    for told in [
+        "development build",
+        "move that directory away",
+        "start Hermod again",
+    ] {
+        assert!(message.contains(told), "{message}");
+    }
+    let after = std::fs::read(data_dir.path().join("index.sqlite")).unwrap();
+    assert!(before == after, "left unchanged");
+}
+
+#[test]
+fn a_file_that_is_no_database_is_refused_untouched() {
+    let data_dir = TempDir::new().expect("temp dir");
+    let text = "not a database, but some notes kept here by mistake\n".repeat(20);
+    std::fs::write(data_dir.path().join("index.sqlite"), &text).unwrap();
+
+    let refused = Store::open(data_dir.path()).err();
+    assert!(
+        matches!(&refused, Some(Error::ForeignDatabase(path)) if path == data_dir.path()),
+        "{refused:?}"
+    );
+    let after = std::fs::read_to_string(data_dir.path().join("index.sqlite")).unwrap();
+    assert_eq!(after, text);
+}
+
 #[test]
 fn an_empty_database_becomes_a_store() {
     let data_dir = TempDir::new().expect("temp dir");
