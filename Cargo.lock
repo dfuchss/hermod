@@ -2823,6 +2823,7 @@ dependencies = [
  "gloo-timers",
  "hermod-protocol",
  "icondata",
+ "icu_normalizer",
  "jiff 1.1.1",
  "js-sys",
  "leptos",

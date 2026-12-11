@@ -12,6 +12,7 @@ description.workspace = true
 bytesize = "2"
 gloo-timers = { version = "0.4", features = ["futures"] }
 hermod-protocol.workspace = true
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 icondata = { version = "0.7", default-features = false, features = ["lucide"] }
 jiff.workspace = true
 leptos = { version = "0.8", features = ["csr"] }

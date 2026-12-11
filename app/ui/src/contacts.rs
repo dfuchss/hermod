@@ -220,16 +220,30 @@ fn shown_name(entry: &ContactListEntry) -> String {
         .unwrap_or_else(|| "(no name)".to_owned())
 }
 
+/// `name` lowercased and without accents (`Élodie` → `elodie`), so names sort and file
+/// as people expect them in an address book: `É` with `E`, not after `Z`.
+fn folded(name: &str) -> String {
+    icu_normalizer::DecomposingNormalizerBorrowed::new_nfd()
+        .normalize_iter(name.chars())
+        .filter(|character| !('\u{300}'..='\u{36f}').contains(character))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 /// The letter a contact is filed under.
 fn initial(name: &str) -> String {
-    name.chars()
+    folded(name)
+        .chars()
         .find(|character| character.is_alphanumeric())
         .map_or_else(|| "#".to_owned(), |letter| letter.to_uppercase().collect())
 }
 
 /// The entries by name, in groups by their first letter.
 fn grouped(mut entries: Vec<ContactListEntry>) -> Vec<(String, Vec<ContactListEntry>)> {
-    entries.sort_by_cached_key(|entry| shown_name(entry).to_lowercase());
+    entries.sort_by_cached_key(|entry| {
+        let name = shown_name(entry);
+        (folded(&name), name)
+    });
     let mut groups: Vec<(String, Vec<ContactListEntry>)> = Vec::new();
     for entry in entries {
         let letter = initial(&shown_name(&entry));
@@ -656,10 +670,15 @@ mod tests {
             entry(2, "Ada"),
             entry(3, "Élodie"),
             entry(4, "anna"),
+            entry(5, "Farah"),
+            entry(6, "Emil"),
         ]);
         let letters: Vec<&str> = groups.iter().map(|(letter, _)| letter.as_str()).collect();
-        assert_eq!(letters, ["A", "B", "É"]);
+        assert_eq!(letters, ["A", "B", "E", "F"]);
         assert_eq!(groups[0].1.len(), 2);
+        // Accented names file under their base letter, sorted among its names.
+        let names: Vec<_> = groups[2].1.iter().map(|entry| entry.name.clone()).collect();
+        assert_eq!(names, [Some("Élodie".to_owned()), Some("Emil".to_owned())]);
     }
 
     #[test]
