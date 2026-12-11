@@ -90,7 +90,13 @@ fn role_action(role: Role) -> &'static str {
 
 /// The reader toolbar: answer, triage and mark the open message.
 #[component]
-pub(crate) fn MessageActions(open: OpenMessage, print: Callback<()>) -> impl IntoView {
+pub(crate) fn MessageActions(
+    open: OpenMessage,
+    print: Callback<()>,
+    /// "Create rule from this message…" with this sender and subject.
+    #[prop(optional)]
+    rule_seed: Option<(Option<String>, Option<String>)>,
+) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let targets = move || triage::selected_or(ui, Some(open.id));
     let toggle = move |flag: &'static str| open.set_flag(ui, flag, !open.has(flag), true);
@@ -142,6 +148,9 @@ pub(crate) fn MessageActions(open: OpenMessage, print: Callback<()>) -> impl Int
             </div>
             <span class="toolbar-divider"></span>
             <PrintButton print />
+            {rule_seed.map(|(sender, subject)| view! {
+                <crate::rules::CreateRuleButton account=open.account.get_value() sender subject />
+            })}
         </div>
     }
 }

@@ -1676,3 +1676,29 @@ button.danger-button:hover:not(:disabled) { background: color-mix(in srgb, var(-
   .print-body { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 0; }
   .print-html { white-space: normal; }
 }
+
+/* ---------------------------------------------------------------- Mail rules */
+.rule-row .switch { flex: none; }
+.rule-row.off .setting-label { color: var(--text-tertiary); }
+.rule-row .setting-text { min-width: 0; }
+.rule-row .row-buttons .icon-button { width: 30px; }
+.rule-problem {
+  display: flex; gap: var(--space-2); align-items: flex-start; font-size: var(--text-sm); color: var(--danger);
+}
+.rule-problem svg { width: 15px; height: 15px; flex: none; margin-top: 2px; }
+p.rule-problem { padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: var(--danger-soft); }
+.rules-empty { margin: var(--space-2) 0 var(--space-3); }
+.rule-list { margin-bottom: var(--space-3); }
+.dialog.rule-dialog { width: min(640px, 94vw); }
+.rule-editor .rule-line { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.rule-editor .rule-line select { flex: none; max-width: 190px; }
+.rule-editor .rule-line input.value { flex: 1; min-width: 140px; }
+.rule-editor .rule-line input.header-name { width: 120px; }
+.rule-editor .rule-line input.size { width: 96px; }
+.rule-editor .rule-line .unit { font-size: var(--text-sm); color: var(--text-tertiary); }
+.rule-editor .rule-line .icon-button { margin-left: auto; }
+.rule-editor .add-row { align-self: flex-start; display: inline-flex; align-items: center; gap: var(--space-2); }
+.rule-editor .segmented { align-self: flex-start; }
+.rule-accounts { display: flex; flex-direction: column; gap: var(--space-2); }
+.rule-accounts .field-label { font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text-secondary); }
+.rule-account-list { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }

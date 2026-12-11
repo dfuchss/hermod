@@ -106,7 +106,9 @@ pub(crate) fn apply(status: &mut SyncStatus, event: &EngineEvent) {
         | EngineEvent::NewMail { .. }
         | EngineEvent::SendFailed { .. }
         | EngineEvent::DavChangesSaved { .. }
-        | EngineEvent::DavConflict { .. } => {}
+        | EngineEvent::DavConflict { .. }
+        | EngineEvent::RuleDisabled { .. }
+        | EngineEvent::RulesFailed { .. } => {}
     }
 }
 

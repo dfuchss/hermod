@@ -51,6 +51,8 @@ pub(crate) fn row_height() -> i32 {
 #[derive(Clone, Copy)]
 pub(crate) struct Settings {
     pub open: RwSignal<bool>,
+    /// The view opens on the Rules section (the demo's `rules` view).
+    pub rules_first: RwSignal<bool>,
     pub general: RwSignal<GeneralSettings>,
 }
 
@@ -59,6 +61,7 @@ impl Settings {
     pub(crate) fn provide() -> Self {
         let settings = Self {
             open: RwSignal::new(false),
+            rules_first: RwSignal::new(false),
             general: RwSignal::new(GeneralSettings::default()),
         };
         provide_context(settings);
@@ -103,15 +106,17 @@ enum Section {
     Accounts,
     Identities,
     Signatures,
+    Rules,
     Security,
     RemoteImages,
 }
 
-const SECTIONS: [(Section, &str); 6] = [
+const SECTIONS: [(Section, &str); 7] = [
     (Section::General, "General"),
     (Section::Accounts, "Accounts"),
     (Section::Identities, "Identities"),
     (Section::Signatures, "Signatures"),
+    (Section::Rules, "Rules"),
     (Section::Security, "Security"),
     (Section::RemoteImages, "Remote images"),
 ];
@@ -122,6 +127,7 @@ fn section_icon(section: Section) -> icondata::Icon {
         Section::Accounts => icondata::LuUsers,
         Section::Identities => icondata::LuAtSign,
         Section::Signatures => icondata::LuSignature,
+        Section::Rules => icondata::LuListFilter,
         Section::Security => icondata::LuShieldCheck,
         Section::RemoteImages => icondata::LuImage,
     }
@@ -131,7 +137,12 @@ fn section_icon(section: Section) -> icondata::Icon {
 #[component]
 pub(crate) fn SettingsView() -> impl IntoView {
     let settings = expect_context::<Settings>();
-    let section = RwSignal::new(Section::General);
+    let first = if settings.rules_first.get_untracked() {
+        Section::Rules
+    } else {
+        Section::General
+    };
+    let section = RwSignal::new(first);
     let tabs = SECTIONS
         .into_iter()
         .map(|(id, label)| {
@@ -159,6 +170,7 @@ pub(crate) fn SettingsView() -> impl IntoView {
                     Section::Accounts => view! { <AccountsSection /> }.into_any(),
                     Section::Identities => view! { <IdentitiesSection /> }.into_any(),
                     Section::Signatures => view! { <crate::signatures::SignaturesSection /> }.into_any(),
+                    Section::Rules => view! { <crate::rules::RulesSection /> }.into_any(),
                     Section::Security => view! { <SecuritySection /> }.into_any(),
                     Section::RemoteImages => view! {
                         <h2>"Remote images"</h2>
@@ -1145,6 +1157,7 @@ mod tests {
     fn row_height_follows_the_density_signal_at_once() {
         let settings = Settings {
             open: RwSignal::new(false),
+            rules_first: RwSignal::new(false),
             general: RwSignal::new(GeneralSettings::default()),
         };
         CURRENT.with(|current| current.set(Some(settings)));

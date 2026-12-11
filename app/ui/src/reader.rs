@@ -169,6 +169,7 @@ fn Message(message: DisplayMessage) -> impl IntoView {
         None => vouched.or_else(|| format::sender_address(&from)),
     };
     let sender_address = address.clone();
+    let rule_seed = (format::sender_address(&from), message.subject.clone());
     let has_html = message.sanitized_html.is_some();
     let remote = RemoteView::new(
         message.id,
@@ -198,7 +199,7 @@ fn Message(message: DisplayMessage) -> impl IntoView {
         remote,
     );
     view! {
-        <MessageActions open print />
+        <MessageActions open print rule_seed />
         <div class="reader-scroll">
             <article class="message">
                 <h2 class="message-subject">{subject}</h2>

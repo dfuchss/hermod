@@ -36,7 +36,7 @@ pub(crate) async fn open_view(ui: Ui) {
             wait_for_messages(ui).await;
             select_first(ui).await;
         }
-        "bulk" | "undo" | "shortcuts" | "settings" | "search" => {
+        "bulk" | "undo" | "shortcuts" | "settings" | "rules" | "search" => {
             open_settings_or_search(ui, &view).await;
         }
         _ => {}
@@ -46,7 +46,7 @@ pub(crate) async fn open_view(ui: Ui) {
 /// Opens the settings view (`settings`), or searches unread mail with filter chips
 /// (`search`); the other views are triage views.
 async fn open_settings_or_search(ui: Ui, view: &str) {
-    if !matches!(view, "settings" | "search") {
+    if !matches!(view, "settings" | "rules" | "search") {
         open_triage_view(ui, view).await;
         return;
     }
@@ -54,6 +54,7 @@ async fn open_settings_or_search(ui: Ui, view: &str) {
     if view == "search" {
         ui.query.set("is:unread after:2020-01-01".to_owned());
     } else if let Some(settings) = crate::settings::Settings::current() {
+        settings.rules_first.set(view == "rules");
         settings.open.set(true);
     }
 }

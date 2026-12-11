@@ -789,6 +789,10 @@ impl Ui {
             event @ (EngineEvent::OperationFailed { .. }
             | EngineEvent::DownloadFailed { .. }
             | EngineEvent::SendFailed { .. }) => self.engine_failure(event),
+            event @ (EngineEvent::RuleDisabled { .. } | EngineEvent::RulesFailed { .. }) => {
+                crate::rules::engine_problem(self, &event);
+                None
+            }
             EngineEvent::MessageSent { account } => {
                 self.notify(NoticeKind::Success, format!("Message sent from {account}"));
                 // A reply or forward marked its original.

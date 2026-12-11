@@ -256,6 +256,18 @@ fn MenuItems() -> impl IntoView {
     } else {
         "New folder…"
     };
+    let run_rules = menu.mailbox.clone().map(|mailbox| {
+        let ui = expect_context::<Ui>();
+        let run = move |_| {
+            actions.close_menu(false);
+            crate::rules::run_on(ui, mailbox.clone());
+        };
+        view! {
+            <button role="menuitem" on:click=run>
+                <Icon icon=icondata::LuPlay />"Run rules now"
+            </button>
+        }
+    });
     let changes = menu.mailbox.map(|mailbox| {
         let fixed = fixed_reason(&mailbox);
         let (rename, delete) = (mailbox.clone(), mailbox);
@@ -283,6 +295,7 @@ fn MenuItems() -> impl IntoView {
                 <Icon icon=icondata::LuFolderPlus />{create_label}
             </button>
             {changes}
+            {run_rules}
         </div>
     }
     .into_any()

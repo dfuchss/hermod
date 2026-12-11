@@ -44,6 +44,9 @@ mod reading;
 mod recipients;
 mod remote_images;
 mod roles;
+mod rule_editor;
+mod rule_form;
+mod rules;
 mod search;
 mod security;
 mod selection;
@@ -256,6 +259,7 @@ fn App() -> impl IntoView {
     provide_context(ui);
     let settings = settings::Settings::provide();
     printing::Printing::provide();
+    rules::Rules::provide();
     connect(ui);
     shortcuts::handle(ui);
     let welcome = move || ui.accounts_loaded.get() && ui.accounts.with(Vec::is_empty);
@@ -278,6 +282,7 @@ fn App() -> impl IntoView {
             </Show>
             <toasts::Toasts />
             <actions::MoveDialog />
+            <rule_editor::RuleEditorDialog />
             <actions::ConfirmDelete />
             <shortcuts::ShortcutsOverlay />
             <AddAccountDialog />
