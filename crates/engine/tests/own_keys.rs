@@ -234,13 +234,15 @@ async fn counts_keys_for_the_identities_too() {
         Identity {
             name: Some("Alice".to_owned()),
             email: ME.to_owned(),
-            signature: None,
+            new_mail_signature: None,
+            reply_signature: None,
             default: true,
         },
         Identity {
             name: Some("Alice".to_owned()),
             email: OTHER_IDENTITY.to_owned(),
-            signature: None,
+            new_mail_signature: None,
+            reply_signature: None,
             default: false,
         },
     ];
