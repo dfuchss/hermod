@@ -42,7 +42,7 @@ pub(crate) fn SecurityStatus(
                 {mismatch.map(|mismatch| view! { <SenderMismatch mismatch /> })}
                 {(!changed.is_empty()).then(|| view! { <ChangedHeaders changed /> })}
                 <EncryptionBanner encryption message />
-                {without_integrity.then(|| view! { <TextOnly /> })}
+                {without_integrity.then(|| view! { <TextOnly scheme=encryption_scheme /> })}
             </div>
         }
     })
@@ -98,14 +98,29 @@ fn SenderMismatch(mismatch: FromMismatch) -> impl IntoView {
 
 /// Decrypted content without integrity protection is shown as plain text only.
 #[component]
-fn TextOnly() -> impl IntoView {
+fn TextOnly(scheme: Option<ProtectionScheme>) -> impl IntoView {
     view! {
         <p class="security-note">
             <Icon icon=icondata::LuInfo />
-            "Shown as plain text: this encryption does not detect changes, so someone on the \
-             way could have altered the message to leak its content through HTML or remote \
-             images (EFAIL)."
+            {text_only_note(scheme)}
         </p>
+    }
+}
+
+/// Why the content is plain text, calmly: for S/MIME this is the usual case, because the
+/// encryption almost every client (gpgsm too) sends cannot detect changes.
+fn text_only_note(scheme: Option<ProtectionScheme>) -> &'static str {
+    match scheme {
+        Some(ProtectionScheme::Smime) => {
+            "Shown as plain text, as usual for S/MIME: its common encryption cannot detect \
+             changes on the way, so Hermod leaves out formatting and images, which could leak \
+             the content (EFAIL). This does not mean the message was changed."
+        }
+        _ => {
+            "Shown as plain text: this encryption cannot detect changes on the way, so Hermod \
+             leaves out formatting and images, which could leak the content (EFAIL). This does \
+             not mean the message was changed."
+        }
     }
 }
 
@@ -320,5 +335,23 @@ fn CertificateFacts(certificate: CertificateStatus) -> impl IntoView {
         <dd class=chain_class>{chain}</dd>
         <dt>"Revocation"</dt>
         <dd>{revocation}</dd>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_text_only_note_explains_calmly() {
+        let smime = text_only_note(Some(ProtectionScheme::Smime));
+        assert!(smime.contains("as usual for S/MIME"), "{smime}");
+        for note in [smime, text_only_note(Some(ProtectionScheme::OpenPgp))] {
+            assert!(note.starts_with("Shown as plain text"), "{note}");
+            assert!(
+                note.contains("does not mean the message was changed"),
+                "{note}"
+            );
+        }
     }
 }
