@@ -24,6 +24,7 @@ it = [
     "dep:hermod-core",
     "dep:hermod-engine",
     "hermod-engine/test-dns",
+    "hermod-engine/test-roots",
     "dep:hermod-gpg",
     "dep:jiff",
     "dep:tempfile",

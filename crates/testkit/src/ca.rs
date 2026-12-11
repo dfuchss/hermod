@@ -19,8 +19,8 @@ pub struct ServerCertificate {
     pub key_pem: String,
 }
 
-/// The CA certificate (DER) and the server certificate it signed.
-type TestCa = (Vec<u8>, ServerCertificate);
+/// The CA certificate (DER), the server certificate it signed, and the CA to sign more.
+type TestCa = (Vec<u8>, ServerCertificate, Issuer<'static, KeyPair>);
 
 #[cfg(feature = "it")]
 static CA: LazyLock<TestCa> = LazyLock::new(generate);
@@ -30,6 +30,21 @@ static CA: LazyLock<TestCa> = LazyLock::new(generate);
 pub fn server_certificate() -> &'static ServerCertificate {
     hermod_core::test_roots::trust(CA.0.clone());
     &CA.1
+}
+
+/// A certificate for `names` from the test CA (trusted in this process), as DER: the chain
+/// (server certificate, then the CA's) and the PKCS #8 key. For test servers other than the
+/// containers', e.g. an autoconfig server for mail server discovery.
+#[cfg(feature = "it")]
+pub fn certificate_for(names: &[&str]) -> (Vec<Vec<u8>>, Vec<u8>) {
+    hermod_core::test_roots::trust(CA.0.clone());
+    let key = KeyPair::generate().expect("server key");
+    let params = server_params(names.iter().map(|name| (*name).to_owned()).collect());
+    let certificate = params.signed_by(&key, &CA.2).expect("server certificate");
+    (
+        vec![certificate.der().to_vec(), CA.0.clone()],
+        key.serialize_der(),
+    )
 }
 
 /// A server certificate from a new throwaway CA that nobody trusts: for the local test
@@ -76,14 +91,7 @@ fn generate() -> TestCa {
 
     let server_key = KeyPair::generate().expect("server key");
     let names = vec![HOST.to_owned(), "127.0.0.1".to_owned(), "::1".to_owned()];
-    let mut server_params = CertificateParams::new(names).expect("server parameters");
-    server_params
-        .distinguished_name
-        .push(DnType::CommonName, HOST);
-    server_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    server_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    validity(&mut server_params);
-    let server_certificate = server_params
+    let server_certificate = server_params(names)
         .signed_by(&server_key, &issuer)
         .expect("server certificate");
     (
@@ -92,5 +100,19 @@ fn generate() -> TestCa {
             chain_pem: format!("{}{}", server_certificate.pem(), ca_certificate.pem()),
             key_pem: server_key.serialize_pem(),
         },
+        issuer,
     )
+}
+
+/// The parameters of a server certificate for `names`.
+fn server_params(names: Vec<String>) -> CertificateParams {
+    let common_name = names.first().cloned().unwrap_or_default();
+    let mut params = CertificateParams::new(names).expect("server parameters");
+    params
+        .distinguished_name
+        .push(DnType::CommonName, common_name);
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    validity(&mut params);
+    params
 }
