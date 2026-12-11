@@ -19,7 +19,9 @@ use crate::backend::{
 use crate::discovery::{SystemEnvironment, find_gpgsm};
 use crate::evaluation::{failure, import_summary, invalid_recipients};
 use crate::gpg::{DEFAULT_TIMEOUT, PROMPT_TIMEOUT};
-use crate::keys::{Fingerprint, Key, Validity, parse_certificate_listing};
+use crate::keys::{
+    Fingerprint, Key, Validity, first_certificate_subject, parse_certificate_listing,
+};
 use crate::resolution::{RecipientRequest, RecipientResolution, resolve};
 use crate::runner::{ProcessRunner, RunOutput};
 use crate::status::{StatusEvent, TrustLevel};
@@ -156,6 +158,19 @@ impl GpgsmBackend {
         prompt: PassphrasePrompt,
     ) -> Result<ImportSummary, GpgError> {
         self.import_with(data, prompt).await
+    }
+
+    /// The subject (distinguished name) of the certificate `fingerprint`; `None` if gpgsm
+    /// does not list it.
+    pub async fn certificate_subject(
+        &self,
+        fingerprint: &Fingerprint,
+    ) -> Result<Option<String>, GpgError> {
+        let listing = arguments(&["--with-colons", "--list-keys", "--", fingerprint.as_str()]);
+        let output = self.run(listing, &[], PassphrasePrompt::Never).await?;
+        Ok(first_certificate_subject(&String::from_utf8_lossy(
+            &output.stdout,
+        )))
     }
 
     async fn import_with(

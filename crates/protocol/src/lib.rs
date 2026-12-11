@@ -9,6 +9,7 @@ mod crypto;
 mod dav;
 mod discovery;
 mod mail;
+mod own_keys;
 mod reader;
 mod search;
 mod settings;
@@ -47,6 +48,10 @@ pub use mail::{
     ConnectionState, DisplayMessage, DraftAttachment, DraftOrigin, DraftSaved, DraftSigned,
     DraftSummary, EncryptionChoice, EngineEvent, FailedMail, MailboxSummary, MessageSummary,
     NewAccount, NewMailItem, OBSCURED_SUBJECT, PopOptions, ReplyKind, SyncCounts,
+};
+pub use own_keys::{
+    EXPIRY_WARNING_DAYS, ImportedCertificate, KeyExpiryWarning, NewOwnKey, OwnKey, OwnKeyChoice,
+    OwnKeys,
 };
 pub use reader::{
     HtmlPreference, HtmlScope, RemoteImageLoad, RemoteImageRule, RemoteImageScope,

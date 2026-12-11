@@ -194,6 +194,27 @@ pub fn parse_certificate_listing(text: &str) -> Vec<Key> {
     parse_listing(text, ListingFormat::X509)
 }
 
+/// The subject (distinguished name) of the first certificate in a gpgsm `--with-colons`
+/// listing: its first user ID that is no `<address>`.
+pub(crate) fn first_certificate_subject(text: &str) -> Option<String> {
+    let mut in_certificate = false;
+    for line in text.lines() {
+        let fields: Vec<&str> = line.trim_end_matches('\r').split(':').collect();
+        match field_at(&fields, 0) {
+            "crt" | "crs" if in_certificate => return None,
+            "crt" | "crs" => in_certificate = true,
+            "uid" if in_certificate => {
+                let subject = unescape_colon_field(field_at(&fields, 9));
+                if !subject.is_empty() && !subject.starts_with('<') {
+                    return Some(subject);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ListingFormat {
     OpenPgp,
@@ -424,6 +445,15 @@ uid:n::::::::CN=Hermod Test Intermediate CA,O=Hermod Test:::
         let own = parse_certificate_listing(&CERTIFICATES.replacen("crt:", "crs:", 1));
         assert!(own[0].is_secret);
         assert_eq!(parse_certificate_listing(LISTING), Vec::new());
+    }
+
+    #[test]
+    fn names_the_subject_of_the_first_certificate() {
+        assert_eq!(
+            first_certificate_subject(CERTIFICATES).as_deref(),
+            Some("CN=alice@example.invalid,O=Hermod Test")
+        );
+        assert_eq!(first_certificate_subject(LISTING), None);
     }
 
     #[test]

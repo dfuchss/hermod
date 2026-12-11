@@ -53,6 +53,7 @@ mod located;
 mod news;
 mod operations;
 mod outbox;
+mod own_keys;
 mod pop;
 mod protect;
 mod reading;

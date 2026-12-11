@@ -964,3 +964,34 @@ async fn an_smime_draft_is_sealed_to_the_own_certificate() {
     );
     assert_eq!(opened.options.protection, SIGN_AND_ENCRYPT);
 }
+
+#[tokio::test]
+async fn imports_a_pkcs12_file_and_names_its_certificate() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let imported = setup
+        .engine
+        .import_smime_certificate(&fixture("owner.p12"))
+        .await
+        .expect("PKCS#12 import");
+    assert!(imported.subject.contains("CN="), "{imported:?}");
+    assert!(imported.issuer.is_some() && imported.expires.is_some());
+    let own = setup
+        .home
+        .backend()
+        .list_keys(true)
+        .await
+        .expect("secret keys");
+    assert!(
+        own.iter()
+            .any(|key| key.fingerprint == imported.fingerprint)
+    );
+    assert!(
+        setup
+            .engine
+            .import_smime_certificate(b"no certificate")
+            .await
+            .is_err()
+    );
+}

@@ -77,6 +77,13 @@ async fn signs_and_verifies_with_a_trusted_chain() {
     };
     let owner = home.import_owner().await;
     let backend = home.backend();
+    let subject = backend.certificate_subject(&owner).await.expect("listing");
+    assert!(
+        subject
+            .as_deref()
+            .is_some_and(|subject| subject.contains("CN=")),
+        "{subject:?}"
+    );
     let signature = backend
         .sign_detached(MESSAGE, &owner, PassphrasePrompt::Allow)
         .await
