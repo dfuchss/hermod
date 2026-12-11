@@ -112,6 +112,7 @@ pub(crate) async fn set_account_security<C: Connector>(
     account: &str,
     security: AccountSecurity,
 ) -> CommandResult<()> {
+    let _editing = crate::mail::ACCOUNT_EDIT.lock().await;
     engine
         .set_account_security(&account_id(account)?, security)
         .await
@@ -270,6 +271,34 @@ mod tests {
             .unwrap();
         assert_eq!(account_security(&setup.engine, "work").unwrap(), security);
         assert!(setup.saved().accounts[0].smime.preferred);
+        setup.engine.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_security_save_and_an_account_edit_do_not_overwrite_each_other() {
+        let setup = Setup::with_account("racing-edits").await;
+        let security = AccountSecurity {
+            autocrypt: AutocryptChoice::Mutual,
+            check_dkim: false,
+            ..account_security(&setup.engine, "racing-edits").unwrap()
+        };
+        let mut form = account_form(&setup.engine, "racing-edits").unwrap();
+        form.display_name = "Renamed".to_owned();
+        let (saved, edited) = tokio::join!(
+            set_account_security(&setup.engine, "racing-edits", security.clone()),
+            update_account(&setup.engine, &setup.passwords, form),
+        );
+        saved.unwrap();
+        edited.unwrap();
+        assert_eq!(
+            account_security(&setup.engine, "racing-edits").unwrap(),
+            security
+        );
+        let config = setup.saved();
+        assert_eq!(
+            config.accounts[0].sender.as_ref().unwrap().name.as_deref(),
+            Some("Renamed")
+        );
         setup.engine.shutdown().await;
     }
 }
