@@ -19,6 +19,8 @@
 //!   demo mail is made
 //!   with real gpg in a throwaway home (see `demo_pgp`).
 //! - `HERMOD_DEMO_THEME`: `light` (default) or `dark`.
+//! - `HERMOD_DEMO_SITE_LOG`: a number of extra old messages in the Work account's Archive
+//!   (default none), so lists and searches load in pages.
 //! - `HERMOD_DEMO_WINDOW_POSITION`: `x,y` of the window (logical pixels); its size is
 //!   1280×800.
 //!
@@ -341,6 +343,9 @@ fn seed(server: &FakeServer, account: &AccountId, now: i64, gpg: Option<&DemoGpg
             personal_mails(),
         )
     };
+    if account.to_string() == "Work" {
+        seed_site_log(server, me, now);
+    }
     mails.sort_by_key(|mail| std::cmp::Reverse(mail.minutes_ago));
     for mail in mails {
         let raw = build(&mail, me, now, gpg);
@@ -355,6 +360,33 @@ fn seed(server: &FakeServer, account: &AccountId, now: i64, gpg: Option<&DemoGpg
         if !flags.is_empty() {
             server.set_flags(mail.mailbox, uid, &flags);
         }
+    }
+}
+
+/// Most site log entries [`seed_site_log`] makes.
+const MOST_SITE_LOG_ENTRIES: i64 = 2000;
+
+/// `HERMOD_DEMO_SITE_LOG` old, read site log entries in the Work account's Archive (none by
+/// default): enough of them make the message list and search load in pages (UI tests).
+fn seed_site_log(server: &FakeServer, me: (&str, &str), now: i64) {
+    let count = env("HERMOD_DEMO_SITE_LOG")
+        .and_then(|text| text.parse::<i64>().ok())
+        .unwrap_or(0)
+        .clamp(0, MOST_SITE_LOG_ENTRIES);
+    for entry in 1..=count {
+        let raw = MessageBuilder::new()
+            .from(("Atlas site log", "site-log@larkspur.example.invalid"))
+            .to(me)
+            .subject(format!("Atlas site log, entry {entry}"))
+            .date(now - (30 + entry) * 86_400)
+            .message_id(format!("site-log-{entry}@hermod.example"))
+            .text_body(format!(
+                "Entry {entry}: weather dry, crew of six, no incidents."
+            ))
+            .write_to_vec()
+            .unwrap_or_default();
+        let uid = server.deliver("Archive", &raw);
+        server.set_flags("Archive", uid, &["\\Seen"]);
     }
 }
 
