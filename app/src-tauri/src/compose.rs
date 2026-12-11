@@ -9,6 +9,10 @@
 //! Windows share no UI memory: what a window opens with is kept here until the window is gone
 //! (a reload starts it again), the draft itself lives in the engine, and the main window hears
 //! of saved and discarded drafts through `drafts-changed`.
+//!
+//! A compose page hears nothing through events (its capability grants no listening: a page
+//! listening to any target would get the events sent to every window). The one thing it is
+//! told, that the user closes it, goes through the channel it hands over in `compose_start`.
 
 #![expect(
     clippy::needless_pass_by_value,
@@ -26,6 +30,7 @@ use hermod_protocol::{
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
+use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WindowEvent};
 
 /// Labels of compose windows start with this; `capabilities/compose.json` matches it.
@@ -35,9 +40,14 @@ const LABEL_PREFIX: &str = "compose-";
 /// open an unbounded number.
 const MAX_WINDOWS: usize = 20;
 
-/// The open compose windows and what each one opened with.
+/// The open compose windows, what each one opened with, and how to reach its page.
 #[derive(Default)]
-pub(crate) struct ComposeWindows(Mutex<Registry>);
+pub(crate) struct ComposeWindows {
+    registry: Mutex<Registry>,
+    /// Each started page's channel for close requests (from [`compose_start`]): it reaches
+    /// that page alone.
+    pages: Mutex<HashMap<String, Channel<()>>>,
+}
 
 #[derive(Debug, Default)]
 struct Registry {
@@ -159,7 +169,18 @@ impl ComposeWindows {
     }
 
     fn with<T>(&self, action: impl FnOnce(&mut Registry) -> T) -> T {
-        action(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+        action(&mut self.registry.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn with_pages<T>(&self, action: impl FnOnce(&mut HashMap<String, Channel<()>>) -> T) -> T {
+        action(&mut self.pages.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Asks the page of window `label` to save its draft and close the window; false if the
+    /// page has not started (there is nothing to save yet) or cannot be reached.
+    fn ask_page_to_close(&self, label: &str) -> bool {
+        self.with_pages(|pages| pages.get(label).cloned())
+            .is_some_and(|page| page.send(()).is_ok())
     }
 }
 
@@ -197,15 +218,16 @@ fn build(app: &AppHandle, label: &str) -> Result<(), Box<dyn std::error::Error>>
     window.on_window_event(move |window_event| match window_event {
         WindowEvent::CloseRequested { api, .. } => {
             let windows = handle.state::<ComposeWindows>();
-            if windows.with(|registry| registry.close_via_page(&label)) {
+            if windows.with(|registry| registry.close_via_page(&label))
+                && windows.ask_page_to_close(&label)
+            {
                 api.prevent_close();
-                let _ = handle.emit_to(label.as_str(), event::COMPOSE_CLOSE, label.as_str());
             }
         }
         WindowEvent::Destroyed => {
-            let edited_failed = handle
-                .state::<ComposeWindows>()
-                .with(|registry| registry.remove(&label));
+            let windows = handle.state::<ComposeWindows>();
+            windows.with_pages(|pages| pages.remove(&label));
+            let edited_failed = windows.with(|registry| registry.remove(&label));
             if edited_failed {
                 // Unless it was sent, the refused mail shows in the main window again.
                 let _ = handle.emit_to(MAIN_WINDOW, event::FAILED_MAIL_CHANGED, ());
@@ -230,13 +252,16 @@ pub(crate) async fn open_compose(app: AppHandle, open: ComposeOpen) -> CommandRe
 
 /// What the calling compose window opens with: the fields of a new message, or a saved draft
 /// (decrypted; gpg may ask for the passphrase). A draft from the server is taken over first.
+/// `close` is how the window's page is asked to save and close (a reload hands over a new one).
 #[tauri::command]
 pub(crate) async fn compose_start(
     window: WebviewWindow,
     state: State<'_, AppState>,
     windows: State<'_, ComposeWindows>,
+    close: Channel<()>,
 ) -> CommandResult<ComposeDraft> {
     let label = window.label().to_owned();
+    windows.with_pages(|pages| pages.insert(label.clone(), close));
     let opening = windows.with(|registry| registry.opening.get(&label).cloned());
     let id = match opening.ok_or("this window has nothing to compose")? {
         ComposeOpen::New(draft) => return Ok(*draft),
@@ -365,7 +390,12 @@ pub(crate) fn quit(app: &AppHandle) {
         None => app.exit(0),
         Some(labels) => {
             for label in labels {
-                let _ = app.emit_to(label.as_str(), event::COMPOSE_CLOSE, label.as_str());
+                if !windows.ask_page_to_close(&label)
+                    && let Some(window) = app.get_webview_window(&label)
+                {
+                    // Not started: nothing to save.
+                    let _ = window.destroy();
+                }
             }
         }
     }

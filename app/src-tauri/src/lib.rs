@@ -385,16 +385,15 @@ mod tests {
     }
 
     /// A compose window gets exactly the commands it calls (no reading mail, no mailbox
-    /// changes) and may only listen to events.
+    /// changes) and nothing else: no event permission, as a page listening to any target
+    /// hears the events sent to every window (close requests come through a channel).
     #[test]
     fn the_compose_capability_grants_only_what_compose_needs() {
         let capability = include_str!("../capabilities/compose.json");
         let (commands, others) = granted(capability);
         assert_eq!(commands, set(COMPOSE));
-        assert_eq!(
-            others,
-            set(&["core:event:allow-listen", "core:event:allow-unlisten"])
-        );
+        assert_eq!(others, BTreeSet::new());
+        assert!(!capability.contains("core:event"), "{capability}");
         let json: serde_json::Value = serde_json::from_str(capability).expect("JSON");
         assert_eq!(json["windows"], serde_json::json!(["compose-*"]));
         let main: serde_json::Value =

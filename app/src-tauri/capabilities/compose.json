@@ -1,13 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "compose",
-  "description": "Compose windows: only what writing and sending a message needs (the draft, the sending accounts, recipient suggestions and keys). They cannot read mail or change mailboxes. Plugins get no permission.",
+  "description": "Compose windows: only what writing and sending a message needs (the draft, the sending accounts, recipient suggestions and keys). They cannot read mail or change mailboxes, nor listen to events (close requests come through the channel compose_start takes). Plugins get no permission.",
   "windows": [
     "compose-*"
   ],
   "permissions": [
-    "core:event:allow-listen",
-    "core:event:allow-unlisten",
     "allow-list-accounts",
     "allow-compose-start",
     "allow-save-draft",

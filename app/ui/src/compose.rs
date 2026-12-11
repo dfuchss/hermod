@@ -115,13 +115,6 @@ impl Autosave {
     }
 }
 
-/// Whether a `compose-close` naming window `label` is meant for this page: Tauri delivers an
-/// event sent to one window to every page that listens to any target, so closing one compose
-/// window would otherwise close them all.
-pub(crate) fn is_for_this_window(label: &str, own: Option<&str>) -> bool {
-    own == Some(label)
-}
-
 /// Whether Discard asks first: when a saved draft or typed text would be lost.
 pub(crate) fn discard_asks(saved: Option<i64>, has_content: bool) -> bool {
     saved.is_some() || has_content
@@ -247,22 +240,23 @@ pub(crate) fn ComposeApp() -> impl IntoView {
     let start = RwSignal::new(None::<Result<ComposeDraft, String>>);
     let close_requests = RwSignal::new(0_u32);
     leptos::task::spawn_local(async move {
-        let own = crate::tauri::window_label();
-        let closing = crate::tauri::listen(event::COMPOSE_CLOSE, move |label: String| {
-            if !is_for_this_window(&label, own.as_deref()) {
-                return;
-            }
+        // The user closes the window: the backend asks through this channel, which reaches
+        // this page alone (the page may not listen to events).
+        let closing = crate::tauri::channel(move || {
             if matches!(start.get_untracked(), Some(Ok(_))) {
                 close_requests.update(|count| *count += 1);
             } else {
                 leptos::task::spawn_local(close_window());
             }
         });
-        ui.report(closing.await);
         if let Some(accounts) = ui.report(api::list_accounts().await) {
             ui.accounts.set(accounts);
         }
-        start.set(Some(compose_api::compose_start().await));
+        let started = match closing {
+            Ok(closing) => compose_api::compose_start(&closing).await,
+            Err(message) => Err(message),
+        };
+        start.set(Some(started));
         crate::demo::in_compose_window().await;
     });
     view! {
@@ -1126,13 +1120,6 @@ mod tests {
         assert!(unencrypted_answer_warning(true).contains("attachments"));
         assert!(!unencrypted_answer_warning(false).contains("attachments"));
         assert!(unencrypted_answer_warning(false).contains("quoted text and subject"));
-    }
-
-    #[test]
-    fn a_close_request_closes_only_the_window_it_names() {
-        assert!(is_for_this_window("compose-2", Some("compose-2")));
-        assert!(!is_for_this_window("compose-1", Some("compose-2")));
-        assert!(!is_for_this_window("compose-1", None));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Minimal bridge to `window.__TAURI__` (withGlobalTauri).
 
-use js_sys::{Function, Promise, Reflect};
+use js_sys::{Array, Function, Object, Promise, Reflect};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -35,6 +35,43 @@ pub(crate) async fn call<R: DeserializeOwned>(
     let arguments = arguments
         .serialize(&serializer)
         .map_err(|error| error.to_string())?;
+    call_with(command, arguments).await
+}
+
+/// Calls `command` with a channel ([`channel`]) as its only argument, named `name`.
+pub(crate) async fn call_with_channel<R: DeserializeOwned>(
+    command: &str,
+    name: &str,
+    channel: &JsValue,
+) -> Result<R, String> {
+    let arguments = Object::new();
+    Reflect::set(&arguments, &JsValue::from_str(name), channel)
+        .map_err(|error| format!("{command} failed: {error:?}"))?;
+    call_with(command, arguments.into()).await
+}
+
+/// A Tauri `Channel` that calls `handler` for each message, to hand to a command: the backend
+/// sends through it to this page alone (an event reaches every page that listens to any
+/// target). The handler is leaked on purpose, like [`listen`]'s.
+pub(crate) fn channel(handler: impl Fn() + 'static) -> Result<JsValue, String> {
+    let describe = |error: JsValue| format!("no Tauri channel: {error:?}");
+    let page: JsValue = web_sys::window()
+        .ok_or_else(|| "no Tauri channel: no window".to_owned())?
+        .into();
+    let core = Reflect::get(&page, &JsValue::from_str("__TAURI__"))
+        .and_then(|tauri| Reflect::get(&tauri, &JsValue::from_str("core")))
+        .map_err(describe)?;
+    let class: Function = Reflect::get(&core, &JsValue::from_str("Channel"))
+        .map_err(describe)?
+        .dyn_into()
+        .map_err(describe)?;
+    let closure = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| handler());
+    let callback: Function = closure.as_ref().unchecked_ref::<Function>().clone();
+    closure.forget();
+    Reflect::construct(&class, &Array::of1(&callback)).map_err(describe)
+}
+
+async fn call_with<R: DeserializeOwned>(command: &str, arguments: JsValue) -> Result<R, String> {
     let payload = invoke(command, arguments).await.map_err(|error| {
         error
             .as_string()

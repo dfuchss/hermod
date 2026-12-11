@@ -4,6 +4,7 @@
 use crate::tauri::call;
 use hermod_protocol::{ComposeDraft, ComposeOpen, DraftSaved, DraftSummary};
 use serde::Serialize;
+use wasm_bindgen::JsValue;
 
 #[derive(Serialize)]
 struct OpenArguments<'a> {
@@ -15,9 +16,10 @@ pub(crate) async fn open_compose(open: &ComposeOpen) -> Result<(), String> {
     call("open_compose", OpenArguments { open }).await
 }
 
-/// What this compose window opens with.
-pub(crate) async fn compose_start() -> Result<ComposeDraft, String> {
-    call("compose_start", ()).await
+/// What this compose window opens with; `close` is a channel ([`crate::tauri::channel`])
+/// through which the backend asks the page to save and close the window.
+pub(crate) async fn compose_start(close: &JsValue) -> Result<ComposeDraft, String> {
+    crate::tauri::call_with_channel("compose_start", "close", close).await
 }
 
 #[derive(Serialize)]
