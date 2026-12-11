@@ -4,8 +4,8 @@ use crate::activity::{Activity, Watched, within};
 use crate::capabilities::{AuthMethod, ChangeDetection, ServerCapabilities};
 use crate::commands::{
     append_command, create_command, delete_command, examine_command, fetch_flags_command,
-    fetch_raw_command, fetch_sizes_command, rename_command, select_command, store_command,
-    transfer_command,
+    fetch_raw_command, fetch_sizes_command, rename_command, search_message_id_command,
+    select_command, store_command, transfer_command,
 };
 use crate::error::{ImapError, Result};
 use crate::responses::{
@@ -18,7 +18,7 @@ use crate::types::{
 };
 use crate::uid_set::UidSet;
 use async_imap::extensions::idle::IdleResponse;
-use async_imap::imap_proto::{RequestId, Response, Status};
+use async_imap::imap_proto::{MailboxDatum, RequestId, Response, Status};
 use async_imap::types::UnsolicitedResponse;
 use async_imap::{Authenticator, Client, Connection, Session};
 use futures_util::TryStreamExt;
@@ -122,6 +122,13 @@ pub trait ImapSession: Send {
 
     /// Deletes the mailbox `name` with the messages still in it.
     fn delete_mailbox(&mut self, name: &str) -> impl Future<Output = Result<()>> + Send;
+
+    /// The UIDs of the messages in the selected mailbox whose Message-ID contains
+    /// `message_id` (`UID SEARCH HEADER`).
+    fn search_message_id(
+        &mut self,
+        message_id: &str,
+    ) -> impl Future<Output = Result<Vec<Uid>>> + Send;
 
     /// Checks that the connection still answers (`NOOP`). News it brings about the open
     /// mailbox is dropped: callers open a mailbox afresh before they rely on its state.
@@ -403,6 +410,17 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
 
     async fn delete_mailbox(&mut self, name: &str) -> Result<()> {
         self.run_command_with(&delete_command(name)?, |_| {}).await
+    }
+
+    async fn search_message_id(&mut self, message_id: &str) -> Result<Vec<Uid>> {
+        let mut uids = Vec::new();
+        self.run_command_with(&search_message_id_command(message_id)?, |response| {
+            if let Response::MailboxData(MailboxDatum::Search(found)) = response {
+                uids.extend(found.iter().map(|uid| Uid(*uid)));
+            }
+        })
+        .await?;
+        Ok(uids)
     }
 
     async fn noop(&mut self) -> Result<()> {

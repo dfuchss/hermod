@@ -631,6 +631,49 @@ async fn draft_saves_coalesce_into_one_server_copy() {
 }
 
 #[tokio::test]
+async fn a_draft_copy_whose_append_answer_was_lost_is_not_left_behind() {
+    let setup = Setup::new(PLAIN_UIDPLUS, &[], Duration::ZERO).await;
+    let id = setup
+        .engine
+        .save_draft(&account_id(), None, draft("v1"), SendOptions::default())
+        .await
+        .unwrap();
+    setup.sync().await;
+    assert_eq!(setup.server_subjects("Drafts"), ["v1"]);
+
+    // The server stores v2, but the connection breaks before its answer: v2 is saved again.
+    setup.server.break_after_next_append();
+    setup
+        .engine
+        .save_draft(&account_id(), Some(id), draft("v2"), SendOptions::default())
+        .await
+        .unwrap();
+    setup.sync().await;
+    setup.sync().await;
+    assert_eq!(setup.server_subjects("Drafts"), ["v2"]);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_sent_copy_whose_append_answer_was_lost_is_filed_once() {
+    let setup = Setup::new(PLAIN_UIDPLUS, &[], Duration::ZERO).await;
+    // The server files the copy, but the connection breaks before its answer.
+    setup.server.break_after_next_append();
+    setup
+        .engine
+        .send(&account_id(), draft("once"), SendOptions::default())
+        .await
+        .unwrap();
+    setup.sync().await;
+    setup.sync().await;
+    assert_eq!(setup.server_subjects("Sent"), ["once"]);
+    assert_eq!(setup.server.sent_mail().len(), 1);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn archive_and_junk_find_their_mailbox_by_special_use_or_by_name() {
     let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &["a", "b", "c"], Duration::ZERO).await;
     // The Junk mailbox is only known by its special use; Archive (in Setup) only by its name.

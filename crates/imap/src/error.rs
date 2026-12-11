@@ -36,6 +36,9 @@ pub enum ImapError {
     InvalidMailboxName,
     #[error("{0:?} is not a valid IMAP flag")]
     InvalidFlag(String),
+    /// Only printable ASCII is searched for (no CHARSET needed).
+    #[error("{0:?} cannot be searched for")]
+    InvalidSearchText(String),
     #[error(transparent)]
     Protocol(#[from] async_imap::error::Error),
 }

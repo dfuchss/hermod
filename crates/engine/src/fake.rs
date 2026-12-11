@@ -74,6 +74,8 @@ struct ServerState {
     refuse_flag_changes: bool,
     /// The connection breaks right after the next COPY succeeded.
     break_after_copy: bool,
+    /// The next APPEND is stored, but its answer is lost: the connection breaks.
+    break_after_append: bool,
     /// What SELECT reports as PERMANENTFLAGS; None sends none (all flags are kept).
     permanent_flags: Option<Flags>,
     sent_mail: Vec<OutgoingMail>,
@@ -178,6 +180,7 @@ impl FakeServer {
                 reject_mail: false,
                 refuse_flag_changes: false,
                 break_after_copy: false,
+                break_after_append: false,
                 permanent_flags: None,
                 sent_mail: Vec::new(),
                 connection_epoch: 0,
@@ -252,6 +255,11 @@ impl FakeServer {
     /// Announces PERMANENTFLAGS on SELECT, e.g. without `\\*` so keywords are not kept.
     pub fn set_permanent_flags(&self, flags: &[&str]) {
         self.state().permanent_flags = Some(flags.iter().copied().collect());
+    }
+
+    /// Stores the next APPEND but breaks the connection before the client hears it was done.
+    pub fn break_after_next_append(&self) {
+        self.state().break_after_append = true;
     }
 
     /// Cuts every open IMAP connection (a network change, a laptop waking up): those sessions
@@ -877,12 +885,18 @@ impl ImapSession for FakeSession {
         message: &[u8],
     ) -> Result<Option<Uid>, ImapError> {
         self.check_online()?;
-        self.add_to(
+        let uid = self.add_to(
             mailbox,
             message.to_vec(),
             flags.iter().map(String::as_str).collect(),
             None,
-        )
+        )?;
+        let mut state = self.server.state();
+        if std::mem::take(&mut state.break_after_append) {
+            state.connection_epoch += 1;
+            return Err(ImapError::ConnectionClosed);
+        }
+        Ok(uid)
     }
 
     async fn create_mailbox(&mut self, name: &str) -> Result<(), ImapError> {
@@ -942,6 +956,21 @@ impl ImapSession for FakeSession {
         )
     }
 
+    async fn search_message_id(&mut self, message_id: &str) -> Result<Vec<Uid>, ImapError> {
+        self.check_online()?;
+        self.selected(|mailbox| {
+            mailbox
+                .messages
+                .iter()
+                .filter(|(_, message)| {
+                    header_value(&message.raw, "message-id")
+                        .is_some_and(|value| value.contains(message_id))
+                })
+                .map(|(uid, _)| *uid)
+                .collect()
+        })
+    }
+
     async fn noop(&mut self) -> Result<(), ImapError> {
         self.check_online()
     }
@@ -949,6 +978,19 @@ impl ImapSession for FakeSession {
     async fn logout(self) -> Result<(), ImapError> {
         Ok(())
     }
+}
+
+/// The value of the first `name` header of `raw` (folded lines are not joined).
+fn header_value(raw: &[u8], name: &str) -> Option<String> {
+    String::from_utf8_lossy(raw)
+        .lines()
+        .take_while(|line| !line.trim().is_empty())
+        .find_map(|line| {
+            let (field, value) = line.split_once(':')?;
+            field
+                .eq_ignore_ascii_case(name)
+                .then(|| value.trim().to_owned())
+        })
 }
 
 fn vanished_since(mailbox: &FakeMailbox, modseq: ModSeq) -> Vec<std::ops::RangeInclusive<Uid>> {

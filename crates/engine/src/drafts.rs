@@ -532,6 +532,17 @@ fn delete_copy_later(
 /// copy and queues the deletion of the one it replaces. The change stays queued if the draft
 /// was saved again meanwhile (the newer state goes next), and is dropped if it was sent or
 /// discarded (then the new copy is deleted too).
+/// A saved draft as its replay needs it.
+struct DraftToSave {
+    revision: i64,
+    mailbox: hermod_store::StoredMailbox,
+    uid_validity: Option<hermod_core::UidValidity>,
+    raw: Vec<u8>,
+    message_id: String,
+    /// The copy on the server it replaces (its deletion is queued once the new one is there).
+    previous: Option<ServerCopy>,
+}
+
 pub(crate) async fn replay_save<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
@@ -550,31 +561,84 @@ pub(crate) async fn replay_save<C: Connector>(
                 .find(store, &account)?
                 .ok_or_else(|| Error::NoDraftsMailbox(account.to_string()))?;
             mailbox.name = crate::folders::server_name(store, &account, &mailbox.name)?;
-            let uid_validity = store.sync_state(mailbox.id)?.uid_validity;
-            Ok(Some((
-                stored.revision,
+            let fields: DraftFields = serde_json::from_str(&stored.fields)?;
+            Ok::<_, Error>(Some(DraftToSave {
+                revision: stored.revision,
+                uid_validity: store.sync_state(mailbox.id)?.uid_validity,
                 mailbox,
-                uid_validity,
-                store.draft_raw(draft)?,
-            )))
+                raw: store.draft_raw(draft)?,
+                message_id: fields.message_id,
+                previous: stored.server_copy,
+            }))
         })
         .await?;
-    let Some((revision, mailbox, uid_validity, raw)) = loaded else {
+    let Some(loaded) = loaded else {
         return drop_save(context, draft).await;
     };
     let flags = ["\\Draft".to_owned(), "\\Seen".to_owned()];
-    let uid = session.append(&mailbox.name, &flags, &raw).await?;
+    let uid = session
+        .append(&loaded.mailbox.name, &flags, &loaded.raw)
+        .await?;
     let copy = uid.map(|uid| ServerCopy {
-        mailbox: mailbox.id,
+        mailbox: loaded.mailbox.id,
         uid,
-        uid_validity,
+        uid_validity: loaded.uid_validity,
     });
     let account = context.account.id.clone();
+    let revision = loaded.revision;
     context
         .store
         .try_run(move |store| record_copy(store, &account, draft, revision, copy))
         .await?;
-    Ok(())
+    match uid {
+        Some(uid) => remove_strays(session, context, &loaded, uid).await,
+        None => Ok(()),
+    }
+}
+
+/// Deletes the copies of the draft an earlier APPEND left behind: when the connection broke
+/// before its answer came, the server had stored the copy all the same, and the retry stored
+/// another. Every copy carries the draft's Message-ID, so all but the new one (`kept`) and the
+/// replaced one (already queued for deletion) go.
+async fn remove_strays<C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+    saved: &DraftToSave,
+    kept: hermod_imap::Uid,
+) -> Result<(), Error> {
+    session.select(&saved.mailbox.name).await?;
+    let (mailbox, uid_validity) = (saved.mailbox.id, saved.uid_validity);
+    let replaced = saved
+        .previous
+        .filter(|copy| copy.mailbox == mailbox && copy.uid_validity == uid_validity)
+        .map(|copy| copy.uid);
+    let strays: Vec<ServerCopy> = session
+        .search_message_id(&format!("<{}>", saved.message_id))
+        .await?
+        .into_iter()
+        .filter(|uid| *uid != kept && Some(*uid) != replaced)
+        .map(|uid| ServerCopy {
+            mailbox,
+            uid,
+            uid_validity,
+        })
+        .collect();
+    if strays.is_empty() {
+        return Ok(());
+    }
+    let account = context.account.id.clone();
+    context
+        .store
+        .try_run(move |store| {
+            store.atomically(|store| {
+                let batch = store.new_batch()?;
+                for stray in strays {
+                    delete_copy_later(store, &account, stray, batch)?;
+                }
+                Ok::<_, Error>(())
+            })
+        })
+        .await
 }
 
 /// Records the copy of `revision` just made (in one transaction).

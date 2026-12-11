@@ -489,9 +489,31 @@ async fn append_sent_copy<C: Connector>(
             Ok((sent, store.outgoing_raw(id)?))
         })
         .await?;
+    // Filed already if an earlier APPEND was stored but its answer lost (the connection broke):
+    // a second copy would show the mail twice. Its Message-ID is unique to it.
+    if let Some(message_id) = hermod_mime::envelope_of(&raw).message_id
+        && filed(session, &sent.name, &message_id).await?
+    {
+        return Ok(());
+    }
     let seen = ["\\Seen".to_owned()];
     session.append(&sent.name, &seen, &raw).await?;
     Ok(())
+}
+
+/// Whether `mailbox` holds a message with `message_id` (without angle brackets).
+pub(crate) async fn filed(
+    session: &mut impl ImapSession,
+    mailbox: &str,
+    message_id: &str,
+) -> Result<bool, Error> {
+    session.select(mailbox).await?;
+    match session.search_message_id(&format!("<{message_id}>")).await {
+        Ok(found) => Ok(!found.is_empty()),
+        // Not one this engine made (they are plain ASCII): nothing to find.
+        Err(hermod_imap::ImapError::InvalidSearchText(_)) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// The account's Sent mailbox (special use, else by name).

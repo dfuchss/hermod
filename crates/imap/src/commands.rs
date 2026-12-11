@@ -15,6 +15,16 @@ pub(crate) fn quote_mailbox_name(name: &str) -> Result<String> {
     Ok(format!("\"{escaped}\""))
 }
 
+/// `UID SEARCH HEADER Message-ID "<text>"`: the messages whose Message-ID contains `text`
+/// (printable ASCII, as Message-IDs are; anything else would need a CHARSET).
+pub(crate) fn search_message_id_command(text: &str) -> Result<String> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(ImapError::InvalidSearchText(text.to_owned()));
+    }
+    let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
+    Ok(format!("UID SEARCH HEADER Message-ID \"{escaped}\""))
+}
+
 /// `EXAMINE` (read-only SELECT) with the parameter the change detection needs:
 /// QRESYNC with the known state, else CONDSTORE so the server reports HIGHESTMODSEQ.
 pub(crate) fn examine_command(
@@ -158,6 +168,21 @@ mod tests {
         uid_validity: UidValidity(3_857_529_045),
         highest_modseq: ModSeq(20_010_715_194_045_000),
     };
+
+    #[test]
+    fn message_id_searches_are_quoted_and_ascii_only() {
+        assert_eq!(
+            search_message_id_command("draft.1.2@example.org").unwrap(),
+            "UID SEARCH HEADER Message-ID \"draft.1.2@example.org\""
+        );
+        assert_eq!(
+            search_message_id_command(r#"a"b\c"#).unwrap(),
+            r#"UID SEARCH HEADER Message-ID "a\"b\\c""#
+        );
+        for bad in ["", "a b", "a\r\nb", "grüße"] {
+            assert!(search_message_id_command(bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn quotes_and_escapes_mailbox_names() {

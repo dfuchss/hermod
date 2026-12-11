@@ -152,6 +152,7 @@ impl Error {
                     | hermod_imap::ImapError::NotLoopback(_)
                     | hermod_imap::ImapError::InvalidFlag(_)
                     | hermod_imap::ImapError::InvalidMailboxName
+                    | hermod_imap::ImapError::InvalidSearchText(_)
             ),
             Self::Pop(error) => error.is_transient(),
             Self::Backend(error) => error.is_transient(),
