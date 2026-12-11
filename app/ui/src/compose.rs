@@ -15,7 +15,8 @@ use crate::recipients::RecipientInput;
 use crate::state::{NoticeKind, Ui};
 use gloo_timers::future::TimeoutFuture;
 use hermod_protocol::{
-    AccountSummary, ComposeDraft, ComposeOpen, DraftAttachment, DraftOrigin, event,
+    AccountSummary, ComposeDraft, ComposeOpen, DraftAttachment, DraftOrigin, EncryptionChoice,
+    event,
 };
 use leptos::html;
 use leptos::prelude::*;
@@ -372,6 +373,9 @@ impl Form {
             scheme: self.protection.scheme.get_untracked(),
             sign: self.protection.sign.get_untracked(),
             encrypt: self.protection.encrypt.get_untracked(),
+            encryption_choice: EncryptionChoice::of(
+                self.protection.unencrypted_chosen.get_untracked(),
+            ),
             draft: self.saved.get_untracked(),
         }
     }
@@ -521,11 +525,18 @@ impl Form {
 }
 
 /// The protection of a new message follows the account's defaults (on top of what the draft
-/// asks for) and the recipients' keys; a saved draft and an edit of refused mail keep theirs.
+/// asks for) and the recipients' keys; a saved draft and an edit of refused mail keep their
+/// signing, and get encryption unless the user turned it off.
 fn protection_of(draft: &ComposeDraft) -> (Protection, bool) {
     let fresh = draft.replaces_failed.is_none() && draft.draft.is_none();
     (
-        Protection::new(draft.scheme, !fresh, draft.sign, draft.encrypt),
+        Protection::new(
+            draft.scheme,
+            !fresh,
+            draft.sign,
+            draft.encrypt,
+            draft.encryption_choice,
+        ),
         fresh,
     )
 }
@@ -560,9 +571,10 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
         form.from.set(chosen);
         account.set(chosen_account);
     };
-    Effect::new(move |previous: Option<()>| {
+    // Again on every change of account or scheme: the defaults are those of the new one.
+    Effect::new(move |_| {
         protection.scheme.track();
-        protection.load_sender(account.get(), fresh && previous.is_none());
+        protection.load_sender(account.get(), fresh);
     });
     let address_lists = move || {
         vec![

@@ -1030,7 +1030,7 @@ async fn a_saved_draft_opens_again_with_every_field() {
     let options = SendOptions {
         original: Some((original, hermod_mime::ReplyKind::Reply)),
         protection: SIGN,
-        draft: None,
+        ..SendOptions::default()
     };
     let id = setup
         .engine
@@ -1374,7 +1374,7 @@ async fn a_reply_to_encrypted_mail_is_saved_sealed_even_unencrypted() {
     let options = SendOptions {
         original: Some((MessageId(shown.id), hermod_mime::ReplyKind::Reply)),
         protection: SIGN,
-        draft: None,
+        ..SendOptions::default()
     };
     let id = setup
         .engine

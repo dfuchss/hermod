@@ -51,6 +51,11 @@ pub enum Error {
     SyncFailed(String),
     #[error("a store task failed: {0}")]
     StoreTask(String),
+    #[error(
+        "account {0} encrypts mail by default: turn Encrypt on, or turn it off yourself to send \
+         this message unencrypted"
+    )]
+    UnencryptedNotChosen(String),
     #[error("sending failed: {reason}")]
     Smtp { reason: String, permanent: bool },
     /// The connection broke after the message was handed to the SMTP server: it may have been

@@ -10,9 +10,9 @@ use hermod_engine::{
 use hermod_mime::{Draft, Mailbox, OutgoingAttachment, format_mailboxes, parse_mailboxes};
 use hermod_protocol::{
     AddedAccount, AutocryptAdvice, ComposeDraft, DisplayMessage, DraftAttachment, DraftOrigin,
-    EncryptionSummary, FailedMail, FoundKey, MailboxSummary, MessageAuthentication, MessageSummary,
-    NewAccount, ProtectionScheme, RecipientKeyStatus, ReplyKind, SchemeChoice, SearchPage,
-    SearchRequest, SenderCrypto,
+    EncryptionChoice, EncryptionSummary, FailedMail, FoundKey, MailboxSummary,
+    MessageAuthentication, MessageSummary, NewAccount, ProtectionScheme, RecipientKeyStatus,
+    ReplyKind, SchemeChoice, SearchPage, SearchRequest, SenderCrypto,
 };
 
 pub(crate) type CommandResult<T> = Result<T, String>;
@@ -293,6 +293,7 @@ pub(crate) async fn reply_draft<C: Connector>(
         scheme: shown.security.encryption_scheme.unwrap_or(defaults.scheme),
         sign: defaults.sign,
         encrypt: defaults.encrypt || was_encrypted,
+        encryption_choice: EncryptionChoice::Automatic,
         draft: None,
     })
 }
@@ -382,8 +383,42 @@ pub(crate) fn compose_draft_of(failed: FailedDraft, replaces_failed: Option<i64>
         scheme: options.protection.scheme,
         sign: options.protection.sign,
         encrypt: options.protection.encrypt,
+        encryption_choice: EncryptionChoice::of(options.unencrypted_chosen),
         draft: options.draft,
     }
+}
+
+/// `draft` with the account's signing and encryption defaults on top of what it asks for, so
+/// a compose window starts no weaker than the account wants, whatever opened it (New, a
+/// `mailto:` link, an undone send). A new message takes the account's scheme. Nothing is
+/// turned off, and encryption the user turned off stays off.
+pub(crate) fn with_protection_defaults<C: Connector>(
+    engine: &Engine<C>,
+    mut draft: ComposeDraft,
+) -> ComposeDraft {
+    let Ok(account) = account_id(&draft.account) else {
+        // No sending account (the window says so): nothing to follow.
+        return draft;
+    };
+    let fresh = draft.draft.is_none() && draft.replaces_failed.is_none();
+    if fresh
+        && draft.original.is_none()
+        && !(draft.sign || draft.encrypt)
+        && let Ok(defaults) = engine.default_protection(&account)
+    {
+        draft.scheme = defaults.scheme;
+    }
+    if let Ok(defaults) = engine.default_protection_in(&account, Some(draft.scheme)) {
+        add_protection_defaults(&mut draft, defaults, fresh);
+    }
+    draft
+}
+
+/// Adds `defaults` to `draft`: signing only to a new one (a saved draft keeps the user's),
+/// encryption unless the user turned it off.
+fn add_protection_defaults(draft: &mut ComposeDraft, defaults: Protection, fresh: bool) {
+    draft.sign |= fresh && defaults.sign;
+    draft.encrypt |= defaults.encrypt && draft.encryption_choice.is_automatic();
 }
 
 fn mime_reply_kind(kind: ReplyKind) -> hermod_mime::ReplyKind {
@@ -426,6 +461,7 @@ pub(crate) fn send_options(compose: &ComposeDraft) -> SendOptions {
             encrypt: compose.encrypt,
         },
         draft: compose.draft,
+        unencrypted_chosen: !(compose.encrypt || compose.encryption_choice.is_automatic()),
     }
 }
 
@@ -936,6 +972,45 @@ mod tests {
             []
         );
         setup.engine.shutdown().await;
+    }
+
+    /// A new message starts as the account protects mail, whatever opened its window (New, a
+    /// `mailto:` link): an account that encrypts by default never starts one in clear. Only
+    /// the user's own choice to send unencrypted stays, and a saved draft keeps its signing.
+    #[tokio::test]
+    async fn every_new_message_starts_with_the_accounts_protection_defaults() {
+        let directory = TempDir::new().unwrap();
+        let server = FakeServer::new(PLAIN);
+        let mut account = account_config(&new_account()).unwrap();
+        account.openpgp.sign_by_default = true;
+        account.openpgp.encrypt_by_default = true;
+        let engine = Engine::open(
+            directory.path(),
+            vec![account],
+            FakeConnector(server.clone()),
+            EngineSettings::default(),
+        )
+        .unwrap();
+        let new = ComposeDraft {
+            account: "work".to_owned(),
+            to: "ann@example.org".to_owned(),
+            ..ComposeDraft::default()
+        };
+        let opened = with_protection_defaults(&engine, new.clone());
+        assert!(opened.sign && opened.encrypt);
+
+        let declined = ComposeDraft {
+            encryption_choice: EncryptionChoice::Unencrypted,
+            ..new.clone()
+        };
+        assert!(!with_protection_defaults(&engine, declined).encrypt);
+        let saved = ComposeDraft {
+            draft: Some(3),
+            ..new
+        };
+        let reopened = with_protection_defaults(&engine, saved);
+        assert!(reopened.encrypt && !reopened.sign);
+        engine.shutdown().await;
     }
 
     /// Replies and forwards follow the account's signing and encryption defaults, like new

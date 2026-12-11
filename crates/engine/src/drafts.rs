@@ -21,7 +21,7 @@ use hermod_core::{AccountId, MessageId};
 use hermod_gpg::{CryptoBackend, EncryptRequest, Fingerprint, PassphrasePrompt};
 use hermod_imap::ImapSession;
 use hermod_mime::{Draft, Mailbox};
-use hermod_protocol::{DraftSummary, OBSCURED_SUBJECT, ProtectionScheme};
+use hermod_protocol::{DraftSummary, EncryptionChoice, OBSCURED_SUBJECT, ProtectionScheme};
 use hermod_store::{Batch, ServerCopy, Store, StoredDraft};
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +44,9 @@ struct DraftFields {
     /// It answers or forwards encrypted mail: sealed even with encryption off.
     #[serde(default)]
     original_encrypted: bool,
+    /// Whether the user turned encryption off ([`SendOptions::unencrypted_chosen`]).
+    #[serde(default, skip_serializing_if = "EncryptionChoice::is_automatic")]
+    encryption_choice: EncryptionChoice,
 }
 
 impl DraftFields {
@@ -118,6 +121,7 @@ impl<C: Connector> Engine<C> {
             original_encrypted: self
                 .is_encrypted(options.original.map(|(message, _)| message))
                 .await,
+            encryption_choice: EncryptionChoice::of(options.unencrypted_chosen),
         };
         let state = self.draft_state(&config, &draft, fields).await?;
         self.store_draft(&config, id, state).await
@@ -340,6 +344,7 @@ impl<C: Connector> Engine<C> {
             sign: false,
             encrypt: scheme.is_some(),
             original_encrypted: false,
+            encryption_choice: EncryptionChoice::Automatic,
         };
         let adopted = ServerCopy {
             mailbox: state.location.mailbox,
@@ -437,6 +442,7 @@ fn saved_draft(stored: StoredDraft, fields: &DraftFields, raw: &[u8]) -> SavedDr
                 encrypt: fields.encrypt,
             },
             draft: Some(stored.id),
+            unencrypted_chosen: !fields.encryption_choice.is_automatic(),
         },
         saved_at: stored.updated_at,
         original_encrypted: fields.original_encrypted,

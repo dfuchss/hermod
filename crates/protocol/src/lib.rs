@@ -44,8 +44,8 @@ pub use discovery::{
 pub use mail::{
     AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, ComposeOpen, ComposeRequest,
     ConnectionState, DisplayMessage, DraftAttachment, DraftOrigin, DraftSaved, DraftSummary,
-    EngineEvent, FailedMail, MailboxSummary, MessageSummary, NewAccount, NewMailItem,
-    OBSCURED_SUBJECT, PopOptions, ReplyKind, SyncCounts,
+    EncryptionChoice, EngineEvent, FailedMail, MailboxSummary, MessageSummary, NewAccount,
+    NewMailItem, OBSCURED_SUBJECT, PopOptions, ReplyKind, SyncCounts,
 };
 pub use reader::{
     HtmlPreference, HtmlScope, RemoteImageLoad, RemoteImageRule, RemoteImageScope,

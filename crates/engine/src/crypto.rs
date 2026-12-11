@@ -53,6 +53,12 @@ fn scheme_settings(config: &AccountConfig, scheme: ProtectionScheme) -> (Option<
     }
 }
 
+/// Whether the account encrypts mail of `scheme` by default: sending such mail unencrypted
+/// takes the user's explicit choice ([`crate::SendOptions::unencrypted_chosen`]).
+pub(crate) fn encrypts_by_default(config: &AccountConfig, scheme: ProtectionScheme) -> bool {
+    scheme_settings(config, scheme).2
+}
+
 /// The account's scheme for new mail.
 fn default_scheme(config: &AccountConfig) -> ProtectionScheme {
     if config.smime.preferred {
@@ -89,8 +95,18 @@ impl<C: Connector> Engine<C> {
         &self,
         account: &hermod_core::AccountId,
     ) -> Result<Protection, Error> {
+        self.default_protection_in(account, None)
+    }
+
+    /// How the account protects mail of `scheme` (None: its scheme for new mail) unless the
+    /// user says otherwise (no gpg involved).
+    pub fn default_protection_in(
+        &self,
+        account: &hermod_core::AccountId,
+        scheme: Option<ProtectionScheme>,
+    ) -> Result<Protection, Error> {
         let config = self.account(account)?;
-        let scheme = default_scheme(&config);
+        let scheme = scheme.unwrap_or_else(|| default_scheme(&config));
         let (_, sign, encrypt) = scheme_settings(&config, scheme);
         Ok(Protection {
             scheme,

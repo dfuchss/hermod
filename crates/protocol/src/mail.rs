@@ -250,10 +250,40 @@ pub struct ComposeDraft {
     /// Encrypt to every recipient and the sender.
     #[serde(default)]
     pub encrypt: bool,
+    /// Whether the user turned encryption off themselves.
+    #[serde(default)]
+    pub encryption_choice: EncryptionChoice,
     /// The saved draft ([`DraftSummary::draft`]) this continues: saving again updates it,
     /// sending removes it.
     #[serde(default)]
     pub draft: Option<i64>,
+}
+
+/// Whether the user decided against encryption of a message.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EncryptionChoice {
+    /// The account's default applies: an account that encrypts by default encrypts it.
+    #[default]
+    Automatic,
+    /// The user turned encryption off: only then does an account that encrypts by default
+    /// send the message unencrypted.
+    Unencrypted,
+}
+
+impl EncryptionChoice {
+    pub fn is_automatic(&self) -> bool {
+        *self == Self::Automatic
+    }
+
+    /// `Unencrypted` if the user `chose` to send unencrypted.
+    pub fn of(chose: bool) -> Self {
+        if chose {
+            Self::Unencrypted
+        } else {
+            Self::Automatic
+        }
+    }
 }
 
 /// What a compose window opens with.

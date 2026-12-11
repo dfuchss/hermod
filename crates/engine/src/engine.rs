@@ -32,6 +32,9 @@ pub struct SendOptions {
     /// The saved draft it was written in ([`Engine::save_draft`]): removed (here and on the
     /// server) once the mail is sent, so it stays while the mail is held, undone or refused.
     pub draft: Option<i64>,
+    /// The user turned encryption off for this message themselves: only then does mail of an
+    /// account that encrypts by default (in [`Protection::scheme`]) go out unencrypted.
+    pub unencrypted_chosen: bool,
 }
 
 /// One user action (a bulk move, a sent message): its changes are replayed together and can
@@ -699,6 +702,13 @@ impl<C: Connector> Engine<C> {
         replaces_failed: Option<i64>,
     ) -> Result<ActionId, Error> {
         let config = self.account(account)?;
+        let protection = options.protection;
+        if !protection.encrypt
+            && !options.unencrypted_chosen
+            && crate::crypto::encrypts_by_default(&config, protection.scheme)
+        {
+            return Err(Error::UnencryptedNotChosen(account.to_string()));
+        }
         // From the identity the draft names (an answer from an alias), else the default.
         let chosen = draft.from.as_ref().map(|from| from.email.as_str());
         let (Some(identity), Some(_)) = (self.sending_identity(&config, chosen), &config.smtp)
@@ -765,6 +775,8 @@ impl<C: Connector> Engine<C> {
                     encrypt: false,
                 },
                 draft: saved,
+                // It was queued unencrypted, so that was settled.
+                unencrypted_chosen: true,
             },
         })
     }

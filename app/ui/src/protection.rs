@@ -9,8 +9,9 @@ use crate::format;
 use crate::icon::Icon;
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{
-    AutocryptAdvice, AutocryptRecommendation, FoundKey, KeySource, ProtectionScheme, RecipientKey,
-    RecipientKeyState, RecipientKeyStatus, SchemeChoice, SenderCrypto,
+    AutocryptAdvice, AutocryptRecommendation, EncryptionChoice, FoundKey, KeySource,
+    ProtectionScheme, RecipientKey, RecipientKeyState, RecipientKeyStatus, SchemeChoice,
+    SenderCrypto,
 };
 use icondata::Icon as IconData;
 use leptos::prelude::*;
@@ -26,6 +27,9 @@ pub(crate) struct Protection {
     pub choice: RwSignal<Option<SchemeChoice>>,
     pub sign: RwSignal<bool>,
     pub encrypt: RwSignal<bool>,
+    /// The user turned encryption off themselves: the account's default no longer turns it
+    /// on, and an account that encrypts by default lets the message go unencrypted.
+    pub unencrypted_chosen: RwSignal<bool>,
     /// The sending account's key; `None` while loading.
     pub sender: RwSignal<Option<SenderCrypto>>,
     /// Counts the key checks started, so a check that is overtaken (the account was switched
@@ -43,13 +47,20 @@ pub(crate) struct Protection {
 
 impl Protection {
     /// `picked`: the scheme is the user's (an edit of refused mail), not the recipients'.
-    pub(crate) fn new(scheme: ProtectionScheme, picked: bool, sign: bool, encrypt: bool) -> Self {
+    pub(crate) fn new(
+        scheme: ProtectionScheme,
+        picked: bool,
+        sign: bool,
+        encrypt: bool,
+        encryption_choice: EncryptionChoice,
+    ) -> Self {
         Self {
             scheme: RwSignal::new(scheme),
             scheme_picked: RwSignal::new(picked),
             choice: RwSignal::new(None),
             sign: RwSignal::new(sign),
             encrypt: RwSignal::new(encrypt),
+            unencrypted_chosen: RwSignal::new(!encryption_choice.is_automatic()),
             sender: RwSignal::new(None),
             sender_requests: RwSignal::new(0),
             keys: RwSignal::new(None),
@@ -57,6 +68,13 @@ impl Protection {
             reviewing: RwSignal::new(None),
             autocrypt: RwSignal::new(None),
         }
+    }
+
+    /// The user turns encryption on or off; off is their explicit choice to send unencrypted.
+    fn toggle_encryption(self) {
+        let encrypt = !self.encrypt.get_untracked();
+        self.unencrypted_chosen.set(!encrypt);
+        self.encrypt.set(encrypt);
     }
 
     pub(crate) fn refresh_keys(self) {
@@ -103,11 +121,13 @@ impl Protection {
         });
     }
 
-    /// Loads the account's key; `apply_defaults` turns signing and encryption on as the
-    /// account wants. Nothing here ever turns them off: if the key has a problem, what was
-    /// asked for stays on and blocks sending, so no message meant to be encrypted (a reply to
-    /// encrypted mail) goes out in clear unless the user turns encryption off.
-    pub(crate) fn load_sender(self, account: String, apply_defaults: bool) {
+    /// Loads the account's key for the scheme (again whenever the account or the scheme
+    /// changes) and turns encryption on if the account encrypts by default, unless the user
+    /// turned it off; `new_message` also turns signing on as the account wants. Nothing here
+    /// ever turns them off: if the key has a problem, what was asked for stays on and blocks
+    /// sending, so no message meant to be encrypted (a reply to encrypted mail) goes out in
+    /// clear unless the user turns encryption off.
+    pub(crate) fn load_sender(self, account: String, new_message: bool) {
         self.sender.set(None);
         self.sender_requests
             .update(|count| *count = count.wrapping_add(1));
@@ -123,7 +143,8 @@ impl Protection {
                 return;
             }
             let wanted = (self.sign.get_untracked(), self.encrypt.get_untracked());
-            let (sign, encrypt) = toggles_once_loaded(wanted, &crypto, apply_defaults);
+            let declined = self.unencrypted_chosen.get_untracked();
+            let (sign, encrypt) = toggles_once_loaded(wanted, &crypto, new_message, declined);
             self.sign.set(sign);
             self.encrypt.set(encrypt);
             self.sender.set(Some(crypto));
@@ -206,40 +227,38 @@ fn is_latest_request(request: u32, latest: u32) -> bool {
 }
 
 /// The Sign and Encrypt toggles once the account's key state is known: what was asked for
-/// plus, with `apply_defaults`, the account's defaults. A key problem turns nothing off.
+/// plus the account's encryption default (unless the user `declined` it) and, for a
+/// `new_message`, its signing default. A key problem turns nothing off.
 fn toggles_once_loaded(
     (sign, encrypt): (bool, bool),
     crypto: &SenderCrypto,
-    apply_defaults: bool,
+    new_message: bool,
+    declined: bool,
 ) -> (bool, bool) {
-    if apply_defaults {
-        (
-            sign || crypto.sign_by_default,
-            encrypt || crypto.encrypt_by_default,
-        )
-    } else {
-        (sign, encrypt)
-    }
+    (
+        sign || (new_message && crypto.sign_by_default),
+        encrypt || (!declined && crypto.encrypt_by_default),
+    )
 }
 
-/// Why a message asked to be signed and/or encrypted cannot be sent yet; `None` lets it go.
+/// Why the message cannot be sent yet; `None` lets it go. Nothing goes while the account's
+/// key and defaults are loading: until then, the toggles may still turn on.
 fn block(
     (sign, encrypt): (bool, bool),
     sender: Option<&SenderCrypto>,
     keys: Option<&[RecipientKeyStatus]>,
 ) -> Option<&'static str> {
+    let Some(sender) = sender else {
+        return Some("Checking your key…");
+    };
     if !(sign || encrypt) {
         return None;
     }
-    match sender {
-        None => return Some("Checking your key…"),
-        Some(sender) if sender.problem.is_some() => {
-            return Some(match sender.scheme {
-                ProtectionScheme::OpenPgp => "OpenPGP is not available, see above.",
-                ProtectionScheme::Smime => "S/MIME is not available, see above.",
-            });
-        }
-        Some(_) => {}
+    if sender.problem.is_some() {
+        return Some(match sender.scheme {
+            ProtectionScheme::OpenPgp => "OpenPGP is not available, see above.",
+            ProtectionScheme::Smime => "S/MIME is not available, see above.",
+        });
     }
     match keys {
         _ if !encrypt => None,
@@ -298,7 +317,7 @@ pub(crate) fn ProtectionToggles(protection: Protection) -> impl IntoView {
                 data-tooltip=move || {
                     tooltip("Encrypt for every recipient and you", protection.encrypt.get())
                 }
-                on:click=move |_| protection.encrypt.update(|encrypt| *encrypt = !*encrypt)
+                on:click=move |_| protection.toggle_encryption()
             >
                 {move || if protection.encrypt.get() {
                     view! { <Icon icon=icondata::LuLock /> }
@@ -1008,8 +1027,8 @@ mod tests {
     /// problem (two secret keys, gpg missing or slow): it stays on and blocks sending.
     #[test]
     fn a_key_problem_keeps_the_encryption_asked_for_and_blocks_sending() {
-        for apply_defaults in [false, true] {
-            let toggles = toggles_once_loaded((false, true), &broken(), apply_defaults);
+        for new_message in [false, true] {
+            let toggles = toggles_once_loaded((false, true), &broken(), new_message, false);
             assert_eq!(toggles, (false, true));
         }
         assert!(block((false, true), Some(&broken()), Some(&[])).is_some());
@@ -1061,17 +1080,54 @@ mod tests {
             ..SenderCrypto::default()
         };
         assert_eq!(
-            toggles_once_loaded((false, true), &defaults, true),
+            toggles_once_loaded((false, true), &defaults, true, false),
             (true, true)
         );
         assert_eq!(
-            toggles_once_loaded((false, true), &defaults, false),
+            toggles_once_loaded((false, true), &defaults, false, false),
             (false, true)
         );
         let ready = SenderCrypto::default();
         assert_eq!(block((true, false), Some(&ready), None), None);
         assert!(block((true, true), Some(&ready), None).is_some());
         assert_eq!(block((true, true), Some(&ready), Some(&[])), None);
+    }
+
+    /// Whenever the account or scheme changes (to one that encrypts by default), encryption
+    /// turns on, also in a saved draft; only the user's own "off" keeps it off. Nothing is
+    /// turned off.
+    #[test]
+    fn the_encryption_default_applies_unless_the_user_turned_it_off() {
+        let encrypting = SenderCrypto {
+            encrypt_by_default: true,
+            ..SenderCrypto::default()
+        };
+        for new_message in [false, true] {
+            assert_eq!(
+                toggles_once_loaded((false, false), &encrypting, new_message, false),
+                (false, true)
+            );
+            assert_eq!(
+                toggles_once_loaded((false, false), &encrypting, new_message, true),
+                (false, false)
+            );
+        }
+        let plain = SenderCrypto::default();
+        assert_eq!(
+            toggles_once_loaded((true, true), &plain, true, false),
+            (true, true)
+        );
+    }
+
+    /// Send waits for the account's key and defaults, also with both toggles off: they may
+    /// still turn on.
+    #[test]
+    fn nothing_is_sent_while_the_key_is_loading() {
+        assert!(block((false, false), None, None).is_some());
+        assert_eq!(
+            block((false, false), Some(&SenderCrypto::default()), None),
+            None
+        );
     }
 
     #[test]

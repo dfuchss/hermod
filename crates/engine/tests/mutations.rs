@@ -978,6 +978,46 @@ async fn refused_message_is_kept_to_retry_edit_or_discard() {
     setup.engine.shutdown().await;
 }
 
+/// An account that encrypts by default sends nothing unencrypted unless the user turned
+/// encryption off themselves: a compose window that lost the default cannot leak the mail.
+#[tokio::test]
+async fn an_account_that_encrypts_by_default_needs_an_explicit_choice_to_send_in_clear() {
+    let directory = TempDir::new().expect("temp dir");
+    let server = FakeServer::new(PLAIN);
+    server.add_special_mailbox("Gesendet", SpecialUse::Sent);
+    let mut config = account();
+    config.openpgp.encrypt_by_default = true;
+    let engine = Engine::open(
+        directory.path(),
+        vec![config],
+        FakeConnector(server.clone()),
+        EngineSettings::default(),
+    )
+    .expect("open engine");
+
+    let refused = engine
+        .send(&account_id(), draft("Clear"), SendOptions::default())
+        .await;
+    assert!(
+        matches!(refused, Err(Error::UnencryptedNotChosen(_))),
+        "{refused:?}"
+    );
+    engine.sync(&account_id()).await.expect("sync");
+    assert_eq!(server.sent_mail(), []);
+
+    let chosen = SendOptions {
+        unencrypted_chosen: true,
+        ..SendOptions::default()
+    };
+    engine
+        .send(&account_id(), draft("Clear"), chosen)
+        .await
+        .expect("sent as the user chose");
+    engine.sync(&account_id()).await.expect("sync");
+    assert_eq!(server.sent_mail().len(), 1);
+    engine.shutdown().await;
+}
+
 /// The connection breaks after the server took the message, before its 250: the mail is
 /// parked for the user ("may have been sent"), never sent a second time on its own.
 #[tokio::test]

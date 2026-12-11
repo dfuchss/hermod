@@ -264,7 +264,9 @@ pub(crate) async fn compose_start(
     windows.with_pages(|pages| pages.insert(label.clone(), close));
     let opening = windows.with(|registry| registry.opening.get(&label).cloned());
     let id = match opening.ok_or("this window has nothing to compose")? {
-        ComposeOpen::New(draft) => return Ok(*draft),
+        ComposeOpen::New(draft) => {
+            return Ok(crate::mail::with_protection_defaults(&state.engine, *draft));
+        }
         ComposeOpen::Saved(id) => id,
         ComposeOpen::OnServer(message) => {
             let id = state
@@ -428,6 +430,7 @@ fn compose_draft(saved: SavedDraft) -> ComposeDraft {
                 sign,
                 encrypt,
             },
+        unencrypted_chosen,
         ..
     } = options;
     ComposeDraft {
@@ -463,6 +466,7 @@ fn compose_draft(saved: SavedDraft) -> ComposeDraft {
         scheme,
         sign,
         encrypt,
+        encryption_choice: hermod_protocol::EncryptionChoice::of(unencrypted_chosen),
         draft: Some(id),
     }
 }
