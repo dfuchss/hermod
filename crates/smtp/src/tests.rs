@@ -424,6 +424,27 @@ fn the_message_time_limit_scales_with_its_size() {
     assert!(send_time_limit(usize::MAX, usize::MAX) > send_time_limit(1, 0));
 }
 
+/// A loopback lookup that never finishes fails the send with its own time limit, before the
+/// caller's limit for the whole send runs out.
+#[tokio::test(start_paused = true)]
+async fn a_stalled_loopback_lookup_times_out_unsent() {
+    let started = tokio::time::Instant::now();
+    let lookup = std::future::pending::<
+        Result<Vec<std::net::SocketAddr>, hermod_core::loopback::LoopbackError>,
+    >();
+    let error = within(CONNECT_TIMEOUT, "resolving", lookup)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, SmtpError::TimedOut("resolving")),
+        "{error:?}"
+    );
+    assert!(!error.may_have_been_sent());
+    assert!(!error.is_permanent());
+    assert!(ran_out(started.elapsed(), CONNECT_TIMEOUT));
+    assert!(send_time_limit(1, 0) > 2 * CONNECT_TIMEOUT + message_timeout(0));
+}
+
 /// Delivers a small message to a server that follows `script`; how long it took. Once the
 /// server stopped answering, time is paused, so the time limits run out at once (pausing from
 /// the start could run them out while the local connection is still being set up).

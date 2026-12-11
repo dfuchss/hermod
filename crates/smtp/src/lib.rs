@@ -214,7 +214,12 @@ async fn send_plain_loopback(
     envelope: &Envelope,
     raw_message: &[u8],
 ) -> Result<(), SmtpError> {
-    let addresses = hermod_core::loopback::resolve_loopback(&server.host, server.port).await?;
+    let addresses = within(
+        CONNECT_TIMEOUT,
+        "resolving",
+        hermod_core::loopback::resolve_loopback(&server.host, server.port),
+    )
+    .await?;
     let mut outcome = Err(SmtpError::Unreachable(server.host.clone()));
     for address in addresses {
         let connection = connection(server, &address.ip().to_string(), credentials)?;
@@ -227,12 +232,14 @@ async fn send_plain_loopback(
 }
 
 /// The longest [`send`] takes to one server address: the sum of the limits of its steps. With
-/// [`Security::InsecurePlainLoopback`] it may try several addresses, but only after one refused
-/// the connection at once.
+/// [`Security::InsecurePlainLoopback`] it first resolves the host on its own and may try
+/// several addresses, but only after one refused the connection at once.
 pub fn send_time_limit(recipients: usize, message_len: usize) -> Duration {
     // STARTTLS, AUTH, MAIL FROM, DATA and one RCPT TO per recipient.
     let commands = u32::try_from(recipients.saturating_add(4)).unwrap_or(u32::MAX);
+    // Resolving (plain loopback only) and connecting.
     CONNECT_TIMEOUT
+        .saturating_mul(2)
         .saturating_add(COMMAND_TIMEOUT.saturating_mul(commands))
         .saturating_add(message_timeout(message_len))
         .saturating_add(QUIT_TIMEOUT)
@@ -244,17 +251,17 @@ fn message_timeout(len: usize) -> Duration {
     MESSAGE_TIMEOUT.saturating_add(Duration::from_secs(seconds))
 }
 
-/// Runs the lettre `step`, failing with [`SmtpError::TimedOut`] (naming `what`) once it takes
-/// longer than `limit`.
-async fn within<T>(
+/// Runs `step` (a lettre step or the loopback lookup), failing with [`SmtpError::TimedOut`]
+/// (naming `what`) once it takes longer than `limit`.
+async fn within<T, E: Into<SmtpError>>(
     limit: Duration,
     what: &'static str,
-    step: impl Future<Output = Result<T, lettre::transport::smtp::Error>>,
+    step: impl Future<Output = Result<T, E>>,
 ) -> Result<T, SmtpError> {
     tokio::time::timeout(limit, step)
         .await
         .map_err(|_| SmtpError::TimedOut(what))?
-        .map_err(SmtpError::from)
+        .map_err(Into::into)
 }
 
 /// The SMTP envelope: `MAIL FROM` and one `RCPT TO` per recipient.
