@@ -166,6 +166,10 @@ pub struct Invitation {
     pub stored: Option<StoredCopy>,
     /// The stored copy is newer than this message (a higher SEQUENCE): acting on it is refused.
     pub outdated: bool,
+    /// Acting on it would change the event in the user's calendars, but Hermod can't verify the
+    /// message came from the organizer (for a reply: the answering attendee): its `From` is
+    /// not that address, or its domain is not authenticated. Acting needs an explicit override.
+    pub unverified: bool,
     /// Other events at the same time.
     pub conflicts: Vec<AgendaItem>,
 }

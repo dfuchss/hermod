@@ -148,10 +148,16 @@ pub(crate) async fn respond_to_invitation(
     id: i64,
     response: InvitationResponse,
     calendar: Option<i64>,
+    allow_unverified: bool,
 ) -> CommandResult<()> {
     state
         .engine
-        .respond_to_invitation(MessageId(id), response, calendar.map(CalendarId))
+        .respond_to_invitation(
+            MessageId(id),
+            response,
+            calendar.map(CalendarId),
+            allow_unverified,
+        )
         .await
         .map_err(|error| error.to_string())
 }
@@ -162,20 +168,25 @@ pub(crate) async fn apply_cancellation(
     state: State<'_, AppState>,
     id: i64,
     action: CancelAction,
+    allow_unverified: bool,
 ) -> CommandResult<()> {
     state
         .engine
-        .apply_cancellation(MessageId(id), action)
+        .apply_cancellation(MessageId(id), action, allow_unverified)
         .await
         .map_err(|error| error.to_string())
 }
 
 /// Applies an attendee's reply in a message to the user's event (only on the user's click).
 #[tauri::command]
-pub(crate) async fn apply_reply(state: State<'_, AppState>, id: i64) -> CommandResult<()> {
+pub(crate) async fn apply_reply(
+    state: State<'_, AppState>,
+    id: i64,
+    allow_unverified: bool,
+) -> CommandResult<()> {
     state
         .engine
-        .apply_reply(MessageId(id))
+        .apply_reply(MessageId(id), allow_unverified)
         .await
         .map_err(|error| error.to_string())
 }

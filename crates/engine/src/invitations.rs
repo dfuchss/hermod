@@ -4,6 +4,13 @@
 //! backend asks, here through the outbox); and applying a
 //! cancellation or an attendee's reply. Nothing happens without one of these calls: reading a
 //! message never changes a calendar.
+//!
+//! ORGANIZER and ATTENDEE are whatever the sender wrote. So a message that would change an
+//! event already in the calendars (a cancellation, an attendee's answer, an update of the
+//! event) acts only if it provably comes from that person: its only `From` address is theirs
+//! and its domain is authenticated ([`crate::remote_images::domain_verified`]). Anything else
+//! needs the user's explicit override (`allow_unverified`). A new invitation changes nothing
+//! stored and works as before, with the sender mismatch warning.
 
 use crate::agenda::writable_calendar;
 use crate::calendar::{Respond, now};
@@ -82,6 +89,10 @@ impl<C: Connector> Engine<C> {
             let sequence = imip::sequence(&stored.object);
             invitation.outdated = sequence > invitation.sequence;
             invitation.stored = Some(stored_copy(&found, stored, sequence));
+            invitation.unverified = changes_stored(&found, stored)
+                && !self
+                    .sent_by_verified(&found, expected_sender(&found).as_ref())
+                    .await?;
         }
         if let Some(time) = invitation.time {
             invitation.conflicts = self.conflicts(&found.uid, time, utc_offset).await?;
@@ -92,12 +103,14 @@ impl<C: Connector> Engine<C> {
     /// Answers the invitation in the message: puts the user's copy with the answer into their
     /// calendar (updating the stored copy, guarded by its version; a new one goes to
     /// `calendar`, else the first calendar; a declined event that is not stored stays out),
-    /// then queues the reply to the organizer, sent from the account the message is in.
+    /// then queues the reply to the organizer, sent from the account the message is in. An
+    /// update of a stored event from a sender Hermod cannot verify needs `allow_unverified`.
     pub async fn respond_to_invitation(
         &self,
         message: MessageId,
         response: InvitationResponse,
         calendar: Option<CalendarId>,
+        allow_unverified: bool,
     ) -> Result<(), Error> {
         let found = self.expect(message, InvitationMethod::Request).await?;
         let invitation = &found.scheduling.calendar;
@@ -113,6 +126,9 @@ impl<C: Connector> Engine<C> {
         let stored = self.stored(&found.uid).await?;
         let respond = if let Some(stored) = stored {
             let copy = updated_copy(&found, &stored, &me.email, response)?;
+            if changes_stored(&found, &stored) {
+                self.require_verified(&found, allow_unverified).await?;
+            }
             Respond {
                 calendar: stored.calendar,
                 event: Some(stored.event),
@@ -193,11 +209,12 @@ impl<C: Connector> Engine<C> {
 
     /// Applies the cancellation in the message to the cancelled event in the user's calendar:
     /// deletes it or marks it cancelled, if the cancellation comes from the event's organizer
-    /// and is not older than the stored copy.
+    /// (verified, or `allow_unverified`) and is not older than the stored copy.
     pub async fn apply_cancellation(
         &self,
         message: MessageId,
         action: CancelAction,
+        allow_unverified: bool,
     ) -> Result<(), Error> {
         let found = self.expect(message, InvitationMethod::Cancel).await?;
         let cancellation = &found.scheduling.calendar;
@@ -221,6 +238,7 @@ impl<C: Connector> Engine<C> {
         if imip::sequence(cancellation) < imip::sequence(&stored.object) {
             return Err(refused("the event was updated after this cancellation"));
         }
+        self.require_verified(&found, allow_unverified).await?;
         match action {
             CancelAction::Remove => self.delete_event(stored.event.id).await,
             CancelAction::MarkCancelled => {
@@ -233,8 +251,13 @@ impl<C: Connector> Engine<C> {
     }
 
     /// Applies an attendee's reply in the message to the user's own event: the attendee's
-    /// answer is written into it, guarded by its version.
-    pub async fn apply_reply(&self, message: MessageId) -> Result<(), Error> {
+    /// answer is written into it, guarded by its version, if the reply comes from that
+    /// attendee (verified, or `allow_unverified`).
+    pub async fn apply_reply(
+        &self,
+        message: MessageId,
+        allow_unverified: bool,
+    ) -> Result<(), Error> {
         let found = self.expect(message, InvitationMethod::Reply).await?;
         let reply = &found.scheduling.calendar;
         let replier = imip::first_attendee(reply)
@@ -251,6 +274,7 @@ impl<C: Connector> Engine<C> {
         if imip::sequence(reply) < imip::sequence(&stored.object) {
             return Err(refused("the event was updated after this reply"));
         }
+        self.require_verified(&found, allow_unverified).await?;
         let occurrence = imip::occurrence_id(reply);
         let updated = imip::apply_answer(
             &stored.object,
@@ -262,6 +286,37 @@ impl<C: Connector> Engine<C> {
         self.save_event(stored.calendar.id, Some(stored.event.id), updated)
             .await
             .map(|_| ())
+    }
+
+    /// Whether the message provably comes from `expected`: its only `From` address, in an
+    /// authenticated domain (looked up once if it was not yet).
+    async fn sent_by_verified(
+        &self,
+        found: &Found,
+        expected: Option<&Person>,
+    ) -> Result<bool, Error> {
+        let Some(expected) = expected else {
+            return Ok(false);
+        };
+        if found.senders.as_slice() != std::slice::from_ref(&expected.email) {
+            return Ok(false);
+        }
+        let authentication = self.verify_domain(found.message).await?;
+        Ok(crate::remote_images::domain_verified(&authentication))
+    }
+
+    /// Refuses to change a stored event for a message not provably from the organizer (or the
+    /// replying attendee), unless the user overrode that.
+    async fn require_verified(&self, found: &Found, allow_unverified: bool) -> Result<(), Error> {
+        let expected = expected_sender(found);
+        if allow_unverified || self.sent_by_verified(found, expected.as_ref()).await? {
+            return Ok(());
+        }
+        let who = expected.map_or_else(|| "the organizer".to_owned(), |person| person.email);
+        Err(Error::Invitation(format!(
+            "Hermod can't verify this came from {who}, so it does not change your calendar on \
+             its own; act on it only if you are sure"
+        )))
     }
 
     /// The scheduling object of the message and who is asking; None if it has none.
@@ -486,6 +541,30 @@ fn updated_copy(
         .ok_or_else(|| refused("you are not among the attendees"))
 }
 
+/// Who should have sent the message: the organizer, or for a reply the attendee answering.
+fn expected_sender(found: &Found) -> Option<Person> {
+    let calendar = &found.scheduling.calendar;
+    match found.scheduling.method {
+        InvitationMethod::Reply => imip::first_attendee(calendar).and_then(imip::person),
+        InvitationMethod::Request | InvitationMethod::Cancel => imip::organizer(calendar),
+    }
+}
+
+/// Whether acting on the message changes the stored event: a cancellation, an attendee's
+/// answer, or an invitation newer than the stored copy or bringing an occurrence into it (an
+/// answer to the same version keeps the stored event as it is).
+fn changes_stored(found: &Found, stored: &Stored) -> bool {
+    let calendar = &found.scheduling.calendar;
+    match found.scheduling.method {
+        InvitationMethod::Cancel | InvitationMethod::Reply => true,
+        InvitationMethod::Request => {
+            imip::sequence(calendar) > imip::sequence(&stored.object)
+                || (imip::recurrence(calendar) == Recurrence::Occurrence
+                    && imip::recurrence(&stored.object) != Recurrence::Occurrence)
+        }
+    }
+}
+
 /// What the scheduling object says, before it is compared with the calendars.
 fn describe(found: &Found) -> Invitation {
     let calendar = &found.scheduling.calendar;
@@ -496,11 +575,7 @@ fn describe(found: &Found) -> Invitation {
     let replier = (found.scheduling.method == InvitationMethod::Reply)
         .then(|| imip::first_attendee(calendar))
         .flatten();
-    // Who should have sent it: the organizer, or for a reply the attendee answering.
-    let expected = match found.scheduling.method {
-        InvitationMethod::Reply => replier.and_then(imip::person),
-        _ => organizer.clone(),
-    };
+    let expected = expected_sender(found);
     Invitation {
         method: found.scheduling.method,
         uid: found.uid.clone(),
@@ -518,6 +593,7 @@ fn describe(found: &Found) -> Invitation {
         reply: replier.map(imip::participation),
         stored: None,
         outdated: false,
+        unverified: false,
         conflicts: Vec::new(),
     }
 }

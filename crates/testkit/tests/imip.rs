@@ -238,6 +238,7 @@ async fn accepts_an_invitation(setup: &Setup<'_>) {
             message,
             InvitationResponse::Accept,
             Some(setup.calendar().await),
+            false,
         )
         .await
         .expect("accept");
@@ -293,6 +294,7 @@ async fn declines_one_occurrence(setup: &Setup<'_>) {
             message,
             InvitationResponse::Accept,
             Some(setup.calendar().await),
+            false,
         )
         .await
         .expect("accept the series");

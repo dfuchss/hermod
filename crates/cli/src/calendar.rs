@@ -36,14 +36,25 @@ pub enum CalendarCommand {
         /// Calendar for a new event (see `calendar list`) [default: the first]
         #[arg(long)]
         calendar: Option<i64>,
+        /// Update the stored event even though Hermod can't verify the organizer sent it
+        #[arg(long)]
+        unverified: bool,
     },
     /// Apply the cancellation in a stored message to the event in your calendar
     Cancel {
         message_id: i64,
         action: Cancellation,
+        /// Apply it even though Hermod can't verify the organizer sent it
+        #[arg(long)]
+        unverified: bool,
     },
     /// Apply an attendee's reply in a stored message to your own event
-    ApplyReply { message_id: i64 },
+    ApplyReply {
+        message_id: i64,
+        /// Apply it even though Hermod can't verify the attendee sent it
+        #[arg(long)]
+        unverified: bool,
+    },
 }
 
 /// An answer to an invitation.
@@ -110,6 +121,7 @@ async fn act<C: Connector>(
             message_id,
             response,
             calendar,
+            unverified,
         } => {
             let response = match response {
                 Answer::Accept => InvitationResponse::Accept,
@@ -117,26 +129,40 @@ async fn act<C: Connector>(
                 Answer::Decline => InvitationResponse::Decline,
             };
             engine
-                .respond_to_invitation(MessageId(message_id), response, calendar.map(CalendarId))
+                .respond_to_invitation(
+                    MessageId(message_id),
+                    response,
+                    calendar.map(CalendarId),
+                    unverified,
+                )
                 .await?;
             writeln!(
                 out,
                 "Answered; the reply waits in the outbox and is sent with the next `sync`."
             )?;
         }
-        CalendarCommand::Cancel { message_id, action } => {
+        CalendarCommand::Cancel {
+            message_id,
+            action,
+            unverified,
+        } => {
             let action = match action {
                 Cancellation::Remove => CancelAction::Remove,
                 Cancellation::Mark => CancelAction::MarkCancelled,
             };
             engine
-                .apply_cancellation(MessageId(message_id), action)
+                .apply_cancellation(MessageId(message_id), action, unverified)
                 .await?;
             writeln!(out, "Cancellation applied.")?;
             save_changes(engine, out).await?;
         }
-        CalendarCommand::ApplyReply { message_id } => {
-            engine.apply_reply(MessageId(message_id)).await?;
+        CalendarCommand::ApplyReply {
+            message_id,
+            unverified,
+        } => {
+            engine
+                .apply_reply(MessageId(message_id), unverified)
+                .await?;
             writeln!(out, "Reply applied to your event.")?;
             save_changes(engine, out).await?;
         }
@@ -263,6 +289,17 @@ fn show_invitation(out: &mut dyn Write, invitation: &Invitation) -> Result<(), C
             out,
             "Warning: sent by {}, not by {}",
             output::one_line(invitation.sender.as_deref().unwrap_or("nobody")),
+            if invitation.method == InvitationMethod::Reply {
+                "the attendee"
+            } else {
+                "the organizer"
+            }
+        )?;
+    }
+    if invitation.unverified {
+        writeln!(
+            out,
+            "Warning: Hermod can't verify this came from {}; acting on it needs --unverified",
             if invitation.method == InvitationMethod::Reply {
                 "the attendee"
             } else {

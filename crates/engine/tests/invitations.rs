@@ -55,9 +55,15 @@ fn mail_account() -> AccountConfig {
         }),
         openpgp: hermod_engine::OpenPgpSettings::default(),
         smime: hermod_engine::SmimeSettings::default(),
-        authentication: hermod_engine::AuthenticationSettings::default(),
+        authentication: hermod_engine::AuthenticationSettings {
+            authserv_id: Some("mx.example.invalid".to_owned()),
+            ..hermod_engine::AuthenticationSettings::default()
+        },
     }
 }
+
+/// What the user's own server adds to mail whose `From` domain passed DMARC.
+const AUTHENTICATED: &str = "Authentication-Results: mx.example.invalid; dkim=pass; dmarc=pass\r\n";
 
 /// `YYYYMMDD` of 10 March next year (inside the expansion window).
 fn day() -> String {
@@ -159,6 +165,19 @@ impl Setup {
     ) -> MessageId {
         self.receive(&imip_mail(from, subject, method, calendar), subject)
             .await
+    }
+
+    /// Like [`Self::receive_imip`], with the own server's DMARC pass on top.
+    async fn receive_authenticated_imip(
+        &self,
+        from: &str,
+        subject: &str,
+        method: &str,
+        calendar: &str,
+    ) -> MessageId {
+        let mut raw = AUTHENTICATED.as_bytes().to_vec();
+        raw.extend(imip_mail(from, subject, method, calendar));
+        self.receive(&raw, subject).await
     }
 
     async fn invitation(&self, message: MessageId) -> Invitation {
@@ -308,7 +327,7 @@ async fn accepting_an_invitation_puts_my_copy_and_mails_the_reply_to_the_organiz
 
     setup
         .engine
-        .respond_to_invitation(message, InvitationResponse::Accept, None)
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
         .await
         .expect("accept");
     assert_copy(&setup.objects());
@@ -336,7 +355,7 @@ async fn an_answer_is_refused_when_the_servers_copy_changed_and_nothing_is_maile
         .await;
     setup
         .engine
-        .respond_to_invitation(message, InvitationResponse::Tentative, None)
+        .respond_to_invitation(message, InvitationResponse::Tentative, None, false)
         .await
         .expect("tentative");
     setup.engine.sync(&work()).await.expect("send");
@@ -350,7 +369,7 @@ async fn an_answer_is_refused_when_the_servers_copy_changed_and_nothing_is_maile
         .put_foreign(&setup.calendar, &href, &theirs.replace("Room 1", "Room 2"));
     let refused = setup
         .engine
-        .respond_to_invitation(message, InvitationResponse::Decline, None)
+        .respond_to_invitation(message, InvitationResponse::Decline, None, false)
         .await;
     assert!(
         matches!(refused, Err(Error::Backend(BackendError::Conflict))),
@@ -384,13 +403,13 @@ async fn a_cancellation_from_the_organizer_is_applied_and_one_from_anyone_else_i
     assert_eq!(invitation.method, InvitationMethod::Cancel);
     let refused = setup
         .engine
-        .apply_cancellation(forged, CancelAction::Remove)
+        .apply_cancellation(forged, CancelAction::Remove, true)
         .await;
     assert!(matches!(refused, Err(Error::Invitation(_))), "{refused:?}");
     assert_eq!(setup.objects().len(), 1);
 
     let cancel = setup
-        .receive_imip(
+        .receive_authenticated_imip(
             "Olga <olga@example.invalid>",
             "Cancelled: Planning",
             "CANCEL",
@@ -404,17 +423,18 @@ async fn a_cancellation_from_the_organizer_is_applied_and_one_from_anyone_else_i
         .await;
     let invitation = setup.invitation(cancel).await;
     assert!(!invitation.sender_mismatch);
+    assert!(!invitation.unverified);
     assert!(invitation.stored.is_some_and(|stored| !stored.cancelled));
     setup
         .engine
-        .apply_cancellation(cancel, CancelAction::MarkCancelled)
+        .apply_cancellation(cancel, CancelAction::MarkCancelled, false)
         .await
         .expect("mark");
     setup.replay().await;
     assert!(setup.objects()[0].contains("STATUS:CANCELLED"));
     setup
         .engine
-        .apply_cancellation(cancel, CancelAction::Remove)
+        .apply_cancellation(cancel, CancelAction::Remove, false)
         .await
         .expect("remove");
     setup.replay().await;
@@ -436,7 +456,7 @@ async fn an_attendees_reply_updates_my_own_event() {
          END:VEVENT\r\nEND:VCALENDAR\r\n"
     );
     let message = setup
-        .receive_imip(
+        .receive_authenticated_imip(
             "Bob <bob@example.invalid>",
             "Declined: Planning",
             "REPLY",
@@ -456,7 +476,12 @@ async fn an_attendees_reply_updates_my_own_event() {
         Some(Participation::NeedsAction)
     );
 
-    setup.engine.apply_reply(message).await.expect("apply");
+    assert!(!invitation.unverified);
+    setup
+        .engine
+        .apply_reply(message, false)
+        .await
+        .expect("apply");
     setup.replay().await;
     let updated = setup.dav.data(&href).expect("updated");
     assert!(
@@ -486,7 +511,7 @@ async fn an_invitation_in_someone_elses_name_is_flagged_and_strangers_cannot_ans
     assert_eq!(invitation.me, None);
     let refused = setup
         .engine
-        .respond_to_invitation(message, InvitationResponse::Accept, None)
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
         .await;
     assert!(matches!(refused, Err(Error::Invitation(_))), "{refused:?}");
     assert_eq!(setup.objects(), Vec::<String>::new());
@@ -516,7 +541,7 @@ async fn line_breaks_in_the_summary_or_the_organizers_name_stay_out_of_the_reply
         .await;
     setup
         .engine
-        .respond_to_invitation(message, InvitationResponse::Accept, None)
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
         .await
         .expect("accept");
     setup.engine.sync(&work()).await.expect("send");
@@ -557,7 +582,7 @@ async fn an_invitation_from_someone_else_cannot_take_over_an_event_by_its_uid() 
         .await;
     let refused = setup
         .engine
-        .respond_to_invitation(message, InvitationResponse::Accept, None)
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
         .await;
     assert!(matches!(refused, Err(Error::Invitation(_))), "{refused:?}");
     let kept = setup.dav.data(&href).expect("still there");
@@ -582,11 +607,13 @@ async fn the_organizer_is_recognized_whatever_the_case_name_or_sent_by() {
         "ORGANIZER;SENT-BY=\"mailto:assistant@example.invalid\":MAILTO:",
     );
     let message = setup
-        .receive_imip("assistant@example.invalid", "Update", "REQUEST", &update)
+        .receive_authenticated_imip("assistant@example.invalid", "Update", "REQUEST", &update)
         .await;
+    // SENT-BY is the sender's word: an update from anyone but the organizer needs the override.
+    assert!(setup.invitation(message).await.unverified);
     setup
         .engine
-        .respond_to_invitation(message, InvitationResponse::Accept, None)
+        .respond_to_invitation(message, InvitationResponse::Accept, None, true)
         .await
         .expect("an update from the organizer");
     let kept = setup.dav.data(&href).expect("still there");
@@ -663,7 +690,7 @@ async fn an_invitation_to_one_occurrence_of_a_stored_series_becomes_its_override
     )
     .replace("LOCATION:Room 1", "LOCATION:Room 9");
     let message = setup
-        .receive_imip(
+        .receive_authenticated_imip(
             "olga@example.invalid",
             "Moved: Planning",
             "REQUEST",
@@ -672,7 +699,7 @@ async fn an_invitation_to_one_occurrence_of_a_stored_series_becomes_its_override
         .await;
     setup
         .engine
-        .respond_to_invitation(message, InvitationResponse::Accept, None)
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
         .await
         .expect("accept the occurrence");
     let copy = setup.dav.data(&href).expect("copy");
@@ -721,4 +748,95 @@ async fn my_event_with_attendees_is_locked_until_hermod_can_notify_them() {
         "{refused}"
     );
     assert!(setup.engine.event(event).await.is_ok());
+}
+
+/// ORGANIZER and ATTENDEE are the sender's word, and so is `From`: a cancellation, an update or
+/// an answer that would change a stored event acts only if its `From` is that person and the
+/// domain is authenticated; otherwise only with the user's explicit override.
+#[tokio::test]
+async fn changes_to_a_stored_event_need_a_verified_sender_or_an_override() {
+    let setup = Setup::new().await;
+    let href = setup.dav.put(
+        &setup.calendar,
+        "planning.ics",
+        &event(None, 1, "olga@example.invalid", ""),
+    );
+    let cancel = event(
+        Some("CANCEL"),
+        2,
+        "olga@example.invalid",
+        "STATUS:CANCELLED\r\n",
+    );
+    // Olga's address, unauthenticated; and a co-attendee whose own domain is authenticated.
+    let unauthenticated = setup
+        .receive_imip("olga@example.invalid", "Unauthenticated", "CANCEL", &cancel)
+        .await;
+    let coattendee = setup
+        .receive_authenticated_imip("bob@example.invalid", "Bob cancels", "CANCEL", &cancel)
+        .await;
+    let moved =
+        event(Some("REQUEST"), 3, "olga@example.invalid", "").replace("Room 1", "Somewhere else");
+    let update = setup
+        .receive_imip("olga@example.invalid", "Moved", "REQUEST", &moved)
+        .await;
+    for message in [unauthenticated, coattendee, update] {
+        assert!(setup.invitation(message).await.unverified);
+    }
+    for message in [unauthenticated, coattendee] {
+        let refused = setup
+            .engine
+            .apply_cancellation(message, CancelAction::Remove, false)
+            .await;
+        assert!(
+            matches!(&refused, Err(Error::Invitation(reason)) if reason.contains("can't verify")),
+            "{refused:?}"
+        );
+    }
+    let refused = setup
+        .engine
+        .respond_to_invitation(update, InvitationResponse::Accept, None, false)
+        .await;
+    assert!(matches!(refused, Err(Error::Invitation(_))), "{refused:?}");
+    setup.replay().await;
+    let kept = setup.dav.data(&href).expect("still there");
+    assert!(
+        kept.contains("Room 1") && !kept.contains("CANCELLED"),
+        "{kept}"
+    );
+
+    // The user's deliberate override.
+    setup
+        .engine
+        .apply_cancellation(unauthenticated, CancelAction::MarkCancelled, true)
+        .await
+        .expect("overridden");
+    setup.replay().await;
+    assert!(setup.objects()[0].contains("STATUS:CANCELLED"));
+}
+
+#[tokio::test]
+async fn a_forged_reply_does_not_change_an_attendees_answer_on_its_own() {
+    let setup = Setup::new().await;
+    let href = setup.dav.put(
+        &setup.calendar,
+        "mine.ics",
+        &event(None, 0, "ada@example.invalid", ""),
+    );
+    let day = day();
+    let reply = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REPLY\r\n\
+         BEGIN:VEVENT\r\nUID:planning-1\r\nSEQUENCE:0\r\nDTSTAMP:20260102T000000Z\r\n\
+         DTSTART:{day}T100000Z\r\nORGANIZER:mailto:ada@example.invalid\r\n\
+         ATTENDEE;PARTSTAT=DECLINED:mailto:bob@example.invalid\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+    let message = setup
+        .receive_imip("bob@example.invalid", "Declined", "REPLY", &reply)
+        .await;
+    assert!(setup.invitation(message).await.unverified);
+    let refused = setup.engine.apply_reply(message, false).await;
+    assert!(matches!(refused, Err(Error::Invitation(_))), "{refused:?}");
+    setup.replay().await;
+    let kept = setup.dav.data(&href).expect("still there");
+    assert!(!kept.contains("DECLINED"), "{kept}");
 }

@@ -469,40 +469,66 @@ pub(crate) async fn get_invitation(id: i64, utc_offset: i32) -> Result<Option<In
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct RespondArguments {
     id: i64,
     response: InvitationResponse,
     calendar: Option<i64>,
+    allow_unverified: bool,
 }
 
+/// `allow_unverified`: the user deliberately acts on a message Hermod can't verify
+/// ([`Invitation::unverified`](hermod_protocol::Invitation::unverified)).
 pub(crate) async fn respond_to_invitation(
     id: i64,
     response: InvitationResponse,
     calendar: Option<i64>,
+    allow_unverified: bool,
 ) -> Result<(), String> {
     let arguments = RespondArguments {
         id,
         response,
         calendar,
+        allow_unverified,
     };
     call("respond_to_invitation", arguments).await
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct CancellationArguments {
     id: i64,
     action: CancelAction,
+    allow_unverified: bool,
 }
 
-pub(crate) async fn apply_cancellation(id: i64, action: CancelAction) -> Result<(), String> {
-    call("apply_cancellation", CancellationArguments { id, action }).await
+pub(crate) async fn apply_cancellation(
+    id: i64,
+    action: CancelAction,
+    allow_unverified: bool,
+) -> Result<(), String> {
+    let arguments = CancellationArguments {
+        id,
+        action,
+        allow_unverified,
+    };
+    call("apply_cancellation", arguments).await
 }
 
 #[derive(Serialize)]
-struct IdArgument {
+#[serde(rename_all = "camelCase")]
+struct ApplyReplyArguments {
     id: i64,
+    allow_unverified: bool,
 }
 
-pub(crate) async fn apply_reply(id: i64) -> Result<(), String> {
-    call("apply_reply", IdArgument { id }).await
+pub(crate) async fn apply_reply(id: i64, allow_unverified: bool) -> Result<(), String> {
+    call(
+        "apply_reply",
+        ApplyReplyArguments {
+            id,
+            allow_unverified,
+        },
+    )
+    .await
 }

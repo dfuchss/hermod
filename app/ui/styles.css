@@ -1462,6 +1462,7 @@ button.add-row { align-self: flex-start; }
 .invitation-actions button.primary[aria-pressed="true"] { box-shadow: 0 0 0 3px var(--accent-soft); }
 .invitation-calendar { display: inline-flex; align-items: center; gap: var(--space-2); margin-left: auto; font-size: var(--text-sm); }
 .invitation-note { color: var(--text-tertiary); font-size: var(--text-sm); }
+.invitation-override { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
 
 /* ---------------------------------------------------------------- Triage */
 button.link-button {

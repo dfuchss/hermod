@@ -1,6 +1,7 @@
 //! The invitation card in the reader: what an invitation, cancellation or reply in the message
 //! says (in the viewer's time), how it stands in the calendars, conflicts, and the buttons to
-//! answer or apply it. Nothing changes a calendar or sends mail without a click.
+//! answer or apply it. Nothing changes a calendar or sends mail without a click, and a message
+//! Hermod can't verify changes a stored event only after a deliberate override.
 
 use crate::api;
 use crate::calendar_time::{Placed, event_time_label, safe_color, time_label};
@@ -200,6 +201,18 @@ fn Warnings(invitation: Invitation) -> impl IntoView {
             </div>
         }
     });
+    let unverified = invitation.unverified.then(|| {
+        let who = expected_person(&invitation);
+        view! {
+            <div class="invitation-warning" role="note">
+                <Icon icon=icondata::LuShieldAlert />
+                <p>
+                    <strong>{format!("Hermod can't verify this came from {who}.")}</strong>
+                    " It would change the event in your calendar. Act on it only if you are sure, for example after asking them."
+                </p>
+            </div>
+        }
+    });
     let outdated = invitation.outdated.then(|| {
         view! {
             <div class="invitation-warning" role="note">
@@ -208,7 +221,35 @@ fn Warnings(invitation: Invitation) -> impl IntoView {
             </div>
         }
     });
-    view! { {mismatch} {outdated} }
+    view! { {mismatch} {unverified} {outdated} }
+}
+
+/// Who should have sent the message: the organizer, or for a reply the answering attendee.
+fn expected_person(invitation: &Invitation) -> String {
+    let expected = match invitation.method {
+        InvitationMethod::Reply => invitation.replier.as_ref(),
+        _ => invitation.organizer.as_ref(),
+    };
+    expected.map_or_else(|| "the organizer".to_owned(), person)
+}
+
+/// The deliberate override for a message Hermod can't verify: until it is ticked, the actions
+/// that would change the stored event stay disabled. Nothing for a verified message.
+#[component]
+fn Override(invitation: Invitation, confirmed: RwSignal<bool>) -> impl IntoView {
+    invitation.unverified.then(|| {
+        let who = expected_person(&invitation);
+        view! {
+            <label class="invitation-override">
+                <input
+                    type="checkbox"
+                    prop:checked=move || confirmed.get()
+                    on:change=move |event| confirmed.set(event_target_checked(&event))
+                />
+                {format!("I'm sure this came from {who}")}
+            </label>
+        }
+    })
 }
 
 /// Runs an action, then reports it and loads the card and the agenda again.
@@ -236,21 +277,60 @@ fn Actions(invitation: Invitation, message: i64, revision: RwSignal<u32>) -> imp
     if invitation.outdated {
         return ().into_any();
     }
-    match invitation.method {
+    let confirmed = RwSignal::new(false);
+    let guard = Guard {
+        unverified: invitation.unverified,
+        confirmed,
+    };
+    let actions = match invitation.method {
         InvitationMethod::Request if invitation.me.is_some() => {
-            view! { <Answer invitation message revision /> }.into_any()
+            view! { <Answer invitation=invitation.clone() message revision guard /> }.into_any()
         }
         InvitationMethod::Request => view! {
             <p class="invitation-note">"You are not among the attendees, so there is nothing to answer."</p>
         }
         .into_any(),
-        InvitationMethod::Cancel => view! { <ApplyCancellation invitation message revision /> }.into_any(),
-        InvitationMethod::Reply => view! { <ApplyReply invitation message revision /> }.into_any(),
+        InvitationMethod::Cancel => {
+            view! { <ApplyCancellation invitation=invitation.clone() message revision guard /> }
+                .into_any()
+        }
+        InvitationMethod::Reply => {
+            view! { <ApplyReply invitation=invitation.clone() message revision guard /> }.into_any()
+        }
+    };
+    view! {
+        <Override invitation confirmed />
+        {actions}
+    }
+    .into_any()
+}
+
+/// Whether the actions may run: a message Hermod can't verify needs the override ticked.
+#[derive(Clone, Copy)]
+struct Guard {
+    unverified: bool,
+    confirmed: RwSignal<bool>,
+}
+
+impl Guard {
+    /// The actions wait for the override.
+    fn blocked(self) -> bool {
+        self.unverified && !self.confirmed.get()
+    }
+
+    /// What the engine is told: the user overrode the missing verification.
+    fn allow_unverified(self) -> bool {
+        self.unverified && self.confirmed.get_untracked()
     }
 }
 
 #[component]
-fn Answer(invitation: Invitation, message: i64, revision: RwSignal<u32>) -> impl IntoView {
+fn Answer(
+    invitation: Invitation,
+    message: i64,
+    revision: RwSignal<u32>,
+    guard: Guard,
+) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let busy = RwSignal::new(false);
     let current = invitation
@@ -276,7 +356,7 @@ fn Answer(invitation: Invitation, message: i64, revision: RwSignal<u32>) -> impl
             busy,
             revision,
             done,
-            api::respond_to_invitation(message, response, calendar),
+            api::respond_to_invitation(message, response, calendar, guard.allow_unverified()),
         );
     };
     let button =
@@ -290,7 +370,7 @@ fn Answer(invitation: Invitation, message: i64, revision: RwSignal<u32>) -> impl
                 <button
                     class=class
                     aria-pressed=(current == Some(status)).to_string()
-                    disabled=move || busy.get()
+                    disabled=move || busy.get() || guard.blocked()
                     on:click=move |_| answer(response)
                 >
                     <Icon icon />
@@ -344,6 +424,7 @@ fn ApplyCancellation(
     invitation: Invitation,
     message: i64,
     revision: RwSignal<u32>,
+    guard: Guard,
 ) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let busy = RwSignal::new(false);
@@ -357,16 +438,16 @@ fn ApplyCancellation(
             busy,
             revision,
             done,
-            api::apply_cancellation(message, action),
+            api::apply_cancellation(message, action, guard.allow_unverified()),
         );
     };
     view! {
         <div class="invitation-actions">
-            <button class="danger-text" disabled=move || busy.get() on:click=move |_| cancel(CancelAction::Remove, "Removed from your calendar")>
+            <button class="danger-text" disabled=move || busy.get() || guard.blocked() on:click=move |_| cancel(CancelAction::Remove, "Removed from your calendar")>
                 <Icon icon=icondata::LuTrash2 />
                 "Remove from calendar"
             </button>
-            <button disabled=move || busy.get() || stored.cancelled on:click=move |_| cancel(CancelAction::MarkCancelled, "Marked as cancelled")>
+            <button disabled=move || busy.get() || guard.blocked() || stored.cancelled on:click=move |_| cancel(CancelAction::MarkCancelled, "Marked as cancelled")>
                 <Icon icon=icondata::LuCalendarX />
                 "Keep, marked cancelled"
             </button>
@@ -376,7 +457,12 @@ fn ApplyCancellation(
 }
 
 #[component]
-fn ApplyReply(invitation: Invitation, message: i64, revision: RwSignal<u32>) -> impl IntoView {
+fn ApplyReply(
+    invitation: Invitation,
+    message: i64,
+    revision: RwSignal<u32>,
+    guard: Guard,
+) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let busy = RwSignal::new(false);
     let Some(stored) = invitation.stored else {
@@ -391,8 +477,14 @@ fn ApplyReply(invitation: Invitation, message: i64, revision: RwSignal<u32>) -> 
         <div class="invitation-actions">
             <button
                 class="primary"
-                disabled=move || busy.get()
-                on:click=move |_| act(ui, busy, revision, "Your event has the answer now", api::apply_reply(message))
+                disabled=move || busy.get() || guard.blocked()
+                on:click=move |_| act(
+                    ui,
+                    busy,
+                    revision,
+                    "Your event has the answer now",
+                    api::apply_reply(message, guard.allow_unverified()),
+                )
             >
                 <Icon icon=icondata::LuCalendarCheck />
                 "Update my event"
