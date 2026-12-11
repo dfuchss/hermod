@@ -535,11 +535,24 @@ async fn live_session<'slot, C: Connector>(
     context: &ActorContext<C>,
 ) -> Result<&'slot mut C::Session, Error> {
     if let Some(session) = slot.as_mut()
-        && session.noop().await.is_err()
+        && !still_answers(session).await
     {
         *slot = None;
     }
     ensure_session(slot, context).await
+}
+
+/// How long a reused connection may take to answer NOOP. A half-open one (the peer vanished
+/// without a word) would otherwise hold the actor until the response timeout or TCP keepalive
+/// gives up, minutes; a live one answers NOOP at once.
+const LIVENESS_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Whether `session` answers NOOP within [`LIVENESS_TIMEOUT`].
+async fn still_answers(session: &mut impl ImapSession) -> bool {
+    matches!(
+        tokio::time::timeout(LIVENESS_TIMEOUT, session.noop()).await,
+        Ok(Ok(()))
+    )
 }
 
 /// Keeps an IDLE connection on INBOX until the actor is gone; reconnects after failures.
@@ -631,6 +644,20 @@ mod tests {
         let started = tokio::time::Instant::now();
         assert!(!pause(Duration::from_secs(5), &retry_now).await);
         assert_eq!(started.elapsed(), Duration::from_secs(5));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_half_open_connection_counts_as_dead_after_the_liveness_timeout() {
+        let server = crate::fake::FakeServer::new(crate::fake::QRESYNC);
+        let mut alive = server.session();
+        assert!(still_answers(&mut alive).await);
+
+        let mut half_open = server.session();
+        server.silence_connections();
+        let started = tokio::time::Instant::now();
+        assert!(!still_answers(&mut half_open).await);
+        assert_eq!(started.elapsed(), LIVENESS_TIMEOUT);
+        assert!(still_answers(&mut server.session()).await, "new ones work");
     }
 
     #[test]

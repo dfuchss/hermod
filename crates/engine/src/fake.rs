@@ -79,6 +79,8 @@ struct ServerState {
     sent_mail: Vec<OutgoingMail>,
     /// Raised by [`FakeServer::drop_connections`]: sessions opened before are dead.
     connection_epoch: u64,
+    /// Set by [`FakeServer::silence_connections`]: sessions of this epoch get no answer.
+    silent_epoch: Option<u64>,
 }
 
 /// Where [`FakeServer`] breaks the connection once.
@@ -190,6 +192,7 @@ impl FakeServer {
                 permanent_flags: None,
                 sent_mail: Vec::new(),
                 connection_epoch: 0,
+                silent_epoch: None,
             })),
             changes: Arc::new(Notify::new()),
             pop: FakePopServer::default(),
@@ -272,6 +275,15 @@ impl FakeServer {
     /// fail from now on, while new ones work.
     pub fn drop_connections(&self) {
         self.state().connection_epoch += 1;
+    }
+
+    /// Leaves every open IMAP connection half-open (the peer vanished without a word, as after
+    /// a network change): a NOOP on them never gets an answer, other commands fail; new
+    /// connections work.
+    pub fn silence_connections(&self) {
+        let mut state = self.state();
+        state.silent_epoch = Some(state.connection_epoch);
+        state.connection_epoch += 1;
     }
 
     /// Takes the server offline right after the next COPY, before the client can delete the
@@ -986,6 +998,10 @@ impl ImapSession for FakeSession {
     }
 
     async fn noop(&mut self) -> Result<(), ImapError> {
+        let silent = self.server.state().silent_epoch == Some(self.epoch);
+        if silent {
+            std::future::pending::<()>().await;
+        }
         self.check_online()
     }
 
