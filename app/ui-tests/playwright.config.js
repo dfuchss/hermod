@@ -1,6 +1,6 @@
 import { defineConfig, devices } from '@playwright/test';
 
-// The demo app keeps its GnuPG homes at fixed paths, so the tests run one at a time.
+// One test at a time: every test starts its own demo app, whose GnuPG homes are per process.
 export default defineConfig({
   testDir: 'tests',
   outputDir: 'output/results',

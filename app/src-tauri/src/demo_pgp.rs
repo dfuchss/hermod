@@ -9,10 +9,23 @@ use hermod_engine::GpgBackend;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
-/// Short, fixed paths: gpg-agent's socket path must stay below ~104 bytes on macOS.
-const ROBIN_HOME: &str = "/tmp/hermod-demo-gnupg";
-const CONTACTS_HOME: &str = "/tmp/hermod-demo-contacts";
+/// The folder of both homes: short (gpg-agent's socket path must stay below ~104 bytes on
+/// macOS) and named after the process, so demo apps of parallel test runs keep apart. Removed
+/// when the app quits ([`shut_down`]).
+fn demo_folder() -> &'static Path {
+    static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+    FOLDER.get_or_init(|| PathBuf::from(format!("/tmp/hermod-demo-{}", std::process::id())))
+}
+
+fn robin_home() -> PathBuf {
+    demo_folder().join("robin")
+}
+
+fn contacts_home() -> PathBuf {
+    demo_folder().join("contacts")
+}
 
 /// The sender's own key (both demo accounts' addresses).
 pub(crate) const ROBIN: [&str; 2] = ["robin@larkspur.example", "robin.vale@fjordmail.example"];
@@ -42,12 +55,12 @@ struct Keyring {
 }
 
 impl Keyring {
-    /// An empty home at `path` (an old one is stopped and removed first).
-    fn fresh(gpg: &Path, path: &str) -> Option<Self> {
-        stop_agent(gpg, path);
-        let home = PathBuf::from(path);
+    /// An empty home at `home` (an old one is stopped and removed first).
+    fn fresh(gpg: &Path, home: PathBuf) -> Option<Self> {
+        stop_agent(gpg, &home);
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).ok()?;
+        restrict_permissions(demo_folder());
         restrict_permissions(&home);
         Some(Self {
             gpg: gpg.to_path_buf(),
@@ -115,8 +128,8 @@ impl DemoGpg {
         let backend = GpgBackend::discover(None, None).ok()?;
         let gpg = backend.runner().program();
         let mut demo = Self {
-            robin: Keyring::fresh(gpg, ROBIN_HOME)?,
-            contacts: Keyring::fresh(gpg, CONTACTS_HOME)?,
+            robin: Keyring::fresh(gpg, robin_home())?,
+            contacts: Keyring::fresh(gpg, contacts_home())?,
             ines_old_key: None,
         };
         demo.generate_keys()?;
@@ -141,7 +154,7 @@ impl DemoGpg {
         self.robin
             .generate_protected("Larkspur Board", BOARD, BOARD_PASSPHRASE)?;
         // The agent forgets the passphrase it cached while making the board key.
-        stop_agent(&self.robin.gpg, ROBIN_HOME);
+        stop_agent(&self.robin.gpg, &self.robin.home);
         Some(())
     }
 
@@ -193,16 +206,18 @@ impl DemoGpg {
     }
 }
 
-/// Stops the demo homes' gpg-agents (and keyboxd, dirmngr) when the app quits.
+/// Stops the demo homes' gpg-agents (and keyboxd, dirmngr) when the app quits, and removes
+/// them.
 pub(crate) fn shut_down() {
     if let Ok(backend) = GpgBackend::discover(None, None) {
-        for home in [ROBIN_HOME, CONTACTS_HOME] {
-            stop_agent(backend.runner().program(), home);
+        for home in [robin_home(), contacts_home()] {
+            stop_agent(backend.runner().program(), &home);
         }
     }
+    let _ = std::fs::remove_dir_all(demo_folder());
 }
 
-fn stop_agent(gpg: &Path, home: &str) {
+fn stop_agent(gpg: &Path, home: &Path) {
     let _ = Command::new(gpg.with_file_name("gpgconf"))
         .arg("--homedir")
         .arg(home)
