@@ -707,6 +707,15 @@ async fn signing_server(key: Vec<u8>) -> MailServer {
             format!("/tmp/docker-mailserver/opendkim/keys/{domain}/mail.private"),
             key,
         ),
+        // Hermod learns an Autocrypt key only if the signature covers the header, which
+        // OpenDKIM's default list leaves out; the patch runs before the daemons start.
+        (
+            "/tmp/docker-mailserver/user-patches.sh".to_owned(),
+            b"#!/bin/bash\necho 'SignHeaders From,Sender,Reply-To,Subject,Date,Message-ID,To,Cc,\
+              MIME-Version,Content-Type,Content-Transfer-Encoding,In-Reply-To,References,\
+              Autocrypt' >> /etc/opendkim.conf\n"
+                .to_vec(),
+        ),
     ];
     MailServer::start_with(&[("ENABLE_OPENDKIM", "1")], files).await
 }

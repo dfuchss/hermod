@@ -26,6 +26,7 @@ use mail_auth::{
     AuthenticatedMessage, DkimOutput, DkimResult, DmarcResult, DnsCache, Mx, Negative, Parameters,
     RecordSet, ResolverCache, SpfOutput, TxtRecord,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::config::AccountConfig;
 use crate::connector::Connector;
@@ -82,15 +83,15 @@ impl MailAuthenticator {
     /// Checks the DKIM signatures of `raw` and DMARC for its From domain, all lookups together
     /// within [`CHECK_TIMEOUT`]; an error (why, for people) when a temporary failure (timeout, DNS
     /// unreachable) left the result open.
-    async fn check(&self, raw: &[u8]) -> Result<DomainCheck, String> {
+    async fn check(&self, raw: &[u8]) -> Result<StoredCheck, String> {
         tokio::time::timeout(self.check_timeout, self.check_now(raw))
             .await
             .map_err(|_| "the DNS lookups timed out".to_owned())?
     }
 
-    async fn check_now(&self, raw: &[u8]) -> Result<DomainCheck, String> {
+    async fn check_now(&self, raw: &[u8]) -> Result<StoredCheck, String> {
         let Some(message) = AuthenticatedMessage::parse(raw) else {
-            return Ok(DomainCheck::default());
+            return Ok(StoredCheck::default());
         };
         let parameters = Parameters::new(&message).with_cache(&self.cache);
         // `parse` is strict: a signature with a body length (`l=`), which would let anyone
@@ -121,8 +122,94 @@ impl MailAuthenticator {
         if let Some(reason) = temporary_failure(&check) {
             return Err(reason);
         }
-        Ok(check)
+        let autocrypt_signed = self.autocrypt_signed(raw, &message, &dkim, &spf).await;
+        Ok(StoredCheck {
+            check,
+            autocrypt_signed,
+        })
     }
+
+    /// Whether a passing DKIM signature that DMARC aligns with the `From` domain (without a
+    /// DMARC record: one by exactly that domain) signs every `Autocrypt` header of `raw`. A
+    /// signature covers as many instances of a field as its `h=` names it (RFC 6376 5.4.2,
+    /// from the bottom up), so a header added above a signed one is unsigned. Anyone can
+    /// replay a fresh signed mail with an `Autocrypt` header of their own when the signature
+    /// leaves it out, so only such a signature lets the key be learned; SPF never counts.
+    async fn autocrypt_signed<'x>(
+        &self,
+        raw: &[u8],
+        message: &'x AuthenticatedMessage<'x>,
+        dkim: &[DkimOutput<'x>],
+        spf: &'x SpfOutput,
+    ) -> bool {
+        let headers = autocrypt_headers(raw);
+        if headers == 0 {
+            return false;
+        }
+        let covering: Vec<DkimOutput<'x>> = dkim
+            .iter()
+            .filter(|output| {
+                matches!(output.result(), DkimResult::Pass)
+                    && output
+                        .signature()
+                        .is_some_and(|signature| signed_autocrypt(&signature.h) >= headers)
+            })
+            .cloned()
+            .collect();
+        if covering.is_empty() {
+            return false;
+        }
+        let parameters = Parameters::new(DmarcParameters::new(message, &covering, "", spf))
+            .with_cache(&self.cache);
+        let dmarc = self.authenticator.verify_dmarc(parameters).await;
+        match dmarc.dkim_result() {
+            DmarcResult::Pass => true,
+            // No DMARC record: only the From domain's own signature speaks for it.
+            DmarcResult::None => {
+                !dmarc.domain().is_empty()
+                    && covering.iter().any(|output| {
+                        output.signature().is_some_and(|signature| {
+                            signature.d.eq_ignore_ascii_case(dmarc.domain())
+                        })
+                    })
+            }
+            _ => false,
+        }
+    }
+}
+
+/// What is kept of one check: the result the reader shows and whether the `Autocrypt`
+/// header is signed for the `From` domain ([`MailAuthenticator::autocrypt_signed`]; absent in
+/// results stored before it was checked, which then teach no key).
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct StoredCheck {
+    #[serde(flatten)]
+    check: DomainCheck,
+    #[serde(default)]
+    autocrypt_signed: bool,
+}
+
+/// How many `Autocrypt` fields the message header of `raw` has (a field name compared
+/// case-insensitively, as DKIM does; `Autocrypt-Gossip` is another field).
+fn autocrypt_headers(raw: &[u8]) -> usize {
+    raw.split(|byte| *byte == b'\n')
+        .take_while(|line| !line.is_empty() && *line != b"\r")
+        .filter(|line| !line.starts_with(b" ") && !line.starts_with(b"\t"))
+        .filter_map(|line| {
+            line.iter()
+                .position(|byte| *byte == b':')
+                .map(|end| &line[..end])
+        })
+        .filter(|name| name.trim_ascii().eq_ignore_ascii_case(b"autocrypt"))
+        .count()
+}
+
+/// How many times the signed field list `h=` names `Autocrypt`.
+fn signed_autocrypt(signed: &[String]) -> usize {
+    signed
+        .iter()
+        .filter(|name| name.trim().eq_ignore_ascii_case("autocrypt"))
+        .count()
 }
 
 /// Whether the signing domain `domain` is the From domain or below it (relaxed alignment
@@ -256,6 +343,16 @@ impl<C: Connector> Engine<C> {
     }
 
     async fn stored_check(&self, message: MessageId) -> Result<Option<DomainCheck>, Error> {
+        Ok(self
+            .stored_authentication(message)
+            .await?
+            .map(|stored| stored.check))
+    }
+
+    async fn stored_authentication(
+        &self,
+        message: MessageId,
+    ) -> Result<Option<StoredCheck>, Error> {
         let stored = self
             .store
             .read(move |store| store.message_authentication(message))
@@ -270,7 +367,16 @@ impl<C: Connector> Engine<C> {
     pub async fn verify_domain(&self, message: MessageId) -> Result<MessageAuthentication, Error> {
         let raw = self.raw_message(message).await?;
         let authentication = self.verify_raw_domain(message, &raw).await?;
-        if crate::remote_images::domain_verified(&authentication) {
+        // Only Hermod's own check counts here, never the server's verdict: a DMARC pass may
+        // rest on SPF or on a signature that leaves the `Autocrypt` header out.
+        if matches!(
+            authentication.verification,
+            DomainVerification::Checked { .. }
+        ) && self
+            .stored_authentication(message)
+            .await?
+            .is_some_and(|stored| stored.autocrypt_signed)
+        {
             self.learn_autocrypt(message, &raw).await?;
         }
         Ok(authentication)
@@ -296,13 +402,15 @@ impl<C: Connector> Engine<C> {
             return Ok(known);
         };
         let verification = match authenticator.check(raw).await {
-            Ok(check) => {
-                let json = serde_json::to_string(&check)
+            Ok(stored) => {
+                let json = serde_json::to_string(&stored)
                     .map_err(|error| Error::Authentication(error.to_string()))?;
                 self.store
                     .run(move |store| store.set_message_authentication(message, &json))
                     .await?;
-                DomainVerification::Checked { check }
+                DomainVerification::Checked {
+                    check: stored.check,
+                }
             }
             Err(reason) => DomainVerification::Failed { reason },
         };
@@ -528,7 +636,7 @@ mod tests {
             .check(signed_message().as_bytes())
             .await
             .expect("final");
-        assert_eq!(check.signatures[0].outcome, DkimOutcome::PermError);
+        assert_eq!(check.check.signatures[0].outcome, DkimOutcome::PermError);
         let cache = authenticator
             .cache
             .txt
@@ -552,5 +660,30 @@ mod tests {
         let result = authenticator.check(raw.as_bytes()).await;
         assert_eq!(result, Err("the DNS lookups timed out".to_owned()));
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn every_autocrypt_field_of_the_header_is_counted() {
+        let raw = b"autocrypt: addr=a@example.com; keydata=AA\r\n\tBB\r\nAutocrypt-Gossip: x\r\n\
+                    Subject: Autocrypt: no\r\nAUTOCRYPT : addr=b@example.com\r\n\r\n\
+                    Autocrypt: in the body\r\n";
+        assert_eq!(autocrypt_headers(raw), 2);
+        assert_eq!(autocrypt_headers(b"Autocrypt: x\n\nAutocrypt: y\n"), 1);
+        assert_eq!(autocrypt_headers(b"From: a@example.com\r\n\r\n"), 0);
+    }
+
+    #[test]
+    fn a_signature_covers_as_many_autocrypt_fields_as_it_names() {
+        let signed = |names: &[&str]| {
+            signed_autocrypt(
+                &names
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(signed(&["From", "Subject"]), 0);
+        assert_eq!(signed(&["From", "autocrypt", "Autocrypt-Gossip"]), 1);
+        assert_eq!(signed(&["Autocrypt", "From", "AUTOCRYPT"]), 2);
     }
 }

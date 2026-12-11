@@ -6,18 +6,25 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+
+use base64::Engine as _;
+use mail_auth::crypto::Ed25519Key;
+use mail_auth::dkim::DkimSigner;
+use mail_auth::headers::HeaderWriter;
 
 use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakeConnector, FakeServer};
 use hermod_engine::{
     AccountConfig, AccountId, AutocryptMode, ConnectionSecurity, Engine, EngineSettings, Error,
-    GpgBackend, ImapServer, Incoming, MessageId, OpenPgpSettings, PassphrasePrompt, Protection,
-    ProtectionScheme, SendOptions, Sender, SmtpServer,
+    GpgBackend, ImapServer, Incoming, MailAuthenticator, MessageId, OpenPgpSettings,
+    PassphrasePrompt, Protection, ProtectionScheme, SendOptions, Sender, SmtpServer,
 };
 use hermod_gpg::{CryptoBackend, Fingerprint};
 use hermod_imap::SpecialUse;
 use hermod_mime::{Draft, Mailbox};
 use hermod_protocol::{
-    AutocryptRecommendation, DisplayMessage, KeySource, RecipientKeyState, SignatureLevel,
+    AutocryptRecommendation, DisplayMessage, DmarcOutcome, DomainVerification, KeySource,
+    RecipientKeyState, SignatureLevel,
 };
 use tempfile::TempDir;
 
@@ -182,9 +189,42 @@ fn account(autocrypt: AutocryptMode) -> AccountConfig {
 /// The user's own receiving server.
 const AUTHSERV_ID: &str = "mx.example.org";
 
-/// `raw` as the own server passes it on after DMARC passed for its `From` domain.
+/// The DKIM key of `example.org` (selector `ed`), the same for every test.
+fn signing_key() -> Ed25519Key {
+    static PKCS8: OnceLock<Vec<u8>> = OnceLock::new();
+    let pkcs8 = PKCS8.get_or_init(|| Ed25519Key::generate_pkcs8().expect("key"));
+    Ed25519Key::from_pkcs8_der(pkcs8).expect("key")
+}
+
+/// The DNS records of `example.org`: its DKIM key and a DMARC policy.
+fn authenticator() -> MailAuthenticator {
+    let public = base64::engine::general_purpose::STANDARD.encode(signing_key().public_key());
+    MailAuthenticator::offline()
+        .and_then(|it| {
+            it.with_txt_record(
+                "ed._domainkey.example.org",
+                Some(&format!("v=DKIM1; k=ed25519; p={public}")),
+            )
+        })
+        .and_then(|it| it.with_txt_record("_dmarc.example.org", Some("v=DMARC1; p=reject")))
+        .and_then(|it| it.with_txt_record("_dmarc.org", None))
+        .expect("authenticator")
+}
+
+/// `raw` with a DKIM signature by `example.org` over `headers`.
+fn signed(raw: &str, headers: &[&str]) -> String {
+    let signature = DkimSigner::from_key(signing_key())
+        .domain("example.org")
+        .selector("ed")
+        .headers(headers.iter().copied())
+        .sign(raw.as_bytes())
+        .expect("sign");
+    format!("{}{raw}", signature.to_header())
+}
+
+/// `raw` as `example.org` signs it, its `Autocrypt` header included.
 fn authenticated(raw: &str) -> String {
-    format!("Authentication-Results: {AUTHSERV_ID}; dkim=pass; dmarc=pass\r\n{raw}")
+    signed(raw, &["From", "To", "Subject", "Date", "Autocrypt"])
 }
 
 struct Setup {
@@ -209,7 +249,8 @@ impl Setup {
             EngineSettings::default(),
         )
         .expect("open engine")
-        .with_crypto(home.backend());
+        .with_crypto(home.backend())
+        .with_authentication(authenticator());
         engine.sync(&account_id()).await.expect("first sync");
         Some(Self {
             _directory: directory,
@@ -686,13 +727,13 @@ async fn outgoing_mail_carries_a_minimal_key_unless_autocrypt_is_off() {
 }
 
 /// Anyone can write a `From` and an `Autocrypt` header: a key counts only from mail whose
-/// domain is verified (here by the own server's DMARC pass), never from forged or failing mail.
+/// `Autocrypt` header a DKIM signature aligned with the `From` domain covers, never from
+/// forged or failing mail, nor on the own server's word alone.
 #[tokio::test]
 async fn an_autocrypt_key_is_taken_only_from_authenticated_mail() {
     let Some(setup) = Setup::new(AutocryptMode::On).await else {
         return;
     };
-    let bob = Peer::new("Bob", BOB).expect("gpg");
     let mallory = Peer::new("Bob", BOB).expect("gpg");
     let forged = mail(BOB, Some(&mallory.header(false).await), now() - 300);
     setup.receive_as_is(&forged).await;
@@ -707,13 +748,55 @@ async fn an_autocrypt_key_is_taken_only_from_authenticated_mail() {
         mail(BOB, Some(&mallory.header(true).await), now() - 150)
     );
     setup.receive_as_is(&foreign).await;
+    // The own server's DMARC pass may rest on SPF or on a signature without the header.
+    let server_only = format!(
+        "Authentication-Results: {AUTHSERV_ID}; spf=pass; dkim=pass; dmarc=pass\r\n{}",
+        mail(BOB, Some(&mallory.header(false).await), now() - 140)
+    );
+    setup.receive_as_is(&server_only).await;
+    assert_eq!(setup.state_of(BOB).await, RecipientKeyState::Missing);
+    setup.engine.shutdown().await;
+}
+
+/// A fresh mail Bob's domain signed, replayed with an `Autocrypt` header the signature does not
+/// cover (DKIM and DMARC still pass): its key is not Bob's. Nor is one added above a signed
+/// header, as a signature covers only as many instances as its `h=` names.
+#[tokio::test]
+async fn an_autocrypt_header_outside_the_signature_is_not_learned() {
+    let Some(setup) = Setup::new(AutocryptMode::On).await else {
+        return;
+    };
+    let bob = Peer::new("Bob", BOB).expect("gpg");
+    let mallory = Peer::new("Bob", BOB).expect("gpg");
+    let fresh = signed(
+        &mail(BOB, None, now() - 300),
+        &["From", "To", "Subject", "Date"],
+    );
+    let replayed = format!("Autocrypt: {}\r\n{fresh}", mallory.header(false).await);
+    setup.receive_as_is(&replayed).await;
+    let id = setup.newest().await;
+    let authentication = setup.engine.verify_domain(id).await.expect("verify");
+    let DomainVerification::Checked { check } = authentication.verification else {
+        panic!("not checked: {authentication:?}");
+    };
+    assert_eq!(
+        check.dmarc.expect("DMARC").outcome,
+        DmarcOutcome::Pass,
+        "the replayed mail is authenticated"
+    );
+    let added = format!(
+        "Autocrypt: {}\r\n{}",
+        mallory.header(true).await,
+        authenticated(&mail(BOB, Some(&bob.header(false).await), now() - 200))
+    );
+    setup.receive_as_is(&added).await;
     assert_eq!(setup.state_of(BOB).await, RecipientKeyState::Missing);
 
     setup
         .receive(&mail(BOB, Some(&bob.header(false).await), now() - 100))
         .await;
     let RecipientKeyState::Ready { key } = setup.state_of(BOB).await else {
-        panic!("no Autocrypt key from authenticated mail");
+        panic!("no Autocrypt key from signed mail");
     };
     assert_eq!(key.fingerprint, bob.fingerprint);
     setup.engine.shutdown().await;
