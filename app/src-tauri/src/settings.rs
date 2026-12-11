@@ -1,10 +1,12 @@
 //! The settings screen's commands: the General preferences, an account's form for editing,
-//! its sender identities and security settings, and the pinned recipient keys.
+//! its sender identities and security settings, the named signatures and the pinned recipient
+//! keys.
 
 use crate::mail::{CommandResult, account_id};
 use hermod_engine::{ConnectionSecurity, Connector, Engine, Incoming};
 use hermod_protocol::{
-    AccountSecurity, GeneralSettings, Identity, NewAccount, PinnedKey, PopOptions, ProtectionScheme,
+    AccountSecurity, GeneralSettings, Identity, NewAccount, PinnedKey, PopOptions,
+    ProtectionScheme, Signature,
 };
 
 fn text<E: std::fmt::Display>(error: E) -> String {
@@ -98,6 +100,18 @@ pub(crate) async fn set_identities<C: Connector>(
         .set_identities(&account_id(account)?, identities)
         .await
         .map_err(text)
+}
+
+pub(crate) fn signatures<C: Connector>(engine: &Engine<C>) -> Vec<Signature> {
+    engine.signatures()
+}
+
+/// Saves the named signatures; returns them as saved (new ones with their ids).
+pub(crate) async fn set_signatures<C: Connector>(
+    engine: &Engine<C>,
+    signatures: Vec<Signature>,
+) -> CommandResult<Vec<Signature>> {
+    engine.set_signatures(signatures).await.map_err(text)
 }
 
 pub(crate) fn account_security<C: Connector>(
@@ -223,7 +237,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn settings_identities_and_security_are_saved() {
+    async fn signatures_are_saved_and_identities_use_them() {
+        let setup = Setup::with_account("work").await;
+        let saved_signatures = set_signatures(
+            &setup.engine,
+            vec![Signature {
+                id: String::new(),
+                name: "Me".to_owned(),
+                text: "Me".to_owned(),
+            }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(signatures(&setup.engine), saved_signatures);
+        assert_eq!(setup.saved().signatures, saved_signatures);
+        let id = saved_signatures[0].id.clone();
+        let identities = vec![
+            Identity {
+                name: Some("Me".to_owned()),
+                email: "me@example.org".to_owned(),
+                new_mail_signature: Some(id.clone()),
+                reply_signature: None,
+                default: false,
+            },
+            Identity {
+                name: None,
+                email: "sales@example.org".to_owned(),
+                new_mail_signature: None,
+                reply_signature: Some(id),
+                default: true,
+            },
+        ];
+        set_identities(&setup.engine, "work", identities.clone())
+            .await
+            .unwrap();
+        assert_eq!(setup.saved().identities.len(), 2);
+        let listed = &setup.engine.accounts()[0];
+        assert_eq!(listed.identities, identities);
+        assert_eq!(listed.signatures, saved_signatures);
+    }
+
+    #[tokio::test]
+    async fn settings_and_security_are_saved() {
         let setup = Setup::with_account("work").await;
         let general = GeneralSettings {
             undo_seconds: 0,
@@ -238,27 +293,6 @@ mod tests {
         let saved = setup.saved();
         assert_eq!(saved.reading.mark_read_seconds, 3);
         assert_eq!(saved.undo.seconds, 0);
-
-        let identities = vec![
-            Identity {
-                name: Some("Me".to_owned()),
-                email: "me@example.org".to_owned(),
-                signature: Some("Me".to_owned()),
-                default: false,
-            },
-            Identity {
-                name: None,
-                email: "sales@example.org".to_owned(),
-                signature: None,
-                default: true,
-            },
-        ];
-        set_identities(&setup.engine, "work", identities.clone())
-            .await
-            .unwrap();
-        assert_eq!(setup.saved().identities.len(), 2);
-        let listed = &setup.engine.accounts()[0].identities;
-        assert_eq!(listed, &identities);
 
         let security = AccountSecurity {
             scheme: ProtectionScheme::Smime,

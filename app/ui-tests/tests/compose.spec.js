@@ -86,13 +86,13 @@ test('drafts save on their own; discarding asks first', async ({ app }) => {
   await expect(drafts.getByRole('listitem').filter({ hasText: 'Harbor kickoff' })).toHaveCount(0);
 });
 
-test('a reply comes from the address the mail went to, with its signature', async ({ app }) => {
+test('a reply comes from the address the mail went to, with its reply signature', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
-  // Give the Personal address a signature.
+  // Give the Personal address a signature for replies.
   await page.getByRole('button', { name: 'Settings' }).click();
   const settings = page.getByRole('region', { name: 'Settings' });
-  await settings.getByRole('button', { name: 'Identities & signatures' }).click();
+  await settings.getByRole('button', { name: 'Identities', exact: true }).click();
   const picker = settings.getByRole('combobox').first();
   const personal = await picker.locator('option', { hasText: 'Personal' }).getAttribute('value');
   await picker.selectOption(personal);
@@ -107,7 +107,7 @@ test('a reply comes from the address the mail went to, with its signature', asyn
   expect(new Set(names).size).toBe(1);
   await cards.last().getByRole('button', { name: 'Remove' }).click();
   await expect(cards).toHaveCount(count);
-  await settings.getByLabel('Signature').first().fill('Robin Vale · rowing and reading');
+  await cards.first().getByRole('combobox', { name: 'Signature for replies' }).selectOption({ label: 'Studio' });
   await settings.getByRole('button', { name: 'Save identities' }).click();
   await expect(page.getByText('Identities saved')).toBeVisible();
   await shoot(page, 'compose-identity-signature');
@@ -120,6 +120,46 @@ test('a reply comes from the address the mail went to, with its signature', asyn
   const fields = composeFields(compose);
   await expect(fields.from).toHaveValue(/fjordmail/);
   await expect(fields.from.locator('option:checked')).toContainText('robin.vale@fjordmail.example');
-  await expect(fields.body).toHaveValue(/Robin Vale · rowing and reading/);
+  await expect(fields.body).toHaveValue(/-- \nRobin Vale {2}\nLighting design · Larkspur Studio/);
+  const signature = compose.getByRole('combobox', { name: 'Signature' });
+  await expect(signature).toHaveValue('s1');
   await shoot(compose, 'compose-reply-signature');
+
+  // Another From address: its own default (none here), as nothing was picked by hand.
+  const work = await fields.from.locator('option', { hasText: 'robin@larkspur.example' }).getAttribute('value');
+  await fields.from.selectOption(work);
+  await expect(fields.body).not.toHaveValue(/Lighting design/);
+  await expect(fields.body).toHaveValue(/> /);
+  await expect(signature).toHaveValue('');
+});
+
+test('the signature picker switches the signature and leaves the text alone', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await page.keyboard.press('c');
+  const compose = await app.compose();
+  const fields = composeFields(compose);
+  const signature = compose.getByRole('combobox', { name: 'Signature' });
+  await expect(signature).toHaveValue('');
+  const text = 'Hi Farah,\n\nsee you at the site.';
+  await fields.body.fill(text);
+
+  await signature.selectOption({ label: 'Studio' });
+  await expect(fields.body).toHaveValue(
+    `${text}\n\n-- \nRobin Vale  \nLighting design · Larkspur Studio  \n+44 20 7946 0000\n`,
+  );
+  await shoot(compose, 'compose-signature-picker');
+  // Typed below the signature: it stays where it is when the signature changes.
+  await fields.body.evaluate((area) => area.setSelectionRange(area.value.length, area.value.length));
+  await fields.body.pressSequentially('P.S. bring boots');
+  await signature.selectOption({ label: 'Short' });
+  await expect(fields.body).toHaveValue(`${text}\n\n-- \nRobin\nP.S. bring boots`);
+
+  // Picked by hand, it stays with another From address.
+  const personal = await fields.from.locator('option', { hasText: 'robin.vale@fjordmail.example' }).getAttribute('value');
+  await fields.from.selectOption(personal);
+  await expect(signature).toHaveValue('s2');
+
+  await signature.selectOption({ label: 'No signature' });
+  await expect(fields.body).toHaveValue(`${text}\nP.S. bring boots`);
 });

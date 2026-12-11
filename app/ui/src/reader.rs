@@ -7,6 +7,7 @@ use crate::authentication::DomainStatus;
 use crate::format;
 use crate::icon::Icon;
 use crate::links::{self, Segment};
+use crate::printing::{PrintBody, PrintDocument, Printing};
 use crate::reading::{Attachments, HtmlChoice};
 use crate::remote_images::{RemoteImagesBar, RemoteView};
 use crate::security::SecurityStatus;
@@ -178,13 +179,29 @@ fn Message(message: DisplayMessage) -> impl IntoView {
         view! { <crate::contacts::AddSenderButton name=sender.clone() address=address.clone() /> };
     let avatar_class = format!("avatar tone-{}", format::avatar_tone(&sender));
     let initials = format::initials(&sender);
+    let show_html = RwSignal::new(false);
+    let subject = message.subject.unwrap_or_else(|| "(no subject)".to_owned());
+    let print = print_action(
+        ui,
+        PrintDocument {
+            subject: subject.clone(),
+            headers: crate::printing::header_lines(
+                // A look-alike domain prints as its A-label, as the reader shows it.
+                Some(idn_sender.clone().unwrap_or_else(|| from.clone())),
+                message.to.clone(),
+                message.cc.clone(),
+                date.clone(),
+            ),
+            body: PrintBody::Text(message.body_text.clone()),
+        },
+        show_html,
+        remote,
+    );
     view! {
-        <MessageActions open />
+        <MessageActions open print />
         <div class="reader-scroll">
             <article class="message">
-                <h2 class="message-subject">
-                    {message.subject.unwrap_or_else(|| "(no subject)".to_owned())}
-                </h2>
+                <h2 class="message-subject">{subject}</h2>
                 <div class="message-head">
                     <div class=avatar_class aria-hidden="true">{initials}</div>
                     <div class="sender-block">
@@ -210,12 +227,32 @@ fn Message(message: DisplayMessage) -> impl IntoView {
                 <MessageBody
                     text=message.body_text
                     has_html
+                    show_html
                     remote
                     sender=sender_address
                 />
             </article>
         </div>
     }
+}
+
+/// Prints `document` with the body as shown now: the text, or the HTML as the frame has it
+/// (with the remote images the user already loaded, never fetching any).
+fn print_action(
+    ui: Ui,
+    document: PrintDocument,
+    show_html: RwSignal<bool>,
+    remote: RemoteView,
+) -> Callback<()> {
+    let printing = expect_context::<Printing>();
+    let document = StoredValue::new(document);
+    Callback::new(move |()| {
+        let mut document = document.get_value();
+        if show_html.get_untracked() {
+            document.body = PrintBody::Html(remote.html.get_untracked());
+        }
+        printing.print(ui, document);
+    })
 }
 
 fn recipients(label: &'static str, value: Option<String>) -> impl IntoView {
@@ -238,11 +275,11 @@ fn recipients(label: &'static str, value: Option<String>) -> impl IntoView {
 fn MessageBody(
     text: String,
     has_html: bool,
+    show_html: RwSignal<bool>,
     remote: RemoteView,
     sender: Option<String>,
 ) -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let show_html = RwSignal::new(false);
     let preference = RwSignal::new(HtmlPreference::default());
     // A listed sender's images load once the HTML is shown.
     Effect::new(move || {

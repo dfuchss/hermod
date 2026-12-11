@@ -14,6 +14,11 @@ pub(crate) async fn app_info() -> Result<AppInfo, String> {
     call("app_info", ()).await
 }
 
+/// Prints the main window (its print view, laid out by [`crate::printing`]).
+pub(crate) async fn print_message() -> Result<(), String> {
+    call("print_message", ()).await
+}
+
 pub(crate) async fn list_accounts() -> Result<Vec<AccountSummary>, String> {
     call("list_accounts", ()).await
 }

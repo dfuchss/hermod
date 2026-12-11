@@ -1629,3 +1629,30 @@ button.danger-button:hover:not(:disabled) { background: color-mix(in srgb, var(-
 .insecure-notice svg { flex-shrink: 0; margin-top: 1px; }
 .account-header .account-tag.insecure { border-color: var(--danger); color: var(--danger); font-weight: 700; }
 .form .found-banner label.check-row { flex-direction: row; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
+
+/* ---------------------------------------------------------------- Signatures */
+.compose-footer .compose-signature {
+  display: flex; align-items: center; gap: 4px; margin-left: var(--space-1);
+  color: var(--text-secondary);
+}
+.compose-footer .compose-signature select {
+  height: 28px; max-width: 150px; padding: 0 var(--space-2); font-size: var(--text-sm);
+  border-radius: var(--radius-md); background: transparent;
+}
+.signature-card textarea { font-family: var(--font-mono); }
+
+/* ---------------------------------------------------------------- Printing */
+/* The print view sits beside the app under <body>; on paper it is all there is. */
+.print-view { display: none; }
+@media print {
+  html, body { height: auto; overflow: visible; background: #fff; color: #000; }
+  body > :not(.print-view) { display: none !important; }
+  .print-view { display: block; font: 11pt/1.45 var(--font-ui); color: #000; }
+  .print-subject { font-size: 16pt; font-weight: 600; margin: 0 0 10pt; }
+  .print-headers { display: grid; grid-template-columns: max-content 1fr; gap: 2pt 10pt; margin: 0; }
+  .print-headers dt { font-weight: 600; }
+  .print-headers dd { margin: 0; overflow-wrap: anywhere; }
+  .print-view hr { border: 0; border-top: 1px solid #999; margin: 10pt 0; }
+  .print-body { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 0; }
+  .print-html { white-space: normal; }
+}

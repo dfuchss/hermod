@@ -39,6 +39,9 @@ web-sys = { version = "0.3", features = [
     "DomRect",
     "Node",
     "NodeList",
+    "ShadowRoot",
+    "ShadowRootInit",
+    "ShadowRootMode",
 ] }
 
 [lints]

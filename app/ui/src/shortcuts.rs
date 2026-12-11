@@ -73,7 +73,7 @@ const NAVIGATION: [Shortcut; 5] = [
     },
 ];
 
-const TRIAGE: [Shortcut; 6] = [
+const TRIAGE: [Shortcut; 7] = [
     Shortcut {
         keys: &["e"],
         shown: &["E"],
@@ -109,6 +109,12 @@ const TRIAGE: [Shortcut; 6] = [
         shown: &["U"],
         description: "Mark as unread or read",
         command: Command::Press("u"),
+    },
+    Shortcut {
+        keys: &[],
+        shown: &["⌘P"],
+        description: "Print the open message (Ctrl-P on Windows and Linux)",
+        command: Command::List,
     },
 ];
 
@@ -206,8 +212,14 @@ fn is_settings_key(key: &str, command: bool, alt: bool) -> bool {
     key == "," && command && !alt
 }
 
+/// Whether a key press is ⌘P (Ctrl-P on Windows and Linux): print the open message.
+fn is_print_key(key: &str, command: bool, alt: bool) -> bool {
+    key.eq_ignore_ascii_case("p") && command && !alt
+}
+
 /// App-wide keys, outside text fields, dialogs and the compose window. ⌘, opens the settings
-/// from text fields too, as in other apps.
+/// and ⌘P prints the open message from text fields too, as in other apps; the webview's own
+/// printing (`WebView2` has one) never runs, it would print without the print view.
 pub(crate) fn handle(ui: Ui) {
     let _keys = window_event_listener(leptos::ev::keydown, move |event| {
         if keys::in_compose(&event) || event.default_prevented() {
@@ -220,6 +232,13 @@ pub(crate) fn handle(ui: Ui) {
             {
                 settings.open.set(true);
                 event.prevent_default();
+            }
+            return;
+        }
+        if is_print_key(&event.key(), held, event.alt_key()) {
+            event.prevent_default();
+            if !keys::dialog_open() {
+                keys::click_shortcut("print");
             }
             return;
         }
@@ -305,6 +324,18 @@ mod tests {
         );
         assert!(!is_settings_key(",", true, true));
         assert!(!is_settings_key(".", true, false));
+    }
+
+    #[test]
+    fn command_p_prints() {
+        assert!(is_print_key("p", true, false));
+        assert!(is_print_key("P", true, false), "with Shift or Caps Lock");
+        assert!(
+            !is_print_key("p", false, false),
+            "a plain p opens the contacts"
+        );
+        assert!(!is_print_key("p", true, true));
+        assert_eq!(command("p"), Some(Command::Press("p")));
     }
 
     #[test]

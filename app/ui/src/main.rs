@@ -36,6 +36,7 @@ mod links;
 mod message_list;
 mod outbox;
 mod password_dialog;
+mod printing;
 mod protection;
 mod reader;
 mod reading;
@@ -48,6 +49,7 @@ mod selection;
 mod settings;
 mod shortcuts;
 mod sidebar;
+mod signatures;
 mod state;
 mod status;
 mod tauri;
@@ -209,6 +211,7 @@ fn App() -> impl IntoView {
     let ui = Ui::new();
     provide_context(ui);
     let settings = settings::Settings::provide();
+    printing::Printing::provide();
     connect(ui);
     shortcuts::handle(ui);
     let welcome = move || ui.accounts_loaded.get() && ui.accounts.with(Vec::is_empty);
@@ -257,6 +260,7 @@ fn App() -> impl IntoView {
             <PasswordDialog />
             <compose::ComposeOpener />
         </div>
+        <printing::PrintView />
     }
 }
 

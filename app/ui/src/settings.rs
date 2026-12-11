@@ -1,15 +1,16 @@
 //! The settings view, in place of the message list and reader: General preferences, the
-//! accounts (edit, remove), the sender identities with their signatures, security and remote
+//! accounts (edit, remove), the sender identities, the named signatures, security and remote
 //! images. Every change is saved at once (forms on their Save button).
 
 use crate::account_edit::{EditAccount, EditDavAccount, run_account_change};
 use crate::dialog::Modal;
 use crate::icon::Icon;
+use crate::signatures::SignatureSelect;
 use crate::state::{NoticeKind, Ui};
 use crate::tauri::call;
 use hermod_protocol::{
     AccountSecurity, AccountSummary, AutocryptChoice, DavAccountSummary, Density, GeneralSettings,
-    Identity, NewAccount, NewDavAccount, PinnedKey, ProtectionScheme, RevocationChoice,
+    Identity, NewAccount, NewDavAccount, PinnedKey, ProtectionScheme, RevocationChoice, Signature,
     SignaturePosition,
 };
 use leptos::prelude::*;
@@ -100,14 +101,16 @@ enum Section {
     General,
     Accounts,
     Identities,
+    Signatures,
     Security,
     RemoteImages,
 }
 
-const SECTIONS: [(Section, &str); 5] = [
+const SECTIONS: [(Section, &str); 6] = [
     (Section::General, "General"),
     (Section::Accounts, "Accounts"),
-    (Section::Identities, "Identities & signatures"),
+    (Section::Identities, "Identities"),
+    (Section::Signatures, "Signatures"),
     (Section::Security, "Security"),
     (Section::RemoteImages, "Remote images"),
 ];
@@ -116,7 +119,8 @@ fn section_icon(section: Section) -> icondata::Icon {
     match section {
         Section::General => icondata::LuSlidersHorizontal,
         Section::Accounts => icondata::LuUsers,
-        Section::Identities => icondata::LuSignature,
+        Section::Identities => icondata::LuAtSign,
+        Section::Signatures => icondata::LuSignature,
         Section::Security => icondata::LuShieldCheck,
         Section::RemoteImages => icondata::LuImage,
     }
@@ -153,6 +157,7 @@ pub(crate) fn SettingsView() -> impl IntoView {
                     Section::General => view! { <GeneralSection /> }.into_any(),
                     Section::Accounts => view! { <AccountsSection /> }.into_any(),
                     Section::Identities => view! { <IdentitiesSection /> }.into_any(),
+                    Section::Signatures => view! { <crate::signatures::SignaturesSection /> }.into_any(),
                     Section::Security => view! { <SecuritySection /> }.into_any(),
                     Section::RemoteImages => view! {
                         <h2>"Remote images"</h2>
@@ -559,6 +564,12 @@ fn IdentitiesSection() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let account = RwSignal::new(String::new());
     let rows = RwSignal::new(Vec::<Identity>::new());
+    let signatures = RwSignal::new(Vec::<Signature>::new());
+    leptos::task::spawn_local(async move {
+        if let Some(loaded) = ui.report(crate::signatures::load().await) {
+            signatures.set(loaded);
+        }
+    });
     Effect::new(move |_| {
         let id = account.get();
         let identities = ui.accounts.with(|accounts| {
@@ -597,11 +608,11 @@ fn IdentitiesSection() -> impl IntoView {
         });
     };
     view! {
-        <h2>"Identities & signatures"</h2>
-        <p class="hint">"The addresses an account sends from. A reply comes from the address the mail was sent to; new mail from the default. Signatures are Markdown and, in signed or encrypted mail, protected with the rest."</p>
+        <h2>"Identities"</h2>
+        <p class="hint">"The addresses an account sends from. A reply comes from the address the mail was sent to; new mail from the default. Each address has a signature for new mail and one for replies and forwards (set them up under Signatures); in signed or encrypted mail they are protected with the rest."</p>
         <AccountPicker chosen=account sending_only=true />
         <div class="identity-list">
-            {move || (0..rows.with(Vec::len)).map(|index| view! { <IdentityCard rows index /> }).collect_view()}
+            {move || (0..rows.with(Vec::len)).map(|index| view! { <IdentityCard rows index signatures=signatures.into() /> }).collect_view()}
         </div>
         {move || error.get().map(|message| view! { <p class="form-error" role="alert"><Icon icon=icondata::LuCircleAlert />{message}</p> })}
         <div class="settings-actions">
@@ -614,7 +625,11 @@ fn IdentitiesSection() -> impl IntoView {
 }
 
 #[component]
-fn IdentityCard(rows: RwSignal<Vec<Identity>>, index: usize) -> impl IntoView {
+fn IdentityCard(
+    rows: RwSignal<Vec<Identity>>,
+    index: usize,
+    signatures: Signal<Vec<Signature>>,
+) -> impl IntoView {
     let field = move |read: fn(&Identity) -> String| {
         move || rows.with(|rows| rows.get(index).map_or_default(read))
     };
@@ -637,15 +652,32 @@ fn IdentityCard(rows: RwSignal<Vec<Identity>>, index: usize) -> impl IntoView {
     };
     let is_default =
         move || rows.with(|rows| rows.get(index).is_some_and(|identity| identity.default));
+    let choice = move |read: fn(&Identity) -> Option<String>| {
+        Signal::derive(move || rows.with(|rows| rows.get(index).and_then(read)))
+    };
+    let choose = move |write: fn(&mut Identity, Option<String>)| {
+        Callback::new(move |id: Option<String>| {
+            rows.update(|rows| {
+                if let Some(identity) = rows.get_mut(index) {
+                    write(identity, id);
+                }
+            });
+        })
+    };
     view! {
         <div class="identity-card form">
             <div class="row-fields equal">
                 <label>"Name" <input prop:value=field(|i| i.name.clone().unwrap_or_default()) on:input=edit(|i, v| i.name = Some(v)) /></label>
                 <label>"Email address" <input type="email" required prop:value=field(|i| i.email.clone()) on:input=edit(|i, v| i.email = v) /></label>
             </div>
-            <label>"Signature"
-                <textarea rows="3" placeholder="Ada Lovelace · Analytical Engines Ltd." prop:value=field(|i| i.signature.clone().unwrap_or_default()) on:input=edit(|i, v| i.signature = Some(v))></textarea>
-            </label>
+            <div class="row-fields equal">
+                <SignatureSelect label="Signature for new mail" signatures
+                    chosen=choice(|i| i.new_mail_signature.clone())
+                    on_choose=choose(|i, id| i.new_mail_signature = id) />
+                <SignatureSelect label="Signature for replies" signatures
+                    chosen=choice(|i| i.reply_signature.clone())
+                    on_choose=choose(|i, id| i.reply_signature = id) />
+            </div>
             <div class="identity-footer">
                 <label class="check"><input type="radio" name="identity-default" prop:checked=is_default on:change=make_default />"Default for new mail"</label>
                 <button type="button" class="danger-text" on:click=move |_| rows.update(|rows| { if index < rows.len() { rows.remove(index); } })>"Remove"</button>

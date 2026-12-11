@@ -16,7 +16,7 @@ use crate::state::{NoticeKind, Ui};
 use gloo_timers::future::TimeoutFuture;
 use hermod_protocol::{
     AccountSummary, ComposeDraft, ComposeOpen, DraftAttachment, DraftOrigin, EncryptionChoice,
-    event,
+    Signature, SignaturePosition, event,
 };
 use leptos::html;
 use leptos::prelude::*;
@@ -184,44 +184,127 @@ fn split_from(value: &str) -> (String, Option<String>) {
     }
 }
 
-/// The signature of the account's identity `from` (None: its default).
-fn identity_signature(
-    accounts: &[AccountSummary],
-    account: &str,
-    from: Option<&str>,
-) -> Option<String> {
-    let identities = &accounts
-        .iter()
-        .find(|summary| summary.id == account)?
-        .identities;
-    identities
-        .iter()
-        .find(|identity| {
-            from.map_or(identity.default, |from| {
-                identity.email.eq_ignore_ascii_case(from)
-            })
-        })
-        .and_then(|identity| identity.signature.clone())
+/// The signature a compose window's text carries: the identity's default until the user picks
+/// one in the picker, which then stays when the From address changes.
+#[derive(Clone, Copy)]
+struct ComposeSignature {
+    /// The signatures offered, and where one goes in an answer without one.
+    offered: StoredValue<(Vec<Signature>, SignaturePosition)>,
+    /// The id of the signature in the text; None: none.
+    current: RwSignal<Option<String>>,
+    by_hand: StoredValue<bool>,
+    /// The draft answers or forwards mail: the identities' reply signatures apply.
+    answering: bool,
 }
 
-/// `body` with the signature block of `old` replaced by that of `new`: added at the end if it
-/// has none, removed for None.
-fn swap_signature(body: &str, old: Option<&str>, new: Option<&str>) -> String {
-    let block = |signature: &str| format!("-- \n{}", signature.trim_end());
-    if let Some(old) = old.filter(|old| !old.trim().is_empty())
-        && let Some(at) = body.find(&block(old))
-    {
-        let end = at + block(old).len();
-        return match new {
-            Some(new) => format!("{}{}{}", &body[..at], block(new), &body[end..]),
-            None => format!("{}{}", body[..at].trim_end_matches('\n'), &body[end..]),
+impl ComposeSignature {
+    /// New mail gets the signature of the identity it is from; an answer (signed by the
+    /// backend) or a saved draft keeps the one its text carries.
+    fn start(ui: Ui, draft: &mut ComposeDraft) -> Self {
+        let answering = draft.original.is_some() || draft.in_reply_to.is_some();
+        let (offered, default) = ui.accounts.with_untracked(|accounts| {
+            (
+                crate::signatures::offered(accounts),
+                crate::signatures::default_signature(
+                    accounts,
+                    &draft.account,
+                    draft.from.as_deref(),
+                    answering,
+                ),
+            )
+        });
+        let fresh = draft.original.is_none()
+            && draft.draft.is_none()
+            && draft.body_markdown.trim().is_empty();
+        let current = if fresh {
+            draft.body_markdown = crate::signatures::switch(
+                &draft.body_markdown,
+                &offered.0,
+                None,
+                default.as_deref(),
+                offered.1,
+            );
+            default
+        } else {
+            crate::signatures::signature_in(&offered.0, &draft.body_markdown, default.as_deref())
         };
+        Self {
+            offered: StoredValue::new(offered),
+            current: RwSignal::new(current),
+            by_hand: StoredValue::new(false),
+            answering,
+        }
     }
-    match new.filter(|new| !new.trim().is_empty()) {
-        Some(new) if body.trim().is_empty() => format!("\n\n{}\n", block(new)),
-        Some(new) => format!("{}\n\n{}\n", body.trim_end(), block(new)),
-        None => body.to_owned(),
+
+    /// Puts signature `new` in place of the current one.
+    fn switch_to(self, body: RwSignal<String>, new: Option<String>) {
+        let old = self.current.get_untracked();
+        if old == new {
+            return;
+        }
+        self.offered.with_value(|(signatures, position)| {
+            body.update(|body| {
+                *body = crate::signatures::switch(
+                    body,
+                    signatures,
+                    old.as_deref(),
+                    new.as_deref(),
+                    *position,
+                );
+            });
+        });
+        self.current.set(new);
     }
+
+    /// The user picked a signature: it stays, whatever From becomes.
+    fn pick(self, body: RwSignal<String>, id: Option<String>) {
+        self.by_hand.set_value(true);
+        self.switch_to(body, id);
+    }
+
+    /// From changed to `from` of `account`: its default signature, unless one was picked.
+    fn follow_identity(self, ui: Ui, body: RwSignal<String>, account: &str, from: Option<&str>) {
+        if self.by_hand.get_value() {
+            return;
+        }
+        let default = ui.accounts.with_untracked(|accounts| {
+            crate::signatures::default_signature(accounts, account, from, self.answering)
+        });
+        self.switch_to(body, default);
+    }
+}
+
+/// The compose footer's signature picker; none without signatures.
+#[component]
+fn SignaturePicker(signature: ComposeSignature, body: RwSignal<String>) -> impl IntoView {
+    let signatures = signature
+        .offered
+        .with_value(|(signatures, _)| signatures.clone());
+    (!signatures.is_empty()).then(|| {
+        let options = signatures
+            .into_iter()
+            .map(|offered| {
+                let id = offered.id.clone();
+                let selected = move || signature.current.with(|c| c.as_deref() == Some(id.as_str()));
+                view! { <option value=offered.id selected=selected>{offered.name}</option> }
+            })
+            .collect_view();
+        view! {
+            <label class="compose-signature" data-tooltip="Signature">
+                <Icon icon=icondata::LuSignature />
+                <select
+                    aria-label="Signature"
+                    on:change=move |event| {
+                        let value = event_target_value(&event);
+                        signature.pick(body, (!value.is_empty()).then_some(value));
+                    }
+                >
+                    <option value="" selected=move || signature.current.with(Option::is_none)>"No signature"</option>
+                    {options}
+                </select>
+            </label>
+        }
+    })
 }
 
 /// What the save indicator shows.
@@ -545,29 +628,12 @@ fn protection_of(draft: &ComposeDraft) -> (Protection, bool) {
 fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let (protection, fresh) = protection_of(&draft);
-    // New mail starts with the signature of the identity it is from.
-    if draft.original.is_none() && draft.draft.is_none() && draft.body_markdown.trim().is_empty() {
-        let signature = ui.accounts.with_untracked(|accounts| {
-            identity_signature(accounts, &draft.account, draft.from.as_deref())
-        });
-        draft.body_markdown = swap_signature(&draft.body_markdown, None, signature.as_deref());
-    }
+    let signature = ComposeSignature::start(ui, &mut draft);
     let form = Form::new(&draft, protection);
     let account = form.account;
     let choose_from = move |event: leptos::ev::Event| {
         let (chosen_account, chosen) = split_from(&event_target_value(&event));
-        let (old, new) = ui.accounts.with_untracked(|accounts| {
-            (
-                identity_signature(
-                    accounts,
-                    &account.get_untracked(),
-                    form.from.get_untracked().as_deref(),
-                ),
-                identity_signature(accounts, &chosen_account, chosen.as_deref()),
-            )
-        });
-        form.body
-            .update(|body| *body = swap_signature(body, old.as_deref(), new.as_deref()));
+        signature.follow_identity(ui, form.body, &chosen_account, chosen.as_deref());
         form.from.set(chosen);
         account.set(chosen_account);
     };
@@ -693,6 +759,7 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
             </Show>
             <div class="compose-footer">
                 <AttachButton attachments=form.attachments error />
+                <SignaturePicker signature body=form.body />
                 <button
                     type="button"
                     class="icon-button"
@@ -1152,6 +1219,8 @@ mod tests {
             pop3: false,
             insecure_local_test: false,
             identities: Vec::new(),
+            signatures: Vec::new(),
+            signature_position: hermod_protocol::SignaturePosition::default(),
         };
         assert_eq!(
             identity(&account).as_deref(),
@@ -1170,15 +1239,7 @@ mod tests {
     }
 
     #[test]
-    fn signatures_follow_the_chosen_identity() {
-        let new_mail = swap_signature("", None, Some("Ada\n"));
-        assert_eq!(new_mail, "\n\n-- \nAda\n");
-        let typed = format!("Hi Bob{new_mail}");
-        assert_eq!(
-            swap_signature(&typed, Some("Ada"), Some("Sales team")),
-            "Hi Bob\n\n-- \nSales team\n"
-        );
-        assert_eq!(swap_signature(&typed, Some("Ada"), None), "Hi Bob\n");
+    fn from_values_carry_the_account_and_address() {
         assert_eq!(
             split_from(&from_value("work", "a@example.org")),
             ("work".to_owned(), Some("a@example.org".to_owned()))

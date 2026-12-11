@@ -90,7 +90,7 @@ fn role_action(role: Role) -> &'static str {
 
 /// The reader toolbar: answer, triage and mark the open message.
 #[component]
-pub(crate) fn MessageActions(open: OpenMessage) -> impl IntoView {
+pub(crate) fn MessageActions(open: OpenMessage, print: Callback<()>) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let targets = move || triage::selected_or(ui, Some(open.id));
     let toggle = move |flag: &'static str| open.set_flag(ui, flag, !open.has(flag), true);
@@ -140,7 +140,26 @@ pub(crate) fn MessageActions(open: OpenMessage) -> impl IntoView {
                     <Icon icon=icondata::LuFlag />
                 </button>
             </div>
+            <span class="toolbar-divider"></span>
+            <PrintButton print />
         </div>
+    }
+}
+
+/// Prints the open message (⌘P / Ctrl-P press it).
+#[component]
+fn PrintButton(print: Callback<()>) -> impl IntoView {
+    view! {
+        <button
+            class="icon-button"
+            aria-label="Print"
+            data-tooltip="Print  ⌘P"
+            aria-keyshortcuts="Meta+P Control+P"
+            data-shortcut="print"
+            on:click=move |_| print.run(())
+        >
+            <Icon icon=icondata::LuPrinter />
+        </button>
     }
 }
 

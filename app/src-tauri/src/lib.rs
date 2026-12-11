@@ -26,6 +26,7 @@ mod mail;
 mod mailto;
 mod notify;
 mod passwords;
+mod printing;
 mod remote_images;
 mod settings;
 mod state;
@@ -57,6 +58,9 @@ pub fn run() {
             commands::set_general_settings,
             commands::account_form,
             commands::set_identities,
+            commands::signatures,
+            commands::set_signatures,
+            commands::print_message,
             commands::account_security,
             commands::set_account_security,
             commands::pinned_keys,
@@ -406,6 +410,25 @@ mod tests {
         assert!(main.is_subset(&handler) && compose.is_subset(&handler));
         let compose_only = set(COMPOSE_ONLY);
         assert!(main.is_disjoint(&compose_only), "main window may compose");
+    }
+
+    /// Printing and the signature list are the main window's: compose windows get nothing
+    /// new (they read the signatures with the accounts), and no window gets the webview
+    /// plugin's print, which the app calls from Rust.
+    #[test]
+    fn printing_and_signatures_belong_to_the_main_window() {
+        let main = include_str!("../capabilities/main.json");
+        let (commands, others) = granted(main);
+        for command in ["print_message", "signatures", "set_signatures"] {
+            assert!(commands.contains(command), "{command}");
+            assert!(!COMPOSE.contains(&command), "{command}");
+        }
+        assert!(
+            others
+                .iter()
+                .all(|permission| permission.starts_with("core:event:")),
+            "{others:?}"
+        );
     }
 
     /// A compose window gets exactly the commands it calls (no reading mail, no mailbox

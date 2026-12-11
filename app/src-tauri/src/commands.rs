@@ -18,6 +18,7 @@ use hermod_protocol::{
     HtmlScope, Identity, Invitation, InvitationResponse, MailboxSummary, MessageAuthentication,
     MessageSummary, NewAccount, NewDavAccount, PinnedKey, ProtectionScheme, RecipientKeyStatus,
     RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage, SearchRequest, SenderCrypto,
+    Signature,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -735,6 +736,28 @@ pub(crate) async fn set_identities(
     identities: Vec<Identity>,
 ) -> CommandResult<()> {
     settings::set_identities(&state.engine, &account, identities).await
+}
+
+/// The named signatures.
+#[tauri::command]
+pub(crate) fn signatures(state: State<'_, AppState>) -> Vec<Signature> {
+    settings::signatures(&state.engine)
+}
+
+/// Replaces the named signatures; answers them as saved.
+#[tauri::command]
+pub(crate) async fn set_signatures(
+    state: State<'_, AppState>,
+    signatures: Vec<Signature>,
+) -> CommandResult<Vec<Signature>> {
+    settings::set_signatures(&state.engine, signatures).await
+}
+
+/// Prints the open message: the main window's print view, the only part its print
+/// stylesheet shows.
+#[tauri::command]
+pub(crate) fn print_message(window: tauri::WebviewWindow) -> CommandResult<()> {
+    crate::printing::print(&window)
 }
 
 /// The security settings of an account.

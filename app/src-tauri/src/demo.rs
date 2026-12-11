@@ -172,6 +172,7 @@ pub(crate) fn setup() -> Result<DemoSetup, Error> {
             servers.insert(account.id.to_string(), server);
             config.accounts.push(account);
         }
+        config.signatures = demo_signatures();
     }
     Ok(DemoSetup {
         paths,
@@ -253,6 +254,23 @@ fn demo_accounts() -> Vec<AccountConfig> {
             "robin.vale@fjordmail.example",
         ),
         pop_account(),
+    ]
+}
+
+/// Two named signatures for the picker; no identity uses one until the user says so.
+fn demo_signatures() -> Vec<hermod_protocol::Signature> {
+    let signature = |id: &str, name: &str, text: &str| hermod_protocol::Signature {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        text: text.to_owned(),
+    };
+    vec![
+        signature(
+            "s1",
+            "Studio",
+            "Robin Vale\nLighting design · Larkspur Studio\n+44 20 7946 0000",
+        ),
+        signature("s2", "Short", "Robin"),
     ]
 }
 

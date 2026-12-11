@@ -5,7 +5,7 @@ import { test, expect, shoot } from '../support/fixtures.js';
 import { outputDir } from '../support/paths.js';
 import { dialog, mailbox, messageList, openMessage, reader, row, waitForInbox } from '../support/ui.js';
 
-const SECTIONS = ['General', 'Accounts', 'Identities & signatures', 'Security', 'Remote images'];
+const SECTIONS = ['General', 'Accounts', 'Identities', 'Signatures', 'Security', 'Remote images'];
 
 test('settings: every section, density at once, remote-images list', async ({ app }) => {
   const page = app.main;
@@ -109,6 +109,69 @@ test('settings: edit a mail server and a DAV account, both saved to the accounts
   await accountRow('Cloud').getByRole('button', { name: 'Edit' }).click();
   await expect(form.getByRole('checkbox', { name: 'Sync calendars' })).not.toBeChecked();
   await form.getByRole('button', { name: 'Cancel' }).click();
+});
+
+test('settings: signatures are added, renamed, deleted and chosen per identity', async ({ app }, testInfo) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await page.keyboard.press('Meta+,');
+  const settings = page.getByRole('region', { name: 'Settings' });
+  const nav = settings.getByRole('navigation', { name: 'Settings sections' });
+  await nav.getByRole('button', { name: 'Signatures' }).click();
+  const cards = settings.locator('.signature-card');
+  // The demo's two.
+  await expect(cards).toHaveCount(2);
+  await expect(cards.nth(0).getByLabel('Name')).toHaveValue('Studio');
+  await expect(cards.nth(1).getByLabel('Name')).toHaveValue('Short');
+
+  // Rename one, delete one, add one (Markdown characters stay plain text).
+  await cards.nth(1).getByLabel('Name').fill('Initials');
+  await cards.nth(0).getByRole('button', { name: 'Delete' }).click();
+  await expect(cards).toHaveCount(1);
+  await settings.getByRole('button', { name: 'Add signature' }).click();
+  await cards.nth(1).getByLabel('Name').fill('Club');
+  await cards.nth(1).getByLabel('Text').fill('Robin\n**Rowing** club');
+  await shoot(page, 'settings-signatures');
+  await settings.getByRole('button', { name: 'Save signatures' }).click();
+  await expect(page.getByText('Signatures saved')).toBeVisible();
+  const saved = app.bridge.callsOf('set_signatures').at(-1);
+  expect(saved.error).toBeUndefined();
+  const club = saved.ok.find((signature) => signature.name === 'Club');
+  expect(club.id).toBe('s3');
+
+  // A name is needed.
+  await settings.getByRole('button', { name: 'Add signature' }).click();
+  await cards.nth(2).getByLabel('Text').fill('Nameless');
+  await settings.getByRole('button', { name: 'Save signatures' }).click();
+  await expect(settings.getByRole('alert').filter({ hasText: 'every signature needs a name' })).toBeVisible();
+  await cards.nth(2).getByRole('button', { name: 'Delete' }).click();
+
+  // The Work address uses Club for new mail and Initials for replies.
+  await nav.getByRole('button', { name: 'Identities' }).click();
+  const card = settings.locator('.identity-card').first();
+  await card.getByRole('combobox', { name: 'Signature for new mail' }).selectOption({ label: 'Club' });
+  await card.getByRole('combobox', { name: 'Signature for replies' }).selectOption({ label: 'Initials' });
+  await shoot(page, 'settings-identity-signatures');
+  await settings.getByRole('button', { name: 'Save identities' }).click();
+  await expect(page.getByText('Identities saved')).toBeVisible();
+
+  const file = accountsFile(testInfo);
+  const text = readFileSync(file, 'utf8');
+  expect(text).toContain('[[signature]]');
+  expect(text).toContain('name = "Initials"');
+  expect(text).toContain('name = "Club"');
+  expect(text).not.toContain('Studio');
+  expect(text).toContain('new_mail_signature = "s3"');
+  expect(text).toContain('reply_signature = "s2"');
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+
+  // New mail from Work starts with Club, as plain text.
+  await settings.getByRole('button', { name: 'Close settings' }).click();
+  await page.keyboard.press('c');
+  const compose = await app.compose();
+  await expect(compose.getByRole('combobox', { name: 'Signature' })).toHaveValue('s3');
+  await expect(compose.getByRole('textbox', { name: 'Message (Markdown)' }))
+    .toHaveValue('\n\n-- \nRobin  \n\\*\\*Rowing\\*\\* club\n');
 });
 
 test('settings: an account\'s keys and authserv-id are saved, a bad fingerprint is refused', async ({ app }, testInfo) => {
