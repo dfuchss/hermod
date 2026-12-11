@@ -206,6 +206,48 @@ fn Welcome() -> impl IntoView {
     }
 }
 
+/// What the panes beside the sidebar show.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Mail,
+    Calendar,
+    Contacts,
+}
+
+/// The mail panes, the calendar or the contacts. One view picks among the three: switching
+/// sets two flags (calendar off, contacts on), and a view per flag could show the mail panes
+/// in between, mounting a message list only to drop it again.
+#[component]
+fn Workspace() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let pane = Memo::new(move |_| {
+        if ui.contacts_open().get() {
+            Pane::Contacts
+        } else if ui.calendar_open().get() {
+            Pane::Calendar
+        } else {
+            Pane::Mail
+        }
+    });
+    move || match pane.get() {
+        Pane::Contacts => view! { <contacts::Contacts /> }.into_any(),
+        Pane::Calendar => view! { <agenda::Agenda /> }.into_any(),
+        Pane::Mail => view! {
+            <section class="list-pane" aria-label="Message list">
+                <header class="list-header">
+                    <search::SearchBox />
+                    <ListTitle />
+                    <actions::BulkBar />
+                    <outbox::FailedMailBanners />
+                </header>
+                <drafts::MailList />
+            </section>
+            <Reader />
+        }
+        .into_any(),
+    }
+}
+
 #[component]
 fn App() -> impl IntoView {
     let ui = Ui::new();
@@ -224,27 +266,7 @@ fn App() -> impl IntoView {
                         <main class="panes">
                             <Sidebar />
                             <Show when=move || !settings.open.get() fallback=|| view! { <settings::SettingsView /> }>
-                            <Show when=move || !ui.contacts_open().get() fallback=|| view! { <contacts::Contacts /> }>
-                            <Show
-                                when=move || ui.calendar_open().get()
-                                fallback=|| {
-                                    view! {
-                                        <section class="list-pane" aria-label="Message list">
-                                            <header class="list-header">
-                                                <search::SearchBox />
-                                                <ListTitle />
-                                                <actions::BulkBar />
-                                                <outbox::FailedMailBanners />
-                                            </header>
-                                            <drafts::MailList />
-                                        </section>
-                                        <Reader />
-                                    }
-                                }
-                            >
-                                <agenda::Agenda />
-                            </Show>
-                            </Show>
+                                <Workspace />
                             </Show>
                         </main>
                     }
