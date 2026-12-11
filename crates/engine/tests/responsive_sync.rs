@@ -166,6 +166,45 @@ async fn a_server_understating_sizes_cannot_make_a_batch_hold_more_than_its_byte
     assert_eq!(inbox_ids(&engine).await.len(), 5);
 }
 
+/// A message too large to download does not hold up the mailbox: the others are downloaded,
+/// it is stored by its header with a notice instead of its body, and later syncs do not try
+/// again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_too_large_to_download_is_kept_by_its_header() {
+    let server = FakeServer::new(QRESYNC);
+    let small = server.deliver("INBOX", &mail("small", "hi"));
+    let huge = server.deliver("INBOX", &mail("huge", "never fetched"));
+    server.set_reported_size_of(huge, 150_000_000);
+    let data_dir = TempDir::new().unwrap();
+    let engine = open_engine(&server, &data_dir);
+    engine.sync(&account_id()).await.unwrap();
+
+    assert_eq!(server.raw_fetches(), [vec![small]]);
+    assert_eq!(server.header_fetches(), [vec![huge]]);
+    let listed = engine
+        .messages_named(&account_id(), "INBOX", 0, 10)
+        .await
+        .expect("list");
+    assert_eq!(listed.len(), 2);
+    let stand_in = listed
+        .iter()
+        .find(|message| message.subject.as_deref() == Some("huge"))
+        .expect("the large message is listed");
+    let shown = engine.message(MessageId(stand_in.id)).await.expect("read");
+    assert!(
+        shown.body_text.contains("Too large to download (150 MB)"),
+        "{}",
+        shown.body_text
+    );
+    assert!(!shown.body_text.contains("never fetched"));
+
+    let later = server.deliver("INBOX", &mail("later", "hi"));
+    engine.sync(&account_id()).await.unwrap();
+    assert_eq!(server.raw_fetches(), [vec![small], vec![later]]);
+    assert_eq!(server.header_fetches().len(), 1, "not tried again");
+    assert_eq!(inbox_ids(&engine).await.len(), 3);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn inbox_is_synced_before_the_other_mailboxes() {
     let server = FakeServer::new(QRESYNC);

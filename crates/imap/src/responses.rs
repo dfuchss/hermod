@@ -6,7 +6,8 @@ use crate::types::{
 };
 use async_imap::imap_proto::rfc4315::UidSetMember;
 use async_imap::imap_proto::{
-    AttributeValue, Capability, MailboxDatum, NameAttribute, Response, ResponseCode, Status,
+    AttributeValue, Capability, MailboxDatum, MessageSection, NameAttribute, Response,
+    ResponseCode, SectionPath, Status,
 };
 use async_imap::types::Name;
 use std::ops::RangeInclusive;
@@ -175,11 +176,7 @@ fn first_uid(members: &[UidSetMember]) -> Option<Uid> {
 
 /// The raw message in a `FETCH (UID BODY[])` response; None for other responses.
 pub(crate) fn raw_message(response: &Response<'_>) -> Option<RawMessage> {
-    let Response::Fetch(_, attributes) = response else {
-        return None;
-    };
-    let uid = fetched_uid(attributes)?;
-    let bytes = attributes.iter().find_map(|attribute| match attribute {
+    fetched_section(response, |attribute| match attribute {
         AttributeValue::BodySection {
             section: None,
             data: Some(data),
@@ -187,7 +184,33 @@ pub(crate) fn raw_message(response: &Response<'_>) -> Option<RawMessage> {
         }
         | AttributeValue::Rfc822(Some(data)) => Some(data.to_vec()),
         _ => None,
-    })?;
+    })
+}
+
+/// The header in a `FETCH (UID BODY[HEADER])` response (as the bytes of a [`RawMessage`]);
+/// None for other responses.
+pub(crate) fn header_message(response: &Response<'_>) -> Option<RawMessage> {
+    fetched_section(response, |attribute| match attribute {
+        AttributeValue::BodySection {
+            section: Some(SectionPath::Full(MessageSection::Header)),
+            data: Some(data),
+            ..
+        }
+        | AttributeValue::Rfc822Header(Some(data)) => Some(data.to_vec()),
+        _ => None,
+    })
+}
+
+/// The UID, INTERNALDATE and the bytes `section` picks of a FETCH response.
+fn fetched_section(
+    response: &Response<'_>,
+    section: impl Fn(&AttributeValue<'_>) -> Option<Vec<u8>>,
+) -> Option<RawMessage> {
+    let Response::Fetch(_, attributes) = response else {
+        return None;
+    };
+    let uid = fetched_uid(attributes)?;
+    let bytes = attributes.iter().find_map(section)?;
     let internal_date = attributes.iter().find_map(|attribute| match attribute {
         AttributeValue::InternalDate(date_time) => parse_internal_date(date_time),
         _ => None,
@@ -481,6 +504,16 @@ mod tests {
         let mut flag_fetch = FlagFetch::default();
         apply_to_flag_fetch(&mut flag_fetch, &parse(line.as_bytes()));
         assert_eq!(flag_fetch.messages[0].flags.iter().count(), MAX_FLAGS);
+    }
+
+    #[test]
+    fn header_from_header_fetch() {
+        let response = parse(b"* 1 FETCH (UID 9 BODY[HEADER] {14}\r\nSubject: x\r\n\r\n)\r\n");
+        assert_eq!(
+            header_message(&response).map(|message| message.bytes),
+            Some(b"Subject: x\r\n\r\n".to_vec())
+        );
+        assert_eq!(raw_message(&response), None);
     }
 
     #[test]

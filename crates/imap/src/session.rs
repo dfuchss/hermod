@@ -4,13 +4,13 @@ use crate::activity::{Activity, Watched, within};
 use crate::capabilities::{AuthMethod, ChangeDetection, ServerCapabilities};
 use crate::commands::{
     append_command, create_command, delete_command, examine_command, fetch_flags_command,
-    fetch_raw_command, fetch_sizes_command, rename_command, search_message_id_command,
-    select_command, store_command, transfer_command,
+    fetch_headers_command, fetch_raw_command, fetch_sizes_command, rename_command,
+    search_message_id_command, select_command, store_command, transfer_command,
 };
 use crate::error::{ImapError, Result};
 use crate::responses::{
     appended_uid, apply_to_flag_fetch, apply_to_mailbox_status, apply_to_store_outcome,
-    capability_names, copied_uids, mailbox_info, message_size, raw_message,
+    capability_names, copied_uids, header_message, mailbox_info, message_size, raw_message,
 };
 use crate::types::{
     FlagAction, FlagFetch, IdleOutcome, KnownMailboxState, MailboxInfo, MailboxStatus, MessageSize,
@@ -74,6 +74,13 @@ pub trait ImapSession: Send {
         &mut self,
         uids: &UidSet,
         max_bytes: usize,
+    ) -> impl Future<Output = Result<Vec<RawMessage>>> + Send;
+
+    /// The headers of the given messages (`BODY.PEEK[HEADER]`), for messages too large to
+    /// download ([`crate::MAX_MESSAGE_BYTES`]).
+    fn fetch_headers(
+        &mut self,
+        uids: &UidSet,
     ) -> impl Future<Output = Result<Vec<RawMessage>>> + Send;
 
     /// Opens a mailbox read-write, for the changes below.
@@ -352,6 +359,15 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
         })
         .await?;
         Ok(messages)
+    }
+
+    async fn fetch_headers(&mut self, uids: &UidSet) -> Result<Vec<RawMessage>> {
+        let mut headers = Vec::new();
+        self.run_command_with(&fetch_headers_command(uids), |response| {
+            headers.extend(header_message(response));
+        })
+        .await?;
+        Ok(headers)
     }
 
     async fn select(&mut self, mailbox: &str) -> Result<MailboxStatus> {

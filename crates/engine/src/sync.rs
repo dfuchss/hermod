@@ -110,6 +110,9 @@ pub(crate) struct MailboxSync {
     new: BTreeMap<Uid, Flags>,
     /// The batches still to download, newest first.
     batches: VecDeque<Vec<Uid>>,
+    /// The new messages too large to download, with their reported sizes: only their header
+    /// is fetched ([`crate::too_large`]).
+    too_large: HashMap<Uid, u64>,
     news: Vec<NewMailItem>,
     /// The session had other work since the mailbox was opened: open it again first.
     reopen: bool,
@@ -165,7 +168,7 @@ pub(crate) async fn begin_mailbox(
         autocrypt: mailbox.special_use != Some(SpecialUse::Junk),
     };
     apply_changes(store, target, &changes).await?;
-    let batches = plan_downloads(session, &changes.new).await?;
+    let (batches, too_large) = plan_downloads(session, &changes.new).await?;
     Ok(MailboxSync {
         name: mailbox.name.clone(),
         target,
@@ -182,20 +185,22 @@ pub(crate) async fn begin_mailbox(
         counts: changes.counts(reset),
         new: changes.new,
         batches,
+        too_large,
         news: Vec::new(),
         reopen: false,
     })
 }
 
 /// The batches to download `new` in, newest (highest UID) first, each within
-/// [`BATCH_BYTES`] and [`BATCH_MESSAGES`] by the sizes the server reports.
+/// [`BATCH_BYTES`] and [`BATCH_MESSAGES`] by the sizes the server reports; those too large to
+/// download last, with their sizes (see [`crate::too_large`]).
 async fn plan_downloads(
     session: &mut impl ImapSession,
     new: &BTreeMap<Uid, Flags>,
-) -> Result<VecDeque<Vec<Uid>>, Error> {
+) -> Result<(VecDeque<Vec<Uid>>, HashMap<Uid, u64>), Error> {
     let uids: Vec<Uid> = new.keys().copied().collect();
     let Some(set) = UidSet::from_uids(&uids) else {
-        return Ok(VecDeque::new());
+        return Ok((VecDeque::new(), HashMap::new()));
     };
     let reported: HashMap<Uid, u64> = session
         .fetch_sizes(&set)
@@ -203,10 +208,24 @@ async fn plan_downloads(
         .into_iter()
         .map(|MessageSize { uid, size }| (uid, u64::from(size)))
         .collect();
-    let sizes = uids
-        .iter()
-        .map(|uid| (*uid, reported.get(uid).copied().unwrap_or(UNKNOWN_SIZE)));
-    Ok(batches_newest_first(sizes, BATCH_BYTES, BATCH_MESSAGES))
+    let mut too_large = HashMap::new();
+    let mut sizes = Vec::new();
+    for uid in uids {
+        let size = reported.get(&uid).copied().unwrap_or(UNKNOWN_SIZE);
+        if crate::too_large::is_too_large(size) {
+            too_large.insert(uid, size);
+        } else {
+            sizes.push((uid, size));
+        }
+    }
+    let mut batches = batches_newest_first(sizes, BATCH_BYTES, BATCH_MESSAGES);
+    // Their headers are small: they come last, many at a time.
+    batches.extend(batches_newest_first(
+        too_large.keys().map(|uid| (*uid, 0)),
+        u64::MAX,
+        BATCH_MESSAGES,
+    ));
+    Ok((batches, too_large))
 }
 
 /// Groups messages (UID and size) into batches of at most `max_bytes` (a larger message
@@ -255,8 +274,20 @@ pub(crate) async fn download_batch(
     let Some(set) = UidSet::from_uids(&batch) else {
         return Ok(());
     };
-    let fetched = session.fetch_raw(&set, FETCH_BYTES).await?;
-    requeue_dropped(sync, &batch, &fetched);
+    let fetched = if batch.iter().all(|uid| sync.too_large.contains_key(uid)) {
+        let headers = session.fetch_headers(&set).await?;
+        headers
+            .into_iter()
+            .filter_map(|header| {
+                let size = *sync.too_large.get(&header.uid)?;
+                Some(crate::too_large::stand_in(&header, size))
+            })
+            .collect()
+    } else {
+        let fetched = session.fetch_raw(&set, FETCH_BYTES).await?;
+        requeue_dropped(sync, &batch, &fetched);
+        fetched
+    };
     let flags: BTreeMap<Uid, Flags> = batch
         .iter()
         .filter_map(|uid| Some((*uid, sync.new.get(uid)?.clone())))

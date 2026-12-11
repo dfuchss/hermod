@@ -15,6 +15,7 @@ mod tls;
 mod types;
 mod uid_set;
 
+pub use activity::MAX_MESSAGE_BYTES;
 pub use capabilities::{AuthMethod, ChangeDetection, ServerCapabilities};
 pub use commands::is_valid_flag;
 pub use connect::{CONNECT_TIMEOUT, Security, ServerAddress, TlsImapSession, connect};

@@ -75,6 +75,12 @@ pub(crate) fn fetch_raw_command(uids: &UidSet) -> String {
     format!("UID FETCH {uids} (UID INTERNALDATE BODY.PEEK[])")
 }
 
+/// `UID FETCH <set> (UID INTERNALDATE BODY.PEEK[HEADER])`: the header of messages too large
+/// to download, without marking them seen.
+pub(crate) fn fetch_headers_command(uids: &UidSet) -> String {
+    format!("UID FETCH {uids} (UID INTERNALDATE BODY.PEEK[HEADER])")
+}
+
 /// `UID FETCH <set> (UID RFC822.SIZE)`: how large the messages are, to download them in
 /// batches of bounded size.
 pub(crate) fn fetch_sizes_command(uids: &UidSet) -> String {

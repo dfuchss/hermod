@@ -66,6 +66,7 @@ mod security;
 mod settings;
 mod store_handle;
 mod sync;
+mod too_large;
 mod triage;
 mod vcard;
 

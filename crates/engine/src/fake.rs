@@ -29,7 +29,7 @@ use hermod_imap::{
     KnownMailboxState, MailboxInfo, MailboxStatus, MessageFlags, MessageSize, ModSeq, RawMessage,
     ServerCapabilities, SpecialUse, StoreOutcome, Uid, UidSet, UidValidity,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -64,6 +64,10 @@ struct ServerState {
     fetch_delay: Duration,
     /// The `RFC822.SIZE` reported for every message instead of its own (a server that lies).
     reported_size: Option<u32>,
+    /// The `RFC822.SIZE` reported for single messages by UID (over [`Self::reported_size`]).
+    reported_sizes: HashMap<Uid, u32>,
+    /// The UIDs of each `UID FETCH` of headers, in order.
+    header_fetches: Vec<Vec<Uid>>,
     full_flag_listings: usize,
     store_commands: usize,
     /// UID MOVE and UID COPY commands.
@@ -181,6 +185,8 @@ impl FakeServer {
                 raw_fetches: Vec::new(),
                 fetch_delay: Duration::ZERO,
                 reported_size: None,
+                reported_sizes: HashMap::new(),
+                header_fetches: Vec::new(),
                 full_flag_listings: 0,
                 store_commands: 0,
                 transfer_commands: 0,
@@ -424,6 +430,16 @@ impl FakeServer {
     /// Reports `size` as every message's `RFC822.SIZE` from now on (None: the real one).
     pub fn set_reported_size(&self, size: Option<u32>) {
         self.state().reported_size = size;
+    }
+
+    /// Reports `size` as the `RFC822.SIZE` of the messages with `uid` (in any mailbox).
+    pub fn set_reported_size_of(&self, uid: Uid, size: u32) {
+        self.state().reported_sizes.insert(uid, size);
+    }
+
+    /// The UIDs each fetch of headers only asked for, in order.
+    pub fn header_fetches(&self) -> Vec<Vec<Uid>> {
+        self.state().header_fetches.clone()
     }
 
     pub fn set_fetch_delay(&self, delay: Duration) {
@@ -705,7 +721,10 @@ impl ImapSession for FakeSession {
     }
 
     async fn fetch_sizes(&mut self, uids: &UidSet) -> Result<Vec<MessageSize>, ImapError> {
-        let reported = self.server.state().reported_size;
+        let (reported, reported_sizes) = {
+            let state = self.server.state();
+            (state.reported_size, state.reported_sizes.clone())
+        };
         self.selected(|mailbox| {
             mailbox
                 .messages
@@ -713,7 +732,10 @@ impl ImapSession for FakeSession {
                 .filter(|(uid, _)| uids.contains(**uid))
                 .map(|(uid, message)| MessageSize {
                     uid: *uid,
-                    size: reported
+                    size: reported_sizes
+                        .get(uid)
+                        .copied()
+                        .or(reported)
                         .unwrap_or_else(|| u32::try_from(message.raw.len()).unwrap_or(u32::MAX)),
                 })
                 .collect()
@@ -758,6 +780,33 @@ impl ImapSession for FakeSession {
             .push(messages.iter().map(|message| message.uid).collect());
         drop(state);
         Ok(messages)
+    }
+
+    async fn fetch_headers(&mut self, uids: &UidSet) -> Result<Vec<RawMessage>, ImapError> {
+        let headers = self.selected(|mailbox| {
+            mailbox
+                .messages
+                .iter()
+                .filter(|(uid, _)| uids.contains(**uid))
+                .map(|(uid, message)| {
+                    let end = message
+                        .raw
+                        .windows(4)
+                        .position(|window| window == b"\r\n\r\n")
+                        .map_or(message.raw.len(), |at| at + 4);
+                    RawMessage {
+                        uid: *uid,
+                        internal_date: Some(message.received),
+                        bytes: message.raw[..end].to_vec(),
+                    }
+                })
+                .collect::<Vec<_>>()
+        })?;
+        self.server
+            .state()
+            .header_fetches
+            .push(headers.iter().map(|header| header.uid).collect());
+        Ok(headers)
     }
 
     async fn select(&mut self, mailbox: &str) -> Result<MailboxStatus, ImapError> {

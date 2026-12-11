@@ -28,10 +28,15 @@ pub(crate) const RESPONSE_TIMEOUT: Duration = Duration::from_mins(5);
 /// minutes at most.
 pub(crate) const MIN_PACE: u64 = 16 * 1024;
 
-/// The most bytes the server may send for one command: room for one message of up to about
-/// 64 MiB, or the flags of about a million messages. A server sending more is broken or
-/// hostile, and would otherwise make Hermod hold it all in memory.
-pub(crate) const MAX_ANSWER_BYTES: u64 = 64 * 1024 * 1024;
+/// The largest message Hermod downloads, by its `RFC822.SIZE`: a larger one is kept by its
+/// header only (the engine checks the size before it fetches).
+pub const MAX_MESSAGE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The most bytes the server may send for one command: room for one message of
+/// [`MAX_MESSAGE_BYTES`] with the rest of its answer, or the flags of about a million
+/// messages. A server sending more is broken or hostile, and would otherwise make Hermod hold
+/// it all in memory.
+pub(crate) const MAX_ANSWER_BYTES: u64 = MAX_MESSAGE_BYTES + 1024 * 1024;
 
 /// What a connection did during the current command.
 #[derive(Debug)]
