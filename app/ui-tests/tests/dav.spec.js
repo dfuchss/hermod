@@ -129,11 +129,11 @@ test('conflict banner: keep mine, take theirs', async ({ app }) => {
     const banner = page.getByRole('region', { name: 'Changes not saved' });
     await expect(banner).toBeVisible({ timeout: 20_000 });
     await shoot(page, `conflict-${result.toLowerCase()}`);
+    const failure = page.getByRole('alert').filter({ hasText: `“${person}”` });
+    await expect(failure).toBeVisible();
     await banner.getByRole('button', { name: choice }).click();
     await expect(banner).toBeHidden({ timeout: 20_000 });
-    // The failure's toast stays until dismissed (and would cover the next Save).
-    const failure = page.getByRole('alert').filter({ hasText: `“${person}”` });
-    await failure.getByRole('button', { name: 'Dismiss' }).click();
+    // The failure's toast goes with the conflict (it would cover the next Save).
     await expect(failure).toBeHidden();
   }
 });

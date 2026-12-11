@@ -16,6 +16,9 @@ pub(crate) enum ErrorKind {
     Undo,
     /// A mailbox an action needs is missing.
     Mailbox,
+    /// A change to a contact or event the server did not take; gone once the user chose a
+    /// version ([`crate::toasts::conflict_notice`]).
+    Conflict,
     Other,
 }
 

@@ -3,6 +3,7 @@
 //! the server's version) or take theirs (drop the change). Nothing is overwritten silently.
 
 use crate::dav_api;
+use crate::errors::ErrorKind;
 use crate::icon::Icon;
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{ConflictChoice, DavConflict, DavItemKind, DavProblem};
@@ -75,12 +76,18 @@ fn ConflictRow(conflict: DavConflict) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let busy = RwSignal::new(false);
     let id = conflict.id;
+    let notice = crate::toasts::conflict_notice(&conflict.account, &conflict.title).text;
+    let notice = StoredValue::new(notice);
     let resolve = move |choice: ConflictChoice| {
         busy.set(true);
         leptos::task::spawn_local(async move {
             let result = dav_api::resolve_dav_conflict(id, choice).await;
             busy.set(false);
             if ui.report(result).is_some() {
+                // Its failure toast no longer applies (and could cover the editor's Save).
+                ui.toasts().update(|stack| {
+                    notice.with_value(|text| stack.dismiss_error(ErrorKind::Conflict, text));
+                });
                 let text = match choice {
                     ConflictChoice::KeepMine => {
                         "Your version is saved when the server is reachable"

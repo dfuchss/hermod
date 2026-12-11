@@ -716,10 +716,7 @@ impl Ui {
                 counts.changed + counts.removed > 0 || counts.reset
             }
             EngineEvent::DavConflict { account, title } => {
-                self.failed(format!(
-                    "“{title}” ({account}) was not saved: it changed on the server, or the server \
-                     refused it. Choose which version to keep in Contacts or Calendar."
-                ));
+                self.toast(crate::toasts::conflict_notice(&account, &title));
                 true
             }
             _ => true,

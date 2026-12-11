@@ -131,6 +131,28 @@ impl ToastStack {
     pub(crate) fn dismiss(&mut self, id: u64) {
         self.toasts.retain(|toast| toast.id != id);
     }
+
+    /// Takes away the error toast of `group` that says `text`, once it no longer applies.
+    pub(crate) fn dismiss_error(&mut self, group: ErrorKind, text: &str) {
+        self.toasts.retain(|toast| {
+            !(toast.kind == NoticeKind::Error && toast.group == Some(group) && toast.text == text)
+        });
+    }
+}
+
+/// The error toast about the change to `title` (of `account`) the server did not take; the
+/// conflict banner takes it away once the user chose a version.
+pub(crate) fn conflict_notice(account: &str, title: &str) -> NewToast {
+    NewToast {
+        group: Some(ErrorKind::Conflict),
+        ..NewToast::new(
+            NoticeKind::Error,
+            format!(
+                "“{title}” ({account}) was not saved: it changed on the server, or the server \
+                 refused it. Choose which version to keep in Contacts or Calendar."
+            ),
+        )
+    }
 }
 
 /// The stack, bottom right; each toast has its action and a close button.
@@ -206,6 +228,28 @@ mod tests {
             group: Some(ErrorKind::Other),
             ..NewToast::new(NoticeKind::Error, text)
         }
+    }
+
+    #[test]
+    fn a_resolved_conflict_takes_its_toast_away() {
+        let mut stack = ToastStack::default();
+        stack.push(conflict_notice("cloud", "Eve"));
+        stack.push(conflict_notice("cloud", "Kickoff"));
+        stack.push(error("Offline."));
+        let eve = conflict_notice("cloud", "Eve").text;
+        stack.dismiss_error(ErrorKind::Conflict, &eve);
+        let left: Vec<_> = stack
+            .toasts()
+            .iter()
+            .map(|toast| toast.text.as_str())
+            .collect();
+        assert_eq!(left.len(), 2);
+        assert!(left[0].starts_with("“Kickoff”"), "{left:?}");
+        assert_eq!(left[1], "Offline.");
+        // Text alone is not enough: another group's toast saying the same stays.
+        stack.push(error(&eve));
+        stack.dismiss_error(ErrorKind::Conflict, &eve);
+        assert_eq!(stack.toasts().len(), 3);
     }
 
     #[test]
