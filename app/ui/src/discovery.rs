@@ -150,11 +150,69 @@ fn source_icon(source: &SettingsSource) -> icondata::Icon {
 }
 
 /// Whether the form may be saved with these settings: never for an `OAuth2`-only provider,
-/// and only once foreign hosts are confirmed.
-pub(crate) fn may_save(settings: Option<&FoundSettings>, trusted: bool) -> bool {
+/// and only once the `foreign` hosts (see [`hosts_to_confirm`]) are confirmed.
+pub(crate) fn may_save(
+    settings: Option<&FoundSettings>,
+    foreign: &[String],
+    trusted: bool,
+) -> bool {
     settings.is_none_or(|settings| {
-        settings.sign_in != SignIn::OAuthOnly && (settings.foreign_hosts.is_empty() || trusted)
+        settings.sign_in != SignIn::OAuthOnly && (foreign.is_empty() || trusted)
     })
+}
+
+/// `host` without spaces around it or a trailing dot, in lower case.
+fn normalized(host: &str) -> String {
+    host.trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// The domain of `address`, as [`normalized`].
+pub(crate) fn address_domain(address: &str) -> String {
+    address
+        .rsplit_once('@')
+        .map_or_else(String::new, |(_, domain)| normalized(domain))
+}
+
+/// Whether `host` is `domain` or a name below it (both [`normalized`]).
+fn inside(host: &str, domain: &str) -> bool {
+    !domain.is_empty()
+        && (host == domain
+            || host
+                .strip_suffix(domain)
+                .is_some_and(|below| below.ends_with('.')))
+}
+
+/// The servers to confirm before saving, as the form is now (`form`: its incoming and SMTP
+/// hosts): each one the search flagged, and each one the user typed instead that lies outside
+/// the address's `domain`; then a flagged contacts and calendars server (not in the form).
+pub(crate) fn hosts_to_confirm(
+    settings: &FoundSettings,
+    domain: &str,
+    form: &[String],
+) -> Vec<String> {
+    let found: Vec<String> = [&settings.incoming, &settings.smtp]
+        .into_iter()
+        .flatten()
+        .map(|server| normalized(&server.host))
+        .collect();
+    let flagged: Vec<String> = settings
+        .foreign_hosts
+        .iter()
+        .map(|host| normalized(host))
+        .collect();
+    let mut confirm: Vec<String> = Vec::new();
+    for host in form.iter().map(|host| normalized(host)) {
+        let foreign = flagged.contains(&host) || (!found.contains(&host) && !inside(&host, domain));
+        if !host.is_empty() && foreign && !confirm.contains(&host) {
+            confirm.push(host);
+        }
+    }
+    for host in flagged {
+        if !found.contains(&host) && !confirm.contains(&host) {
+            confirm.push(host);
+        }
+    }
+    confirm
 }
 
 /// A search for settings as the address step runs it.
@@ -367,11 +425,12 @@ fn SearchSteps(steps: RwSignal<Vec<DiscoveryStep>>) -> impl IntoView {
 
 /// Above the form: where the settings came from, what to check, and what was tried.
 #[component]
-pub(crate) fn FoundSummary(discovery: Discovery, trusted: RwSignal<bool>) -> impl IntoView {
-    let domain = discovery
-        .address
-        .rsplit_once('@')
-        .map_or_else(String::new, |(_, domain)| domain.to_ascii_lowercase());
+pub(crate) fn FoundSummary(
+    discovery: Discovery,
+    #[prop(into)] foreign: Signal<Vec<String>>,
+    trusted: RwSignal<bool>,
+) -> impl IntoView {
+    let domain = address_domain(&discovery.address);
     let attempts = discovery.attempts.clone();
     let body = match discovery.settings {
         None => view! {
@@ -384,7 +443,7 @@ pub(crate) fn FoundSummary(discovery: Discovery, trusted: RwSignal<bool>) -> imp
             </div>
         }
         .into_any(),
-        Some(settings) => view! { <FoundNotes settings trusted /> }.into_any(),
+        Some(settings) => view! { <FoundNotes settings foreign trusted /> }.into_any(),
     };
     view! {
         <div class="found-summary">
@@ -395,7 +454,11 @@ pub(crate) fn FoundSummary(discovery: Discovery, trusted: RwSignal<bool>) -> imp
 }
 
 #[component]
-fn FoundNotes(settings: FoundSettings, trusted: RwSignal<bool>) -> impl IntoView {
+fn FoundNotes(
+    settings: FoundSettings,
+    foreign: Signal<Vec<String>>,
+    trusted: RwSignal<bool>,
+) -> impl IntoView {
     let guessed = settings.source == SettingsSource::Guess;
     let provider = settings
         .provider
@@ -405,7 +468,7 @@ fn FoundNotes(settings: FoundSettings, trusted: RwSignal<bool>) -> impl IntoView
         server.host.ends_with("gmail.com") || server.host.ends_with("googlemail.com")
     });
     view! {
-        <div class="found-chip" class:guessed=guessed || !settings.foreign_hosts.is_empty()>
+        <div class="found-chip" class:guessed=move || guessed || foreign.with(|hosts| !hosts.is_empty())>
             <Icon icon=source_icon(&settings.source) />
             {source_text(&settings.source)}
         </div>
@@ -413,7 +476,9 @@ fn FoundNotes(settings: FoundSettings, trusted: RwSignal<bool>) -> impl IntoView
             <p class="hint">"These servers answered, but nobody confirmed they are yours. Check them with your provider before you continue."</p>
         })}
         <SignInNote sign_in=settings.sign_in provider gmail />
-        {(!settings.foreign_hosts.is_empty()).then(|| view! { <ForeignHosts hosts=settings.foreign_hosts.clone() trusted /> })}
+        <Show when=move || foreign.with(|hosts| !hosts.is_empty())>
+            <ForeignHosts hosts=foreign trusted />
+        </Show>
     }
 }
 
@@ -452,19 +517,20 @@ fn SignInNote(sign_in: SignIn, provider: String, gmail: bool) -> impl IntoView {
     }
 }
 
-/// Servers outside the address's domain: shown before anything is saved, with a confirmation.
+/// Servers outside the address's domain: shown before anything is saved, with a confirmation
+/// (which the form clears whenever the list changes).
 #[component]
-fn ForeignHosts(hosts: Vec<String>, trusted: RwSignal<bool>) -> impl IntoView {
-    let list = hosts.join(", ");
+fn ForeignHosts(hosts: Signal<Vec<String>>, trusted: RwSignal<bool>) -> impl IntoView {
+    let list = move || hosts.with(|hosts| hosts.join(", "));
     view! {
         <div class="found-banner foreign" role="alert">
             <Icon icon=icondata::LuTriangleAlert />
             <div>
-                <strong>{format!("Your mail would go to {list}")}</strong>
-                <p>"This server is not part of your address's domain or its mail provider. Your password goes there when you add the account; continue only if your provider told you to use it."</p>
+                <strong>{move || format!("Your mail would go to {}", list())}</strong>
+                <p>"Nothing shows this server belongs to your address's domain or its mail provider. Your password goes there when you add the account; continue only if your provider told you to use it."</p>
                 <label class="check-row">
                     <input type="checkbox" bind:checked=trusted />
-                    {format!("I trust {list}")}
+                    {move || format!("I trust {}", list())}
                 </label>
             </div>
         </div>
@@ -563,15 +629,56 @@ mod tests {
 
     #[test]
     fn oauth_only_and_unconfirmed_foreign_hosts_cannot_be_saved() {
-        assert!(may_save(None, false));
+        let foreign = ["mail.elsewhere.example".to_owned()];
+        assert!(may_save(None, &[], false));
         let mut found = settings();
-        assert!(may_save(Some(&found), false));
-        found.foreign_hosts = vec!["mail.elsewhere.example".to_owned()];
-        assert!(!may_save(Some(&found), false));
-        assert!(may_save(Some(&found), true));
-        found.foreign_hosts.clear();
+        assert!(may_save(Some(&found), &[], false));
+        assert!(!may_save(Some(&found), &foreign, false));
+        assert!(may_save(Some(&found), &foreign, true));
         found.sign_in = SignIn::OAuthOnly;
-        assert!(!may_save(Some(&found), true));
+        assert!(!may_save(Some(&found), &[], true));
+    }
+
+    fn form(hosts: &[&str]) -> Vec<String> {
+        hosts.iter().map(|host| (*host).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_hosts_to_confirm_follow_the_form() {
+        let mut found = settings();
+        found.incoming = Some(server(
+            MailProtocol::Imap,
+            "imap.attacker.example",
+            993,
+            false,
+        ));
+        found.foreign_hosts = vec!["imap.attacker.example".to_owned()];
+        let domain = address_domain("ada@Example.org.");
+        assert_eq!(domain, "example.org");
+        let found_hosts = form(&["imap.attacker.example", "smtp.example.org"]);
+        assert_eq!(
+            hosts_to_confirm(&found, &domain, &found_hosts),
+            ["imap.attacker.example"]
+        );
+        // Corrected to a server of the domain: nothing left to confirm.
+        let corrected = form(&[" IMAP.example.org. ", "smtp.example.org"]);
+        assert_eq!(
+            hosts_to_confirm(&found, &domain, &corrected),
+            Vec::<String>::new()
+        );
+        // A server the search did not find, typed in outside the domain, is confirmed too,
+        // and so is a look-alike.
+        let typed = form(&["imap.example.org", "smtp.example.org.evil.example"]);
+        assert_eq!(
+            hosts_to_confirm(&found, &domain, &typed),
+            ["smtp.example.org.evil.example"]
+        );
+        // An empty SMTP server is none; a flagged contacts server stays.
+        found.foreign_hosts.push("dav.elsewhere.example".to_owned());
+        assert_eq!(
+            hosts_to_confirm(&found, &domain, &form(&["imap.example.org", ""])),
+            ["dav.elsewhere.example"]
+        );
     }
 
     #[test]

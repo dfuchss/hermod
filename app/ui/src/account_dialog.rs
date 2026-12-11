@@ -7,7 +7,9 @@
 use crate::api;
 use crate::dav_dialog::DavAccountForm;
 use crate::dialog::Modal;
-use crate::discovery::{EmailStep, FoundSummary, Prefill, may_save};
+use crate::discovery::{
+    EmailStep, FoundSummary, Prefill, address_domain, hosts_to_confirm, may_save,
+};
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{Discovery, FoundDav, NewAccount, PopOptions};
 use leptos::prelude::*;
@@ -202,10 +204,27 @@ fn AccountForm(
     let busy = RwSignal::new(false);
     let trusted = RwSignal::new(false);
     let settings = discovery.as_ref().and_then(|found| found.settings.clone());
+    let domain = discovery
+        .as_ref()
+        .map_or_else(String::new, |found| address_domain(&found.address));
+    let found = settings.clone();
+    // The servers to confirm, as the form is now: an edit re-checks them.
+    let foreign = Memo::new(move |_| {
+        found.as_ref().map_or_else(Vec::new, |found| {
+            hosts_to_confirm(found, &domain, &[fields.host.get(), fields.smtp_host.get()])
+        })
+    });
+    // A confirmation is for the servers it named only.
+    Effect::new(move |previous: Option<()>| {
+        foreign.track();
+        if previous.is_some() {
+            trusted.set(false);
+        }
+    });
     let allowed = move || {
         settings
             .as_ref()
-            .is_none_or(|found| may_save(Some(found), trusted.get()))
+            .is_none_or(|found| foreign.with(|hosts| may_save(Some(found), hosts, trusted.get())))
     };
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
@@ -259,7 +278,7 @@ fn AccountForm(
                 </button>
             </div>
             <AccountKindPicker contacts />
-            {discovery.map(|discovery| view! { <FoundSummary discovery trusted /> })}
+            {discovery.map(|discovery| view! { <FoundSummary discovery foreign trusted /> })}
             <label>"Account name" <input required autofocus placeholder="Work" bind:value=fields.id /></label>
             <IncomingFields fields pop password />
             <SendingFields fields />
