@@ -640,3 +640,70 @@ fn a_deleted_mailbox_id_is_never_reused() {
         .expect("upsert mailbox");
     assert_ne!(other, archive);
 }
+
+/// The store's directories and files are the user's alone, also those of a store made with
+/// looser permissions.
+#[cfg(unix)]
+#[test]
+fn the_store_is_private_to_the_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| {
+        std::fs::metadata(path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    let set_mode = |path: &Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+    };
+    let parent = TempDir::new().expect("temp dir");
+    let data_dir = parent.path().join("store");
+    let shard = |data_dir: &Path| {
+        std::fs::read_dir(data_dir.join("blobs"))
+            .expect("blob dir")
+            .next()
+            .expect("a shard")
+            .expect("shard entry")
+            .path()
+    };
+    let check = |data_dir: &Path| {
+        for directory in [data_dir.to_owned(), data_dir.join("blobs"), shard(data_dir)] {
+            assert_eq!(mode(&directory), 0o700, "{}", directory.display());
+        }
+        for file in ["index.sqlite", "index.sqlite-wal", "hermod.lock"] {
+            assert_eq!(mode(&data_dir.join(file)), 0o600, "{file}");
+        }
+    };
+    let account = AccountId::new("private").expect("account id");
+    let store_one = |uid: u32| {
+        let mut store = Store::open(&data_dir).expect("open store");
+        store.upsert_account(&account).expect("upsert account");
+        let inbox = store
+            .upsert_mailbox(&account, "INBOX", Some('/'))
+            .expect("upsert mailbox");
+        let raw = format!("Subject: {uid}\r\n\r\nHi");
+        store
+            .insert_message(inbox, &message(uid, "Hi", raw.as_bytes(), "Hi"))
+            .expect("insert");
+        store
+    };
+
+    let store = store_one(1);
+    check(&data_dir);
+    drop(store);
+
+    // A store from before: everything readable by others.
+    for directory in [data_dir.clone(), data_dir.join("blobs"), shard(&data_dir)] {
+        set_mode(&directory, 0o755);
+    }
+    for entry in std::fs::read_dir(&data_dir).expect("data dir") {
+        let path = entry.expect("entry").path();
+        if path.is_file() {
+            set_mode(&path, 0o644);
+        }
+    }
+    let store = store_one(2);
+    check(&data_dir);
+    drop(store);
+}

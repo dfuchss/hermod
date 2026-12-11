@@ -30,6 +30,7 @@ mod migrations;
 mod outbox;
 mod pins;
 mod preferences;
+mod private;
 mod queue;
 mod remote_images;
 mod search;
@@ -249,13 +250,8 @@ fn lock_data_dir(data_dir: &Path) -> Result<std::fs::File, Error> {
         path: data_dir.to_owned(),
         source,
     };
-    std::fs::create_dir_all(data_dir).map_err(io_error)?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(data_dir.join("hermod.lock"))
-        .map_err(io_error)?;
+    private::dir(data_dir).map_err(io_error)?;
+    let lock = private::open_file(&data_dir.join("hermod.lock")).map_err(io_error)?;
     // A lock just released can look taken for a moment: a child process forked meanwhile (by
     // any thread, e.g. to run gpg) shares the lock until it executes its program. So a taken
     // lock is tried again for a while before the store counts as in use.
@@ -267,6 +263,22 @@ fn lock_data_dir(data_dir: &Path) -> Result<std::fs::File, Error> {
         }
     }
     Err(Error::InUse(data_dir.to_owned()))
+}
+
+/// Makes the database file private before SQLite opens it, and tightens its WAL and shared
+/// memory files (SQLite gives new ones the database file's permissions).
+fn private_database(data_dir: &Path) -> Result<(), Error> {
+    let database = data_dir.join("index.sqlite");
+    let io_error = |path: &Path| {
+        let path = path.to_owned();
+        move |source| Error::Io { path, source }
+    };
+    private::open_file(&database).map_err(io_error(&database))?;
+    for companion in ["index.sqlite-wal", "index.sqlite-shm"] {
+        let path = data_dir.join(companion);
+        private::tighten_file(&path).map_err(io_error(&path))?;
+    }
+    Ok(())
 }
 
 /// The size (bytes) a checkpoint truncates the WAL to.
@@ -284,6 +296,8 @@ impl Store {
     pub fn open(data_dir: &Path) -> Result<Self, Error> {
         let lock = lock_data_dir(data_dir)?;
         let blobs = BlobStore::open(data_dir.join("blobs"))?;
+        blobs.make_private()?;
+        private_database(data_dir)?;
         let mut connection = Connection::open(data_dir.join("index.sqlite"))?;
         connection.busy_timeout(Duration::from_secs(5))?;
         // Before anything below writes to the file.

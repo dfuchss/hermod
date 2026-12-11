@@ -11,9 +11,23 @@ pub(crate) struct BlobStore {
 }
 
 impl BlobStore {
+    /// Opens the blob store in `root`, created (private) if missing.
     pub(crate) fn open(root: PathBuf) -> Result<Self, Error> {
-        fs::create_dir_all(&root).map_err(io_error(&root))?;
+        crate::private::create_dir(&root).map_err(io_error(&root))?;
         Ok(Self { root })
+    }
+
+    /// Tightens the blob store and its shard directories to the user ([`crate::private`]).
+    pub(crate) fn make_private(&self) -> Result<(), Error> {
+        let root = &self.root;
+        crate::private::dir(root).map_err(io_error(root))?;
+        for entry in fs::read_dir(root).map_err(io_error(root))? {
+            let path = entry.map_err(io_error(root))?.path();
+            if path.is_dir() {
+                crate::private::dir(&path).map_err(io_error(&path))?;
+            }
+        }
+        Ok(())
     }
 
     /// Stores `bytes` unless a blob with the same hash exists; returns the hex hash.
@@ -62,7 +76,7 @@ impl BlobStore {
     /// Writes and syncs a blob before it is renamed into place.
     fn write_file_synced(&self, hash: &str, bytes: &[u8]) -> Result<(), Error> {
         let (shard_dir, path) = self.locate(hash)?;
-        fs::create_dir_all(&shard_dir).map_err(io_error(&shard_dir))?;
+        crate::private::create_dir(&shard_dir).map_err(io_error(&shard_dir))?;
         let mut temp_file =
             tempfile::NamedTempFile::new_in(&shard_dir).map_err(io_error(&shard_dir))?;
         temp_file
@@ -77,7 +91,7 @@ impl BlobStore {
 
     fn write_file(&self, hash: &str, bytes: &[u8]) -> Result<(), Error> {
         let (shard_dir, path) = self.locate(hash)?;
-        fs::create_dir_all(&shard_dir).map_err(io_error(&shard_dir))?;
+        crate::private::create_dir(&shard_dir).map_err(io_error(&shard_dir))?;
         let mut temp_file =
             tempfile::NamedTempFile::new_in(&shard_dir).map_err(io_error(&shard_dir))?;
         temp_file
