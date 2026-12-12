@@ -80,8 +80,9 @@ fn synced_by_default() -> bool {
 }
 
 /// The download options of an IMAP account (`[[download]]`). Changes take effect with the
-/// next sync; allowing more downloads the missing bodies newest first, a batch at a time.
-/// Allowing less keeps what is stored (Free space drops it).
+/// next sync; allowing more downloads the missing bodies newest first, a batch at a time (not
+/// those Free space dropped: they come back when read). Allowing less keeps what is stored
+/// (Free space drops it).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadOptions {
     /// The account's id.

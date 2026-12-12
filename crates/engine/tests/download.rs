@@ -394,6 +394,8 @@ async fn free_space_drops_old_bodies_but_never_protected_mail() {
     );
 
     server.set_imap_offline(false);
+    engine.sync(&account_id()).await.unwrap();
+    assert_eq!(headers_only(&engine).await, 1, "the sync does not undo it");
     let id = id_of(&engine, "droppable").await;
     let shown = engine.message(id).await.unwrap();
     assert!(shown.body_text.contains("old body"), "{}", shown.body_text);

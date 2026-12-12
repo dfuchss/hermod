@@ -1,5 +1,6 @@
 //! Messages stored by their header only (schema v2, `headers_only`): the download options keep
-//! some mail without its body, and "free space" drops the bodies of mail the server still has.
+//! some mail without its body, and "free space" drops the bodies of mail the server still has
+//! (marked `dropped`, schema v3: the sync never downloads those again, reading one does).
 //! The blob of such a message is a stand-in the engine builds (the header fields and a note);
 //! `messages.size` stays the size of the whole message on the server. Reading one downloads the
 //! body ([`Store::fill_body`]), which makes it a full message again.
@@ -143,7 +144,8 @@ impl Store {
 
     /// The headers-only messages of `mailbox` that arrived at `since` or later and are at most
     /// `max_size` bytes (on the server), newest first, at most `limit`: whose bodies download
-    /// options that allow more now want. Messages deleted locally are left out.
+    /// options that allow more now want. Messages deleted locally are left out, and so are
+    /// those whose bodies Free space dropped (they come back when read).
     pub fn missing_bodies(
         &self,
         mailbox: MailboxId,
@@ -156,7 +158,8 @@ impl Store {
         let mut statement = self.connection.prepare_cached(
             "SELECT id, uid, size, hidden FROM messages
              WHERE mailbox_id = ?1 AND internal_date >= ?2 AND size <= ?3
-                 AND EXISTS (SELECT 1 FROM headers_only WHERE message_id = messages.id)
+                 AND EXISTS (SELECT 1 FROM headers_only
+                             WHERE message_id = messages.id AND dropped = 0)
              ORDER BY internal_date DESC, id DESC",
         )?;
         let mut rows = statement.query(params![
@@ -262,7 +265,8 @@ impl Store {
     }
 
     /// Replaces the stored message `message` by `stand_in` (its header and a note; see the
-    /// module docs): it becomes headers-only, its body leaves the full-text index, and its old
+    /// module docs): it becomes headers-only (marked dropped: the sync does not download its
+    /// body again, reading it does), its body leaves the full-text index, and its old
     /// blob is collected with the next [`Store::gc_blobs`] once no other row uses it. Its size
     /// stays the whole message's. Returns the hashes of the old and the new blob; None (and
     /// nothing changed) if the message is gone, already headers-only, or `expected_hash` is no
@@ -288,7 +292,9 @@ impl Store {
             return Ok(None);
         }
         transaction
-            .prepare_cached("INSERT INTO headers_only (message_id, stored_size) VALUES (?1, ?2)")?
+            .prepare_cached(
+                "INSERT INTO headers_only (message_id, stored_size, dropped) VALUES (?1, ?2, 1)",
+            )?
             .execute(params![message.0, stand_in.len()])?;
         reindex(&transaction, message, "")?;
         transaction.commit()?;

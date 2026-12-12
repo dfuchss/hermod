@@ -212,7 +212,51 @@ fn a_dropped_body_leaves_the_index_and_its_blob_is_collected() {
     assert_eq!(found(&store, "report").len(), 3);
     assert_eq!(store.gc_blobs().unwrap(), 1, "the body's blob is collected");
     assert_eq!(store.droppable_bodies(inbox, &OLD).unwrap(), Vec::new());
+    assert_eq!(
+        store.missing_bodies(inbox, i64::MIN, u64::MAX, 10).unwrap(),
+        Vec::new(),
+        "a dropped body is not filled in again"
+    );
     // Removing the message takes its mark along.
     store.remove_message(ids[0]).unwrap();
     assert_eq!(store.storage_use(&account()).unwrap().headers_only, 0);
+}
+
+/// A store of version 1 with mail (the frozen fixture) migrates, and its mail can lose its
+/// body and get it back like mail stored since.
+#[test]
+fn mail_of_a_version_1_store_drops_and_fills_its_body() {
+    let data_dir = TempDir::new().expect("temp dir");
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1/index.sqlite");
+    std::fs::copy(fixture, data_dir.path().join("index.sqlite")).expect("copy fixture");
+    let mut store = Store::open(data_dir.path()).expect("migrated");
+    let account = AccountId::new("fixture").expect("account id");
+    let inbox = store.mailboxes(&account).expect("mailboxes")[0].id;
+    let everything = BodyCriteria {
+        arrived_before: Some(i64::MAX),
+        larger_than: None,
+        at_least: 0,
+    };
+    let body = store
+        .droppable_bodies(inbox, &everything)
+        .unwrap()
+        .remove(0);
+    store
+        .drop_body(body.id, &body.blob_hash, STAND_IN)
+        .unwrap()
+        .expect("dropped");
+    assert_eq!(store.storage_use(&account).unwrap().headers_only, 1);
+    assert_eq!(
+        store.missing_bodies(inbox, i64::MIN, u64::MAX, 10).unwrap(),
+        Vec::new()
+    );
+    let full = NewBody {
+        raw: FULL,
+        body_text: "quarterly figures inside",
+        has_attachments: false,
+    };
+    store.fill_body(body.id, &full).unwrap().expect("filled");
+    assert_eq!(store.raw_message(body.id).unwrap(), FULL);
+    assert_eq!(store.storage_use(&account).unwrap().headers_only, 0);
 }
