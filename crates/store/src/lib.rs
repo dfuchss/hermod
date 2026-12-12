@@ -187,7 +187,10 @@ pub struct SyncState {
     pub uid_validity: Option<UidValidity>,
     /// The server's HIGHESTMODSEQ. A POP3 account's local Inbox has no server state; there it
     /// is the newest message id the last completed poll handled (see
-    /// [`Store::pop_downloads_after`]).
+    /// [`Store::pop_downloads_after`]). That is safe as local mail is never synced or replayed
+    /// against an IMAP server (an account cannot change its protocol), and kept in this column
+    /// rather than a new one (a migration for one cursor) or `downloaded_at` (clock based).
+    /// Read it as a modseq only for IMAP mailboxes.
     pub highest_modseq: Option<ModSeq>,
     /// The first UID the last completed sync had not seen: messages stored from it on came
     /// later (see [`Store::messages_from_uid`]).
@@ -228,6 +231,8 @@ pub struct MessageState {
     pub uid_validity: Option<UidValidity>,
     /// The modseq the stored flags are known to be current at: the larger of the message's own
     /// (after a change Hermod stored) and the mailbox's HIGHESTMODSEQ. None without CONDSTORE.
+    /// Meaningless for local (POP3) mail, whose Inbox keeps a poll cursor in that column (see
+    /// [`SyncState::highest_modseq`]): only changes queued for an IMAP server read it.
     pub known_modseq: Option<ModSeq>,
     /// Where a pending local move lists it (see [`Store::set_pending_mailbox`]).
     pub pending_mailbox: Option<MailboxId>,
