@@ -4,9 +4,18 @@ import { join } from 'node:path';
 import { test, expect, shoot } from '../support/fixtures.js';
 import { mailbox, openMessage, row, waitForInbox } from '../support/ui.js';
 
+/** Picks the From address `address` in the identity picker of `page`. */
+async function chooseFrom(page, address) {
+  await page.getByRole('combobox', { name: 'From' }).click();
+  await page.getByRole('listbox', { name: 'From' }).getByRole('option', { name: new RegExp(address.replace(/\./g, '\\.')) }).click();
+  await expect(page.getByRole('combobox', { name: 'From' })).toContainText(address);
+}
+
 const composeFields = (page) => ({
   from: page.getByRole('combobox', { name: 'From' }),
   to: page.getByRole('combobox', { name: 'To' }),
+  /** The finished addresses of To, as chips (their title is the full address). */
+  toChips: page.getByRole('list', { name: 'To recipients' }).getByRole('listitem'),
   subject: page.getByRole('textbox', { name: 'Subject' }),
   body: page.getByRole('textbox', { name: 'Message (Markdown)' }),
 });
@@ -25,7 +34,9 @@ test('compose: autocomplete, Markdown, attachment, send, undo send', async ({ ap
   await expect(suggestions.getByRole('option').first()).toContainText('Farah Haddad');
   await shoot(compose, 'compose-autocomplete');
   await fields.to.press('Enter');
-  await expect(fields.to).toHaveValue(/Farah Haddad <farah\.haddad@larkspur\.example\.invalid>/);
+  await expect(fields.to).toHaveValue('');
+  await expect(fields.toChips).toHaveText(['Farah Haddad']);
+  await expect(fields.toChips.first()).toHaveAttribute('title', 'Farah Haddad <farah.haddad@larkspur.example.invalid>');
 
   await fields.subject.fill('Daylight figures for the north wing');
   await fields.body.fill('Hi Farah,\n\nthe **new figures** are attached:\n\n- level 2: 340 lx\n- level 3: 410 lx\n');
@@ -89,7 +100,8 @@ test('Enter never sends: it finishes an address; an empty subject asks first', a
   await imeEnter(true);
   await expect(fields.to).toHaveValue('quinn.zephyr@nowhere.invalid');
   await fields.to.press('Enter');
-  await expect(fields.to).toHaveValue('quinn.zephyr@nowhere.invalid, ');
+  await expect(fields.to).toHaveValue('');
+  await expect(fields.toChips).toHaveText(['quinn.zephyr@nowhere.invalid']);
   // Enter in Subject does nothing either.
   await fields.subject.press('Enter');
   await compose.waitForTimeout(500);
@@ -172,16 +184,14 @@ test('a reply comes from the address the mail went to, with its reply signature'
   await page.keyboard.press('r');
   const compose = await app.compose();
   const fields = composeFields(compose);
-  await expect(fields.from).toHaveValue(/fjordmail/);
-  await expect(fields.from.locator('option:checked')).toContainText('robin.vale@fjordmail.example');
+  await expect(fields.from).toContainText('robin.vale@fjordmail.example');
   await expect(fields.body).toHaveValue(/-- \nRobin Vale {2}\nLighting design · Larkspur Studio/);
   const signature = compose.getByRole('combobox', { name: 'Signature' });
   await expect(signature).toHaveValue('s1');
   await shoot(compose, 'compose-reply-signature');
 
   // Another From address: its own default (none here), as nothing was picked by hand.
-  const work = await fields.from.locator('option', { hasText: 'robin@larkspur.example' }).getAttribute('value');
-  await fields.from.selectOption(work);
+  await chooseFrom(compose, 'robin@larkspur.example');
   await expect(fields.body).not.toHaveValue(/Lighting design/);
   await expect(fields.body).toHaveValue(/> /);
   await expect(signature).toHaveValue('');
@@ -210,8 +220,7 @@ test('the signature picker switches the signature and leaves the text alone', as
   await expect(fields.body).toHaveValue(`${text}\n\n-- \nRobin\nP.S. bring boots`);
 
   // Picked by hand, it stays with another From address.
-  const personal = await fields.from.locator('option', { hasText: 'robin.vale@fjordmail.example' }).getAttribute('value');
-  await fields.from.selectOption(personal);
+  await chooseFrom(compose, 'robin.vale@fjordmail.example');
   await expect(signature).toHaveValue('s2');
 
   await signature.selectOption({ label: 'No signature' });

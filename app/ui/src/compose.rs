@@ -10,13 +10,14 @@ use crate::api;
 use crate::compose_api;
 use crate::format;
 use crate::icon::Icon;
+use crate::identity_picker::{IdentityPicker, split_from};
 use crate::protection::{Protection, ProtectionToggles, RecipientKeys};
 use crate::recipients::RecipientInput;
-use crate::state::{NoticeKind, Ui};
+use crate::state::Ui;
 use gloo_timers::future::TimeoutFuture;
 use hermod_protocol::{
-    AccountSummary, ComposeDraft, ComposeOpen, DraftAttachment, DraftOrigin, DraftSigned,
-    EncryptionChoice, Signature, SignaturePosition, event,
+    ComposeDraft, ComposeOpen, DraftAttachment, DraftOrigin, DraftSigned, EncryptionChoice,
+    Signature, SignaturePosition, event,
 };
 use leptos::html;
 use leptos::prelude::*;
@@ -120,69 +121,6 @@ impl Autosave {
 /// Whether Discard asks first: when a saved draft or typed text would be lost.
 pub(crate) fn discard_asks(saved: Option<i64>, has_content: bool) -> bool {
     saved.is_some() || has_content
-}
-
-/// `Name <address>` of the account's sender, or the address alone.
-pub(crate) fn identity(account: &AccountSummary) -> Option<String> {
-    let address = account.sender.as_deref()?;
-    Some(match account.sender_name.as_deref() {
-        Some(name) => format!("{name} <{address}>"),
-        None => address.to_owned(),
-    })
-}
-
-/// The From choices of an account: option value, label, account, address and whether it is
-/// the default; its identities, or its sender alone.
-fn sending_choices(
-    account: &AccountSummary,
-    several_accounts: bool,
-) -> Vec<(String, String, String, String, bool)> {
-    let Some(sender) = account.sender.as_deref() else {
-        return Vec::new();
-    };
-    let suffix = |label: String| {
-        if several_accounts {
-            format!("{label} · {}", account.id)
-        } else {
-            label
-        }
-    };
-    if account.identities.is_empty() {
-        let label = identity(account).unwrap_or_else(|| sender.to_owned());
-        return vec![(
-            from_value(&account.id, sender),
-            suffix(label),
-            account.id.clone(),
-            sender.to_owned(),
-            true,
-        )];
-    }
-    account
-        .identities
-        .iter()
-        .map(|identity| {
-            (
-                from_value(&account.id, &identity.email),
-                suffix(identity.label()),
-                account.id.clone(),
-                identity.email.clone(),
-                identity.default,
-            )
-        })
-        .collect()
-}
-
-/// A From option's value: the account and the address.
-fn from_value(account: &str, email: &str) -> String {
-    format!("{account}\u{1f}{email}")
-}
-
-/// The account and address of a From option's value.
-fn split_from(value: &str) -> (String, Option<String>) {
-    match value.split_once('\u{1f}') {
-        Some((account, email)) => (account.to_owned(), Some(email.to_owned())),
-        None => (value.to_owned(), None),
-    }
 }
 
 /// The signature a compose window's text carries: the identity's default until the user picks
@@ -647,8 +585,8 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
     // Every edit of the text moves or loses the signature block.
     Effect::new(move |_| form.body.with(|body| signature.observe(body)));
     let account = form.account;
-    let choose_from = move |event: leptos::ev::Event| {
-        let (chosen_account, chosen) = split_from(&event_target_value(&event));
+    let choose_from = move |value: String| {
+        let (chosen_account, chosen) = split_from(&value);
         signature.follow_identity(ui, form.body, &chosen_account, chosen.as_deref());
         form.from.set(chosen);
         account.set(chosen_account);
@@ -709,45 +647,52 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
     };
     let has_bcc = Signal::derive(move || !form.bcc.get().trim().is_empty());
     let addresses_changed = Callback::new(move |()| protection.refresh_keys());
-    let show_copies = RwSignal::new(!draft.cc.is_empty() || !draft.bcc.is_empty());
+    let show_cc = RwSignal::new(!draft.cc.is_empty());
+    let show_bcc = RwSignal::new(!draft.bcc.is_empty());
     let monospace = RwSignal::new(false);
     view! {
         <form class="compose compose-window" node_ref=form_ref on:submit=submit on:keydown=keep_enter_from_sending>
             <ComposeHeader form />
-            <label class="compose-field">
-                <span>"From"</span>
-                <select on:change=choose_from>
-                    <SendingAccounts selected=draft.account.clone() from=draft.from.clone() />
-                </select>
-            </label>
             <div class="compose-field">
-                <label for="compose-to"><span>"To"</span></label>
+                <span class="compose-label" id="compose-from-label">"From"</span>
+                <IdentityPicker selected=draft.account.clone() from=draft.from.clone() on_choose=choose_from />
+            </div>
+            <div class="compose-field">
+                <label class="compose-label" for="compose-to">"To"</label>
                 <RecipientInput
                     id="compose-to"
+                    label="To"
                     required=true
                     autofocus=draft.to.is_empty()
                     placeholder="Name or address"
                     value=form.to
                     on_change=addresses_changed
                 />
-                <Show when=move || !show_copies.get()>
-                    <button type="button" class="ghost cc-toggle" on:click=move |_| show_copies.set(true)>
-                        "Cc / Bcc"
-                    </button>
+                <Show when=move || !show_cc.get() || !show_bcc.get()>
+                    <span class="copy-toggles">
+                        <Show when=move || !show_cc.get()>
+                            <button type="button" class="ghost small" on:click=move |_| show_cc.set(true)>"Cc"</button>
+                        </Show>
+                        <Show when=move || !show_bcc.get()>
+                            <button type="button" class="ghost small" on:click=move |_| show_bcc.set(true)>"Bcc"</button>
+                        </Show>
+                    </span>
                 </Show>
             </div>
-            <Show when=move || show_copies.get()>
+            <Show when=move || show_cc.get()>
                 <div class="compose-field">
-                    <label for="compose-cc"><span>"Cc"</span></label>
-                    <RecipientInput id="compose-cc" value=form.cc on_change=addresses_changed />
+                    <label class="compose-label" for="compose-cc">"Cc"</label>
+                    <RecipientInput id="compose-cc" label="Cc" value=form.cc on_change=addresses_changed />
                 </div>
+            </Show>
+            <Show when=move || show_bcc.get()>
                 <div class="compose-field">
-                    <label for="compose-bcc"><span>"Bcc"</span></label>
-                    <RecipientInput id="compose-bcc" value=form.bcc on_change=addresses_changed />
+                    <label class="compose-label" for="compose-bcc">"Bcc"</label>
+                    <RecipientInput id="compose-bcc" label="Bcc" value=form.bcc on_change=addresses_changed />
                 </div>
             </Show>
             <label class="compose-field">
-                <span>"Subject"</span>
+                <span class="compose-label">"Subject"</span>
                 <input class="compose-subject" node_ref=subject_ref bind:value=form.subject />
             </label>
             <label class="visually-hidden" for="compose-text">"Message (Markdown)"</label>
@@ -780,29 +725,34 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
                 <DiscardConfirmation form confirming error />
             </Show>
             <div class="compose-footer">
-                <AttachButton attachments=form.attachments error />
-                <SignaturePicker signature body=form.body />
-                <button
-                    type="button"
-                    class="icon-button"
-                    aria-label="Monospace editor"
-                    data-tooltip="Monospace editor"
-                    aria-pressed=move || monospace.get().to_string()
-                    on:click=move |_| monospace.update(|on| *on = !*on)
-                >
-                    <Icon icon=icondata::LuType />
-                </button>
-                <label class="compose-option">
-                    <input type="checkbox" bind:checked=form.html_alternative />
-                    "Also send as HTML"
-                </label>
+                <div class="compose-tools" role="group" aria-label="Attachments and format">
+                    <AttachButton attachments=form.attachments error />
+                    <button
+                        type="button"
+                        class="icon-button"
+                        aria-label="Monospace editor"
+                        data-tooltip="Monospace editor"
+                        aria-pressed=move || monospace.get().to_string()
+                        on:click=move |_| monospace.update(|on| *on = !*on)
+                    >
+                        <Icon icon=icondata::LuType />
+                    </button>
+                    <SignaturePicker signature body=form.body />
+                    <button
+                        type="button"
+                        class="icon-button"
+                        aria-label="Also send as HTML"
+                        data-tooltip="Also send as HTML"
+                        aria-pressed=move || form.html_alternative.get().to_string()
+                        on:click=move |_| form.html_alternative.update(|on| *on = !*on)
+                    >
+                        <Icon icon=icondata::LuFileCode />
+                    </button>
+                </div>
                 <span class="toolbar-divider"></span>
                 <ProtectionToggles protection />
                 <div class="compose-send">
-                    {move || match protection.blocked() {
-                        Some(reason) => view! { <span class="send-hint">{reason}</span> }.into_any(),
-                        None => view! { <span class="markdown-hint">"Markdown"</span> }.into_any(),
-                    }}
+                    {move || protection.blocked().map(|reason| view! { <span class="send-hint">{reason}</span> })}
                     <button
                         type="button"
                         class="icon-button discard-button"
@@ -1128,37 +1078,6 @@ fn UnencryptedAnswerWarning(form: Form) -> impl IntoView {
     }
 }
 
-/// The accounts that can send, as their identity (`Name <address>`); `selected` is
-/// preselected. Without one, the form says how to add one.
-#[component]
-fn SendingAccounts(selected: String, from: Option<String>) -> impl IntoView {
-    let ui = expect_context::<Ui>();
-    let accounts = ui.accounts.get_untracked();
-    let several = accounts
-        .iter()
-        .filter(|account| account.sender.is_some())
-        .count()
-        > 1;
-    let options: Vec<_> = accounts
-        .iter()
-        .flat_map(|account| sending_choices(account, several))
-        .map(|(value, label, account, email, default)| {
-            let is_selected = account == selected
-                && from
-                    .as_ref()
-                    .map_or(default, |from| from.eq_ignore_ascii_case(&email));
-            view! { <option value=value selected=is_selected>{label}</option> }
-        })
-        .collect();
-    if options.is_empty() {
-        ui.notify(
-            NoticeKind::Info,
-            "No account can send yet: add one with an email address and SMTP server.",
-        );
-    }
-    options.collect_view()
-}
-
 /// The paperclip button with its hidden file input.
 #[component]
 fn AttachButton(
@@ -1323,43 +1242,5 @@ mod tests {
         assert!(discard_asks(Some(4), false));
         assert!(discard_asks(None, true));
         assert!(!discard_asks(None, false));
-    }
-
-    #[test]
-    fn the_sender_shows_as_name_and_address() {
-        let account = AccountSummary {
-            id: "work".to_owned(),
-            username: "robin".to_owned(),
-            host: "imap.example.org".to_owned(),
-            sender: Some("robin@example.org".to_owned()),
-            sender_name: Some("Robin Hale".to_owned()),
-            pop3: false,
-            insecure_local_test: false,
-            identities: Vec::new(),
-            signatures: Vec::new(),
-            signature_position: hermod_protocol::SignaturePosition::default(),
-        };
-        assert_eq!(
-            identity(&account).as_deref(),
-            Some("Robin Hale <robin@example.org>")
-        );
-        let unnamed = AccountSummary {
-            sender_name: None,
-            ..account.clone()
-        };
-        assert_eq!(identity(&unnamed).as_deref(), Some("robin@example.org"));
-        let reading_only = AccountSummary {
-            sender: None,
-            ..account
-        };
-        assert_eq!(identity(&reading_only), None);
-    }
-
-    #[test]
-    fn from_values_carry_the_account_and_address() {
-        assert_eq!(
-            split_from(&from_value("work", "a@example.org")),
-            ("work".to_owned(), Some("a@example.org".to_owned()))
-        );
     }
 }

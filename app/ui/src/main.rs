@@ -30,6 +30,7 @@ mod event_fields;
 mod folders;
 mod format;
 mod icon;
+mod identity_picker;
 mod invitation;
 mod key_setup;
 mod keys;
