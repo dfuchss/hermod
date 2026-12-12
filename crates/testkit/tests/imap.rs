@@ -1,20 +1,24 @@
 //! IMAP against a real Dovecot (docker-mailserver): sync, IDLE, flags both ways, move,
 //! delete, non-ASCII mailbox names, a large message, a server restart, a wrong password, and
-//! mail stored by its header only (search on the server, body on open, Free space).
+//! mail stored by its header only (search on the server, body on open, Free space; too large
+//! to download by itself and downloaded by hand in pieces).
 //! Tests that share the server each use their own user.
 //!
 //! `scripts/integration.sh imap` (it removes the containers afterwards)
 #![cfg(feature = "it")]
 
-use hermod_engine::{ConnectionSecurity, Engine, EngineEvent, Incoming, MessageId, TlsConnector};
+use hermod_engine::{
+    ConnectionSecurity, DownloadLimits, Engine, EngineEvent, EngineSettings, Incoming, MessageId,
+    TlsConnector, TransferControl,
+};
 use hermod_protocol::{
     BodyDownload, DownloadOptions, DownloadPolicy, FreeSpaceRequest, RemoteImageLoad,
     RemoteImageSettings, RemoteImageState, SearchRequest, SearchScope, SearchSort,
     ServerSearchRequest,
 };
 use hermod_testkit::accounts::{
-    Passwords, account_id, closed_port, engine, eventually, imap_account, incoming_on, mail_to,
-    message, messages, subjects,
+    Passwords, account_id, closed_port, engine, engine_with, eventually, imap_account, incoming_on,
+    mail_to, message, messages, subjects,
 };
 use hermod_testkit::mail::{self, Bulk, MailServer, PASSWORD};
 use std::sync::Arc;
@@ -280,6 +284,51 @@ async fn a_large_message_is_downloaded_whole() {
     let attachment = shown.attachments.first().expect("the attachment");
     assert_eq!(attachment.filename.as_deref(), Some("big.bin"));
     assert_eq!(attachment.size, 20 * 1024 * 1024);
+    engine.shutdown().await;
+}
+
+/// Over the (here lowered) limit, a message is stored by its header and downloaded by hand,
+/// piece by piece (`BODY.PEEK[]<offset.length>`), to the same message.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn a_message_over_the_limit_is_downloaded_by_hand_in_pieces() {
+    let server = mail::shared().await;
+    server.deliver_large("leo", "Huge one", 3).await;
+    let data = TempDir::new().unwrap();
+    let settings = EngineSettings {
+        download_limits: DownloadLimits {
+            imap: 1_000_000,
+            ..DownloadLimits::default()
+        },
+        ..EngineSettings::default()
+    };
+    let engine = engine_with(
+        data.path(),
+        imap_account(server, "leo"),
+        Passwords::new(PASSWORD),
+        settings,
+    );
+    engine.sync(&account_id()).await.unwrap();
+    let summary = message(&engine, "INBOX", "Huge one").await;
+    let id = MessageId(summary.id);
+    let shown = engine.message(id).await.unwrap();
+    assert_eq!(shown.download_size, Some(summary.size));
+    assert_eq!(shown.attachments.len(), 0);
+
+    let pieces = Arc::new(AtomicUsize::new(0));
+    let control = TransferControl::new({
+        let pieces = Arc::clone(&pieces);
+        move |_| {
+            pieces.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    engine.download_message(id, control).await.unwrap();
+    assert!(pieces.load(Ordering::Relaxed) >= 4, "{pieces:?}");
+    let shown = engine.message(id).await.unwrap();
+    assert_eq!(shown.download_size, None);
+    let attachment = shown.attachments.first().expect("the attachment");
+    assert_eq!(attachment.filename.as_deref(), Some("big.bin"));
+    assert_eq!(attachment.size, 3 * 1024 * 1024);
     engine.shutdown().await;
 }
 

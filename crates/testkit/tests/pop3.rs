@@ -1,13 +1,18 @@
 //! POP3 against a real Dovecot (docker-mailserver): download into the local Inbox, leave on
 //! the server, delete on the server (right away, after some days, or once deleted here),
-//! no duplicates across polls and restarts, and a wrong password.
+//! no duplicates across polls and restarts, a wrong password, and mail too large to download
+//! by itself, listed by its header and downloaded by hand.
 //!
 //! `scripts/integration.sh pop3` (it removes the containers afterwards)
 #![cfg(feature = "it")]
 
-use hermod_engine::{ConnectionSecurity, Incoming, MessageId, PopServer};
+use hermod_engine::{
+    ConnectionSecurity, DownloadLimits, EngineSettings, Incoming, MessageId, PopServer,
+    TransferControl,
+};
 use hermod_testkit::accounts::{
-    Passwords, account_id, engine, incoming_on, mail_to, message, pop_account, subjects,
+    Passwords, account_id, engine, engine_with, incoming_on, mail_to, message, pop_account,
+    subjects,
 };
 use hermod_testkit::gate::Gate;
 use hermod_testkit::mail::{self, Bulk, MailServer, PASSWORD};
@@ -89,6 +94,48 @@ async fn mail_is_downloaded_once_and_left_on_the_server() {
     engine.sync(&account_id()).await.unwrap();
     assert_eq!(subjects(&engine, "INBOX").await, ["one", "three", "two"]);
     assert_eq!(on_server(server, "mia").await, ["one", "three", "two"]);
+    engine.shutdown().await;
+}
+
+/// Over the (here lowered) limit, a message stays on the server and is listed by its header
+/// (`TOP`); downloaded by hand (a streamed `RETR`) it is stored whole and then deleted there as
+/// the options say.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn a_message_over_the_limit_is_listed_and_downloaded_by_hand() {
+    let server = mail::shared().await;
+    server.deliver_large("carol", "Huge one", 2).await;
+    let data = TempDir::new().unwrap();
+    let settings = EngineSettings {
+        download_limits: DownloadLimits {
+            pop: 1_000_000,
+            ..DownloadLimits::default()
+        },
+        ..EngineSettings::default()
+    };
+    let engine = engine_with(
+        data.path(),
+        pop_account(server, "carol", |pop| pop.leave_on_server = false),
+        Passwords::new(PASSWORD),
+        settings,
+    );
+    engine.sync(&account_id()).await.unwrap();
+    assert_eq!(subjects(&engine, "INBOX").await, ["Huge one"]);
+    assert_eq!(on_server(server, "carol").await, ["Huge one"]);
+    let id = MessageId(message(&engine, "INBOX", "Huge one").await.id);
+    assert!(engine.message(id).await.unwrap().download_size.is_some());
+
+    engine
+        .download_message(id, TransferControl::new(|_| {}))
+        .await
+        .unwrap();
+    let shown = engine.message(id).await.unwrap();
+    assert_eq!(shown.download_size, None);
+    let attachment = shown.attachments.first().expect("the attachment");
+    assert_eq!(attachment.size, 2 * 1024 * 1024);
+    assert_eq!(on_server(server, "carol").await, [""; 0]);
+    engine.sync(&account_id()).await.unwrap();
+    assert_eq!(subjects(&engine, "INBOX").await, ["Huge one"]);
     engine.shutdown().await;
 }
 
