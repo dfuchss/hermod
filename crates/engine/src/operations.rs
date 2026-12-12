@@ -128,6 +128,9 @@ pub(crate) enum Operation {
     Move {
         target: MessageTarget,
         destination: MailboxId,
+        /// Without MOVE: the COPY was sent before, as for [`Operation::Copy`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sent: Option<SentCopy>,
     },
     /// A move by COPY whose copy is done (`new_uid` with UIDPLUS): deleting the original is
     /// left, so a retry never copies twice.
@@ -189,6 +192,39 @@ impl Operation {
             | Self::CreateMailbox { .. }
             | Self::RenameMailbox { .. }
             | Self::DeleteMailbox { .. } => None,
+        }
+    }
+
+    /// Where the copy of a COPY sent before can be (a rule's copy, or a move without MOVE).
+    pub(crate) fn sent_copy(&self) -> Option<SentCopy> {
+        match self {
+            Self::Copy { sent, .. } | Self::Move { sent, .. } => *sent,
+            _ => None,
+        }
+    }
+
+    /// This copy or move by COPY, marked as sent with `sent`; None for other changes.
+    pub(crate) fn marked_sent(&self, sent: SentCopy) -> Option<Self> {
+        match self {
+            Self::Copy {
+                target,
+                destination,
+                ..
+            } => Some(Self::Copy {
+                target: target.clone(),
+                destination: *destination,
+                sent: Some(sent),
+            }),
+            Self::Move {
+                target,
+                destination,
+                ..
+            } => Some(Self::Move {
+                target: target.clone(),
+                destination: *destination,
+                sent: Some(sent),
+            }),
+            _ => None,
         }
     }
 
@@ -426,6 +462,7 @@ pub(crate) fn move_message(
         Operation::Move {
             target: target_of(store, message)?,
             destination,
+            sent: None,
         }
         .enqueue(store, &account, queueing.batch, queueing.not_before)?;
     }
@@ -573,6 +610,7 @@ mod tests {
                 uid_validity: None,
             },
             destination: MailboxId(2),
+            sent: None,
         };
         let json = serde_json::to_string(&operation).unwrap();
         assert!(json.starts_with(r#"{"kind":"move""#), "{json}");

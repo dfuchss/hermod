@@ -366,16 +366,24 @@ async fn select_existing<'steps, C: Connector>(
         .iter()
         .partition(|step| step.uid().is_some_and(|uid| present.contains(&uid)));
     let gone: Vec<MessageId> = gone.iter().filter_map(|step| step.message()).collect();
+    remove_messages(context, gone).await?;
+    Ok((!live.is_empty()).then_some((status, live)))
+}
+
+/// Removes the messages here (the server wins over the local change).
+async fn remove_messages<C: Connector>(
+    context: &ActorContext<C>,
+    messages: Vec<MessageId>,
+) -> Result<(), Error> {
     context
         .store
         .run(move |store| {
-            for message in gone {
+            for message in messages {
                 store.remove_message(message)?;
             }
             Ok(())
         })
-        .await?;
-    Ok((!live.is_empty()).then_some((status, live)))
+        .await
 }
 
 fn uids_of<'a>(steps: impl IntoIterator<Item = &'a Step>) -> Vec<Uid> {
@@ -556,70 +564,112 @@ async fn replay_move<C: Connector>(
     live: &[&Step],
     destination: MailboxId,
 ) -> Result<(), Error> {
-    let Some(destination_name) = mailbox_name(context, destination).await? else {
-        return Err(Error::UnknownMailbox {
-            account: context.account.id.to_string(),
-            mailbox: format!("#{}", destination.0),
-        });
-    };
-    let set = uid_set(&uids_of(live.iter().copied()))?;
-    if session.capabilities().supports_move() {
-        let mapping: HashMap<Uid, Uid> = session
-            .move_messages(&set, &destination_name)
-            .await?
-            .into_iter()
-            .collect();
-        return record_moves(context, live, &mapping, true).await;
+    let destination_name = destination_name(context, destination).await?;
+    if !session.capabilities().supports_move() {
+        return move_by_copy(session, context, live, destination, &destination_name).await;
     }
+    let set = uid_set(&uids_of(live.iter().copied()))?;
     let mapping: HashMap<Uid, Uid> = session
-        .copy_messages(&set, &destination_name)
+        .move_messages(&set, &destination_name)
         .await?
         .into_iter()
         .collect();
+    record_moves(context, live, &mapping, true).await
+}
+
+/// A move without MOVE: COPY once (see [`copy_once`]), then `\Deleted` and expunge. The
+/// originals are deleted only once each copy is confirmed: copied now, or found in the
+/// destination after a COPY whose answer was lost.
+async fn move_by_copy<C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+    live: &[&Step],
+    destination: MailboxId,
+    destination_name: &str,
+) -> Result<(), Error> {
+    let Some(mapping) = copy_once(session, context, live, destination_name).await? else {
+        // The source is gone or renumbered: its UIDs may name other messages now, so nothing
+        // is deleted; its sync lists what it holds again.
+        let messages = live.iter().filter_map(|step| step.message()).collect();
+        return remove_messages(context, messages).await;
+    };
+    // Without UIDPLUS the originals stay `\\Deleted` in the source, hidden here, and the
+    // copies are downloaded like those of a COPY without COPYUID: a found copy's UID is unused.
+    let mapping = if session.capabilities().supports_uidplus() {
+        mapping
+    } else {
+        HashMap::new()
+    };
     record_copies(context, live, &mapping, destination).await?;
+    let set = uid_set(&uids_of(live.iter().copied()))?;
     let expunged = mark_deleted(session, &set).await?;
     record_moves(context, live, &mapping, expunged).await
 }
 
-/// UID COPY of a rule's copies; the destination's next sync downloads them. The copies are
-/// marked sent before the COPY, with the destination's UIDNEXT: if its answer is lost (the
-/// connection broke after the server copied), the retry finds them in the destination by
-/// Message-ID from that UID on and does not copy them a second time. A message without a
-/// Message-ID cannot be found and is copied again.
+/// UID COPY of a rule's copies (see [`copy_once`]); the destination's next sync downloads
+/// them.
 async fn replay_copy<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
     live: &[&Step],
     destination: MailboxId,
 ) -> Result<(), Error> {
-    let Some(destination_name) = mailbox_name(context, destination).await? else {
-        return Err(Error::UnknownMailbox {
-            account: context.account.id.to_string(),
-            mailbox: format!("#{}", destination.0),
-        });
-    };
-    let Some((pending, mark)) = not_yet_copied(session, context, live, &destination_name).await?
-    else {
-        return Ok(());
-    };
-    if pending.is_empty() {
-        return Ok(());
-    }
-    mark_sent(context, &pending, mark).await?;
-    let set = uid_set(&uids_of(pending.iter().copied()))?;
-    session.copy_messages(&set, &destination_name).await?;
+    let destination_name = destination_name(context, destination).await?;
+    copy_once(session, context, live, &destination_name).await?;
     Ok(())
 }
 
-/// The copies still to make (those sent before whose copy the destination holds are done),
-/// and the destination's state to mark them sent with ([`found_copies`]). Leaves the source
-/// selected again (None if it was renumbered or removed meanwhile).
+/// The server name of a move's or copy's destination, which must still be stored.
+async fn destination_name<C: Connector>(
+    context: &ActorContext<C>,
+    destination: MailboxId,
+) -> Result<String, Error> {
+    mailbox_name(context, destination)
+        .await?
+        .ok_or_else(|| Error::UnknownMailbox {
+            account: context.account.id.to_string(),
+            mailbox: format!("#{}", destination.0),
+        })
+}
+
+/// Copies the messages of a copy or of a move without MOVE to the destination, never twice.
+/// The changes are marked sent before the COPY, with the destination's UIDNEXT: if its answer
+/// is lost (the connection broke after the server copied), the retry finds the copies in the
+/// destination by Message-ID from that UID on and does not copy them a second time. A message
+/// without a Message-ID cannot be found and is copied again.
+///
+/// Returns the copies' UIDs by source UID (those found, and those copied if the server has
+/// UIDPLUS), with the source selected again; None if the source was removed or renumbered
+/// meanwhile (nothing is copied then).
+async fn copy_once<C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+    live: &[&Step],
+    destination_name: &str,
+) -> Result<Option<HashMap<Uid, Uid>>, Error> {
+    let Some((pending, mut mapping, mark)) =
+        not_yet_copied(session, context, live, destination_name).await?
+    else {
+        return Ok(None);
+    };
+    if !pending.is_empty() {
+        mark_sent(context, &pending, mark).await?;
+        let set = uid_set(&uids_of(pending.iter().copied()))?;
+        mapping.extend(session.copy_messages(&set, destination_name).await?);
+    }
+    Ok(Some(mapping))
+}
+
+/// The copies still to make, the copies the destination already holds from a COPY sent
+/// before (their UIDs by source UID), and the destination's state to mark the next COPY sent
+/// with ([`found_copies`]). Leaves the source selected again (None if it was renumbered or
+/// removed meanwhile).
 async fn not_yet_copied<'steps, C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
     live: &[&'steps Step],
     destination_name: &str,
-) -> Result<Option<(Vec<&'steps Step>, SentCopy)>, Error> {
+) -> Result<Option<(Vec<&'steps Step>, HashMap<Uid, Uid>, SentCopy)>, Error> {
     let (copied, mark) = found_copies(session, context, live, destination_name).await?;
     let Some(target) = live.first().and_then(|step| step.target.clone()) else {
         return Ok(None);
@@ -634,33 +684,28 @@ async fn not_yet_copied<'steps, C: Connector>(
     {
         return Ok(None);
     }
-    let pending = live
-        .iter()
-        .copied()
-        .filter(|step| {
-            step.message()
-                .is_none_or(|message| !copied.contains(&message))
-        })
+    let (found, pending): (Vec<&Step>, Vec<&Step>) = live.iter().partition(|step| {
+        step.message()
+            .is_some_and(|message| copied.contains_key(&message))
+    });
+    let found = found
+        .into_iter()
+        .filter_map(|step| Some((step.uid()?, *copied.get(&step.message()?)?)))
         .collect();
-    Ok(Some((pending, mark)))
+    Ok(Some((pending, found, mark)))
 }
 
-/// Selects the destination: the messages whose COPY was sent before and whose copy it holds,
-/// and its state to mark the next COPY sent with.
+/// Selects the destination: the messages whose COPY was sent before and whose copy it holds
+/// (with the copy's UID), and its state to mark the next COPY sent with.
 async fn found_copies<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
     live: &[&Step],
     destination_name: &str,
-) -> Result<(HashSet<MessageId>, SentCopy), Error> {
+) -> Result<(HashMap<MessageId, Uid>, SentCopy), Error> {
     let sent: Vec<(MessageId, SentCopy)> = live
         .iter()
-        .filter_map(|step| match step.operation {
-            Operation::Copy {
-                sent: Some(sent), ..
-            } => Some((step.message()?, sent)),
-            _ => None,
-        })
+        .filter_map(|step| Some((step.message()?, step.operation.sent_copy()?)))
         .collect();
     let message_ids: Vec<(MessageId, SentCopy, String)> = context
         .store
@@ -675,16 +720,21 @@ async fn found_copies<C: Connector>(
         })
         .await?;
     let status = session.select(destination_name).await?;
-    let mut copied = HashSet::new();
+    let mut copied = HashMap::new();
     for (message, sent, message_id) in message_ids {
         // Renumbered (or no UIDs to go by): any message with the Message-ID may be the copy.
         let from = match (sent.uid_validity, sent.uid_next) {
             (Some(known), Some(uid_next)) if status.uid_validity == Some(known) => uid_next,
             _ => Uid(0),
         };
+        // Each copy counts once: two messages with one Message-ID have two copies.
         let found = found_message_id(session, &message_id).await?;
-        if found.iter().any(|uid| *uid >= from) {
-            copied.insert(message);
+        let copy = found
+            .into_iter()
+            .filter(|uid| *uid >= from && !copied.values().any(|taken| taken == uid))
+            .min();
+        if let Some(copy) = copy {
+            copied.insert(message, copy);
         }
     }
     let mark = SentCopy {
@@ -715,7 +765,7 @@ async fn found_message_id(
     }
 }
 
-/// Records that the copies' COPY is sent, before it is: see [`replay_copy`].
+/// Records that the changes' COPY is sent, before it is: see [`copy_once`].
 async fn mark_sent<C: Connector>(
     context: &ActorContext<C>,
     steps: &[&Step],
@@ -723,21 +773,7 @@ async fn mark_sent<C: Connector>(
 ) -> Result<(), Error> {
     let marked: Vec<(i64, Operation)> = steps
         .iter()
-        .filter_map(|step| match &step.operation {
-            Operation::Copy {
-                target,
-                destination,
-                ..
-            } => Some((
-                step.queued.id,
-                Operation::Copy {
-                    target: target.clone(),
-                    destination: *destination,
-                    sent: Some(sent),
-                },
-            )),
-            _ => None,
-        })
+        .filter_map(|step| Some((step.queued.id, step.operation.marked_sent(sent)?)))
         .collect();
     context
         .store
@@ -892,16 +928,8 @@ async fn replay_delete<C: Connector>(
 ) -> Result<(), Error> {
     let set = uid_set(&uids_of(live.iter().copied()))?;
     if mark_deleted(session, &set).await? {
-        let messages: Vec<MessageId> = live.iter().filter_map(|step| step.message()).collect();
-        context
-            .store
-            .run(move |store| {
-                for message in messages {
-                    store.remove_message(message)?;
-                }
-                Ok(())
-            })
-            .await?;
+        let messages = live.iter().filter_map(|step| step.message()).collect();
+        remove_messages(context, messages).await?;
     }
     Ok(())
 }

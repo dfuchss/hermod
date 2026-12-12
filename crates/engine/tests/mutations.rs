@@ -451,6 +451,81 @@ async fn move_by_copy_is_not_copied_again_after_a_broken_connection() {
     }
 }
 
+/// The original of a move by COPY on the server: expunged with UIDPLUS, else left `\Deleted`.
+fn assert_original_deleted(setup: &Setup, capabilities: &[&str]) {
+    if capabilities == PLAIN_UIDPLUS {
+        assert_eq!(setup.server.uids("INBOX"), []);
+    } else {
+        assert_eq!(setup.server.uids("INBOX"), [Uid(1)]);
+        assert_eq!(
+            setup.server.flags("INBOX", Uid(1)),
+            Some(strings(&["\\Deleted"]))
+        );
+    }
+}
+
+/// Without MOVE, the server copies but the COPY's answer is lost with the connection: the
+/// retry finds the copy by its Message-ID, copies nothing, and deletes the original.
+#[tokio::test]
+async fn move_by_copy_whose_answer_was_lost_is_not_copied_again() {
+    for capabilities in [PLAIN_UIDPLUS, PLAIN] {
+        let setup = Setup::new(capabilities, &["one"], &[("Archive", None)]).await;
+        let message = setup.inbox_message("one").await;
+        setup.server.lose_next_copy_answer();
+
+        setup
+            .engine
+            .move_message(message, setup.mailbox("Archive").await)
+            .await
+            .unwrap();
+        // The replay the move started, or this sync, copies and then loses the connection.
+        let _ = setup.engine.sync(&account_id()).await;
+        assert_eq!(setup.server.uids("Archive"), [Uid(1)], "{capabilities:?}");
+
+        setup.sync().await;
+        setup.sync().await;
+        assert_eq!(setup.server.uids("Archive"), [Uid(1)], "{capabilities:?}");
+        assert_original_deleted(&setup, capabilities);
+        assert_eq!(listed(&setup, "Archive").await, ["one"], "{capabilities:?}");
+        assert_eq!(listed(&setup, "INBOX").await, Vec::<String>::new());
+        assert_eq!(setup.pending().await, 0);
+        setup.engine.shutdown().await;
+    }
+}
+
+/// Without MOVE, the COPY is marked sent but never reaches the server, and the target already
+/// holds a mail with the same Message-ID: that one is not the copy, so the retry copies.
+#[tokio::test]
+async fn move_by_copy_that_never_reached_the_server_is_sent_again() {
+    for capabilities in [PLAIN_UIDPLUS, PLAIN] {
+        let setup = Setup::new(capabilities, &["one"], &[("Archive", None)]).await;
+        setup.server.deliver("Archive", &mail("one"));
+        setup.sync().await;
+        let message = setup.inbox_message("one").await;
+        setup.server.drop_next_copy();
+
+        setup
+            .engine
+            .move_message(message, setup.mailbox("Archive").await)
+            .await
+            .unwrap();
+        let _ = setup.engine.sync(&account_id()).await;
+
+        setup.sync().await;
+        setup.sync().await;
+        assert_eq!(
+            setup.server.uids("Archive"),
+            [Uid(1), Uid(2)],
+            "{capabilities:?}"
+        );
+        assert_original_deleted(&setup, capabilities);
+        assert_eq!(listed(&setup, "Archive").await, ["one", "one"]);
+        assert_eq!(listed(&setup, "INBOX").await, Vec::<String>::new());
+        assert_eq!(setup.pending().await, 0);
+        setup.engine.shutdown().await;
+    }
+}
+
 /// A move by COPY interrupted before the original is deleted: if the source's UIDVALIDITY
 /// changed meanwhile, the old UID names another message, which must not be deleted.
 #[tokio::test]
