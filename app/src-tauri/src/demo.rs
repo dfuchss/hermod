@@ -1073,6 +1073,56 @@ fn club_mails() -> Vec<DemoMail> {
     ]
 }
 
+/// The mbox file "Import mail…" reads in the demo: two messages to import (one read and
+/// flagged) and one a mail program had marked deleted. Importing it again finds duplicates.
+pub(crate) const IMPORT_MBOX: &str = "From ines@example.invalid Sat Mar  7 09:12:00 2026
+Status: RO
+X-Status: F
+From: Ines Duarte <ines@example.invalid>
+To: you@example.invalid
+Subject: Postcard from Lisbon
+Date: Sat, 7 Mar 2026 09:12:00 +0000
+Message-ID: <postcard.lisbon@example.invalid>
+
+The trams are as yellow as promised.
+>From the castle you can see the whole river.
+
+From billing@example.invalid Mon Feb  2 08:00:00 2026
+Status: O
+From: Billing <billing@example.invalid>
+To: you@example.invalid
+Subject: Your invoice for January
+Date: Mon, 2 Feb 2026 08:00:00 +0000
+Message-ID: <invoice.january@example.invalid>
+
+The invoice is attached in the real world.
+
+From spam@example.invalid Sun Feb  1 08:00:00 2026
+X-Status: D
+From: Prize Office <spam@example.invalid>
+Subject: You won!
+Message-ID: <won@example.invalid>
+
+Deleted long ago.
+";
+
+/// The settings file "Import settings…" reads in the demo: one new account.
+pub(crate) const IMPORT_SETTINGS: &str = r#"# Hermod settings, exported without passwords.
+
+[[account]]
+id = "travel"
+
+[account.imap]
+host = "imap.travel.example.invalid"
+port = 993
+security = "tls"
+username = "you@travel.example.invalid"
+
+[account.sender]
+name = "You on the road"
+email = "you@travel.example.invalid"
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;

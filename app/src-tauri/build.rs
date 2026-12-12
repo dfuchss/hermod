@@ -113,6 +113,14 @@ const COMMANDS: &[&str] = &[
     "list_rules",
     "set_rules",
     "run_rules",
+    "import_mail",
+    "export_folder",
+    "transfer_progress",
+    "cancel_transfer",
+    "save_message_eml",
+    "export_settings",
+    "preview_settings_import",
+    "apply_settings_import",
 ];
 
 fn main() {

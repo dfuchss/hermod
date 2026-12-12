@@ -673,7 +673,7 @@ pub(crate) fn watch_all(app: &AppHandle) {
 }
 
 /// Syncs the (mail or DAV) account now and then on the poll interval.
-fn watch_later(app: AppHandle, account: String) {
+pub(crate) fn watch_later(app: AppHandle, account: String) {
     tauri::async_runtime::spawn(async move {
         let engine = &app.state::<AppState>().engine;
         let Ok(id) = account_id(&account) else {

@@ -32,6 +32,7 @@ mod remote_images;
 mod rules;
 mod settings;
 mod state;
+mod transfer;
 mod triage;
 #[cfg(feature = "ui-bridge")]
 mod ui_bridge;
@@ -87,6 +88,14 @@ pub fn run() {
             own_keys::export_own_key,
             own_keys::own_key_warnings,
             own_keys::import_smime_certificate,
+            transfer::import_mail,
+            transfer::export_folder,
+            transfer::transfer_progress,
+            transfer::cancel_transfer,
+            transfer::save_message_eml,
+            transfer::export_settings,
+            transfer::preview_settings_import,
+            transfer::apply_settings_import,
             commands::remove_account,
             commands::list_dav_accounts,
             commands::add_dav_account,
@@ -435,6 +444,7 @@ mod tests {
         handler.extend(names(source, "discovery::", ','));
         handler.extend(names(source, "own_keys::", ','));
         handler.extend(names(source, "rules::", ','));
+        handler.extend(names(source, "transfer::", ','));
         let manifest = names(include_str!("../build.rs"), "\"", '"');
         assert!(handler.len() > 10);
         assert_eq!(handler, manifest);

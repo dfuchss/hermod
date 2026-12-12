@@ -110,6 +110,14 @@
     "allow-import-smime-certificate",
     "allow-list-rules",
     "allow-set-rules",
-    "allow-run-rules"
+    "allow-run-rules",
+    "allow-import-mail",
+    "allow-export-folder",
+    "allow-transfer-progress",
+    "allow-cancel-transfer",
+    "allow-save-message-eml",
+    "allow-export-settings",
+    "allow-preview-settings-import",
+    "allow-apply-settings-import"
   ]
 }

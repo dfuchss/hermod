@@ -1,0 +1,345 @@
+//! Import and export: mail files into a folder, a folder into an mbox file, a message into an
+//! `.eml` file, and the settings. Every path comes from the system's file dialog (never from
+//! the page); the demo answers the dialogs with files of its own directory instead.
+//!
+//! An import or export runs while its command waits; the page polls its progress with
+//! [`transfer_progress`] under an id it chose, and [`cancel_transfer`] stops it.
+
+use crate::mail::{CommandResult, account_id};
+use crate::state::AppState;
+use hermod_engine::{Config, MailboxId, MessageId, TransferControl};
+use hermod_protocol::{
+    ExportReport, ImportReport, SettingsImport, SettingsImported, SettingsPreview, TransferProgress,
+};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use tauri::{AppHandle, State};
+
+/// The imports and exports that run, by the page's id, with their latest progress.
+static TRANSFERS: LazyLock<Mutex<HashMap<u64, Running>>> = LazyLock::new(Mutex::default);
+
+/// The settings file read for the last preview, by its token.
+static PREVIEWED: LazyLock<Mutex<Option<(u64, Config)>>> = LazyLock::new(Mutex::default);
+
+struct Running {
+    control: TransferControl,
+    progress: Arc<Mutex<TransferProgress>>,
+}
+
+/// Registers transfer `id` (one at a time per id); removed again when the guard drops.
+fn start(id: u64) -> CommandResult<(TransferControl, Finished)> {
+    let progress = Arc::new(Mutex::new(TransferProgress::default()));
+    let latest = Arc::clone(&progress);
+    let control = TransferControl::new(move |now| {
+        *latest.lock().unwrap_or_else(PoisonError::into_inner) = now;
+    });
+    let mut transfers = TRANSFERS.lock().unwrap_or_else(PoisonError::into_inner);
+    if transfers.contains_key(&id) {
+        return Err("This import or export is running already.".to_owned());
+    }
+    let running = Running {
+        control: control.clone(),
+        progress,
+    };
+    transfers.insert(id, running);
+    Ok((control, Finished(id)))
+}
+
+/// Forgets a transfer when its command ends, however it ends.
+struct Finished(u64);
+
+impl Drop for Finished {
+    fn drop(&mut self) {
+        TRANSFERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
+
+/// Asks for mail files (mbox or `.eml`) and imports them into `mailbox`; None if none were
+/// chosen. Duplicates and failures per message are in the report.
+#[tauri::command]
+pub(crate) async fn import_mail(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mailbox: i64,
+    transfer: u64,
+) -> CommandResult<Option<ImportReport>> {
+    let Some(files) = dialogs::pick_mail_files(&app).await? else {
+        return Ok(None);
+    };
+    let (control, _finished) = start(transfer)?;
+    state
+        .engine
+        .import_files(MailboxId(mailbox), files, control)
+        .await
+        .map(Some)
+        .map_err(text)
+}
+
+/// Asks where to save `mailbox` as an mbox file (`name` proposed) and writes it; None if no
+/// file was chosen.
+#[tauri::command]
+pub(crate) async fn export_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mailbox: i64,
+    name: String,
+    transfer: u64,
+) -> CommandResult<Option<ExportReport>> {
+    let proposed = crate::attachments::safe_file_name(Some(&format!("{name}.mbox")), "");
+    let Some(path) = dialogs::save_file(&app, &proposed, ("Mbox files", "mbox")).await? else {
+        return Ok(None);
+    };
+    let (control, _finished) = start(transfer)?;
+    state
+        .engine
+        .export_mailbox(MailboxId(mailbox), path, control)
+        .await
+        .map(Some)
+        .map_err(text)
+}
+
+/// How far the import or export `transfer` is; None if it is not running.
+#[tauri::command]
+pub(crate) fn transfer_progress(transfer: u64) -> Option<TransferProgress> {
+    TRANSFERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&transfer)
+        .map(|running| {
+            *running
+                .progress
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        })
+}
+
+/// Stops the import or export `transfer` after the message it is at.
+#[tauri::command]
+pub(crate) fn cancel_transfer(transfer: u64) {
+    if let Some(running) = TRANSFERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&transfer)
+    {
+        running.control.cancel();
+    }
+}
+
+/// Asks where to save the message as an `.eml` file (named after `subject`) and writes it as
+/// stored (encrypted mail stays encrypted); false if no file was chosen.
+#[tauri::command]
+pub(crate) async fn save_message_eml(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    subject: String,
+) -> CommandResult<bool> {
+    let stem = if subject.trim().is_empty() {
+        "message"
+    } else {
+        subject.trim()
+    };
+    let proposed = crate::attachments::safe_file_name(Some(&format!("{stem}.eml")), "");
+    let Some(path) = dialogs::save_file(&app, &proposed, ("Mail messages", "eml")).await? else {
+        return Ok(false);
+    };
+    state
+        .engine
+        .save_message(MessageId(id), path)
+        .await
+        .map_err(text)?;
+    Ok(true)
+}
+
+/// Asks where to save the settings (without passwords) and writes them; false if no file was
+/// chosen.
+#[tauri::command]
+pub(crate) async fn export_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> CommandResult<bool> {
+    let proposed = "hermod-settings.toml";
+    let Some(path) = dialogs::save_file(&app, proposed, ("Settings", "toml")).await? else {
+        return Ok(false);
+    };
+    state.engine.export_settings(path).await.map_err(text)?;
+    Ok(true)
+}
+
+/// Asks for a settings file and says what importing it would do; None if none was chosen.
+#[tauri::command]
+pub(crate) async fn preview_settings_import(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> CommandResult<Option<SettingsPreview>> {
+    let Some(path) = dialogs::pick_settings_file(&app).await? else {
+        return Ok(None);
+    };
+    let contents = read_settings_file(path).await?;
+    let (config, mut preview) = state.engine.preview_settings(&contents).map_err(text)?;
+    preview.token = next_token();
+    *PREVIEWED.lock().unwrap_or_else(PoisonError::into_inner) = Some((preview.token, config));
+    Ok(Some(preview))
+}
+
+/// Imports what the user chose from the previewed file; new accounts start syncing and ask
+/// for their passwords.
+#[tauri::command]
+pub(crate) async fn apply_settings_import(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    choice: SettingsImport,
+) -> CommandResult<SettingsImported> {
+    let config = match PREVIEWED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+    {
+        Some((token, config)) if token == choice.token => config,
+        _ => return Err("Choose the settings file again.".to_owned()),
+    };
+    let _editing = crate::mail::ACCOUNT_EDIT.lock().await;
+    let imported = state
+        .engine
+        .import_settings(config, &choice)
+        .await
+        .map_err(text)?;
+    for account in imported.created.iter().chain(&imported.updated) {
+        if account_id(account).is_ok() {
+            crate::commands::watch_later(app.clone(), account.clone());
+        }
+    }
+    Ok(imported)
+}
+
+async fn read_settings_file(path: PathBuf) -> CommandResult<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cannot_read =
+            |error: std::io::Error| format!("{} could not be read: {error}", path.display());
+        let size = std::fs::metadata(&path).map_err(cannot_read)?.len();
+        if size > hermod_engine::MAX_SETTINGS_BYTES {
+            return Err(format!(
+                "{} is too large for a settings file",
+                path.display()
+            ));
+        }
+        std::fs::read_to_string(&path).map_err(cannot_read)
+    })
+    .await
+    .map_err(text)?
+}
+
+fn next_token() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+/// The system's file dialogs.
+#[cfg(not(feature = "demo"))]
+mod dialogs {
+    use crate::mail::CommandResult;
+    use std::path::PathBuf;
+    use tauri::{AppHandle, Manager};
+    use tauri_plugin_dialog::{DialogExt, FilePath};
+
+    /// Mbox files often have no extension (Thunderbird's), so no filter.
+    pub(super) async fn pick_mail_files(app: &AppHandle) -> CommandResult<Option<Vec<PathBuf>>> {
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .file()
+            .set_title("Import mail (mbox or .eml files)")
+            .pick_files(move |paths| {
+                let _ = answer.send(paths);
+            });
+        answered
+            .await
+            .ok()
+            .flatten()
+            .map(|paths| paths.into_iter().map(local_path).collect())
+            .transpose()
+    }
+
+    pub(super) async fn pick_settings_file(app: &AppHandle) -> CommandResult<Option<PathBuf>> {
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .file()
+            .set_title("Import settings")
+            .add_filter("Hermod settings", &["toml"])
+            .pick_file(move |path| {
+                let _ = answer.send(path);
+            });
+        answered.await.ok().flatten().map(local_path).transpose()
+    }
+
+    pub(super) async fn save_file(
+        app: &AppHandle,
+        name: &str,
+        (kind, extension): (&str, &str),
+    ) -> CommandResult<Option<PathBuf>> {
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let mut dialog = app
+            .dialog()
+            .file()
+            .set_file_name(name)
+            .add_filter(kind, &[extension]);
+        if let Ok(documents) = app.path().document_dir() {
+            dialog = dialog.set_directory(documents);
+        }
+        dialog.save_file(move |path| {
+            let _ = answer.send(path);
+        });
+        answered.await.ok().flatten().map(local_path).transpose()
+    }
+
+    fn local_path(path: FilePath) -> CommandResult<PathBuf> {
+        path.into_path()
+            .map_err(|error| format!("Hermod can only use a file on this computer: {error}"))
+    }
+}
+
+/// The demo's stand-ins for the file dialogs: files in its own directory, so tests and
+/// screenshots never show a native dialog.
+#[cfg(feature = "demo")]
+mod dialogs {
+    use crate::mail::CommandResult;
+    use std::future::{Ready, ready};
+    use std::path::PathBuf;
+    use tauri::AppHandle;
+
+    pub(super) fn pick_mail_files(_: &AppHandle) -> Ready<CommandResult<Option<Vec<PathBuf>>>> {
+        ready(write("old-mail.mbox", crate::demo::IMPORT_MBOX).map(|path| Some(vec![path])))
+    }
+
+    pub(super) fn pick_settings_file(_: &AppHandle) -> Ready<CommandResult<Option<PathBuf>>> {
+        ready(write("settings-to-import.toml", crate::demo::IMPORT_SETTINGS).map(Some))
+    }
+
+    pub(super) fn save_file(
+        _: &AppHandle,
+        name: &str,
+        _: (&str, &str),
+    ) -> Ready<CommandResult<Option<PathBuf>>> {
+        ready(folder().map(|folder| Some(folder.join(name))))
+    }
+
+    fn write(name: &str, contents: &str) -> CommandResult<PathBuf> {
+        let path = folder()?.join(name);
+        std::fs::write(&path, contents).map_err(|error| error.to_string())?;
+        Ok(path)
+    }
+
+    /// `files` in the demo's directory.
+    fn folder() -> CommandResult<PathBuf> {
+        let folder = std::env::temp_dir().join("hermod-demo").join("files");
+        std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+        Ok(folder)
+    }
+}
