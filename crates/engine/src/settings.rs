@@ -213,8 +213,6 @@ impl<C: Connector> Engine<C> {
         self.save_or_restore(old).await
     }
 
-    /// The identity mail of `account` is sent from: the one with the address `from`, else the
-    /// default; None for an account without any.
     /// Every address the user sends from or logs in with, in any account, lowercase.
     pub(crate) fn own_identity_addresses(&self) -> std::collections::HashSet<String> {
         let user = self.user_snapshot();
@@ -229,6 +227,8 @@ impl<C: Connector> Engine<C> {
             .collect()
     }
 
+    /// The identity mail of `account` is sent from: the one with the address `from`, else the
+    /// default; None for an account without any.
     pub(crate) fn sending_identity(
         &self,
         account: &AccountConfig,

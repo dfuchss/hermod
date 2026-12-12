@@ -38,8 +38,11 @@ pub(crate) fn DomainStatus(authentication: MessageAuthentication, message: i64) 
         let MessageAuthentication {
             verification,
             server,
+            own_sender,
         } = state.get();
-        let own = own_chip(&verification, expanded);
+        let own = shows_own_check(&verification, own_sender)
+            .then(|| own_chip(&verification, expanded))
+            .flatten();
         let has_details = matches!(&verification, DomainVerification::Checked { check }
             if !check.signatures.is_empty() || check.dmarc.is_some());
         let warning = match &verification {
@@ -62,6 +65,18 @@ pub(crate) fn DomainStatus(authentication: MessageAuthentication, message: i64) 
             }
         })
     }
+}
+
+/// Whether Hermod's own check is shown. Mail from the user's own address gets no chip while
+/// it is checked or once the check verifies it: only a failing check shows, as on any mail,
+/// so a forgery of the user's address does not pass unseen.
+fn shows_own_check(verification: &DomainVerification, own_sender: bool) -> bool {
+    !own_sender
+        || match verification {
+            DomainVerification::Off | DomainVerification::Pending => false,
+            DomainVerification::Checked { check } => !check.verifies_sender(),
+            DomainVerification::Failed { .. } => true,
+        }
 }
 
 /// Hermod's own check as one chip: verified domain, failure, or what is still open.
@@ -357,6 +372,37 @@ mod tests {
             dmarc: None,
         };
         assert_eq!(checked_chip(&broken).0, "domain-chip fail");
+    }
+
+    /// Mail from the user's own address shows the check only when it fails: a forgery of
+    /// that address must not pass unseen, genuine own mail needs no chip.
+    #[test]
+    fn own_mail_shows_only_a_failing_check() {
+        let checked = |check: DomainCheck| DomainVerification::Checked { check };
+        let verified = checked(DomainCheck {
+            signatures: vec![signature("example.com", DkimOutcome::Pass)],
+            dmarc: Some(dmarc(DmarcOutcome::Pass, DmarcPolicy::Reject)),
+        });
+        let forged = checked(DomainCheck {
+            signatures: Vec::new(),
+            dmarc: Some(dmarc(DmarcOutcome::Fail, DmarcPolicy::Reject)),
+        });
+        let unaligned = checked(DomainCheck {
+            signatures: vec![signature("mailer.net", DkimOutcome::Pass)],
+            dmarc: Some(dmarc(DmarcOutcome::None, DmarcPolicy::None)),
+        });
+        let unknown = DomainVerification::Failed {
+            reason: "DNS timed out".to_owned(),
+        };
+        assert!(!shows_own_check(&verified, true));
+        assert!(!shows_own_check(&DomainVerification::Pending, true));
+        assert!(shows_own_check(&forged, true));
+        assert!(shows_own_check(&unaligned, true));
+        assert!(shows_own_check(&unknown, true));
+        // Anyone else's mail shows every state.
+        for verification in [verified, DomainVerification::Pending, forged] {
+            assert!(shows_own_check(&verification, false));
+        }
     }
 
     #[test]

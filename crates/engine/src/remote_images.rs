@@ -19,9 +19,8 @@ use crate::remote_fetch::{Fetcher, Image, Policy};
 use base64::Engine as _;
 use hermod_core::MessageId;
 use hermod_protocol::{
-    DisplayMessage, DkimOutcome, DmarcOutcome, DomainVerification, MessageAuthentication,
-    RemoteImageLoad, RemoteImageRule, RemoteImageScope, RemoteImageSettings, RemoteImageState,
-    RemoteImages,
+    DisplayMessage, DomainVerification, MessageAuthentication, RemoteImageLoad, RemoteImageRule,
+    RemoteImageScope, RemoteImageSettings, RemoteImageState, RemoteImages,
 };
 use hermod_store::RemoteImageSender;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -311,17 +310,7 @@ impl<C: Connector> Engine<C> {
 /// own server found it.
 pub(crate) fn domain_verified(authentication: &MessageAuthentication) -> bool {
     let checked = match &authentication.verification {
-        DomainVerification::Checked { check } => {
-            check
-                .dmarc
-                .as_ref()
-                .is_some_and(|dmarc| match dmarc.outcome {
-                    DmarcOutcome::None => check.signatures.iter().any(|signature| {
-                        signature.outcome == DkimOutcome::Pass && signature.domain == dmarc.domain
-                    }),
-                    outcome => outcome == DmarcOutcome::Pass,
-                })
-        }
+        DomainVerification::Checked { check } => check.verifies_sender(),
         _ => false,
     };
     let server = authentication
@@ -372,7 +361,10 @@ fn is_domain(domain: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermod_protocol::{DkimSignatureResult, DmarcSummary, DomainCheck, ServerAuthentication};
+    use hermod_protocol::{
+        DkimOutcome, DkimSignatureResult, DmarcOutcome, DmarcSummary, DomainCheck,
+        ServerAuthentication,
+    };
 
     fn checked(
         signatures: Vec<DkimSignatureResult>,
@@ -390,6 +382,7 @@ mod tests {
                 },
             },
             server: None,
+            own_sender: false,
         }
     }
 
@@ -445,6 +438,7 @@ mod tests {
             MessageAuthentication {
                 verification: DomainVerification::Pending,
                 server: None,
+                own_sender: false,
             },
         ] {
             assert!(!domain_verified(&unverified), "{unverified:?}");
@@ -457,6 +451,7 @@ mod tests {
                 dkim: Some("pass".to_owned()),
                 dmarc: Some("pass".to_owned()),
             }),
+            own_sender: false,
         };
         assert!(domain_verified(&own_server));
     }

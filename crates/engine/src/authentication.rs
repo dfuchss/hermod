@@ -319,8 +319,9 @@ pub(crate) fn server_results(raw: &[u8], config: &AccountConfig) -> Option<Serve
 
 impl<C: Connector> Engine<C> {
     /// What the reader shows at once: the stored DKIM/DMARC result (or that it is pending or
-    /// off) and the own server's results. Never does DNS. The user's own mail is not checked
-    /// ([`Self::is_own_mail`]).
+    /// off) and the own server's results. Never does DNS. Mail in Sent or Drafts is not
+    /// checked ([`Self::in_own_mailbox`]); mail from the user's own address elsewhere is,
+    /// since it may be forged ([`MessageAuthentication::own_sender`]).
     pub(crate) async fn known_authentication(
         &self,
         message: MessageId,
@@ -330,7 +331,7 @@ impl<C: Connector> Engine<C> {
         let server = config.and_then(|config| server_results(raw, config));
         let enabled = match config {
             Some(config) if self.authenticator.is_some() && config.authentication.check_dkim => {
-                !self.is_own_mail(message, raw, &config.id).await?
+                !self.in_own_mailbox(message, &config.id).await?
             }
             _ => false,
         };
@@ -345,28 +346,25 @@ impl<C: Connector> Engine<C> {
         Ok(MessageAuthentication {
             verification,
             server,
+            own_sender: self.is_own_sender(raw),
         })
     }
 
-    /// Whether `message` is the user's own mail, which Hermod does not check for DKIM and
-    /// DMARC: it lies in the account's Sent or Drafts mailbox (found by special use, like
-    /// everywhere), or each of its `From` addresses is one of the user's own (an identity or
-    /// login of any account). Mail waiting in the outbox is no stored message at all.
-    async fn is_own_mail(
-        &self,
-        message: MessageId,
-        raw: &[u8],
-        account: &AccountId,
-    ) -> Result<bool, Error> {
+    /// Whether each `From` address of `raw` is one of the user's own (an identity or login of
+    /// any account).
+    fn is_own_sender(&self, raw: &[u8]) -> bool {
         let from = hermod_mime::sender_addresses(raw);
         let own = self.own_identity_addresses();
-        if !from.is_empty()
+        !from.is_empty()
             && from
                 .iter()
                 .all(|address| own.contains(&address.trim().to_ascii_lowercase()))
-        {
-            return Ok(true);
-        }
+    }
+
+    /// Whether `message` lies in the account's Sent or Drafts mailbox (found by special use,
+    /// else by name, like everywhere): the user's own mail, which Hermod does not check for
+    /// DKIM and DMARC. Mail waiting in the outbox is no stored message at all.
+    async fn in_own_mailbox(&self, message: MessageId, account: &AccountId) -> Result<bool, Error> {
         let account = account.clone();
         self.store
             .try_run(move |store| {

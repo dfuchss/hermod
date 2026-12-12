@@ -26,7 +26,9 @@ The worst signature in a message decides. Only a signature over the whole messag
 
 ### Domain check (DKIM and DMARC)
 
-A dashed chip shows whether the sender's domain vouches for the message (not for your own mail: messages in Sent and Drafts, found by their special-use flag, and mail from one of your own addresses are not checked, so they show no chip): Hermod checks the DKIM signatures over the stored bytes and the domain's DMARC policy, with its own DNS lookups. A message whose domain fails DMARC with a `quarantine` or `reject` policy gets a warning banner. A DKIM signature only counts for the sender if its domain is the From domain or one below it.
+A dashed chip shows whether the sender's domain vouches for the message: Hermod checks the DKIM signatures over the stored bytes and the domain's DMARC policy, with its own DNS lookups. A message whose domain fails DMARC with a `quarantine` or `reject` policy gets a warning banner. A DKIM signature only counts for the sender if its domain is the From domain or one below it.
+
+Your own mail gets no chip. Messages in Sent and Drafts (found by their special-use flag, else by name) are not checked at all. Mail from one of your own addresses in any other folder is checked like any other, because anyone can put your address in From: the chip stays hidden while the check runs and when it verifies your domain, and shows as for any mail when it fails or finds no aligned signature, so a forgery of your address stands out.
 
 The check is cached, never delays the reader, and can be switched off per account (*Check DKIM*); it asks DNS, which tells the resolver which domains mail you. `Authentication-Results` headers of your own server are shown only if you enter its authserv-id (*Own server's authserv-id*); without it, such headers are ignored, because a server that adds none of its own would pass on one the sender forged.
 

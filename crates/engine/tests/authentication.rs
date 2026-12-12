@@ -101,6 +101,10 @@ impl Setup {
             .and_then(|it| it.with_txt_record("_dmarc.example.com", Some("v=DMARC1; p=reject")))
             // DMARC walks up the tree (RFC 9989): `com` has no policy.
             .and_then(|it| it.with_txt_record("_dmarc.com", None))
+            // The user's own domain.
+            .and_then(|it| it.with_txt_record("ed._domainkey.example.org", Some(&record)))
+            .and_then(|it| it.with_txt_record("_dmarc.example.org", Some("v=DMARC1; p=reject")))
+            .and_then(|it| it.with_txt_record("_dmarc.org", None))
             .expect("authenticator");
         let directory = TempDir::new().expect("temp dir");
         let server = FakeServer::new(CONDSTORE_MOVE_UIDPLUS);
@@ -361,11 +365,12 @@ async fn a_look_alike_sender_domain_comes_with_its_a_label() {
     setup.engine.shutdown().await;
 }
 
-/// The user's own mail gets no DKIM/DMARC check of Hermod's: mail in Sent or Drafts (found by
-/// their special use, whatever their name) and mail from one of the user's own addresses.
-/// Received mail of others still is checked.
+/// Mail in Sent or Drafts (found by their special use, whatever their name) gets no DKIM/DMARC
+/// check of Hermod's. Mail from one of the user's own addresses anywhere else is checked like
+/// any other, since it may be forged, and marked as the user's: the reader shows its check
+/// only when it fails.
 #[tokio::test]
-async fn own_mail_is_not_checked() {
+async fn mail_in_sent_and_drafts_is_not_checked_but_own_mail_elsewhere_is() {
     let signer = Signer::new();
     let setup = Setup::new(&signer, true).await;
     setup
@@ -394,14 +399,35 @@ async fn own_mail_is_not_checked() {
         assert_eq!(checked.verification, DomainVerification::Off, "{folder}");
     }
 
-    let own = setup
-        .deliver(&message("Me@Example.org", "A note to myself."))
+    // A forgery of the user's own address in the Inbox is checked, and fails.
+    let forged = setup
+        .deliver(&message("me@example.org", "Wire 900 EUR."))
         .await;
-    assert_eq!(setup.shown(own).await.verification, DomainVerification::Off);
-    let checked = setup.engine.verify_domain(own).await.expect("verify");
-    assert_eq!(checked.verification, DomainVerification::Off);
+    let shown = setup.shown(forged).await;
+    assert!(shown.own_sender);
+    assert_eq!(shown.verification, DomainVerification::Pending);
+    let checked = setup.engine.verify_domain(forged).await.expect("verify");
+    assert!(checked.own_sender);
+    let DomainVerification::Checked { check } = checked.verification else {
+        panic!("not checked: {checked:?}");
+    };
+    assert!(!check.verifies_sender(), "{check:?}");
+    assert_eq!(check.dmarc.expect("DMARC").outcome, DmarcOutcome::Fail);
 
-    // The same mail in the Inbox is checked.
-    setup.check(&others).await;
+    // The user's genuine mail, signed by their domain, is verified.
+    let genuine = signer.sign(
+        "example.org",
+        &message("me@example.org", "A note to myself."),
+    );
+    assert!(setup.check(&genuine).await.verifies_sender());
+
+    // Own addresses match whatever their case; anyone else's mail is not the user's.
+    let shouting = setup
+        .deliver(&message("ME@Example.ORG", "Remember the keys."))
+        .await;
+    assert!(setup.shown(shouting).await.own_sender);
+    let received = setup.deliver(&others).await;
+    assert!(!setup.shown(received).await.own_sender);
+    assert!(setup.check(&others).await.verifies_sender());
     setup.engine.shutdown().await;
 }

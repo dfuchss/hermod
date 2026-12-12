@@ -188,7 +188,7 @@ test('own Markdown shows formatted, its source a click away; a forged sender sta
   await expect(as).toHaveCount(0);
 });
 
-test('own mail gets no sender-domain check, received mail does', async ({ app }) => {
+test('sent mail gets no sender-domain check, received mail does', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
   await openMessage(page, /revised floor plan/);
@@ -199,6 +199,6 @@ test('own mail gets no sender-domain check, received mail does', async ({ app })
   await openMessage(page, /Stair core position/);
   await expect(reader(page)).toContainText('Moving it two metres east');
   await expect(domain).toHaveCount(0);
-  // Not even asked for: no DNS lookups for the user's own mail.
+  // Not even asked for: no DNS lookups for mail in Sent.
   expect(app.bridge.callsOf('check_message_authentication')).toHaveLength(checks);
 });

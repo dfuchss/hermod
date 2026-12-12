@@ -24,7 +24,7 @@ Removing an account deletes its mail, its waiting changes and its keychain entry
 | Your IMAP, POP3 and SMTP servers | Always, over TLS (implicit or STARTTLS) with the system's certificate verification. Plain connections exist only for test servers on this computer. |
 | Your CardDAV/CalDAV server | Always, over HTTPS. |
 | Server discovery | When you add an account: HTTPS requests to `autoconfig.<domain>` and `<domain>/.well-known/autoconfig` (with your address as a parameter, as Thunderbird does), DNS SRV and MX lookups, then, if allowed in Settings → Accounts, Thunderbird's provider database at `autoconfig.thunderbird.net` (Mozilla learns the domain, never the address), then TLS probes of the usual host names and of the domain's first two mail exchangers (a valid certificate is required; an exchanger outside your domain needs your confirmation). Redirects only over HTTPS, and never to addresses on your own computer or network. |
-| DNS for DKIM and DMARC | When a message is opened, unless *Check DKIM* is off for the account; never for your own mail (Sent, Drafts, mail from your own addresses). Your resolver learns which domains mail you. |
+| DNS for DKIM and DMARC | When a message is opened, unless *Check DKIM* is off for the account; never for mail in Sent or Drafts. Your resolver learns which domains mail you. |
 | Remote images | Only after *Load once*, or for a listed sender whose domain is verified. Hermod fetches them itself over HTTPS (HTTP only if you allowed it), without cookies, referrer or credentials, with a generic user agent, never from private or local addresses, at most 4 MiB per image; only PNG, JPEG, GIF and WebP are shown. Known open trackers are refused. |
 | Search on the server | Only when you switch on *On the server* in the search box: the query goes to the account's IMAP server. |
 | Key lookup | Only when you click *Look up on the network* for a recipient: `gpg` asks the Web Key Directory of the address's domain, then your configured keyserver. |
@@ -57,7 +57,6 @@ Open points, accepted for now:
 - S/MIME mail is shown as text only, because `gpgsm` (2.5.24) does not yet produce usable AES-GCM (AuthEnvelopedData); a test notices when it does, and the restriction will then be lifted.
 - Autocrypt keys are not learned from providers whose DKIM signature does not cover the Autocrypt header (for example Gmail).
 - Without `authserv_id`, your server's own `Authentication-Results` are ignored; only Hermod's own DKIM/DMARC check is shown.
-- Mail whose From is one of your own addresses gets no DKIM/DMARC check of Hermod's, so a forgery of your own address shows no failing domain chip (your server's `Authentication-Results` still show with `authserv_id`).
 - *Best match* search returns one page of at most 500 hits.
 - The Windows `Zone.Identifier` code for opened attachments has not been compiled or tested on Windows yet.
 - When the engine refuses an account edit that came with a new password, the old password is put back only after the engine resumed, so the old server can briefly see the new one.

@@ -74,6 +74,22 @@ pub struct DomainCheck {
     pub dmarc: Option<DmarcSummary>,
 }
 
+impl DomainCheck {
+    /// Whether the check verifies the `From` domain: DMARC `pass` where the domain publishes a
+    /// DMARC record (which alone knows whether a subdomain's signature aligns, `adkim`), else a
+    /// passing DKIM signature by exactly the `From` domain.
+    pub fn verifies_sender(&self) -> bool {
+        self.dmarc
+            .as_ref()
+            .is_some_and(|dmarc| match dmarc.outcome {
+                DmarcOutcome::None => self.signatures.iter().any(|signature| {
+                    signature.outcome == DkimOutcome::Pass && signature.domain == dmarc.domain
+                }),
+                outcome => outcome == DmarcOutcome::Pass,
+            })
+    }
+}
+
 /// Where Hermod's own DKIM/DMARC check of a message stands.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
@@ -111,4 +127,10 @@ pub struct MessageAuthentication {
     pub verification: DomainVerification,
     #[serde(default)]
     pub server: Option<ServerAuthentication>,
+    /// Every `From` address is one of the user's own (outside Sent and Drafts, whose mail is
+    /// not checked at all): the reader shows Hermod's check only when it does not verify the
+    /// sender ([`DomainCheck::verifies_sender`]), so a forgery of the user's own address still
+    /// shows, and the user's genuine mail carries no chip.
+    #[serde(default)]
+    pub own_sender: bool,
 }
