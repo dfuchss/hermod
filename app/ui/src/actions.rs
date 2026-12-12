@@ -119,12 +119,6 @@ pub(crate) fn MessageActions(
         <div class="reader-toolbar" role="toolbar" aria-label="Message actions">
             <ReplyButtons id=open.id />
             <span class="toolbar-divider"></span>
-            <TriageButtons
-                account=Signal::derive(move || Some(open.account.get_value()))
-                mailbox=Signal::derive(move || Some(open.mailbox.get_value()))
-                targets=Callback::new(move |()| targets())
-            />
-            <span class="toolbar-divider"></span>
             <div class="toolbar-group">
                 <button
                     class="icon-button"
@@ -148,11 +142,17 @@ pub(crate) fn MessageActions(
                 </button>
             </div>
             <span class="toolbar-divider"></span>
-            <SaveButton id=open.id />
-            <PrintButton print />
+            <TriageButtons
+                account=Signal::derive(move || Some(open.account.get_value()))
+                mailbox=Signal::derive(move || Some(open.mailbox.get_value()))
+                targets=Callback::new(move |()| targets())
+            />
+            <span class="spacer"></span>
             {rule_seed.map(|(sender, subject)| view! {
                 <crate::rules::CreateRuleButton account=open.account.get_value() sender subject />
             })}
+            <SaveButton id=open.id />
+            <PrintButton print />
         </div>
     }
 }
@@ -256,6 +256,15 @@ fn TriageButtons(
             </button>
             <button
                 class="icon-button"
+                aria-label="Move to mailbox"
+                data-tooltip="Move to…  V"
+                data-shortcut="v"
+                on:click=move |_| triage::request_move(ui, targets.run(()), account.get_untracked(), mailbox.get_untracked())
+            >
+                <Icon icon=icondata::LuFolderInput />
+            </button>
+            <button
+                class="icon-button"
                 aria-label=move || if in_junk() { "Not junk" } else { "Mark as junk" }
                 data-tooltip=move || if in_junk() { "Not junk: back to Inbox  !".to_owned() } else { tooltip(Role::Junk, "!") }
                 data-shortcut="!"
@@ -264,15 +273,9 @@ fn TriageButtons(
             >
                 {move || if in_junk() { view! { <Icon icon=icondata::LuShieldCheck /> } } else { view! { <Icon icon=icondata::LuShieldAlert /> } }}
             </button>
-            <button
-                class="icon-button"
-                aria-label="Move to mailbox"
-                data-tooltip="Move to…  V"
-                data-shortcut="v"
-                on:click=move |_| triage::request_move(ui, targets.run(()), account.get_untracked(), mailbox.get_untracked())
-            >
-                <Icon icon=icondata::LuFolderInput />
-            </button>
+        </div>
+        <span class="toolbar-divider"></span>
+        <div class="toolbar-group">
             <button
                 class="icon-button danger"
                 aria-label="Delete"

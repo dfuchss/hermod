@@ -234,12 +234,13 @@ fn MenuItems() -> impl IntoView {
     };
     let style = format!("left: {}px; top: {}px", menu.x, menu.y);
     let node = NodeRef::<html::Div>::new();
-    // The first entry gets the focus once the menu is in the page.
+    // Once the menu is in the page: inside the window, its first entry focused.
     Effect::new(move |_| {
-        if let Some(first) = node
-            .get()
-            .and_then(|menu| entries(&menu).into_iter().next())
-        {
+        let Some(menu) = node.get() else {
+            return;
+        };
+        keep_in_window(&menu);
+        if let Some(first) = entries(&menu).into_iter().next() {
             let _ = first.focus();
         }
     });
@@ -275,6 +276,7 @@ fn MenuItems() -> impl IntoView {
     let transfer_items = menu.mailbox.clone().map(|mailbox| {
         let export = mailbox.clone();
         view! {
+            <hr class="menu-separator" />
             <button role="menuitem" on:click=move |_| { actions.close_menu(false); crate::transfer::import_into(ui, transfers, &mailbox); }>
                 <Icon icon=icondata::LuFolderInput />"Import mail…"
             </button>
@@ -290,6 +292,7 @@ fn MenuItems() -> impl IntoView {
             <button role="menuitem" disabled=fixed.is_some() title=fixed on:click=move |_| open(FolderDialog::Rename(rename.clone()))>
                 <Icon icon=icondata::LuPencil />"Rename or move…"
             </button>
+            <hr class="menu-separator" />
             <button role="menuitem" class="danger-text" disabled=fixed.is_some() title=fixed on:click=move |_| open(FolderDialog::Delete(delete.clone()))>
                 <Icon icon=icondata::LuTrash2 />"Delete folder…"
             </button>
@@ -309,12 +312,29 @@ fn MenuItems() -> impl IntoView {
             <button role="menuitem" on:click=move |_| open(create.clone())>
                 <Icon icon=icondata::LuFolderPlus />{create_label}
             </button>
+            {run_rules}
             {transfer_items}
             {changes}
-            {run_rules}
         </div>
     }
     .into_any()
+}
+
+/// Moves a menu opened near the window's right or bottom edge back inside the window.
+fn keep_in_window(menu: &HtmlElement) {
+    const MARGIN: f64 = 8.0;
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let size = |value: Result<JsValue, JsValue>| value.ok().and_then(|value| value.as_f64());
+    let (Some(width), Some(height)) = (size(window.inner_width()), size(window.inner_height()))
+    else {
+        return;
+    };
+    let rect = menu.get_bounding_client_rect();
+    let top = rect.top().min(height - rect.height() - MARGIN).max(MARGIN);
+    let left = rect.left().min(width - rect.width() - MARGIN).max(MARGIN);
+    let _ = menu.set_attribute("style", &format!("left: {left}px; top: {top}px"));
 }
 
 /// The enabled entries of a menu, in order.
