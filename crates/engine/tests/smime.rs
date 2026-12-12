@@ -388,7 +388,15 @@ async fn bcc_recipients_get_their_own_copy() {
     assert_eq!(hidden.recipients, vec![MALLORY.to_owned()]);
     for copy in [visible, hidden] {
         assert!(!copy.raw.contains("mallory"), "{}", copy.raw);
-        assert!(!copy.raw.contains("Bcc"), "{}", copy.raw);
+        // A header line: the base64 of the encrypted body holds "Bcc" now and then.
+        assert!(
+            !copy
+                .raw
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("bcc:")),
+            "{}",
+            copy.raw
+        );
     }
     let message_id = |raw: &str| {
         raw.lines()
