@@ -480,6 +480,14 @@ mod tests {
         let template = include_str!("../linux/Hermod.desktop");
         assert!(template.contains("StartupWMClass={{name}}"), "{template}");
         assert!(template.contains("Exec={{exec}} %u"), "{template}");
+        // A mail client: listed with the others, and the mailto: handler (the bundler fills in
+        // x-scheme-handler/mailto from the deep-link schemes; a list ends with a semicolon).
+        assert!(template.contains("Categories=Network;Email;"), "{template}");
+        assert!(template.contains("MimeType={{mime_type}};"), "{template}");
+        assert_eq!(
+            conf["plugins"]["deep-link"]["desktop"]["schemes"][0],
+            "mailto"
+        );
         for package in ["deb", "rpm"] {
             assert_eq!(
                 conf["bundle"]["linux"][package]["desktopTemplate"],
