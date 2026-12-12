@@ -330,9 +330,9 @@ fn quarantine_value(now: std::time::SystemTime) -> String {
 /// Makes the folder `path`, readable by the user only; an error if anything is there already
 /// (a link to another folder above all).
 fn new_private_folder(path: &Path) -> CommandResult<()> {
-    let mut builder = std::fs::DirBuilder::new();
+    let builder = &mut std::fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
     builder
         .create(path)
         .map_err(|error| cannot_write(path, &error))
