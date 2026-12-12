@@ -18,7 +18,7 @@ Every commit must pass it. It runs:
 
 The lint rules are in the `[workspace.lints]` section of `Cargo.toml` (clippy pedantic, `unsafe_code` forbidden, `unwrap_used`, `print_stdout` and others denied, each allowed exception with its reason), the thresholds for function length, complexity and arguments in `clippy.toml`. The demo backend's own tests run with `cargo test -p hermod --features demo`.
 
-The GitHub workflow `.github/workflows/check.yml` runs `scripts/check.sh` on macOS, Linux and Windows; it is currently disabled.
+The GitHub workflow `.github/workflows/check.yml` calls the shared Tauri workflows of [dfuchss/actions](https://github.com/dfuchss/actions): `scripts/check.sh` on macOS, Linux and Windows (Rust from `rust-toolchain.toml`, Trunk 0.22.2) and debug builds of the app with Tauri CLI 2.13.0; it is currently disabled.
 
 ## Integration tests in Docker
 

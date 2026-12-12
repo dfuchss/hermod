@@ -1,5 +1,7 @@
 name: check
 
+# The checks and debug builds of the shared Tauri workflows (dfuchss/actions). Changes to the documentation only skip
+# both; debug builds are kept for two weeks under the run's artifacts.
 on:
   push:
     branches: [main]
@@ -8,40 +10,16 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  check-macos:
-    name: Check macOS arm64
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup
-      - name: Run checks
-        run: scripts/check.sh
+  check:
+    uses: dfuchss/actions/.github/workflows/tauri-check.yml@main
 
-  check-linux:
-    name: Check Linux x86_64
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup
-        with:
-          linux-packages: 'true'
-      - name: Run checks
-        run: scripts/check.sh
-
-  check-windows:
-    name: Check Windows x86_64
-    runs-on: windows-latest
-    defaults:
-      run:
-        # Git Bash, like the scripts expect.
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup
-      - name: Run checks
-        run: scripts/check.sh
+  debug-builds:
+    needs: check
+    if: needs.check.outputs.code == 'true'
+    uses: dfuchss/actions/.github/workflows/tauri-build.yml@main
+    with:
+      package: hermod
+      app-name: Hermod
+      bundle-id: org.fuchss.hermod
+      debug: true
