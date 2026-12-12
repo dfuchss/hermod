@@ -65,6 +65,8 @@ tauri-plugin-dialog = "2.9"
 tauri-plugin-notification = "2.8"
 tauri-plugin-opener = "2.7"
 tauri-plugin-single-instance = { version = "2.5", features = ["deep-link"] }
+# The GLib Tauri's GTK backend links (Linux only), to name the app before GTK starts.
+glib = "0.22"
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 async-channel = "2"
 futures-util = "0.3"

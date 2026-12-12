@@ -40,6 +40,9 @@ hermod-mime.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+glib.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 xattr.workspace = true
 

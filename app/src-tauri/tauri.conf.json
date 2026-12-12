@@ -42,8 +42,8 @@
     ],
     "macOS": { "minimumSystemVersion": "14.0" },
     "linux": {
-      "deb": { "recommends": ["gnupg", "gpgsm"] },
-      "rpm": { "recommends": ["gnupg2", "gnupg2-smime"] }
+      "deb": { "recommends": ["gnupg", "gpgsm"], "desktopTemplate": "linux/Hermod.desktop" },
+      "rpm": { "recommends": ["gnupg2", "gnupg2-smime"], "desktopTemplate": "linux/Hermod.desktop" }
     }
   }
 }

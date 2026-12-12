@@ -43,12 +43,25 @@ use tauri::{Manager, RunEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
+/// The app's name on Linux, where GTK reports it as the windows' Wayland `app_id` and X11
+/// `WM_CLASS`: the `productName` the bundles name their desktop file after (`Hermod.desktop`,
+/// `StartupWMClass=Hermod`), so the desktop shows Hermod's icon and ties the badge and
+/// notifications to it. Without it, GTK takes the binary's name, `hermod`.
+#[cfg(any(target_os = "linux", test))]
+const APP_NAME: &str = "Hermod";
+
 /// How long quitting waits for the IMAP connections to log out before giving up.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Builds and runs the Tauri application.
 #[expect(clippy::too_many_lines, reason = "one line per command of the app")]
 pub fn run() {
+    // Before GTK starts, which reads the name once.
+    #[cfg(target_os = "linux")]
+    {
+        glib::set_prgname(Some(APP_NAME));
+        glib::set_application_name(APP_NAME);
+    }
     with_menu(with_plugins(tauri::Builder::default()))
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
@@ -450,6 +463,24 @@ mod tests {
                 .all(|permission| permission.starts_with("core:event:")),
             "{others:?}"
         );
+    }
+
+    /// The Linux windows' `app_id` names the bundles' desktop file, whose `StartupWMClass` is the
+    /// product name too.
+    #[test]
+    fn the_linux_app_id_names_the_desktop_file() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("JSON");
+        assert_eq!(conf["productName"], super::APP_NAME);
+        let template = include_str!("../linux/Hermod.desktop");
+        assert!(template.contains("StartupWMClass={{name}}"), "{template}");
+        assert!(template.contains("Exec={{exec}} %u"), "{template}");
+        for package in ["deb", "rpm"] {
+            assert_eq!(
+                conf["bundle"]["linux"][package]["desktopTemplate"],
+                "linux/Hermod.desktop"
+            );
+        }
     }
 
     /// A compose window gets exactly the commands it calls (no reading mail, no mailbox
