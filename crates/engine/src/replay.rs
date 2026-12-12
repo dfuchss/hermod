@@ -184,7 +184,8 @@ impl Step {
             | Operation::DeleteCopy { .. }
             | Operation::CreateMailbox { .. }
             | Operation::RenameMailbox { .. }
-            | Operation::DeleteMailbox { .. } => GroupKey::Single(self.queued.id),
+            | Operation::DeleteMailbox { .. }
+            | Operation::Import(_) => GroupKey::Single(self.queued.id),
         }
     }
 
@@ -311,6 +312,9 @@ async fn replay_steps<C: Connector>(
         }
         (_, Operation::DeleteMailbox { mailbox, .. }) => {
             crate::folders::replay_delete(session, context, *mailbox).await
+        }
+        (_, Operation::Import(imported)) => {
+            crate::import::replay_import(session, context, head.queued.id, imported).await
         }
         (GroupKey::Move { copied: true, .. }, _) => {
             finish_copied_move(session, context, steps).await
@@ -1013,6 +1017,10 @@ async fn finish<C: Connector>(context: &ActorContext<C>, steps: Vec<Step>) -> Re
                             .remove_operation_if_unchanged(step.queued.id, &step.queued.payload)?;
                     }
                     Operation::SaveDraft { .. } => {}
+                    Operation::Import(imported) => {
+                        store.remove_operation(step.queued.id)?;
+                        store.release_blob(&imported.blob)?;
+                    }
                     _ => store.remove_operation(step.queued.id)?,
                 }
             }

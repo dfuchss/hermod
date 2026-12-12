@@ -51,6 +51,10 @@ pub enum Error {
     SyncFailed(String),
     #[error("a store task failed: {0}")]
     StoreTask(String),
+    /// An import or export could not go on (a file, or a queued import that cannot be
+    /// uploaded).
+    #[error("{0}")]
+    Transfer(String),
     #[error(
         "account {0} encrypts mail by default: turn Encrypt on, or turn it off yourself to send \
          this message unencrypted"

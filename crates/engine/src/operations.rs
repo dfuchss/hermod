@@ -176,6 +176,9 @@ pub(crate) enum Operation {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         trashed: Vec<MessageId>,
     },
+    /// APPEND an imported message to `mailbox` (see [`crate::import`]): its bytes are the blob
+    /// `blob`, which the queue keeps until this is done.
+    Import(Box<crate::import::ImportedMessage>),
 }
 
 impl Operation {
@@ -191,7 +194,8 @@ impl Operation {
             | Self::DeleteCopy { .. }
             | Self::CreateMailbox { .. }
             | Self::RenameMailbox { .. }
-            | Self::DeleteMailbox { .. } => None,
+            | Self::DeleteMailbox { .. }
+            | Self::Import(_) => None,
         }
     }
 
@@ -240,6 +244,7 @@ impl Operation {
             Self::CreateMailbox { .. } => crate::folders::CREATE_MAILBOX,
             Self::RenameMailbox { .. } => crate::folders::RENAME_MAILBOX,
             Self::DeleteMailbox { .. } => crate::folders::DELETE_MAILBOX,
+            Self::Import(_) => crate::import::IMPORT,
         }
     }
 
@@ -248,6 +253,7 @@ impl Operation {
         match self {
             Self::SaveDraft { draft } => Some(draft_key(*draft)),
             Self::DeleteCopy { .. } => None,
+            Self::Import(imported) => Some(hermod_store::imported_blob_target(&imported.blob)),
             Self::CreateMailbox { mailbox }
             | Self::RenameMailbox { mailbox, .. }
             | Self::DeleteMailbox { mailbox, .. } => Some(crate::folders::mailbox_key(*mailbox)),
@@ -549,6 +555,9 @@ pub(crate) fn revert_locally(store: &Store, operation: &Operation) {
         | Operation::RenameMailbox { .. }
         | Operation::DeleteMailbox { .. } => {
             crate::folders::revert(store, operation);
+        }
+        Operation::Import(imported) => {
+            let _ = store.release_blob(&imported.blob);
         }
         _ => {}
     }

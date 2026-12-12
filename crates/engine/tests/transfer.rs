@@ -1,0 +1,504 @@
+//! Importing and exporting mail and settings against the fake servers: mbox and .eml imports
+//! into IMAP folders (queued APPENDs with flags and dates, duplicates left out, a lost APPEND
+//! answer not appended twice, offline imports uploaded later) and local folders, mbox exports
+//! that read back, and settings that move to another engine without secrets.
+
+use hermod_engine::fake::{FakeConnector, FakeServer, PLAIN_UIDPLUS};
+use hermod_engine::{
+    AccountConfig, AccountId, ConnectionSecurity, Engine, EngineSettings, ImapServer, Incoming,
+    MailboxId, MessageId, PopServer, Sender, SmtpServer, TransferControl,
+};
+use hermod_imap::{SpecialUse, Uid};
+use hermod_mime::MboxReader;
+use hermod_protocol::{ImportIssueKind, SettingsChange, SettingsImport};
+use std::path::{Path, PathBuf};
+use tempfile::TempDir;
+
+fn account_id() -> AccountId {
+    AccountId::new("work").expect("valid account id")
+}
+
+fn account() -> AccountConfig {
+    AccountConfig {
+        id: account_id(),
+        incoming: Incoming::Imap(ImapServer {
+            host: "imap.example.org".to_owned(),
+            port: 993,
+            security: ConnectionSecurity::Tls,
+            username: "me@example.org".to_owned(),
+        }),
+        openpgp: hermod_engine::OpenPgpSettings::default(),
+        smime: hermod_engine::SmimeSettings::default(),
+        authentication: hermod_engine::AuthenticationSettings::default(),
+        smtp: Some(SmtpServer {
+            host: "smtp.example.org".to_owned(),
+            port: 587,
+            security: ConnectionSecurity::StartTls,
+            username: "me@example.org".to_owned(),
+        }),
+        sender: Some(Sender {
+            name: Some("Me".to_owned()),
+            email: "me@example.org".to_owned(),
+        }),
+    }
+}
+
+fn pop_account() -> AccountConfig {
+    AccountConfig {
+        id: AccountId::new("home").expect("valid account id"),
+        incoming: Incoming::Pop3(PopServer {
+            host: "pop.example.org".to_owned(),
+            port: 995,
+            security: ConnectionSecurity::Tls,
+            username: "me".to_owned(),
+            leave_on_server: true,
+            delete_after_days: None,
+            delete_when_deleted_locally: false,
+        }),
+        smtp: None,
+        sender: None,
+        openpgp: hermod_engine::OpenPgpSettings::default(),
+        smime: hermod_engine::SmimeSettings::default(),
+        authentication: hermod_engine::AuthenticationSettings::default(),
+    }
+}
+
+fn mail(subject: &str) -> String {
+    format!(
+        "From: Alice <alice@example.org>\nTo: me@example.org\nSubject: {subject}\n\
+         Date: Tue, 1 Dec 2026 10:00:00 +0000\nMessage-ID: <{subject}@example.org>\n\n\
+         all about {subject}\nFrom the start\n"
+    )
+}
+
+/// An mbox (mboxrd) of the messages, each with its extra header lines.
+fn mbox(messages: &[(&str, &str)]) -> String {
+    let mut file = String::new();
+    for (subject, extra) in messages {
+        let body = mail(subject).replace("\nFrom the start", "\n>From the start");
+        file.push_str("From alice@example.org Sat Jan  3 01:05:34 1996\n");
+        file.push_str(extra);
+        file.push_str(&body);
+        file.push('\n');
+    }
+    file
+}
+
+struct Setup {
+    directory: TempDir,
+    server: FakeServer,
+    engine: Engine<FakeConnector>,
+}
+
+impl Setup {
+    async fn new(accounts: Vec<AccountConfig>) -> Self {
+        let directory = TempDir::new().expect("temp dir");
+        let server = FakeServer::new(PLAIN_UIDPLUS);
+        server.add_mailbox("Archive");
+        server.add_special_mailbox("Sent", SpecialUse::Sent);
+        server.deliver("INBOX", mail("known").replace('\n', "\r\n").as_bytes());
+        let ids: Vec<AccountId> = accounts.iter().map(|account| account.id.clone()).collect();
+        let engine = Engine::open(
+            &directory.path().join("data"),
+            accounts,
+            FakeConnector(server.clone()),
+            EngineSettings::default(),
+        )
+        .expect("open engine");
+        for id in &ids {
+            engine.sync(id).await.expect("first sync");
+        }
+        Self {
+            directory,
+            server,
+            engine,
+        }
+    }
+
+    fn file(&self, name: &str, contents: &str) -> PathBuf {
+        let path = self.directory.path().join(name);
+        std::fs::write(&path, contents).expect("write the file");
+        path
+    }
+
+    async fn mailbox(&self, account: &AccountId, name: &str) -> MailboxId {
+        self.engine
+            .mailbox_named(account, name)
+            .await
+            .expect("mailbox")
+    }
+
+    fn server_subjects(&self, mailbox: &str) -> Vec<String> {
+        let mut subjects: Vec<String> = self
+            .server
+            .uids(mailbox)
+            .into_iter()
+            .filter_map(|uid| self.server.raw(mailbox, uid))
+            .map(|raw| subject_of(&raw))
+            .collect();
+        subjects.sort();
+        subjects
+    }
+
+    fn server_message(&self, mailbox: &str, subject: &str) -> Uid {
+        self.server
+            .uids(mailbox)
+            .into_iter()
+            .find(|uid| {
+                self.server
+                    .raw(mailbox, *uid)
+                    .is_some_and(|raw| subject_of(&raw) == subject)
+            })
+            .expect("message on the server")
+    }
+
+    async fn pending(&self) -> usize {
+        self.engine
+            .pending_operations(&account_id())
+            .await
+            .expect("pending operations")
+    }
+}
+
+fn subject_of(raw: &[u8]) -> String {
+    String::from_utf8_lossy(raw)
+        .lines()
+        .find_map(|line| line.strip_prefix("Subject: ").map(str::to_owned))
+        .unwrap_or_default()
+}
+
+fn quiet() -> TransferControl {
+    TransferControl::new(|_| {})
+}
+
+#[tokio::test]
+async fn an_mbox_goes_to_the_imap_folder_with_its_flags_and_dates() {
+    let setup = Setup::new(vec![account()]).await;
+    let archive = setup.mailbox(&account_id(), "Archive").await;
+    let file = setup.file(
+        "old.mbox",
+        &mbox(&[
+            ("read", "Status: RO\nX-Status: AF\n"),
+            ("unread", "Status: O\n"),
+            ("gone", "X-Status: D\n"),
+            ("read", ""),
+        ]),
+    );
+    let eml = setup.file("single.eml", &mail("single"));
+    let report = setup
+        .engine
+        .import_files(archive, vec![file, eml], quiet())
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            report.imported,
+            report.duplicates,
+            report.skipped,
+            report.failed
+        ),
+        (3, 1, 1, 0)
+    );
+    assert!(report.uploading);
+    assert_eq!(report.issues[0].kind, ImportIssueKind::Skipped);
+    assert_eq!(report.issues[1].kind, ImportIssueKind::Duplicate);
+    assert_eq!(report.issues[1].message, 4);
+    setup.engine.sync(&account_id()).await.unwrap();
+
+    assert_eq!(
+        setup.server_subjects("Archive"),
+        ["read", "single", "unread"]
+    );
+    let read = setup.server_message("Archive", "read");
+    let mut flags = setup.server.flags("Archive", read).unwrap();
+    flags.sort();
+    assert_eq!(flags, ["\\Answered", "\\Flagged", "\\Seen"]);
+    assert_eq!(setup.server.received("Archive", read), Some(820_631_134));
+    let raw = setup.server.raw("Archive", read).unwrap();
+    assert!(
+        raw.windows(16)
+            .any(|window| window == b"\r\nFrom the start")
+    );
+    let single = setup.server_message("Archive", "single");
+    // An .eml file has no separator line: its Date is the date.
+    assert_eq!(
+        setup.server.received("Archive", single),
+        Some(1_796_119_200)
+    );
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn mail_the_folder_has_is_a_duplicate() {
+    let setup = Setup::new(vec![account()]).await;
+    let inbox = setup.mailbox(&account_id(), "INBOX").await;
+    let file = setup.file("known.eml", &mail("known"));
+    let report = setup
+        .engine
+        .import_files(inbox, vec![file], quiet())
+        .await
+        .unwrap();
+    assert_eq!((report.imported, report.duplicates), (0, 1));
+    assert!(!report.uploading);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_import_whose_append_answer_was_lost_is_appended_once() {
+    let setup = Setup::new(vec![account()]).await;
+    let archive = setup.mailbox(&account_id(), "Archive").await;
+    let file = setup.file("once.mbox", &mbox(&[("once", ""), ("twice", "")]));
+    setup.server.break_after_next_append();
+    setup
+        .engine
+        .import_files(archive, vec![file], quiet())
+        .await
+        .unwrap();
+    // The first sync breaks after the first APPEND; the next one finds it and goes on.
+    let _ = setup.engine.sync(&account_id()).await;
+    setup.engine.sync(&account_id()).await.unwrap();
+    assert_eq!(setup.server_subjects("Archive"), ["once", "twice"]);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_offline_import_is_uploaded_once_online() {
+    let setup = Setup::new(vec![account()]).await;
+    let archive = setup.mailbox(&account_id(), "Archive").await;
+    let file = setup.file("later.mbox", &mbox(&[("later", ""), ("soon", "")]));
+    setup.server.set_offline(true);
+    let report = setup
+        .engine
+        .import_files(archive, vec![file], quiet())
+        .await
+        .unwrap();
+    assert_eq!(report.imported, 2);
+    assert_eq!(setup.pending().await, 2);
+    setup.server.set_offline(false);
+    setup.engine.sync(&account_id()).await.unwrap();
+    assert_eq!(setup.server_subjects("Archive"), ["later", "soon"]);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn files_that_are_not_mail_are_reported() {
+    let setup = Setup::new(vec![account()]).await;
+    let archive = setup.mailbox(&account_id(), "Archive").await;
+    let text = setup.file("notes.txt", "just some text\nwithout a header\n");
+    let missing = setup.directory.path().join("missing.mbox");
+    let report = setup
+        .engine
+        .import_files(archive, vec![text, missing], quiet())
+        .await
+        .unwrap();
+    assert_eq!((report.imported, report.failed), (0, 2));
+    assert_eq!(report.issues[0].file, "notes.txt");
+    assert_eq!(report.issues[1].file, "missing.mbox");
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_cancelled_import_keeps_what_it_imported() {
+    let setup = Setup::new(vec![account()]).await;
+    let archive = setup.mailbox(&account_id(), "Archive").await;
+    let file = setup.file("many.mbox", &mbox(&[("a", ""), ("b", ""), ("c", "")]));
+    let control = quiet();
+    control.cancel();
+    let report = setup
+        .engine
+        .import_files(archive, vec![file], control)
+        .await
+        .unwrap();
+    assert!(report.cancelled);
+    assert!(report.imported <= 1, "{report:?}");
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn local_folders_store_imports_at_once() {
+    let setup = Setup::new(vec![pop_account()]).await;
+    let pop = AccountId::new("home").unwrap();
+    let inbox = setup.mailbox(&pop, "INBOX").await;
+    let file = setup.file("local.mbox", &mbox(&[("here", "Status: RO\n")]));
+    let report = setup
+        .engine
+        .import_files(inbox, vec![file], quiet())
+        .await
+        .unwrap();
+    assert_eq!(report.imported, 1);
+    assert!(!report.uploading);
+    let listed = setup
+        .engine
+        .messages_named(&pop, "INBOX", 0, 10)
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].subject.as_deref(), Some("here"));
+    assert!(listed[0].flags.iter().any(|flag| flag == "\\Seen"));
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_exported_folder_reads_back_as_stored() {
+    let setup = Setup::new(vec![account()]).await;
+    let inbox = setup.mailbox(&account_id(), "INBOX").await;
+    let path = setup.directory.path().join("inbox.mbox");
+    let report = setup
+        .engine
+        .export_mailbox(inbox, path.clone(), quiet())
+        .await
+        .unwrap();
+    assert_eq!(report.messages, 1);
+    let mut reader = MboxReader::new(
+        std::fs::File::open(&path)
+            .map(std::io::BufReader::new)
+            .unwrap(),
+        1 << 20,
+    );
+    let message = reader.next_message().unwrap().unwrap();
+    assert!(reader.next_message().unwrap().is_none());
+    let stored = mail("known").replace('\n', "\r\n");
+    assert!(message.bytes.ends_with(stored.as_bytes()));
+    assert_private(&path);
+
+    let saved = setup.directory.path().join("known.eml");
+    let id = MessageId(
+        setup
+            .engine
+            .messages_named(&account_id(), "INBOX", 0, 1)
+            .await
+            .unwrap()[0]
+            .id,
+    );
+    setup.engine.save_message(id, saved.clone()).await.unwrap();
+    assert_eq!(std::fs::read(&saved).unwrap(), stored.as_bytes());
+    assert_private(&saved);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_cancelled_export_leaves_no_file() {
+    let setup = Setup::new(vec![account()]).await;
+    let inbox = setup.mailbox(&account_id(), "INBOX").await;
+    let path = setup.directory.path().join("never.mbox");
+    let control = quiet();
+    control.cancel();
+    let report = setup
+        .engine
+        .export_mailbox(inbox, path.clone(), control)
+        .await
+        .unwrap();
+    assert!(report.cancelled);
+    assert!(!path.exists());
+    let leftovers = std::fs::read_dir(setup.directory.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".hermod-export")
+        })
+        .count();
+    assert_eq!(leftovers, 0);
+    setup.engine.shutdown().await;
+}
+
+#[cfg(unix)]
+fn assert_private(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(path)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+#[cfg(not(unix))]
+fn assert_private(_: &Path) {}
+
+#[tokio::test]
+async fn settings_move_to_another_engine_without_secrets() {
+    let from = Setup::new(vec![account(), pop_account()]).await;
+    let archive = from.mailbox(&account_id(), "Archive").await;
+    let filing = hermod_protocol::MailRule {
+        name: "File it".to_owned(),
+        accounts: Some(vec!["work".to_owned()]),
+        enabled: true,
+        conditions: vec![hermod_protocol::RuleCondition::LargerThan { kilobytes: 1 }],
+        actions: vec![hermod_protocol::RuleAction::Move { folder: archive.0 }],
+        ..hermod_protocol::MailRule::default()
+    };
+    from.engine.set_mail_rules(vec![filing]).await.unwrap();
+    let text = from.engine.settings_export().unwrap();
+    assert!(
+        !text.contains("[[rule]]"),
+        "rules name local mailbox ids: {text}"
+    );
+    assert!(text.contains("imap.example.org"), "{text}");
+    assert!(!text.contains("password ="), "{text}");
+    assert!(!text.contains("secret"), "{text}");
+    assert!(!text.contains(&from.directory.path().display().to_string()));
+
+    let to = Setup::new(Vec::new()).await;
+    let (config, preview) = to.engine.preview_settings(&text).unwrap();
+    let changes: Vec<_> = preview
+        .accounts
+        .iter()
+        .map(|change| change.change)
+        .collect();
+    assert_eq!(changes, [SettingsChange::Create, SettingsChange::Create]);
+    let choice = SettingsImport {
+        token: 0,
+        accounts: vec!["work".to_owned()],
+        signatures: true,
+        preferences: true,
+    };
+    let imported = to.engine.import_settings(config, &choice).await.unwrap();
+    assert_eq!(imported.created, ["work"]);
+    assert_eq!(imported.failed, Vec::<(String, String)>::new());
+    assert_eq!(to.engine.accounts().len(), 1);
+
+    let (_, again) = to.engine.preview_settings(&text).unwrap();
+    assert_eq!(again.accounts[0].change, SettingsChange::Unchanged);
+    assert_eq!(again.accounts[1].change, SettingsChange::Create);
+    from.engine.shutdown().await;
+    to.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn insecure_and_malformed_settings_are_refused() {
+    let setup = Setup::new(Vec::new()).await;
+    assert!(setup.engine.preview_settings("not = [toml").is_err());
+    let mut insecure = account();
+    if let Incoming::Imap(server) = &mut insecure.incoming {
+        server.security = ConnectionSecurity::InsecurePlainLoopback;
+    }
+    let text = toml_of(insecure);
+    let (config, preview) = setup.engine.preview_settings(&text).unwrap();
+    assert_eq!(preview.accounts[0].change, SettingsChange::Refused);
+    let choice = SettingsImport {
+        token: 0,
+        accounts: vec!["work".to_owned()],
+        signatures: false,
+        preferences: false,
+    };
+    let imported = setup.engine.import_settings(config, &choice).await.unwrap();
+    assert_eq!(imported.created, [] as [String; 0]);
+    assert_eq!(imported.failed.len(), 1);
+    assert_eq!(setup.engine.accounts().len(), 0);
+    setup.engine.shutdown().await;
+}
+
+fn toml_of(account: AccountConfig) -> String {
+    let config = hermod_engine::Config {
+        accounts: vec![account],
+        ..hermod_engine::Config::default()
+    };
+    toml::to_string(&config).expect("toml")
+}

@@ -40,6 +40,7 @@ mod engine;
 mod error;
 mod event_edit;
 mod events;
+mod export;
 #[cfg(feature = "fake")]
 pub mod fake;
 #[cfg(feature = "fake")]
@@ -47,6 +48,7 @@ mod fake_pop;
 mod folders;
 mod ical;
 mod imip;
+mod import;
 mod incoming;
 mod invitations;
 mod located;
@@ -66,6 +68,7 @@ mod search;
 pub mod secrets;
 mod security;
 mod settings;
+mod settings_transfer;
 mod signatures;
 mod store_handle;
 mod sync;
@@ -106,6 +109,8 @@ pub use hermod_protocol::{
     TextTest,
 };
 pub use hermod_store::{StoredContact, StoredEvent};
+pub use import::TransferControl;
 pub use operations::OutgoingMail;
 pub use settings::{Appearance, ComposeSettings, IdentityConfig, Reading};
+pub use settings_transfer::MAX_SETTINGS_BYTES;
 pub use triage::DeletePlan;
