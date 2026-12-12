@@ -51,7 +51,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The demo downloads mail of up to 4 MB by itself (more than its attachments take), so that
-/// its large mail (about 165 MB) shows downloading by hand without making the demo slow.
+/// its large mail (about 7 MB) shows downloading by hand without making the demo slow.
 pub(crate) const DOWNLOAD_LIMITS: DownloadLimits = DownloadLimits {
     imap: 4_000_000,
     pop: 4_000_000,
@@ -453,11 +453,11 @@ fn seed_pop(server: &FakeServer, now: i64) {
     ));
 }
 
-/// A message of about 165 MB (an attachment of noise), over [`DOWNLOAD_LIMITS`].
+/// A message of a few MB (an attachment of noise), over [`DOWNLOAD_LIMITS`].
 fn large_mail(from: (&str, &str), to: (&str, &str), subject: &str, date: i64) -> Vec<u8> {
     // Noise does not compress: the size stays what it says.
     let mut state = 0x2545_f491_4f6c_dd1d_u64;
-    let noise: Vec<u8> = (0..120_000_000)
+    let noise: Vec<u8> = (0..5_000_000)
         .map(|_| {
             state ^= state << 13;
             state ^= state >> 7;
