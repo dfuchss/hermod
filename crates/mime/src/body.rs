@@ -10,13 +10,25 @@ const TEXT_WIDTH: usize = 10_000;
 /// mail stays far below.
 const MAX_HTML_BYTES: usize = 128 * 1024;
 
-/// The readable body as plain text: `text/plain` parts, HTML converted when there is no text.
+/// The most body text (in bytes) shown or indexed. Mail is downloaded by hand up to gigabytes:
+/// all of its text in the reader (or the index) would freeze it, so it is cut off here.
+const MAX_TEXT_BYTES: usize = 1024 * 1024;
+
+/// The readable body as plain text: `text/plain` parts, HTML converted when there is no text;
+/// at most [`MAX_TEXT_BYTES`].
 pub(crate) fn plain_text(message: &Message<'_>) -> String {
-    let parts: Vec<String> = message
-        .text_body()
-        .filter_map(|part| part_as_text(&part))
-        .collect();
-    parts.join("\n\n")
+    let mut text = String::new();
+    for part in message.text_body().filter_map(|part| part_as_text(&part)) {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        let room = MAX_TEXT_BYTES.saturating_sub(text.len());
+        text.push_str(truncate_at_char_boundary(&part, room));
+        if text.len() >= MAX_TEXT_BYTES {
+            break;
+        }
+    }
+    text
 }
 
 /// The HTML body parts joined; `None` when the message has no HTML.
@@ -74,5 +86,17 @@ mod tests {
         assert_eq!(truncate_at_char_boundary("aé", 2), "a");
         assert_eq!(truncate_at_char_boundary("aé", 3), "aé");
         assert_eq!(truncate_at_char_boundary("abc", 10), "abc");
+    }
+
+    #[test]
+    fn a_huge_text_body_is_cut_off() {
+        let body = "word ".repeat(MAX_TEXT_BYTES / 5 * 3);
+        let raw = format!("Subject: big\r\nContent-Type: text/plain\r\n\r\n{body}\r\nTHE END\r\n");
+        let message = mail_parser::MessageParser::default()
+            .parse(raw.as_bytes())
+            .expect("parsed");
+        let text = plain_text(&message);
+        assert!(text.len() <= MAX_TEXT_BYTES && text.len() > MAX_TEXT_BYTES / 2);
+        assert!(text.starts_with("word word") && !text.contains("THE END"));
     }
 }
