@@ -118,6 +118,13 @@
     "allow-save-message-eml",
     "allow-export-settings",
     "allow-preview-settings-import",
-    "allow-apply-settings-import"
+    "allow-apply-settings-import",
+    "allow-download-options",
+    "allow-set-download-options",
+    "allow-sync-folder",
+    "allow-storage-usage",
+    "allow-free-space-preview",
+    "allow-free-space",
+    "allow-search-on-server"
   ]
 }

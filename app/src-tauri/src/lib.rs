@@ -32,6 +32,7 @@ mod remote_images;
 mod rules;
 mod settings;
 mod state;
+mod storage;
 mod transfer;
 mod triage;
 #[cfg(feature = "ui-bridge")]
@@ -169,6 +170,13 @@ pub fn run() {
             rules::list_rules,
             rules::set_rules,
             rules::run_rules,
+            storage::download_options,
+            storage::set_download_options,
+            storage::sync_folder,
+            storage::storage_usage,
+            storage::free_space_preview,
+            storage::free_space,
+            storage::search_on_server,
             commands::sync_now,
             commands::password_requests,
             commands::connection_states,
@@ -445,6 +453,7 @@ mod tests {
         handler.extend(names(source, "own_keys::", ','));
         handler.extend(names(source, "rules::", ','));
         handler.extend(names(source, "transfer::", ','));
+        handler.extend(names(source, "storage::", ','));
         let manifest = names(include_str!("../build.rs"), "\"", '"');
         assert!(handler.len() > 10);
         assert_eq!(handler, manifest);

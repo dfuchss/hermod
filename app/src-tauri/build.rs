@@ -121,6 +121,13 @@ const COMMANDS: &[&str] = &[
     "export_settings",
     "preview_settings_import",
     "apply_settings_import",
+    "download_options",
+    "set_download_options",
+    "sync_folder",
+    "storage_usage",
+    "free_space_preview",
+    "free_space",
+    "search_on_server",
 ];
 
 fn main() {
