@@ -10,8 +10,9 @@
 | Hermod asks for the password every start (Linux) | No Secret Service is running; start GNOME Keyring or KWallet (on KDE, KWallet must be open and provide the Secret Service). |
 | An S/MIME message cannot be decrypted on Linux | With libksba older than 1.9 (Fedora 1.8), `gpgsm` cannot read AES-GCM mail; see [Known limitations](Known-Limitations.md). Run `gpgsm --version` to see the libksba version. |
 | Creating a key does nothing or fails | GnuPG's pinentry must be able to open; install one for your desktop (`pinentry-gnome3`, `pinentry-qt`, `pinentry-mac`). |
-| A message shows only its header, or "not downloaded" | The account is set to download headers only, or the mail is older or larger than the limits (Settings → Storage). Open it while online to fetch the body. |
+| A message shows only its header, or "not downloaded" | The account is set to download headers only, or the mail is older or larger than the limits (Settings → Storage). Open it while online to fetch the body. Mail above 64 MiB (IMAP) or 256 MiB (POP3) is never fetched by itself: the reader shows its size and **Download (N MB)** ([Large mail](Usage.md#large-mail)). |
 | A folder is greyed in the sidebar | It is not synced (Settings → Storage → Folders); opening it fetches it once. |
+| A POP3 message is listed as "Message too large: N MB" | It stays on the server, which Hermod never deletes it from. Open it and press **Download**; if the server no longer has it, Hermod says so ([Large mail](Usage.md#large-mail)). |
 | An imported file adds nothing | The messages are already in the folder (same Message-ID), over 64 MiB, or the file is not mbox (it must start with a `From ` line). The import report says which. |
 | A rule did nothing | Rules run only on new mail in an INBOX, once per message; use *Run rules now* for old mail. A rule whose folder was deleted is turned off (Settings → Rules). |
 | `Enter` in compose does not send | By design: use `⌘↩` (Ctrl+Enter). |

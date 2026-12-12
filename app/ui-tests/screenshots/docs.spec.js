@@ -42,6 +42,16 @@ test('main window, security chips, invitation', async ({ app }) => {
   await capture(page, 'invitation');
 });
 
+test('reader large', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await mailbox(page, 'Work', 'Projects').click();
+  await openMessage(page, /Harbor site survey scans/);
+  await expect(reader(page).getByRole('region', { name: 'Not downloaded' })).toBeVisible();
+  await expect(reader(page).getByRole('button', { name: /^Download \(\d+ MB\)$/ })).toBeVisible();
+  await capture(page, 'reader-large');
+});
+
 test('compose', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);

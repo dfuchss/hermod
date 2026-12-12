@@ -24,7 +24,7 @@ Accounts are edited and removed in Settings → Accounts. Changing a server outs
 
 - **IMAP:** the INBOX is watched with IDLE, other folders are polled. Mail is synced newest first, INBOX first, in batches, so the app stays usable during a first sync of a large mailbox. QRESYNC and CONDSTORE are used where the server has them.
 - **POP3:** mail is downloaded into local folders (Inbox, Sent, Drafts, Trash, Archive) and polled. By default it stays on the server; per account you can instead delete it right after download, after a number of days, or once you deleted it in Hermod. Nothing is deleted on the server before it is safely stored locally. Sent mail and drafts of a POP3 account stay on this computer.
-- **Very large mail:** Hermod does not download mail over 64 MiB (IMAP) or 256 MiB (POP3) by itself. It is listed by its header (on POP3, sender and subject if the server tells them, else "Message too large: N MB") and stays on the server, which never deletes it before you download it. Opening it shows its size and **Download (N MB)**: the download runs with its progress and Cancel, up to 2 GiB, and afterwards the message is like any other (exported, saved, and on POP3 deleted on the server as the account's options say). If the server no longer has it, Hermod says so.
+- **Very large mail:** providers usually cap mail at 20 to 50 MB, so this rarely happens. Hermod does not download mail over 64 MiB (IMAP) or 256 MiB (POP3) by itself; see [Large mail](#large-mail) below.
 
 Each account in the sidebar shows its connection state. When a server is unreachable, Hermod retries with increasing pauses and shows how many changes are waiting.
 
@@ -37,6 +37,17 @@ Each account in the sidebar shows its connection state. When a server is unreach
 - **Attachments** can be saved (one or all). Documents, pictures, audio, video, calendars and contacts can also be opened with the system's app; anything else (programs, scripts, archives, web pages, attached messages) is only saved, after a warning. Opened and saved files are marked as downloaded (macOS quarantine, the Windows zone identifier), so the system's protections apply; legacy Office files (`.doc`, `.xls`, `.ppt`, `.rtf`) are opened only where that mark exists.
 - The chips below the sender show [signatures, encryption and the domain check](Encryption.md).
 - *Add sender to contacts* next to the sender opens a new contact card.
+
+### Large mail
+
+Hermod never downloads a message above 64 MiB (IMAP) or 256 MiB (POP3) by itself. Providers typically cap mail at 20 to 50 MB, so this rarely matters.
+
+- **IMAP:** the message is listed by its header (sender, subject, date). The reader shows its size and **Download (N MB)**. It is never downloaded automatically, not by the [download options](#download-options-and-storage) and not when Hermod fills in missing bodies.
+- **POP3:** the message stays on the server, and Hermod never deletes it there. It is listed in the Inbox with its sender and subject (read with `TOP`) or, if the server does not tell them, as "Message too large: N MB", and it counts as new mail. Open it and press **Download**. Once it is stored, the account's deletion options apply as for any other message. If the server no longer has it, Hermod says so.
+- **Downloading by hand** takes up to 2 GiB. It is streamed to disk and shows its progress with **Cancel**; a cancelled or failed download changes nothing.
+- **Above 256 MiB** (possible only after a download by hand) a message is never loaded whole. The reader shows its first 8 MiB with a note and no attachments, and the sender checks (DKIM, Autocrypt) are skipped. **Save as .eml** streams the stored message to the file, so you can open all of it in another app. Folder export leaves such a message out of the mbox file and lists it in the report.
+
+![A message too large to download by itself, with its size and the Download button](screenshots/reader-large-light.png)
 
 ## Triage
 
@@ -121,7 +132,7 @@ If the folder of a rule is deleted, the rule is turned off and says why. Rules o
 ## Import and export
 
 - **Import mail…** in a folder's menu reads `.eml` files or an mbox file (with the flags and dates in them) into that folder. On an IMAP account the mail is uploaded in the background and appears after the next sync; in a POP3 account it is stored here. Messages already in the folder (by Message-ID) are reported, not imported twice, and so are those over 64 MiB. A report lists what was skipped. Imported mail is never announced and rules do not run on it; it has no verified sender, so the domain check shows nothing for it.
-- **Export folder…** writes the folder to an mbox file, with the stored bytes of every message, encrypted mail still encrypted. Mail whose body is not stored here (see [Download options](#download-options-and-storage)) is skipped and reported, not downloaded.
+- **Export folder…** writes the folder to an mbox file, with the stored bytes of every message, encrypted mail still encrypted. Mail whose body is not stored here (see [Download options](#download-options-and-storage)) is skipped and reported, not downloaded; so is a message above 256 MiB (see [Large mail](#large-mail)).
 - **Save as .eml** in the reader's toolbar saves the open message as it is stored.
 - **Export settings…** and **Import settings…** in Settings → Accounts move your setup to another computer. The file holds accounts, identities, signatures and preferences, but no passwords, no rules and no security settings (keys, certificates, Autocrypt, DKIM). Importing shows what would change first. A new account asks for its password through the usual dialog and starts with default security settings; an existing one keeps its passwords and security settings. A server or user name that differs from the existing account, an insecure connection or a switch between IMAP and POP3 is refused. A new account whose servers are outside its address's domain is not pre-selected.
 

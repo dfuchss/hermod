@@ -8,6 +8,7 @@ The specs are in `app/ui-tests/screenshots/` with their own configuration, `app/
 |---|---|
 | `main` | Main window with the message list and a message with attachments |
 | `security` | An encrypted, signed message with its security chips |
+| `reader-large` | The reader with the size and the Download button of a message too large to download by itself |
 | `invitation` | An invitation card in the reader |
 | `compose`, `compose-recipients` | The compose window with Markdown and a completed recipient, and with two recipient chips |
 | `add-account` | The add-account dialog with settings found by autodiscovery |
