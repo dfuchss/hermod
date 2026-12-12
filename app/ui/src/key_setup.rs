@@ -221,19 +221,25 @@ pub(crate) fn KeySetup(
         }
         .into_any(),
         Step::Offer => view! { <OfferStep setup /> }.into_any(),
-        Step::Pick => view! { <PickStep setup /> }.into_any(),
+        Step::Pick => view! { <PickStep setup done /> }.into_any(),
         Step::Create => view! { <CreateStep setup /> }.into_any(),
         Step::Finish(key) => view! { <FinishStep setup key done /> }.into_any(),
     }
     };
-    let finishing = move || matches!(setup.step.get(), Step::Finish(_) | Step::Create);
+    // These steps have their own actions (Pick's include Skip).
+    let own_actions = move || {
+        matches!(
+            setup.step.get(),
+            Step::Finish(_) | Step::Create | Step::Pick
+        )
+    };
     view! {
         <div class="dialog-body form key-setup">
             <DialogHeading icon=icondata::LuKeyRound title="Your OpenPGP key"
                 text="With your own key, Hermod signs your mail and others can encrypt mail to you." />
             {body}
             {move || setup.error.get().map(|message| view! { <p class="form-error" role="alert"><Icon icon=icondata::LuCircleAlert />{message}</p> })}
-            <Show when=move || !finishing()>
+            <Show when=move || !own_actions()>
                 <div class="dialog-actions">
                     <button type="button" on:click=move |_| done() disabled=move || setup.busy.get()>"Skip"</button>
                 </div>
@@ -261,9 +267,9 @@ fn OfferStep(setup: Setup) -> impl IntoView {
     }
 }
 
-/// Keys exist: confirm the one or pick among several.
+/// Keys exist: confirm the one or pick among several; Skip sits with "Use this key".
 #[component]
-fn PickStep(setup: Setup) -> impl IntoView {
+fn PickStep(setup: Setup, done: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
     let keys = move || setup.own.with(|own| own.keys.clone());
     let choose = move |_| {
         let picked = setup.chosen.get_untracked().and_then(|chosen| {
@@ -293,11 +299,15 @@ fn PickStep(setup: Setup) -> impl IntoView {
                 }
             }).collect_view()}
         </div>
-        <div class="settings-actions">
-            <span>
-                <button type="button" on:click=move |_| setup.step.set(Step::Create)>"Create a new key"</button>
-                <button type="button" disabled=move || setup.busy.get() on:click=move |_| setup.import()>"Import a key file…"</button>
-            </span>
+        <p class="hint key-alternatives">
+            "Or "
+            <button type="button" class="link-button" on:click=move |_| setup.step.set(Step::Create)>"create a new key"</button>
+            " or "
+            <button type="button" class="link-button" disabled=move || setup.busy.get() on:click=move |_| setup.import()>"import a key file"</button>
+            "."
+        </p>
+        <div class="dialog-actions">
+            <button type="button" on:click=move |_| done() disabled=move || setup.busy.get()>"Skip"</button>
             <button type="button" class="primary" on:click=choose disabled=move || setup.chosen.with(Option::is_none)>"Use this key"</button>
         </div>
     }
