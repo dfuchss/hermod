@@ -14,7 +14,7 @@ use hermod_mime::Attachment;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Manager};
-use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{FilePath, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
 /// The longest file name written, in bytes (common file systems allow 255).
@@ -108,8 +108,7 @@ pub(crate) async fn save_all<C: Connector>(
         return Ok(0);
     }
     let (answer, answered) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
+    crate::window::file_dialog(app)
         .set_title("Save all attachments to")
         .pick_folder(move |folder| {
             let _ = answer.send(folder);
@@ -175,7 +174,7 @@ async fn fetch<C: Connector>(engine: &Engine<C>, id: i64, part: u32) -> CommandR
 async fn save_as(app: &AppHandle, attachment: &Attachment) -> CommandResult<bool> {
     let name = safe_file_name(attachment.filename.as_deref(), &attachment.mime_type);
     let (answer, answered) = tokio::sync::oneshot::channel();
-    let mut dialog = app.dialog().file().set_file_name(name);
+    let mut dialog = crate::window::file_dialog(app).set_file_name(name);
     if let Ok(downloads) = app.path().download_dir() {
         dialog = dialog.set_directory(downloads);
     }
@@ -200,14 +199,16 @@ async fn save_as(app: &AppHandle, attachment: &Attachment) -> CommandResult<bool
 /// Warns that `name` may run code and asks whether to save it instead; true to save.
 async fn confirm_save_instead(app: &AppHandle, name: &str) -> bool {
     let (answer, answered) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .message(format!(
+    crate::window::message_dialog(
+        app,
+        format!(
             "Hermod opens only documents, pictures, audio and video. \u{201c}{name}\u{201d} \
              may be a program, script, installer, archive, web page or mail message, and \
              opening it could run code on your computer or load remote content.\n\nSave it instead, if you trust the sender and know \
              what it is?"
-        ))
-        .title("Attachment not opened")
+        ),
+    )
+    .title("Attachment not opened")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
             "Save…".to_owned(),

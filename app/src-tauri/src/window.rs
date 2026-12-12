@@ -4,6 +4,7 @@ use crate::events::MAIN_WINDOW;
 use tauri::menu::{Menu, MenuItem};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, MessageDialogBuilder};
 
 /// Creates the main window from the configuration (`create: false` there) with the navigation
 /// guard: at start, and again when it was closed while a compose window kept Hermod running.
@@ -138,6 +139,28 @@ pub(crate) fn focus_main<R: Runtime>(app: &AppHandle<R>) -> bool {
     let _ = window.unminimize();
     let _ = window.set_focus();
     reopened
+}
+
+/// A file dialog of the dialog plugin, modal to the main window while it is open (every file
+/// dialog is asked for there).
+pub(crate) fn file_dialog<R: Runtime>(app: &AppHandle<R>) -> FileDialogBuilder<R> {
+    let dialog = app.dialog().file();
+    match app.get_webview_window(MAIN_WINDOW) {
+        Some(main) => dialog.set_parent(&main),
+        None => dialog,
+    }
+}
+
+/// A message dialog of the dialog plugin, modal to the main window while it is open.
+pub(crate) fn message_dialog<R: Runtime>(
+    app: &AppHandle<R>,
+    message: impl Into<String>,
+) -> MessageDialogBuilder<R> {
+    let dialog = app.dialog().message(message);
+    match app.get_webview_window(MAIN_WINDOW) {
+        Some(main) => dialog.parent(&main),
+        None => dialog,
+    }
 }
 
 #[cfg(test)]

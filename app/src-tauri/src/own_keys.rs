@@ -13,7 +13,7 @@ use hermod_protocol::{
 };
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, State};
-use tauri_plugin_dialog::{DialogExt, FilePath};
+use tauri_plugin_dialog::FilePath;
 
 /// The largest key or PKCS#12 file Hermod reads; real ones have a few kilobytes.
 const MAX_KEY_FILE_BYTES: u64 = 1024 * 1024;
@@ -168,8 +168,7 @@ async fn pick_file(
     (kind, extensions): (&str, &[&str]),
 ) -> CommandResult<Option<PathBuf>> {
     let (answer, answered) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
+    crate::window::file_dialog(app)
         .set_title(title)
         .add_filter(kind, extensions)
         .pick_file(move |path| {
@@ -180,8 +179,7 @@ async fn pick_file(
 
 async fn save_file(app: &AppHandle, name: &str) -> CommandResult<Option<PathBuf>> {
     let (answer, answered) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
+    crate::window::file_dialog(app)
         .set_file_name(name)
         .add_filter("OpenPGP keys", &["asc"])
         .save_file(move |path| {

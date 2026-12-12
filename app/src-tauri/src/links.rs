@@ -18,7 +18,7 @@ use hermod_protocol::DisplayMessage;
 use std::sync::OnceLock;
 use tauri::http::{Request, Response, StatusCode};
 use tauri::{AppHandle, Runtime, UriSchemeContext, UriSchemeResponder, Url};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::mpsc;
 
@@ -66,8 +66,7 @@ pub(crate) fn start(app: &AppHandle) {
             // One dialog per click; a link waiting for an answer does not hold up the next.
             tauri::async_runtime::spawn(async move {
                 if let Err(reason) = open_link(&app, &link.target, Some(&link.text)).await {
-                    app.dialog()
-                        .message(reason)
+                    crate::window::message_dialog(&app, reason)
                         .title("Link not opened")
                         .kind(MessageDialogKind::Warning)
                         .show(|_| {});
@@ -219,8 +218,7 @@ fn shown_host_differs(text: &str, target: &Url) -> Option<String> {
 /// another host the link's text showed.
 async fn open_web_url(app: &AppHandle, url: &Url, shown: Option<&str>) -> CommandResult<bool> {
     let (answer, answered) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .message(confirmation(url, shown))
+    crate::window::message_dialog(app, confirmation(url, shown))
         .title(if shown.is_some() {
             "Link goes elsewhere"
         } else {
