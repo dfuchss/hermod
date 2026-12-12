@@ -930,14 +930,13 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent-ri
 .copy-toggles button { min-width: 36px; color: var(--text-tertiary); }
 
 /* From: the sending identity as a compact button, the list of identities below it. */
-.identity-picker { position: relative; min-width: 0; flex: 0 1 auto; display: flex; }
+.identity-picker { position: relative; min-width: 0; flex: 1 1 auto; display: flex; }
 .identity-button {
-  width: max-content; max-width: 100%; height: var(--control-h); gap: 0; padding: 0 var(--space-2);
+  width: 100%; height: var(--control-h); gap: 0; padding: 0 var(--space-2);
   margin-left: calc(-1 * var(--space-2)); justify-content: flex-start;
   background: transparent; border-color: transparent; box-shadow: none; font-weight: var(--weight-regular);
 }
 .identity-button:hover:not(:disabled), .identity-picker.open .identity-button { background: var(--surface-hover); }
-/* Margins, not gap: WebKit leaves a flex gap out of the button's max-content width. */
 .identity-button > * + * { margin-left: var(--space-2); }
 .identity-button > svg { width: var(--icon-sm); height: var(--icon-sm); color: var(--text-tertiary); }
 .identity-name { font-weight: var(--weight-medium); color: var(--text); flex: 0 1 auto; }
@@ -949,7 +948,7 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent-ri
 }
 .picker-menu {
   position: absolute; z-index: 30; top: calc(100% + var(--space-1)); left: calc(-1 * var(--space-2));
-  min-width: max(100%, 320px); max-width: min(480px, calc(100vw - 96px)); max-height: 320px; overflow-y: auto;
+  min-width: 320px; max-width: min(480px, calc(100vw - 96px)); max-height: 320px; overflow-y: auto;
   margin: 0; padding: var(--space-1); list-style: none;
   background: var(--surface-raised); border: 1px solid var(--line); border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg); animation: suggestions-in 90ms ease-out;
