@@ -265,10 +265,12 @@ fn Account(account: AccountSummary) -> impl IntoView {
     }
 }
 
-/// Fetches a folder the download options leave out, opened in the list.
-fn sync_folder(ui: Ui, mailbox: i64) {
+/// Fetches a folder the download options leave out, opened in the list, and lists it again.
+fn sync_folder(ui: Ui, mailbox: i64, account: String) {
     leptos::task::spawn_local(async move {
-        ui.report(crate::api::sync_folder(mailbox).await);
+        if ui.report(api::sync_folder(mailbox).await).is_some() {
+            ui.load_mailboxes(&account, true).await;
+        }
     });
 }
 
@@ -378,6 +380,7 @@ fn Entry(entry: TreeEntry) -> impl IntoView {
             let icon = mailbox_icon(&mailbox);
             let unread = mailbox.unread_count;
             let synced = mailbox.synced;
+            let account_id = mailbox.account.clone();
             let title = if synced {
                 format!("{} · {} messages", entry.label, mailbox.message_count)
             } else {
@@ -395,7 +398,7 @@ fn Entry(entry: TreeEntry) -> impl IntoView {
                     on:click=move |_| {
                         ui.choose_mailbox(&mailbox);
                         if !synced {
-                            sync_folder(ui, id);
+                            sync_folder(ui, id, account_id.clone());
                         }
                     }
                     aria-haspopup="menu"

@@ -30,10 +30,18 @@ pub(crate) fn size_text(bytes: u64) -> String {
     } else {
         (bytes * 10 / (KB * KB * KB), "GB")
     };
-    if value >= 100 {
+    if value >= 100 || value % 10 == 0 {
         format!("{} {unit}", value / 10)
     } else {
         format!("{}.{} {unit}", value / 10, value % 10)
+    }
+}
+
+fn messages_text(count: u64) -> String {
+    if count == 1 {
+        "1 message".to_owned()
+    } else {
+        format!("{count} messages")
     }
 }
 
@@ -126,9 +134,13 @@ impl Downloads {
         change(&mut changed);
         self.options.set(Some(changed.clone()));
         leptos::task::spawn_local(async move {
-            if let Err(error) = api::set_download_options(&changed).await {
-                self.ui.error(&error);
-                self.load(changed.account);
+            match api::set_download_options(&changed).await {
+                // The sidebar greys the folders left out.
+                Ok(saved) => self.ui.load_mailboxes(&saved.account, false).await,
+                Err(error) => {
+                    self.ui.error(&error);
+                    self.load(changed.account);
+                }
             }
         });
     }
@@ -370,9 +382,9 @@ fn FreeSpaceForm(
         leptos::task::spawn_local(async move {
             if let Some(freed) = ui.report(api::free_space(&request).await) {
                 let text = format!(
-                    "Freed {} from {} messages",
+                    "Freed {} from {}",
                     size_text(freed.bytes),
-                    freed.messages
+                    messages_text(freed.messages)
                 );
                 ui.toast(NewToast::new(NoticeKind::Success, text));
                 reload();
@@ -398,7 +410,7 @@ fn FreeSpaceForm(
                 if found.messages == 0 {
                     "Nothing to free with these limits".to_owned()
                 } else {
-                    format!("Frees about {} from {} messages", size_text(found.bytes), found.messages)
+                    format!("Frees about {} from {}", size_text(found.bytes), messages_text(found.messages))
                 }
             })}</span>
             <Show
@@ -422,6 +434,7 @@ mod tests {
         assert_eq!(size_text(512), "512 bytes");
         assert_eq!(size_text(1536), "1.5 KB");
         assert_eq!(size_text(250 * 1024), "250 KB");
+        assert_eq!(size_text(1024 * 1024), "1 MB");
         assert_eq!(size_text(12 * 1024 * 1024 + 300_000), "12 MB");
         assert_eq!(size_text(3 * 1024 * 1024 * 1024 / 2), "1.5 GB");
     }

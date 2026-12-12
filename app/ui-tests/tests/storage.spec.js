@@ -1,0 +1,78 @@
+// Flow: download options and local storage. Work downloads headers only and leaves Receipts
+// out (saved to the accounts file); Free space drops the body of the large attachment mail
+// after showing what it frees; the local search no longer finds its text, the search on the
+// server does, and opening it fetches the body again. Receipts is greyed and synced on demand.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test, expect, shoot } from '../support/fixtures.js';
+import { outputDir } from '../support/paths.js';
+import { mailbox, messageList, openMessage, reader, row, toast, waitForInbox } from '../support/ui.js';
+
+/** The demo's accounts file, or '' before it is written. */
+function accountsFile(testInfo) {
+  try {
+    return readFileSync(join(outputDir, 'run', testInfo.testId, 'hermod-demo', 'accounts.toml'), 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+test('download options, free space and search on the server', async ({ app }, testInfo) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await page.keyboard.press('Meta+,');
+  const settings = page.getByRole('region', { name: 'Settings' });
+  await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Storage' }).click();
+  await expect(settings.getByRole('heading', { level: 2, name: 'Storage' })).toBeVisible();
+  await expect(settings.getByRole('table').getByRole('rowheader', { name: 'Work' })).toBeVisible();
+
+  // Headers only, and Receipts left out: saved for the account at once.
+  const headers = settings.getByRole('button', { name: 'Headers only' });
+  await headers.click();
+  await expect(headers).toHaveAttribute('aria-pressed', 'true');
+  await expect(settings.getByRole('combobox', { name: 'Whole if younger than' })).toBeHidden();
+  const receiptsSync = settings.getByRole('checkbox', { name: 'Sync Receipts' });
+  await receiptsSync.uncheck();
+  await expect(receiptsSync).not.toBeChecked();
+  await expect(settings.getByRole('checkbox', { name: 'Sync Inbox' })).toBeDisabled();
+  await expect.poll(() => accountsFile(testInfo)).toContain('bodies = "headers"');
+  const saved = accountsFile(testInfo);
+  expect(saved).toContain('[[download]]');
+  expect(saved).toMatch(/\[\[download\.folder\]\]\s*name = "Receipts"\s*sync = false/);
+  await shoot(page, 'settings-storage');
+
+  // Free space: nothing a year old; then everything of 1 MB or more, shown before it is done.
+  const check = settings.getByRole('button', { name: 'Show what it frees' });
+  await check.click();
+  await expect(settings.getByText('Nothing to free with these limits')).toBeVisible();
+  await settings.getByRole('combobox', { name: 'Older than' }).selectOption({ label: 'Any age' });
+  await settings.getByRole('combobox', { name: 'Or larger than' }).selectOption({ label: '1 MB' });
+  await check.click();
+  await expect(settings.getByText(/Frees about [\d.]+ MB from 1 message$/)).toBeVisible();
+  await shoot(page, 'settings-free-space');
+  await settings.getByRole('button', { name: 'Free space', exact: true }).click();
+  await expect(toast(page, /Freed [\d.]+ MB from 1 message/)).toBeVisible();
+  await settings.getByRole('button', { name: 'Close settings' }).click();
+
+  // Receipts is greyed; opening it syncs it once.
+  const receipts = mailbox(page, 'Work', 'Receipts');
+  await expect(receipts).toHaveClass(/unsynced/);
+  await receipts.click();
+  await expect.poll(() => app.bridge.callsOf('sync_folder').length).toBe(1);
+
+  // The dropped body is no longer searched here, but on the server.
+  const search = page.getByRole('searchbox', { name: 'Search mail' });
+  await search.fill('widths');
+  await search.press('Enter');
+  await expect(page.getByRole('button', { name: 'On the server' })).toBeVisible();
+  await expect(row(page, /revised floor plan/)).toHaveCount(0);
+  await page.getByRole('button', { name: 'On the server' }).click();
+  await expect(row(page, /revised floor plan/)).toBeVisible();
+  await expect(messageList(page).getByRole('row')).toHaveCount(1);
+  await shoot(page, 'search-on-server');
+
+  // Opened, the body comes back from the server.
+  await openMessage(page, /revised floor plan/);
+  await expect(reader(page)).toContainText('fire escape widths');
+  await expect(reader(page)).toContainText('Atlas-floor-plan-rev4.pdf');
+});
