@@ -76,7 +76,7 @@ fn recorded() -> (TransferControl, Arc<Mutex<Vec<TransferProgress>>>) {
     let progress = Arc::new(Mutex::new(Vec::new()));
     let control = TransferControl::new({
         let progress = Arc::clone(&progress);
-        move |step| progress.lock().unwrap().push(step)
+        move |step| progress.lock().expect("progress").push(step)
     });
     (control, progress)
 }
@@ -109,7 +109,7 @@ async fn a_too_large_message_is_downloaded_only_by_hand_and_in_pieces() {
             .all(|uids| !uids.contains(&huge)),
         "never downloaded by itself"
     );
-    assert!(server.partial_fetches().is_empty());
+    assert_eq!(server.partial_fetches().len(), 0);
 
     let (control, progress) = recorded();
     engine.download_message(id, control).await.unwrap();

@@ -482,35 +482,40 @@ async fn a_header_only_stand_in_is_not_exported_as_the_message() {
     assert!(error.to_string().contains("not downloaded"), "{error}");
     assert!(!saved.exists());
 
-    // Downloaded by hand, it is exported like any message.
+    exports_once_downloaded(&setup, MessageId(stand_in.id), inbox, &path).await;
+    setup.engine.shutdown().await;
+}
+
+/// Downloaded by hand, the message `huge` is exported and saved like any message.
+async fn exports_once_downloaded(setup: &Setup, huge: MessageId, inbox: MailboxId, path: &Path) {
     setup
         .engine
-        .download_message(MessageId(stand_in.id), quiet())
+        .download_message(huge, quiet())
         .await
-        .unwrap();
-    std::fs::remove_file(&path).unwrap();
+        .expect("downloaded");
+    std::fs::remove_file(path).expect("removed");
     let report = setup
         .engine
-        .export_mailbox(inbox, path.clone(), quiet())
+        .export_mailbox(inbox, path.to_path_buf(), quiet())
         .await
-        .unwrap();
+        .expect("exported");
     assert_eq!((report.messages, report.skipped), (2, 0));
     assert!(
-        std::fs::read_to_string(&path)
-            .unwrap()
+        std::fs::read_to_string(path)
+            .expect("the export")
             .contains("all about huge")
     );
+    let saved = setup.directory.path().join("huge.eml");
     setup
         .engine
-        .save_message(MessageId(stand_in.id), saved.clone())
+        .save_message(huge, saved.clone())
         .await
-        .unwrap();
+        .expect("saved");
     assert!(
         std::fs::read_to_string(&saved)
-            .unwrap()
+            .expect("the saved message")
             .contains("all about huge")
     );
-    setup.engine.shutdown().await;
 }
 
 /// Which messages are stored by their header only the store says, not their text: a mail

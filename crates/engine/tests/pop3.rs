@@ -1056,7 +1056,7 @@ fn recorded() -> (
     let progress = Arc::new(Mutex::new(Vec::new()));
     let control = TransferControl::new({
         let progress = Arc::clone(&progress);
-        move |step| progress.lock().unwrap().push(step)
+        move |step| progress.lock().expect("progress").push(step)
     });
     (control, progress)
 }
@@ -1105,7 +1105,11 @@ async fn a_listed_message_is_downloaded_by_hand_in_pieces_then_deleted_per_the_o
     deliver(&setup.pop, &["small"]);
     setup.sync().await;
     assert_eq!(setup.inbox().await, ["huge", "small"]);
-    assert_eq!(setup.pop.uidls(), [uidl.clone()], "only the small one went");
+    assert_eq!(
+        setup.pop.uidls(),
+        std::slice::from_ref(&uidl),
+        "only the small one went"
+    );
     let huge = message(&setup.engine, "INBOX", "huge").await;
 
     let (control, progress) = recorded();
