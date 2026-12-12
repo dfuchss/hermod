@@ -42,7 +42,7 @@ Hermod has no update check.
 - **Crypto** runs in your GnuPG; Hermod decrypts only top-level encrypted messages, refuses OpenPGP without integrity protection, shows S/MIME without integrity as text only, never imports OpenPGP keys from signatures (S/MIME certificates in signed mail do go into your keybox, as `gpgsm` does it), never lets `gpgsm` ask you to trust a root certificate, and pins recipient keys. Details: [Encryption](Encryption.md).
 - **Forged mail.** Autocrypt keys, automatic remote images and invitation changes all require a verified sender domain; `Authentication-Results` count only under your own server's authserv-id.
 - **Sending** never repeats mail that may already have been delivered: when the connection breaks after the message was handed over, it is parked for your decision. Every SMTP step has a time limit.
-- **Parsing** never trusts sizes from the server: IMAP commands and answers are capped (64 MiB), oversized mail is stored as a header-only stand-in, discovery XML is parsed without DTDs and with size and depth limits.
+- **Parsing** never trusts sizes from the server: IMAP commands and answers are capped (64 MiB), oversized mail is stored by its header only (marked so in the store, never by anything in the mail's text) until you download it by hand, streamed to disk, discovery XML is parsed without DTDs and with size and depth limits.
 - **Release builds** refuse to compile with the demo mode, the UI test bridge or the test-only certificate roots, and `scripts/check.sh` checks that the app's and the CLI's dependency trees contain none of them, nor the test-only DNS overrides.
 - The code forbids `unsafe` in every crate.
 

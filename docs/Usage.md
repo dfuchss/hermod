@@ -24,6 +24,7 @@ Accounts are edited and removed in Settings → Accounts. Changing a server outs
 
 - **IMAP:** the INBOX is watched with IDLE, other folders are polled. Mail is synced newest first, INBOX first, in batches, so the app stays usable during a first sync of a large mailbox. QRESYNC and CONDSTORE are used where the server has them.
 - **POP3:** mail is downloaded into local folders (Inbox, Sent, Drafts, Trash, Archive) and polled. By default it stays on the server; per account you can instead delete it right after download, after a number of days, or once you deleted it in Hermod. Nothing is deleted on the server before it is safely stored locally. Sent mail and drafts of a POP3 account stay on this computer.
+- **Very large mail:** Hermod does not download mail over 64 MiB (IMAP) or 256 MiB (POP3) by itself. It is listed by its header (on POP3, sender and subject if the server tells them, else "Message too large: N MB") and stays on the server, which never deletes it before you download it. Opening it shows its size and **Download (N MB)**: the download runs with its progress and Cancel, up to 2 GiB, and afterwards the message is like any other (exported, saved, and on POP3 deleted on the server as the account's options say). If the server no longer has it, Hermod says so.
 
 Each account in the sidebar shows its connection state. When a server is unreachable, Hermod retries with increasing pauses and shows how many changes are waiting.
 
