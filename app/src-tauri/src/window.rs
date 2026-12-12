@@ -1,17 +1,20 @@
 //! The app's windows: the main window, and the navigation guard every window gets.
 
+use crate::events::MAIN_WINDOW;
 use tauri::menu::{Menu, MenuItem};
 use tauri::webview::NewWindowResponse;
-use tauri::{AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 /// Creates the main window from the configuration (`create: false` there) with the navigation
-/// guard.
-pub(crate) fn create_main(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+/// guard: at start, and again when it was closed while a compose window kept Hermod running.
+/// Its label stays `main`, which its capability (`capabilities/main.json`) is bound to.
+pub(crate) fn create_main<R: Runtime, M: Manager<R>>(
+    app: &M,
+) -> Result<WebviewWindow<R>, Box<dyn std::error::Error>> {
     let mut config = main_config(app)?.clone();
     config.url = page(std::mem::take(&mut config.url));
     config.visible = config.visible && shown();
-    guarded(app, WebviewWindowBuilder::from_config(app, &config)?)?.build()?;
-    Ok(())
+    Ok(guarded(app, WebviewWindowBuilder::from_config(app, &config)?)?.build()?)
 }
 
 /// The page a window loads: `url`, or a blank one in UI tests (feature `ui-bridge`), where a
@@ -35,7 +38,7 @@ fn main_config<R: Runtime>(
         .app
         .windows
         .iter()
-        .find(|window| window.label == "main")
+        .find(|window| window.label == MAIN_WINDOW)
         .ok_or_else(|| "tauri.conf.json has no main window".into())
 }
 
@@ -118,20 +121,52 @@ pub(crate) fn app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>>
     Ok(menu)
 }
 
-/// Shows, un-minimizes and focuses the main window (a second launch, a `mailto:` link).
-pub(crate) fn focus_main(app: &AppHandle) {
-    let Some(window) = app.get_webview_window("main") else {
-        return;
+/// Shows, un-minimizes and focuses the main window (a second launch, a `mailto:` link, a
+/// click on the dock icon); if it was closed while a compose window kept Hermod running, it
+/// opens again. True if it was opened again.
+pub(crate) fn focus_main<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let (window, reopened) = match app.get_webview_window(MAIN_WINDOW) {
+        Some(window) => (window, false),
+        None => match create_main(app) {
+            Ok(window) => (window, true),
+            // Hermod keeps running with its compose windows; the next launch tries again.
+            Err(_) => return false,
+        },
     };
     // A window that cannot be shown or focused is not worth an error: the mail is not lost.
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
+    reopened
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+
+    /// A mock app configured like Hermod: the main window is made by the app, not at start.
+    fn mock_app() -> tauri::App<tauri::test::MockRuntime> {
+        let mut context = mock_context(noop_assets());
+        context.config_mut().app.windows = vec![tauri::utils::config::WindowConfig {
+            label: MAIN_WINDOW.to_owned(),
+            create: false,
+            ..Default::default()
+        }];
+        mock_builder().build(context).unwrap()
+    }
+
+    /// Closed while a compose window kept Hermod running, the main window comes back on a
+    /// second launch or a click on the dock icon, with the label its capability is bound to.
+    #[test]
+    fn a_closed_main_window_opens_again() {
+        let app = mock_app();
+        assert!(app.get_webview_window(MAIN_WINDOW).is_none());
+        assert!(focus_main(app.handle()), "opened again");
+        assert!(app.get_webview_window(MAIN_WINDOW).is_some());
+        assert!(!focus_main(app.handle()), "only brought forward");
+        assert_eq!(app.webview_windows().len(), 1);
+    }
 
     fn allowed(url: &str, origins: &[&str]) -> bool {
         let origins: Vec<Url> = origins

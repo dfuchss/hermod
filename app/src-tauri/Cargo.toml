@@ -44,6 +44,7 @@ tokio = { workspace = true, features = ["sync", "time"] }
 xattr.workspace = true
 
 [dev-dependencies]
+tauri = { workspace = true, features = ["test"] }
 hermod-engine = { workspace = true, features = ["fake"] }
 hermod-imap.workspace = true
 keyring-core.workspace = true

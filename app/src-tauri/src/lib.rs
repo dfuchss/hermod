@@ -167,7 +167,7 @@ pub fn run() {
             // A click on the dock icon with no window open.
             #[cfg(target_os = "macos")]
             if let RunEvent::Reopen { .. } = event {
-                window::focus_main(app);
+                bring_back_main(app);
             }
             if let RunEvent::Exit = event {
                 attachments::delete_opened(app);
@@ -214,10 +214,16 @@ fn single_instance(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
         return builder;
     }
     builder.plugin(tauri_plugin_single_instance::init(
-        |app, _arguments, _directory| {
-            window::focus_main(app);
-        },
+        |app, _arguments, _directory| bring_back_main(app),
     ))
+}
+
+/// Shows the main window, opening it again if it was closed; a new one gets the badge (on
+/// Windows it belongs to the window).
+fn bring_back_main(app: &tauri::AppHandle) {
+    if window::focus_main(app) && app.try_state::<AppState>().is_some() {
+        badge::refresh_later(app);
+    }
 }
 
 /// Opens the engine, forwards its events to the UI and starts syncing.
