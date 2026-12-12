@@ -258,9 +258,8 @@ test('compose: one usable scheme has no switch; without an own key only Encrypt 
   const compose = await app.compose();
   const fields = composeFields(compose);
   const toggles = compose.getByRole('group', { name: 'Signing and encryption' });
-  // Their names end with the tooltip.
-  const sign = toggles.getByRole('button', { name: /^Sign / });
-  const encrypt = toggles.getByRole('button', { name: /^Encrypt / });
+  const sign = toggles.getByRole('button', { name: /^Sign\b/ });
+  const encrypt = toggles.getByRole('button', { name: /^Encrypt\b/ });
   // The demo has OpenPGP only (no gpgsm): no OpenPGP/S/MIME switch.
   await expect(sign).toBeEnabled();
   await expect(toggles.getByRole('group', { name: 'Scheme' })).toHaveCount(0);
