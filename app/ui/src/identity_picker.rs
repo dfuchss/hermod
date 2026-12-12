@@ -1,7 +1,7 @@
 //! The From picker of the compose window: a compact button with the sending identity (name,
 //! subdued address, the account as a tag when there are several) that opens a list of every
-//! address that can send. A select-only combobox: arrows, Home/End, Enter or Space choose,
-//! Escape and Tab close; the list never takes the focus.
+//! address that can send. A select-only combobox: arrows, Home/End and typed letters move,
+//! Enter or Space choose, Escape and Tab close; the list never takes the focus.
 
 use crate::icon::Icon;
 use crate::state::{NoticeKind, Ui};
@@ -135,10 +135,51 @@ impl Picker {
                 self.open.set(false);
                 return;
             }
+            key if typed_character(event).is_some() => self.type_ahead(key),
             _ => return,
         }
         event.prevent_default();
     }
+
+    /// A letter typed: the list opens on the next choice whose name or address starts with it,
+    /// as in a native select.
+    fn type_ahead(self, key: &str) {
+        if !self.open.get_untracked() {
+            self.show();
+        }
+        let key = key.to_lowercase();
+        let count = self.count();
+        let from = self.highlighted.get_untracked();
+        let found = self.choices.with_value(|choices| {
+            (1..=count)
+                .map(|step| (from + step) % count)
+                .find(|&index| {
+                    choices.get(index).is_some_and(|choice| {
+                        choice
+                            .name
+                            .as_deref()
+                            .unwrap_or_default()
+                            .to_lowercase()
+                            .starts_with(&key)
+                            || choice.email.to_lowercase().starts_with(&key)
+                    })
+                })
+        });
+        if let Some(index) = found {
+            self.highlighted.set(index);
+        }
+    }
+}
+
+/// The character a key without Cmd, Ctrl or Alt types, if it types one (not Space).
+fn typed_character(event: &KeyboardEvent) -> Option<char> {
+    if event.meta_key() || event.ctrl_key() || event.alt_key() {
+        return None;
+    }
+    let key = event.key();
+    let mut characters = key.chars();
+    let character = characters.next()?;
+    (characters.next().is_none() && !character.is_whitespace()).then_some(character)
 }
 
 /// The From field: `selected` is the account, `from` its address (None: the default);
