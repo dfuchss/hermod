@@ -7,10 +7,14 @@
 //! midway drops the connection without `QUIT`, which deletes nothing on the server (RFC 1939),
 //! so neither a crash nor a broken connection can lose mail.
 //!
-//! A message larger than the session's limit ([`hermod_pop::MAX_MESSAGE`], 256 MiB) is never
-//! downloaded or deleted: it stays on the server, its UIDL is recorded as skipped (so it is
-//! reported once and passed by later), and the other mail goes on. It is skipped by the size
-//! `LIST` gives; a server that gives less and then sends more ends the poll without `QUIT`.
+//! A message larger than Hermod downloads by itself ([`crate::DownloadLimits`], at most the
+//! session's [`hermod_pop::MAX_MESSAGE`], 256 MiB) is not downloaded: it stays on the server
+//! and is listed in the Inbox by its header (`TOP n 0`; without `TOP` its subject names its
+//! size), stored by its header only and recorded as skipped, so later polls pass it by and no
+//! option deletes it; the other mail goes on. It is skipped by the size `LIST` gives; a server
+//! that gives less and then sends more ends the poll without `QUIT`, and the next poll lists
+//! it. The user downloads it by hand ([`download_by_hand`]): streamed to a file, then stored
+//! like any download, after which the deletion options apply to it.
 //!
 //! Changes to local mail (flags, moves, deletes) are done in the store at once; nothing is
 //! queued for the server.
@@ -23,14 +27,19 @@ use crate::actor::ActorContext;
 use crate::config::PopServer;
 use crate::connector::{Connector, PopMaildrop};
 use crate::error::Error;
+use crate::import::TransferControl;
 use crate::news;
 use crate::operations::{MailboxRole, mailbox_named};
+use crate::store_handle::StoreHandle;
 use crate::sync::{Synced, unix_now};
 use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid};
 use hermod_pop::{MAX_MESSAGE, PopError};
-use hermod_protocol::{EngineEvent, SyncCounts};
-use hermod_store::{Envelope, NewMessage, OutboxState, PopOrigin, PopRecord, Store, SyncState};
+use hermod_protocol::{EngineEvent, SyncCounts, TransferProgress};
+use hermod_store::{
+    Envelope, NewMessage, OutboxState, PopOrigin, PopRecord, PopSkip, Store, SyncState,
+};
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 
 /// The local mailboxes of a POP3 account: name and special use.
 const LOCAL_MAILBOXES: [(&str, Option<&str>); 6] = [
@@ -201,9 +210,20 @@ async fn download_and_clean<C: Connector>(
     Ok((counts, gone, complete))
 }
 
-/// Downloads every listed message without a record. False if one ran over the size limit
-/// during `RETR`: the rest of its response is still on the wire, so the session is dropped
-/// (without `QUIT`, deleting nothing) and the next poll passes that message by.
+/// A message as the maildrop lists it.
+#[derive(Debug, Clone, Copy)]
+struct Listed<'a> {
+    number: u32,
+    uidl: &'a str,
+    /// The size `LIST` gives, if the server has `LIST`.
+    size: Option<u64>,
+}
+
+/// Downloads every listed message without a record; lists those too large to download by
+/// themselves by their header ([`list_by_header`]). False if one ran over the size limit during
+/// `RETR` (or its header could not be fetched): the rest of its response is still on the wire,
+/// so the session is dropped (without `QUIT`, deleting nothing) and the next poll lists that
+/// message.
 async fn download_new<C: Connector>(
     session: &mut C::Pop,
     context: &ActorContext<C>,
@@ -211,17 +231,26 @@ async fn download_new<C: Connector>(
     maildrop: &Maildrop,
     counts: &mut SyncCounts,
 ) -> Result<bool, Error> {
+    let limit = context.settings.download_limits.pop();
     for (number, uidl) in &maildrop.listing {
-        if maildrop.records.contains_key(uidl) {
-            continue;
-        }
         // LIST gives the size as stored (CRLF lines), while the limit also counts the final
         // `.` line (and the stuffing dot of the line being read): a message listed just within
         // it, or one a server under-reports, runs over during RETR, caught below.
-        let listed = maildrop.sizes.get(number).copied();
-        if listed.is_some_and(|size| size > MAX_MESSAGE as u64) {
-            skip(context, uidl, *number, listed).await?;
-            continue;
+        let listed = Listed {
+            number: *number,
+            uidl,
+            size: maildrop.sizes.get(number).copied(),
+        };
+        let too_large = listed.size.is_some_and(|size| size > limit);
+        match maildrop.records.get(uidl) {
+            Some(record) if !record.needs_stand_in() => continue,
+            None if !too_large => {}
+            _ => {
+                if !list_by_header(session, context, inbox, listed, counts).await? {
+                    return Ok(false);
+                }
+                continue;
+            }
         }
         match session.retr(*number).await {
             Ok(raw) => {
@@ -230,7 +259,7 @@ async fn download_new<C: Connector>(
                 }
             }
             Err(PopError::ResponseTooLarge) => {
-                skip(context, uidl, *number, listed).await?;
+                record_skip(context, uidl).await?;
                 return Ok(false);
             }
             // This message only (e.g. too broken for the server to send); the next poll tries
@@ -245,34 +274,167 @@ async fn download_new<C: Connector>(
     Ok(true)
 }
 
-/// Leaves a message too large for Hermod on the server for good: records its UIDL (so later
-/// polls pass it by, and no option deletes it, see [`deletable`]) and tells the user once.
-async fn skip<C: Connector>(
-    context: &ActorContext<C>,
-    uidl: &str,
-    number: u32,
-    size: Option<u64>,
-) -> Result<(), Error> {
+/// Records a message that ran over the size limit during `RETR` as skipped (so no option
+/// deletes it); the next poll lists it by its header.
+async fn record_skip<C: Connector>(context: &ActorContext<C>, uidl: &str) -> Result<(), Error> {
     let account = context.account.id.clone();
     let key = uidl.to_owned();
-    let first = context
+    context
         .store
         .run(move |store| store.record_pop_skipped(&account, &key))
         .await?;
-    if first {
-        let limit = MAX_MESSAGE / (1024 * 1024);
-        let sized = size.map_or(String::new(), |octets| {
-            format!(" ({} MiB)", octets / (1024 * 1024))
-        });
-        context.emit(EngineEvent::DownloadFailed {
-            account: context.account.id.to_string(),
-            error: format!(
-                "message {number}{sized} on the server (UIDL {uidl}) is larger than {limit} MiB, \
-                 left on the server"
-            ),
-        });
-    }
     Ok(())
+}
+
+/// Lists a message too large to download by itself in the Inbox by its header (`TOP n 0`; a
+/// made-up one naming its size if the server refuses `TOP`), stored by its header only and
+/// recorded as skipped: it stays on the server, and the user downloads it by hand. False if
+/// fetching the header failed otherwise: the session may be out of step, so the poll ends
+/// (the message is listed with the made-up header all the same).
+async fn list_by_header<C: Connector>(
+    session: &mut C::Pop,
+    context: &ActorContext<C>,
+    inbox: MailboxId,
+    listed: Listed<'_>,
+    counts: &mut SyncCounts,
+) -> Result<bool, Error> {
+    // Without LIST, it ran over the session's limit.
+    let size = listed.size.unwrap_or(MAX_MESSAGE as u64);
+    let (header, in_step) = match session.top_header(listed.number).await {
+        Ok(header) => (header, true),
+        Err(PopError::Refused { .. }) => (crate::too_large::unknown_header(size), true),
+        Err(error) if error.is_transient() => return Err(error.into()),
+        Err(_) => (crate::too_large::unknown_header(size), false),
+    };
+    let account = context.account.id.clone();
+    let uidl = listed.uidl.to_owned();
+    let stored = context
+        .store
+        .run(move |store| {
+            let stand_in = LocalMessage::stand_in(&header, size);
+            store.insert_pop_stand_in(
+                &account,
+                inbox,
+                PopSkip {
+                    uidl: &uidl,
+                    server_size: size,
+                },
+                &stand_in.as_new_message(),
+            )
+        })
+        .await?;
+    if stored.is_some() {
+        counts.new_messages += 1;
+    }
+    Ok(in_step)
+}
+
+/// Downloads a message of the POP3 account that was too large to download by itself (its
+/// stand-in `message`) while the server still has it: streamed into a file (at most
+/// [`crate::MAX_BY_HAND`]; `control` follows and stops it), checked to be the listed message,
+/// then stored durably in place of the stand-in like any download. Then the account's
+/// deletion options apply to it as to any downloaded mail. A failure or a cancel leaves the
+/// stand-in as it was; a message the server no longer has is [`Error::GoneFromServer`].
+pub(crate) async fn download_by_hand<C: Connector>(
+    context: &ActorContext<C>,
+    message: MessageId,
+    control: &TransferControl,
+) -> Result<(), Error> {
+    let server = context
+        .account
+        .pop3()
+        .cloned()
+        .ok_or_else(|| Error::NotPopAccount(context.account.id.to_string()))?;
+    let (record, state) = context
+        .store
+        .read(move |store| Ok((store.pop_record_of(message)?, store.partial_state(message)?)))
+        .await?;
+    let Some(state) = state else {
+        // Downloaded meanwhile.
+        return Ok(());
+    };
+    // The record of mail gone from the server is forgotten.
+    let record = record.ok_or(Error::GoneFromServer)?;
+    let mut session = context.connector.connect_pop(&context.account).await?;
+    let number = session
+        .uidl()
+        .await
+        .map_err(uidl_error)?
+        .into_iter()
+        .find_map(|(number, uidl)| (uidl == record.uidl).then_some(number))
+        .ok_or(Error::GoneFromServer)?;
+    let file = retrieve_to_file(
+        &mut session,
+        &context.store,
+        number,
+        state.server_size,
+        control,
+    )
+    .await?;
+    let now = unix_now();
+    let renamed = crate::manual::store_download(&context.store, message, file, Some(now)).await?;
+    context.rules.carry_over(&renamed);
+    let record = PopRecord {
+        downloaded_at: now,
+        ..record
+    };
+    let trash = trash_of(context).await?;
+    if deletable(&server, &record, trash, now) {
+        session.dele(number).await?;
+    }
+    session.quit().await?;
+    crate::sync::collect_unreferenced_blobs(&context.store).await
+}
+
+/// The account's local Trash.
+async fn trash_of<C: Connector>(context: &ActorContext<C>) -> Result<MailboxId, Error> {
+    let account = context.account.id.clone();
+    context
+        .store
+        .try_run(move |store| {
+            mailbox_named(store, &account, "Trash")?.ok_or_else(|| Error::UnknownMailbox {
+                account: account.to_string(),
+                mailbox: "Trash".to_owned(),
+            })
+        })
+        .await
+}
+
+/// `RETR` of message `number` (`size` bytes by `LIST`) streamed into a new download file of
+/// the store, never held in memory; `control` gets the progress, and stops it when cancelled.
+async fn retrieve_to_file<P: PopMaildrop>(
+    session: &mut P,
+    store: &StoreHandle,
+    number: u32,
+    size: u64,
+    control: &TransferControl,
+) -> Result<tempfile::NamedTempFile, Error> {
+    let mut file = store.run(|store| store.download_file()).await?;
+    let mut done = 0_u64;
+    let mut sink = |bytes: &[u8]| -> std::io::Result<()> {
+        if control.cancelled() {
+            return Err(std::io::Error::other("cancelled"));
+        }
+        file.write_all(bytes)?;
+        done += bytes.len() as u64;
+        control.report(TransferProgress {
+            done,
+            total: size.max(done),
+            messages: 0,
+        });
+        Ok(())
+    };
+    let result = session
+        .retr_into(number, crate::manual::MAX_BY_HAND, &mut sink)
+        .await;
+    match result {
+        Ok(_) => Ok(file),
+        Err(_) if control.cancelled() => Err(Error::DownloadCancelled),
+        Err(PopError::ResponseTooLarge) => Err(Error::TooLargeToDownload(
+            crate::too_large::megabytes(crate::manual::MAX_BY_HAND),
+        )),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Marks (`DELE`) the stored messages the options delete on the server; returns their UIDLs.
@@ -400,6 +562,19 @@ impl LocalMessage {
             flags,
             received_at,
         }
+    }
+
+    /// The stand-in of a message too large to download by itself, from its `header`: not
+    /// indexed as a body, and with attachments if the header announces them.
+    fn stand_in(header: &[u8], size: u64) -> Self {
+        let mut message = Self::new(
+            crate::too_large::to_download(header, size),
+            Flags::default(),
+            unix_now(),
+        );
+        message.body_text = String::new();
+        message.has_attachments = crate::too_large::announces_attachments(header);
+        message
     }
 
     /// The message for the store; listed by its `Date`, else when it arrived here.

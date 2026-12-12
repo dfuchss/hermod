@@ -63,6 +63,10 @@ struct ServerState {
     downloaded_messages: usize,
     /// The UIDs of each `UID FETCH` of full messages, in order.
     raw_fetches: Vec<Vec<Uid>>,
+    /// Each partial fetch (`BODY.PEEK[]<offset.length>`): UID, offset and bytes sent.
+    partial_fetches: Vec<(Uid, u32, usize)>,
+    /// Partial fetches send the whole message (a server that ignores the range).
+    whole_partials: bool,
     /// How long each `UID FETCH` of full messages takes (a slow server).
     fetch_delay: Duration,
     /// The `RFC822.SIZE` reported for every message instead of its own (a server that lies).
@@ -224,6 +228,8 @@ impl FakeServer {
                 mailboxes: BTreeMap::new(),
                 downloaded_messages: 0,
                 raw_fetches: Vec::new(),
+                partial_fetches: Vec::new(),
+                whole_partials: false,
                 fetch_delay: Duration::ZERO,
                 reported_size: None,
                 reported_sizes: HashMap::new(),
@@ -544,6 +550,16 @@ impl FakeServer {
     /// The UIDs each download of full messages asked for, in order.
     pub fn raw_fetches(&self) -> Vec<Vec<Uid>> {
         self.state().raw_fetches.clone()
+    }
+
+    /// Each partial fetch so far: UID, offset and the bytes sent.
+    pub fn partial_fetches(&self) -> Vec<(Uid, u32, usize)> {
+        self.state().partial_fetches.clone()
+    }
+
+    /// Makes partial fetches send the whole message, as a server that ignores the range.
+    pub fn ignore_partial_ranges(&self) {
+        self.state().whole_partials = true;
     }
 
     /// Makes every download of full messages take `delay`, as a slow server or connection.
@@ -992,6 +1008,42 @@ impl ImapSession for FakeSession {
             .push(messages.iter().map(|message| message.uid).collect());
         drop(state);
         Ok(messages)
+    }
+
+    async fn fetch_partial(
+        &mut self,
+        uid: Uid,
+        offset: u32,
+        length: u32,
+    ) -> Result<Option<Vec<u8>>, ImapError> {
+        let (delay, whole) = {
+            let state = self.server.state();
+            (state.fetch_delay, state.whole_partials)
+        };
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        let piece = self.selected(|mailbox| {
+            mailbox.messages.get(&uid).map(|message| {
+                if whole {
+                    return message.raw.clone();
+                }
+                let start = usize::try_from(offset)
+                    .unwrap_or(usize::MAX)
+                    .min(message.raw.len());
+                let end = start
+                    .saturating_add(usize::try_from(length).unwrap_or(usize::MAX))
+                    .min(message.raw.len());
+                message.raw[start..end].to_vec()
+            })
+        })?;
+        if let Some(piece) = &piece {
+            self.server
+                .state()
+                .partial_fetches
+                .push((uid, offset, piece.len()));
+        }
+        Ok(piece)
     }
 
     async fn fetch_headers(&mut self, uids: &UidSet) -> Result<Vec<RawMessage>, ImapError> {

@@ -56,6 +56,13 @@ pub(crate) enum Command {
         location: MessageLocation,
         reply: oneshot::Sender<Result<Vec<u8>, Error>>,
     },
+    /// Download a message of a POP3 account by hand (one too large to download by itself),
+    /// in the actor so that no poll holds the maildrop meanwhile.
+    DownloadByHand {
+        message: MessageId,
+        control: crate::import::TransferControl,
+        reply: oneshot::Sender<Result<(), Error>>,
+    },
     /// Sync one mailbox by its name, also one the download options leave out.
     SyncMailbox {
         name: String,
@@ -373,6 +380,14 @@ impl<C: Connector> AccountActor<C> {
                 let result = self.server_search(&mailboxes, &keys).await;
                 let _ = reply.send(result);
             }
+            Command::DownloadByHand {
+                message,
+                control,
+                reply,
+            } => {
+                let result = pop::download_by_hand(&self.context, message, &control).await;
+                let _ = reply.send(result);
+            }
         }
     }
 
@@ -447,13 +462,16 @@ impl<C: Connector> AccountActor<C> {
                     return Ok(false);
                 };
                 let session = ensure_session(&mut self.session, context).await?;
-                let policy = job.options.policy(&mailbox.name);
+                let plan = sync::DownloadPlan {
+                    policy: job.options.policy(&mailbox.name),
+                    limit: context.settings.download_limits.imap(),
+                };
                 let current = sync::begin_mailbox(
                     session,
                     &context.store,
                     &context.account.id,
                     &mailbox,
-                    &policy,
+                    plan,
                 )
                 .await?;
                 job.stage = Stage::Download {
@@ -625,16 +643,7 @@ impl<C: Connector> AccountActor<C> {
     ) -> Result<Vec<u8>, Error> {
         let context = &self.context;
         let result = match live_session(&mut self.session, context).await {
-            Ok(session) => {
-                crate::bodies::fetch_body(
-                    session,
-                    &context.store,
-                    &context.rules,
-                    message,
-                    location,
-                )
-                .await
-            }
+            Ok(session) => crate::bodies::fetch_body(session, context, message, location).await,
             Err(error) => Err(error),
         };
         self.forget_broken_session(&result);

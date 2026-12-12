@@ -206,6 +206,11 @@ pub struct DisplayMessage {
     /// in `pаypal.com`). The reader shows this form, with a warning, as links show their host.
     #[serde(default)]
     pub idn_sender: Option<String>,
+    /// Set for a message too large to download by itself and not downloaded yet: its size on
+    /// the server in bytes. The reader offers to download it instead of showing a body (the
+    /// text and the attachments are empty).
+    #[serde(default)]
+    pub download_size: Option<u64>,
 }
 
 /// What a new draft is based on.

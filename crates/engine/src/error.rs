@@ -46,6 +46,25 @@ pub enum Error {
     /// has another Message-ID than the stored one: it is not taken.
     #[error("the server sent another message in place of message {0}")]
     OtherMessage(MessageId),
+    /// The message is too large to download by itself and is not downloaded yet.
+    #[error(
+        "message {0} is not downloaded yet (it is too large to download by itself): download it \
+         first"
+    )]
+    NotDownloaded(MessageId),
+    /// The user stopped a download.
+    #[error("the download was cancelled")]
+    DownloadCancelled,
+    /// A message to download by hand is no longer on the server.
+    #[error("the message is no longer on the server, so it cannot be downloaded")]
+    GoneFromServer,
+    /// Even downloading by hand stops at [`crate::MAX_BY_HAND`].
+    #[error("the message is too large to download ({0} MB); open it in your provider's webmail")]
+    TooLargeToDownload(u64),
+    /// The IMAP server sent a message whole when asked for a piece of it: it cannot be
+    /// downloaded without holding it in memory.
+    #[error("the server does not send this message in pieces, so it cannot be downloaded")]
+    NoPartialFetch,
     #[error("mailbox {0} changed its UIDVALIDITY; sync it first")]
     MailboxRenumbered(String),
     #[error("the sync task of account {0} stopped")]

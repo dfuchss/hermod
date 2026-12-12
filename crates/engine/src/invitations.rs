@@ -321,7 +321,11 @@ impl<C: Connector> Engine<C> {
 
     /// The scheduling object of the message and who is asking; None if it has none.
     async fn found(&self, message: MessageId) -> Result<Option<Found>, Error> {
-        let raw = self.raw_message(message).await?;
+        let raw = match self.raw_message(message).await {
+            // Not downloaded yet: no invitation to show.
+            Err(Error::NotDownloaded(_)) => return Ok(None),
+            raw => raw?,
+        };
         let location = self
             .store
             .run(move |store| store.message_location(message))

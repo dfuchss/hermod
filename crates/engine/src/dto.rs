@@ -99,5 +99,6 @@ pub(crate) fn display_message(
         // Set by the caller, which handles the remote images.
         remote_images: hermod_protocol::RemoteImages::default(),
         idn_sender: None,
+        download_size: None,
     }
 }

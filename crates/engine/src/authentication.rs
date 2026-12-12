@@ -364,8 +364,15 @@ impl<C: Connector> Engine<C> {
     /// for its account) and keeps a final result. Takes up to a few seconds: the reader calls
     /// it after showing the message. A verified message's `Autocrypt` header is taken then
     /// ([`Engine::learn_autocrypt`]).
+    /// A message not downloaded yet (too large to download by itself) is not checked: its
+    /// body is not here.
     pub async fn verify_domain(&self, message: MessageId) -> Result<MessageAuthentication, Error> {
-        let raw = self.raw_message(message).await?;
+        let raw = match self.raw_message(message).await {
+            Err(Error::NotDownloaded(_)) => {
+                return self.not_downloaded_authentication(message).await;
+            }
+            raw => raw?,
+        };
         let authentication = self.verify_raw_domain(message, &raw).await?;
         // Only Hermod's own check counts here, never the server's verdict: a DMARC pass may
         // rest on SPF or on a signature that leaves the `Autocrypt` header out.
@@ -380,6 +387,33 @@ impl<C: Connector> Engine<C> {
             self.learn_autocrypt(message, &raw).await?;
         }
         Ok(authentication)
+    }
+
+    /// The server's results for a message not downloaded yet, and no check of Hermod's own.
+    async fn not_downloaded_authentication(
+        &self,
+        message: MessageId,
+    ) -> Result<MessageAuthentication, Error> {
+        let stand_in = self.readable_raw(message).await?;
+        let account = self
+            .store
+            .run(move |store| store.message_location(message))
+            .await?
+            .account;
+        let config = self.account(&account).ok();
+        let known = self
+            .known_authentication(message, &stand_in, config.as_ref())
+            .await?;
+        let verification = match known.verification {
+            DomainVerification::Pending => DomainVerification::Failed {
+                reason: "the message is not downloaded yet".to_owned(),
+            },
+            other => other,
+        };
+        Ok(MessageAuthentication {
+            verification,
+            ..known
+        })
     }
 
     async fn verify_raw_domain(

@@ -7,8 +7,10 @@
 //! page at a time and each message is written before the next is read.
 //!
 //! A message stored by its header only is left out and the report names it: one too large to
-//! download ([`crate::too_large`]), and one the download options or Free space keep without
-//! its body ([`crate::bodies`]; a folder export does not download those bodies one by one).
+//! download by itself ([`crate::manual`]), and one the download options or Free space keep
+//! without its body ([`crate::bodies`]; a folder export does not download those bodies one by
+//! one). Which those are the store says, never the message's text. Once downloaded, a message
+//! is exported like any other.
 
 use crate::connector::Connector;
 use crate::engine::Engine;
@@ -91,12 +93,17 @@ impl<C: Connector> Engine<C> {
 
     /// Writes the stored message to the `.eml` file `path`, byte for byte (mode 0600).
     pub async fn save_message(&self, message: MessageId, path: PathBuf) -> Result<(), Error> {
-        let raw = self.raw_message(message).await?;
-        if crate::too_large::is_stand_in(&raw) {
-            return Err(Error::Transfer(
-                "this message was not downloaded (too large), so it cannot be saved".to_owned(),
-            ));
-        }
+        let raw = self
+            .raw_message(message)
+            .await
+            .map_err(|error| match error {
+                Error::NotDownloaded(_) => Error::Transfer(
+                    "this message is not downloaded yet (too large), so it cannot be saved; \
+                 download it first"
+                        .to_owned(),
+                ),
+                other => other,
+            })?;
         write_private(path, raw).await
     }
 
@@ -119,7 +126,8 @@ impl<C: Connector> Engine<C> {
             .await
     }
 
-    /// Appends one message to the mbox file (false if it is only a stand-in and was left out).
+    /// Appends one message to the mbox file (false if it is stored by its header only and was
+    /// left out).
     /// A message whose stored copy is missing or damaged
     /// (it is fetched again when opened) stops the export rather than leave it out unnoticed.
     async fn export_one(
@@ -130,9 +138,6 @@ impl<C: Connector> Engine<C> {
         let Some(raw) = self.stored_whole(message.id).await? else {
             return Ok((output, false));
         };
-        if crate::too_large::is_stand_in(&raw) {
-            return Ok((output, false));
-        }
         let sender = message
             .from
             .as_deref()

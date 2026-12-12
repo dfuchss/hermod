@@ -54,6 +54,7 @@ mod import;
 mod incoming;
 mod invitations;
 mod located;
+mod manual;
 mod news;
 mod operations;
 mod outbox;
@@ -92,7 +93,9 @@ pub use discovery::Discoverer;
 #[cfg(any(test, feature = "test-dns"))]
 pub use discovery::PlantedDns;
 pub use drafts::SavedDraft;
-pub use engine::{ActionId, Engine, EngineSettings, FailedDraft, SendOptions, UndoneSend};
+pub use engine::{
+    ActionId, DownloadLimits, Engine, EngineSettings, FailedDraft, SendOptions, UndoneSend,
+};
 pub use error::Error;
 pub use hermod_core::calendar::{CalendarId, EventId};
 pub use hermod_core::collections::BackendError;
@@ -118,6 +121,7 @@ pub use hermod_protocol::{
 };
 pub use hermod_store::{StoredContact, StoredEvent};
 pub use import::TransferControl;
+pub use manual::MAX_BY_HAND;
 pub use operations::OutgoingMail;
 pub use settings::{Appearance, ComposeSettings, IdentityConfig, Reading};
 pub use settings_transfer::MAX_SETTINGS_BYTES;

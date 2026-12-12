@@ -6,6 +6,7 @@ use hermod_engine::fake::{FakeConnector, FakePopServer, FakeServer, PLAIN, Stall
 use hermod_engine::{
     AccountConfig, AccountId, ConnectionSecurity, Engine, EngineSettings, Error, ImapServer,
     Incoming, MessageId, PasswordSource, PopServer, SendOptions, Sender, SmtpServer,
+    TransferControl,
 };
 use hermod_mime::{Draft, Mailbox};
 use std::path::Path;
@@ -480,33 +481,46 @@ fn failures(
     reasons
 }
 
+/// A message over the limit stays on the server and is listed in the Inbox once, by its
+/// header (`TOP`), to download by hand.
 #[tokio::test]
-async fn a_message_over_the_limit_is_left_on_the_server_and_reported_once() {
+async fn a_message_over_the_limit_is_left_on_the_server_and_listed_once() {
     let setup = Setup::new(|_| {});
     setup.sync().await;
     let mut events = setup.engine.subscribe();
     let uidls = deliver(&setup.pop, &["before", "huge", "after"]);
     setup.pop.declare_size(&uidls[1], BIG);
     setup.sync().await;
-    assert_eq!(setup.inbox().await, ["after", "before"]);
+    assert_eq!(setup.inbox().await, ["after", "before", "huge"]);
     assert_eq!(
         setup.pop.retrieved(),
         2,
         "the big one is not even requested"
     );
-    let reasons = failures(&mut events);
-    assert_eq!(reasons.len(), 1);
-    assert!(
-        reasons[0].contains("larger than 256 MiB, left on the server"),
-        "{reasons:?}"
-    );
+    assert_eq!(setup.pop.tops(), 1);
+    assert_eq!(failures(&mut events).len(), 0);
+    let huge = message(&setup.engine, "INBOX", "huge").await;
+    let shown = setup.engine.message(huge).await.unwrap();
+    assert_eq!(shown.download_size, Some(BIG));
+    assert_eq!(shown.from.as_deref(), Some("Alice <alice@example.org>"));
 
     deliver(&setup.pop, &["later"]);
     setup.sync().await;
     setup.sync().await;
-    assert_eq!(setup.inbox().await, ["after", "before", "later"]);
-    assert_eq!(failures(&mut events).len(), 0, "not reported again");
+    assert_eq!(setup.inbox().await, ["after", "before", "huge", "later"]);
+    assert_eq!(setup.pop.tops(), 1, "not listed again");
     assert_eq!(setup.pop.uidls().len(), 4, "never deleted");
+}
+
+/// Without `TOP`, the entry names the size.
+#[tokio::test]
+async fn a_message_over_the_limit_without_top_is_listed_by_its_size() {
+    let setup = Setup::new(|_| {});
+    setup.pop.drop_top_support();
+    let uidls = deliver(&setup.pop, &["huge"]);
+    setup.pop.declare_size(&uidls[0], BIG);
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["Message too large: 315 MB"]);
 }
 
 #[tokio::test]
@@ -534,7 +548,7 @@ async fn a_skipped_message_is_never_deleted_by_any_option() {
         setup.sync().await;
         setup.sync().await;
         assert!(setup.pop.uidls().contains(&uidls[1]), "{options:?}");
-        assert_eq!(setup.inbox().await, ["b"], "{options:?}");
+        assert_eq!(setup.inbox().await, ["b", "huge"], "{options:?}");
     }
 }
 
@@ -547,10 +561,9 @@ async fn an_under_reported_size_ends_the_poll_without_deleting_and_the_next_goes
     setup.sync().await;
     assert_eq!(setup.inbox().await, ["before"]);
     assert_eq!(setup.pop.uidls(), uidls, "no QUIT, nothing deleted");
-    assert_eq!(failures(&mut events).len(), 1);
 
     setup.sync().await;
-    assert_eq!(setup.inbox().await, ["after", "before"]);
+    assert_eq!(setup.inbox().await, ["after", "before", "liar"]);
     assert_eq!(
         setup.pop.uidls(),
         [uidls[1].clone()],
@@ -576,24 +589,34 @@ async fn mail_stored_before_an_overrun_is_new_mail_of_that_poll() {
     setup.sync().await;
     assert_eq!(announced(&mut events), 1, "before");
     setup.sync().await;
-    assert_eq!(announced(&mut events), 1, "after, not before again");
-    assert_eq!(setup.inbox().await, ["after", "before"]);
+    assert_eq!(
+        announced(&mut events),
+        1,
+        "after and liar, not before again"
+    );
+    assert_eq!(setup.inbox().await, ["after", "before", "liar"]);
 }
 
+/// Gone from the server, a skipped message frees its UIDL; its entry can no longer be
+/// downloaded (not even as the new message under that UIDL).
 #[tokio::test]
 async fn a_skipped_message_gone_from_the_server_frees_its_uidl() {
     let setup = Setup::new(|_| {});
-    let mut events = setup.engine.subscribe();
     let uidls = deliver(&setup.pop, &["huge"]);
     setup.pop.declare_size(&uidls[0], BIG);
     setup.sync().await;
-    assert_eq!(failures(&mut events).len(), 1);
     setup.pop.remove(&uidls[0]);
     setup.sync().await;
     setup.pop.deliver_as(&uidls[0], &mail("small"));
     setup.sync().await;
-    assert_eq!(setup.inbox().await, ["small"]);
-    assert_eq!(failures(&mut events).len(), 0);
+    assert_eq!(setup.inbox().await, ["huge", "small"]);
+    let huge = message(&setup.engine, "INBOX", "huge").await;
+    let result = setup
+        .engine
+        .download_message(huge, TransferControl::new(|_| {}))
+        .await;
+    assert!(matches!(result, Err(Error::GoneFromServer)), "{result:?}");
+    assert_eq!(setup.inbox().await, ["huge", "small"]);
 }
 
 #[tokio::test]
@@ -604,16 +627,11 @@ async fn a_skipped_message_does_not_disturb_the_new_mail_logic() {
     let uidls = deliver(&setup.pop, &["huge"]);
     setup.pop.declare_size(&uidls[0], BIG);
     setup.sync().await;
+    assert_eq!(announced(&mut events), 1, "the listed one");
     deliver(&setup.pop, &["fresh"]);
     setup.sync().await;
-    let mut announced = 0;
-    while let Ok(event) = events.try_recv() {
-        if matches!(event, hermod_engine::EngineEvent::NewMail { .. }) {
-            announced += 1;
-        }
-    }
-    assert_eq!(announced, 1, "only the fresh mail is announced");
-    assert_eq!(setup.inbox().await, ["fresh"]);
+    assert_eq!(announced(&mut events), 1, "only the fresh mail");
+    assert_eq!(setup.inbox().await, ["fresh", "huge"]);
 }
 
 #[tokio::test]
@@ -1028,4 +1046,181 @@ async fn the_delete_plan_names_what_cannot_be_undone_in_any_mailbox() {
         engine.delete_plan(&[inbox]).await.unwrap(),
         hermod_engine::DeletePlan::default()
     );
+}
+
+/// What a download by hand reported: its progress, in order.
+fn recorded() -> (
+    TransferControl,
+    Arc<Mutex<Vec<hermod_protocol::TransferProgress>>>,
+) {
+    let progress = Arc::new(Mutex::new(Vec::new()));
+    let control = TransferControl::new({
+        let progress = Arc::clone(&progress);
+        move |step| progress.lock().unwrap().push(step)
+    });
+    (control, progress)
+}
+
+/// A large mail with a body of `bytes` bytes.
+fn large_mail(subject: &str, bytes: usize) -> Vec<u8> {
+    let mut raw = mail(subject);
+    raw.extend("0123456789abcdef\r\n".repeat(bytes / 18).bytes());
+    raw
+}
+
+/// The engine of a POP3 account that downloads mail of up to `limit` bytes by itself.
+fn limited(options: impl FnOnce(&mut PopServer), limit: u64) -> Setup {
+    let directory = TempDir::new().expect("temp dir");
+    let server = FakeServer::new(PLAIN);
+    let pop = server.pop();
+    let settings = EngineSettings {
+        download_limits: hermod_engine::DownloadLimits {
+            pop: limit,
+            ..hermod_engine::DownloadLimits::default()
+        },
+        ..EngineSettings::default()
+    };
+    let engine = Engine::open(
+        directory.path(),
+        vec![account(options)],
+        FakeConnector(server.clone()),
+        settings,
+    )
+    .expect("open engine");
+    Setup {
+        directory,
+        server,
+        pop,
+        engine,
+    }
+}
+
+/// A listed message is downloaded by hand while the server has it, streamed in pieces, and
+/// stored like any download: whole, searchable, and deleted on the server as the options say.
+#[tokio::test]
+async fn a_listed_message_is_downloaded_by_hand_in_pieces_then_deleted_per_the_options() {
+    let setup = limited(|server| server.leave_on_server = false, 10_000);
+    let raw = large_mail("huge", 300_000);
+    let uidl = setup.pop.deliver(&raw);
+    deliver(&setup.pop, &["small"]);
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["huge", "small"]);
+    assert_eq!(setup.pop.uidls(), [uidl.clone()], "only the small one went");
+    let huge = message(&setup.engine, "INBOX", "huge").await;
+
+    let (control, progress) = recorded();
+    setup.engine.download_message(huge, control).await.unwrap();
+    let (streams, largest) = setup.pop.streamed();
+    assert_eq!(streams, 1);
+    assert!(largest <= 64 * 1024, "{largest}");
+    let progress = progress.lock().unwrap().clone();
+    assert!(progress.len() > 4, "{}", progress.len());
+    assert_eq!(progress.last().unwrap().done, raw.len() as u64);
+
+    let shown = setup.engine.message(huge).await.unwrap();
+    assert_eq!(shown.download_size, None);
+    assert!(shown.body_text.starts_with("all about huge"));
+    let saved = setup.directory.path().join("huge.eml");
+    setup
+        .engine
+        .save_message(huge, saved.clone())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&saved).unwrap(), raw);
+    assert!(setup.pop.uidls().is_empty(), "deleted once stored");
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["huge", "small"]);
+    let downloads = setup.directory.path().join("blobs").join("downloads");
+    assert_eq!(std::fs::read_dir(downloads).unwrap().count(), 0);
+}
+
+/// Left on the server by the options, a message downloaded by hand stays there.
+#[tokio::test]
+async fn a_message_downloaded_by_hand_stays_on_the_server_if_the_options_say_so() {
+    let setup = limited(|_| {}, 10_000);
+    let uidl = setup.pop.deliver(&large_mail("huge", 30_000));
+    setup.sync().await;
+    let huge = message(&setup.engine, "INBOX", "huge").await;
+    setup
+        .engine
+        .download_message(huge, TransferControl::new(|_| {}))
+        .await
+        .unwrap();
+    assert_eq!(setup.pop.uidls(), [uidl]);
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["huge"], "not downloaded again");
+}
+
+/// A cancelled download leaves the entry as it was, and the message on the server.
+#[tokio::test]
+async fn a_cancelled_download_by_hand_changes_nothing() {
+    let setup = limited(|server| server.leave_on_server = false, 10_000);
+    let uidl = setup.pop.deliver(&large_mail("huge", 300_000));
+    setup.sync().await;
+    let huge = message(&setup.engine, "INBOX", "huge").await;
+    setup
+        .pop
+        .set_piece_delay(std::time::Duration::from_millis(20));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let control = TransferControl::new({
+        let started = Arc::clone(&started);
+        move |_| started.notify_one()
+    });
+    let (result, ()) = tokio::join!(
+        setup.engine.download_message(huge, control.clone()),
+        async {
+            started.notified().await;
+            control.cancel();
+        }
+    );
+    assert!(
+        matches!(result, Err(Error::DownloadCancelled)),
+        "{result:?}"
+    );
+    let shown = setup.engine.message(huge).await.unwrap();
+    assert!(shown.download_size.is_some());
+    assert_eq!(setup.pop.uidls(), [uidl]);
+    let downloads = setup.directory.path().join("blobs").join("downloads");
+    assert_eq!(std::fs::read_dir(downloads).unwrap().count(), 0);
+}
+
+/// The download must be the listed message: another one under its UIDL is refused.
+#[tokio::test]
+async fn a_download_by_hand_takes_only_the_listed_message() {
+    let setup = limited(|_| {}, 10_000);
+    let uidl = setup.pop.deliver(&large_mail("huge", 30_000));
+    setup.sync().await;
+    let huge = message(&setup.engine, "INBOX", "huge").await;
+    setup.pop.remove(&uidl);
+    setup.pop.deliver_as(&uidl, &large_mail("other", 30_000));
+    let result = setup
+        .engine
+        .download_message(huge, TransferControl::new(|_| {}))
+        .await;
+    assert!(matches!(result, Err(Error::OtherMessage(_))), "{result:?}");
+    assert!(
+        setup
+            .engine
+            .message(huge)
+            .await
+            .unwrap()
+            .download_size
+            .is_some()
+    );
+}
+
+/// Gone from the server before the next poll, it says so and leaves the entry.
+#[tokio::test]
+async fn a_download_by_hand_of_a_message_gone_from_the_server_says_so() {
+    let setup = limited(|_| {}, 10_000);
+    let uidl = setup.pop.deliver(&large_mail("huge", 30_000));
+    setup.sync().await;
+    let huge = message(&setup.engine, "INBOX", "huge").await;
+    setup.pop.remove(&uidl);
+    let result = setup
+        .engine
+        .download_message(huge, TransferControl::new(|_| {}))
+        .await;
+    assert!(matches!(result, Err(Error::GoneFromServer)), "{result:?}");
+    assert_eq!(setup.inbox().await, ["huge"]);
 }

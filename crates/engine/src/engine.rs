@@ -78,6 +78,40 @@ pub struct EngineSettings {
     /// How long moves, deletes and sent mail wait before they go to the server, so they can
     /// be undone ([`Engine::undo`], [`Engine::undo_send`]); zero sends them at once.
     pub undo_window: Duration,
+    /// How large mail may be to be downloaded by itself.
+    pub download_limits: DownloadLimits,
+}
+
+/// How large mail may be to be downloaded by itself: larger mail is stored (IMAP) or listed in
+/// the Inbox (POP3) by its header, and only the user downloads it ([`Engine::download_message`],
+/// up to [`crate::MAX_BY_HAND`]). Lower limits than the defaults are for tests and the demo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadLimits {
+    /// Bytes by `RFC822.SIZE`; at most (and by default) [`hermod_imap::MAX_MESSAGE_BYTES`].
+    pub imap: u64,
+    /// Bytes by the size `LIST` gives; at most (and by default) [`hermod_pop::MAX_MESSAGE`].
+    pub pop: u64,
+}
+
+impl Default for DownloadLimits {
+    fn default() -> Self {
+        Self {
+            imap: hermod_imap::MAX_MESSAGE_BYTES,
+            pop: hermod_pop::MAX_MESSAGE as u64,
+        }
+    }
+}
+
+impl DownloadLimits {
+    /// The IMAP limit in force: never above what a session downloads at all.
+    pub(crate) fn imap(self) -> u64 {
+        self.imap.min(hermod_imap::MAX_MESSAGE_BYTES)
+    }
+
+    /// The POP3 limit in force: never above what a session downloads at all.
+    pub(crate) fn pop(self) -> u64 {
+        self.pop.min(hermod_pop::MAX_MESSAGE as u64)
+    }
 }
 
 impl Default for EngineSettings {
@@ -88,6 +122,7 @@ impl Default for EngineSettings {
             reconnect_delay: Duration::from_secs(5),
             max_reconnect_delay: Duration::from_mins(10),
             undo_window: Duration::ZERO,
+            download_limits: DownloadLimits::default(),
         }
     }
 }
@@ -521,7 +556,25 @@ impl<C: Connector> Engine<C> {
         display.idn_sender = outer_senders
             .first()
             .and_then(|sender| hermod_mime::ascii_domain_address(sender));
+        self.offer_download(&mut display).await?;
         Ok(display)
+    }
+
+    /// Shows a message too large to download by itself by its header and size only: the
+    /// reader offers to download it ([`Self::download_message`]).
+    async fn offer_download(&self, display: &mut DisplayMessage) -> Result<(), Error> {
+        let message = MessageId(display.id);
+        let state = self
+            .store
+            .read(move |store| store.partial_state(message))
+            .await?;
+        if let Some(state) = state.filter(|state| state.manual) {
+            display.download_size = Some(state.server_size);
+            display.body_text = String::new();
+            display.sanitized_html = None;
+            display.attachments = Vec::new();
+        }
+        Ok(())
     }
 
     /// A draft answering or forwarding the message, from the account it is in.

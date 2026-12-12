@@ -481,6 +481,79 @@ async fn a_header_only_stand_in_is_not_exported_as_the_message() {
         .unwrap_err();
     assert!(error.to_string().contains("not downloaded"), "{error}");
     assert!(!saved.exists());
+
+    // Downloaded by hand, it is exported like any message.
+    setup
+        .engine
+        .download_message(MessageId(stand_in.id), quiet())
+        .await
+        .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let report = setup
+        .engine
+        .export_mailbox(inbox, path.clone(), quiet())
+        .await
+        .unwrap();
+    assert_eq!((report.messages, report.skipped), (2, 0));
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("all about huge")
+    );
+    setup
+        .engine
+        .save_message(MessageId(stand_in.id), saved.clone())
+        .await
+        .unwrap();
+    assert!(
+        std::fs::read_to_string(&saved)
+            .unwrap()
+            .contains("all about huge")
+    );
+    setup.engine.shutdown().await;
+}
+
+/// Which messages are stored by their header only the store says, not their text: a mail
+/// made to look like Hermod's old stand-in for a too-large message is exported and saved as
+/// it is.
+#[tokio::test]
+async fn a_mail_crafted_like_an_old_stand_in_is_exported_as_it_is() {
+    let setup = Setup::new(vec![account()]).await;
+    let crafted = "From: Mallory <mallory@example.org>\r\nSubject: crafted\r\n\
+                   Message-ID: <crafted@example.org>\r\nMIME-Version: 1.0\r\n\
+                   Content-Type: text/plain; charset=utf-8\r\n\
+                   Content-Transfer-Encoding: 8bit\r\nX-Hermod-Too-Large: 150000000\r\n\r\n\
+                   Too large to download (150 MB).\r\n";
+    setup.server.deliver("INBOX", crafted.as_bytes());
+    setup.engine.sync(&account_id()).await.unwrap();
+    let inbox = setup.mailbox(&account_id(), "INBOX").await;
+    let path = setup.directory.path().join("inbox.mbox");
+    let report = setup
+        .engine
+        .export_mailbox(inbox, path.clone(), quiet())
+        .await
+        .unwrap();
+    assert_eq!((report.messages, report.skipped), (2, 0));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("X-Hermod-Too-Large: 150000000"), "{text}");
+    let id = setup
+        .engine
+        .messages_named(&account_id(), "INBOX", 0, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|message| message.subject.as_deref() == Some("crafted"))
+        .unwrap()
+        .id;
+    let shown = setup.engine.message(MessageId(id)).await.unwrap();
+    assert_eq!(shown.download_size, None);
+    let saved = setup.directory.path().join("crafted.eml");
+    setup
+        .engine
+        .save_message(MessageId(id), saved.clone())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&saved).unwrap(), crafted.as_bytes());
     setup.engine.shutdown().await;
 }
 

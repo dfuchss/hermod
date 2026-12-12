@@ -3,15 +3,18 @@
 //! whole from then on (searchable, readable offline). Offline, the reader shows the stand-in,
 //! which says so. Encrypted mail is fetched and stored as it is on the server, never
 //! decrypted. The sync fills in bodies too, once the options allow more ([`crate::sync`]).
+//!
+//! Mail too large to download by itself is never downloaded here: reading it shows its stand-in
+//! and only the user's Download fetches it ([`crate::manual`]).
 
-use crate::actor::Command;
+use crate::actor::{ActorContext, Command};
 use crate::connector::Connector;
 use crate::engine::Engine;
 use crate::error::Error;
 use crate::store_handle::StoreHandle;
 use hermod_core::{MessageId, Uid};
 use hermod_imap::{ImapSession, RawMessage, UidSet};
-use hermod_store::{MessageLocation, NewBody};
+use hermod_store::{MessageLocation, NewBody, PartialState};
 use std::collections::HashMap;
 use tokio::sync::oneshot;
 
@@ -23,23 +26,29 @@ enum StoredRaw {
     Whole(Vec<u8>),
     /// Stored by its header only: the stand-in.
     HeadersOnly(Vec<u8>),
+    /// Too large to download by itself: the stand-in; only the user downloads the body.
+    ByHand(Vec<u8>),
 }
 
 impl<C: Connector> Engine<C> {
     /// The raw bytes of a stored message: a damaged blob is downloaded again, and the body of
     /// a message stored by its header only is downloaded (an error if that fails).
+    /// One too large to download by itself is [`Error::NotDownloaded`].
     pub(crate) async fn raw_message(&self, message: MessageId) -> Result<Vec<u8>, Error> {
         match self.stored_raw(message).await? {
             StoredRaw::Whole(raw) => Ok(raw),
             StoredRaw::HeadersOnly(_) => self.fetch_body(message).await,
+            StoredRaw::ByHand(_) => Err(Error::NotDownloaded(message)),
         }
     }
 
     /// As [`Self::raw_message`], but the stand-in of a message stored by its header only if
-    /// its body cannot be downloaded now (offline): the reader shows that.
+    /// its body cannot be downloaded now (offline) or is downloaded only by hand: the reader
+    /// shows that.
     pub(crate) async fn readable_raw(&self, message: MessageId) -> Result<Vec<u8>, Error> {
         match self.stored_raw(message).await? {
             StoredRaw::Whole(raw) => Ok(raw),
+            StoredRaw::ByHand(stand_in) => Ok(stand_in),
             StoredRaw::HeadersOnly(stand_in) => match self.fetch_body(message).await {
                 Err(Error::MessageGone(gone)) => Err(Error::MessageGone(gone)),
                 Err(_) => Ok(stand_in),
@@ -53,13 +62,16 @@ impl<C: Connector> Engine<C> {
     pub(crate) async fn stored_whole(&self, message: MessageId) -> Result<Option<Vec<u8>>, Error> {
         match self.stored_raw(message).await? {
             StoredRaw::Whole(raw) => Ok(Some(raw)),
-            StoredRaw::HeadersOnly(_) => Ok(None),
+            StoredRaw::HeadersOnly(_) | StoredRaw::ByHand(_) => Ok(None),
         }
     }
 
     async fn stored_raw(&self, message: MessageId) -> Result<StoredRaw, Error> {
         let (partial, raw) = self.read_stored(message).await?;
         match (partial, raw) {
+            (Some(PartialState { manual: true, .. }), Ok(stand_in)) => {
+                Ok(StoredRaw::ByHand(stand_in))
+            }
             (Some(_), Ok(stand_in)) => Ok(StoredRaw::HeadersOnly(stand_in)),
             (Some(_), Err(hermod_store::Error::MissingBlob(_))) => {
                 Ok(StoredRaw::Whole(self.fetch_body(message).await?))
@@ -79,16 +91,16 @@ impl<C: Connector> Engine<C> {
     async fn read_stored(
         &self,
         message: MessageId,
-    ) -> Result<(Option<u64>, Result<Vec<u8>, hermod_store::Error>), Error> {
+    ) -> Result<(Option<PartialState>, Result<Vec<u8>, hermod_store::Error>), Error> {
         let mut attempts = 0;
         loop {
             attempts += 1;
             let (before, raw, after) = self
                 .store
                 .read(move |store| {
-                    let before = store.headers_only(message)?;
+                    let before = store.partial_state(message)?;
                     let raw = store.raw_message(message);
-                    Ok((before, raw, store.headers_only(message)?))
+                    Ok((before, raw, store.partial_state(message)?))
                 })
                 .await?;
             let changed =
@@ -120,21 +132,23 @@ impl<C: Connector> Engine<C> {
 }
 
 /// Downloads the body of the message stored by its header only at `location` and stores it;
-/// returns the whole message. One too large to download becomes a stand-in that says so
-/// ([`crate::too_large`]). `rules` learns its new hash.
-pub(crate) async fn fetch_body(
+/// returns the whole message. One too large to download by itself (by its size on the server)
+/// is left as it is and marked to be downloaded by hand ([`Error::NotDownloaded`]). The rules
+/// learn the new hash.
+pub(crate) async fn fetch_body<C: Connector>(
     session: &mut impl ImapSession,
-    store: &StoreHandle,
-    rules: &crate::rules::RuleBook,
+    context: &ActorContext<C>,
     message: MessageId,
     location: MessageLocation,
 ) -> Result<Vec<u8>, Error> {
-    let Some(size) = store.run(move |store| store.headers_only(message)).await? else {
+    let store = &context.store;
+    let Some(state) = store.run(move |store| store.partial_state(message)).await? else {
         // Filled meanwhile (by the sync).
         return store.run(move |store| store.raw_message(message)).await;
     };
-    if crate::too_large::is_too_large(size) {
-        return too_large(store, message, size).await;
+    if state.manual || state.server_size > context.settings.download_limits.imap() {
+        store.run(move |store| store.mark_manual(message)).await?;
+        return Err(Error::NotDownloaded(message));
     }
     let mailbox_id = location.mailbox;
     let stored_state = store.run(move |store| store.sync_state(mailbox_id)).await?;
@@ -156,36 +170,10 @@ pub(crate) async fn fetch_body(
     if !stored.others.is_empty() {
         return Err(Error::OtherMessage(message));
     }
-    rules.carry_over(&stored.renamed);
+    context.rules.carry_over(&stored.renamed);
     // The stand-in is left over.
     crate::sync::collect_unreferenced_blobs(store).await?;
     Ok(bytes)
-}
-
-/// Stores a stand-in that says the message is too large to download in place of the
-/// headers-only one (its header is the same).
-async fn too_large(store: &StoreHandle, message: MessageId, size: u64) -> Result<Vec<u8>, Error> {
-    store
-        .run(move |store| {
-            let header = store.raw_message(message)?;
-            let stand_in = crate::too_large::stand_in(
-                &RawMessage {
-                    uid: Uid(0),
-                    internal_date: None,
-                    bytes: header,
-                },
-                size,
-            );
-            let fields = hermod_mime::index_fields(&stand_in.bytes);
-            let body = NewBody {
-                raw: &stand_in.bytes,
-                body_text: &fields.body_text,
-                has_attachments: false,
-            };
-            store.fill_body(message, &body)?;
-            Ok(stand_in.bytes)
-        })
-        .await
 }
 
 /// What [`store_bodies`] did.

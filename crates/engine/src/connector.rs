@@ -30,6 +30,21 @@ pub trait PopMaildrop: Send {
     /// `RETR`: the raw message.
     fn retr(&mut self, message: u32) -> impl Future<Output = Result<Vec<u8>, PopError>> + Send;
 
+    /// `RETR` streamed into `sink` piece by piece, at most `limit` bytes; returns the bytes
+    /// `sink` got. An error of `sink` stops it.
+    fn retr_into(
+        &mut self,
+        message: u32,
+        limit: u64,
+        sink: &mut hermod_pop::Sink<'_>,
+    ) -> impl Future<Output = Result<u64, PopError>> + Send;
+
+    /// `TOP n 0`: the header of a message.
+    fn top_header(
+        &mut self,
+        message: u32,
+    ) -> impl Future<Output = Result<Vec<u8>, PopError>> + Send;
+
     /// `DELE`: marks a message for deletion; only [`PopMaildrop::quit`] deletes it.
     fn dele(&mut self, message: u32) -> impl Future<Output = Result<(), PopError>> + Send;
 
@@ -49,6 +64,19 @@ impl PopMaildrop for PopSession {
 
     async fn retr(&mut self, message: u32) -> Result<Vec<u8>, PopError> {
         PopSession::retr(self, message).await
+    }
+
+    async fn retr_into(
+        &mut self,
+        message: u32,
+        limit: u64,
+        sink: &mut hermod_pop::Sink<'_>,
+    ) -> Result<u64, PopError> {
+        PopSession::retr_into(self, message, limit, sink).await
+    }
+
+    async fn top_header(&mut self, message: u32) -> Result<Vec<u8>, PopError> {
+        PopSession::top_header(self, message).await
     }
 
     async fn dele(&mut self, message: u32) -> Result<(), PopError> {

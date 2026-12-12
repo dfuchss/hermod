@@ -55,7 +55,27 @@ struct PopState {
     declared: HashMap<String, u64>,
     /// `RETR` of these messages runs over the size limit (the listed size was too small).
     oversized: HashSet<String>,
+    /// Whether `TOP` is answered (it is optional, RFC 1939).
+    top: Top,
+    /// `TOP`s answered.
+    tops: usize,
+    /// Streamed `RETR`s answered (to the end or not), and the largest piece one sent.
+    streamed: usize,
+    largest_piece: usize,
+    /// Pause after each piece of a streamed `RETR`.
+    piece_delay: std::time::Duration,
 }
+
+/// Whether the maildrop answers `TOP`.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Top {
+    #[default]
+    Answered,
+    Refused,
+}
+
+/// The size of the pieces a streamed `RETR` sends.
+const PIECE: usize = 64 * 1024;
 
 impl FakePopServer {
     /// Adds a message at the end of the maildrop; returns its unique id.
@@ -145,6 +165,27 @@ impl FakePopServer {
     /// step afterwards), whatever `LIST` said.
     pub fn overrun_at_retr(&self, uidl: &str) {
         self.state().oversized.insert(uidl.to_owned());
+    }
+
+    /// Answers `TOP` with `-ERR`, like a server without the command.
+    pub fn drop_top_support(&self) {
+        self.state().top = Top::Refused;
+    }
+
+    /// How many `TOP`s were answered.
+    pub fn tops(&self) -> usize {
+        self.state().tops
+    }
+
+    /// How many streamed `RETR`s were answered, and the largest piece one of them sent.
+    pub fn streamed(&self) -> (usize, usize) {
+        let state = self.state();
+        (state.streamed, state.largest_piece)
+    }
+
+    /// Pauses after each piece of a streamed `RETR` (to cancel one midway).
+    pub fn set_piece_delay(&self, delay: std::time::Duration) {
+        self.state().piece_delay = delay;
     }
 
     /// Answers `RETR` of this message with `-ERR`.
@@ -294,6 +335,56 @@ impl PopMaildrop for FakePopSession {
             .ok_or(PopError::ConnectionClosed)?;
         state.retrieved += 1;
         Ok(raw)
+    }
+
+    async fn retr_into(
+        &mut self,
+        message: u32,
+        limit: u64,
+        sink: &mut hermod_pop::Sink<'_>,
+    ) -> Result<u64, PopError> {
+        let raw = self.retr(message).await?;
+        let delay = {
+            let mut state = self.server.state();
+            state.streamed += 1;
+            state.largest_piece = state.largest_piece.max(PIECE.min(raw.len()));
+            state.piece_delay
+        };
+        let mut written = 0_u64;
+        for piece in raw.chunks(PIECE) {
+            written += piece.len() as u64;
+            if written > limit {
+                return Err(PopError::ResponseTooLarge);
+            }
+            sink(piece)?;
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+        }
+        Ok(written)
+    }
+
+    async fn top_header(&mut self, message: u32) -> Result<Vec<u8>, PopError> {
+        let uidl = self.uidl_of(message)?;
+        let mut state = self.server.state();
+        if state.top == Top::Refused {
+            return Err(PopError::Refused {
+                command: "TOP",
+                reason: "unknown command".to_owned(),
+            });
+        }
+        state.tops += 1;
+        let raw = state
+            .maildrop
+            .iter()
+            .find(|(id, _)| *id == uidl)
+            .map(|(_, raw)| raw.clone())
+            .ok_or(PopError::ConnectionClosed)?;
+        let end = raw
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .map_or(raw.len(), |at| at + 4);
+        Ok(raw[..end].to_vec())
     }
 
     async fn dele(&mut self, message: u32) -> Result<(), PopError> {
