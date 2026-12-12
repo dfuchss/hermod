@@ -30,13 +30,17 @@
 //!
 //! The demo DAV account syncs a fake CardDAV and CalDAV server on 127.0.0.1 (see `demo_dav`);
 //! its people complete addresses in the compose window.
+//!
+//! Mail over 4 MB is too large to download by itself here ([`DOWNLOAD_LIMITS`]): the scans in
+//! Work's Projects folder and the regatta photos in the POP3 Inbox are downloaded by hand.
 
 use crate::demo_pgp::DemoGpg;
 use hermod_dav::{CalDavBackend, CardDavBackend, Credentials, DavBackend, Transport};
 use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakePopSession, FakeServer, FakeSession};
 use hermod_engine::{
-    AccountConfig, AccountId, Config, ConnectionSecurity, Connector, DavAccountConfig, Error,
-    ImapServer, Incoming, OutgoingMail, Paths, PopServer, Sender, SmtpServer, secrets,
+    AccountConfig, AccountId, Config, ConnectionSecurity, Connector, DavAccountConfig,
+    DownloadLimits, Error, ImapServer, Incoming, OutgoingMail, Paths, PopServer, Sender,
+    SmtpServer, secrets,
 };
 use hermod_imap::SpecialUse;
 use mail_builder::MessageBuilder;
@@ -45,6 +49,13 @@ use mail_builder::mime::MimePart;
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The demo downloads mail of up to 4 MB by itself (more than its attachments take), so that
+/// its large mail (about 7 MB) shows downloading by hand without making the demo slow.
+pub(crate) const DOWNLOAD_LIMITS: DownloadLimits = DownloadLimits {
+    imap: 4_000_000,
+    pop: 4_000_000,
+};
 
 /// Window size in demo mode (logical pixels).
 const WINDOW_SIZE: (f64, f64) = (1280.0, 800.0);
@@ -373,6 +384,14 @@ fn seed(server: &FakeServer, account: &AccountId, now: i64, gpg: Option<&DemoGpg
     };
     if account.to_string() == "Work" {
         seed_site_log(server, me, now);
+        let scans = large_mail(
+            ("Priya Raman", "priya.raman@ferrowpike.example"),
+            me,
+            "Harbor site survey scans (full resolution)",
+            now - 3 * DAY * 60,
+        );
+        let uid = server.deliver("Projects", &scans);
+        server.set_flags("Projects", uid, &["\\Seen"]);
     }
     mails.sort_by_key(|mail| std::cmp::Reverse(mail.minutes_ago));
     for mail in mails {
@@ -426,6 +445,36 @@ fn seed_pop(server: &FakeServer, now: i64) {
     for mail in mails {
         server.pop().deliver(&build(&mail, me, now, None));
     }
+    server.pop().deliver(&large_mail(
+        ("Oskar Lund", "oskar.lund@heathermail.example"),
+        me,
+        "Regatta photos in full resolution",
+        now - 2 * DAY * 60,
+    ));
+}
+
+/// A message of a few MB (an attachment of noise), over [`DOWNLOAD_LIMITS`].
+fn large_mail(from: (&str, &str), to: (&str, &str), subject: &str, date: i64) -> Vec<u8> {
+    // Noise does not compress: the size stays what it says.
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let noise: Vec<u8> = (0..5_000_000)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .collect();
+    MessageBuilder::new()
+        .from(from)
+        .to(to)
+        .subject(subject)
+        .date(date)
+        .message_id(format!("large-{date}@hermod.example"))
+        .text_body("Here they are, all of them in full resolution.")
+        .attachment("application/zip", "scans.zip", noise)
+        .write_to_vec()
+        .unwrap_or_default()
 }
 
 fn build(mail: &DemoMail, me: (&str, &str), now: i64, gpg: Option<&DemoGpg>) -> Vec<u8> {

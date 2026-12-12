@@ -49,8 +49,12 @@ pub(crate) fn Reader() -> impl IntoView {
         busy: RwSignal::new(false),
     };
     provide_context(decryption);
+    let reload = crate::download::ReaderReload(RwSignal::new(0));
+    provide_context(reload);
     let message = LocalResource::new(move || {
         let id = ui.message.get();
+        // Read again once a download stored it whole.
+        reload.0.track();
         async move {
             decryption.shown.set(None);
             match id {
@@ -223,15 +227,28 @@ fn Message(message: DisplayMessage) -> impl IntoView {
                     message=message.id
                 />
                 <DomainStatus authentication=message.authentication message=message.id />
-                <crate::invitation::InvitationCard message=message.id />
-                <Attachments message=message.id attachments=message.attachments />
-                <MessageBody
-                    text=message.body_text
-                    has_html
-                    show_html
-                    remote
-                    sender=sender_address
-                />
+                {match message.download_size {
+                    Some(size) => {
+                        view! {
+                            <crate::download::DownloadByHand id=message.id account=message.account size />
+                        }
+                            .into_any()
+                    }
+                    None => {
+                        view! {
+                            <crate::invitation::InvitationCard message=message.id />
+                            <Attachments message=message.id attachments=message.attachments />
+                            <MessageBody
+                                text=message.body_text
+                                has_html
+                                show_html
+                                remote
+                                sender=sender_address
+                            />
+                        }
+                            .into_any()
+                    }
+                }}
             </article>
         </div>
     }

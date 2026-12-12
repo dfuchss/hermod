@@ -94,6 +94,7 @@ pub fn run() {
             transfer::transfer_progress,
             transfer::cancel_transfer,
             transfer::save_message_eml,
+            transfer::download_message,
             transfer::export_settings,
             transfer::preview_settings_import,
             transfer::apply_settings_import,

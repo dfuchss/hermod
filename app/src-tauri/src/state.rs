@@ -92,6 +92,8 @@ impl AppState {
         let preferences = config.preferences();
         let settings = EngineSettings {
             undo_window: preferences.undo.window(),
+            #[cfg(feature = "demo")]
+            download_limits: crate::demo::DOWNLOAD_LIMITS,
             ..EngineSettings::default()
         };
         let mut engine = Engine::open(&paths.data_dir, config.accounts, connector, settings)?

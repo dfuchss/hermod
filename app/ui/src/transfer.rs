@@ -61,8 +61,8 @@ impl Transfers {
 }
 
 #[derive(Serialize)]
-struct TransferArgument {
-    transfer: u64,
+pub(crate) struct TransferArgument {
+    pub(crate) transfer: u64,
 }
 
 #[derive(Serialize)]
@@ -95,7 +95,7 @@ struct ChoiceArgument<'a> {
     clippy::cast_sign_loss,
     reason = "a random number from 0 to 2^53, whole by the cast"
 )]
-fn new_transfer() -> u64 {
+pub(crate) fn new_transfer() -> u64 {
     // Below 2^53, so the number survives JavaScript.
     (js_sys::Math::random() * 9_007_199_254_740_991.0) as u64
 }

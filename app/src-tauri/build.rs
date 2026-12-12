@@ -118,6 +118,7 @@ const COMMANDS: &[&str] = &[
     "transfer_progress",
     "cancel_transfer",
     "save_message_eml",
+    "download_message",
     "export_settings",
     "preview_settings_import",
     "apply_settings_import",

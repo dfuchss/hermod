@@ -116,6 +116,7 @@
     "allow-transfer-progress",
     "allow-cancel-transfer",
     "allow-save-message-eml",
+    "allow-download-message",
     "allow-export-settings",
     "allow-preview-settings-import",
     "allow-apply-settings-import",

@@ -1,9 +1,9 @@
 //! Import and export: mail files into a folder, a folder into an mbox file, a message into an
-//! `.eml` file, and the settings. Every path comes from the system's file dialog (never from
+//! `.eml` file, and the settings; and downloading a message too large to download by itself. Every path comes from the system's file dialog (never from
 //! the page); the demo answers the dialogs with files of its own directory instead.
 //!
-//! An import or export runs while its command waits; the page polls its progress with
-//! [`transfer_progress`] under an id it chose, and [`cancel_transfer`] stops it.
+//! An import, export or download runs while its command waits; the page polls its progress
+//! with [`transfer_progress`] under an id it chose, and [`cancel_transfer`] stops it.
 
 use crate::mail::{CommandResult, account_id};
 use crate::state::AppState;
@@ -154,6 +154,23 @@ pub(crate) async fn save_message_eml(
         .await
         .map_err(text)?;
     Ok(true)
+}
+
+/// Downloads message `id`, one too large to download by itself, from its server, streamed to
+/// disk (progress in bytes under `transfer`); afterwards it is stored whole like any message.
+/// A failed or cancelled download leaves it as it was.
+#[tauri::command]
+pub(crate) async fn download_message(
+    state: State<'_, AppState>,
+    id: i64,
+    transfer: u64,
+) -> CommandResult<()> {
+    let (control, _finished) = start(transfer)?;
+    state
+        .engine
+        .download_message(MessageId(id), control)
+        .await
+        .map_err(text)
 }
 
 /// Asks where to save the settings (without passwords) and writes them; false if no file was

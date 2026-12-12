@@ -23,6 +23,7 @@ mod dav_dialog;
 mod demo;
 mod dialog;
 mod discovery;
+mod download;
 mod drafts;
 mod errors;
 mod event_editor;
