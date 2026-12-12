@@ -73,6 +73,9 @@ export class Bridge {
   #pending = new Map();
   #eventHandlers = [];
   #windowWaiters = [];
+  /** Why the app is gone, once it is. */
+  #exited = null;
+  #stopping = false;
   /** Every command the UI sent, in order: { window, cmd, args, ok?, error? }. */
   calls = [];
   windows = new Set();
@@ -104,12 +107,17 @@ export class Bridge {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     running.add(bridge.#process);
+    // A write the app can no longer take (it quit, or is quitting): the pending calls fail
+    // with the reason; an unhandled stream error would fail whichever test runs.
+    bridge.#process.stdin.on('error', (error) => bridge.log.push(`bridge stdin: ${error.message}`));
     bridge.#process.on('exit', () => running.delete(bridge.#process));
     createInterface({ input: bridge.#process.stdout }).on('line', (line) => bridge.#line(line));
     createInterface({ input: bridge.#process.stderr }).on('line', (line) => bridge.log.push(line));
-    bridge.#process.on('exit', (code) => {
+    bridge.#process.on('exit', (code, signal) => {
+      bridge.#exited = `hermod exited (${signal ?? code}${bridge.#stopping ? ', stopped by the test' : ''})`;
+      bridge.log.push(bridge.#exited);
       for (const { reject } of bridge.#pending.values()) {
-        reject(new Error(`hermod exited (${code}): ${bridge.log.slice(-5).join(' | ')}`));
+        reject(new Error(`${bridge.#exited}: ${bridge.log.slice(-5).join(' | ')}`));
       }
       bridge.#pending.clear();
     });
@@ -149,6 +157,10 @@ export class Bridge {
 
   #send(request, record) {
     const id = this.#next++;
+    // The pages stay open while the test's fixtures stop the app: their late calls fail here,
+    // not as the stream's "write after end".
+    if (this.#exited) return Promise.reject(new Error(`${this.#exited}: ${this.log.slice(-5).join(' | ')}`));
+    if (this.#stopping) return Promise.reject(new Error('hermod is stopping'));
     return new Promise((resolve, reject) => {
       this.#pending.set(id, { resolve, reject, record });
       this.#process.stdin.write(`${JSON.stringify({ id, ...request })}\n`);
@@ -198,6 +210,7 @@ export class Bridge {
     const child = this.#process;
     if (child.exitCode !== null) return;
     const exited = new Promise((resolve) => child.once('exit', resolve));
+    this.#stopping = true;
     child.stdin.end();
     const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
     await exited;
