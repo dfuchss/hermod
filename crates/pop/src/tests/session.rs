@@ -133,6 +133,57 @@ async fn retr_is_dot_unstuffed_and_exact() -> TestResult {
     Ok(())
 }
 
+/// Streamed, a message arrives as `RETR` gives it whole, in pieces; over the limit or stopped
+/// by its destination the session is unusable.
+#[tokio::test]
+async fn a_streamed_retr_is_the_message_piece_by_piece() -> TestResult {
+    let long = vec![b'y'; 100_000];
+    let messages: [&[u8]; 3] = [
+        b"Subject: x\r\n\r\n.leading dot\r\n..two dots\r\n.\r\nafter the lone dot\r\n",
+        b"..\r\n.\r\n.",
+        &long,
+    ];
+    let mut session = logged_in(mailbox(&messages)).await?;
+    for (index, message) in (1u32..).zip(messages) {
+        let whole = session.retr(index).await?;
+        let mut streamed = Vec::new();
+        let mut pieces = 0;
+        let mut sink = |bytes: &[u8]| {
+            pieces += 1;
+            streamed.extend_from_slice(bytes);
+            Ok(())
+        };
+        let written = session.retr_into(index, 1 << 20, &mut sink).await?;
+        assert_eq!(streamed, whole, "message {index}");
+        assert_eq!(written, whole.len() as u64);
+        assert!(pieces >= 1 && message.len() <= whole.len());
+    }
+    assert!(session.top_header(1).await?.starts_with(b"Subject: x\r\n"));
+
+    let mut ignore = |_: &[u8]| Ok(());
+    let error = session.retr_into(3, 50_000, &mut ignore).await;
+    assert!(
+        matches!(error, Err(PopError::ResponseTooLarge)),
+        "{error:?}"
+    );
+    assert!(matches!(
+        session.retr(1).await,
+        Err(PopError::ConnectionClosed)
+    ));
+
+    let mut session = logged_in(mailbox(&messages)).await?;
+    let mut stop = |_: &[u8]| Err(std::io::Error::other("cancelled"));
+    assert!(matches!(
+        session.retr_into(3, 1 << 20, &mut stop).await,
+        Err(PopError::Io(_))
+    ));
+    assert!(matches!(
+        session.retr(1).await,
+        Err(PopError::ConnectionClosed)
+    ));
+    Ok(())
+}
+
 #[tokio::test]
 async fn refused_command_is_typed_and_keeps_the_session_usable() -> TestResult {
     let mut session = logged_in(mailbox(&[b"a\r\n"])).await?;

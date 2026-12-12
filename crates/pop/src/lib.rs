@@ -12,8 +12,10 @@ mod session;
 #[cfg(test)]
 mod tests;
 mod tls;
+mod unstuff;
 
 pub use error::{PopError, Result};
 pub use session::{
-    Capabilities, Credentials, DEFAULT_INACTIVITY_TIMEOUT, MAX_MESSAGE, PopSession, Security, Stat,
+    Capabilities, Credentials, DEFAULT_INACTIVITY_TIMEOUT, MAX_MESSAGE, PopSession, Security, Sink,
+    Stat,
 };

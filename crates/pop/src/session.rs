@@ -2,6 +2,7 @@
 
 use crate::error::{PopError, Result};
 use crate::tls::{connect_tcp, upgrade_to_tls};
+use crate::unstuff::Unstuffer;
 use std::collections::HashSet;
 use std::fmt;
 use std::time::Duration;
@@ -22,6 +23,14 @@ const MAX_LISTING: usize = 64 * 1024 * 1024;
 /// Largest message accepted by `RETR` and `TOP` (on the wire, dot-stuffing and the final
 /// line included).
 pub const MAX_MESSAGE: usize = 256 * 1024 * 1024;
+
+/// Largest header `TOP n 0` may send (on the wire): a larger one is a broken or hostile
+/// server's.
+const MAX_HEADER: u64 = 1024 * 1024;
+
+/// Where a streamed response goes, piece by piece; an error stops the response (and leaves
+/// the session unusable).
+pub type Sink<'a> = dyn FnMut(&[u8]) -> std::io::Result<()> + Send + 'a;
 
 /// Slowest transfer still accepted, measured over one inactivity period. Without a floor a
 /// peer sending a byte just before every timeout would hold the connection forever.
@@ -277,6 +286,32 @@ impl PopSession {
         Ok(body)
     }
 
+    /// `RETR` streamed: the message goes to `sink` piece by piece (dot-unstuffed, each line
+    /// ending as the server sent it) instead of into memory, at most `limit` bytes on the wire
+    /// ([`PopError::ResponseTooLarge`] beyond). Returns the bytes `sink` got.
+    pub async fn retr_into(
+        &mut self,
+        message: u32,
+        limit: u64,
+        sink: &mut Sink<'_>,
+    ) -> Result<u64> {
+        self.exchange_streamed("RETR", &format!("RETR {message}"), limit, sink)
+            .await
+    }
+
+    /// `TOP n 0`: the header of a message and the blank line after it (at most
+    /// [`MAX_HEADER`] bytes).
+    pub async fn top_header(&mut self, message: u32) -> Result<Vec<u8>> {
+        let mut header = Vec::new();
+        let mut keep = |bytes: &[u8]| {
+            header.extend_from_slice(bytes);
+            Ok(())
+        };
+        self.exchange_streamed("TOP", &format!("TOP {message} 0"), MAX_HEADER, &mut keep)
+            .await?;
+        Ok(header)
+    }
+
     /// `DELE`: marks a message for deletion; it is removed when the session ends with
     /// [`PopSession::quit`].
     pub async fn dele(&mut self, message: u32) -> Result<()> {
@@ -309,6 +344,24 @@ impl PopSession {
         self.ensure_usable()?;
         self.broken = true;
         let result = self.send_and_read_multiline(command, line, limit).await;
+        self.track(result)
+    }
+
+    async fn exchange_streamed(
+        &mut self,
+        command: &'static str,
+        line: &str,
+        limit: u64,
+        sink: &mut Sink<'_>,
+    ) -> Result<u64> {
+        self.ensure_usable()?;
+        self.broken = true;
+        let result = async {
+            self.send(line).await?;
+            self.read_status(command, false).await?;
+            self.read_multiline_into(limit, sink).await
+        }
+        .await;
         self.track(result)
     }
 
@@ -404,6 +457,42 @@ impl PopSession {
             }
             if line.first() == Some(&b'.') {
                 body.remove(start);
+            }
+        }
+    }
+
+    /// Reads a dot-terminated body into `sink` as it arrives (see [`Unstuffer`]), at most
+    /// `limit` bytes on the wire; returns the bytes `sink` got. The timeouts are those of
+    /// [`Self::read_line`].
+    async fn read_multiline_into(&mut self, limit: u64, sink: &mut Sink<'_>) -> Result<u64> {
+        let inactivity = self.inactivity;
+        let mut pace = Pace::new();
+        let mut unstuffer = Unstuffer::new();
+        let mut received = 0_u64;
+        let mut written = 0_u64;
+        loop {
+            let chunk = timeout(inactivity, self.reader.fill_buf())
+                .await
+                .map_err(|_| PopError::Timeout(inactivity))??;
+            if chunk.is_empty() {
+                return Err(PopError::ConnectionClosed);
+            }
+            let mut counted = |bytes: &[u8]| {
+                written += bytes.len() as u64;
+                sink(bytes)
+            };
+            let ended = unstuffer.feed(chunk, &mut counted)?;
+            let taken = ended.unwrap_or(chunk.len());
+            self.reader.consume(taken);
+            received += taken as u64;
+            if !pace.keeps_up(taken, inactivity) {
+                return Err(PopError::Timeout(inactivity));
+            }
+            if received > limit {
+                return Err(PopError::ResponseTooLarge);
+            }
+            if ended.is_some() {
+                return Ok(written);
             }
         }
     }
