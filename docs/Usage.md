@@ -61,6 +61,8 @@ Type in the search box (`/`). Words are matched as prefixes against subject, sen
 | `is:unread`, `is:flagged` | unread or flagged mail |
 | `after:2026-01-01`, `before:2026-06-30` | mail by date |
 
+**On the server** (next to the scope buttons) asks the IMAP servers instead: it finds mail whose body is not stored here, see [Download options and storage](#download-options-and-storage). It applies to one query; the next one searches locally again.
+
 Search in the current folder, the account or everywhere, sorted by date (paged) or by best match (one page of at most 500 hits). Decrypted text is never indexed, so the content of encrypted mail cannot be found. A query is limited to 500 characters or 32 words.
 
 ## Writing mail
@@ -69,14 +71,63 @@ Search in the current folder, the account or everywhere, sorted by date (paged) 
 
 - The text is **Markdown**: it is sent as written in the plain-text part. *Also send as HTML* adds an HTML version rendered from it. Raw HTML in the Markdown is escaped.
 - Recipients complete from your address books and from the addresses in stored mail.
-- **From** picks the identity; with several identities a reply comes from the address the mail was sent to. The identity's signature goes in under `-- `, below the quote or above it (Settings → General).
+- **From** picks the identity from a compact list (type its first letter to jump to it); with several identities a reply comes from the address the mail was sent to.
+- The **Signature** list in the footer swaps the [signature](#signatures) in place.
 - Attach files with the paperclip; forwarding keeps the original's attachments.
 - Sign and Encrypt switch protection on; see [Encryption](Encryption.md#writing).
-- `⌘↩` sends (Ctrl+Enter on Linux and Windows).
+- `Enter` never sends, in any field. `⌘↩` sends (Ctrl+Enter on Linux and Windows). Sending without a subject asks first; typing a subject answers the question.
+- **Recipients** are chips. Typing an address and then `Enter` (or a comma) turns it into a chip; with the suggestion list open, `Enter` or `Tab` takes the highlighted one. With the cursor at the start of the field, `←` moves to the chips; then `←`/`→` step between them, `Enter` or `F2` (or a double click) edits one, `Delete` or `Backspace` removes it. `Backspace` in the empty field takes the last chip back.
 
 **Drafts** save themselves 2.5 seconds after the last change and when the window closes, locally and in the server's Drafts folder. A draft of encrypted mail, or of a reply to encrypted mail, is encrypted to your own key before it is stored. The Drafts folder lists them; *Discard* asks first.
 
 **Sending.** Sent mail first goes to the outbox and waits for the undo window; *Undo* opens it again. Mail the server refused stays in the outbox with the reason, to be edited, retried or discarded. If the connection broke after the server took the message, Hermod does not send it again on its own: it may have been delivered, so you decide. A copy goes to the Sent folder.
+
+### Signatures
+
+Signatures are plain text with a name, kept in Settings → Signatures; what you type is never read as Markdown. Each identity (Settings → Identities) has one signature for new mail and one for replies and forwards, or none. The signature goes in under `-- `, below the quote or above it (Settings → General → Signature in replies).
+
+In the compose window, changing **From** switches to that identity's signature, unless you picked one by hand; the **Signature** list swaps it in place. A signature you edited in the text is not found again, so picking another one adds it. A forwarded copy of the original's signature is left alone.
+
+An identity's old inline `signature` is moved into a named signature the first time this version starts.
+
+## Printing
+
+`⌘P` (Ctrl+P on Linux and Windows), or the print button in the reader toolbar, prints the open message: subject, sender, recipients, date and the body as shown. Remote images print only if you already loaded them. It opens the system's print dialog.
+
+## Mail rules
+
+Rules sort mail by itself. Settings → Rules lists them in the order they run; each has a name and an on/off switch, can be moved up or down, and is edited in a dialog. A rule has:
+
+- **Accounts:** all, or the ones you choose.
+- **Conditions,** with *all of them* or *any of them* to match: From, To or Cc, Subject, a header field you name (such as `List-Id`), larger or smaller than a number of KB, has attachments. Text conditions are case-insensitive and test *contains*, *does not contain*, *is*, *starts with* or *matches* (a pattern with `*` and `?`).
+- **Actions:** move or copy to a folder, mark as read, flag, delete (move to Trash) or mark as junk. Moving, copying and the rest of a rule's folders need the rule to apply to one account only.
+- **Stop processing more rules** for a message the rule matched.
+
+Rules run on new mail in an INBOX, after it is stored and before it is announced: mail a rule moved, deleted or marked read causes no notification. Mail of the first sync or from before the last one is not touched. A rule never runs twice on the same message, also after a re-download. Within one message flags are set first, then copies are made, and a move, delete or junk ends the processing of that message. The changes go through the same queue as your own, so they work offline.
+
+**Run rules now** in a folder's menu runs the rules on all of its mail; it reports how many messages were handled, and **Undo** takes the run back unless it set flags. *Create rule from this message…* in the reader's toolbar starts a rule from the sender.
+
+If the folder of a rule is deleted, the rule is turned off and says why. Rules on other folders than the INBOX do not run by themselves; conditions on the body are not available.
+
+## Import and export
+
+- **Import mail…** in a folder's menu reads `.eml` files or an mbox file (with the flags and dates in them) into that folder. On an IMAP account the mail is uploaded in the background and appears after the next sync; in a POP3 account it is stored here. Messages already in the folder (by Message-ID) are reported, not imported twice, and so are those over 64 MiB. A report lists what was skipped. Imported mail is never announced and rules do not run on it; it has no verified sender, so the domain check shows nothing for it.
+- **Export folder…** writes the folder to an mbox file, with the stored bytes of every message, encrypted mail still encrypted. Mail whose body is not stored here (see [Download options](#download-options-and-storage)) is skipped and reported, not downloaded.
+- **Save as .eml** in the reader's toolbar saves the open message as it is stored.
+- **Export settings…** and **Import settings…** in Settings → Accounts move your setup to another computer. The file holds accounts, identities, signatures and preferences, but no passwords, no rules and no security settings (keys, certificates, Autocrypt, DKIM). Importing shows what would change first. A new account asks for its password through the usual dialog and starts with default security settings; an existing one keeps its passwords and security settings. A server or user name that differs from the existing account, an insecure connection or a switch between IMAP and POP3 is refused. A new account whose servers are outside its address's domain is not pre-selected.
+
+## Download options and storage
+
+By default Hermod downloads every message of an IMAP account whole. Settings → Storage changes that per account, and per folder:
+
+- **Sync** turns a folder off. It stays in the list, greyed; opening it fetches it once. The INBOX is always synced and Drafts always whole.
+- **Download:** *Whole messages* or *Headers only*. A message stored by its header only shows in the list and is found by subject and sender; its body is fetched when you open it (the reader says so while offline).
+- **Whole if younger than** and **Whole if smaller than** keep the bodies of recent or small mail and leave the rest as headers.
+- A folder can have its own choice (*As the account* by default). The change applies from the next sync; if you allow more, the missing bodies come in newest first. If you allow less, what is stored stays until you free it.
+
+Mail kept by its header cannot be searched by its text, so **On the server** in the search box asks the server. POP3 accounts have no such options: their mail lives only here.
+
+The **Space on this computer** list shows what each account's mail takes. **Free space** drops the bodies of old or large mail that the server still has (choose *Older than* and *Or larger than*; *Show what it frees* first). The mail stays in the list and its body comes back when you open it. It never drops drafts, unsent or queued mail, POP3 and local mail, or bodies under 8 KB.
 
 ## Keyboard shortcuts
 
@@ -95,11 +146,13 @@ Press `?` in the main window for the list.
 | `S` | Flag or remove the flag |
 | `U` | Mark as unread or read |
 | `C` | New message |
+| `⌘↩` (Ctrl+Enter) | Send (in the compose window) |
 | `R`, `⇧R`, `F` | Reply, reply all, forward |
 | `/` | Search |
 | `A` | Calendar |
 | `P` | Contacts |
 | `N` | New event or contact (in Calendar or Contacts) |
+| `⌘P` (Ctrl+P) | Print the open message |
 | `⌘,` (Ctrl+,) | Settings |
 | `?` | The shortcut list |
 
@@ -115,8 +168,8 @@ Hermod handles `mailto:` links (RFC 6068: to, cc, bcc, subject, body, in-reply-t
 
 - macOS: Apple Mail → Settings → General → Default email reader → Hermod (needs the app bundle).
 - Windows: Settings → Apps → Default apps → Hermod.
-- Linux: `xdg-mime default <Hermod's .desktop file> x-scheme-handler/mailto`.
+- Linux: `xdg-mime default <Hermod's .desktop file> x-scheme-handler/mailto`; the desktop entry lists Hermod with the mail apps.
 
 ## Settings
 
-Settings (`⌘,` or the gear in the sidebar footer) has the sections General, Accounts, Identities & signatures, Security and Remote images. Every change applies at once. All of it is stored in the accounts file; the [Settings reference](Settings.md) lists every key.
+Settings (`⌘,` or the gear in the sidebar footer) has the sections General, Accounts, Identities, Signatures, Rules, Security, Storage and Remote images. Every change applies at once. Everything can be edited here; it is stored in the accounts file, which you can also edit by hand. The [Settings reference](Settings.md) lists every key.
