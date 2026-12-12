@@ -415,6 +415,7 @@ fn sync(store: &mut Store, inbox: MailboxId, message: MessageId) {
         last_synced_at: Some(1_700_000_000),
     };
     store.record_sync_state(inbox, &state).unwrap();
+    store.messages_from_uid(inbox, Uid(3)).unwrap();
     store
         .record_stored_flags(inbox, Uid(1), &Flags::default(), Some(ModSeq(3)))
         .unwrap();
@@ -447,6 +448,8 @@ fn local(store: &mut Store) {
         .insert_pop_message(&account, local, origin, &message(10, "popped"))
         .unwrap()
         .unwrap();
+    store.newest_message_id().unwrap();
+    store.pop_downloads_after(local, MessageId(0)).unwrap();
     store.move_local_message(popped, sent).unwrap();
     store
         .forget_pop_records(&account, &["uidl-1".to_owned()])

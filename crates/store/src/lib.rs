@@ -185,7 +185,12 @@ pub struct MessageSummary {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SyncState {
     pub uid_validity: Option<UidValidity>,
+    /// The server's HIGHESTMODSEQ. A POP3 account's local Inbox has no server state; there it
+    /// is the newest message id the last completed poll handled (see
+    /// [`Store::pop_downloads_after`]).
     pub highest_modseq: Option<ModSeq>,
+    /// The first UID the last completed sync had not seen: messages stored from it on came
+    /// later (see [`Store::messages_from_uid`]).
     pub uid_next: Option<Uid>,
     /// Unix seconds of the last completed sync.
     pub last_synced_at: Option<i64>,
@@ -751,6 +756,25 @@ impl Store {
             })?
             .collect::<Result<HashMap<_, _>, _>>()?;
         Ok(flags)
+    }
+
+    /// The messages stored in the mailbox under `from` or a higher UID that are still there
+    /// (not deleted or moved away locally), in UID order: what syncs stored since the server
+    /// state last recorded, whose UIDNEXT was `from`.
+    pub fn messages_from_uid(
+        &self,
+        mailbox: MailboxId,
+        from: Uid,
+    ) -> Result<Vec<MessageSummary>, Error> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {SUMMARY_COLUMNS} FROM messages
+             WHERE mailbox_id = ?1 AND uid >= ?2 AND hidden = 0 AND pending_mailbox_id IS NULL
+             ORDER BY uid"
+        ))?;
+        let summaries = statement
+            .query_map(params![mailbox.0, from.0], summary_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(summaries)
     }
 
     /// Removes the messages (expunged on the server) and their search entries; UIDs that are not

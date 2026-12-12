@@ -5,7 +5,9 @@
 //! the mailbox). Their mail may exist nowhere else, so it is written durably: the blob is
 //! synced before its row is committed, and the commit is synced too.
 
-use crate::{Error, NewMessage, Store, insert_message_row};
+use crate::{
+    Error, MessageSummary, NewMessage, SUMMARY_COLUMNS, Store, insert_message_row, summary_from_row,
+};
 use hermod_core::{AccountId, MailboxId, MessageId, Uid};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -49,6 +51,39 @@ impl Store {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(records)
+    }
+
+    /// The POP3 downloads in the local `mailbox` (still there, not deleted locally) whose
+    /// message id is above `after`, oldest first: what polls stored since the one that handled
+    /// the message `after`. Local mail that was not downloaded (a rule's copy, a Sent copy)
+    /// never counts, and a local move keeps a message's id.
+    pub fn pop_downloads_after(
+        &self,
+        mailbox: MailboxId,
+        after: MessageId,
+    ) -> Result<Vec<MessageSummary>, Error> {
+        // The id range (new mail only) is searched, not every message of the mailbox.
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {SUMMARY_COLUMNS} FROM messages
+             WHERE id > ?2 AND +mailbox_id = ?1 AND hidden = 0
+             AND EXISTS (SELECT 1 FROM pop_messages WHERE message_id = messages.id)
+             ORDER BY id"
+        ))?;
+        let summaries = statement
+            .query_map(params![mailbox.0, after.0], summary_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(summaries)
+    }
+
+    /// The id of the newest stored message (of any account); 0 if there is none. Ids only
+    /// grow, so every message stored later has a larger one.
+    pub fn newest_message_id(&self) -> Result<MessageId, Error> {
+        let newest =
+            self.connection
+                .query_row("SELECT coalesce(max(id), 0) FROM messages", [], |row| {
+                    row.get(0)
+                })?;
+        Ok(MessageId(newest))
     }
 
     /// Forgets the download records of these UIDLs (messages gone from the server), so a server
