@@ -24,16 +24,29 @@ pub struct PopRecord {
     pub mailbox: Option<MailboxId>,
 }
 
-/// The `downloaded_at` of a record of a message that was not downloaded (too large for Hermod):
-/// no stored message, and no real download time (never negative). The table has a column for
-/// neither, and the schema is frozen.
+/// The `downloaded_at` of a record of a message that was not downloaded (too large to download
+/// by itself): no real download time (never negative). Its message, if any, is the stand-in
+/// listed in the Inbox to download by hand; none: a skip recorded before schema version 4,
+/// which the next poll lists.
 const SKIPPED: i64 = -1;
+
+/// The `downloaded_at` of a skipped message whose stand-in the user deleted here for good (the
+/// trigger `pop_stand_in_dismissed`): not listed again, never deleted on the server.
+#[cfg(test)]
+const DISMISSED: i64 = -2;
 
 impl PopRecord {
     /// Whether this records a message Hermod left on the server undownloaded, which no option
     /// may delete there.
     #[must_use]
     pub fn is_skipped(&self) -> bool {
+        self.downloaded_at < 0
+    }
+
+    /// Whether this records a skipped message without its stand-in in the Inbox yet (skipped
+    /// before stand-ins were listed, or while a poll could not fetch its header).
+    #[must_use]
+    pub fn needs_stand_in(&self) -> bool {
         self.downloaded_at == SKIPPED && self.message.is_none()
     }
 }
@@ -44,6 +57,14 @@ pub struct PopOrigin<'a> {
     pub uidl: &'a str,
     /// Unix seconds.
     pub downloaded_at: i64,
+}
+
+/// Where the stand-in of a POP3 message too large to download by itself comes from.
+#[derive(Debug, Clone, Copy)]
+pub struct PopSkip<'a> {
+    pub uidl: &'a str,
+    /// The message's size on the server (`LIST`), in bytes.
+    pub server_size: u64,
 }
 
 impl Store {
@@ -167,6 +188,73 @@ impl Store {
             params![account.to_string(), uidl, SKIPPED],
         )?;
         Ok(added > 0)
+    }
+
+    /// Lists a message left on the POP3 server of `account` for being too large in the local
+    /// `mailbox` by its stand-in (`message.raw`; `skip` its UIDL and size on the server), stored by
+    /// its header only and to be downloaded by hand, durably and with its record (UIDL, as
+    /// skipped) in one transaction. A skip recorded without a stand-in gets it. None, and
+    /// nothing stored, if the UIDL has a record otherwise.
+    pub fn insert_pop_stand_in(
+        &mut self,
+        account: &AccountId,
+        mailbox: MailboxId,
+        skip: PopSkip<'_>,
+        message: &NewMessage<'_>,
+    ) -> Result<Option<MessageId>, Error> {
+        let PopSkip { uidl, server_size } = skip;
+        let hash = self.blobs.write_durable(message.raw)?;
+        self.durably(|store| {
+            let transaction = &store.connection;
+            let known: Option<(Option<i64>, i64)> = transaction
+                .query_row(
+                    "SELECT message_id, downloaded_at FROM pop_messages
+                     WHERE account_id = ?1 AND uidl = ?2",
+                    params![account.to_string(), uidl],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            if known.is_some_and(|known| known != (None, SKIPPED)) {
+                return Ok(None);
+            }
+            let id = insert_local_row(transaction, mailbox, message, &hash)?;
+            transaction.execute(
+                "UPDATE messages SET size = ?2 WHERE id = ?1",
+                params![id.0, server_size],
+            )?;
+            transaction.execute(
+                "INSERT INTO headers_only (message_id, stored_size, manual) VALUES (?1, ?2, 1)",
+                params![id.0, message.raw.len()],
+            )?;
+            transaction.execute(
+                "INSERT INTO pop_messages (account_id, uidl, message_id, downloaded_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (account_id, uidl) DO UPDATE SET message_id = excluded.message_id",
+                params![account.to_string(), uidl, id.0, SKIPPED],
+            )?;
+            Ok(Some(id))
+        })
+    }
+
+    /// The POP3 record of a stored message (its UIDL), if it was downloaded or listed from a
+    /// POP3 server.
+    pub fn pop_record_of(&self, message: MessageId) -> Result<Option<PopRecord>, Error> {
+        Ok(self
+            .connection
+            .prepare_cached(
+                "SELECT uidl, downloaded_at, messages.mailbox_id FROM pop_messages
+                 JOIN messages ON messages.id = pop_messages.message_id
+                 WHERE pop_messages.message_id = ?1",
+            )?
+            .query_row([message.0], |row| {
+                Ok(PopRecord {
+                    uidl: row.get(0)?,
+                    message: Some(message),
+                    downloaded_at: row.get(1)?,
+                    mailbox: row.get::<_, Option<i64>>(2)?.map(MailboxId),
+                })
+            })
+            .optional()?)
     }
 
     /// Stores a message in a local mailbox (e.g. the copy of sent mail), durably.
@@ -295,6 +383,10 @@ mod tests {
         }
     }
 
+    fn skip(uidl: &str, server_size: u64) -> PopSkip<'_> {
+        PopSkip { uidl, server_size }
+    }
+
     fn origin(uidl: &str, downloaded_at: i64) -> PopOrigin<'_> {
         PopOrigin {
             uidl,
@@ -359,6 +451,86 @@ mod tests {
             store.raw_message(first),
             Err(Error::UnknownMessage(_))
         ));
+    }
+
+    /// A message left on the server is listed by its stand-in, to download by hand: filled
+    /// from a file it counts as downloaded; deleted here for good it is dismissed, never
+    /// listed again and never deleted on the server.
+    #[test]
+    fn a_skipped_message_is_listed_filled_or_dismissed() {
+        let (_directory, mut store, account, inbox, _) = setup();
+        let stand_in = b"Subject: Big\r\n\r\nnote\r\n";
+        // Skipped before stand-ins were listed: the next poll lists it.
+        assert!(store.record_pop_skipped(&account, "old").unwrap());
+        assert!(store.pop_records(&account).unwrap()[0].needs_stand_in());
+        let listed = store
+            .insert_pop_stand_in(
+                &account,
+                inbox,
+                skip("old", 300_000_000),
+                &message(stand_in),
+            )
+            .unwrap()
+            .unwrap();
+        let fresh = store
+            .insert_pop_stand_in(
+                &account,
+                inbox,
+                skip("new", 400_000_000),
+                &message(stand_in),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store
+                .insert_pop_stand_in(&account, inbox, skip("new", 1), &message(stand_in))
+                .unwrap(),
+            None
+        );
+        let record = store.pop_record_of(listed).unwrap().unwrap();
+        assert_eq!(record.uidl, "old");
+        assert!(record.is_skipped() && !record.needs_stand_in());
+        let state = store.partial_state(fresh).unwrap();
+        assert_eq!(
+            state,
+            Some(crate::PartialState {
+                server_size: 400_000_000,
+                manual: true
+            })
+        );
+        fill_listed(&mut store, listed);
+
+        store.purge_message(fresh).unwrap();
+        let dismissed = store
+            .pop_records(&account)
+            .unwrap()
+            .into_iter()
+            .find(|record| record.uidl == "new")
+            .unwrap();
+        assert_eq!(dismissed.downloaded_at, DISMISSED);
+        assert!(dismissed.is_skipped() && !dismissed.needs_stand_in());
+    }
+
+    /// Fills the listed stand-in `listed` from a file: it counts as downloaded.
+    fn fill_listed(store: &mut Store, listed: MessageId) {
+        let mut file = store.download_file().unwrap();
+        std::io::Write::write_all(&mut file, b"Subject: Big\r\n\r\nthe whole thing\r\n").unwrap();
+        let body = crate::FileBody {
+            body_text: "the whole thing".to_owned(),
+            ..crate::FileBody::default()
+        };
+        assert!(
+            store
+                .fill_body_from_file(listed, file, &body, Some(50))
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(store.partial_state(listed).unwrap(), None);
+        assert_eq!(store.message_summary(listed).unwrap().size, 33);
+        let record = store.pop_record_of(listed).unwrap().unwrap();
+        assert_eq!(record.downloaded_at, 50);
+        assert!(!record.is_skipped());
+        assert_eq!(store.search("whole", 10).unwrap(), [listed]);
     }
 
     #[test]

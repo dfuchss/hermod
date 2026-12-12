@@ -54,7 +54,7 @@ const NOTHING: [i64; 0] = [];
 fn with_header_only() -> (TempDir, Store, MailboxId, MessageId) {
     let (data_dir, mut store, inbox) = open_with_inbox();
     let ids = store
-        .insert_headers_only(inbox, &[message(1, STAND_IN, "")], &[50_000])
+        .insert_headers_only(inbox, &[message(1, STAND_IN, "")], &[50_000], false)
         .expect("stored");
     (data_dir, store, inbox, ids[0])
 }
@@ -75,7 +75,7 @@ fn a_headers_only_message_is_counted_and_found_by_its_header() {
     assert_eq!(used.blob_bytes, STAND_IN.len() as u64);
     // Stored again (a sync that broke off): the row stays as it is.
     let again = store
-        .insert_headers_only(inbox, &[message(1, STAND_IN, "")], &[50_000])
+        .insert_headers_only(inbox, &[message(1, STAND_IN, "")], &[50_000], false)
         .unwrap();
     assert_eq!(again, [id]);
 }
@@ -84,7 +84,7 @@ fn a_headers_only_message_is_counted_and_found_by_its_header() {
 fn missing_bodies_are_those_young_and_small_enough() {
     let (_data_dir, mut store, inbox, id) = with_header_only();
     let newer = store
-        .insert_headers_only(inbox, &[message(2, STAND_IN, "")], &[40_000])
+        .insert_headers_only(inbox, &[message(2, STAND_IN, "")], &[40_000], false)
         .unwrap()[0];
     let missing = store.missing_bodies(inbox, 0, 60_000, 10).unwrap();
     let order: Vec<(MessageId, Uid)> = missing.iter().map(|body| (body.id, body.uid)).collect();
@@ -259,4 +259,59 @@ fn mail_of_a_version_1_store_drops_and_fills_its_body() {
     store.fill_body(body.id, &full).unwrap().expect("filled");
     assert_eq!(store.raw_message(body.id).unwrap(), FULL);
     assert_eq!(store.storage_use(&account).unwrap().headers_only, 0);
+}
+
+/// Mail too large to download by itself is never a missing body for the fill-in; its body
+/// comes from a file, whose envelope may replace the stand-in's.
+#[test]
+fn mail_to_download_by_hand_is_filled_from_a_file_only() {
+    let (_data_dir, mut store, inbox, id) = with_header_only();
+    let manual = store
+        .insert_headers_only(inbox, &[message(2, STAND_IN, "")], &[40_000], true)
+        .unwrap()[0];
+    let missing = store.missing_bodies(inbox, 0, u64::MAX, 10).unwrap();
+    assert_eq!(missing.iter().map(|body| body.id).collect::<Vec<_>>(), [id]);
+    assert!(store.mark_manual(id).unwrap());
+    assert_eq!(
+        store.missing_bodies(inbox, 0, u64::MAX, 10).unwrap().len(),
+        0
+    );
+    assert_eq!(
+        store.partial_state(manual).unwrap(),
+        Some(hermod_store::PartialState {
+            server_size: 40_000,
+            manual: true
+        })
+    );
+
+    let mut file = store.download_file().unwrap();
+    std::io::Write::write_all(&mut file, FULL).unwrap();
+    let body = hermod_store::FileBody {
+        body_text: "quarterly figures inside".to_owned(),
+        has_attachments: true,
+        envelope: Some(hermod_store::Envelope {
+            subject: Some("Real subject".to_owned()),
+            ..hermod_store::Envelope::default()
+        }),
+    };
+    let (old, new) = store
+        .fill_body_from_file(manual, file, &body, None)
+        .unwrap()
+        .expect("filled");
+    assert_ne!(old, new);
+    assert_eq!(store.raw_message(manual).unwrap(), FULL);
+    assert_eq!(store.partial_state(manual).unwrap(), None);
+    let summary = store.message_summary(manual).unwrap();
+    assert_eq!(summary.size, FULL.len() as u64);
+    assert_eq!(summary.envelope.subject.as_deref(), Some("Real subject"));
+    assert!(summary.has_attachments);
+    assert_eq!(found(&store, "quarterly"), [manual.0]);
+    // Filled once: a second file changes nothing.
+    let file = store.download_file().unwrap();
+    assert_eq!(
+        store
+            .fill_body_from_file(manual, file, &body, None)
+            .unwrap(),
+        None
+    );
 }

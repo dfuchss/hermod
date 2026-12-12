@@ -10,11 +10,58 @@ pub(crate) struct BlobStore {
     root: PathBuf,
 }
 
+/// The directory of downloads in progress, inside the blob directory (no shard is named so).
+const DOWNLOADS: &str = "downloads";
+
 impl BlobStore {
     /// Opens the blob store in `root`, created (private) if missing.
     pub(crate) fn open(root: PathBuf) -> Result<Self, Error> {
         crate::private::create_dir(&root).map_err(io_error(&root))?;
         Ok(Self { root })
+    }
+
+    /// The blob store in `root` as it is (nothing created): for reading blobs while the
+    /// schema is migrated.
+    pub(crate) fn at(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    /// A new file for a message being downloaded, in the blob directory (so it becomes a blob
+    /// by a rename, [`BlobStore::write_from_file`]); private to the user, removed when dropped.
+    /// One a crash leaves behind is removed by the next sweep.
+    pub(crate) fn download_file(&self) -> Result<tempfile::NamedTempFile, Error> {
+        let directory = self.root.join(DOWNLOADS);
+        crate::private::create_dir(&directory).map_err(io_error(&directory))?;
+        tempfile::NamedTempFile::new_in(&directory).map_err(io_error(&directory))
+    }
+
+    /// Stores the bytes of `file` (from [`BlobStore::download_file`]) as a blob without reading
+    /// them into memory: hashed as they are read, then renamed into place (or dropped if the
+    /// blob exists). `durable` as [`BlobStore::write_durable`]. Returns the hash and the size.
+    pub(crate) fn write_from_file(
+        &self,
+        file: tempfile::NamedTempFile,
+        durable: bool,
+    ) -> Result<(String, u64), Error> {
+        let mut reader = file.reopen().map_err(io_error(file.path()))?;
+        let mut hasher = blake3::Hasher::new();
+        let size = io::copy(&mut reader, &mut hasher).map_err(io_error(file.path()))?;
+        let hash = hasher.finalize().to_hex().to_string();
+        let (shard_dir, path) = self.locate(&hash)?;
+        if !durable && path.exists() {
+            return Ok((hash, size));
+        }
+        crate::private::create_dir(&shard_dir).map_err(io_error(&shard_dir))?;
+        if durable {
+            file.as_file().sync_all().map_err(io_error(file.path()))?;
+        }
+        file.persist(&path)
+            .map_err(|persist_error| io_error(&path)(persist_error.error))?;
+        if durable {
+            sync_directory(&shard_dir)?;
+            sync_directory(&self.root)?;
+        }
+        Ok((hash, size))
     }
 
     /// Tightens the blob store and its shard directories to the user ([`crate::private`]).

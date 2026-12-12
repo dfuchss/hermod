@@ -4,8 +4,11 @@
 //! The blob of such a message is a stand-in the engine builds (the header fields and a note);
 //! `messages.size` stays the size of the whole message on the server. Reading one downloads the
 //! body ([`Store::fill_body`]), which makes it a full message again.
+//!
+//! Mail too large to download by itself (schema v4, `manual`) is stored the same way, but only
+//! the user's Download fetches its body, streamed to a file ([`Store::fill_body_from_file`]).
 
-use crate::{Error, NewMessage, Store, insert_message_row};
+use crate::{Envelope, Error, NewMessage, Store, insert_message_row};
 use hermod_core::{AccountId, MailboxId, MessageId, Uid};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -17,6 +20,28 @@ pub struct NewBody<'a> {
     /// Plain body text for the full-text index. Never decrypted plaintext.
     pub body_text: &'a str,
     pub has_attachments: bool,
+}
+
+/// How a message stored by its header only is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PartialState {
+    /// The whole message's size on the server.
+    pub server_size: u64,
+    /// Too large to download by itself: only the user's Download fetches its body.
+    pub manual: bool,
+}
+
+/// What is stored with the body of a message downloaded into a file
+/// ([`Store::fill_body_from_file`]).
+#[derive(Debug, Clone, Default)]
+pub struct FileBody {
+    /// Plain body text for the full-text index (of the start of the message). Never decrypted
+    /// plaintext.
+    pub body_text: String,
+    pub has_attachments: bool,
+    /// The envelope of the downloaded message, to replace the stored one: for a stand-in
+    /// that had no real header (a POP3 server without `TOP`). None keeps the stored one.
+    pub envelope: Option<Envelope>,
 }
 
 /// A headers-only message whose body may be downloaded now.
@@ -63,13 +88,15 @@ pub struct DroppableBody {
 
 impl Store {
     /// Stores messages of which only the header was downloaded: `messages[i].raw` is the
-    /// stand-in, `server_sizes[i]` the whole message's size on the server (the row's size).
-    /// Otherwise as [`Store::insert_messages`]: a UID already stored keeps its row.
+    /// stand-in, `server_sizes[i]` the whole message's size on the server (the row's size);
+    /// `manual`: too large to download by itself (only the user's Download fetches the
+    /// bodies). Otherwise as [`Store::insert_messages`]: a UID already stored keeps its row.
     pub fn insert_headers_only(
         &mut self,
         mailbox: MailboxId,
         messages: &[NewMessage<'_>],
         server_sizes: &[u64],
+        manual: bool,
     ) -> Result<Vec<MessageId>, Error> {
         let hashes = messages
             .iter()
@@ -86,9 +113,10 @@ impl Store {
                     .execute(params![id.0, server_size])?;
                 transaction
                     .prepare_cached(
-                        "INSERT INTO headers_only (message_id, stored_size) VALUES (?1, ?2)",
+                        "INSERT INTO headers_only (message_id, stored_size, manual)
+                         VALUES (?1, ?2, ?3)",
                     )?
-                    .execute(params![id.0, message.raw.len()])?;
+                    .execute(params![id.0, message.raw.len(), manual])?;
             }
             ids.push(id);
         }
@@ -106,6 +134,92 @@ impl Store {
             )?
             .query_row([message.0], |row| row.get(0))
             .optional()?)
+    }
+
+    /// How the message is stored by its header only; None if its body is stored.
+    pub fn partial_state(&self, message: MessageId) -> Result<Option<PartialState>, Error> {
+        Ok(self
+            .connection
+            .prepare_cached(
+                "SELECT messages.size, headers_only.manual FROM messages
+                 JOIN headers_only ON headers_only.message_id = messages.id
+                 WHERE messages.id = ?1",
+            )?
+            .query_row([message.0], |row| {
+                Ok(PartialState {
+                    server_size: row.get(0)?,
+                    manual: row.get(1)?,
+                })
+            })
+            .optional()?)
+    }
+
+    /// Marks a message stored by its header only as too large to download by itself (its
+    /// body is fetched only by the user's Download). False if it is not stored so.
+    pub fn mark_manual(&self, message: MessageId) -> Result<bool, Error> {
+        let updated = self
+            .connection
+            .prepare_cached("UPDATE headers_only SET manual = 1 WHERE message_id = ?1")?
+            .execute([message.0])?;
+        Ok(updated > 0)
+    }
+
+    /// A new file in the store's blob directory for a message being downloaded (written by
+    /// the caller, then handed to [`Store::fill_body_from_file`]); removed when dropped.
+    pub fn download_file(&self) -> Result<tempfile::NamedTempFile, Error> {
+        self.blobs.download_file()
+    }
+
+    /// Stores the body of a message stored by its header only, downloaded whole into `file`
+    /// ([`Store::download_file`]), without reading it into memory: the file becomes the blob,
+    /// and the row, its index entry and attachment mark those of the whole message (its
+    /// envelope too if `body` has one). Local mail (a POP3 download, `durable`) is written
+    /// durably, and its POP3 record counts as downloaded now (`downloaded_at`, Unix seconds),
+    /// so the account's deletion options apply to it. Returns the hashes of the old and the new
+    /// blob; None (and nothing changed) if the message is gone or no longer stored by its
+    /// header.
+    pub fn fill_body_from_file(
+        &mut self,
+        message: MessageId,
+        file: tempfile::NamedTempFile,
+        body: &FileBody,
+        downloaded_at: Option<i64>,
+    ) -> Result<Option<(String, String)>, Error> {
+        let durable = downloaded_at.is_some();
+        let (hash, size) = self.blobs.write_from_file(file, durable)?;
+        let fill_in = |store: &Self| -> Result<Option<(String, String)>, Error> {
+            let connection = &store.connection;
+            let Some(old) = partial_hash(connection, message)? else {
+                unused_blob(connection, &hash)?;
+                return Ok(None);
+            };
+            connection
+                .prepare_cached(
+                    "UPDATE messages SET blob_hash = ?2, size = ?3, has_attachments = ?4
+                     WHERE id = ?1",
+                )?
+                .execute(params![message.0, hash, size, body.has_attachments])?;
+            if let Some(envelope) = &body.envelope {
+                replace_envelope(connection, message, envelope)?;
+            }
+            connection
+                .prepare_cached("DELETE FROM headers_only WHERE message_id = ?1")?
+                .execute([message.0])?;
+            if let Some(now) = downloaded_at {
+                connection
+                    .prepare_cached(
+                        "UPDATE pop_messages SET downloaded_at = ?2 WHERE message_id = ?1",
+                    )?
+                    .execute(params![message.0, now])?;
+            }
+            reindex(connection, message, &body.body_text)?;
+            Ok(Some((old, hash.clone())))
+        };
+        if durable {
+            self.durably(fill_in)
+        } else {
+            self.atomically(fill_in)
+        }
     }
 
     /// Stores the downloaded body of a headers-only message: its blob, index entry and
@@ -145,7 +259,8 @@ impl Store {
     /// The headers-only messages of `mailbox` that arrived at `since` or later and are at most
     /// `max_size` bytes (on the server), newest first, at most `limit`: whose bodies download
     /// options that allow more now want. Messages deleted locally are left out, and so are
-    /// those whose bodies Free space dropped (they come back when read).
+    /// those whose bodies Free space dropped (they come back when read) and those too large to
+    /// download by themselves.
     pub fn missing_bodies(
         &self,
         mailbox: MailboxId,
@@ -159,7 +274,7 @@ impl Store {
             "SELECT id, uid, size, hidden FROM messages
              WHERE mailbox_id = ?1 AND internal_date >= ?2 AND size <= ?3
                  AND EXISTS (SELECT 1 FROM headers_only
-                             WHERE message_id = messages.id AND dropped = 0)
+                             WHERE message_id = messages.id AND dropped = 0 AND manual = 0)
              ORDER BY internal_date DESC, id DESC",
         )?;
         let mut rows = statement.query(params![
@@ -330,9 +445,39 @@ fn partial_hash(connection: &Connection, message: MessageId) -> Result<Option<St
         .optional()?)
 }
 
+/// Replaces the envelope columns of a message's row.
+fn replace_envelope(
+    connection: &Connection,
+    message: MessageId,
+    envelope: &Envelope,
+) -> Result<(), Error> {
+    connection
+        .prepare_cached(
+            "UPDATE messages SET subject = ?2, from_header = ?3, to_header = ?4, cc_header = ?5,
+                 sent_at = ?6, message_id_header = ?7, in_reply_to = ?8, references_header = ?9
+             WHERE id = ?1",
+        )?
+        .execute(params![
+            message.0,
+            envelope.subject,
+            envelope.from,
+            envelope.to,
+            envelope.cc,
+            envelope.date,
+            envelope.message_id,
+            envelope.in_reply_to,
+            envelope.references,
+        ])?;
+    Ok(())
+}
+
 /// Writes the message's full-text entry again with `body` as its body text (the other columns
 /// from its row).
-fn reindex(connection: &Connection, message: MessageId, body: &str) -> Result<(), Error> {
+pub(crate) fn reindex(
+    connection: &Connection,
+    message: MessageId,
+    body: &str,
+) -> Result<(), Error> {
     let (subject, from, to, cc): (
         Option<String>,
         Option<String>,

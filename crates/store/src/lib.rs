@@ -25,6 +25,7 @@ mod blobs;
 mod calendar;
 mod contacts;
 mod folders;
+mod legacy;
 mod local;
 mod migrations;
 mod outbox;
@@ -47,11 +48,13 @@ pub use contacts::{
     StoredContact,
 };
 use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
-pub use local::{PopOrigin, PopRecord};
+pub use local::{PopOrigin, PopRecord, PopSkip};
 pub use outbox::{
     DurableBlob, NewOutgoing, OutboxState, OutgoingEntry, ServerCopy, StoredDraft, TakenOutgoing,
 };
-pub use partial::{BodyCriteria, DroppableBody, MissingBody, NewBody, StorageUse};
+pub use partial::{
+    BodyCriteria, DroppableBody, FileBody, MissingBody, NewBody, PartialState, StorageUse,
+};
 pub use preferences::HtmlScope;
 pub use queue::{Batch, NewOperation, NextOperation, QueuedOperation};
 pub use remote_images::RemoteImageSender;

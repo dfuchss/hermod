@@ -246,9 +246,21 @@ fn partial(store: &mut Store, inbox: MailboxId) {
             inbox,
             &[message(20, "header"), message(21, "other")],
             &[9_000, 9_001],
+            false,
         )
         .unwrap();
     store.headers_only(ids[0]).unwrap();
+    store.partial_state(ids[0]).unwrap();
+    store.mark_manual(ids[1]).unwrap();
+    let mut file = store.download_file().unwrap();
+    std::io::Write::write_all(&mut file, b"Subject: other\r\n\r\nthe body\r\n").unwrap();
+    let body = crate::FileBody {
+        envelope: Some(Envelope::default()),
+        ..crate::FileBody::default()
+    };
+    store
+        .fill_body_from_file(ids[1], file, &body, None)
+        .unwrap();
     store.missing_bodies(inbox, 0, 10_000, 100).unwrap();
     let body = NewBody {
         raw: b"Subject: header\r\n\r\nthe body\r\n",
@@ -504,6 +516,25 @@ fn local(store: &mut Store) {
     store.newest_message_id().unwrap();
     store.pop_downloads_after(local, MessageId(0)).unwrap();
     store.record_pop_skipped(&account, "uidl-2").unwrap();
+    let listed = store
+        .insert_pop_stand_in(
+            &account,
+            local,
+            crate::PopSkip {
+                uidl: "uidl-2",
+                server_size: 1 << 30,
+            },
+            &message(12, "large"),
+        )
+        .unwrap()
+        .unwrap();
+    store.pop_record_of(listed).unwrap();
+    let mut file = store.download_file().unwrap();
+    std::io::Write::write_all(&mut file, b"Subject: large\r\n\r\nlarge\r\n").unwrap();
+    store
+        .fill_body_from_file(listed, file, &crate::FileBody::default(), Some(5))
+        .unwrap();
+    store.purge_message(listed).unwrap();
     store.move_local_message(popped, sent).unwrap();
     store
         .forget_pop_records(&account, &["uidl-1".to_owned()])

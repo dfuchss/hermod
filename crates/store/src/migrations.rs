@@ -22,31 +22,47 @@
 //!   makes the step fail if it left a dangling reference.
 //! - A step that needs more than SQL (re-indexing mail from its blobs, say) is an
 //!   `M::up_with_hook`. Changing the FTS5 configuration means such a re-index: the indexes are
-//!   contentless.
+//!   contentless. Step 4 is one: it reads the blobs of stand-ins ([`crate::legacy`]).
 //! - A store from a newer version is refused, never downgraded: there are no down steps.
 
 use crate::Error;
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction};
 use rusqlite_migration::{M, MigrationDefinitionError, Migrations};
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Step `n` (1-based) brings the schema from version `n - 1` to `n`. Append only (see the
-/// module docs).
-const STEPS: &[M<'static>] = &[
-    M::up(include_str!("schema_v1.sql")).foreign_key_check(),
-    M::up(include_str!("schema_v2.sql")).foreign_key_check(),
-    M::up(include_str!("schema_v3.sql")).foreign_key_check(),
-];
+/// module docs). `blobs` is the blob directory of the store migrated, for the hooks that read
+/// mail; None for a schema built in memory (it has no mail).
+fn steps(blobs: Option<PathBuf>) -> Vec<M<'static>> {
+    vec![
+        M::up(include_str!("schema_v1.sql")).foreign_key_check(),
+        M::up(include_str!("schema_v2.sql")).foreign_key_check(),
+        M::up(include_str!("schema_v3.sql")).foreign_key_check(),
+        M::up_with_hook(
+            include_str!("schema_v4.sql"),
+            move |transaction: &Transaction<'_>| {
+                crate::legacy::convert_stand_ins(transaction, blobs.as_deref())
+            },
+        )
+        .foreign_key_check(),
+    ]
+}
 
-/// The schema version this code builds.
-pub(crate) const LATEST_VERSION: usize = STEPS.len();
+/// The schema version this code builds: the number of [`steps`].
+pub(crate) const LATEST_VERSION: usize = 4;
 
 /// `PRAGMA application_id` of every Hermod store ('Hrmd'), set by step 1.
 pub(crate) const APPLICATION_ID: i32 = 0x4872_6d64;
 
+/// The migrations of a schema without mail (built in memory, or checked).
 pub(crate) fn migrations() -> Migrations<'static> {
-    Migrations::from_slice(STEPS)
+    Migrations::new(steps(None))
+}
+
+/// The migrations of the store in `data_dir`, whose hooks read its blobs.
+fn migrations_of(data_dir: &Path) -> Migrations<'static> {
+    Migrations::new(steps(Some(data_dir.join("blobs"))))
 }
 
 /// `PRAGMA auto_vacuum` of every store: incremental, set when it is created.
@@ -97,7 +113,7 @@ pub(crate) fn check_identity(connection: &Connection, data_dir: &Path) -> Result
 pub(crate) fn migrate(connection: &mut Connection, data_dir: &Path) -> Result<(), Error> {
     let mismatch = || Error::SchemaMismatch(data_dir.to_owned());
     connection.pragma_update(None, "foreign_keys", false)?;
-    let migrated = migrations().to_latest(connection);
+    let migrated = migrations_of(data_dir).to_latest(connection);
     connection.pragma_update(None, "foreign_keys", true)?;
     match migrated {
         // check_identity refuses these first, with the versions.
@@ -293,6 +309,7 @@ mod tests {
     #[test]
     fn migrations_are_valid() {
         super::migrations().validate().unwrap();
+        assert_eq!(super::steps(None).len(), LATEST_VERSION);
     }
 
     /// The guard of the freeze: a frozen step that was edited builds another schema.
