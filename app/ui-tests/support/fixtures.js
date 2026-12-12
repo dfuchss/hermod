@@ -15,6 +15,20 @@ const TYPES = {
   '.ico': 'image/x-icon', '.json': 'application/json',
 };
 
+/**
+ * 10:00 in Berlin on the latest Wednesday up to today, as RFC 3339. Not a fixed date: the
+ * engine expands events only for a window around the real time, so a pinned day would drop
+ * out of it a year later.
+ */
+function lastWednesdayMorning() {
+  const day = new Date();
+  day.setUTCHours(12, 0, 0, 0);
+  day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 4) % 7));
+  const offset = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Berlin', timeZoneName: 'longOffset' })
+    .formatToParts(day).find((part) => part.type === 'timeZoneName').value.replace('GMT', '');
+  return `${day.toISOString().slice(0, 10)}T10:00:00${offset || '+00:00'}`;
+}
+
 /** The app's CSP from tauri.conf.json, with the hashes Tauri adds for inline scripts/styles. */
 function contentSecurityPolicy() {
   const config = JSON.parse(readFileSync(join(repoRoot, 'app/src-tauri/tauri.conf.json'), 'utf8'));
@@ -131,7 +145,7 @@ export const test = base.extend({
    * The instant the test runs at, for the demo data (`HERMOD_DEMO_NOW`) and the browser's
    * clock alike, so no test depends on the day or the hour it runs: a Wednesday morning.
    */
-  now: ['2026-12-09T10:00:00+01:00', { option: true }],
+  now: [lastWednesdayMorning(), { option: true }],
   bridge: async ({ view, demoEnv, now, timezoneId }, use, testInfo) => {
     const dir = join(outputDir, 'run', testInfo.testId);
     // The demo places events in its local time zone: the browser's.
