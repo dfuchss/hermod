@@ -7,7 +7,14 @@
 | Hermod does not start and names the store as foreign or from before the schema freeze | The data directory was created by a development build before the freeze, or by something else. Quit Hermod, move the directory away (see [Settings](Settings.md) and [Privacy and security](Privacy-and-Security.md#where-your-data-lives) for where it is) and start again; mail on the server is synced again, local-only mail, drafts and outbox are lost. A newer schema means the store was opened by a newer Hermod. |
 | Autodiscovery finds nothing | Enter the settings manually. If your domain publishes no autoconfig file or SRV records, check that the provider database lookup is on (Settings → Accounts). |
 | The add-account dialog says the provider needs a sign-in through its website (OAuth2) | Not supported yet; use an app password if the provider offers one ([Known limitations](Known-Limitations.md)). |
-| Hermod asks for the password every start (Linux) | No Secret Service is running; start GNOME Keyring or KWallet. |
+| Hermod asks for the password every start (Linux) | No Secret Service is running; start GNOME Keyring or KWallet (on KDE, KWallet must be open and provide the Secret Service). |
+| An S/MIME message cannot be decrypted on Linux | With libksba older than 1.9 (Fedora 1.8), `gpgsm` cannot read AES-GCM mail; see [Known limitations](Known-Limitations.md). Run `gpgsm --version` to see the libksba version. |
+| Creating a key does nothing or fails | GnuPG's pinentry must be able to open; install one for your desktop (`pinentry-gnome3`, `pinentry-qt`, `pinentry-mac`). |
+| A message shows only its header, or "not downloaded" | The account is set to download headers only, or the mail is older or larger than the limits (Settings → Storage). Open it while online to fetch the body. |
+| A folder is greyed in the sidebar | It is not synced (Settings → Storage → Folders); opening it fetches it once. |
+| An imported file adds nothing | The messages are already in the folder (same Message-ID), over 64 MiB, or the file is not mbox (it must start with a `From ` line). The import report says which. |
+| A rule did nothing | Rules run only on new mail in an INBOX, once per message; use *Run rules now* for old mail. A rule whose folder was deleted is turned off (Settings → Rules). |
+| `Enter` in compose does not send | By design: use `⌘↩` (Ctrl+Enter). |
 | The server refused the password | Hermod stops trying it; enter the new one in the prompt, or edit the account in Settings → Accounts. |
 | A sent message is in the outbox as "may have been sent" | The connection broke after the server took the message. Check the recipient's or your Sent folder before you retry, to avoid sending it twice. |
 | Signed or encrypted mail shows no verdict, or encrypting fails | GnuPG 2.4 or newer must be installed where Hermod finds it (`PATH`, `/opt/homebrew/bin`, `/usr/local/bin`; on Windows the GnuPG install directory). See [Encryption](Encryption.md). |
