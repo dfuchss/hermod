@@ -636,7 +636,9 @@ async fn destination_name<C: Connector>(
 /// The changes are marked sent before the COPY, with the destination's UIDNEXT: if its answer
 /// is lost (the connection broke after the server copied), the retry finds the copies in the
 /// destination by Message-ID from that UID on and does not copy them a second time. A message
-/// without a Message-ID cannot be found and is copied again.
+/// without a Message-ID cannot be found and is copied again. So is a move's if the
+/// destination was renumbered (or gave no UIDNEXT): any message with its Message-ID could be
+/// taken for the copy then, and the original deleted without one.
 ///
 /// Returns the copies' UIDs by source UID (those found, and those copied if the server has
 /// UIDPLUS), with the source selected again; None if the source was removed or renumbered
@@ -703,28 +705,34 @@ async fn found_copies<C: Connector>(
     live: &[&Step],
     destination_name: &str,
 ) -> Result<(HashMap<MessageId, Uid>, SentCopy), Error> {
-    let sent: Vec<(MessageId, SentCopy)> = live
+    let sent: Vec<(MessageId, SentCopy, bool)> = live
         .iter()
-        .filter_map(|step| Some((step.message()?, step.operation.sent_copy()?)))
+        .filter_map(|step| {
+            let is_move = matches!(step.operation, Operation::Move { .. });
+            Some((step.message()?, step.operation.sent_copy()?, is_move))
+        })
         .collect();
-    let message_ids: Vec<(MessageId, SentCopy, String)> = context
+    let message_ids: Vec<(MessageId, SentCopy, bool, String)> = context
         .store
         .run(move |store| {
             Ok(sent
                 .into_iter()
-                .filter_map(|(message, sent)| {
+                .filter_map(|(message, sent, is_move)| {
                     let summary = store.message_summary(message).ok()?;
-                    Some((message, sent, summary.envelope.message_id?))
+                    Some((message, sent, is_move, summary.envelope.message_id?))
                 })
                 .collect())
         })
         .await?;
     let status = session.select(destination_name).await?;
     let mut copied = HashMap::new();
-    for (message, sent, message_id) in message_ids {
-        // Renumbered (or no UIDs to go by): any message with the Message-ID may be the copy.
+    for (message, sent, is_move, message_id) in message_ids {
         let from = match (sent.uid_validity, sent.uid_next) {
             (Some(known), Some(uid_next)) if status.uid_validity == Some(known) => uid_next,
+            // Renumbered (or no UIDs to go by): a move copies again rather than delete its
+            // original for a message that only shares the Message-ID.
+            _ if is_move => continue,
+            // A rule's copy: any message with the Message-ID may be the copy.
             _ => Uid(0),
         };
         // Each copy counts once: two messages with one Message-ID have two copies.

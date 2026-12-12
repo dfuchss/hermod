@@ -109,6 +109,8 @@ enum BreakAfter {
     CopyAnswer,
     /// The connection breaks before the next COPY reaches the server: nothing is copied.
     BeforeCopy,
+    /// As [`BreakAfter::BeforeCopy`], and the server goes offline.
+    BeforeCopyOffline,
     /// An APPEND is stored, but its answer is lost: the connection breaks.
     Append,
 }
@@ -336,6 +338,12 @@ impl FakeServer {
     /// Breaks the connection before the next COPY reaches the server, so nothing is copied.
     pub fn drop_next_copy(&self) {
         self.state().break_after = Some(BreakAfter::BeforeCopy);
+    }
+
+    /// Breaks the connection before the next COPY reaches the server and goes offline, so
+    /// nothing is copied and the retry waits for [`Self::set_offline`].
+    pub fn drop_next_copy_offline(&self) {
+        self.state().break_after = Some(BreakAfter::BeforeCopyOffline);
     }
 
     /// Lets every STORE fail with `NO`, as for a read-only mailbox.
@@ -921,11 +929,15 @@ impl ImapSession for FakeSession {
     ) -> Result<Vec<(Uid, Uid)>, ImapError> {
         {
             let mut state = self.server.state();
-            if state
-                .break_after
-                .take_if(|after| *after == BreakAfter::BeforeCopy)
-                .is_some()
-            {
+            if let Some(after) = state.break_after.take_if(|after| {
+                matches!(
+                    after,
+                    BreakAfter::BeforeCopy | BreakAfter::BeforeCopyOffline
+                )
+            }) {
+                if after == BreakAfter::BeforeCopyOffline {
+                    state.reachable = Reachable::Neither;
+                }
                 state.connection_epoch += 1;
                 return Err(ImapError::ConnectionClosed);
             }

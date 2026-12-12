@@ -526,6 +526,43 @@ async fn move_by_copy_that_never_reached_the_server_is_sent_again() {
     }
 }
 
+/// Without MOVE, the COPY is marked sent but never reaches the server, and the target, which
+/// already holds a mail with the same Message-ID, is renumbered meanwhile: its UIDNEXT says
+/// nothing then, so that mail is not taken for the copy and the retry copies.
+#[tokio::test]
+async fn move_by_copy_into_a_renumbered_target_is_sent_again() {
+    for capabilities in [PLAIN_UIDPLUS, PLAIN] {
+        let setup = Setup::new(capabilities, &["one"], &[("Archive", None)]).await;
+        setup.server.deliver("Archive", &mail("one"));
+        setup.sync().await;
+        let message = setup.inbox_message("one").await;
+        setup.server.drop_next_copy_offline();
+
+        setup
+            .engine
+            .move_message(message, setup.mailbox("Archive").await)
+            .await
+            .unwrap();
+        let _ = setup.engine.sync(&account_id()).await;
+        assert_eq!(setup.pending().await, 1, "{capabilities:?}");
+        setup.server.renumber("Archive", 4242);
+        setup.server.set_offline(false);
+
+        setup.sync().await;
+        setup.sync().await;
+        assert_eq!(
+            setup.server.uids("Archive"),
+            [Uid(1), Uid(2)],
+            "{capabilities:?}"
+        );
+        assert_original_deleted(&setup, capabilities);
+        assert_eq!(listed(&setup, "Archive").await, ["one", "one"]);
+        assert_eq!(listed(&setup, "INBOX").await, Vec::<String>::new());
+        assert_eq!(setup.pending().await, 0);
+        setup.engine.shutdown().await;
+    }
+}
+
 /// A move by COPY interrupted before the original is deleted: if the source's UIDVALIDITY
 /// changed meanwhile, the old UID names another message, which must not be deleted.
 #[tokio::test]
