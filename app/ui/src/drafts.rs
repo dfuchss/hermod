@@ -53,14 +53,22 @@ fn DraftList(account: String) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let drafts = RwSignal::new(None::<Vec<DraftSummary>>);
     let source = StoredValue::new(account);
+    // The number of the latest load: an earlier one that answers later is stale.
+    let loads = StoredValue::new(0_u64);
     Effect::new(move |_| {
         // Saved, sent or discarded drafts and synced copies reload the list.
         ui.drafts_revision.track();
         ui.mailbox.track();
         // Read now: the list may be gone by the time the task runs.
         let account = source.get_value();
+        loads.update_value(|count| *count += 1);
+        let load = loads.get_value();
         leptos::task::spawn_local(async move {
-            if let Some(list) = ui.report(compose_api::list_drafts(&account).await) {
+            let listed = compose_api::list_drafts(&account).await;
+            if loads.try_get_value() != Some(load) {
+                return;
+            }
+            if let Some(list) = ui.report(listed) {
                 drafts.set(Some(list));
             }
         });
