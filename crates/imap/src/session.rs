@@ -125,6 +125,16 @@ pub trait ImapSession: Send {
         message: &[u8],
     ) -> impl Future<Output = Result<Option<Uid>>> + Send;
 
+    /// Like [`ImapSession::append`], with the message's INTERNALDATE (Unix seconds): imported
+    /// mail keeps the date it arrived at first.
+    fn append_dated(
+        &mut self,
+        mailbox: &str,
+        flags: &[String],
+        internal_date: i64,
+        message: &[u8],
+    ) -> impl Future<Output = Result<Option<Uid>>> + Send;
+
     /// Creates the mailbox `name` (modified UTF-7, with the server's hierarchy delimiter).
     fn create_mailbox(&mut self, name: &str) -> impl Future<Output = Result<()>> + Send;
 
@@ -225,6 +235,28 @@ impl<Stream: Transport> AsyncImapSession<Stream> {
     fn session(&mut self) -> Result<&mut Session<Watched<Stream>>> {
         self.activity.begin_command();
         self.session.as_mut().ok_or(ImapError::ConnectionClosed)
+    }
+
+    /// Sends an APPEND `command` and then `message` as its literal.
+    async fn append_with(&mut self, command: &str, message: &[u8]) -> Result<Option<Uid>> {
+        let activity = self.activity.clone();
+        let session = self.session()?;
+        let appending = async {
+            let tag = within(&activity, session.run_command(command)).await?;
+            wait_for_continuation(session, &tag, command).await?;
+            let stream = session.get_mut();
+            within(&activity, stream.write_all(message)).await?;
+            within(&activity, stream.write_all(b"\r\n")).await?;
+            within(&activity, stream.flush()).await?;
+            let mut uid = None;
+            collect_until_tagged(session, &tag, command, |response| {
+                uid = uid.or(appended_uid(response));
+            })
+            .await?;
+            Ok(uid)
+        };
+        let result = appending.await;
+        self.forget_after_timeout(result)
     }
 
     /// After a timeout or an answer cut short the connection's state is unknown: it is
@@ -417,25 +449,19 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
         flags: &[String],
         message: &[u8],
     ) -> Result<Option<Uid>> {
-        let command = append_command(mailbox, flags, message.len())?;
-        let activity = self.activity.clone();
-        let session = self.session()?;
-        let appending = async {
-            let tag = within(&activity, session.run_command(&command)).await?;
-            wait_for_continuation(session, &tag, &command).await?;
-            let stream = session.get_mut();
-            within(&activity, stream.write_all(message)).await?;
-            within(&activity, stream.write_all(b"\r\n")).await?;
-            within(&activity, stream.flush()).await?;
-            let mut uid = None;
-            collect_until_tagged(session, &tag, &command, |response| {
-                uid = uid.or(appended_uid(response));
-            })
-            .await?;
-            Ok(uid)
-        };
-        let result = appending.await;
-        self.forget_after_timeout(result)
+        let command = append_command(mailbox, flags, None, message.len())?;
+        self.append_with(&command, message).await
+    }
+
+    async fn append_dated(
+        &mut self,
+        mailbox: &str,
+        flags: &[String],
+        internal_date: i64,
+        message: &[u8],
+    ) -> Result<Option<Uid>> {
+        let command = append_command(mailbox, flags, Some(internal_date), message.len())?;
+        self.append_with(&command, message).await
     }
 
     async fn create_mailbox(&mut self, name: &str) -> Result<()> {

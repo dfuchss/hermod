@@ -431,6 +431,13 @@ impl FakeServer {
         })
     }
 
+    /// When a message arrived (its INTERNALDATE), None if there is no such message.
+    pub fn received(&self, mailbox: &str, uid: Uid) -> Option<i64> {
+        self.change(mailbox, |mailbox| {
+            mailbox.messages.get(&uid).map(|message| message.received)
+        })
+    }
+
     /// The names of the mailboxes, sorted.
     pub fn mailbox_names(&self) -> Vec<String> {
         self.state().mailboxes.keys().cloned().collect()
@@ -734,6 +741,34 @@ impl FakeSession {
         drop(state);
         self.server.changes.notify_one();
         Ok(self.capabilities.supports_uidplus().then_some(uid))
+    }
+
+    /// APPEND: stores the message (received at `received`, else now), then breaks the
+    /// connection if told to ([`FakeServer::break_after_next_append`]).
+    fn append_at(
+        &self,
+        mailbox: &str,
+        flags: &[String],
+        received: Option<i64>,
+        message: &[u8],
+    ) -> Result<Option<Uid>, ImapError> {
+        self.check_online()?;
+        let uid = self.add_to(
+            mailbox,
+            message.to_vec(),
+            flags.iter().map(String::as_str).collect(),
+            received,
+        )?;
+        let mut state = self.server.state();
+        if state
+            .break_after
+            .take_if(|after| *after == BreakAfter::Append)
+            .is_some()
+        {
+            state.connection_epoch += 1;
+            return Err(ImapError::ConnectionClosed);
+        }
+        Ok(uid)
     }
 
     fn uses_modseq(&self) -> bool {
@@ -1105,23 +1140,17 @@ impl ImapSession for FakeSession {
         flags: &[String],
         message: &[u8],
     ) -> Result<Option<Uid>, ImapError> {
-        self.check_online()?;
-        let uid = self.add_to(
-            mailbox,
-            message.to_vec(),
-            flags.iter().map(String::as_str).collect(),
-            None,
-        )?;
-        let mut state = self.server.state();
-        if state
-            .break_after
-            .take_if(|after| *after == BreakAfter::Append)
-            .is_some()
-        {
-            state.connection_epoch += 1;
-            return Err(ImapError::ConnectionClosed);
-        }
-        Ok(uid)
+        self.append_at(mailbox, flags, None, message)
+    }
+
+    async fn append_dated(
+        &mut self,
+        mailbox: &str,
+        flags: &[String],
+        internal_date: i64,
+        message: &[u8],
+    ) -> Result<Option<Uid>, ImapError> {
+        self.append_at(mailbox, flags, Some(internal_date), message)
     }
 
     async fn create_mailbox(&mut self, name: &str) -> Result<(), ImapError> {

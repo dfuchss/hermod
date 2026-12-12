@@ -138,9 +138,19 @@ pub(crate) fn delete_command(mailbox: &str) -> Result<String> {
 }
 
 /// `APPEND <mailbox> (<flags>) {<length>}`; the message follows as a synchronizing literal.
-pub(crate) fn append_command(mailbox: &str, flags: &[String], length: usize) -> Result<String> {
+pub(crate) fn append_command(
+    mailbox: &str,
+    flags: &[String],
+    internal_date: Option<i64>,
+    length: usize,
+) -> Result<String> {
+    let date = internal_date
+        .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+        .map_or_else(String::new, |timestamp| {
+            format!(" \"{}\"", timestamp.strftime("%d-%b-%Y %H:%M:%S +0000"))
+        });
     Ok(format!(
-        "APPEND {} {} {{{length}}}",
+        "APPEND {} {}{date} {{{length}}}",
         quote_mailbox_name(mailbox)?,
         flag_list(flags)?
     ))
@@ -316,8 +326,12 @@ mod tests {
             r#"UID MOVE 9 "Trash""#
         );
         assert_eq!(
-            append_command("Sent", &strings(&["\\Seen"]), 120).unwrap(),
+            append_command("Sent", &strings(&["\\Seen"]), None, 120).unwrap(),
             r#"APPEND "Sent" (\Seen) {120}"#
+        );
+        assert_eq!(
+            append_command("INBOX", &[], Some(820_631_134), 7).unwrap(),
+            r#"APPEND "INBOX" () "03-Jan-1996 01:05:34 +0000" {7}"#
         );
         assert_eq!(select_command("INBOX").unwrap(), r#"SELECT "INBOX""#);
     }
