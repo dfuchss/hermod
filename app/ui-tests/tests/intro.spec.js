@@ -17,6 +17,17 @@ test('the intro walks through account, mail app and shortcuts', async ({ app }) 
   await expect(wizard.getByRole('heading', { name: 'Add your mail account' })).toBeVisible({ timeout: 30_000 });
   await expect(wizard.getByRole('img', { name: 'Step 1 of 3' })).toBeVisible();
   await shoot(page, 'intro-account');
+  // Skip's text lines up with the step's left edge, the buttons sit at the bottom.
+  const textLeft = await wizard.getByRole('button', { name: 'Skip' }).evaluate((button) => {
+    const range = document.createRange();
+    range.selectNodeContents(button);
+    return range.getBoundingClientRect().left;
+  });
+  const heading = await wizard.getByRole('heading', { name: 'Add your mail account' }).boundingBox();
+  expect(Math.abs(textLeft - heading.x)).toBeLessThan(2);
+  const next = await wizard.getByRole('button', { name: 'Next' }).boundingBox();
+  const frame = await wizard.boundingBox();
+  expect(frame.y + frame.height - (next.y + next.height)).toBeLessThan(40);
 
   // Add account steps aside for the add-account dialog and goes on when it closes.
   await wizard.getByRole('button', { name: 'Add account' }).click();

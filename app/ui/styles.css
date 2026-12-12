@@ -987,7 +987,8 @@ input[type="checkbox"].switch:disabled { opacity: .55; cursor: default; }
 .intro-shortcuts dt { display: flex; gap: 4px; justify-content: flex-end; }
 .intro-shortcuts dd { margin: 0; color: var(--text-secondary); }
 .intro .intro-actions { margin-top: auto; }
-.intro-actions .intro-skip { margin-right: auto; }
+/* Skip's text lines up with the step's left edge (no min-width, its padding outside it). */
+.intro-actions .intro-skip { margin-right: auto; margin-left: calc(-1 * var(--space-3)); min-width: 0; }
 .intro-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .intro-actions button svg { width: var(--icon-sm); height: var(--icon-sm); }
 
