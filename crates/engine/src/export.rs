@@ -6,8 +6,9 @@
 //! failed export leaves nothing behind and never a half-written file. The mailbox is read a
 //! page at a time and each message is written before the next is read.
 //!
-//! A message too large to download is stored by its header only ([`crate::too_large`]) and the
-//! client never downloads it, so it cannot be exported: it is left out and the report names it.
+//! A message stored by its header only is left out and the report names it: one too large to
+//! download ([`crate::too_large`]), and one the download options or Free space keep without
+//! its body ([`crate::bodies`]; a folder export does not download those bodies one by one).
 
 use crate::connector::Connector;
 use crate::engine::Engine;
@@ -126,7 +127,9 @@ impl<C: Connector> Engine<C> {
         mut output: Output,
         message: ExportedMessage,
     ) -> Result<(Output, bool), Error> {
-        let raw = self.raw_message(message.id).await?;
+        let Some(raw) = self.stored_whole(message.id).await? else {
+            return Ok((output, false));
+        };
         if crate::too_large::is_stand_in(&raw) {
             return Ok((output, false));
         }

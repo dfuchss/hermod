@@ -61,7 +61,8 @@ impl ImportReport {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportReport {
     pub messages: u32,
-    /// Messages left out because only their header is stored (too large to download).
+    /// Messages left out because only their header is stored (too large to download, or kept
+    /// so by the download options or Free space).
     pub skipped: u32,
     /// The first of them (at most [`ExportReport::MAX_SKIPPED`]), by subject.
     pub skipped_subjects: Vec<String>,

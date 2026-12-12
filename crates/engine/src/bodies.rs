@@ -48,6 +48,15 @@ impl<C: Connector> Engine<C> {
         }
     }
 
+    /// The raw bytes of a stored message as they are stored, without downloading a body: None
+    /// if it is stored by its header only. A damaged blob is downloaded again.
+    pub(crate) async fn stored_whole(&self, message: MessageId) -> Result<Option<Vec<u8>>, Error> {
+        match self.stored_raw(message).await? {
+            StoredRaw::Whole(raw) => Ok(Some(raw)),
+            StoredRaw::HeadersOnly(_) => Ok(None),
+        }
+    }
+
     async fn stored_raw(&self, message: MessageId) -> Result<StoredRaw, Error> {
         let (partial, raw) = self
             .store

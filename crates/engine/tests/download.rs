@@ -444,3 +444,35 @@ async fn free_space_keeps_pop3_mail() {
             .is_err()
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_export_leaves_headers_only_mail_out_and_names_it() {
+    let server = FakeServer::new(QRESYNC);
+    server.deliver("INBOX", &mail("kept", "the whole message", 100));
+    let data_dir = TempDir::new().unwrap();
+    let engine = open_engine(&server, &data_dir);
+    engine.sync(&account_id()).await.unwrap();
+    engine
+        .set_download_options(policy(BodyDownload::Headers, None, None))
+        .await
+        .unwrap();
+    server.deliver("INBOX", &mail("header", "never fetched", 100));
+    engine.sync(&account_id()).await.unwrap();
+    assert_eq!(headers_only(&engine).await, 1);
+    let fetches = server.raw_fetches().len();
+
+    let inbox = engine.mailbox_named(&account_id(), "INBOX").await.unwrap();
+    let path = data_dir.path().join("inbox.mbox");
+    let control = hermod_engine::TransferControl::new(|_| {});
+    let report = engine
+        .export_mailbox(inbox, path.clone(), control)
+        .await
+        .unwrap();
+    assert_eq!((report.messages, report.skipped), (1, 1));
+    assert_eq!(report.skipped_subjects, ["header"]);
+    assert_eq!(server.raw_fetches().len(), fetches, "no body fetched");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("Subject: kept"), "{text}");
+    assert!(!text.contains("Subject: header"), "{text}");
+    assert_eq!(headers_only(&engine).await, 1);
+}
