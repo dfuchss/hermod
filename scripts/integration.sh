@@ -5,7 +5,8 @@
 #
 #   scripts/integration.sh              # every suite
 #   scripts/integration.sh imap dav     # some of them (imap, mutations, smtp, pop3, dav,
-#                                       # contacts_edit, calendar_edit, imip, crypto, discovery)
+#                                       # contacts_edit, calendar_edit, imip, crypto, discovery,
+#                                       # transfer)
 #
 # Uses DOCKER_HOST if set, else colima's socket (macOS) if there is one, else the default Docker,
 # else the rootless Podman socket (`systemctl --user start podman.socket`). Containers are removed after each
@@ -18,7 +19,7 @@ label="org.fuchss.hermod.testkit"
 # The value of the label on this run's containers (crates/testkit/src/docker.rs).
 export HERMOD_TESTKIT_RUN="${HERMOD_TESTKIT_RUN:-$(hostname)-$$-$RANDOM}"
 suites=("$@")
-[ ${#suites[@]} -eq 0 ] && suites=(imap mutations smtp pop3 dav contacts_edit calendar_edit imip crypto discovery)
+[ ${#suites[@]} -eq 0 ] && suites=(imap mutations smtp pop3 dav contacts_edit calendar_edit imip crypto discovery transfer)
 
 if [ -z "${DOCKER_HOST:-}" ] && [ -S "$HOME/.colima/default/docker.sock" ]; then
     export DOCKER_HOST="unix://$HOME/.colima/default/docker.sock"
