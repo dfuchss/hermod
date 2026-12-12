@@ -15,6 +15,7 @@ mod rules;
 mod search;
 mod settings;
 mod signature;
+mod transfer;
 
 pub use authentication::{
     DkimOutcome, DkimSignatureResult, DmarcOutcome, DmarcPolicy, DmarcSummary, DomainCheck,
@@ -73,6 +74,10 @@ pub use signature::{
     Signature, carries_signature, delimiter_number, delimiter_start, insert_signature, is_block_at,
     literal_markdown, plain_text_markdown, replace_signature, signature_block, signature_start,
     swap_signature,
+};
+pub use transfer::{
+    AccountChange, ExportReport, ImportIssue, ImportIssueKind, ImportReport, SettingsChange,
+    SettingsImport, SettingsImported, SettingsPreview, TransferProgress,
 };
 
 /// Names of the events the backend sends to the UI.

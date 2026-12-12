@@ -1,0 +1,129 @@
+//! Importing and exporting mail (.eml and mbox files) and the settings.
+
+use serde::{Deserialize, Serialize};
+
+/// How far an import or export is, sent while it runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferProgress {
+    /// Bytes read (import) or messages written (export) so far.
+    pub done: u64,
+    /// Of this many: the size of the files, or the messages of the folder.
+    pub total: u64,
+    /// Messages handled so far.
+    pub messages: u32,
+}
+
+/// Why a message of an import was not added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ImportIssueKind {
+    /// The folder has a message with its Message-ID already (or an earlier one of the import).
+    Duplicate,
+    /// Marked deleted in the file (`X-Status: D`, Thunderbird's expunged mark).
+    Skipped,
+    /// Too large, not a mail message, or not storable.
+    Failed,
+}
+
+/// One message an import left out, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportIssue {
+    /// The file's name (without its folder).
+    pub file: String,
+    /// The message's place in the file, from 1.
+    pub message: u32,
+    pub subject: Option<String>,
+    pub kind: ImportIssueKind,
+    pub reason: String,
+}
+
+/// What an import did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportReport {
+    pub imported: u32,
+    pub duplicates: u32,
+    pub skipped: u32,
+    pub failed: u32,
+    /// The first issues (at most [`ImportReport::MAX_ISSUES`]), in file order.
+    pub issues: Vec<ImportIssue>,
+    /// Stopped by the user; what was imported until then stays.
+    pub cancelled: bool,
+    /// The messages are queued for the IMAP server and go up in the background.
+    pub uploading: bool,
+}
+
+impl ImportReport {
+    /// The most issues a report lists; the counts include them all.
+    pub const MAX_ISSUES: usize = 500;
+}
+
+/// What an export wrote.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportReport {
+    pub messages: u32,
+    /// Stopped by the user: no file was written.
+    pub cancelled: bool,
+}
+
+/// What importing a settings file would do with one account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SettingsChange {
+    /// A new account.
+    Create,
+    /// An account with this id exists and gets the file's settings.
+    Update,
+    /// An account with this id has the same settings.
+    Unchanged,
+    /// Left out: see [`AccountChange::reason`].
+    Refused,
+}
+
+/// One account of a settings file, as the preview shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountChange {
+    pub id: String,
+    /// `IMAP`, `POP3` or `DAV`.
+    pub kind: String,
+    /// The user and server, e.g. `ada@imap.example.org`.
+    pub server: String,
+    pub change: SettingsChange,
+    /// Why it is refused, or what an update changes that matters (another server: its mail is
+    /// downloaded anew).
+    pub reason: Option<String>,
+}
+
+/// What importing a settings file would do; nothing is changed yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsPreview {
+    /// The file to import, read once more when the import is applied. A handle, not a path
+    /// the UI chose: the backend keeps the file it read.
+    pub token: u64,
+    pub accounts: Vec<AccountChange>,
+    /// Named signatures in the file that are new here.
+    pub new_signatures: Vec<String>,
+    /// The file has preferences (appearance, reading, compose, undo, notifications).
+    pub has_preferences: bool,
+}
+
+/// What the user chose to import from a previewed settings file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsImport {
+    pub token: u64,
+    /// Ids of the accounts to create or update.
+    pub accounts: Vec<String>,
+    /// Add the new signatures and the identities of the chosen accounts.
+    pub signatures: bool,
+    /// Take over the preferences.
+    pub preferences: bool,
+}
+
+/// What a settings import did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsImported {
+    /// New accounts: each needs its password, which the app asks for.
+    pub created: Vec<String>,
+    pub updated: Vec<String>,
+    /// Accounts that could not be imported, with the reason.
+    pub failed: Vec<(String, String)>,
+}
