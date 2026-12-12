@@ -3,12 +3,17 @@
 use crate::Error;
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub(crate) struct BlobStore {
     root: PathBuf,
 }
+
+/// The largest blob read into memory whole: the largest message Hermod downloads by itself
+/// (POP3, 256 MiB). Mail downloaded by hand may be larger (up to 2 GiB); such a blob is read by
+/// its start or streamed.
+pub const MAX_WHOLE_READ: u64 = 256 * 1024 * 1024;
 
 /// The directory of downloads in progress, inside the blob directory (no shard is named so).
 const DOWNLOADS: &str = "downloads";
@@ -152,19 +157,62 @@ impl BlobStore {
 
     /// Reads a blob and checks it against its hash. A missing or damaged blob gives
     /// [`Error::MissingBlob`], so the caller can fetch the message again.
+    /// One larger than [`MAX_WHOLE_READ`] is [`Error::TooLargeToRead`].
     pub(crate) fn read(&self, hash: &str) -> Result<Vec<u8>, Error> {
         let (_, path) = self.locate(hash)?;
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(Error::MissingBlob(hash.to_owned()));
-            }
-            Err(error) => return Err(io_error(&path)(error)),
-        };
+        let mut file = self.open_blob(hash)?;
+        let size = file.metadata().map_err(io_error(&path))?.len();
+        if size > MAX_WHOLE_READ {
+            return Err(Error::TooLargeToRead(hash.to_owned()));
+        }
+        let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or_default());
+        file.read_to_end(&mut bytes).map_err(io_error(&path))?;
         if blake3::hash(&bytes).to_hex().as_str() != hash {
             return Err(Error::MissingBlob(hash.to_owned()));
         }
         Ok(bytes)
+    }
+
+    /// At most the first `max` bytes of a blob, not checked against its hash.
+    pub(crate) fn read_start(&self, hash: &str, max: u64) -> Result<Vec<u8>, Error> {
+        let (_, path) = self.locate(hash)?;
+        let mut start = Vec::new();
+        self.open_blob(hash)?
+            .take(max)
+            .read_to_end(&mut start)
+            .map_err(io_error(&path))?;
+        Ok(start)
+    }
+
+    /// Whether a blob ends in `suffix`, reading only that end; false if it is missing.
+    pub(crate) fn ends_with(&self, hash: &str, suffix: &[u8]) -> Result<bool, Error> {
+        let (_, path) = self.locate(hash)?;
+        let mut file = match self.open_blob(hash) {
+            Ok(file) => file,
+            Err(Error::MissingBlob(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let size = file.metadata().map_err(io_error(&path))?.len();
+        let Some(from) = size.checked_sub(suffix.len() as u64) else {
+            return Ok(false);
+        };
+        let mut end = Vec::with_capacity(suffix.len());
+        file.seek(SeekFrom::Start(from))
+            .and_then(|_| file.read_to_end(&mut end))
+            .map_err(io_error(&path))?;
+        Ok(end == suffix)
+    }
+
+    /// A blob opened for reading; [`Error::MissingBlob`] if it is not there.
+    pub(crate) fn open_blob(&self, hash: &str) -> Result<fs::File, Error> {
+        let (_, path) = self.locate(hash)?;
+        match fs::File::open(&path) {
+            Ok(file) => Ok(file),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Err(Error::MissingBlob(hash.to_owned()))
+            }
+            Err(error) => Err(io_error(&path)(error)),
+        }
     }
 
     /// Deletes one blob; a missing one is fine. Returns whether there was one.
@@ -226,4 +274,33 @@ fn sync_directory(directory: &Path) -> Result<(), Error> {
 fn io_error(path: &Path) -> impl FnOnce(io::Error) -> Error {
     let path = path.to_owned();
     move |source| Error::Io { path, source }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A blob above [`MAX_WHOLE_READ`] is never read whole: only its start, its end or a
+    /// stream of it.
+    #[test]
+    fn a_huge_blob_is_read_by_its_start_only() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let blobs = BlobStore::open(directory.path().join("blobs")).unwrap();
+        let hash = blake3::hash(b"huge").to_hex().to_string();
+        let (shard, path) = blobs.locate(&hash).unwrap();
+        fs::create_dir_all(shard).unwrap();
+        let file = fs::File::create(&path).unwrap();
+        // Sparse: no disk space taken.
+        file.set_len(MAX_WHOLE_READ + 1).unwrap();
+        assert!(matches!(blobs.read(&hash), Err(Error::TooLargeToRead(_))));
+        assert_eq!(blobs.read_start(&hash, 3).unwrap(), [0, 0, 0]);
+        assert!(blobs.ends_with(&hash, &[0, 0]).unwrap());
+        assert!(!blobs.ends_with(&hash, b"x").unwrap());
+        let missing = blake3::hash(b"none").to_hex().to_string();
+        assert!(!blobs.ends_with(&missing, b"x").unwrap());
+        assert!(matches!(
+            blobs.read_start(&missing, 3),
+            Err(Error::MissingBlob(_))
+        ));
+    }
 }

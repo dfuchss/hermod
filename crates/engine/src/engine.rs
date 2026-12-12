@@ -561,18 +561,35 @@ impl<C: Connector> Engine<C> {
     }
 
     /// Shows a message too large to download by itself by its header and size only: the
-    /// reader offers to download it ([`Self::download_message`]).
+    /// reader offers to download it ([`Self::download_message`]). One downloaded but too large
+    /// to read into memory is shown by its start, without attachments (cut off, and not to be
+    /// opened from there): saving it as an `.eml` file gets all of it.
     async fn offer_download(&self, display: &mut DisplayMessage) -> Result<(), Error> {
         let message = MessageId(display.id);
-        let state = self
+        let (state, size) = self
             .store
-            .read(move |store| store.partial_state(message))
+            .read(move |store| {
+                Ok((
+                    store.partial_state(message)?,
+                    store.message_summary(message)?.size,
+                ))
+            })
             .await?;
         if let Some(state) = state.filter(|state| state.manual) {
             display.download_size = Some(state.server_size);
             display.body_text = String::new();
             display.sanitized_html = None;
             display.attachments = Vec::new();
+        } else if state.is_none() && size > hermod_store::MAX_WHOLE_READ {
+            display.attachments = Vec::new();
+            let megabytes = crate::too_large::megabytes(size);
+            display
+                .body_text
+                .push_str("\n\n[Hermod shows only the start of this message (");
+            display.body_text.push_str(&megabytes.to_string());
+            display
+                .body_text
+                .push_str(" MB). Save it as an .eml file to open all of it in another app.]");
         }
         Ok(())
     }

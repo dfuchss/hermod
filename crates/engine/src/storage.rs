@@ -156,6 +156,10 @@ fn drop_bodies(
     for body in bodies {
         let raw = match store.raw_message(body.id) {
             Ok(raw) => raw,
+            // Only its header goes into the stand-in.
+            Err(hermod_store::Error::TooLargeToRead(_)) => {
+                store.raw_message_start(body.id, crate::manual::START_BYTES)?
+            }
             // Damaged or gone meanwhile: nothing to drop.
             Err(hermod_store::Error::MissingBlob(_) | hermod_store::Error::UnknownMessage(_)) => {
                 continue;

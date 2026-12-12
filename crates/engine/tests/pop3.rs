@@ -1219,6 +1219,52 @@ async fn a_download_by_hand_of_a_dismissed_entry_deletes_nothing() {
     assert_eq!(setup.inbox().await, Vec::<String>::new());
 }
 
+/// The blob file whose bytes are `raw`.
+fn blob_of(directory: &Path, raw: &[u8]) -> std::path::PathBuf {
+    std::fs::read_dir(directory.join("blobs"))
+        .expect("blobs")
+        .flat_map(|shard| std::fs::read_dir(shard.expect("shard").path()).expect("shard"))
+        .map(|blob| blob.expect("blob").path())
+        .find(|path| std::fs::read(path).is_ok_and(|bytes| bytes == raw))
+        .expect("the blob")
+}
+
+/// A message too large to read into memory (mail downloaded by hand reaches 2 GiB) is never
+/// read whole: the reader shows its start, saving it streams it, and the domain check skips it.
+#[tokio::test]
+async fn a_message_too_large_to_read_whole_is_shown_by_its_start() {
+    let setup = limited(|_| {}, 10_000);
+    let raw = large_mail("huge", 30_000);
+    setup.pop.deliver(&raw);
+    setup.sync().await;
+    let huge = message(&setup.engine, "INBOX", "huge").await;
+    setup
+        .engine
+        .download_message(huge, TransferControl::new(|_| {}))
+        .await
+        .unwrap();
+    // Past the limit, sparse (no disk space taken): read whole, it would not match its hash.
+    let blob = blob_of(setup.directory.path(), &raw);
+    let size = hermod_store::MAX_WHOLE_READ + 1;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&blob)
+        .unwrap()
+        .set_len(size)
+        .unwrap();
+
+    let shown = setup.engine.message(huge).await.unwrap();
+    assert!(shown.body_text.starts_with("all about huge"));
+    setup.engine.verify_domain(huge).await.unwrap();
+    let saved = setup.directory.path().join("huge.eml");
+    setup
+        .engine
+        .save_message(huge, saved.clone())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::metadata(&saved).unwrap().len(), size);
+}
+
 /// The download must be the listed message: another one under its UIDL is refused.
 #[tokio::test]
 async fn a_download_by_hand_takes_only_the_listed_message() {

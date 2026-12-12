@@ -28,26 +28,31 @@ enum StoredRaw {
     HeadersOnly(Vec<u8>),
     /// Too large to download by itself: the stand-in; only the user downloads the body.
     ByHand(Vec<u8>),
+    /// Whole, but too large to read into memory (downloaded by hand): its start.
+    Start(Vec<u8>),
 }
 
 impl<C: Connector> Engine<C> {
     /// The raw bytes of a stored message: a damaged blob is downloaded again, and the body of
     /// a message stored by its header only is downloaded (an error if that fails).
-    /// One too large to download by itself is [`Error::NotDownloaded`].
+    /// One too large to download by itself is [`Error::NotDownloaded`]; one too large to read
+    /// into memory [`Error::TooLargeToOpen`].
     pub(crate) async fn raw_message(&self, message: MessageId) -> Result<Vec<u8>, Error> {
         match self.stored_raw(message).await? {
             StoredRaw::Whole(raw) => Ok(raw),
             StoredRaw::HeadersOnly(_) => self.fetch_body(message).await,
             StoredRaw::ByHand(_) => Err(Error::NotDownloaded(message)),
+            StoredRaw::Start(_) => Err(Error::TooLargeToOpen(message)),
         }
     }
 
     /// As [`Self::raw_message`], but the stand-in of a message stored by its header only if
     /// its body cannot be downloaded now (offline) or is downloaded only by hand: the reader
-    /// shows that.
+    /// shows that; and only the start of one too large to read into memory
+    /// ([`crate::manual::START_BYTES`]).
     pub(crate) async fn readable_raw(&self, message: MessageId) -> Result<Vec<u8>, Error> {
         match self.stored_raw(message).await? {
-            StoredRaw::Whole(raw) => Ok(raw),
+            StoredRaw::Whole(raw) | StoredRaw::Start(raw) => Ok(raw),
             StoredRaw::ByHand(stand_in) => Ok(stand_in),
             StoredRaw::HeadersOnly(stand_in) => match self.fetch_body(message).await {
                 Err(Error::MessageGone(gone)) => Err(Error::MessageGone(gone)),
@@ -58,11 +63,12 @@ impl<C: Connector> Engine<C> {
     }
 
     /// The raw bytes of a stored message as they are stored, without downloading a body: None
-    /// if it is stored by its header only. A damaged blob is downloaded again.
+    /// if it is stored by its header only or too large to read into memory. A damaged blob is
+    /// downloaded again.
     pub(crate) async fn stored_whole(&self, message: MessageId) -> Result<Option<Vec<u8>>, Error> {
         match self.stored_raw(message).await? {
             StoredRaw::Whole(raw) => Ok(Some(raw)),
-            StoredRaw::HeadersOnly(_) | StoredRaw::ByHand(_) => Ok(None),
+            StoredRaw::HeadersOnly(_) | StoredRaw::ByHand(_) | StoredRaw::Start(_) => Ok(None),
         }
     }
 
@@ -79,6 +85,13 @@ impl<C: Connector> Engine<C> {
             (None, Ok(raw)) => Ok(StoredRaw::Whole(raw)),
             (None, Err(hermod_store::Error::MissingBlob(_))) => {
                 Ok(StoredRaw::Whole(self.refetch(message).await?))
+            }
+            (None, Err(hermod_store::Error::TooLargeToRead(_))) => {
+                let start = self
+                    .store
+                    .read(move |store| store.raw_message_start(message, crate::manual::START_BYTES))
+                    .await?;
+                Ok(StoredRaw::Start(start))
             }
             (_, Err(error)) => Err(error.into()),
         }

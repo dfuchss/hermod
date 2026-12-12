@@ -40,6 +40,7 @@ mod transfer;
 
 pub use autocrypt::{AutocryptKey, AutocryptPeer};
 use blobs::BlobStore;
+pub use blobs::MAX_WHOLE_READ;
 pub use calendar::{
     AgendaEntry, AgendaRange, EventChanges, NewEvent, Occurrence, StoredCalendar, StoredEvent,
 };
@@ -125,6 +126,11 @@ pub enum Error {
     /// The blob is gone or damaged (it is not synced to disk); fetch the message again.
     #[error("blob {0} is missing or damaged")]
     MissingBlob(String),
+    /// The blob is larger than [`MAX_WHOLE_READ`] (mail downloaded by hand): it is not read
+    /// into memory whole; read its start ([`Store::raw_message_start`]) or stream it
+    /// ([`Store::message_file`]).
+    #[error("blob {0} is too large to read whole")]
+    TooLargeToRead(String),
     #[error("unknown mailbox {0}")]
     UnknownMailbox(MailboxId),
     #[error("unknown message {0}")]
@@ -889,18 +895,32 @@ impl Store {
             .ok_or(Error::UnknownMessage(message))
     }
 
-    /// The raw RFC 822 bytes of a stored message.
+    /// The raw RFC 822 bytes of a stored message; [`Error::TooLargeToRead`] above
+    /// [`MAX_WHOLE_READ`].
     pub fn raw_message(&self, message: MessageId) -> Result<Vec<u8>, Error> {
-        let hash: String = self
-            .connection
+        self.blobs.read(&self.blob_hash_of(message)?)
+    }
+
+    /// At most the first `max` bytes of a stored message, for one too large to read whole:
+    /// not checked against its hash, which would mean reading all of it.
+    pub fn raw_message_start(&self, message: MessageId, max: u64) -> Result<Vec<u8>, Error> {
+        self.blobs.read_start(&self.blob_hash_of(message)?, max)
+    }
+
+    /// The stored message opened for reading, to stream it (not checked against its hash).
+    pub fn message_file(&self, message: MessageId) -> Result<std::fs::File, Error> {
+        self.blobs.open_blob(&self.blob_hash_of(message)?)
+    }
+
+    fn blob_hash_of(&self, message: MessageId) -> Result<String, Error> {
+        self.connection
             .query_row(
                 "SELECT blob_hash FROM messages WHERE id = ?1",
                 [message.0],
                 |row| row.get(0),
             )
             .optional()?
-            .ok_or(Error::UnknownMessage(message))?;
-        self.blobs.read(&hash)
+            .ok_or(Error::UnknownMessage(message))
     }
 
     /// Deletes blobs no message, outgoing mail, draft or queued import references any more;

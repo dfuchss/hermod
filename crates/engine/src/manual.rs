@@ -5,7 +5,7 @@
 //! Such mail may be far larger than what Hermod holds in memory, so it never is: an IMAP
 //! message comes piece by piece (`BODY.PEEK[]<offset.length>`, [`PIECE`] bytes at a time) and
 //! a POP3 message line by line, straight into a file in the blob directory, which then becomes
-//! the message's blob by a rename. Only its start ([`INDEXED_BYTES`]) is parsed, for the index
+//! the message's blob by a rename. Only its start ([`START_BYTES`]) is parsed, for the index
 //! entry and the check that it is the message whose header is stored (its Message-ID, as for
 //! any body downloaded later, see [`crate::bodies::store_bodies`]). A download stops at
 //! [`MAX_BY_HAND`]; it reports its progress and can be cancelled; a failed or cancelled one
@@ -33,8 +33,9 @@ pub const MAX_BY_HAND: u64 = 2 * 1024 * 1024 * 1024;
 pub(crate) const PIECE: u32 = 1024 * 1024;
 
 /// The start of a downloaded message that is parsed for its index entry (search text,
-/// attachment mark) and its Message-ID; the rest is stored unread.
-const INDEXED_BYTES: u64 = 8 * 1024 * 1024;
+/// attachment mark) and its Message-ID; the rest is stored unread. Also what the reader shows
+/// of a message too large to read into memory ([`hermod_store::MAX_WHOLE_READ`]).
+pub(crate) const START_BYTES: u64 = 8 * 1024 * 1024;
 
 impl<C: Connector> Engine<C> {
     /// Downloads a message that is stored by its header only (one too large to download by
@@ -158,11 +159,11 @@ async fn append(mut file: NamedTempFile, piece: Vec<u8>) -> Result<NamedTempFile
     })
 }
 
-/// The first [`INDEXED_BYTES`] of the download file, read on the blocking pool.
+/// The first [`START_BYTES`] of the download file, read on the blocking pool.
 async fn start_of(file: NamedTempFile) -> Result<(NamedTempFile, Vec<u8>), Error> {
     tokio::task::spawn_blocking(move || {
         let mut start = Vec::new();
-        file.reopen()?.take(INDEXED_BYTES).read_to_end(&mut start)?;
+        file.reopen()?.take(START_BYTES).read_to_end(&mut start)?;
         Ok((file, start))
     })
     .await

@@ -369,7 +369,12 @@ impl<C: Connector> Engine<C> {
     pub async fn verify_domain(&self, message: MessageId) -> Result<MessageAuthentication, Error> {
         let raw = match self.raw_message(message).await {
             Err(Error::NotDownloaded(_)) => {
-                return self.not_downloaded_authentication(message).await;
+                let reason = "the message is not downloaded yet";
+                return self.unchecked_authentication(message, reason).await;
+            }
+            Err(Error::TooLargeToOpen(_)) => {
+                let reason = "the message is too large to check";
+                return self.unchecked_authentication(message, reason).await;
             }
             raw => raw?,
         };
@@ -389,10 +394,12 @@ impl<C: Connector> Engine<C> {
         Ok(authentication)
     }
 
-    /// The server's results for a message not downloaded yet, and no check of Hermod's own.
-    async fn not_downloaded_authentication(
+    /// The server's results for a message whose body is not here or too large to read into
+    /// memory (from its stand-in or start), and no check of Hermod's own (`reason`).
+    async fn unchecked_authentication(
         &self,
         message: MessageId,
+        reason: &str,
     ) -> Result<MessageAuthentication, Error> {
         let stand_in = self.readable_raw(message).await?;
         let account = self
@@ -406,7 +413,7 @@ impl<C: Connector> Engine<C> {
             .await?;
         let verification = match known.verification {
             DomainVerification::Pending => DomainVerification::Failed {
-                reason: "the message is not downloaded yet".to_owned(),
+                reason: reason.to_owned(),
             },
             other => other,
         };

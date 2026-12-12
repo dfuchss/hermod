@@ -52,6 +52,14 @@ pub enum Error {
          first"
     )]
     NotDownloaded(MessageId),
+    /// The message (downloaded by hand) is larger than Hermod reads into memory
+    /// ([`hermod_store::MAX_WHOLE_READ`]): the reader shows its start, and saving it as an
+    /// `.eml` file streams it; what needs all of it at once refuses it.
+    #[error(
+        "message {0} is too large to open whole in Hermod; save it as an .eml file to open it \
+         in another app"
+    )]
+    TooLargeToOpen(MessageId),
     /// The user stopped a download.
     #[error("the download was cancelled")]
     DownloadCancelled,

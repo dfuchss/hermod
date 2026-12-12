@@ -322,8 +322,8 @@ impl<C: Connector> Engine<C> {
     /// The scheduling object of the message and who is asking; None if it has none.
     async fn found(&self, message: MessageId) -> Result<Option<Found>, Error> {
         let raw = match self.raw_message(message).await {
-            // Not downloaded yet: no invitation to show.
-            Err(Error::NotDownloaded(_)) => return Ok(None),
+            // Not downloaded yet, or too large to read: no invitation to show.
+            Err(Error::NotDownloaded(_) | Error::TooLargeToOpen(_)) => return Ok(None),
             raw => raw?,
         };
         let location = self
