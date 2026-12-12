@@ -142,7 +142,8 @@ fn DownloadProgress(
                 max=move || progress().total.max(1).to_string()
                 value=move || progress().done.to_string()
             ></progress>
-            <span class="hint" aria-live="polite">
+            // Not a live region: it changes four times a second; the bar has the value.
+            <span class="hint">
                 {move || {
                     let progress = progress();
                     format!(
