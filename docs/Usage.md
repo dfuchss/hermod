@@ -49,6 +49,8 @@ Hermod never downloads a message above 64 MiB (IMAP) or 256 MiB (POP3) by itself
 
 ![A message too large to download by itself, with its size and the Download button](screenshots/reader-large-light.png)
 
+*The demo lowers the limits to 4 MB so that its large mail stays small; with a real account the reader shows the same for mail above 64 MiB (IMAP) or 256 MiB (POP3).*
+
 ## Triage
 
 Archive (`E`), Junk (`!`; in Junk it means *not junk*), Delete (`⌫`), Move (`V`), Flag (`S`) and Read/Unread (`U`) work on the selected messages; `⇧J`/`⇧K` extend the selection and `⌘A` selects all. Messages can also be dragged onto a folder. After an action the next message is selected.
