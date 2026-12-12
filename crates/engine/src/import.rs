@@ -16,6 +16,10 @@
 //!
 //! A message whose Message-ID the mailbox (or the import) has already is a duplicate and left
 //! out; one that `X-Status` or Thunderbird marks deleted is skipped.
+//!
+//! No receiving server adds its `Authentication-Results` to imported mail, so a field the file
+//! put at the top would pass for the own server's. Each message gets one of Hermod's own on top
+//! ([`IMPORTED`]), whose authserv-id no account trusts.
 
 use crate::connector::Connector;
 use crate::engine::Engine;
@@ -39,15 +43,23 @@ use tokio::sync::mpsc;
 /// The `kind` of queued imports.
 pub(crate) const IMPORT: &str = "import";
 
-/// The largest message an import takes, as for synced mail.
+/// The largest message an import takes: with [`IMPORTED`] on top, no larger than synced mail
+/// may be (a larger one would come back from the server as a stand-in).
 #[expect(
     clippy::cast_possible_truncation,
     reason = "64 MiB fits the address space of every platform Hermod runs on"
 )]
-const LIMIT: usize = MAX_MESSAGE_BYTES as usize;
+const LIMIT: usize = MAX_MESSAGE_BYTES as usize - IMPORTED.len();
 
 /// How often progress is reported at most.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
+
+/// The field put on top of every imported message: it says no server checked it, and its
+/// authserv-id (a reserved `.invalid` name) is no account's own server.
+const IMPORTED: &[u8] = b"Authentication-Results: import.hermod.invalid; none\r\n";
+
+/// The longest subject an issue repeats.
+const MAX_SUBJECT_CHARS: usize = 200;
 
 /// A queued import ([`Operation::Import`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,7 +228,7 @@ impl<C: Connector> Engine<C> {
             }
         };
         run.progress.messages += 1;
-        let Some(checked) = run.check(&file, message) else {
+        let Some(checked) = run.check(&file, &message) else {
             return Ok(());
         };
         self.store_import(target, checked).await?;
@@ -305,7 +317,7 @@ impl Run {
     }
 
     /// The message if it is to be imported; else its issue is recorded.
-    fn check(&mut self, file: &str, message: MboxMessage) -> Option<Checked> {
+    fn check(&mut self, file: &str, message: &MboxMessage) -> Option<Checked> {
         let index = u32::try_from(message.index).unwrap_or(u32::MAX);
         if message.too_large {
             let reason = format!(
@@ -362,7 +374,7 @@ impl Run {
                 .unwrap_or_else(crate::sync::unix_now),
             flags: marks.flags.into_iter().collect(),
             message_id: envelope.message_id,
-            bytes: message.bytes,
+            bytes: marked(&message.bytes),
         })
     }
 
@@ -393,6 +405,11 @@ fn issue_at(
         kind,
         reason: reason.into(),
     }
+}
+
+/// The message with [`IMPORTED`] on top.
+fn marked(message: &[u8]) -> Vec<u8> {
+    [IMPORTED, message].concat()
 }
 
 /// Whether `bytes` start with a header field (`Name: value`) and parse as a message.
@@ -587,6 +604,23 @@ mod tests {
         assert!(!looks_like_mail(b"hello world\r\n"));
         assert!(!looks_like_mail(b"no header: here\r\n"));
         assert!(!looks_like_mail(b""));
+    }
+
+    #[test]
+    fn a_forged_field_of_the_own_server_is_not_on_top() {
+        let forged = b"Authentication-Results: mx.example.org; dmarc=pass\r\n\
+                       From: a@example.org\r\nSubject: hi\r\n\r\nbody\r\n";
+        let message = MboxMessage {
+            index: 1,
+            internal_date: Some(0),
+            bytes: forged.to_vec(),
+            size: forged.len() as u64,
+            too_large: false,
+        };
+        let mut run = Run::new(HashSet::new(), 0);
+        let checked = run.check("forged.eml", &message).unwrap();
+        let top = hermod_mime::topmost_authentication_results(&checked.bytes).unwrap();
+        assert_eq!(top.authserv_id, "import.hermod.invalid");
     }
 
     #[test]

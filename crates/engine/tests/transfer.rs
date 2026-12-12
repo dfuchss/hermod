@@ -215,6 +215,10 @@ async fn an_mbox_goes_to_the_imap_folder_with_its_flags_and_dates() {
     assert_eq!(flags, ["\\Answered", "\\Flagged", "\\Seen"]);
     assert_eq!(setup.server.received("Archive", read), Some(820_631_134));
     let raw = setup.server.raw("Archive", read).unwrap();
+    // No server checked it: Hermod's own field is on top of the file's.
+    assert!(
+        raw.starts_with(b"Authentication-Results: import.hermod.invalid; none\r\nStatus: RO\r\n")
+    );
     assert!(
         raw.windows(16)
             .any(|window| window == b"\r\nFrom the start")
