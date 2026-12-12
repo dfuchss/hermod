@@ -56,6 +56,8 @@ text = "Ada Lovelace · Example Org"
 
 [[download]]
 account = "work"
+
+[download.policy]
 bodies = "full"
 max_age_days = 90
 
@@ -196,9 +198,9 @@ What an IMAP account downloads, edited in Settings → Storage. An account witho
 | Key | Type, default | Meaning |
 |---|---|---|
 | `account` | account id | The IMAP account. |
-| `bodies` | `"full"`, `"headers"`; `"full"` | `headers`: mail is stored by its header, the body comes when it is opened. |
-| `max_age_days` | integer, unset | With `full`: bodies only of mail younger than this. |
-| `max_size_kb` | integer, unset | With `full`: bodies only of mail up to this size (as the server reports it). |
+| `[download.policy]`: `bodies` | `"full"`, `"headers"`; `"full"` | `headers`: mail is stored by its header, the body comes when it is opened. |
+| `[download.policy]`: `max_age_days` | integer, unset | With `full`: bodies only of mail younger than this. |
+| `[download.policy]`: `max_size_kb` | integer, unset | With `full`: bodies only of mail up to this size (as the server reports it). |
 | `[[download.folder]]` | `name` (the folder's name on the server), `sync` (bool, `true`), and optionally its own `bodies`, `max_age_days` and `max_size_kb` under `[download.folder.policy]` | Folders that differ from the account. `sync = false` leaves a folder unsynced until it is opened. The INBOX is always synced. |
 
 A change applies from the next sync. A folder you rename in Hermod keeps its entry; one renamed by another program falls back to the account's.
