@@ -152,8 +152,11 @@ pub(crate) async fn fetch_body(
         return Err(Error::MessageGone(message));
     };
     let bytes = raw.bytes.clone();
-    let renamed = store_bodies(store, vec![raw], HashMap::from([(uid, message)])).await?;
-    rules.carry_over(&renamed);
+    let stored = store_bodies(store, vec![raw], HashMap::from([(uid, message)])).await?;
+    if !stored.others.is_empty() {
+        return Err(Error::OtherMessage(message));
+    }
+    rules.carry_over(&stored.renamed);
     // The stand-in is left over.
     crate::sync::collect_unreferenced_blobs(store).await?;
     Ok(bytes)
@@ -185,20 +188,38 @@ async fn too_large(store: &StoreHandle, message: MessageId, size: u64) -> Result
         .await
 }
 
-/// Stores the downloaded bodies of headers-only messages (`ids` by UID); returns the hashes
-/// of their old and new bytes (for the rules' memory). Parsing runs on the blocking pool.
+/// What [`store_bodies`] did.
+#[derive(Debug, Default)]
+pub(crate) struct StoredBodies {
+    /// The hashes of the filled messages' old and new bytes (for the rules' memory).
+    pub(crate) renamed: Vec<(String, String)>,
+    /// The messages the server sent another message for (another Message-ID than the stored
+    /// header's): they stay stored by their header only.
+    pub(crate) others: Vec<MessageId>,
+}
+
+/// Stores the downloaded bodies of headers-only messages (`ids` by UID). A fetched message is
+/// taken only if it has the Message-ID of the stored header (both none counts as the same): a
+/// server cannot slip another message in under a header the list, the rules and the news
+/// already showed. Parsing runs on the blocking pool.
 pub(crate) async fn store_bodies(
     store: &StoreHandle,
     fetched: Vec<RawMessage>,
     ids: HashMap<Uid, MessageId>,
-) -> Result<Vec<(String, String)>, Error> {
+) -> Result<StoredBodies, Error> {
     let prepared = tokio::task::spawn_blocking(move || {
         fetched
             .into_iter()
             .filter_map(|raw| {
                 let id = *ids.get(&raw.uid)?;
                 let fields = hermod_mime::index_fields(&raw.bytes);
-                Some((id, raw.bytes, fields.body_text, fields.has_attachments))
+                Some((
+                    id,
+                    raw.bytes,
+                    fields.envelope.message_id,
+                    fields.body_text,
+                    fields.has_attachments,
+                ))
             })
             .collect::<Vec<_>>()
     })
@@ -206,16 +227,37 @@ pub(crate) async fn store_bodies(
     .map_err(|error| Error::StoreTask(error.to_string()))?;
     store
         .run(move |store| {
-            let mut renamed = Vec::new();
-            for (id, raw, body_text, has_attachments) in &prepared {
+            let mut stored = StoredBodies::default();
+            for (id, raw, message_id, body_text, has_attachments) in &prepared {
+                let known = match store.message_summary(*id) {
+                    Ok(summary) => summary.envelope.message_id,
+                    // Gone meanwhile: nothing to fill.
+                    Err(hermod_store::Error::UnknownMessage(_)) => continue,
+                    Err(error) => return Err(error),
+                };
+                if known != *message_id {
+                    stored.others.push(*id);
+                    continue;
+                }
                 let body = NewBody {
                     raw,
                     body_text,
                     has_attachments: *has_attachments,
                 };
-                renamed.extend(store.fill_body(*id, &body)?);
+                stored.renamed.extend(store.fill_body(*id, &body)?);
             }
-            Ok(renamed)
+            Ok(stored)
         })
         .await
+}
+
+/// Whether `fetched`, downloaded again for the stored `message`, is that message: it has the
+/// stored Message-ID (or, like the stored header, none).
+pub(crate) fn is_same_message(
+    store: &hermod_store::Store,
+    message: MessageId,
+    fetched: &[u8],
+) -> Result<bool, hermod_store::Error> {
+    let known = store.message_summary(message)?.envelope.message_id;
+    Ok(hermod_mime::envelope_of(fetched).message_id == known)
 }

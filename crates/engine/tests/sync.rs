@@ -284,6 +284,28 @@ async fn missing_blob_is_fetched_again() {
     assert_eq!(server.downloaded_messages(), 2, "restored blob is reused");
 }
 
+/// A damaged copy is replaced only by the same message: one the server put under its UID in
+/// the meantime (another Message-ID) is not taken.
+#[tokio::test]
+async fn missing_blob_is_not_replaced_by_another_message() {
+    let server = FakeServer::new(CONDSTORE);
+    let uid = server.deliver("INBOX", &mail("Fragile", "blob content"));
+    let data_dir = TempDir::new().unwrap();
+    let engine = open_engine(&server, data_dir.path());
+    sync_inbox(&engine).await;
+    let id = MessageId(search_ids(&engine, "fragile").await[0]);
+    server.replace_raw("INBOX", uid, &mail("Impostor", "other content"));
+    delete_all_blobs(data_dir.path());
+
+    let result = engine.message(id).await;
+
+    assert!(
+        matches!(result, Err(Error::OtherMessage(other)) if other == id),
+        "{result:?}"
+    );
+    assert_eq!(subjects(&engine, "INBOX").await, ["Fragile"]);
+}
+
 #[tokio::test]
 async fn missing_blob_of_expunged_mail_removes_it() {
     let server = FakeServer::new(QRESYNC);

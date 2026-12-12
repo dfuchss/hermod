@@ -192,6 +192,57 @@ async fn offline_the_reader_shows_the_stand_in_and_tries_again_later() {
     assert!(shown.body_text.contains("the rest"), "{}", shown.body_text);
 }
 
+/// A server cannot slip another message in under a stored header: a body with another
+/// Message-ID is neither stored when read nor filled in by a sync; the reader keeps the
+/// stand-in, saving the message fails, and the real body is taken once the server has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_body_with_another_message_id_is_not_taken() {
+    let server = FakeServer::new(QRESYNC);
+    let uid = server.deliver("INBOX", &mail("invoice", "pay the usual account", 10));
+    let data_dir = TempDir::new().unwrap();
+    let engine = open_engine(&server, &data_dir);
+    engine
+        .set_download_options(policy(BodyDownload::Headers, None, None))
+        .await
+        .unwrap();
+    engine.sync(&account_id()).await.unwrap();
+    let id = id_of(&engine, "invoice").await;
+    server.replace_raw("INBOX", uid, &mail("swapped", "pay another account", 10));
+
+    let shown = engine.message(id).await.unwrap();
+    assert!(
+        shown.body_text.contains("Only the header"),
+        "{}",
+        shown.body_text
+    );
+    assert!(!shown.body_text.contains("another account"));
+    assert_eq!(headers_only(&engine).await, 1);
+    let saved = data_dir.path().join("saved.eml");
+    let refused = engine.save_message(id, saved.clone()).await;
+    assert!(
+        matches!(refused, Err(hermod_engine::Error::OtherMessage(other)) if other == id),
+        "{refused:?}"
+    );
+    assert!(!saved.exists());
+
+    engine
+        .set_download_options(policy(BodyDownload::Full, None, None))
+        .await
+        .unwrap();
+    engine.sync(&account_id()).await.unwrap();
+    assert_eq!(headers_only(&engine).await, 1, "not filled in either");
+    assert_eq!(found_locally(&engine, "another").await, 0);
+
+    server.replace_raw("INBOX", uid, &mail("invoice", "pay the usual account", 10));
+    let shown = engine.message(id).await.unwrap();
+    assert!(
+        shown.body_text.contains("usual account"),
+        "{}",
+        shown.body_text
+    );
+    assert_eq!(headers_only(&engine).await, 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_young_and_small_mail_comes_whole() {
     let server = FakeServer::new(QRESYNC);

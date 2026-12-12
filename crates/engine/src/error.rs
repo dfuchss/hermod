@@ -42,6 +42,10 @@ pub enum Error {
     MissingUidValidity(String),
     #[error("message {0} was deleted on the server")]
     MessageGone(MessageId),
+    /// Fetched again (its body, or a damaged copy), the server's message under the stored UID
+    /// has another Message-ID than the stored one: it is not taken.
+    #[error("the server sent another message in place of message {0}")]
+    OtherMessage(MessageId),
     #[error("mailbox {0} changed its UIDVALIDITY; sync it first")]
     MailboxRenumbered(String),
     #[error("the sync task of account {0} stopped")]

@@ -511,7 +511,10 @@ async fn download_bodies(
         }
     }
     let ids = bodies.iter().map(|body| (body.uid, body.id)).collect();
-    crate::bodies::store_bodies(store, fetched, ids).await
+    // A message the server swapped stays a stand-in; it is fetched again when read.
+    Ok(crate::bodies::store_bodies(store, fetched, ids)
+        .await?
+        .renamed)
 }
 
 /// Puts the messages of `batch` that the fetch dropped (over [`FETCH_BYTES`]) back in front,
@@ -591,10 +594,14 @@ pub(crate) async fn refetch_message(
     let bytes = raw.bytes;
     store
         .run(move |store| {
+            if !crate::bodies::is_same_message(store, message, &bytes)? {
+                return Ok(None);
+            }
             store.restore_blob(message, &bytes)?;
-            Ok(bytes)
+            Ok(Some(bytes))
         })
-        .await
+        .await?
+        .ok_or(Error::OtherMessage(message))
 }
 
 async fn open_mailbox(

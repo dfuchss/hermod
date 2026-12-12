@@ -466,6 +466,16 @@ impl FakeServer {
         uid
     }
 
+    /// Puts other bytes under a stored message's UID, as a lying server would (its UID, flags
+    /// and modseq stay).
+    pub fn replace_raw(&self, mailbox: &str, uid: Uid, raw: &[u8]) {
+        self.change(mailbox, |mailbox| {
+            if let Some(message) = mailbox.messages.get_mut(&uid) {
+                message.raw = raw.to_vec();
+            }
+        });
+    }
+
     /// Moves a message to another mailbox as another client would; returns its new UID.
     pub fn move_message(&self, from: &str, uid: Uid, to: &str) -> Option<Uid> {
         let moved = self.change(from, |mailbox| mailbox.remove(uid))?;
