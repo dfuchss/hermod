@@ -49,6 +49,8 @@ struct State {
     moved: u64,
     /// Bytes received since then, for its size.
     received: u64,
+    /// The most bytes the current command's answer may have.
+    limit: u64,
 }
 
 /// When data moved over a connection, and how much; shared between [`Watched`] and its
@@ -64,6 +66,7 @@ impl Activity {
             began: now,
             moved: 0,
             received: 0,
+            limit: MAX_ANSWER_BYTES,
         })))
     }
 
@@ -75,18 +78,25 @@ impl Activity {
         self.state().last = Instant::now();
     }
 
-    /// Starts the limits of a new command.
-    pub(crate) fn begin_command(&self) {
+    /// Starts the limits of a new command whose answer may have up to `limit` bytes (at most
+    /// [`MAX_ANSWER_BYTES`]).
+    pub(crate) fn begin_command(&self, limit: u64) {
         let mut state = self.state();
         let now = Instant::now();
         state.last = now;
         state.began = now;
         state.moved = 0;
         state.received = 0;
+        state.limit = limit.min(MAX_ANSWER_BYTES);
+    }
+
+    /// The most bytes the current command's answer may have.
+    fn limit(&self) -> u64 {
+        self.state().limit
     }
 
     /// Records `bytes` moved (`received` from the server, or sent); false once the
-    /// command's answer is over [`MAX_ANSWER_BYTES`].
+    /// command's answer is over its limit.
     fn moved(&self, bytes: usize, received: bool) -> bool {
         let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
         let mut state = self.state();
@@ -95,11 +105,12 @@ impl Activity {
         if received {
             state.received = state.received.saturating_add(bytes);
         }
-        state.received <= MAX_ANSWER_BYTES
+        state.received <= state.limit
     }
 
     fn too_large(&self) -> bool {
-        self.state().received > MAX_ANSWER_BYTES
+        let state = self.state();
+        state.received > state.limit
     }
 
     /// When the current step fails: after [`RESPONSE_TIMEOUT`] of silence, or at the command's
@@ -123,7 +134,7 @@ pub(crate) async fn within<Output, Failure: Into<ImapError>>(
         if let Ok(result) = tokio::time::timeout_at(activity.deadline(), step.as_mut()).await {
             return result.map_err(|error| {
                 if activity.too_large() {
-                    ImapError::AnswerTooLarge(MAX_ANSWER_BYTES)
+                    ImapError::AnswerTooLarge(activity.limit())
                 } else {
                     error.into()
                 }

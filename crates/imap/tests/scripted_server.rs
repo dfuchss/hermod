@@ -502,6 +502,50 @@ async fn a_partial_fetch_gives_one_piece() {
     server.await.expect("server");
 }
 
+/// A server answering a partial fetch with far more than the piece asked for is cut off near
+/// the piece's size, not at the limit for whole messages; the session is dropped.
+#[tokio::test]
+async fn a_partial_fetch_answered_with_too_much_is_cut_off() {
+    const SIZE: usize = 8 * 1024 * 1024;
+    const PIECE: u32 = 1024 * 1024;
+    let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn(async move {
+        let (mut reader, mut writer) = logged_in(server_stream).await;
+        read_line(&mut reader).await;
+        let header = format!("* 1 FETCH (UID 7 BODY[]<0> {{{SIZE}}}\r\n");
+        let chunk = vec![b'x'; 64 * 1024];
+        let answer = std::iter::once(header.as_bytes())
+            .chain(std::iter::repeat_n(chunk.as_slice(), SIZE / chunk.len()))
+            .chain(std::iter::once(&b")\r\nA0004 OK done\r\n"[..]));
+        let mut sent = 0_usize;
+        for part in answer {
+            if writer.write_all(part).await.is_err() {
+                return sent;
+            }
+            sent += part.len();
+        }
+        sent
+    });
+    let mut session = AsyncImapSession::login(client_stream, &credentials(), Greeting::Pending)
+        .await
+        .expect("login");
+
+    let result = session.fetch_partial(Uid(7), 0, PIECE).await;
+
+    assert!(
+        matches!(result, Err(hermod_imap::ImapError::AnswerTooLarge(limit)) if limit < 2 * u64::from(PIECE)),
+        "{:?}",
+        result.map(|piece| piece.map(|piece| piece.len()))
+    );
+    assert!(matches!(
+        session.noop().await,
+        Err(hermod_imap::ImapError::ConnectionClosed)
+    ));
+    drop(session);
+    let sent = server.await.expect("server");
+    assert!(sent < SIZE, "the client read {sent} bytes");
+}
+
 /// Greets and logs the client in ([`LOGIN_ONLY`]); the halves of the connection for the
 /// test's own answers.
 async fn logged_in(

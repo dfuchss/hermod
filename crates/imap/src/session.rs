@@ -1,6 +1,6 @@
 //! The `ImapSession` trait the sync engine talks to, and its async-imap implementation.
 
-use crate::activity::{Activity, Watched, within};
+use crate::activity::{Activity, MAX_ANSWER_BYTES, Watched, within};
 use crate::capabilities::{AuthMethod, ChangeDetection, ServerCapabilities};
 use crate::commands::{
     append_command, create_command, delete_command, examine_command, fetch_flags_command,
@@ -31,6 +31,10 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 /// The most mailboxes a LIST may name; more is a broken or hostile server's.
 const MAX_MAILBOXES: usize = 10_000;
+
+/// What the answer to a partial fetch may have beyond the piece asked for: its FETCH line,
+/// the tagged completion and some unsolicited updates the server sends meanwhile.
+const PARTIAL_ANSWER_SLACK: u64 = 256 * 1024;
 
 /// What the sync and the replay of offline changes need from an IMAP connection, in domain
 /// terms.
@@ -248,7 +252,12 @@ impl<Stream: Transport> AsyncImapSession<Stream> {
 
     /// The session for a new command, whose limits start now.
     fn session(&mut self) -> Result<&mut Session<Watched<Stream>>> {
-        self.activity.begin_command();
+        self.session_within(MAX_ANSWER_BYTES)
+    }
+
+    /// The session for a new command whose answer may have up to `limit` bytes.
+    fn session_within(&mut self, limit: u64) -> Result<&mut Session<Watched<Stream>>> {
+        self.activity.begin_command(limit);
         self.session.as_mut().ok_or(ImapError::ConnectionClosed)
     }
 
@@ -295,8 +304,19 @@ impl<Stream: Transport> AsyncImapSession<Stream> {
         command: &str,
         on_response: impl FnMut(&Response<'_>) + Send,
     ) -> Result<()> {
+        self.run_command_within(command, MAX_ANSWER_BYTES, on_response)
+            .await
+    }
+
+    /// [`Self::run_command_with`] for a command whose answer may have up to `limit` bytes.
+    async fn run_command_within(
+        &mut self,
+        command: &str,
+        limit: u64,
+        on_response: impl FnMut(&Response<'_>) + Send,
+    ) -> Result<()> {
         let activity = self.activity.clone();
-        let result = match self.session() {
+        let result = match self.session_within(limit) {
             Ok(session) => match within(&activity, session.run_command(command)).await {
                 Ok(tag) => collect_until_tagged(session, &tag, command, on_response).await,
                 Err(error) => Err(error),
@@ -415,7 +435,11 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
         length: u32,
     ) -> Result<Option<Vec<u8>>> {
         let mut piece = None;
-        self.run_command_with(&fetch_partial_command(uid, offset, length), |response| {
+        // The piece and the lines around it: a server answering with far more is cut off
+        // instead of filling memory up to the limit for whole messages.
+        let limit = u64::from(length).saturating_add(PARTIAL_ANSWER_SLACK);
+        let command = fetch_partial_command(uid, offset, length);
+        self.run_command_within(&command, limit, |response| {
             if let Some(message) = raw_message(response).filter(|message| message.uid == uid) {
                 piece = Some(message.bytes);
             }
@@ -537,7 +561,7 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
     }
 
     async fn idle(&mut self, timeout: Duration) -> Result<IdleOutcome> {
-        self.activity.begin_command();
+        self.activity.begin_command(MAX_ANSWER_BYTES);
         let session = self.session.take().ok_or(ImapError::ConnectionClosed)?;
         let mut idle_handle = session.idle();
         within(&self.activity, idle_handle.init()).await?;
@@ -546,7 +570,7 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
             let (wait_for_change, _interrupt) = idle_handle.wait_with_timeout(timeout);
             wait_for_change.await?
         };
-        self.activity.begin_command();
+        self.activity.begin_command(MAX_ANSWER_BYTES);
         self.session = Some(within(&self.activity, idle_handle.done()).await?);
         Ok(match idle_response {
             IdleResponse::NewData(_) => IdleOutcome::Changed,
