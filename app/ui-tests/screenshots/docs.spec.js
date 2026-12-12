@@ -5,7 +5,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect } from '../support/fixtures.js';
 import { outputDir } from '../support/paths.js';
-import { dialog, openMessage, reader, waitForInbox } from '../support/ui.js';
+import { dialog, mailbox, openMessage, reader, waitForInbox } from '../support/ui.js';
 
 const DIR = join(outputDir, 'docs-screenshots');
 
@@ -58,6 +58,12 @@ test('compose', async ({ app }) => {
     + 'The full table is in the [project folder](https://larkspur.example/atlas).\n\nRobin\n',
   );
   await capture(compose, 'compose');
+
+  // A second recipient: both show as chips.
+  await to.pressSequentially('hana');
+  await compose.getByRole('listbox', { name: 'Suggested recipients' }).getByRole('option').first().waitFor();
+  await to.press('Enter');
+  await capture(compose, 'compose-recipients');
 });
 
 // One view per test, each from a fresh inbox.
@@ -81,17 +87,43 @@ test('contacts', async ({ app }) => {
   await capture(page, 'contacts');
 });
 
+async function openSettings(page, section) {
+  if (!(await page.getByRole('region', { name: 'Settings' }).isVisible())) await page.keyboard.press('Meta+,');
+  const settings = page.getByRole('region', { name: 'Settings' });
+  await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: section }).click();
+  await expect(settings.getByRole('heading', { level: 2, name: section })).toBeVisible();
+  return settings;
+}
+
 test('settings', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
-  await page.keyboard.press('Meta+,');
-  const settings = page.getByRole('region', { name: 'Settings' });
-  const nav = settings.getByRole('navigation', { name: 'Settings sections' });
-  for (const [section, name] of [['General', 'settings'], ['Security', 'settings-security']]) {
-    await nav.getByRole('button', { name: section }).click();
-    await expect(settings.getByRole('heading', { level: 2, name: section })).toBeVisible();
+  for (const [section, name] of [['General', 'settings'], ['Security', 'settings-security'], ['Signatures', 'settings-signatures'], ['Rules', 'settings-rules']]) {
+    await openSettings(page, section);
     await capture(page, name);
   }
+  const settings = await openSettings(page, 'Rules');
+  await settings.getByRole('button', { name: 'Add rule' }).first().click();
+  await expect(dialog(page)).toBeVisible();
+  await capture(page, 'rule-editor');
+});
+
+test('storage', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  const settings = await openSettings(page, 'Storage');
+  await expect(settings.getByRole('table').getByRole('rowheader', { name: 'Work' })).toBeVisible();
+  await settings.locator('.settings-content').evaluate((content) => { content.scrollTop = 0; });
+  await capture(page, 'settings-storage');
+});
+
+test('import and export', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await mailbox(page, 'Work', 'Receipts').click({ button: 'right' });
+  await page.getByRole('menu', { name: 'Folder actions' }).getByRole('menuitem', { name: 'Import mail…' }).click();
+  await expect(dialog(page).getByRole('heading', { name: 'Import finished' })).toBeVisible();
+  await capture(page, 'import-export');
 });
 
 test.describe('add an account', () => {
@@ -103,5 +135,29 @@ test.describe('add an account', () => {
     await expect(form).toBeVisible({ timeout: 30_000 });
     await expect(form.getByLabel('Server', { exact: true }).first()).toHaveValue(/fjordmail/, { timeout: 30_000 });
     await capture(page, 'add-account');
+  });
+});
+
+test.describe('own key', () => {
+  test.use({ view: 'welcome' });
+
+  test('key setup', async ({ app }) => {
+    const page = app.main;
+    await expect(page.getByRole('heading', { name: 'Welcome to Hermod' })).toBeVisible();
+    await page.getByRole('button', { name: /Add (an )?account/ }).first().click();
+    const form = dialog(page);
+    await expect(form).toBeVisible();
+    await form.getByLabel('Email address').first().fill('robin@studio.example');
+    await form.getByRole('button', { name: 'Enter settings manually' }).click();
+    for (const [label, value] of [
+      ['Account name', 'Studio'], ['Server', 'imap.studio.example'], ['User name', 'robin@studio.example'],
+      ['Password', 'demo password'], ['Your name', 'Robin Vale'], ['SMTP server', 'smtp.studio.example'],
+    ]) {
+      const field = form.getByLabel(label, { exact: true }).first();
+      if (!(await field.inputValue())) await field.fill(value);
+    }
+    await form.getByRole('button', { name: 'Add account' }).click();
+    await expect(form.getByRole('heading', { name: 'Your OpenPGP key' })).toBeVisible();
+    await capture(page, 'key-setup');
   });
 });
