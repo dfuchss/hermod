@@ -48,6 +48,12 @@ fn quiet() -> TransferControl {
     TransferControl::new(|_| {})
 }
 
+/// The server's receive date (INTERNALDATE) of the message with `subject` in INBOX.
+async fn received(server: &mail::MailServer, user: &str, subject: &str) -> String {
+    let arguments = ["date.received", "mailbox", "INBOX", "subject", subject];
+    server.doveadm(user, &["fetch"], &arguments).await
+}
+
 fn write_mbox(directory: &TempDir) -> PathBuf {
     let path = directory.path().join("old.mbox");
     std::fs::write(&path, MBOX).expect("write the mbox file");
@@ -93,19 +99,7 @@ async fn an_mbox_import_appends_once_with_flags_and_date_and_exports_back() {
             .await
             .contains("\\Seen")
     );
-    let received = server
-        .doveadm(
-            "ada",
-            &["fetch"],
-            &[
-                "date.received",
-                "mailbox",
-                "INBOX",
-                "subject",
-                "Old and flagged",
-            ],
-        )
-        .await;
+    let received = received(server, "ada", "Old and flagged").await;
     assert!(received.contains("1996-01-03 01:05:34"), "{received}");
     assert_eq!(
         subjects(&engine, "INBOX").await.len(),
