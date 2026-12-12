@@ -1143,7 +1143,8 @@ async fn a_listed_message_is_downloaded_by_hand_in_pieces_then_deleted_per_the_o
 /// needs on the disk.
 #[tokio::test]
 async fn a_download_by_hand_far_beyond_its_listed_size_is_stopped() {
-    let setup = limited(|_| {}, 10_000);
+    // The options would delete it once downloaded: the stopped connection must not commit it.
+    let setup = limited(|server| server.leave_on_server = false, 10_000);
     let raw = large_mail("huge", 130 * 1024 * 1024);
     let uidl = setup.pop.deliver(&raw);
     setup.pop.declare_size(&uidl, 20_000);
