@@ -20,6 +20,11 @@ use tokio::sync::oneshot;
 /// The most hits one mailbox gives (the newest by UID); the most hits shown.
 const MAX_HITS: usize = 500;
 
+/// The longest query sent to the servers, in characters, and the most search keys it may
+/// become: what is typed goes into one command to every server searched.
+const MAX_QUERY_CHARS: usize = 1000;
+const MAX_KEYS: usize = 20;
+
 impl<C: Connector> Engine<C> {
     /// Searches the servers of the IMAP accounts in the request's scope (POP3 mail is all
     /// stored: the local search finds it) and returns the stored messages they found.
@@ -28,6 +33,11 @@ impl<C: Connector> Engine<C> {
         &self,
         request: &ServerSearchRequest,
     ) -> Result<ServerSearchResult, Error> {
+        if request.query.chars().count() > MAX_QUERY_CHARS {
+            return Err(Error::InvalidSearch(format!(
+                "a search on the server takes at most {MAX_QUERY_CHARS} characters"
+            )));
+        }
         let parsed = ParsedQuery::parse(&request.query);
         let keys = search_keys(&parsed)?;
         let attachments = parsed.filters.contains(&SearchFilter::HasAttachment);
@@ -144,6 +154,11 @@ fn search_keys(parsed: &ParsedQuery) -> Result<Vec<SearchKey>, Error> {
             "type what to search for on the server".to_owned(),
         ));
     }
+    if keys.len() > MAX_KEYS {
+        return Err(Error::InvalidSearch(format!(
+            "a search on the server takes at most {MAX_KEYS} words and filters"
+        )));
+    }
     Ok(keys)
 }
 
@@ -226,5 +241,17 @@ mod tests {
         );
         assert!(search_keys(&ParsedQuery::parse("has:attachment")).is_err());
         assert!(search_keys(&ParsedQuery::parse("")).is_err());
+    }
+
+    #[test]
+    fn a_query_becomes_at_most_max_keys() {
+        let words = |count: usize| vec!["word"; count].join(" ");
+        assert_eq!(
+            search_keys(&ParsedQuery::parse(&words(MAX_KEYS)))
+                .unwrap()
+                .len(),
+            MAX_KEYS
+        );
+        assert!(search_keys(&ParsedQuery::parse(&words(MAX_KEYS + 1))).is_err());
     }
 }

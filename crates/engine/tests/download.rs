@@ -380,6 +380,19 @@ async fn the_server_finds_what_only_its_body_says() {
     let offline = engine.search_on_server(&request).await.unwrap();
     assert_eq!(offline.messages.len(), 0);
     assert_eq!(offline.failed.len(), 1, "{:?}", offline.failed);
+    server.set_offline(false);
+
+    // What is typed goes to every server: a very long query is refused before any is asked.
+    let long = ServerSearchRequest {
+        query: "m".repeat(1001),
+        scope: SearchScope::Everywhere,
+    };
+    let refused = engine.search_on_server(&long).await;
+    assert!(
+        matches!(refused, Err(hermod_engine::Error::InvalidSearch(_))),
+        "{refused:?}"
+    );
+    assert_eq!(server.searches().len(), 1, "no server was asked");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
