@@ -3,9 +3,14 @@
 // The add-account dialog is being reworked (server autodiscovery, an email-first step): the
 // form filling lives in `fillAccountForm` alone, to be updated with it.
 import { test, expect, shoot } from '../support/fixtures.js';
-import { dialog, sidebar } from '../support/ui.js';
+import { dialog, sidebar, skipIntro } from '../support/ui.js';
 
 test.use({ view: 'welcome' });
+
+// The intro opens first (tests/intro.spec.js); these flows start from the welcome page.
+test.beforeEach(async ({ app }) => {
+  await skipIntro(app.main);
+});
 
 /**
  * Fills the add-account dialog: the address first, then the settings by hand (the demo has

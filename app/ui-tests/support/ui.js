@@ -42,6 +42,19 @@ export const toast = (page, text) => page.getByRole('status').filter({ hasText: 
 /** The open modal dialog. */
 export const dialog = (page) => page.locator('dialog[open]');
 
+/** The intro, open by itself at the first start (no account yet) or from Help → Intro tour. */
+export const intro = (page) => page.locator('dialog.intro-dialog[open]');
+
+/** Skips the intro that opens at the first start. */
+export async function skipIntro(page) {
+  await expect(intro(page)).toBeVisible({ timeout: 30_000 });
+  await intro(page).getByRole('button', { name: 'Skip' }).click();
+  await expect(intro(page)).toBeHidden();
+}
+
+/** The sidebar footer. */
+export const footer = (page) => sidebar(page).locator('footer');
+
 /** Checks that the open dialog keeps Tab focus inside and closes with Escape. */
 export async function expectFocusTrapAndEscape(page) {
   const open = dialog(page);

@@ -5,7 +5,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect } from '../support/fixtures.js';
 import { outputDir } from '../support/paths.js';
-import { dialog, mailbox, openMessage, reader, waitForInbox } from '../support/ui.js';
+import { dialog, mailbox, openMessage, reader, skipIntro, waitForInbox } from '../support/ui.js';
 
 const DIR = join(outputDir, 'docs-screenshots');
 
@@ -166,6 +166,7 @@ test.describe('own key', () => {
 
   test('key setup', async ({ app }) => {
     const page = app.main;
+    await skipIntro(page);
     await expect(page.getByRole('heading', { name: 'Welcome to Hermod' })).toBeVisible();
     await page.getByRole('button', { name: /Add (an )?account/ }).first().click();
     const form = dialog(page);

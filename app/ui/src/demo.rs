@@ -55,7 +55,7 @@ async fn open_settings_or_search(ui: Ui, view: &str) {
         ui.query.set("is:unread after:2020-01-01".to_owned());
     } else if let Some(settings) = crate::settings::Settings::current() {
         settings.rules_first.set(view == "rules");
-        settings.open.set(true);
+        ui.show(crate::state::Screen::Settings);
     }
 }
 
@@ -238,7 +238,7 @@ async fn open_calendar(ui: Ui, week: bool) {
         TimeoutFuture::new(POLL_MILLISECONDS).await;
         ui.load_calendars().await;
     }
-    ui.calendar_open().set(true);
+    ui.show(crate::state::Screen::Calendar);
     if week {
         TimeoutFuture::new(300).await;
         press("w");

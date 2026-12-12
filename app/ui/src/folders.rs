@@ -240,9 +240,7 @@ fn MenuItems() -> impl IntoView {
             return;
         };
         keep_in_window(&menu);
-        if let Some(first) = entries(&menu).into_iter().next() {
-            let _ = first.focus();
-        }
+        focus_first(&menu);
     });
     let open = move |dialog: FolderDialog| {
         actions.close_menu(false);
@@ -305,7 +303,7 @@ fn MenuItems() -> impl IntoView {
             aria-label="Folder actions"
             style=style
             node_ref=node
-            on:keydown=move |event| menu_key(actions, &event)
+            on:keydown=move |event| if menu_key(&event) { actions.close_menu(true) }
             // The context menu key pressed in the menu: no second (native) menu over it.
             on:contextmenu=move |event| event.prevent_default()
         >
@@ -321,7 +319,7 @@ fn MenuItems() -> impl IntoView {
 }
 
 /// Moves a menu opened near the window's right or bottom edge back inside the window.
-fn keep_in_window(menu: &HtmlElement) {
+pub(crate) fn keep_in_window(menu: &HtmlElement) {
     const MARGIN: f64 = 8.0;
     let Some(window) = web_sys::window() else {
         return;
@@ -358,17 +356,17 @@ fn step(current: Option<usize>, count: usize, forward: bool) -> usize {
     }
 }
 
-/// Keys in the open menu: arrows, Home and End move between the entries, Escape closes the
-/// menu and gives the item the focus back; Enter presses the focused entry (a button). No key
-/// reaches the shortcuts behind the menu.
-fn menu_key(actions: FolderActions, event: &KeyboardEvent) {
+/// Keys in an open menu: arrows, Home and End move between the entries; Enter presses the
+/// focused entry (a button). No key reaches the shortcuts behind the menu. True for Escape and
+/// Tab: the caller closes the menu and gives the focus back to where it was opened from.
+pub(crate) fn menu_key(event: &KeyboardEvent) -> bool {
     event.stop_propagation();
     let Some(menu) = current_element(event.current_target()) else {
-        return;
+        return false;
     };
     let entries = entries(&menu);
     if entries.is_empty() {
-        return;
+        return false;
     }
     let focused = event.target().map(JsValue::from);
     let current = entries
@@ -381,13 +379,20 @@ fn menu_key(actions: FolderActions, event: &KeyboardEvent) {
         "End" => entries.len() - 1,
         "Escape" | "Tab" => {
             event.prevent_default();
-            actions.close_menu(true);
-            return;
+            return true;
         }
-        _ => return,
+        _ => return false,
     };
     event.prevent_default();
     let _ = entries[target].focus();
+    false
+}
+
+/// Focuses the first enabled entry of `menu`.
+pub(crate) fn focus_first(menu: &HtmlElement) {
+    if let Some(first) = entries(menu).into_iter().next() {
+        let _ = first.focus();
+    }
 }
 
 #[component]

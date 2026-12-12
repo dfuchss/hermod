@@ -10,7 +10,7 @@ use crate::error::Error;
 use hermod_core::AccountId;
 use hermod_mime::{Draft, Mailbox};
 use hermod_protocol::{
-    AccountSecurity, AutocryptChoice, Density, GeneralSettings, Identity, PinnedKey,
+    AccountSecurity, AutocryptChoice, Density, GeneralSettings, Identity, IntroState, PinnedKey,
     ProtectionScheme, RevocationChoice, SchemeDefaults, Signature, SignaturePosition,
 };
 use hermod_store::HtmlScope;
@@ -31,6 +31,9 @@ pub struct Reading {
 pub struct Appearance {
     #[serde(default)]
     pub density: Density,
+    /// The intro was finished or skipped; it opens by itself only before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub intro_done: bool,
 }
 
 /// The `[compose]` table.
@@ -144,6 +147,11 @@ impl<C: Connector> Engine<C> {
             density: preferences.appearance.density,
             signature_position: preferences.compose.signature_position,
             provider_database: preferences.discovery.provider_database,
+            intro: if preferences.appearance.intro_done {
+                IntroState::Done
+            } else {
+                IntroState::Due
+            },
         })
     }
 
@@ -162,6 +170,7 @@ impl<C: Connector> Engine<C> {
             preferences.notifications.enabled = general.notifications;
             preferences.reading.mark_read_seconds = general.mark_read_seconds;
             preferences.appearance.density = general.density;
+            preferences.appearance.intro_done = general.intro == IntroState::Done;
             preferences.compose.signature_position = general.signature_position;
             preferences.discovery.provider_database = general.provider_database;
             user.undo_window = Duration::from_secs(general.undo_seconds);

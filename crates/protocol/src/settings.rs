@@ -22,6 +22,15 @@ pub enum SignaturePosition {
     AboveQuote,
 }
 
+/// The first-start intro: due until it was finished or skipped once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IntroState {
+    #[default]
+    Due,
+    Done,
+}
+
 /// The preferences of the General section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GeneralSettings {
@@ -39,6 +48,9 @@ pub struct GeneralSettings {
     /// provider database at Mozilla.
     #[serde(default = "provider_database_by_default")]
     pub provider_database: bool,
+    /// Whether the intro still opens by itself at a start without accounts.
+    #[serde(default)]
+    pub intro: IntroState,
 }
 
 fn provider_database_by_default() -> bool {
@@ -55,6 +67,7 @@ impl Default for GeneralSettings {
             density: Density::default(),
             signature_position: SignaturePosition::default(),
             provider_database: provider_database_by_default(),
+            intro: IntroState::Due,
         }
     }
 }

@@ -44,6 +44,10 @@ web-sys = { version = "0.3", features = [
     "ShadowRootInit",
     "ShadowRootMode",
     "Storage",
+    "CssStyleDeclaration",
+    "DomTokenList",
+    "MouseEvent",
+    "FocusEvent",
 ] }
 
 [lints]

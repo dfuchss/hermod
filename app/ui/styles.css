@@ -261,7 +261,7 @@ button.small { height: var(--control-h-sm); padding: 0 var(--space-2); font-size
 button.small svg { width: var(--icon-sm); height: var(--icon-sm); }
 
 /* Square icon buttons with a tooltip (aria-label is the accessible name, data-tooltip the
-   visible hint). */
+   visible hint, shown by tooltip.rs). */
 .icon-button {
   width: var(--control-h); padding: 0; background: transparent; border-color: transparent;
   box-shadow: none; color: var(--text-secondary); position: relative;
@@ -274,20 +274,21 @@ button.small svg { width: var(--icon-sm); height: var(--icon-sm); }
 .icon-button.danger:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); }
 .icon-button.password-needed { color: var(--danger); }
 
-[data-tooltip]::after {
-  content: attr(data-tooltip); position: absolute; z-index: 20; top: calc(100% + 6px); left: 50%;
-  transform: translate(-50%, -2px); padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm);
+/* The hint of the control under the pointer or with the keyboard focus (data-tooltip). One
+   element, placed by tooltip.rs next to the control and inside the window; long hints wrap. */
+.tooltip {
+  position: fixed; left: 0; top: 0; z-index: 60; max-width: min(320px, calc(100vw - 16px));
+  padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm);
   background: var(--navy); color: #f7f3ec; font: var(--weight-medium) var(--text-xs)/1.4 var(--font-ui);
-  white-space: nowrap; pointer-events: none; opacity: 0;
+  white-space: pre-line; overflow-wrap: anywhere; pointer-events: none; opacity: 0; transform: translateY(-2px);
+  box-shadow: var(--shadow-sm);
   transition: opacity var(--duration-fast) var(--ease), transform var(--duration-fast) var(--ease);
 }
-[data-tooltip]:hover::after, [data-tooltip]:focus-visible::after {
-  opacity: 1; transform: translate(-50%, 0); transition-delay: 350ms;
-}
-[data-tooltip].tooltip-above::after { top: auto; bottom: calc(100% + 6px); }
+.tooltip.visible { opacity: 1; transform: none; transition-delay: 350ms; }
 @media (prefers-color-scheme: dark) {
-  [data-tooltip]::after { background: #e8edf4; color: #16223a; }
+  .tooltip { background: #e8edf4; color: #16223a; }
 }
+@media (prefers-reduced-motion: reduce) { .tooltip { transform: none; } }
 
 /* Inputs */
 input, select, textarea {
@@ -416,22 +417,38 @@ select:disabled { opacity: .55; cursor: default; }
 .entry .label { flex: 1; }
 .entry .total { font-size: var(--text-xs); color: var(--text-tertiary); }
 
+/* Footer: the sync state with Sync now, then the screen switches at the left and Help and
+   Settings at the right. */
 .sidebar-footer {
-  flex-shrink: 0; border-top: 1px solid var(--line); padding: var(--space-2) var(--space-3);
-  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-0-5);
+  flex-shrink: 0; border-top: 1px solid var(--line); padding: var(--space-2) var(--space-3) var(--space-3);
+  display: flex; flex-direction: column; gap: var(--space-1-5);
 }
-/* The status gets a line of its own above the icon row, so its text fits. */
+.footer-row { display: flex; align-items: center; gap: var(--space-0-5); min-width: 0; }
+.footer-row .help-button { margin-left: auto; }
+.sidebar-footer .icon-button { width: var(--control-h-sm); height: var(--control-h-sm); border-radius: var(--radius-md); }
+.sidebar-footer .icon-button svg { width: var(--icon-md); height: var(--icon-md); }
+.sidebar-footer .icon-button.active { color: var(--accent-text); background: var(--accent-soft); }
 .sync-indicator {
-  display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 0 100%; order: -1;
-  padding: var(--space-1) var(--space-2);
-  font-size: var(--text-sm); color: var(--text-tertiary);
+  display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1;
+  padding: 0 var(--space-1); font-size: var(--text-sm); color: var(--text-tertiary);
 }
-.sync-indicator svg { flex-shrink: 0; }
-.sidebar-footer .icon-button { order: 0; }
-.sync-indicator svg { width: var(--icon-sm); height: var(--icon-sm); }
+.sync-indicator svg { flex-shrink: 0; width: var(--icon-sm); height: var(--icon-sm); }
 .sync-indicator.ok svg { color: var(--success); }
 .sync-indicator.failed { color: var(--danger); }
 .sync-indicator.syncing svg { color: var(--accent-text); }
+/* Mail, Calendar, Contacts: a segmented switch; the current screen is raised. */
+.screen-switch {
+  display: flex; flex: 1; max-width: 132px; min-width: 0; padding: 2px; gap: 2px;
+  background: var(--surface-sunken); border: 1px solid var(--line); border-radius: var(--radius-md);
+}
+.screen-switch button {
+  flex: 1; min-width: 0; height: calc(var(--control-h-sm) - 6px); padding: 0; border: none; box-shadow: none;
+  background: transparent; color: var(--text-tertiary); border-radius: var(--radius-sm);
+}
+.screen-switch button svg { width: var(--icon-md); height: var(--icon-md); }
+.screen-switch button:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+.screen-switch button.active { background: var(--surface-raised); color: var(--accent-text); box-shadow: var(--shadow-sm); }
+.screen-switch button.active:hover:not(:disabled) { background: var(--surface-raised); }
 
 /* ---------------------------------------------------------------- Message list */
 .list-pane {
@@ -906,8 +923,6 @@ input[type="checkbox"].switch:disabled { opacity: .55; cursor: default; }
 .mailboxes .entry.unsynced:not(.active) > svg { opacity: .6; }
 .entry .unsynced-mark { display: inline-flex; color: var(--text-tertiary); }
 .entry .unsynced-mark svg { width: var(--icon-xs); height: var(--icon-xs); }
-.sidebar-footer .icon-button.active { color: var(--accent-text); background: var(--accent-soft); }
-
 /* Folder context menu */
 .menu-backdrop { position: fixed; inset: 0; z-index: 40; }
 /* Menus: icon, label and (right-aligned) shortcut on one grid; common entries first,
@@ -929,6 +944,59 @@ input[type="checkbox"].switch:disabled { opacity: .55; cursor: default; }
 .context-menu button:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
 .context-menu button:disabled { opacity: .45; }
 .context-menu .danger-text svg { color: var(--danger); }
+.context-menu .menu-shortcut svg { width: var(--icon-xs); height: var(--icon-xs); }
+.help-menu { min-width: 220px; }
+
+/* About Hermod */
+.dialog.about-dialog { width: min(var(--dialog-sm), calc(100vw - var(--dialog-margin))); }
+.about { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-1); }
+.about img { width: 72px; height: 72px; margin-bottom: var(--space-2); filter: drop-shadow(0 8px 16px rgba(22, 34, 58, .16)); }
+.about h3 { font-size: var(--text-xl); font-weight: var(--weight-bold); letter-spacing: -.01em; }
+.about-version { font-size: var(--text-sm); color: var(--text-tertiary); }
+.about-text { margin-top: var(--space-3); max-width: 36ch; font-size: var(--text-md); color: var(--text-secondary); line-height: var(--leading-normal); }
+.about-license { font-size: var(--text-sm); color: var(--text-tertiary); }
+.about-license strong { color: var(--text-secondary); font-weight: var(--weight-semibold); }
+.about .dialog-actions { align-self: stretch; justify-content: center; }
+.about .dialog-actions button { display: inline-flex; align-items: center; gap: 6px; }
+.about .dialog-actions svg { width: var(--icon-sm); height: var(--icon-sm); }
+
+/* The intro (first start, Help → Intro tour): progress dots, a step, Skip/Back/Next. */
+.dialog.intro-dialog { width: min(var(--dialog-md), calc(100vw - var(--dialog-margin))); }
+.intro { display: flex; flex-direction: column; gap: var(--space-4); min-height: 420px; }
+.intro-progress { display: flex; gap: var(--space-1-5); }
+.intro-dot { width: 20px; height: 4px; border-radius: var(--radius-pill); background: var(--line); transition: background var(--duration-normal) var(--ease), width var(--duration-normal) var(--ease); }
+.intro-dot.done { background: var(--steel-light); }
+.intro-dot.current { width: 32px; background: var(--accent); }
+.intro-header { display: flex; flex-direction: column; gap: var(--space-2); }
+.intro-icon {
+  width: var(--control-h-xl); height: var(--control-h-xl); border-radius: var(--radius-lg); display: grid; place-items: center;
+  background: var(--accent-soft); color: var(--accent-text); margin-bottom: var(--space-1);
+}
+.intro-icon svg { width: 20px; height: 20px; }
+.intro-header h3 { font-size: var(--text-xl); font-weight: var(--weight-semibold); letter-spacing: -.01em; }
+.intro-header .dialog-text { margin-bottom: 0; }
+.intro-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3); padding: var(--space-4);
+  border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-sunken);
+}
+.intro-card button { display: inline-flex; align-items: center; gap: 6px; }
+.intro-card button svg { width: var(--icon-sm); height: var(--icon-sm); }
+.intro-added { display: flex; align-items: center; gap: 6px; font-size: var(--text-md); color: var(--text); }
+.intro-added svg { width: var(--icon-md); height: var(--icon-md); color: var(--success); flex-shrink: 0; }
+.intro-shortcuts { display: grid; grid-template-columns: auto 1fr; gap: var(--space-2) var(--space-4); margin: 0; font-size: var(--text-md); align-items: center; }
+.intro-shortcuts dt { display: flex; gap: 4px; justify-content: flex-end; }
+.intro-shortcuts dd { margin: 0; color: var(--text-secondary); }
+.intro .intro-actions { margin-top: auto; }
+.intro-actions .intro-skip { margin-right: auto; }
+.intro-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.intro-actions button svg { width: var(--icon-sm); height: var(--icon-sm); }
+
+/* Using Hermod for mailto: links (Settings → General, the intro). */
+.mail-app-steps { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-md); color: var(--text-secondary); line-height: var(--leading-normal); }
+.mail-app-steps li::marker { color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.mail-app-row .setting-label { display: flex; align-items: center; gap: var(--space-2); }
+.mail-app-row .setting-label svg { width: var(--icon-md); height: var(--icon-md); color: var(--text-tertiary); }
+.mail-app-row .mail-app-steps { margin-top: var(--space-2); font-size: var(--text-sm); }
 .entry.drop-over { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 
 /* Move dialog */
@@ -1386,8 +1454,6 @@ button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
 /* ---------------------------------------------------------------- Calendar */
 /* Calendar colours come from the server (checked #rrggbb) as --calendar-color; text stays in
    the theme's colours, the calendar colour only marks bars, dots and tinted backgrounds. */
-.calendar-entry { margin-bottom: var(--space-0-5); }
-.calendar-entry + .account { margin-top: var(--space-4); }
 .calendar-dot {
   width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0;
   background: var(--calendar-color, var(--steel));

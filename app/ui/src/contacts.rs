@@ -10,7 +10,7 @@ use crate::dialog::Modal;
 use crate::format;
 use crate::icon::Icon;
 use crate::keys;
-use crate::state::{NoticeKind, Ui};
+use crate::state::{NoticeKind, Screen, Ui};
 use hermod_protocol::{ContactCard, ContactDetails, ContactListEntry, LabeledValue};
 use leptos::prelude::*;
 
@@ -87,7 +87,7 @@ impl ContactsView {
             return false;
         }
         match action(key, on_button) {
-            Some(Action::Back) => ui.contacts_open().set(false),
+            Some(Action::Back) => ui.show(Screen::Mail),
             Some(Action::Step(forward)) => self.step(forward),
             Some(Action::Edit) => return keys::click_shortcut("edit-contact"),
             Some(Action::Delete) => return keys::click_shortcut("delete-contact"),
@@ -624,10 +624,8 @@ pub(crate) fn AddSenderButton(name: String, address: Option<String>) -> impl Int
     };
     let add = move |_| {
         let card = sender_card(&name, address.as_deref());
-        ui.message.set(None);
-        ui.calendar_open().set(false);
         ui.contact_prefill().set(Some(card));
-        ui.contacts_open().set(true);
+        ui.show(Screen::Contacts);
     };
     view! {
         <Show when=move || writable() && known.get() == Some(false)>

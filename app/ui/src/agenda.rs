@@ -14,7 +14,7 @@ use crate::event_editor::{EventEditor, EventEditorDialog, Target};
 use crate::format;
 use crate::icon::Icon;
 use crate::keys;
-use crate::state::Ui;
+use crate::state::{Screen, Ui};
 use hermod_protocol::{AgendaItem, EventStatus, OccurrenceRef};
 use leptos::prelude::*;
 
@@ -65,7 +65,7 @@ impl View {
     /// The agenda's keys; true if the key was one.
     fn handle_key(self, ui: Ui, key: &str) -> bool {
         match key {
-            "Escape" => ui.calendar_open().set(false),
+            "Escape" => ui.show(Screen::Mail),
             "j" | "ArrowRight" => self.step(true),
             "k" | "ArrowLeft" => self.step(false),
             "t" => self.anchor.set(today()),

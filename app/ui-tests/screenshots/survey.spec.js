@@ -6,7 +6,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect } from '../support/fixtures.js';
 import { outputDir } from '../support/paths.js';
-import { dialog, mailbox, openMessage, reader, row, waitForInbox } from '../support/ui.js';
+import { dialog, intro, mailbox, openMessage, reader, row, skipIntro, waitForInbox } from '../support/ui.js';
 
 const DIR = join(outputDir, 'survey');
 const MAIN_SIZES = [{ width: 1280, height: 800 }, { width: 900, height: 640 }];
@@ -269,6 +269,9 @@ test.describe('survey: first start', () => {
 
   test('welcome and the manual form', async ({ app }) => {
     const page = app.main;
+    await expect(intro(page)).toBeVisible({ timeout: 30_000 });
+    await survey(page, 'intro');
+    await skipIntro(page);
     await expect(page.getByRole('heading', { name: 'Welcome to Hermod' })).toBeVisible();
     await survey(page, 'welcome');
     await page.getByRole('button', { name: /Add (an )?account/ }).first().click();

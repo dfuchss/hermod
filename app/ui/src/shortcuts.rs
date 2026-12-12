@@ -5,7 +5,7 @@
 use crate::dialog::Modal;
 use crate::icon::Icon;
 use crate::keys;
-use crate::state::{Dialog, Ui};
+use crate::state::{Dialog, Screen, Ui};
 use leptos::prelude::*;
 
 /// What a key press does.
@@ -228,10 +228,8 @@ pub(crate) fn handle(ui: Ui) {
         }
         let held = event.meta_key() || event.ctrl_key();
         if is_settings_key(&event.key(), held, event.alt_key()) {
-            if !keys::dialog_open()
-                && let Some(settings) = crate::settings::Settings::current()
-            {
-                settings.open.set(true);
+            if !keys::dialog_open() {
+                ui.show(Screen::Settings);
                 event.prevent_default();
             }
             return;
@@ -247,6 +245,10 @@ pub(crate) fn handle(ui: Ui) {
             return;
         }
         let handled = match command(&shortcut_key(&event.key(), event.shift_key())) {
+            _ if event.key() == "Escape" && ui.screen().get_untracked() == Screen::Settings => {
+                ui.close_settings();
+                true
+            }
             Some(Command::Press(name)) => keys::click_shortcut(name),
             Some(Command::Focus(selector)) => keys::focus(selector),
             Some(Command::Help) => {

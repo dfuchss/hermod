@@ -1,10 +1,11 @@
 //! The sidebar: the logo, the compose button, each account with its (collapsible) mailbox tree,
-//! and a footer with the sync state and the buttons to add an account or sync.
+//! and a footer with the sync state, Sync now, the switches between mail, calendar and
+//! contacts, Help and Settings.
 
 use crate::api;
 use crate::folders::{self, FolderActions, FolderMenu};
 use crate::icon::Icon;
-use crate::state::{Connection, NoticeKind, Ui};
+use crate::state::{Connection, Screen, Ui};
 use crate::status::{self, AccountStatus};
 use crate::tree::{TreeEntry, mailbox_tree};
 use hermod_protocol::{AccountSummary, ConnectionState, DavAccountSummary, MailboxSummary};
@@ -37,12 +38,6 @@ pub(crate) fn mailbox_icon(mailbox: &MailboxSummary) -> IconData {
     }
 }
 
-/// Where to make Hermod the program for `mailto:` links: no program can set that for the user.
-const DEFAULT_MAIL_APP_HINT: &str = "To open mailto: links in Hermod, choose it as your mail app. \
-    macOS: Apple Mail → Settings → Default email reader. \
-    Windows: Settings → Apps → Default apps → Hermod. \
-    Linux: xdg-mime default <Hermod's .desktop file> x-scheme-handler/mailto.";
-
 #[component]
 pub(crate) fn Sidebar() -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -64,8 +59,6 @@ pub(crate) fn Sidebar() -> impl IntoView {
             </button>
             <InsecureNotice />
             <div class="mailbox-nav">
-                <CalendarEntry />
-                <ContactsEntry />
                 <For
                     each=move || ui.accounts.get()
                     key=|account| account.id.clone()
@@ -118,58 +111,6 @@ fn InsecureNotice() -> impl IntoView {
                 </div>
             }
         })
-    }
-}
-
-/// Opens the agenda; there once a DAV account has synced calendars.
-#[component]
-fn CalendarEntry() -> impl IntoView {
-    let ui = expect_context::<Ui>();
-    let active = move || ui.calendar_open().get();
-    view! {
-        <Show when=move || ui.calendars().with(|calendars| !calendars.is_empty())>
-            <button
-                class="entry calendar-entry"
-                class:active=active
-                aria-current=move || active().then_some("page")
-                data-shortcut="a"
-                title="Calendar (A)"
-                on:click=move |_| {
-                    ui.message.set(None);
-                    ui.contacts_open().set(false);
-                    ui.calendar_open().set(true);
-                }
-            >
-                <Icon icon=icondata::LuCalendarDays />
-                <span class="label ellipsis">"Calendar"</span>
-            </button>
-        </Show>
-    }
-}
-
-/// Opens the contacts; there once a DAV account has synced address books.
-#[component]
-fn ContactsEntry() -> impl IntoView {
-    let ui = expect_context::<Ui>();
-    let active = move || ui.contacts_open().get();
-    view! {
-        <Show when=move || ui.address_books().with(|books| !books.is_empty())>
-            <button
-                class="entry calendar-entry"
-                class:active=active
-                aria-current=move || active().then_some("page")
-                data-shortcut="p"
-                title="Contacts (P)"
-                on:click=move |_| {
-                    ui.message.set(None);
-                    ui.calendar_open().set(false);
-                    ui.contacts_open().set(true);
-                }
-            >
-                <Icon icon=icondata::LuContact />
-                <span class="label ellipsis">"Contacts"</span>
-            </button>
-        </Show>
     }
 }
 
@@ -456,16 +397,110 @@ fn Entry(entry: TreeEntry) -> impl IntoView {
     }
 }
 
-/// One line on the sync state of all accounts; the details per account are its tooltip.
+/// The footer: the sync state with Sync now (and a password that waits), then the switches
+/// between mail, calendar and contacts, Help and Settings.
 #[component]
 fn SidebarFooter() -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let settings = expect_context::<crate::settings::Settings>();
     let sync_now = move |_| {
         leptos::task::spawn_local(async move {
             ui.report(api::sync_now().await);
         });
     };
+    view! {
+        <footer class="sidebar-footer">
+            <div class="footer-row">
+                <SyncStatus />
+                <PasswordWaiting />
+                <button
+                    class="icon-button tooltip-above"
+                    aria-label="Sync now"
+                    data-tooltip="Sync now"
+                    on:click=sync_now
+                    disabled=move || ui.accounts.with(Vec::is_empty)
+                >
+                    <Icon icon=icondata::LuRefreshCw />
+                </button>
+            </div>
+            <div class="footer-row">
+                <ScreenSwitch />
+                <crate::help::HelpButton />
+                <button
+                    class="icon-button tooltip-above"
+                    class:active=move || ui.screen().get() == Screen::Settings
+                    aria-label="Settings"
+                    aria-pressed=move || (ui.screen().get() == Screen::Settings).to_string()
+                    data-tooltip=format!("Settings  {}", crate::keys::label("Mod+,"))
+                    on:click=move |_| ui.toggle_settings()
+                >
+                    <Icon icon=icondata::LuSettings />
+                </button>
+            </div>
+        </footer>
+    }
+}
+
+/// The key of an account whose password request the user put off ("Later").
+#[component]
+fn PasswordWaiting() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    move || {
+        let waiting = ui.password_postponed().get();
+        (!waiting.is_empty()).then(|| {
+            let label = format!("Enter the password of {}", waiting.join(", "));
+            view! {
+                <button
+                    class="icon-button tooltip-above password-needed"
+                    aria-label=label.clone()
+                    data-tooltip=label
+                    on:click=move |_| ui.resume_password_requests()
+                >
+                    <Icon icon=icondata::LuKeyRound />
+                </button>
+            }
+        })
+    }
+}
+
+/// Switches between mail, calendar and contacts: calendar and contacts once a DAV account
+/// synced calendars or address books, so the switches are there only then.
+#[component]
+fn ScreenSwitch() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let calendar = move || ui.calendars().with(|calendars| !calendars.is_empty());
+    let contacts = move || ui.address_books().with(|books| !books.is_empty());
+    let switch =
+        move |screen: Screen, icon: IconData, label: &'static str, key: Option<&'static str>| {
+            let active = move || ui.screen().get() == screen;
+            let tooltip = key.map_or_else(|| label.to_owned(), |key| format!("{label}  {key}"));
+            view! {
+                <button
+                    class:active=active
+                    aria-current=move || active().then_some("page")
+                    aria-label=label
+                    data-tooltip=tooltip
+                    data-shortcut=key.map(str::to_ascii_lowercase)
+                    on:click=move |_| ui.show(screen)
+                >
+                    <Icon icon />
+                </button>
+            }
+        };
+    view! {
+        <Show when=move || calendar() || contacts()>
+            <div class="screen-switch" role="group" aria-label="Mail, calendar and contacts">
+                {switch(Screen::Mail, icondata::LuMail, "Mail", None)}
+                <Show when=calendar>{switch(Screen::Calendar, icondata::LuCalendarDays, "Calendar", Some("A"))}</Show>
+                <Show when=contacts>{switch(Screen::Contacts, icondata::LuContact, "Contacts", Some("P"))}</Show>
+            </div>
+        </Show>
+    }
+}
+
+/// One line on the sync state of all accounts; the details per account are its tooltip.
+#[component]
+fn SyncStatus() -> impl IntoView {
+    let ui = expect_context::<Ui>();
     let info = LocalResource::new(api::app_info);
     let summary = move || {
         ui.sync().with(|sync| {
@@ -506,78 +541,20 @@ fn SidebarFooter() -> impl IntoView {
             .and_then(Result::ok)
             .map_or_default(|info| format!("{} {}", info.name, info.version))
     };
-    view! {
-        <footer class="sidebar-footer">
-            {move || {
-                let waiting = ui.password_postponed().get();
-                (!waiting.is_empty()).then(|| {
-                    let label = format!("Enter the password of {}", waiting.join(", "));
-                    view! {
-                        <button
-                            class="icon-button tooltip-above password-needed"
-                            aria-label=label.clone()
-                            data-tooltip=label
-                            on:click=move |_| ui.resume_password_requests()
-                        >
-                            <Icon icon=icondata::LuKeyRound />
-                        </button>
-                    }
-                })
-            }}
-            {move || {
-                let (class, icon, text, details) = summary();
-                let text = if text.is_empty() { version() } else { text };
-                let tooltip = if details.is_empty() { version() } else { format!("{details}\n{}", version()) };
-                view! {
-                    <div class=class role="status" title=tooltip>
-                        <Icon icon />
-                        <span class="ellipsis">{text}</span>
-                    </div>
-                }
-            }}
-            <button
-                class="icon-button tooltip-above"
-                aria-label="Sync now"
-                data-tooltip="Sync now"
-                on:click=sync_now
-                disabled=move || ui.accounts.with(Vec::is_empty)
-            >
-                <Icon icon=icondata::LuRefreshCw />
-            </button>
-            <button
-                class="icon-button tooltip-above"
-                aria-label="Default mail app"
-                data-tooltip="Use Hermod for mailto: links"
-                on:click=move |_| ui.notify(NoticeKind::Info, DEFAULT_MAIL_APP_HINT)
-            >
-                <Icon icon=icondata::LuMailCheck />
-            </button>
-            <button
-                class="icon-button tooltip-above"
-                aria-label="Keyboard shortcuts"
-                data-tooltip="Keyboard shortcuts  ?"
-                on:click=move |_| ui.dialog().set(Some(crate::state::Dialog::Shortcuts))
-            >
-                <Icon icon=icondata::LuKeyboard />
-            </button>
-            <button
-                class="icon-button tooltip-above"
-                aria-label="Add account"
-                data-tooltip="Add account"
-                on:click=move |_| ui.adding_account().set(true)
-            >
-                <Icon icon=icondata::LuUserPlus />
-            </button>
-            <button
-                class="icon-button tooltip-above"
-                class:active=move || settings.open.get()
-                aria-label="Settings"
-                data-tooltip=format!("Settings  {}", crate::keys::label("Mod+,"))
-                on:click=move |_| settings.open.update(|open| *open = !*open)
-            >
-                <Icon icon=icondata::LuSettings />
-            </button>
-        </footer>
+    move || {
+        let (class, icon, text, details) = summary();
+        let text = if text.is_empty() { version() } else { text };
+        let tooltip = if details.is_empty() {
+            version()
+        } else {
+            format!("{details}\n{}", version())
+        };
+        view! {
+            <div class=class role="status" title=tooltip>
+                <Icon icon />
+                <span class="ellipsis">{text}</span>
+            </div>
+        }
     }
 }
 

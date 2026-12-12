@@ -30,12 +30,15 @@ mod event_editor;
 mod event_fields;
 mod folders;
 mod format;
+mod help;
 mod icon;
 mod identity_picker;
+mod intro;
 mod invitation;
 mod key_setup;
 mod keys;
 mod links;
+mod mail_app;
 mod message_list;
 mod outbox;
 mod password_dialog;
@@ -61,6 +64,7 @@ mod status;
 mod storage;
 mod tauri;
 mod toasts;
+mod tooltip;
 mod transfer;
 mod tree;
 mod triage;
@@ -70,7 +74,7 @@ use crate::icon::Icon;
 use crate::password_dialog::PasswordDialog;
 use crate::reader::Reader;
 use crate::sidebar::Sidebar;
-use crate::state::{NoticeKind, Ui};
+use crate::state::{NoticeKind, Screen, Ui};
 use hermod_protocol::{DiscoveryProgress, EngineEvent, event};
 use leptos::prelude::*;
 
@@ -215,33 +219,18 @@ fn Welcome() -> impl IntoView {
     }
 }
 
-/// What the panes beside the sidebar show.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Pane {
-    Mail,
-    Calendar,
-    Contacts,
-}
-
-/// The mail panes, the calendar or the contacts. One view picks among the three: switching
-/// sets two flags (calendar off, contacts on), and a view per flag could show the mail panes
-/// in between, mounting a message list only to drop it again.
+/// The mail panes, the agenda, the contacts or the settings, by [`Ui::screen`]. One view
+/// picks among them, so switching never mounts the mail panes on the way (a message list
+/// mounted only to be dropped again).
 #[component]
 fn Workspace() -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let pane = Memo::new(move |_| {
-        if ui.contacts_open().get() {
-            Pane::Contacts
-        } else if ui.calendar_open().get() {
-            Pane::Calendar
-        } else {
-            Pane::Mail
-        }
-    });
-    move || match pane.get() {
-        Pane::Contacts => view! { <contacts::Contacts /> }.into_any(),
-        Pane::Calendar => view! { <agenda::Agenda /> }.into_any(),
-        Pane::Mail => view! {
+    let screen = Memo::new(move |_| ui.screen().get());
+    move || match screen.get() {
+        Screen::Settings => view! { <settings::SettingsView /> }.into_any(),
+        Screen::Contacts => view! { <contacts::Contacts /> }.into_any(),
+        Screen::Calendar => view! { <agenda::Agenda /> }.into_any(),
+        Screen::Mail => view! {
             <section class="list-pane" aria-label="Message list">
                 <header class="list-header">
                     <search::SearchBox />
@@ -265,8 +254,11 @@ fn App() -> impl IntoView {
     printing::Printing::provide();
     rules::Rules::provide();
     transfer::Transfers::provide();
+    help::Help::provide();
+    intro::Intro::provide();
     connect(ui);
     shortcuts::handle(ui);
+    tooltip::install();
     let welcome = move || ui.accounts_loaded.get() && ui.accounts.with(Vec::is_empty);
     view! {
         <div class=move || settings.density_class()>
@@ -276,9 +268,7 @@ fn App() -> impl IntoView {
                     view! {
                         <main class="panes">
                             <Sidebar />
-                            <Show when=move || !settings.open.get() fallback=|| view! { <settings::SettingsView /> }>
-                                <Workspace />
-                            </Show>
+                            <Workspace />
                         </main>
                     }
                 }
@@ -290,6 +280,8 @@ fn App() -> impl IntoView {
             <rule_editor::RuleEditorDialog />
             <actions::ConfirmDelete />
             <shortcuts::ShortcutsOverlay />
+            <help::AboutDialog />
+            <intro::IntroWizard />
             <AddAccountDialog />
             <PasswordDialog />
             <transfer::TransferDialog />

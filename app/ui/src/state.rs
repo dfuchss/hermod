@@ -252,22 +252,65 @@ impl Ui {
     }
 }
 
-/// The signals of the agenda and the contacts view.
+/// What the panes beside the sidebar show. One state for all four, so choosing one always
+/// leaves the others: a folder, Calendar or Contacts close the settings, which apply at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Screen {
+    Mail,
+    Calendar,
+    Contacts,
+    Settings,
+}
+
+/// The screen beside the sidebar and the signals of the agenda and the contacts view.
 #[derive(Clone, Copy)]
-struct DavViews {
-    calendar_open: RwSignal<bool>,
+struct Views {
+    screen: RwSignal<Screen>,
+    /// The last screen other than the settings, where closing the settings returns to.
+    workspace: RwSignal<Screen>,
     calendars: RwSignal<Vec<CalendarSummary>>,
     calendar_revision: RwSignal<u32>,
-    contacts_open: RwSignal<bool>,
     address_books: RwSignal<Vec<AddressBookSummary>>,
     contact_prefill: RwSignal<Option<ContactCard>>,
     dav_revision: RwSignal<u32>,
 }
 
 impl Ui {
-    /// The agenda is shown instead of the message list and the reader.
-    pub(crate) fn calendar_open(self) -> RwSignal<bool> {
-        self.dav.get_value().calendar_open
+    /// What the panes beside the sidebar show.
+    pub(crate) fn screen(self) -> ReadSignal<Screen> {
+        self.dav.get_value().screen.read_only()
+    }
+
+    /// Shows `screen` beside the sidebar. The agenda and the contacts take the reader's
+    /// place, so the open message closes.
+    pub(crate) fn show(self, screen: Screen) {
+        let views = self.dav.get_value();
+        if matches!(screen, Screen::Calendar | Screen::Contacts) {
+            self.message.set(None);
+        }
+        if screen != Screen::Settings {
+            views.workspace.set(screen);
+        }
+        if views.screen.get_untracked() != screen {
+            views.screen.set(screen);
+        }
+    }
+
+    /// Closes the settings: back to the mail, the agenda or the contacts, whichever was last.
+    pub(crate) fn close_settings(self) {
+        let views = self.dav.get_value();
+        if views.screen.get_untracked() == Screen::Settings {
+            views.screen.set(views.workspace.get_untracked());
+        }
+    }
+
+    /// Opens the settings, or closes them when they are open (the footer's Settings button).
+    pub(crate) fn toggle_settings(self) {
+        if self.screen().get_untracked() == Screen::Settings {
+            self.close_settings();
+        } else {
+            self.show(Screen::Settings);
+        }
     }
 
     /// The synced calendars of the DAV accounts.
@@ -278,11 +321,6 @@ impl Ui {
     /// Bumped when a sync or an answer changed a calendar, so the agenda loads again.
     pub(crate) fn calendar_revision(self) -> RwSignal<u32> {
         self.dav.get_value().calendar_revision
-    }
-
-    /// The contacts view is shown instead of the message list and the reader.
-    pub(crate) fn contacts_open(self) -> RwSignal<bool> {
-        self.dav.get_value().contacts_open
     }
 
     /// The synced address books of the DAV accounts.
@@ -334,7 +372,7 @@ pub(crate) struct Ui {
     /// Outgoing mail the SMTP server refused, waiting for the user.
     pub failed_mail: RwSignal<Vec<FailedMail>>,
     /// The agenda, the contacts view and what they show (behind one handle).
-    dav: StoredValue<DavViews>,
+    dav: StoredValue<Views>,
 }
 
 impl Ui {
@@ -366,11 +404,11 @@ impl Ui {
             compose: RwSignal::new(None),
             drafts_revision: RwSignal::new(0),
             failed_mail: RwSignal::new(Vec::new()),
-            dav: StoredValue::new(DavViews {
-                calendar_open: RwSignal::new(false),
+            dav: StoredValue::new(Views {
+                screen: RwSignal::new(Screen::Mail),
+                workspace: RwSignal::new(Screen::Mail),
                 calendars: RwSignal::new(Vec::new()),
                 calendar_revision: RwSignal::new(0),
-                contacts_open: RwSignal::new(false),
                 address_books: RwSignal::new(Vec::new()),
                 contact_prefill: RwSignal::new(None),
                 dav_revision: RwSignal::new(0),
@@ -438,10 +476,12 @@ impl Ui {
         }
     }
 
-    /// Opens `mailbox` because the user picked it: the first account's INBOX no longer takes
-    /// over when it finishes its first sync ([`takes_over_at_start`]).
+    /// Opens `mailbox` because the user picked it, in place of the agenda, the contacts or the
+    /// settings; the first account's INBOX no longer takes over when it finishes its first
+    /// sync ([`takes_over_at_start`]).
     pub(crate) fn choose_mailbox(self, mailbox: &MailboxSummary) {
         self.triage.get_value().mailbox_chosen.set(true);
+        self.show(Screen::Mail);
         self.open_mailbox(mailbox);
     }
 
@@ -452,9 +492,9 @@ impl Ui {
             && takes_over_at_start(order, open, account)
     }
 
+    /// Opens `mailbox` in the list; the screen stays (the INBOX that takes over at start leaves
+    /// an open agenda or the settings alone).
     pub(crate) fn open_mailbox(self, mailbox: &MailboxSummary) {
-        self.calendar_open().set(false);
-        self.contacts_open().set(false);
         self.query.set(String::new());
         self.message.set(None);
         self.selection().set(Selection::default());

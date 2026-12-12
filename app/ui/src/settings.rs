@@ -46,11 +46,12 @@ pub(crate) fn row_height() -> i32 {
     }
 }
 
-/// Whether the settings view is open, and the General preferences the rest of the UI
-/// follows (density, mark-read delay).
+/// The General preferences the rest of the UI follows (density, mark-read delay, the intro).
+/// Whether the settings are shown is [`Ui::screen`].
 #[derive(Clone, Copy)]
 pub(crate) struct Settings {
-    pub open: RwSignal<bool>,
+    /// The preferences were read from the backend (before that, `general` holds defaults).
+    pub loaded: RwSignal<bool>,
     /// The view opens on the Rules section (the demo's `rules` view).
     pub rules_first: RwSignal<bool>,
     pub general: RwSignal<GeneralSettings>,
@@ -60,7 +61,7 @@ impl Settings {
     /// Provides the settings and loads the preferences.
     pub(crate) fn provide() -> Self {
         let settings = Self {
-            open: RwSignal::new(false),
+            loaded: RwSignal::new(false),
             rules_first: RwSignal::new(false),
             general: RwSignal::new(GeneralSettings::default()),
         };
@@ -69,6 +70,7 @@ impl Settings {
         leptos::task::spawn_local(async move {
             if let Ok(general) = call::<GeneralSettings>("general_settings", ()).await {
                 settings.general.set(general);
+                settings.loaded.set(true);
             }
         });
         Effect::new(move |_| {
@@ -139,6 +141,7 @@ fn section_icon(section: Section) -> icondata::Icon {
 /// The settings view.
 #[component]
 pub(crate) fn SettingsView() -> impl IntoView {
+    let ui = expect_context::<Ui>();
     let settings = expect_context::<Settings>();
     let first = if settings.rules_first.get_untracked() {
         Section::Rules
@@ -165,7 +168,7 @@ pub(crate) fn SettingsView() -> impl IntoView {
                 {tabs}
             </nav>
             <div class="settings-content">
-                <button class="icon-button settings-close" aria-label="Close settings" title="Close (Esc)" on:click=move |_| settings.open.set(false)>
+                <button class="icon-button settings-close" aria-label="Close settings" title="Close (Esc)" on:click=move |_| ui.close_settings()>
                     <Icon icon=icondata::LuX />
                 </button>
                 {move || match section.get() {
@@ -187,7 +190,7 @@ pub(crate) fn SettingsView() -> impl IntoView {
 }
 
 /// Saves the General preferences and keeps them for the rest of the UI.
-fn save_general(ui: Ui, settings: Settings, change: impl FnOnce(&mut GeneralSettings)) {
+pub(crate) fn save_general(ui: Ui, settings: Settings, change: impl FnOnce(&mut GeneralSettings)) {
     let mut general = settings.general.get_untracked();
     change(&mut general);
     settings.general.set(general);
@@ -240,6 +243,7 @@ fn GeneralSection() -> impl IntoView {
                     on:change=move |event| { let on = event_target_checked(&event); save_general(ui, settings, |g| g.html_by_default = on); } />
             </SettingRow>
             <GeneralChoices />
+            <crate::mail_app::MailAppRow />
         </div>
     }
 }
@@ -1175,7 +1179,7 @@ mod tests {
     #[test]
     fn row_height_follows_the_density_signal_at_once() {
         let settings = Settings {
-            open: RwSignal::new(false),
+            loaded: RwSignal::new(false),
             rules_first: RwSignal::new(false),
             general: RwSignal::new(GeneralSettings::default()),
         };

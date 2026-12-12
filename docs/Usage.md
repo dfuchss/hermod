@@ -2,9 +2,17 @@
 
 The main window has three panes: accounts and folders on the left, the message list in the middle and the reader on the right. Calendar, Contacts and Settings open in the same window; every message you write gets a [compose window](#writing-mail) of its own.
 
+The sidebar footer shows whether your accounts are up to date, with **Sync now** next to it. Below are the switches between **Mail**, **Calendar** (`A`) and **Contacts** (`P`), shown once a [DAV account](Contacts-and-Calendar.md) has synced calendars or address books, then **Help** (`?` icon) and **Settings** (gear). Only one of mail, calendar, contacts and settings is shown at a time: choosing a folder, Calendar or Contacts, by click or by key, closes the settings, whose changes are already saved.
+
+## First start and help
+
+On the first start, with no account yet, a short intro opens: add your account, make Hermod the app for `mailto:` links, and the main keyboard shortcuts. **Skip** or **Done** closes it for good (it is remembered in the accounts file); **Help → Intro tour** shows it again.
+
+The **Help** menu in the sidebar footer has **Keyboard shortcuts** (also `?`), **Documentation** (opens these pages in your browser, after the usual confirmation of the address), **Intro tour** and **About Hermod** (version and license).
+
 ## Adding an account
 
-Without an account Hermod shows a welcome page; later, accounts are added from the sidebar footer or from Settings → Accounts.
+Without an account Hermod shows a welcome page and the intro; later, accounts are added in Settings → Accounts.
 
 1. Type your email address. Hermod looks for the server settings, in this order:
    1. the domain's own autoconfig file, over HTTPS only (`autoconfig.<domain>` and `<domain>/.well-known/autoconfig`),
@@ -158,14 +166,14 @@ The **Space on this computer** list shows what each account's mail takes. **Free
 
 ## Keyboard shortcuts
 
-Press `?` in the main window for the list.
+Press `?` in the main window, or choose Help → Keyboard shortcuts, for the list.
 
 | Keys | Action |
 |---|---|
 | `J` / `↓`, `K` / `↑` | Next, previous message |
 | `⇧J`, `⇧K` | Extend the selection |
 | `⌘A` (Ctrl+A) | Select all |
-| `Esc` | Clear the selection |
+| `Esc` | Clear the selection; close Calendar, Contacts or Settings |
 | `E` | Archive |
 | `!` | Junk, or not junk in Junk |
 | `⌫` | Delete |
@@ -191,7 +199,7 @@ The Dock icon (macOS) or the launcher (Linux desktops with a badge API) shows th
 
 ## Opening `mailto:` links
 
-Hermod handles `mailto:` links (RFC 6068: to, cc, bcc, subject, body, in-reply-to; attachments, `from` and other headers are ignored) by opening a prefilled compose window; a second launch hands its link to the running instance. No program may make itself the default mail app, so you choose it once:
+Hermod handles `mailto:` links (RFC 6068: to, cc, bcc, subject, body, in-reply-to; attachments, `from` and other headers are ignored) by opening a prefilled compose window; a second launch hands its link to the running instance. No program may make itself the default mail app, so you choose it once (Settings → General and the intro show the steps for your system):
 
 - macOS: Apple Mail → Settings → General → Default email reader → Hermod (needs the app bundle).
 - Windows: Settings → Apps → Default apps → Hermod.
@@ -199,4 +207,4 @@ Hermod handles `mailto:` links (RFC 6068: to, cc, bcc, subject, body, in-reply-t
 
 ## Settings
 
-Settings (`⌘,` or the gear in the sidebar footer) has the sections General, Accounts, Identities, Signatures, Rules, Security, Storage and Remote images. Every change applies at once. Everything can be edited here; it is stored in the accounts file, which you can also edit by hand. The [Settings reference](Settings.md) lists every key.
+Settings (`⌘,` or the gear in the sidebar footer; `Esc`, the gear again or choosing a folder, Calendar or Contacts closes it) has the sections General, Accounts, Identities, Signatures, Rules, Security, Storage and Remote images. Every change applies at once. Everything can be edited here; it is stored in the accounts file, which you can also edit by hand. The [Settings reference](Settings.md) lists every key.

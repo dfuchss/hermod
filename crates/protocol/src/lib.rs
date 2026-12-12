@@ -71,7 +71,7 @@ pub use search::{
     ParsedQuery, SearchDate, SearchFilter, SearchPage, SearchRequest, SearchScope, SearchSort,
 };
 pub use settings::{
-    AccountSecurity, AutocryptChoice, Density, GeneralSettings, Identity, PinnedKey,
+    AccountSecurity, AutocryptChoice, Density, GeneralSettings, Identity, IntroState, PinnedKey,
     RevocationChoice, SchemeDefaults, SignaturePosition,
 };
 pub use signature::{

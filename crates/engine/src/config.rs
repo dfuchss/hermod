@@ -776,6 +776,7 @@ mod tests {
             },
             appearance: crate::settings::Appearance {
                 density: hermod_protocol::Density::Compact,
+                intro_done: true,
             },
             compose: crate::settings::ComposeSettings {
                 signature_position: hermod_protocol::SignaturePosition::AboveQuote,

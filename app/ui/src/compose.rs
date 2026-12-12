@@ -272,6 +272,7 @@ enum SaveStatus {
 pub(crate) fn ComposeApp() -> impl IntoView {
     let ui = Ui::new();
     provide_context(ui);
+    crate::tooltip::install();
     let start = RwSignal::new(None::<Result<ComposeDraft, String>>);
     let close_requests = RwSignal::new(0_u32);
     leptos::task::spawn_local(async move {
