@@ -39,8 +39,8 @@ export function servedFile(root, urlPath) {
 }
 
 /**
- * Serves app/ui/dist on a loopback port, streamed (the debug wasm is some 200 MB, too much to
- * hand through Playwright's routing), with the app's CSP on the page.
+ * Serves app/ui/dist on a loopback port, streamed (the wasm is large, too much to hand
+ * through Playwright's routing), with the app's CSP on the page.
  */
 async function startServer() {
   const csp = contentSecurityPolicy();
@@ -51,7 +51,13 @@ async function startServer() {
       response.writeHead(404).end('not found');
       return;
     }
-    const headers = { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' };
+    // With its length (not chunked): WebKit checks trunk's `integrity` hashes against the
+    // body, and under load a chunked wasm failed that check ("Expected content length 0").
+    const headers = {
+      'content-type': TYPES[extname(file)] ?? 'application/octet-stream',
+      'content-length': statSync(file).size,
+      'cache-control': 'no-store',
+    };
     if (extname(file) === '.html') headers['content-security-policy'] = csp;
     response.writeHead(200, headers);
     createReadStream(file).pipe(response);
@@ -91,7 +97,7 @@ export async function openWindow(context, bridge, label, origin) {
     delivered.catch(() => {});
   });
   await page.goto(`${origin}/index.html`);
-  // The debug wasm is some 200 MB: compiling it takes seconds, more on a busy machine. Wait
+  // The wasm is large: compiling it takes a while, more on a busy machine. Wait
   // until the app has mounted, so a test's own timeouts measure the app, not the load.
   await page.waitForFunction(() => document.body.childElementCount > 0, null, { timeout: 60_000 });
   return page;

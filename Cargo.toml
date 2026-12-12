@@ -143,6 +143,18 @@ incremental = false
 [profile.dev.package."*"]
 debug = false
 
+# The UI as the browser tests load it (scripts/ui-test.sh builds it with trunk --cargo-profile
+# ui-test): debug assertions and overflow checks as in dev, but optimised and without debug
+# info, so each test's page loads a small wasm instead of the 200 MB dev one.
+[profile.ui-test]
+inherits = "dev"
+opt-level = 1
+debug = false
+
+[profile.ui-test.package."*"]
+opt-level = 1
+debug = false
+
 [profile.release]
 lto = true
 codegen-units = 1

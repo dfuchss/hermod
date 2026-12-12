@@ -20,7 +20,9 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 step "trunk build"
-(cd app/ui && trunk build)
+# Debug assertions on, but optimised: the dev wasm is some 200 MB, which every test's page
+# would load and compile again (slow and unreliable on a busy machine).
+(cd app/ui && trunk build --cargo-profile ui-test)
 
 step "demo app with the UI test bridge"
 # Its own copy, taken from cargo's report of what it built: any other build of the app

@@ -15,7 +15,9 @@ export default defineConfig({
     actionTimeout: 15_000,
     // No transitions: a check right after a theme switch would see colours half-way.
     reducedMotion: 'reduce',
-    trace: 'retain-on-failure',
+    // No DOM snapshots: they copy every resource into the trace, the 200 MB debug wasm too,
+    // through WebKit's protocol pipe (slow, and under load a corrupt message fails the test).
+    trace: { mode: 'retain-on-failure', snapshots: false, screenshots: true, sources: true },
     screenshot: 'only-on-failure',
     colorScheme: 'light',
     // With the fixtures' fixed `now`: the same days and hours wherever the tests run.
