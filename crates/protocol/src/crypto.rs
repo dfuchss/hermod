@@ -264,20 +264,30 @@ pub struct SenderCrypto {
     pub encrypt_by_default: bool,
     /// Why signing and encrypting are not possible (no gpg, no key, ...).
     pub problem: Option<String>,
+    /// The problem is only that the account has no own key or certificate of the scheme at
+    /// all: it cannot sign, but it can encrypt to the recipients (the sender cannot read that
+    /// message, not even in Sent).
+    #[serde(default)]
+    pub no_own_key: bool,
 }
 
 /// Which scheme to use for a message to these recipients.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
 pub enum SchemeChoice {
-    /// Use this scheme: `automatic` when the recipients' keys decided it, else the account's
-    /// default (every recipient has both kinds, or none).
+    /// Use this scheme: `automatic` when the recipients' keys or the only usable scheme
+    /// decided it, else the account's default (every recipient has both kinds, or none).
+    /// `switchable`: both schemes are usable for this message (each has its backend, and an
+    /// own key or a key of every recipient), so the user may switch; otherwise this scheme
+    /// is used as it is.
     Use {
         scheme: ProtectionScheme,
         automatic: bool,
+        #[serde(default)]
+        switchable: bool,
     },
-    /// Some recipients have only an `OpenPGP` key and others only an S/MIME certificate:
-    /// Hermod does not guess, the user chooses.
+    /// Some recipients have only an `OpenPGP` key and others only an S/MIME certificate, and
+    /// both schemes are usable: Hermod does not guess, the user chooses.
     Ask {
         openpgp_only: Vec<String>,
         smime_only: Vec<String>,

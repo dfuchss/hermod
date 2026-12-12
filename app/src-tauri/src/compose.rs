@@ -307,9 +307,15 @@ pub(crate) async fn save_draft(
         .map_err(|error| error.to_string())?;
     windows.with(|registry| registry.saved(window.label(), saved));
     let _ = window.emit_to(MAIN_WINDOW, event::DRAFTS_CHANGED, ());
+    let encrypted = state
+        .engine
+        .draft_sealed(saved)
+        .await
+        .map_err(|error| error.to_string())?;
     Ok(DraftSaved {
         draft: saved,
         saved_at: unix_now(),
+        encrypted,
     })
 }
 

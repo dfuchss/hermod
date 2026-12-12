@@ -105,7 +105,7 @@ fn encrypt_request(
     EncryptRequest {
         recipients: vec![recipient.clone()],
         hidden_recipients: Vec::new(),
-        encrypt_to_self: own.clone(),
+        encrypt_to_self: Some(own.clone()),
         signer: signer.cloned(),
         prompt: PassphrasePrompt::Never,
     }

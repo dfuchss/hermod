@@ -261,7 +261,9 @@ fn SignaturePicker(signature: ComposeSignature, body: RwSignal<String>) -> impl 
 enum SaveStatus {
     Unsaved,
     Saving,
-    Saved,
+    /// Whether the save kept it encrypted to the user's own key; `None` for a draft opened
+    /// and not saved again yet.
+    Saved(Option<bool>),
     Failed(String),
 }
 
@@ -378,7 +380,7 @@ impl Form {
             saved: RwSignal::new(draft.draft),
             autosave: StoredValue::new(Autosave::default()),
             status: RwSignal::new(if draft.draft.is_some() {
-                SaveStatus::Saved
+                SaveStatus::Saved(None)
             } else {
                 SaveStatus::Unsaved
             }),
@@ -504,7 +506,7 @@ impl Form {
             Ok(saved) => {
                 self.saved.set(Some(saved.draft));
                 if !self.autosave.with_value(Autosave::is_dirty) {
-                    self.status.set(SaveStatus::Saved);
+                    self.status.set(SaveStatus::Saved(Some(saved.encrypted)));
                 }
                 Ok(())
             }
@@ -947,9 +949,9 @@ fn ComposeHeader(form: Form) -> impl IntoView {
     let indicator = move || match form.status.get() {
         SaveStatus::Unsaved => None,
         SaveStatus::Saving => Some(("save-state saving", "Saving…".to_owned())),
-        SaveStatus::Saved => Some((
+        SaveStatus::Saved(encrypted) => Some((
             "save-state saved",
-            if form.protection.encrypt.get() || form.answers_encrypted() {
+            if encrypted == Some(true) {
                 "Saved encrypted".to_owned()
             } else {
                 "Saved".to_owned()

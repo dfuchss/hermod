@@ -124,7 +124,7 @@ impl GpgBackend {
                 .recipients
                 .iter()
                 .chain(&request.hidden_recipients)
-                .chain([&request.encrypt_to_self])
+                .chain(&request.encrypt_to_self)
                 .map(|fingerprint| OsString::from(fingerprint.as_str())),
         );
         let output = run_gpg(

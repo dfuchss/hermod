@@ -7,6 +7,9 @@
 //! stay hidden: `OpenPGP` encrypts to them without key IDs; S/MIME (CMS names every
 //! recipient's certificate) sends each of them a copy of their own, encrypted to them and the
 //! sender only, and Sent keeps the copy for the visible recipients.
+//!
+//! An account without any own key of the scheme cannot sign, but can encrypt: to the
+//! recipients only, so nobody else can read the message, not even the sender in Sent.
 
 use hermod_gpg::{CryptoBackend, EncryptRequest, Fingerprint, PassphrasePrompt, Resolution};
 use hermod_mime::{ComposedMessage, Draft, HeaderProtection, MessageIdentity, OuterHeaders};
@@ -31,8 +34,9 @@ pub(crate) struct ProtectedCopy {
 
 /// The keys one message is encrypted to.
 struct EncryptionKeys {
-    /// The sender's own key: everything is also encrypted to it, to read it in Sent.
-    own: Fingerprint,
+    /// The sender's own key: everything is also encrypted to it, to read it in Sent; `None`
+    /// without one.
+    own: Option<Fingerprint>,
     /// To and Cc.
     visible: Vec<Fingerprint>,
     /// Bcc addresses and their keys.
@@ -97,8 +101,7 @@ impl<C: Connector> Engine<C> {
         protection: Protection,
     ) -> Result<Vec<ProtectedCopy>, Error> {
         let backend = self.scheme_backend(protection.scheme, Some(config))?;
-        let own_key =
-            Fingerprint::parse(&self.own_key(config, protection.scheme).await?.fingerprint)?;
+        let own_key = self.sender_key(config, protection).await?;
         let keys = if protection.encrypt {
             Some(
                 self.encryption_keys(&backend, draft, own_key.clone(), config)
@@ -113,9 +116,9 @@ impl<C: Connector> Engine<C> {
             HeaderProtection::Clear
         };
         let mut body = hermod_mime::protected_body(draft, identity, header_protection);
-        if protection.sign {
+        if let (true, Some(own_key)) = (protection.sign, &own_key) {
             let signature = backend
-                .sign_detached(&body, &own_key, PassphrasePrompt::Allow)
+                .sign_detached(&body, own_key, PassphrasePrompt::Allow)
                 .await?;
             body = match protection.scheme {
                 ProtectionScheme::OpenPgp => {
@@ -144,6 +147,20 @@ impl<C: Connector> Engine<C> {
             })
             .await?;
         Ok(copies)
+    }
+
+    /// The sender's own key: signing needs it, encrypting uses it if there is one.
+    async fn sender_key(
+        &self,
+        config: &AccountConfig,
+        protection: Protection,
+    ) -> Result<Option<Fingerprint>, Error> {
+        if protection.sign {
+            let key = self.own_key(config, protection.scheme).await?;
+            Ok(Some(Fingerprint::parse(&key.fingerprint)?))
+        } else {
+            self.own_key_if_any(config, protection.scheme).await
+        }
     }
 
     /// One `OpenPGP` message for everyone; Bcc recipients without key IDs.
@@ -223,7 +240,7 @@ impl<C: Connector> Engine<C> {
         &self,
         backend: &SchemeBackend,
         draft: &Draft,
-        own_key: Fingerprint,
+        own_key: Option<Fingerprint>,
         config: &AccountConfig,
     ) -> Result<EncryptionKeys, Error> {
         let visible: Vec<String> = draft

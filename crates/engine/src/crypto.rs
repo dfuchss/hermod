@@ -139,7 +139,10 @@ impl<C: Connector> Engine<C> {
                     .map(|user_id| user_id.text.clone());
                 crypto.key = Some(key.fingerprint);
             }
-            Err(error) => crypto.problem = Some(error.to_string()),
+            Err(error) => {
+                crypto.no_own_key = matches!(error, Error::NoOwnKey(_));
+                crypto.problem = Some(error.to_string());
+            }
         }
         Ok(crypto)
     }
@@ -170,8 +173,24 @@ impl<C: Connector> Engine<C> {
             })
             .collect();
         match candidates.len() {
+            0 => Err(Error::NoOwnKey(own_key_problem(scheme, &sender.email, 0))),
             1 => Ok(candidates.remove(0)),
             count => Err(Error::OwnKey(own_key_problem(scheme, &sender.email, count))),
+        }
+    }
+
+    /// The account's own key of `scheme` to encrypt to as well, so the sender can read the
+    /// message too; `None` if the account has none at all ([`Error::NoOwnKey`]): then only the
+    /// recipients can. Any other problem with the own key is an error.
+    pub(crate) async fn own_key_if_any(
+        &self,
+        config: &AccountConfig,
+        scheme: ProtectionScheme,
+    ) -> Result<Option<Fingerprint>, Error> {
+        match self.own_key(config, scheme).await {
+            Ok(key) => Ok(Some(Fingerprint::parse(&key.fingerprint)?)),
+            Err(Error::NoOwnKey(_)) => Ok(None),
+            Err(error) => Err(error),
         }
     }
 
@@ -257,47 +276,51 @@ impl<C: Connector> Engine<C> {
             .await
     }
 
-    /// Which scheme a message from `account` to `addresses` uses: the only one some
-    /// recipients have a key or certificate for, else the account's default; if some have only
-    /// an `OpenPGP` key and others only an S/MIME certificate, the user is asked.
+    /// Which scheme a message from `account` to `addresses` uses: the only usable one (see
+    /// [`SchemeChoice::Use`]), else the only one some recipients have a key or certificate
+    /// for, else the account's default; if some have only an `OpenPGP` key and others only an
+    /// S/MIME certificate, the user is asked.
     pub async fn scheme_choice(
         &self,
         account: &hermod_core::AccountId,
         addresses: &[String],
     ) -> Result<SchemeChoice, Error> {
         let config = self.account(account)?;
-        let default = default_scheme(&config);
-        let autocrypt = config.openpgp.autocrypt.enabled();
         let openpgp = self
-            .addresses_with_key(ProtectionScheme::OpenPgp, addresses, autocrypt)
+            .scheme_offer(&config, ProtectionScheme::OpenPgp, addresses)
             .await?;
         let smime = self
-            .addresses_with_key(ProtectionScheme::Smime, addresses, autocrypt)
+            .scheme_offer(&config, ProtectionScheme::Smime, addresses)
             .await?;
-        let only = |have: &HashSet<String>, other: &HashSet<String>| -> Vec<String> {
-            let mut only: Vec<String> = have.difference(other).cloned().collect();
-            only.sort();
-            only
-        };
-        let openpgp_only = only(&openpgp, &smime);
-        let smime_only = only(&smime, &openpgp);
-        Ok(match (openpgp_only.is_empty(), smime_only.is_empty()) {
-            (true, true) => SchemeChoice::Use {
-                scheme: default,
-                automatic: false,
-            },
-            (false, true) => SchemeChoice::Use {
-                scheme: ProtectionScheme::OpenPgp,
-                automatic: true,
-            },
-            (true, false) => SchemeChoice::Use {
-                scheme: ProtectionScheme::Smime,
-                automatic: true,
-            },
-            (false, false) => SchemeChoice::Ask {
-                openpgp_only,
-                smime_only,
-            },
+        Ok(choose_scheme(default_scheme(&config), &openpgp, &smime))
+    }
+
+    /// What `scheme` offers for a message from `config`'s account to `addresses`.
+    async fn scheme_offer(
+        &self,
+        config: &AccountConfig,
+        scheme: ProtectionScheme,
+        addresses: &[String],
+    ) -> Result<SchemeOffer, Error> {
+        let autocrypt = config.openpgp.autocrypt.enabled();
+        let with_key = self
+            .addresses_with_key(scheme, addresses, autocrypt)
+            .await?;
+        let wanted: HashSet<String> = addresses
+            .iter()
+            .map(|address| address.trim().to_lowercase())
+            .filter(|address| !address.is_empty())
+            .collect();
+        let everyone_has_one = !wanted.is_empty() && wanted.is_subset(&with_key);
+        // A key with a problem (several, or a configured one missing) is still set up: the
+        // compose window says what to fix.
+        let own_key = matches!(
+            self.own_key(config, scheme).await,
+            Ok(_) | Err(Error::OwnKey(_))
+        );
+        Ok(SchemeOffer {
+            with_key,
+            usable: own_key || everyone_has_one,
         })
     }
 
@@ -385,6 +408,57 @@ fn configured_key(
         })
 }
 
+/// What one scheme offers for a message.
+struct SchemeOffer {
+    /// The recipients (lowercase) with a usable key or certificate of the scheme.
+    with_key: HashSet<String>,
+    /// The scheme can protect the message: its backend is there, and an own key (to sign) or
+    /// a key of every recipient (to encrypt).
+    usable: bool,
+}
+
+/// The scheme for a message, from what each scheme offers (see [`Engine::scheme_choice`]).
+fn choose_scheme(
+    default: ProtectionScheme,
+    openpgp: &SchemeOffer,
+    smime: &SchemeOffer,
+) -> SchemeChoice {
+    let only = |scheme| SchemeChoice::Use {
+        scheme,
+        automatic: true,
+        switchable: false,
+    };
+    match (openpgp.usable, smime.usable) {
+        (true, false) => return only(ProtectionScheme::OpenPgp),
+        (false, true) => return only(ProtectionScheme::Smime),
+        _ => {}
+    }
+    let switchable = openpgp.usable && smime.usable;
+    let only_in = |have: &HashSet<String>, other: &HashSet<String>| -> Vec<String> {
+        let mut only: Vec<String> = have.difference(other).cloned().collect();
+        only.sort();
+        only
+    };
+    let openpgp_only = only_in(&openpgp.with_key, &smime.with_key);
+    let smime_only = only_in(&smime.with_key, &openpgp.with_key);
+    let (scheme, automatic) = match (openpgp_only.is_empty(), smime_only.is_empty()) {
+        (false, false) if switchable => {
+            return SchemeChoice::Ask {
+                openpgp_only,
+                smime_only,
+            };
+        }
+        (false, true) => (ProtectionScheme::OpenPgp, true),
+        (true, false) => (ProtectionScheme::Smime, true),
+        _ => (default, false),
+    };
+    SchemeChoice::Use {
+        scheme,
+        automatic,
+        switchable,
+    }
+}
+
 fn own_key_noun(scheme: ProtectionScheme) -> &'static str {
     match scheme {
         ProtectionScheme::OpenPgp => "OpenPGP key",
@@ -451,5 +525,77 @@ pub(crate) fn problem_text(address: &str, resolution: &Resolution) -> String {
         Resolution::KeyChanged { .. } => format!("the key of {address} changed; confirm it"),
         Resolution::Ambiguous { .. } => format!("{address} has several keys; choose one"),
         Resolution::NoKey | Resolution::Resolved(_) => format!("no key for {address}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offer(with_key: &[&str], usable: bool) -> SchemeOffer {
+        SchemeOffer {
+            with_key: with_key.iter().map(|&address| address.to_owned()).collect(),
+            usable,
+        }
+    }
+
+    const PGP: ProtectionScheme = ProtectionScheme::OpenPgp;
+    const SMIME: ProtectionScheme = ProtectionScheme::Smime;
+
+    #[test]
+    fn the_only_usable_scheme_is_used_without_a_switch() {
+        let only = |scheme| SchemeChoice::Use {
+            scheme,
+            automatic: true,
+            switchable: false,
+        };
+        // Mixed recipients, but S/MIME cannot be used: no question.
+        let openpgp = offer(&["bob@example.org"], true);
+        let smime = offer(&["alice@example.org"], false);
+        assert_eq!(choose_scheme(SMIME, &openpgp, &smime), only(PGP));
+        assert_eq!(
+            choose_scheme(PGP, &offer(&[], false), &offer(&[], true)),
+            only(SMIME)
+        );
+    }
+
+    #[test]
+    fn both_usable_schemes_keep_the_switch_and_the_question() {
+        let both = choose_scheme(SMIME, &offer(&["bob"], true), &offer(&["alice"], true));
+        assert_eq!(
+            both,
+            SchemeChoice::Ask {
+                openpgp_only: vec!["bob".to_owned()],
+                smime_only: vec!["alice".to_owned()],
+            }
+        );
+        assert_eq!(
+            choose_scheme(SMIME, &offer(&["bob"], true), &offer(&[], true)),
+            SchemeChoice::Use {
+                scheme: PGP,
+                automatic: true,
+                switchable: true,
+            }
+        );
+    }
+
+    #[test]
+    fn without_a_usable_scheme_there_is_no_switch_nor_question() {
+        assert_eq!(
+            choose_scheme(SMIME, &offer(&["bob"], false), &offer(&["alice"], false)),
+            SchemeChoice::Use {
+                scheme: SMIME,
+                automatic: false,
+                switchable: false,
+            }
+        );
+        assert_eq!(
+            choose_scheme(SMIME, &offer(&["bob"], false), &offer(&[], false)),
+            SchemeChoice::Use {
+                scheme: PGP,
+                automatic: true,
+                switchable: false,
+            }
+        );
     }
 }

@@ -205,7 +205,8 @@ test('drafts save on their own; discarding asks first', async ({ app }) => {
   const fields = composeFields(compose);
   await fields.subject.fill('Notes for the Harbor kickoff');
   await fields.body.fill('Agenda: scope, budget, timeline.');
-  await expect(compose.getByText('Saved', { exact: true })).toBeVisible({ timeout: 15_000 });
+  // Robin has an own key: every draft is kept encrypted to it, also one sent unencrypted.
+  await expect(compose.getByText('Saved encrypted', { exact: true })).toBeVisible({ timeout: 15_000 });
   await mailbox(page, 'Work', 'Drafts').click();
   const drafts = page.getByRole('list', { name: 'Drafts' });
   await expect(drafts.getByRole('listitem').filter({ hasText: 'Harbor kickoff' })).toBeVisible();
@@ -223,6 +224,43 @@ test('drafts save on their own; discarding asks first', async ({ app }) => {
   await confirm.getByRole('button', { name: 'Discard' }).click();
   await app.bridge.waitForWindow(/^compose-/, { gone: true });
   await expect(drafts.getByRole('listitem').filter({ hasText: 'Harbor kickoff' })).toHaveCount(0);
+});
+
+test('compose: one usable scheme has no switch; without an own key only Encrypt works', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await page.getByRole('button', { name: 'New message' }).click();
+  const compose = await app.compose();
+  const fields = composeFields(compose);
+  const toggles = compose.getByRole('group', { name: 'Signing and encryption' });
+  // Their names end with the tooltip.
+  const sign = toggles.getByRole('button', { name: /^Sign / });
+  const encrypt = toggles.getByRole('button', { name: /^Encrypt / });
+  // The demo has OpenPGP only (no gpgsm): no OpenPGP/S/MIME switch.
+  await expect(sign).toBeEnabled();
+  await expect(toggles.getByRole('group', { name: 'Scheme' })).toHaveCount(0);
+
+  // The POP3 account has no own key: it cannot sign, but it can encrypt.
+  await chooseFrom(compose, 'robin.vale@heathermail.example');
+  await expect(sign).toBeDisabled();
+  await expect(encrypt).toBeEnabled();
+  await fields.to.fill('Mara Lindqvist <mara@larkspur.example>');
+  await fields.subject.click();
+  await fields.subject.fill('Lighting budget');
+  await encrypt.click();
+  await expect(encrypt).toHaveAttribute('aria-pressed', 'true');
+  const note = compose.getByRole('note').filter({ hasText: 'You will not be able to read this message' });
+  await expect(note).toBeVisible();
+  await expect(note).toContainText('your copy in Sent is unreadable to you too');
+  await expect(note).toContainText('Its draft is saved unencrypted');
+  const keys = compose.getByRole('region', { name: 'Encryption keys' });
+  await expect(keys).toContainText('encrypted for these keys only');
+  await expect(keys).toContainText('Verified key', { timeout: 15_000 });
+  await expect(toggles.getByRole('group', { name: 'Scheme' })).toHaveCount(0);
+  await fields.body.fill('The figures follow on Monday.');
+  await expect(compose.getByText('Saved', { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(compose.getByRole('button', { name: /^Send/ })).toBeEnabled();
+  await shoot(compose, 'compose-no-own-key');
 });
 
 test('a reply comes from the address the mail went to, with its reply signature', async ({ app }) => {

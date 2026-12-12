@@ -33,19 +33,20 @@ pub struct EncryptRequest {
     /// Recipients whose key IDs are left out of the message (`--hidden-recipient`, key ID 0),
     /// for Bcc: other recipients cannot see who they are, only that someone else can read it.
     pub hidden_recipients: Vec<Fingerprint>,
-    /// The sender's own key, so the sent copy stays readable.
-    pub encrypt_to_self: Fingerprint,
+    /// The sender's own key, so the sent copy stays readable; `None` without one (the sent
+    /// copy is then readable by the recipients only).
+    pub encrypt_to_self: Option<Fingerprint>,
     /// Also sign with this key (sign+encrypt).
     pub signer: Option<Fingerprint>,
     pub prompt: PassphrasePrompt,
 }
 
 impl EncryptRequest {
-    /// The recipients named in the message, the sender's own key last; each key once (a
-    /// draft is encrypted to the sender only).
+    /// The recipients named in the message, the sender's own key (if any) last; each key once
+    /// (a draft is encrypted to the sender only).
     pub(crate) fn visible_recipients(&self) -> Vec<&Fingerprint> {
         let mut keys: Vec<&Fingerprint> = Vec::new();
-        for key in self.recipients.iter().chain([&self.encrypt_to_self]) {
+        for key in self.recipients.iter().chain(&self.encrypt_to_self) {
             if !keys.contains(&key) {
                 keys.push(key);
             }
@@ -97,7 +98,8 @@ pub trait CryptoBackend: Send + Sync {
         prompt: PassphrasePrompt,
     ) -> impl Future<Output = Result<DetachedSignature, GpgError>> + Send;
 
-    /// Encrypts to the recipients and the sender's own key; returns ASCII armor.
+    /// Encrypts to the recipients and the sender's own key (if the request names one); returns
+    /// ASCII armor.
     fn encrypt(
         &self,
         data: &[u8],

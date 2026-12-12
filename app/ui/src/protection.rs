@@ -87,6 +87,18 @@ impl Protection {
         self.scheme.set(scheme);
     }
 
+    /// Whether both schemes are usable for this message, so the user may switch between them.
+    fn switchable(self) -> bool {
+        self.choice.with(|choice| is_switchable(choice.as_ref()))
+    }
+
+    /// Whether the account has no own key of the scheme: encrypting works, to the
+    /// recipients only.
+    fn no_own_key(self) -> bool {
+        self.sender
+            .with(|sender| sender.as_ref().is_some_and(|sender| sender.no_own_key))
+    }
+
     /// Whether the recipients need the user to pick a scheme first.
     fn must_pick(self) -> bool {
         !self.scheme_picked.get()
@@ -110,8 +122,11 @@ impl Protection {
                 let Ok(choice) = api::scheme_choice(&account, &lists).await else {
                     return;
                 };
-                if let SchemeChoice::Use { scheme, .. } = choice
-                    && !self.scheme_picked.get_untracked()
+                // Without a switch the user has no say: the one usable scheme is used.
+                if let SchemeChoice::Use {
+                    scheme, switchable, ..
+                } = choice
+                    && (!switchable || !self.scheme_picked.get_untracked())
                     && self.scheme.get_untracked() != scheme
                 {
                     self.scheme.set(scheme);
@@ -212,12 +227,28 @@ impl Protection {
     /// The account's key problem, while it keeps a message asked to be signed or encrypted
     /// from being sent.
     fn problem(self) -> Option<String> {
-        if !(self.sign.get() || self.encrypt.get()) {
-            return None;
-        }
-        self.sender
-            .with(|sender| sender.as_ref().and_then(|sender| sender.problem.clone()))
+        let wanted = (self.sign.get(), self.encrypt.get());
+        self.sender.with(|sender| {
+            let sender = sender.as_ref()?;
+            blocked_by_key(wanted, sender)
+                .then(|| sender.problem.clone())
+                .flatten()
+        })
     }
+}
+
+/// Whether the scheme switch is shown for `choice`: only while both schemes are usable for
+/// the message; not while the choice is still loading.
+fn is_switchable(choice: Option<&SchemeChoice>) -> bool {
+    matches!(
+        choice,
+        Some(
+            SchemeChoice::Use {
+                switchable: true,
+                ..
+            } | SchemeChoice::Ask { .. }
+        )
+    )
 }
 
 /// Whether the check numbered `request` is still the newest one; an older one belongs to an
@@ -251,11 +282,9 @@ fn block(
     let Some(sender) = sender else {
         return Some("Checking your key…");
     };
-    if !(sign || encrypt) {
-        return None;
-    }
-    if sender.problem.is_some() {
+    if blocked_by_key((sign, encrypt), sender) {
         return Some(match sender.scheme {
+            _ if sender.no_own_key => "Signing needs your own key, see above.",
             ProtectionScheme::OpenPgp => "OpenPGP is not available, see above.",
             ProtectionScheme::Smime => "S/MIME is not available, see above.",
         });
@@ -270,63 +299,115 @@ fn block(
     }
 }
 
+/// Whether the account's key keeps Sign and Encrypt as asked for from working. Signing needs
+/// the own key; encrypting works without one (to the recipients only), but not with any
+/// other problem (no gpg, several keys, a configured key missing).
+fn blocked_by_key((sign, encrypt): (bool, bool), sender: &SenderCrypto) -> bool {
+    (sign && sender.problem.is_some()) || (encrypt && !can_encrypt(sender))
+}
+
+/// Whether the account's key state allows encrypting at all.
+fn can_encrypt(sender: &SenderCrypto) -> bool {
+    sender.problem.is_none() || sender.no_own_key
+}
+
 fn is_ready(state: &RecipientKeyState) -> bool {
     matches!(state, RecipientKeyState::Ready { .. })
 }
 
-/// The Sign and Encrypt toggles of the compose footer.
+/// The Sign and Encrypt toggles of the compose footer, after the scheme switch while both
+/// schemes are usable for the message.
 #[component]
 pub(crate) fn ProtectionToggles(protection: Protection) -> impl IntoView {
-    let problem = move || {
-        protection
-            .sender
-            .with(|sender| sender.as_ref().and_then(|sender| sender.problem.clone()))
+    view! {
+        <div class="protection-toggles" role="group" aria-label="Signing and encryption">
+            <Show when=move || protection.switchable()>
+                <SchemeSwitch protection />
+            </Show>
+            <SignToggle protection />
+            <EncryptToggle protection />
+        </div>
+    }
+}
+
+/// Whether a toggle that is `on` cannot be used, and its tooltip, given `able`: whether the
+/// account's key allows it. With a key problem a toggle cannot be turned on, but one that is
+/// on can be turned off: that is the user's explicit choice to send without.
+fn toggle_state(
+    sender: Option<&SenderCrypto>,
+    able: fn(&SenderCrypto) -> bool,
+    on: bool,
+    what: &str,
+) -> (bool, String) {
+    let Some(sender) = sender else {
+        return (true, what.to_owned());
     };
-    // With a key problem a toggle cannot be turned on, but one that is on can be turned off:
-    // that is the user's explicit choice to send without.
-    let unavailable =
-        move |on: bool| protection.sender.with(Option::is_none) || (problem().is_some() && !on);
-    let tooltip = move |what: &str, on: bool| match problem() {
-        Some(_) if on => "Not available; turn off to send without".to_owned(),
-        Some(problem) => format!("Not available: {problem}"),
-        None => what.to_owned(),
-    };
-    let own = move || match protection.scheme.get() {
+    match &sender.problem {
+        Some(_) if able(sender) => (false, what.to_owned()),
+        Some(_) if on => (false, "Not available; turn off to send without".to_owned()),
+        Some(problem) => (true, format!("Not available: {problem}")),
+        None => (false, what.to_owned()),
+    }
+}
+
+#[component]
+fn SignToggle(protection: Protection) -> impl IntoView {
+    let what = move || match protection.scheme.get() {
         ProtectionScheme::OpenPgp => "Sign with your OpenPGP key",
         ProtectionScheme::Smime => "Sign with your S/MIME certificate",
     };
+    let state = move || {
+        let on = protection.sign.get();
+        protection
+            .sender
+            .with(|sender| toggle_state(sender.as_ref(), |_| false, on, what()))
+    };
     view! {
-        <div class="protection-toggles" role="group" aria-label="Signing and encryption">
-            <SchemeSwitch protection />
-            <button
-                type="button"
-                class="toggle-chip sign"
-                aria-pressed=move || protection.sign.get().to_string()
-                disabled=move || unavailable(protection.sign.get())
-                data-tooltip=move || tooltip(own(), protection.sign.get())
-                on:click=move |_| protection.sign.update(|sign| *sign = !*sign)
-            >
-                <Icon icon=icondata::LuSignature />
-                "Sign"
-            </button>
-            <button
-                type="button"
-                class="toggle-chip encrypt"
-                aria-pressed=move || protection.encrypt.get().to_string()
-                disabled=move || unavailable(protection.encrypt.get())
-                data-tooltip=move || {
-                    tooltip("Encrypt for every recipient and you", protection.encrypt.get())
-                }
-                on:click=move |_| protection.toggle_encryption()
-            >
-                {move || if protection.encrypt.get() {
-                    view! { <Icon icon=icondata::LuLock /> }
-                } else {
-                    view! { <Icon icon=icondata::LuLockOpen /> }
-                }}
-                "Encrypt"
-            </button>
-        </div>
+        <button
+            type="button"
+            class="toggle-chip sign"
+            aria-pressed=move || protection.sign.get().to_string()
+            disabled=move || state().0
+            data-tooltip=move || state().1
+            on:click=move |_| protection.sign.update(|sign| *sign = !*sign)
+        >
+            <Icon icon=icondata::LuSignature />
+            "Sign"
+        </button>
+    }
+}
+
+#[component]
+fn EncryptToggle(protection: Protection) -> impl IntoView {
+    let what = move || {
+        if protection.no_own_key() {
+            "Encrypt for every recipient (not for you: you have no own key)"
+        } else {
+            "Encrypt for every recipient and you"
+        }
+    };
+    let state = move || {
+        let on = protection.encrypt.get();
+        protection
+            .sender
+            .with(|sender| toggle_state(sender.as_ref(), can_encrypt, on, what()))
+    };
+    view! {
+        <button
+            type="button"
+            class="toggle-chip encrypt"
+            aria-pressed=move || protection.encrypt.get().to_string()
+            disabled=move || state().0
+            data-tooltip=move || state().1
+            on:click=move |_| protection.toggle_encryption()
+        >
+            {move || if protection.encrypt.get() {
+                view! { <Icon icon=icondata::LuLock /> }
+            } else {
+                view! { <Icon icon=icondata::LuLockOpen /> }
+            }}
+            "Encrypt"
+        </button>
     }
 }
 
@@ -445,9 +526,26 @@ pub(crate) fn RecipientKeys(protection: Protection, has_bcc: Signal<bool>) -> im
                                     them: the others cannot tell that it exists."
         }
     };
+    let readers = move || {
+        let scheme = scheme();
+        if protection.no_own_key() {
+            format!(
+                "{} · encrypted for these {}s only",
+                scheme.label(),
+                noun(scheme)
+            )
+        } else {
+            format!(
+                "{} · encrypted for these {}s and yours",
+                scheme.label(),
+                noun(scheme)
+            )
+        }
+    };
     view! {
         <SchemeQuestion protection />
         <ProtectionProblem protection />
+        <NoOwnKeyNote protection />
         <AutocryptSuggestion protection />
         <Show when=move || {
             protection.encrypt.get() && protection.problem().is_none() && !protection.must_pick()
@@ -455,7 +553,7 @@ pub(crate) fn RecipientKeys(protection: Protection, has_bcc: Signal<bool>) -> im
             <section class="recipient-keys" aria-label="Encryption keys">
                 <header>
                     <Icon icon=icondata::LuLock />
-                    <span>{move || format!("{} · encrypted for these {}s and yours", scheme().label(), noun(scheme()))}</span>
+                    <span>{readers}</span>
                     <span class="spacer"></span>
                     <span class="hint">"The subject is encrypted too."</span>
                 </header>
@@ -478,10 +576,39 @@ pub(crate) fn RecipientKeys(protection: Protection, has_bcc: Signal<bool>) -> im
     }
 }
 
+/// Encrypting without an own key: the user cannot read the message afterwards, and its drafts
+/// are kept unencrypted.
+#[component]
+fn NoOwnKeyNote(protection: Protection) -> impl IntoView {
+    move || {
+        (protection.encrypt.get() && protection.no_own_key()).then(|| {
+            let own = match protection.scheme.get() {
+                ProtectionScheme::OpenPgp => "OpenPGP key",
+                ProtectionScheme::Smime => "S/MIME certificate",
+            };
+            view! {
+                <div class="banner warning no-own-key" role="note">
+                    <Icon icon=icondata::LuEyeOff />
+                    <div class="banner-text">
+                        <strong>"You will not be able to read this message"</strong>
+                        <p>{format!("You have no own {own}, so it is encrypted for the \
+                                     recipients only: your copy in Sent is unreadable to you too.")}</p>
+                        <p>"Its draft is saved unencrypted; the message is encrypted when you send it."</p>
+                    </div>
+                </div>
+            }
+        })
+    }
+}
+
 /// Says why a message asked to be signed or encrypted cannot be, and how to send it anyway.
+/// Without an own key, only Sign is in the way: encrypting works.
 #[component]
 fn ProtectionProblem(protection: Protection) -> impl IntoView {
-    let wanted = move || match (protection.sign.get(), protection.encrypt.get()) {
+    let wanted = move || match (
+        protection.sign.get(),
+        protection.encrypt.get() && !protection.no_own_key(),
+    ) {
         (true, true) => ("signed and encrypted", "Sign and Encrypt"),
         (_, true) => ("encrypted", "Encrypt"),
         _ => ("signed", "Sign"),
@@ -1039,6 +1166,30 @@ mod tests {
         assert_eq!(block((false, false), Some(&broken()), None), None);
     }
 
+    fn keyless() -> SenderCrypto {
+        SenderCrypto {
+            problem: Some("no OpenPGP key with a secret key".to_owned()),
+            no_own_key: true,
+            ..SenderCrypto::default()
+        }
+    }
+
+    /// Without an own key, Encrypt works (to the recipients only) and Sign does not; any
+    /// other key problem stops both.
+    #[test]
+    fn without_an_own_key_only_encryption_works() {
+        assert_eq!(block((false, true), Some(&keyless()), Some(&[])), None);
+        assert!(block((true, true), Some(&keyless()), Some(&[])).is_some());
+        assert!(block((true, false), Some(&keyless()), None).is_some());
+        assert!(block((false, true), Some(&broken()), Some(&[])).is_some());
+        let what = "Encrypt";
+        assert!(!toggle_state(Some(&keyless()), can_encrypt, false, what).0);
+        assert!(toggle_state(Some(&keyless()), |_| false, false, what).0);
+        assert!(toggle_state(Some(&broken()), can_encrypt, false, what).0);
+        // One that is on can always be turned off.
+        assert!(!toggle_state(Some(&broken()), can_encrypt, true, what).0);
+    }
+
     #[test]
     fn smime_rows_speak_of_certificates() {
         let missing = describe(&RecipientKeyState::Missing, ProtectionScheme::Smime);
@@ -1065,6 +1216,22 @@ mod tests {
             describe(&ready, ProtectionScheme::OpenPgp).2,
             "Unverified key"
         );
+    }
+
+    #[test]
+    fn the_scheme_switch_shows_only_while_both_schemes_are_usable() {
+        let use_scheme = |switchable| SchemeChoice::Use {
+            scheme: ProtectionScheme::OpenPgp,
+            automatic: true,
+            switchable,
+        };
+        assert!(!is_switchable(None));
+        assert!(!is_switchable(Some(&use_scheme(false))));
+        assert!(is_switchable(Some(&use_scheme(true))));
+        assert!(is_switchable(Some(&SchemeChoice::Ask {
+            openpgp_only: vec!["bob@example.org".to_owned()],
+            smime_only: vec!["alice@example.org".to_owned()],
+        })));
     }
 
     #[test]

@@ -91,11 +91,11 @@ Search in the current folder, the account or everywhere, sorted by date (paged) 
 - **From** picks the identity from a compact list (type its first letter to jump to it); with several identities a reply comes from the address the mail was sent to.
 - The **Signature** list in the footer swaps the [signature](#signatures) in place.
 - Attach files with the paperclip; forwarding keeps the original's attachments.
-- Sign and Encrypt switch protection on; see [Encryption](Encryption.md#writing).
+- Sign and Encrypt switch protection on; the OpenPGP/S/MIME switch appears only when both can be used for the message. Without an own key only Encrypt works, and you cannot read that message yourself afterwards. See [Encryption](Encryption.md#writing).
 - `Enter` never sends, in any field. `⌘↩` sends (Ctrl+Enter on Linux and Windows). Sending without a subject asks first; typing a subject answers the question.
 - **Recipients** are chips. Typing an address and then `Enter` (or a comma) turns it into a chip; with the suggestion list open, `Enter` or `Tab` takes the highlighted one. With the cursor at the start of the field, `←` moves to the chips; then `←`/`→` step between them, `Enter` or `F2` (or a double click) edits one, `Delete` or `Backspace` removes it. `Backspace` in the empty field takes the last chip back.
 
-**Drafts** save themselves 2.5 seconds after the last change and when the window closes, locally and in the server's Drafts folder. A draft of encrypted mail, or of a reply to encrypted mail, is encrypted to your own key before it is stored. The Drafts folder lists them; *Discard* asks first.
+**Drafts** save themselves 2.5 seconds after the last change and when the window closes, locally and in the server's Drafts folder. With an own key (OpenPGP, or S/MIME if that is the message's scheme) every draft is encrypted to it before it is stored, whether or not the message will be encrypted; without one, drafts are saved unencrypted (see [Encrypted drafts](Encryption.md#encrypted-drafts)). The Drafts folder lists them; *Discard* asks first.
 
 **Sending.** Sent mail first goes to the outbox and waits for the undo window; *Undo* opens it again. Mail the server refused stays in the outbox with the reason, to be edited, retried or discarded. If the connection broke after the server took the message, Hermod does not send it again on its own: it may have been delivered, so you decide. A copy goes to the Sent folder.
 

@@ -129,7 +129,7 @@ async fn encrypts_and_decrypts_and_refuses_what_it_cannot() {
     let request = EncryptRequest {
         recipients: vec![alice.clone()],
         hidden_recipients: Vec::new(),
-        encrypt_to_self: owner,
+        encrypt_to_self: Some(owner),
         signer: None,
         prompt: PassphrasePrompt::Never,
     };
@@ -152,7 +152,11 @@ async fn encrypts_and_decrypts_and_refuses_what_it_cannot() {
 
     // Signed data is not encrypted, whatever gpgsm's DECRYPTION_OKAY says.
     let signature = backend
-        .sign_detached(MESSAGE, &request.encrypt_to_self, PassphrasePrompt::Allow)
+        .sign_detached(
+            MESSAGE,
+            request.encrypt_to_self.as_ref().expect("owner"),
+            PassphrasePrompt::Allow,
+        )
         .await
         .expect("sign");
     assert_eq!(
@@ -197,7 +201,7 @@ async fn decrypts_openssl_mail_and_refuses_mail_for_others() {
     let request = EncryptRequest {
         recipients: vec![alice],
         hidden_recipients: Vec::new(),
-        encrypt_to_self: owner,
+        encrypt_to_self: Some(owner),
         signer: None,
         prompt: PassphrasePrompt::Never,
     };
@@ -399,7 +403,7 @@ async fn offline_checks_never_start_dirmngr() {
     let request = EncryptRequest {
         recipients: vec![alice],
         hidden_recipients: Vec::new(),
-        encrypt_to_self: owner,
+        encrypt_to_self: Some(owner),
         signer: None,
         prompt: PassphrasePrompt::Never,
     };
@@ -436,7 +440,7 @@ async fn no_operation_asks_to_trust_a_root() {
     let request = EncryptRequest {
         recipients: vec![owner.clone()],
         hidden_recipients: Vec::new(),
-        encrypt_to_self: owner,
+        encrypt_to_self: Some(owner),
         signer: None,
         prompt: PassphrasePrompt::Allow,
     };
@@ -484,7 +488,7 @@ async fn the_users_gpgsm_conf_changes_neither_format_nor_recipients() {
     let request = EncryptRequest {
         recipients: vec![owner.clone()],
         hidden_recipients: Vec::new(),
-        encrypt_to_self: owner,
+        encrypt_to_self: Some(owner),
         signer: None,
         prompt: PassphrasePrompt::Never,
     };

@@ -3,12 +3,16 @@
 //! queued, saving again queues nothing, and its replay APPENDs the latest state, then deletes
 //! the copy it replaces. A sent or discarded draft queues the deletion of its last copy.
 //!
-//! A draft of mail that will be encrypted is sealed: encrypted to the sender's own key or
-//! certificate of the chosen scheme (no passphrase needed), wrapped like encrypted mail under
-//! a header that names only the sender ([`hermod_mime::compose_sealed_draft`]). Only the
-//! sealed bytes are stored here and appended to Drafts, like Thunderbird's encrypted drafts;
-//! opening it again decrypts it, which may ask for the passphrase. Drafts of POP3 accounts
-//! stay on this machine: there is no server to keep them on.
+//! A draft is sealed whenever the account has an own key or certificate of the draft's scheme,
+//! whether or not the message will be encrypted when it is sent ([`draft_sealing`]):
+//! encrypted to that own key only (no passphrase needed), wrapped like encrypted mail under a
+//! header that names only the sender ([`hermod_mime::compose_sealed_draft`]). Only the sealed
+//! bytes are stored here and appended to Drafts, like Thunderbird's encrypted drafts; opening
+//! it again decrypts it, which may ask for the passphrase. Sign and Encrypt, as the user set
+//! them, are kept here beside the bytes ([`DraftFields`]), not in the message. Without an own
+//! key, a draft is kept in plaintext, even one that will be encrypted when sent; one that
+//! quotes encrypted mail is then not saved at all. Drafts of POP3 accounts stay on this
+//! machine: there is no server to keep them on.
 
 use crate::actor::ActorContext;
 use crate::config::AccountConfig;
@@ -54,12 +58,71 @@ struct DraftFields {
     /// before it was kept: then it is looked for in the text.
     #[serde(default, skip_serializing_if = "DraftSigned::is_in_text")]
     signature: DraftSigned,
+    /// Whether the bytes were sealed when saved ([`draft_sealing`]). Missing in drafts saved
+    /// before drafts were sealed whenever possible: those were sealed if they were to be
+    /// encrypted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kept_sealed: Option<bool>,
+    /// What the Drafts list shows of a sealed draft that is not to be encrypted when sent
+    /// (its text would be on this computer anyway); `None` for every other draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    listed: Option<ListedDraft>,
 }
 
 impl DraftFields {
     /// The bytes are encrypted to the sender ([`Engine::save_draft`]).
     fn sealed(&self) -> bool {
+        self.kept_sealed
+            .unwrap_or(self.encrypt || self.original_encrypted)
+    }
+
+    /// The message is to be encrypted, or quotes encrypted mail: its text must never be kept
+    /// in plaintext.
+    fn secret(&self) -> bool {
         self.encrypt || self.original_encrypted
+    }
+}
+
+/// The Drafts list's line of a draft whose bytes are sealed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ListedDraft {
+    subject: String,
+    to: String,
+    has_attachments: bool,
+}
+
+impl ListedDraft {
+    fn of(draft: &Draft) -> Self {
+        Self {
+            subject: draft.subject.clone(),
+            to: hermod_mime::format_mailboxes(&draft.to),
+            has_attachments: !draft.attachments.is_empty(),
+        }
+    }
+}
+
+/// How a draft is kept: sealed to this own key, or in plaintext.
+enum DraftSealing {
+    Sealed(Fingerprint),
+    Plaintext,
+}
+
+/// How a draft with `fields` is kept, given the own key of its scheme (`own_key`, from
+/// [`Engine::own_key`]). The rule: sealed whenever there is an own key, whether or not
+/// the message is encrypted when sent; without one in plaintext. A draft that quotes
+/// encrypted mail is never kept in plaintext, and one to be encrypted not when its own key
+/// exists but fails (several keys, a configured one missing, gpg failing).
+fn draft_sealing(
+    fields: &DraftFields,
+    own_key: Result<hermod_gpg::Key, Error>,
+) -> Result<DraftSealing, Error> {
+    match own_key {
+        Ok(key) => Ok(DraftSealing::Sealed(Fingerprint::parse(&key.fingerprint)?)),
+        Err(Error::NoOwnKey(_) | Error::NoCrypto(_)) if !fields.original_encrypted => {
+            Ok(DraftSealing::Plaintext)
+        }
+        Err(error) if fields.secret() => Err(error),
+        Err(_) => Ok(DraftSealing::Plaintext),
     }
 }
 
@@ -130,12 +193,15 @@ impl<C: Connector> Engine<C> {
                 .await,
             encryption_choice: EncryptionChoice::of(options.unencrypted_chosen),
             signature: kept_signature(options.signature),
+            kept_sealed: None,
+            listed: None,
         };
         let state = self.draft_state(&config, &draft, fields).await?;
         self.store_draft(&config, id, state).await
     }
 
-    /// The bytes and fields to store for `draft`: sealed if it will be encrypted.
+    /// The bytes and fields to store for `draft`: sealed if the account has an own key
+    /// ([`draft_sealing`]).
     async fn draft_state(
         &self,
         config: &AccountConfig,
@@ -143,13 +209,18 @@ impl<C: Connector> Engine<C> {
         mut fields: DraftFields,
     ) -> Result<NewState, Error> {
         let raw = hermod_mime::compose_draft(draft, &fields.message_id)?;
-        // A reply to encrypted mail quotes its plaintext: sealed even with encryption off.
-        let raw = if fields.sealed() {
-            fields.bcc.clear();
-            self.seal(config, fields.scheme, &fields.message_id, &raw)
-                .await?
-        } else {
-            raw
+        let own_key = self.own_key(config, fields.scheme).await;
+        let raw = match draft_sealing(&fields, own_key)? {
+            DraftSealing::Sealed(own) => {
+                fields.bcc.clear();
+                fields.kept_sealed = Some(true);
+                fields.listed = (!fields.secret()).then(|| ListedDraft::of(draft));
+                self.seal(config, &fields, own, &raw).await?
+            }
+            DraftSealing::Plaintext => {
+                fields.kept_sealed = Some(false);
+                raw
+            }
         };
         Ok(NewState {
             raw,
@@ -169,21 +240,22 @@ impl<C: Connector> Engine<C> {
         }
     }
 
-    /// `raw` encrypted to the sender's own key or certificate of `scheme`, as a message.
+    /// `raw`, the draft with `fields`, encrypted to the sender's own key or certificate `own`
+    /// of its scheme, as a message.
     async fn seal(
         &self,
         config: &AccountConfig,
-        scheme: ProtectionScheme,
-        message_id: &str,
+        fields: &DraftFields,
+        own: Fingerprint,
         raw: &[u8],
     ) -> Result<Vec<u8>, Error> {
+        let (scheme, message_id) = (fields.scheme, fields.message_id.as_str());
         let sender = sender_mailbox(config)?;
         let backend = self.scheme_backend(scheme, Some(config))?;
-        let own = Fingerprint::parse(&self.own_key(config, scheme).await?.fingerprint)?;
         let request = EncryptRequest {
-            recipients: vec![own.clone()],
+            recipients: vec![own],
             hidden_recipients: Vec::new(),
-            encrypt_to_self: own,
+            encrypt_to_self: None,
             signer: None,
             // Encrypting to a public key needs no passphrase.
             prompt: PassphrasePrompt::Never,
@@ -354,6 +426,8 @@ impl<C: Connector> Engine<C> {
             original_encrypted: false,
             encryption_choice: EncryptionChoice::Automatic,
             signature: DraftSigned::InText,
+            kept_sealed: Some(scheme.is_some()),
+            listed: None,
         };
         let adopted = ServerCopy {
             mailbox: state.location.mailbox,
@@ -403,6 +477,11 @@ impl<C: Connector> Engine<C> {
                 Ok::<_, Error>(None)
             })
             .await
+    }
+
+    /// Whether saved draft `id` is kept sealed (encrypted to the sender's own key).
+    pub async fn draft_sealed(&self, id: i64) -> Result<bool, Error> {
+        Ok(self.draft_fields(id).await?.sealed())
     }
 
     async fn draft_fields(&self, id: i64) -> Result<DraftFields, Error> {
@@ -522,11 +601,18 @@ fn saved_summary(stored: &StoredDraft, fields: &DraftFields, raw: &[u8]) -> Draf
         encrypted: fields.sealed(),
         has_attachments: false,
     };
-    if !fields.sealed() {
-        let draft = hermod_mime::draft_of_sent(raw, &fields.bcc);
-        summary.subject = Some(draft.subject);
-        summary.to = hermod_mime::format_mailboxes(&draft.to);
-        summary.has_attachments = !draft.attachments.is_empty();
+    let listed = if fields.sealed() {
+        fields.listed.clone()
+    } else {
+        Some(ListedDraft::of(&hermod_mime::draft_of_sent(
+            raw,
+            &fields.bcc,
+        )))
+    };
+    if let Some(listed) = listed {
+        summary.subject = Some(listed.subject);
+        summary.to = listed.to;
+        summary.has_attachments = listed.has_attachments;
     }
     summary
 }
@@ -784,6 +870,28 @@ async fn drop_save<C: Connector>(context: &ActorContext<C>, draft: i64) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fields(encrypt: bool, original_encrypted: bool) -> DraftFields {
+        let json = format!(
+            r#"{{"message_id":"d@example.org","bcc":[],"scheme":"openpgp","sign":false,"encrypt":{encrypt},"original_encrypted":{original_encrypted}}}"#
+        );
+        serde_json::from_str(&json).expect("fields")
+    }
+
+    /// Without an own key a draft is kept in plaintext, even one to be encrypted, unless it
+    /// quotes encrypted mail; a key that exists but fails never lets secret text through.
+    #[test]
+    fn a_draft_without_an_own_key_is_kept_in_plaintext_unless_it_quotes_encrypted_mail() {
+        let none = || Err(Error::NoOwnKey("no key".to_owned()));
+        let plaintext =
+            |result: Result<DraftSealing, Error>| matches!(result, Ok(DraftSealing::Plaintext));
+        assert!(plaintext(draft_sealing(&fields(true, false), none())));
+        assert!(plaintext(draft_sealing(&fields(false, false), none())));
+        assert!(draft_sealing(&fields(false, true), none()).is_err());
+        let several = || Err(Error::OwnKey("several keys".to_owned()));
+        assert!(draft_sealing(&fields(true, false), several()).is_err());
+        assert!(plaintext(draft_sealing(&fields(false, false), several())));
+    }
 
     /// Drafts saved before the signature block was kept still load: their signature is
     /// looked for in the text. A kept one goes into the fields and back.

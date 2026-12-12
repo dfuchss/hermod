@@ -142,6 +142,10 @@ pub enum Error {
     NoCrypto(hermod_protocol::ProtectionScheme),
     #[error("{0}")]
     OwnKey(String),
+    /// The account has no own key or certificate of the scheme at all (none configured, none
+    /// with the sender address): it cannot sign, but can encrypt to the recipients only.
+    #[error("{0}")]
+    NoOwnKey(String),
     #[error("DKIM/DMARC check: {0}")]
     Authentication(String),
     #[error("encryption keys need your attention: {0}")]

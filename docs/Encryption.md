@@ -26,7 +26,7 @@ The worst signature in a message decides. Only a signature over the whole messag
 
 ### Domain check (DKIM and DMARC)
 
-A dashed chip shows whether the sender's domain vouches for the message: Hermod checks the DKIM signatures over the stored bytes and the domain's DMARC policy, with its own DNS lookups. A message whose domain fails DMARC with a `quarantine` or `reject` policy gets a warning banner. A DKIM signature only counts for the sender if its domain is the From domain or one below it.
+A dashed chip shows whether the sender's domain vouches for the message (not for your own mail: messages in Sent and Drafts, found by their special-use flag, and mail from one of your own addresses are not checked, so they show no chip): Hermod checks the DKIM signatures over the stored bytes and the domain's DMARC policy, with its own DNS lookups. A message whose domain fails DMARC with a `quarantine` or `reject` policy gets a warning banner. A DKIM signature only counts for the sender if its domain is the From domain or one below it.
 
 The check is cached, never delays the reader, and can be switched off per account (*Check DKIM*); it asks DNS, which tells the resolver which domains mail you. `Authentication-Results` headers of your own server are shown only if you enter its authserv-id (*Own server's authserv-id*); without it, such headers are ignored, because a server that adds none of its own would pass on one the sender forged.
 
@@ -38,13 +38,13 @@ A sender whose domain has non-ASCII characters is shown in its ASCII (punycode) 
 
 ## Writing
 
-The compose window has the scheme (**OpenPGP** or **S/MIME**), **Sign** and **Encrypt**.
+The compose window has **Sign** and **Encrypt**, and the scheme switch (**OpenPGP** or **S/MIME**) when both schemes can be used for the message: gpg and gpgsm are installed, and for each scheme you have an own key or every recipient has one. Otherwise the one usable scheme is used without a switch.
 
 ![Settings → Security: the protection scheme, own keys and defaults per account](screenshots/settings-security-light.png)
 
 - New messages start signed or encrypted as set per account and scheme (Settings → Security). If the recipients' keys decide the scheme (all have only OpenPGP keys, or only S/MIME certificates), it is chosen for you; otherwise the account's preferred scheme is used, and with recipients of both kinds Hermod asks.
 - With Encrypt on, every recipient needs a key. The panel *Encryption keys* lists them: verified, unverified, from Autocrypt, missing or changed. For a missing OpenPGP key, *Look up on the network* asks the Web Key Directory and then your keyserver (with your own `dirmngr.conf`, so a Tor or proxy setup applies); you choose which key to import. Nothing is looked up without that click.
-- Encrypted mail is also encrypted to your own key, so you can read it in Sent. Bcc recipients are hidden: with OpenPGP through hidden recipients, with S/MIME by a separate copy per Bcc recipient.
+- Encrypted mail is also encrypted to your own key, so you can read it in Sent. **Without an own key** of the scheme, Sign is unavailable but Encrypt works: the message is encrypted to the recipients only, so nobody else can read it, and neither can you, not even your copy in Sent. The compose window says so while Encrypt is on. Bcc recipients are hidden: with OpenPGP through hidden recipients, with S/MIME by a separate copy per Bcc recipient.
 - **Pinned keys.** The first key used for an address is pinned (per address and scheme). If the best key for that address changes later, sending stops with *Key changed* until you confirm the new key. Pins are listed in Settings → Security, where they can be forgotten.
 - If an account encrypts by default, turning Encrypt off is an explicit choice; a reply to encrypted mail with encryption off shows a warning.
 - Signed or encrypted messages carry **protected headers** (RFC 9788): the subject, sender and recipients are inside the signature or the encryption. Encrypted mail goes out with the subject `[...]`. A From address inside that differs from the outer one is shown as a warning.
@@ -62,9 +62,11 @@ Autocrypt keys are never imported into your GnuPG keyring; they live in Hermod's
 
 ## Encrypted drafts
 
-A draft of an encrypted message, or of a reply to encrypted mail, is encrypted to your own key or certificate before it is stored locally or on the server; only the subject `[...]`, the sender, the date and the Message-ID stay outside. Opening it again decrypts it, which may ask for your passphrase. Without an own key such a draft cannot be saved.
+Whenever the account has an own key or certificate of the message's scheme, every draft is encrypted to it (and to nobody else) before it is stored locally or on the server, whether or not the message will be encrypted when it is sent; only the subject `[...]`, the sender, the date and the Message-ID stay outside. Opening it again decrypts it, which may ask for your passphrase. Sign and Encrypt are kept beside the draft on this computer and come back as you left them; a draft taken over from the server on another computer opens with Encrypt on. For a draft of mail that is not going to be encrypted, the Drafts list on this computer still shows its subject and recipients.
 
-Encrypted mail held for undo is kept as such a draft too, so *Undo* opens it again without plaintext ever reaching the disk.
+Without an own key, drafts are saved unencrypted, also those of mail that will be encrypted when sent; the compose window says so while Encrypt is on, and *Saved* (not *Saved encrypted*) shows how it was kept. A reply to encrypted mail is never saved unencrypted: without an own key it is not saved at all. An own key that exists but cannot be used (several candidates, a configured one missing) does not let the draft of an encrypted message be saved in plaintext either.
+
+Encrypted mail held for undo is kept as such a draft too, so *Undo* opens it again; with an own key, without plaintext ever reaching the disk.
 
 ## Your own key
 

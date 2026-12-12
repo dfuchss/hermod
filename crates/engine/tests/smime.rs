@@ -57,6 +57,13 @@ struct Home {
 
 impl Home {
     async fn new() -> Option<Self> {
+        let home = Self::without_own_certificate().await?;
+        home.import_own_certificate().await;
+        Some(home)
+    }
+
+    /// The test root trusted, but no certificate of the owner.
+    async fn without_own_certificate() -> Option<Self> {
         let gpgsm = hermod_gpg::find_gpgsm(None, &hermod_gpg::SystemEnvironment)?;
         let directory = hermod_gpg::testing::TestHome::answering("hs", "hermod-test");
         let home = Self { gpgsm, directory };
@@ -64,11 +71,14 @@ impl Home {
         let trustlist = format!("{} S\n", root.fingerprints[0]);
         std::fs::write(home.path().join("trustlist.txt"), trustlist).expect("trustlist");
         home.import("intermediate.pem").await;
-        home.backend()
+        Some(home)
+    }
+
+    async fn import_own_certificate(&self) {
+        self.backend()
             .import_pkcs12(&fixture("owner.p12"), PassphrasePrompt::Allow)
             .await
             .expect("PKCS#12 import");
-        Some(home)
     }
 
     fn path(&self) -> &Path {
@@ -152,7 +162,10 @@ impl Setup {
 
     /// `None` (test skipped) without gpgsm.
     async fn with_openpgp(openpgp: Option<GpgBackend>) -> Option<Self> {
-        let home = Home::new().await?;
+        Self::with_home(Home::new().await?, openpgp).await
+    }
+
+    async fn with_home(home: Home, openpgp: Option<GpgBackend>) -> Option<Self> {
         let directory = TempDir::new().expect("temp dir");
         let server = FakeServer::new(CONDSTORE_MOVE_UIDPLUS);
         server.add_special_mailbox("Sent", SpecialUse::Sent);
@@ -797,15 +810,21 @@ impl GpgHome {
     fn new(address: &str) -> Option<Self> {
         let gpg = hermod_gpg::find_gpg(None, &hermod_gpg::SystemEnvironment)?;
         let directory = hermod_gpg::testing::TestHome::new("hg");
-        let status = Command::new(&gpg)
+        let home = Self { gpg, directory };
+        home.generate(address);
+        Some(home)
+    }
+
+    /// Makes a key (with its secret key) for `address`.
+    fn generate(&self, address: &str) {
+        let status = Command::new(&self.gpg)
             .arg("--homedir")
-            .arg(directory.path())
+            .arg(self.directory.path())
             .args(["--batch", "--passphrase", "", "--pinentry-mode", "loopback"])
             .args(["--quick-gen-key", address, "default", "default", "never"])
             .status()
             .expect("gpg runs");
         assert!(status.success());
-        Some(Self { gpg, directory })
     }
 
     fn backend(&self) -> GpgBackend {
@@ -814,6 +833,8 @@ impl GpgHome {
     }
 }
 
+/// The scheme follows the recipients' keys; the user may switch, and is asked about mixed
+/// recipients, only while both schemes are usable (an own key, or a key of every recipient).
 #[tokio::test]
 async fn mixed_recipients_make_the_user_choose_the_scheme() {
     const BOB: &str = "bob@example.invalid";
@@ -834,6 +855,30 @@ async fn mixed_recipients_make_the_user_choose_the_scheme() {
                 .expect("choice")
         }
     };
+    let use_scheme = |scheme, automatic, switchable| SchemeChoice::Use {
+        scheme,
+        automatic,
+        switchable,
+    };
+    // No own OpenPGP key yet: OpenPGP is usable only when every recipient has a key.
+    assert_eq!(
+        choice(&[ALICE, BOB]).await,
+        use_scheme(ProtectionScheme::Smime, true, false)
+    );
+    assert_eq!(
+        choice(&[BOB]).await,
+        use_scheme(ProtectionScheme::OpenPgp, true, true)
+    );
+    assert_eq!(
+        choice(&[ALICE]).await,
+        use_scheme(ProtectionScheme::Smime, true, false)
+    );
+    assert_eq!(
+        choice(&["nobody@example.invalid"]).await,
+        use_scheme(ProtectionScheme::Smime, true, false)
+    );
+
+    gpg_home.generate(OWNER);
     assert_eq!(
         choice(&[ALICE, BOB]).await,
         SchemeChoice::Ask {
@@ -841,28 +886,56 @@ async fn mixed_recipients_make_the_user_choose_the_scheme() {
             smime_only: vec![ALICE.to_owned()],
         }
     );
-    assert_eq!(
-        choice(&[BOB]).await,
-        SchemeChoice::Use {
-            scheme: ProtectionScheme::OpenPgp,
-            automatic: true,
-        }
-    );
-    assert_eq!(
-        choice(&[ALICE]).await,
-        SchemeChoice::Use {
-            scheme: ProtectionScheme::Smime,
-            automatic: true,
-        }
-    );
-    // Nobody with a key: the account's preference.
+    // Nobody with a key: the account's preference, and the user may switch.
     assert_eq!(
         choice(&["nobody@example.invalid"]).await,
-        SchemeChoice::Use {
-            scheme: ProtectionScheme::Smime,
-            automatic: false,
-        }
+        use_scheme(ProtectionScheme::Smime, false, true)
     );
+}
+
+/// Without an own certificate, mail can be encrypted to the recipients' certificates only
+/// (the owner cannot read it, not even in Sent); signing still needs the own certificate.
+#[tokio::test]
+async fn mail_is_encrypted_to_the_recipients_only_without_an_own_certificate() {
+    let Some(home) = Home::without_own_certificate().await else {
+        return;
+    };
+    let Some(setup) = Setup::with_home(home, None).await else {
+        return;
+    };
+    setup.home.import("alice.pem").await;
+    let crypto = setup
+        .engine
+        .sender_crypto(&account_id(), ProtectionScheme::Smime)
+        .await
+        .expect("sender crypto");
+    assert!(crypto.no_own_key && crypto.problem.is_some(), "{crypto:?}");
+    assert!(
+        setup
+            .send(draft(&[ALICE], &[], SECRET), SIGN_AND_ENCRYPT)
+            .await
+            .is_err(),
+        "signing needs an own certificate"
+    );
+    setup
+        .send(draft(&[ALICE], &[], SECRET), ENCRYPT)
+        .await
+        .expect("send");
+    let sent = setup.last_sent();
+    assert!(sent.contains("smime-type=\"enveloped-data\""), "{sent}");
+    assert!(!sent.contains("ZEBRA"));
+
+    // Even with the owner's certificate (and its passphrase) here now, the message stays
+    // closed: it was not encrypted to the owner.
+    setup.home.import_own_certificate().await;
+    let id = setup.deliver(sent.as_bytes()).await;
+    let shown = setup.open(id, PassphrasePrompt::Allow).await;
+    assert!(
+        matches!(shown.security.encryption, EncryptionSummary::Locked { .. }),
+        "{:?}",
+        shown.security.encryption
+    );
+    assert!(!shown.body_text.contains("ZEBRA"));
 }
 
 #[tokio::test]

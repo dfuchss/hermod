@@ -362,6 +362,10 @@ pub struct DraftSaved {
     pub draft: i64,
     /// Unix seconds.
     pub saved_at: i64,
+    /// Kept encrypted to the sender's own key, here and on the server; without an own key a
+    /// draft is kept in plaintext, even one of mail that is encrypted when sent.
+    #[serde(default)]
+    pub encrypted: bool,
 }
 
 /// One entry of the Drafts mailbox: a draft saved on this computer (`draft`), or a copy on

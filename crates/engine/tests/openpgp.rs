@@ -278,6 +278,24 @@ const SIGN_AND_ENCRYPT: Protection = Protection {
     sign: true,
     encrypt: true,
 };
+const ENCRYPT: Protection = Protection {
+    scheme: ProtectionScheme::OpenPgp,
+    sign: false,
+    encrypt: true,
+};
+/// Neither signed nor encrypted, in S/MIME, which these setups have no backend for: without
+/// an own key of its scheme, such a draft is kept in plaintext.
+const UNSEALED: SendOptions = SendOptions {
+    original: None,
+    protection: Protection {
+        scheme: ProtectionScheme::Smime,
+        sign: false,
+        encrypt: false,
+    },
+    draft: None,
+    unencrypted_chosen: false,
+    signature: hermod_protocol::DraftSigned::InText,
+};
 
 #[tokio::test]
 async fn signed_and_encrypted_mail_round_trips_and_its_plaintext_stays_off_disk() {
@@ -1103,10 +1121,9 @@ async fn save_plain_then_sealed(
         signature: hermod_protocol::DraftSigned::OwnBlock(2),
         ..SendOptions::default()
     };
-    let plain = SendOptions::default();
     let id = setup
         .engine
-        .save_draft(&account_id(), None, draft(&[BOB], &[], early), plain)
+        .save_draft(&account_id(), None, draft(&[BOB], &[], early), UNSEALED)
         .await
         .expect("plain save");
     let sealed = full_draft("SEALED-SUBJECT", &format!("{secret}\n"), hidden);
@@ -1243,7 +1260,7 @@ async fn a_synced_plaintext_state_leaves_no_trace_once_the_draft_is_sealed() {
     first.subject = early_subject.to_owned();
     let id = setup
         .engine
-        .save_draft(&account_id(), None, first, SendOptions::default())
+        .save_draft(&account_id(), None, first, UNSEALED)
         .await
         .expect("plain save");
     setup.engine.sync(&account_id()).await.expect("append");
@@ -1290,13 +1307,8 @@ async fn a_synced_plaintext_state_leaves_no_trace_once_the_draft_is_sealed() {
     setup.engine.shutdown().await;
 }
 
-/// Without an own key, a draft that will be encrypted is not saved at all (never as
-/// plaintext).
-#[tokio::test]
-async fn an_encrypted_draft_without_an_own_key_is_not_saved() {
-    let Some(setup) = Setup::new().await else {
-        return;
-    };
+/// The account "other", whose sender address has no key in the keyring.
+async fn add_account_without_key(setup: &Setup) -> AccountId {
     let mut other = account();
     other.id = AccountId::new("other").expect("id");
     other.sender = Some(Sender {
@@ -1304,17 +1316,136 @@ async fn an_encrypted_draft_without_an_own_key_is_not_saved() {
         email: "nokey@example.org".to_owned(),
     });
     setup.engine.add_account(other.clone()).await.expect("add");
-    let secret = "UNSAVED-SECRET-TEXT";
+    other.id
+}
+
+/// Without an own key, a draft is kept in plaintext even if the message will be encrypted
+/// when sent, and opens with the toggles the user chose.
+#[tokio::test]
+async fn an_encrypted_draft_without_an_own_key_is_saved_in_plaintext() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let other = add_account_without_key(&setup).await;
+    let text = "PLAINTEXT-DRAFT-TEXT";
     let options = SendOptions {
-        protection: SIGN_AND_ENCRYPT,
+        protection: ENCRYPT,
         ..SendOptions::default()
     };
-    let saved = setup
+    let id = setup
         .engine
-        .save_draft(&other.id, None, draft(&[BOB], &[], secret), options)
-        .await;
-    assert!(saved.is_err());
-    assert!(!setup.on_disk(secret));
+        .save_draft(&other, None, draft(&[BOB], &[], text), options)
+        .await
+        .expect("saved");
+    assert!(setup.on_disk(text), "kept in plaintext");
+    assert!(!setup.engine.draft_sealed(id).await.expect("fields"));
+    let listed = setup.engine.drafts(&other).await.expect("list");
+    assert!(!listed[0].encrypted);
+    assert_eq!(listed[0].subject.as_deref(), Some("Quarterly numbers"));
+    let opened = setup.engine.draft(id).await.expect("open");
+    assert_eq!(opened.options.protection, ENCRYPT);
+    assert!(opened.draft.body_markdown.contains(text));
+    setup.engine.shutdown().await;
+}
+
+/// With an own key, a draft of mail that goes out unencrypted is sealed all the same: the
+/// server only gets ciphertext, the Drafts list still shows its subject, and it opens with
+/// Sign and Encrypt as the user left them.
+#[tokio::test]
+async fn an_unencrypted_draft_is_sealed_when_there_is_an_own_key() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup
+        .server
+        .add_special_mailbox("Drafts", SpecialUse::Drafts);
+    setup.engine.sync(&account_id()).await.expect("sync");
+    let text = "UNENCRYPTED-MAIL-DRAFT-TEXT";
+    let options = SendOptions {
+        protection: SIGN,
+        ..SendOptions::default()
+    };
+    let id = setup
+        .engine
+        .save_draft(&account_id(), None, draft(&[BOB], &[], text), options)
+        .await
+        .expect("save");
+    setup.engine.sync(&account_id()).await.expect("append");
+    assert_only_ciphertext(&setup, &[text]);
+    assert!(setup.engine.draft_sealed(id).await.expect("fields"));
+    let listed = setup.engine.drafts(&account_id()).await.expect("list");
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0].encrypted);
+    assert_eq!(listed[0].subject.as_deref(), Some("Quarterly numbers"));
+    assert_eq!(listed[0].to, BOB);
+    let opened = setup.engine.draft(id).await.expect("decrypts");
+    assert!(opened.draft.body_markdown.contains(text));
+    assert_eq!(opened.options.protection, SIGN);
+    assert!(!setup.home.asked_for_passphrase());
+    setup.engine.shutdown().await;
+}
+
+/// Without an own key, mail can be encrypted, to the recipients only (not even the sender
+/// can read the Sent copy); signing still needs the own key.
+#[tokio::test]
+async fn mail_is_encrypted_to_the_recipients_only_without_an_own_key() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let other = add_account_without_key(&setup).await;
+    setup.engine.sync(&other).await.expect("sync");
+    setup.home.generate(&format!("Bob <{BOB}>"));
+    let crypto = setup
+        .engine
+        .sender_crypto(&other, ProtectionScheme::OpenPgp)
+        .await
+        .expect("sender crypto");
+    assert!(crypto.no_own_key && crypto.problem.is_some(), "{crypto:?}");
+    let options = |protection| SendOptions {
+        protection,
+        ..SendOptions::default()
+    };
+    let marker = "ONLY-FOR-BOB";
+    assert!(
+        setup
+            .engine
+            .send(
+                &other,
+                draft(&[BOB], &[], marker),
+                options(SIGN_AND_ENCRYPT)
+            )
+            .await
+            .is_err(),
+        "signing needs an own key"
+    );
+    setup
+        .engine
+        .send(&other, draft(&[BOB], &[], marker), options(ENCRYPT))
+        .await
+        .expect("send");
+    setup.engine.sync(&other).await.expect("sync");
+    let sent = setup.last_sent();
+    assert!(sent.contains("multipart/encrypted"), "{sent}");
+    assert!(!sent.contains(marker));
+    let ciphertext = hermod_mime::security_structure(sent.as_bytes())
+        .wrapped
+        .expect("encrypted")
+        .data;
+    let packets = String::from_utf8(
+        setup
+            .home
+            .gpg(&["--list-only", "--list-packets"], &ciphertext),
+    )
+    .expect("packet listing");
+    assert_eq!(
+        packets.matches(":pubkey enc packet:").count(),
+        1,
+        "only Bob's key: {packets}"
+    );
+    // Bob (whose secret key is in this keyring) reads it.
+    let shown = setup.receive(sent.as_bytes()).await;
+    assert_eq!(shown.security.encryption, EncryptionSummary::Decrypted);
+    assert!(shown.body_text.contains(marker));
     setup.engine.shutdown().await;
 }
 
