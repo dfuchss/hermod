@@ -6,7 +6,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect } from '../support/fixtures.js';
 import { outputDir } from '../support/paths.js';
-import { dialog, mailbox, openMessage, reader, waitForInbox } from '../support/ui.js';
+import { dialog, mailbox, openMessage, reader, row, waitForInbox } from '../support/ui.js';
 
 const DIR = join(outputDir, 'survey');
 const MAIN_SIZES = [{ width: 1280, height: 800 }, { width: 900, height: 640 }];
@@ -166,6 +166,41 @@ test('survey: settings', async ({ app }) => {
     await survey(page, 'settings-key-setup');
     await page.keyboard.press('Escape');
   }
+});
+
+test('survey: storage', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  const settings = await openSettings(page, 'Storage');
+  await expect(settings.getByRole('table').getByRole('rowheader', { name: 'Work' })).toBeVisible();
+  await settings.getByRole('checkbox', { name: 'Sync Receipts' }).uncheck();
+  await expect(settings.getByText('Not synced: fetched when opened')).toBeVisible();
+  const top = () => settings.locator('.settings-content').evaluate((content) => { content.scrollTop = 0; });
+  const scrollTo = (name) => () => settings.getByRole('heading', { level: 3, name }).evaluate((h) => h.scrollIntoView({ block: 'start' }));
+  await survey(page, 'settings-storage', { prepare: top });
+  await survey(page, 'settings-storage-folders', { prepare: scrollTo('Folders') });
+  await survey(page, 'settings-storage-free-space', { prepare: scrollTo('Space on this computer') });
+  await settings.getByRole('button', { name: 'Headers only' }).click();
+  await expect(settings.getByRole('combobox', { name: 'Whole if younger than' })).toBeHidden();
+  await survey(page, 'settings-storage-headers', { prepare: top });
+
+  await settings.getByRole('combobox', { name: 'Older than' }).selectOption({ label: 'Any age' });
+  await settings.getByRole('combobox', { name: 'Or larger than' }).selectOption({ label: '1 MB' });
+  await settings.getByRole('button', { name: 'Show what it frees' }).click();
+  await expect(dialog(page).getByRole('heading', { name: /Free space for/ })).toBeVisible();
+  await survey(page, 'storage-free-space-dialog');
+  await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+  await settings.getByRole('button', { name: 'Close settings' }).click();
+
+  // The greyed folder and the search on the server.
+  await expect(mailbox(page, 'Work', 'Receipts')).toHaveClass(/unsynced/);
+  const box = page.getByRole('searchbox', { name: 'Search mail' });
+  await box.fill('widths');
+  await box.press('Enter');
+  await page.getByRole('button', { name: 'On the server' }).click();
+  await expect(page.getByRole('button', { name: 'On the server' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(row(page, /revised floor plan/)).toBeVisible();
+  await survey(page, 'search-on-server');
 });
 
 test('survey: import and export', async ({ app }) => {
