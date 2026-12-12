@@ -121,8 +121,8 @@ impl Drop for Downloading<'_> {
 }
 
 /// Downloads the IMAP message at `location` (stored as `message`) piece by piece into a new
-/// download file of the store. It must have the size the server gives as its `RFC822.SIZE`
-/// (else [`Error::WrongSize`]), and the disk room for it.
+/// download file of the store. Its size must be near the server's `RFC822.SIZE`
+/// ([`size_fits`], else [`Error::WrongSize`]), and the disk must have room for that.
 async fn fetch_to_file(
     session: &mut impl ImapSession,
     store: &StoreHandle,
@@ -154,10 +154,10 @@ async fn fetch_to_file(
             .filter(|length| *length <= PIECE)
             .ok_or(Error::NoPartialFetch)?;
         file = append(file, piece).await?;
-        // At most `size` (at most MAX_BY_HAND): a server sending more is stopped at once.
+        // A server sending far more than it announced is stopped at once.
         let done = offset
             .checked_add(length)
-            .filter(|done| u64::from(*done) <= size)
+            .filter(|done| u64::from(*done) <= most_bytes(size))
             .ok_or(Error::WrongSize {
                 announced: size,
                 received: u64::from(offset) + u64::from(length),
@@ -165,14 +165,14 @@ async fn fetch_to_file(
         offset = done;
         control.report(TransferProgress {
             done: u64::from(done),
-            total: size,
+            total: size.max(u64::from(done)),
             messages: 0,
         });
         if length < PIECE {
             break;
         }
     }
-    if u64::from(offset) == size {
+    if size_fits(size, u64::from(offset)) {
         Ok(file)
     } else {
         Err(Error::WrongSize {
@@ -180,6 +180,32 @@ async fn fetch_to_file(
             received: u64::from(offset),
         })
     }
+}
+
+/// Slack on top of twice the announced size, for small messages.
+const SIZE_SLACK: u64 = 1024 * 1024;
+
+/// The most bytes a download of a message announced as `announced` bytes may have: twice
+/// that and [`SIZE_SLACK`], but no more than the disk check left room for
+/// ([`hermod_store::DOWNLOAD_SPACE_MARGIN`]) and [`MAX_BY_HAND`].
+fn most_bytes(announced: u64) -> u64 {
+    announced
+        .saturating_mul(2)
+        .saturating_add(SIZE_SLACK)
+        .min(announced.saturating_add(hermod_store::DOWNLOAD_SPACE_MARGIN))
+        .min(MAX_BY_HAND)
+}
+
+/// Whether `received` bytes are a plausible download of a message announced as `announced`.
+/// `RFC822.SIZE` is only an estimate on some servers (Exchange; others that store mail
+/// compressed or convert it on the fly differ by line endings), so an exact match would fail
+/// every download by hand there. The message is matched by UIDVALIDITY, UID and, once
+/// downloaded, its Message-ID ([`store_download`]); only a size grossly off (more than twice
+/// and [`SIZE_SLACK`] either way, or beyond [`most_bytes`]) is taken for a different, cut
+/// off or bogus answer.
+fn size_fits(announced: u64, received: u64) -> bool {
+    received <= most_bytes(announced)
+        && announced <= received.saturating_mul(2).saturating_add(SIZE_SLACK)
 }
 
 /// The size of message `uid` (stored as `message`) by its `RFC822.SIZE`; at most

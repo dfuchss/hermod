@@ -201,10 +201,10 @@ async fn a_download_by_hand_takes_only_the_stored_message() {
     assert!(engine.message(id).await.unwrap().download_size.is_some());
 }
 
-/// A download must have the size the server gives as its `RFC822.SIZE`: more (stopped at once)
-/// or less is discarded, and the message stays as it was.
+/// `RFC822.SIZE` may be an estimate: a download near it is taken, one grossly off it (far
+/// more, stopped at once, or far less) is discarded and the message stays as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_download_by_hand_of_another_size_is_discarded() {
+async fn a_download_by_hand_far_off_its_size_is_discarded() {
     let server = FakeServer::new(QRESYNC);
     let raw = mail("huge", 2_500_000);
     let huge = server.deliver("INBOX", &raw);
@@ -214,16 +214,7 @@ async fn a_download_by_hand_of_another_size_is_discarded() {
     let id = id_of(&engine, "huge").await;
     let length = u32::try_from(raw.len()).unwrap();
 
-    server.set_reported_size_of(huge, length + 1);
-    let result = engine
-        .download_message(id, TransferControl::new(|_| {}))
-        .await;
-    assert!(
-        matches!(result, Err(Error::WrongSize { received, .. }) if received == u64::from(length)),
-        "{result:?}"
-    );
-
-    server.set_reported_size_of(huge, 1_500_000);
+    server.set_reported_size_of(huge, 500_000);
     let before = server.partial_fetches().len();
     let result = engine
         .download_message(id, TransferControl::new(|_| {}))
@@ -232,7 +223,7 @@ async fn a_download_by_hand_of_another_size_is_discarded() {
         matches!(
             result,
             Err(Error::WrongSize {
-                announced: 1_500_000,
+                announced: 500_000,
                 ..
             })
         ),
@@ -244,8 +235,24 @@ async fn a_download_by_hand_of_another_size_is_discarded() {
         "stopped at once"
     );
 
+    server.set_reported_size_of(huge, 2 * length + 2 * 1024 * 1024);
+    let result = engine
+        .download_message(id, TransferControl::new(|_| {}))
+        .await;
+    assert!(
+        matches!(result, Err(Error::WrongSize { received, .. }) if received == u64::from(length)),
+        "{result:?}"
+    );
     assert!(engine.message(id).await.unwrap().download_size.is_some());
     assert_eq!(downloads_left(&data_dir), 0);
+
+    // An estimate (other line endings) is near enough.
+    server.set_reported_size_of(huge, length - 50_000);
+    engine
+        .download_message(id, TransferControl::new(|_| {}))
+        .await
+        .unwrap();
+    assert_eq!(engine.message(id).await.unwrap().download_size, None);
 }
 
 /// While a message is being downloaded by hand, a second download of it is refused; once the
