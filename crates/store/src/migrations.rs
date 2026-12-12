@@ -33,7 +33,10 @@ use std::path::Path;
 
 /// Step `n` (1-based) brings the schema from version `n - 1` to `n`. Append only (see the
 /// module docs).
-const STEPS: &[M<'static>] = &[M::up(include_str!("schema_v1.sql")).foreign_key_check()];
+const STEPS: &[M<'static>] = &[
+    M::up(include_str!("schema_v1.sql")).foreign_key_check(),
+    M::up(include_str!("schema_v2.sql")).foreign_key_check(),
+];
 
 /// The schema version this code builds.
 pub(crate) const LATEST_VERSION: usize = STEPS.len();

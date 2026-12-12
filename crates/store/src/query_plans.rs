@@ -7,10 +7,10 @@
 //! of a store without `ANALYZE` statistics, as Hermod never gathers any.
 
 use crate::{
-    AgendaRange, AutocryptKey, ContactChanges, ContactFields, Envelope, EventChanges, HtmlScope,
-    NewContact, NewEvent, NewMessage, NewOperation, NewOutgoing, Occurrence, OutboxState,
-    PopOrigin, RemoteImageSender, SearchCriteria, SearchCursor, SearchOrder, SearchScope,
-    ServerCopy, Store, SyncState,
+    AgendaRange, AutocryptKey, BodyCriteria, ContactChanges, ContactFields, Envelope, EventChanges,
+    HtmlScope, NewBody, NewContact, NewEvent, NewMessage, NewOperation, NewOutgoing, Occurrence,
+    OutboxState, PopOrigin, RemoteImageSender, SearchCriteria, SearchCursor, SearchOrder,
+    SearchScope, ServerCopy, Store, SyncState,
 };
 use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
 use hermod_protocol::ProtectionScheme;
@@ -24,6 +24,7 @@ const GROWING: &[&str] = &[
     "accounts",
     "mailboxes",
     "messages",
+    "headers_only",
     "operations",
     "pop_messages",
     "address_books",
@@ -99,6 +100,22 @@ const HOT: &[(&str, &str)] = &[
     (
         "WHERE NOT EXISTS (SELECT 1 FROM messages WHERE blob_hash = hash)",
         "messages_by_blob",
+    ),
+    (
+        "WHERE mailbox_id = ?1 AND internal_date >= ?2 AND size <= ?3",
+        "sqlite_autoindex_messages_1",
+    ),
+    (
+        "WHERE mailbox_id = ?1 AND hidden = 0 AND pending_mailbox_id IS NULL AND size > ?4",
+        "sqlite_autoindex_messages_1",
+    ),
+    (
+        "WHERE target = 'message:' || messages.id",
+        "operations_by_target",
+    ),
+    (
+        "WHERE mailbox_id IN (SELECT id FROM mailboxes WHERE account_id = ?1) GROUP BY",
+        "sqlite_autoindex_messages_1",
     ),
 ];
 
@@ -219,6 +236,42 @@ fn mail(store: &mut Store) -> (MailboxId, MessageId) {
     store.remove_messages(inbox, &[Uid(2)]).unwrap();
     store.remove_mailbox(archive).unwrap();
     (inbox, ids[0])
+}
+
+/// Mail stored by its header only: stored so, its body downloaded later, the bodies to
+/// download, the storage view and dropping bodies to free space.
+fn partial(store: &mut Store, inbox: MailboxId) {
+    let ids = store
+        .insert_headers_only(
+            inbox,
+            &[message(20, "header"), message(21, "other")],
+            &[9_000, 9_001],
+        )
+        .unwrap();
+    store.headers_only(ids[0]).unwrap();
+    store.missing_bodies(inbox, 0, 10_000, 100).unwrap();
+    let body = NewBody {
+        raw: b"Subject: header\r\n\r\nthe body\r\n",
+        body_text: "the body",
+        has_attachments: false,
+    };
+    store.fill_body(ids[0], &body).unwrap();
+    store.storage_use(&account()).unwrap();
+    store.database_bytes().unwrap();
+    let criteria = BodyCriteria {
+        arrived_before: Some(1_800_000_000),
+        larger_than: Some(1),
+        at_least: 0,
+    };
+    for droppable in store.droppable_bodies(inbox, &criteria).unwrap() {
+        store
+            .drop_body(
+                droppable.id,
+                &droppable.blob_hash,
+                b"Subject: header\r\n\r\n",
+            )
+            .unwrap();
+    }
 }
 
 /// Searching: by date page after page (keyset) in every scope, and by rank.
@@ -584,6 +637,7 @@ fn assert_uses(plans: &[(String, Vec<String>)], fragment: &str, index: &str) {
 fn hot_path_plans(store: &mut Store) -> Vec<(String, Vec<String>)> {
     let statements = traced(store, |store| {
         let (inbox, message) = mail(store);
+        partial(store, inbox);
         search(store, inbox);
         queue(store, message);
         outbox(store);

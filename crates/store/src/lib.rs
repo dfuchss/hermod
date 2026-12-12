@@ -28,6 +28,7 @@ mod folders;
 mod local;
 mod migrations;
 mod outbox;
+mod partial;
 mod pins;
 mod preferences;
 mod private;
@@ -50,6 +51,7 @@ pub use local::{PopOrigin, PopRecord};
 pub use outbox::{
     DurableBlob, NewOutgoing, OutboxState, OutgoingEntry, ServerCopy, StoredDraft, TakenOutgoing,
 };
+pub use partial::{BodyCriteria, DroppableBody, MissingBody, NewBody, StorageUse};
 pub use preferences::HtmlScope;
 pub use queue::{Batch, NewOperation, NextOperation, QueuedOperation};
 pub use remote_images::RemoteImageSender;
