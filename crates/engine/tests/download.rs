@@ -281,6 +281,16 @@ async fn a_folder_left_out_is_listed_greyed_and_synced_when_opened() {
     assert_eq!(server.raw_fetches(), [vec![archived]]);
     let listed = engine.messages(MailboxId(archive.id), 0, 10).await.unwrap();
     assert_eq!(listed.len(), 1);
+
+    // Renamed here, it keeps its options under its new name.
+    engine
+        .rename_mailbox(MailboxId(archive.id), None, "Old")
+        .await
+        .unwrap();
+    let options = engine.download_options(&account_id()).unwrap();
+    assert_eq!(options.folders.len(), 1);
+    assert_eq!(options.folders[0].name, "Old");
+    assert!(!options.syncs("Old"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

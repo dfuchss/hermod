@@ -8,7 +8,7 @@ use crate::engine::Engine;
 use crate::error::Error;
 use hermod_core::{AccountId, MailboxId};
 use hermod_protocol::{DownloadOptions, FolderDownload};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{PoisonError, RwLock};
 
 /// The download options of every account, as the settings screen changes them.
@@ -53,6 +53,30 @@ impl DownloadBook {
         old
     }
 
+    /// Gives the folder options of `account` the new names of renamed folders (`renamed`:
+    /// old and new name); returns every entry as it was if any changed.
+    fn rename_folders(
+        &self,
+        account: &AccountId,
+        renamed: &HashMap<String, String>,
+    ) -> Option<Vec<DownloadOptions>> {
+        let id = account.to_string();
+        let mut entries = self.options.write().unwrap_or_else(PoisonError::into_inner);
+        let old = entries.clone();
+        let mut changed = false;
+        let folders = entries
+            .iter_mut()
+            .filter(|entry| entry.account == id)
+            .flat_map(|entry| entry.folders.iter_mut());
+        for folder in folders {
+            if let Some(name) = renamed.get(&folder.name) {
+                folder.name.clone_from(name);
+                changed = true;
+            }
+        }
+        changed.then_some(old)
+    }
+
     fn restore(&self, entries: Vec<DownloadOptions>) {
         *self.options.write().unwrap_or_else(PoisonError::into_inner) = entries;
     }
@@ -95,6 +119,49 @@ impl<C: Connector> Engine<C> {
         self.download_options(&account)?;
         let options = checked(options)?;
         let old = self.downloads.replace(options);
+        let saved = self.save_config().await;
+        if saved.is_err() {
+            self.downloads.restore(old);
+        }
+        saved
+    }
+
+    /// The ids and names of the account's stored mailboxes.
+    pub(crate) async fn mailbox_names(
+        &self,
+        account: &AccountId,
+    ) -> Result<Vec<(MailboxId, String)>, Error> {
+        let account = account.clone();
+        let mailboxes = self
+            .store
+            .read(move |store| store.mailboxes(&account))
+            .await?;
+        Ok(mailboxes
+            .into_iter()
+            .map(|mailbox| (mailbox.id, mailbox.name))
+            .collect())
+    }
+
+    /// After folders of `account` were renamed here (`before`: the ids and names of its
+    /// mailboxes before), their download options follow them to their new names, so a folder
+    /// left out of the sync stays out. A folder renamed by another client loses its options.
+    pub(crate) async fn follow_renamed_folders(
+        &self,
+        account: &AccountId,
+        before: Vec<(MailboxId, String)>,
+    ) -> Result<(), Error> {
+        let after: HashMap<MailboxId, String> =
+            self.mailbox_names(account).await?.into_iter().collect();
+        let renamed: HashMap<String, String> = before
+            .into_iter()
+            .filter_map(|(id, old)| {
+                let new = after.get(&id)?;
+                (*new != old).then(|| (old, new.clone()))
+            })
+            .collect();
+        let Some(old) = self.downloads.rename_folders(account, &renamed) else {
+            return Ok(());
+        };
         let saved = self.save_config().await;
         if saved.is_err() {
             self.downloads.restore(old);
@@ -195,7 +262,18 @@ mod tests {
             ..DownloadOptions::default()
         });
         assert_eq!(book.snapshot(), Vec::new(), "defaults are no entry");
-        book.replace(options);
+        book.replace(options.clone());
+        let renamed = HashMap::from([
+            ("Archive".to_owned(), "Old".to_owned()),
+            ("Old".to_owned(), "Older".to_owned()),
+        ]);
+        assert_eq!(book.rename_folders(&work, &renamed), Some(vec![options]));
+        assert_eq!(
+            book.of(&work).folders,
+            [folder("Old", false)],
+            "renamed once"
+        );
+        assert_eq!(book.rename_folders(&work, &HashMap::new()), None);
         book.forget(&work);
         assert_eq!(book.snapshot(), Vec::new(), "forgotten");
     }

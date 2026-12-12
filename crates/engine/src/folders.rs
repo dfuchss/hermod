@@ -84,12 +84,14 @@ impl<C: Connector> Engine<C> {
         name: &str,
     ) -> Result<(), Error> {
         let account = self.mailbox_account(mailbox).await?;
+        let before = self.mailbox_names(&account).await?;
         let change = Change::Rename {
             mailbox,
             parent,
             name: name.to_owned(),
         };
-        self.change_folder(&account, change).await.map(drop)
+        self.change_folder(&account, change).await?;
+        self.follow_renamed_folders(&account, before).await
     }
 
     /// Deletes the folder: its messages go to Trash first (or are deleted for good if the
