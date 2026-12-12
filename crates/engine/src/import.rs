@@ -412,7 +412,7 @@ fn issue_at(
     ImportIssue {
         file: file.to_owned(),
         message,
-        subject,
+        subject: subject.map(|subject| shortened(&subject)),
         kind,
         reason: reason.into(),
     }
@@ -421,6 +421,15 @@ fn issue_at(
 /// The message with [`IMPORTED`] on top.
 fn marked(message: &[u8]) -> Vec<u8> {
     [IMPORTED, message].concat()
+}
+
+/// At most [`MAX_SUBJECT_CHARS`] of a subject: the file's subjects can be megabytes long, and a
+/// report holds hundreds.
+fn shortened(subject: &str) -> String {
+    match subject.char_indices().nth(MAX_SUBJECT_CHARS) {
+        Some((end, _)) => format!("{}\u{2026}", &subject[..end]),
+        None => subject.to_owned(),
+    }
 }
 
 /// Whether `bytes` start with a header field (`Name: value`) and parse as a message.
@@ -574,7 +583,7 @@ pub(crate) async fn replay_import<C: Connector>(
         .await
     {
         Err(error @ hermod_imap::ImapError::CommandFailed { .. }) => {
-            let subject = hermod_mime::envelope_of(&raw).subject.unwrap_or_default();
+            let subject = shortened(&hermod_mime::envelope_of(&raw).subject.unwrap_or_default());
             Err(Error::Transfer(format!(
                 "the server refused the imported message \u{201c}{subject}\u{201d}: {error}"
             )))
@@ -615,6 +624,15 @@ mod tests {
         assert!(!looks_like_mail(b"hello world\r\n"));
         assert!(!looks_like_mail(b"no header: here\r\n"));
         assert!(!looks_like_mail(b""));
+    }
+
+    #[test]
+    fn long_subjects_are_shortened() {
+        assert_eq!(shortened("short"), "short");
+        let long = "ä".repeat(MAX_SUBJECT_CHARS + 50);
+        let short = shortened(&long);
+        assert_eq!(short.chars().count(), MAX_SUBJECT_CHARS + 1);
+        assert!(short.ends_with('\u{2026}'));
     }
 
     #[test]
