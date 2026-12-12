@@ -26,7 +26,8 @@ pub(crate) enum Command {
 pub(crate) struct Shortcut {
     /// `KeyboardEvent.key` values, each a key of its own (so `J` is Shift+J).
     pub keys: &'static [&'static str],
-    /// How the overlay writes them.
+    /// How the overlay writes them, spelled for [`keys::label`] (`Mod+P`: ⌘P on macOS, Ctrl+P
+    /// elsewhere).
     pub shown: &'static [&'static str],
     pub description: &'static str,
     pub command: Command,
@@ -55,14 +56,14 @@ const NAVIGATION: [Shortcut; 5] = [
     },
     Shortcut {
         keys: &["J", "K"],
-        shown: &["⇧J", "⇧K"],
+        shown: &["Shift+J", "Shift+K"],
         description: "Extend the selection",
         command: Command::List,
     },
     Shortcut {
         keys: &[],
-        shown: &["⌘A"],
-        description: "Select all (Ctrl-A on Windows and Linux)",
+        shown: &["Mod+A"],
+        description: "Select all",
         command: Command::List,
     },
     Shortcut {
@@ -88,7 +89,7 @@ const TRIAGE: [Shortcut; 7] = [
     },
     Shortcut {
         keys: &["Delete", "Backspace"],
-        shown: &["⌫"],
+        shown: &["Delete"],
         description: "Delete",
         command: Command::Press("Delete"),
     },
@@ -112,8 +113,8 @@ const TRIAGE: [Shortcut; 7] = [
     },
     Shortcut {
         keys: &[],
-        shown: &["⌘P"],
-        description: "Print the open message (Ctrl-P on Windows and Linux)",
+        shown: &["Mod+P"],
+        description: "Print the open message",
         command: Command::List,
     },
 ];
@@ -133,7 +134,7 @@ const WRITING: [Shortcut; 4] = [
     },
     Shortcut {
         keys: &["R"],
-        shown: &["⇧R"],
+        shown: &["Shift+R"],
         description: "Reply all",
         command: Command::Press("R"),
     },
@@ -206,13 +207,13 @@ pub(crate) fn shortcut_key(key: &str, shift: bool) -> String {
     }
 }
 
-/// Whether a key press is ⌘, (Ctrl-, on Windows and Linux): the settings, as the settings
+/// Whether a key press is ⌘, (Ctrl+, on Windows and Linux): the settings, as the settings
 /// button says.
 fn is_settings_key(key: &str, command: bool, alt: bool) -> bool {
     key == "," && command && !alt
 }
 
-/// Whether a key press is ⌘P (Ctrl-P on Windows and Linux): print the open message.
+/// Whether a key press is ⌘P (Ctrl+P on Windows and Linux): print the open message.
 fn is_print_key(key: &str, command: bool, alt: bool) -> bool {
     key.eq_ignore_ascii_case("p") && command && !alt
 }
@@ -260,6 +261,14 @@ pub(crate) fn handle(ui: Ui) {
     });
 }
 
+/// How several messages are selected with the mouse, with this platform's command key.
+fn click_hint() -> String {
+    let command = if keys::is_mac() { "⌘" } else { "Ctrl" };
+    format!(
+        "They work outside text fields; {command}-click and Shift-click select several messages."
+    )
+}
+
 /// The overlay listing every shortcut (`?`).
 #[component]
 pub(crate) fn ShortcutsOverlay() -> impl IntoView {
@@ -276,7 +285,7 @@ pub(crate) fn ShortcutsOverlay() -> impl IntoView {
                     <div class="dialog-icon"><Icon icon=icondata::LuKeyboard /></div>
                     <div>
                         <h3>"Keyboard shortcuts"</h3>
-                        <p>"They work outside text fields; Cmd/Ctrl-click and Shift-click select several messages."</p>
+                        <p>{click_hint()}</p>
                     </div>
                 </div>
                 <div class="shortcut-sections">
@@ -291,7 +300,7 @@ pub(crate) fn ShortcutsOverlay() -> impl IntoView {
                                             .iter()
                                             .map(|shortcut| {
                                                 view! {
-                                                    <dt>{shortcut.shown.iter().map(|key| view! { <kbd>{*key}</kbd> }).collect_view()}</dt>
+                                                    <dt>{shortcut.shown.iter().map(|key| view! { <kbd>{keys::label(key)}</kbd> }).collect_view()}</dt>
                                                     <dd>{shortcut.description}</dd>
                                                 }
                                             })

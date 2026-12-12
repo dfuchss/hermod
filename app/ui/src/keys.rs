@@ -83,3 +83,58 @@ pub(crate) fn focus(selector: &str) -> bool {
         .and_then(|element| element.focus().ok())
         .is_some()
 }
+
+/// Whether the app runs on macOS, where shortcuts take ⌘ (Ctrl everywhere else).
+pub(crate) fn is_mac() -> bool {
+    web_sys::window()
+        .and_then(|window| window.navigator().user_agent().ok())
+        .is_some_and(|agent| agent.contains("Mac"))
+}
+
+/// How this platform writes a shortcut spelled like `Mod+P`, `Shift+R` or `Backspace`
+/// (`Mod` is ⌘ on macOS, Ctrl elsewhere): see [`label_for`].
+pub(crate) fn label(shortcut: &str) -> String {
+    label_for(shortcut, is_mac())
+}
+
+/// A shortcut spelled like `Mod+P` as macOS writes it (`mac`: symbols run together, ⌘P, ⇧R,
+/// ⌫) or as Windows and Linux do (names joined by `+`: Ctrl+P, Shift+R, Backspace).
+pub(crate) fn label_for(shortcut: &str, mac: bool) -> String {
+    let keys = shortcut.split('+').map(|key| match (key, mac) {
+        ("Mod", true) => "⌘",
+        ("Mod", false) => "Ctrl",
+        ("Shift", true) => "⇧",
+        ("Alt", true) => "⌥",
+        ("Enter", true) => "↩",
+        // The Mac's delete key is Backspace.
+        ("Backspace" | "Delete", true) => "⌫",
+        (key, _) => key,
+    });
+    keys.collect::<Vec<_>>().join(if mac { "" } else { "+" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Linux and Windows show Ctrl and the key names, never the Mac's symbols.
+    #[test]
+    fn shortcuts_are_written_as_the_platform_does() {
+        assert_eq!(label_for("Mod+P", true), "⌘P");
+        assert_eq!(label_for("Mod+P", false), "Ctrl+P");
+        assert_eq!(label_for("Mod+,", false), "Ctrl+,");
+        assert_eq!(label_for("Mod+Enter", true), "⌘↩");
+        assert_eq!(label_for("Mod+Enter", false), "Ctrl+Enter");
+        assert_eq!(label_for("Shift+R", true), "⇧R");
+        assert_eq!(label_for("Shift+R", false), "Shift+R");
+        assert_eq!(label_for("Backspace", true), "⌫");
+        assert_eq!(label_for("Backspace", false), "Backspace");
+        assert_eq!(label_for("Delete", true), "⌫");
+        assert_eq!(label_for("Delete", false), "Delete");
+        assert_eq!(label_for("J", false), "J");
+        for spelled in ["Mod+A", "Shift+J", "Mod+Enter", "Backspace", "Delete"] {
+            let shown = label_for(spelled, false);
+            assert!(!shown.contains(['⌘', '⇧', '⌥', '↩', '⌫']), "{shown}");
+        }
+    }
+}

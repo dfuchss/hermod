@@ -822,7 +822,7 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
                         type="submit"
                         class="primary"
                         aria-keyshortcuts="Meta+Enter Control+Enter"
-                        data-tooltip="Send (⌘/Ctrl+Enter)"
+                        data-tooltip=format!("Send  {}", crate::keys::label("Mod+Enter"))
                         disabled=move || busy.get() || protection.blocked().is_some()
                             || account.with(String::is_empty)
                     >

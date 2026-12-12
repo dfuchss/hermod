@@ -5,6 +5,7 @@
 use crate::api;
 use crate::dialog::Modal;
 use crate::icon::Icon;
+use crate::keys;
 use crate::roles::Role;
 use crate::sidebar::mailbox_icon;
 use crate::state::{Dialog, ListData, Ui};
@@ -155,14 +156,14 @@ pub(crate) fn MessageActions(
     }
 }
 
-/// Prints the open message (⌘P / Ctrl-P press it).
+/// Prints the open message (⌘P on macOS, Ctrl+P elsewhere, press it).
 #[component]
 fn PrintButton(print: Callback<()>) -> impl IntoView {
     view! {
         <button
             class="icon-button"
             aria-label="Print"
-            data-tooltip="Print  ⌘P"
+            data-tooltip=format!("Print  {}", keys::label("Mod+P"))
             aria-keyshortcuts="Meta+P Control+P"
             data-shortcut="print"
             on:click=move |_| print.run(())
@@ -188,7 +189,7 @@ fn ReplyButtons(id: i64) -> impl IntoView {
             <button class="icon-button" aria-label="Reply" data-tooltip="Reply  R" data-shortcut="r" on:click=move |_| reply(ReplyKind::Reply)>
                 <Icon icon=icondata::LuReply />
             </button>
-            <button class="icon-button" aria-label="Reply all" data-tooltip="Reply all  ⇧R" data-shortcut="R" on:click=move |_| reply(ReplyKind::ReplyAll)>
+            <button class="icon-button" aria-label="Reply all" data-tooltip=format!("Reply all  {}", keys::label("Shift+R")) data-shortcut="R" on:click=move |_| reply(ReplyKind::ReplyAll)>
                 <Icon icon=icondata::LuReplyAll />
             </button>
             <button class="icon-button" aria-label="Forward" data-tooltip="Forward  F" data-shortcut="f" on:click=move |_| reply(ReplyKind::Forward)>
@@ -256,7 +257,7 @@ fn TriageButtons(
             <button
                 class="icon-button danger"
                 aria-label="Delete"
-                data-tooltip="Delete  ⌫"
+                data-tooltip=format!("Delete  {}", keys::label("Delete"))
                 data-shortcut="Delete"
                 on:click=move |_| act(Triage::Delete)
             >
@@ -369,7 +370,7 @@ pub(crate) fn BulkSummary() -> impl IntoView {
                     <Icon icon=icondata::LuTrash2 />"Delete"
                 </button>
             </div>
-            <p class="bulk-hint"><kbd>"Esc"</kbd>" clears · "<kbd>"⇧J"</kbd><kbd>"⇧K"</kbd>" extend"</p>
+            <p class="bulk-hint"><kbd>"Esc"</kbd>" clears · "<kbd>{keys::label("Shift+J")}</kbd><kbd>{keys::label("Shift+K")}</kbd>" extend"</p>
         </div>
     }
 }

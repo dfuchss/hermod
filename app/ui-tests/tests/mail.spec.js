@@ -66,8 +66,34 @@ test('keyboard: j/k and arrows move, ? lists the shortcuts', async ({ app }) => 
   await expect(help).toBeVisible();
   await expect(help).toContainText('Next message');
   await expect(help).toContainText('Extend the selection');
+  // The Mac's symbols (Desktop Safari says Macintosh).
+  await expect(help).toContainText('⌘A');
   await shoot(page, 'mail-shortcuts');
   await expectFocusTrapAndEscape(page);
+});
+
+test.describe('on Linux', () => {
+  test.use({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)' });
+
+  test('shortcuts show Ctrl and key names, not the Mac symbols', async ({ app }) => {
+    const page = app.main;
+    await waitForInbox(page);
+    await expect(page.getByRole('button', { name: 'Settings' })).toHaveAttribute('data-tooltip', 'Settings  Ctrl+,');
+    await openMessage(page, /revised floor plan/);
+    await expect(page.getByRole('button', { name: 'Print' }).first()).toHaveAttribute('data-tooltip', 'Print  Ctrl+P');
+    await expect(page.getByRole('button', { name: 'Reply all' }).first()).toHaveAttribute('data-tooltip', 'Reply all  Shift+R');
+    await page.keyboard.press('?');
+    const help = dialog(page);
+    await expect(help).toContainText('Ctrl+A');
+    await expect(help).toContainText('Shift+J');
+    await expect(help).toContainText('Ctrl-click');
+    await expect(help).not.toContainText(/[⌘⇧⌫]/);
+    await page.keyboard.press('Escape');
+
+    await page.keyboard.press('c');
+    const compose = await app.compose();
+    await expect(compose.getByRole('button', { name: /^Send/ })).toHaveAttribute('data-tooltip', 'Send  Ctrl+Enter');
+  });
 });
 
 test('multi-select, bulk archive and delete, undo, select next', async ({ app }) => {

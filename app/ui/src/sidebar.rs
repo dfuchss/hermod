@@ -537,7 +537,7 @@ fn SidebarFooter() -> impl IntoView {
                 class="icon-button tooltip-above"
                 class:active=move || settings.open.get()
                 aria-label="Settings"
-                data-tooltip="Settings  ⌘,"
+                data-tooltip=format!("Settings  {}", crate::keys::label("Mod+,"))
                 on:click=move |_| settings.open.update(|open| *open = !*open)
             >
                 <Icon icon=icondata::LuSettings />
