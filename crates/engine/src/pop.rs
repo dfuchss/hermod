@@ -405,7 +405,8 @@ async fn trash_of<C: Connector>(context: &ActorContext<C>) -> Result<MailboxId, 
 
 /// `RETR` of message `number` (`size` bytes by `LIST`) streamed into a new download file of
 /// the store, never held in memory; `control` gets the progress, and stops it when cancelled.
-/// The disk must have room for `size`.
+/// The disk must have room for `size`; a server that sends more than that and
+/// [`hermod_store::DOWNLOAD_SPACE_MARGIN`] (its `LIST` lied) is stopped ([`Error::WrongSize`]).
 async fn retrieve_to_file<P: PopMaildrop>(
     session: &mut P,
     store: &StoreHandle,
@@ -414,13 +415,17 @@ async fn retrieve_to_file<P: PopMaildrop>(
     control: &TransferControl,
 ) -> Result<tempfile::NamedTempFile, Error> {
     let mut file = store.run(move |store| store.download_file(size)).await?;
+    let most = size.saturating_add(hermod_store::DOWNLOAD_SPACE_MARGIN);
     let mut done = 0_u64;
     let mut sink = |bytes: &[u8]| -> std::io::Result<()> {
         if control.cancelled() {
             return Err(std::io::Error::other("cancelled"));
         }
+        done = done.saturating_add(bytes.len() as u64);
+        if done > most {
+            return Err(std::io::Error::other("more than listed"));
+        }
         file.write_all(bytes)?;
-        done += bytes.len() as u64;
         control.report(TransferProgress {
             done,
             total: size.max(done),
@@ -434,6 +439,10 @@ async fn retrieve_to_file<P: PopMaildrop>(
     match result {
         Ok(_) => Ok(file),
         Err(_) if control.cancelled() => Err(Error::DownloadCancelled),
+        Err(_) if done > most => Err(Error::WrongSize {
+            announced: size,
+            received: done,
+        }),
         Err(PopError::ResponseTooLarge) => Err(Error::TooLargeToDownload(
             crate::too_large::megabytes(crate::manual::MAX_BY_HAND),
         )),

@@ -1138,6 +1138,39 @@ async fn a_listed_message_is_downloaded_by_hand_in_pieces_then_deleted_per_the_o
     assert_eq!(std::fs::read_dir(downloads).unwrap().count(), 0);
 }
 
+/// A server whose `LIST` gave a far smaller size than it then sends is stopped once it sent
+/// more than that and the free-space margin: its `LIST` decided how much room the download
+/// needs on the disk.
+#[tokio::test]
+async fn a_download_by_hand_far_beyond_its_listed_size_is_stopped() {
+    let setup = limited(|_| {}, 10_000);
+    let raw = large_mail("huge", 130 * 1024 * 1024);
+    let uidl = setup.pop.deliver(&raw);
+    setup.pop.declare_size(&uidl, 20_000);
+    setup.sync().await;
+    let huge = message(&setup.engine, "INBOX", "huge").await;
+
+    let result = setup
+        .engine
+        .download_message(huge, TransferControl::new(|_| {}))
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(Error::WrongSize {
+                announced: 20_000,
+                received,
+            }) if received < raw.len() as u64
+        ),
+        "{result:?}"
+    );
+    let shown = setup.engine.message(huge).await.unwrap();
+    assert!(shown.download_size.is_some());
+    assert_eq!(setup.pop.uidls(), [uidl]);
+    let downloads = setup.directory.path().join("blobs").join("downloads");
+    assert_eq!(std::fs::read_dir(downloads).unwrap().count(), 0);
+}
+
 /// Left on the server by the options, a message downloaded by hand stays there.
 #[tokio::test]
 async fn a_message_downloaded_by_hand_stays_on_the_server_if_the_options_say_so() {
