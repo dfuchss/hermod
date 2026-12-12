@@ -1,6 +1,8 @@
 //! An address field with recipient suggestions: contacts and addresses seen in mail complete
 //! the entry being typed (the text after the last comma). Arrow keys move through the list,
-//! Enter or Tab take the highlighted one, Escape closes it; a click takes one too.
+//! Enter or Tab take the highlighted one, Escape closes it; a click takes one too. Without a
+//! list, Enter finishes the typed address (a comma follows, ready for the next one); it never
+//! sends the message.
 
 use crate::api;
 use crate::format;
@@ -76,10 +78,28 @@ impl Suggester {
         self.on_change.run(());
     }
 
+    /// Finishes the address typed so far, as taking a suggestion does.
+    fn finish_entry(self) {
+        let finished = self.value.with_untracked(|text| finish(text));
+        if let Some(finished) = finished {
+            self.value.set(finished);
+            self.on_change.run(());
+        }
+    }
+
     fn key(self, event: &KeyboardEvent) {
+        // Enter also confirms what an input method composes; that is not a choice here. With
+        // Cmd or Ctrl it sends the message (the compose window's own key).
+        if event.is_composing() || event.meta_key() || event.ctrl_key() {
+            return;
+        }
         let count = self.suggestions.with_untracked(Vec::len);
-        // Enter also confirms what an input method composes; that is not a choice here.
-        if count == 0 || event.is_composing() {
+        if count == 0 {
+            if event.key() == "Enter" {
+                // Never the form's implicit submission: that would send the message.
+                event.prevent_default();
+                self.finish_entry();
+            }
             return;
         }
         match event.key().as_str() {
@@ -263,6 +283,15 @@ fn complete(text: &str, chosen: &RecipientSuggestion) -> String {
     format!("{before}{separator}{}, ", mailbox(chosen))
 }
 
+/// `text` with the entry being typed finished by a separator, ready for the next one; None if
+/// nothing is being typed.
+fn finish(text: &str) -> Option<String> {
+    if current_entry(text).is_empty() {
+        return None;
+    }
+    Some(format!("{}, ", text.trim_end()))
+}
+
 /// `Name <address>`, the name quoted when it holds characters with a meaning in addresses.
 fn mailbox(suggestion: &RecipientSuggestion) -> String {
     // Line breaks or other control characters (from a vCard or a header) become spaces.
@@ -323,6 +352,21 @@ mod tests {
             complete("gr", &grace),
             "Grace Hopper <grace@example.invalid>, "
         );
+    }
+
+    /// Enter in a recipient field finishes the typed address instead of sending the message.
+    #[test]
+    fn enter_finishes_the_typed_address() {
+        assert_eq!(
+            finish("ada@example.org").as_deref(),
+            Some("ada@example.org, ")
+        );
+        assert_eq!(
+            finish("ann@example.org, \"Doe, Jane\" <jane@example.org> ").as_deref(),
+            Some("ann@example.org, \"Doe, Jane\" <jane@example.org>, ")
+        );
+        assert_eq!(finish(""), None);
+        assert_eq!(finish("ann@example.org, "), None, "finished already");
     }
 
     #[test]

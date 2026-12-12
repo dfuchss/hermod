@@ -21,6 +21,7 @@ use hermod_protocol::{
 use leptos::html;
 use leptos::prelude::*;
 use std::time::Duration;
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
 /// Waits this long after the last edit before the draft is saved.
@@ -688,9 +689,14 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
     });
     let form_ref = NodeRef::<html::Form>::new();
     handle_keys(&form, form_ref, confirming, close_failed);
+    let subject_ref = NodeRef::<html::Input>::new();
+    let no_subject = NoSubject::new();
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         if busy.get_untracked() || protection.blocked().is_some() {
+            return;
+        }
+        if no_subject.stops(&form, subject_ref) {
             return;
         }
         busy.set(true);
@@ -706,7 +712,7 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
     let show_copies = RwSignal::new(!draft.cc.is_empty() || !draft.bcc.is_empty());
     let monospace = RwSignal::new(false);
     view! {
-        <form class="compose compose-window" node_ref=form_ref on:submit=submit>
+        <form class="compose compose-window" node_ref=form_ref on:submit=submit on:keydown=keep_enter_from_sending>
             <ComposeHeader form />
             <label class="compose-field">
                 <span>"From"</span>
@@ -742,7 +748,7 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
             </Show>
             <label class="compose-field">
                 <span>"Subject"</span>
-                <input class="compose-subject" bind:value=form.subject />
+                <input class="compose-subject" node_ref=subject_ref bind:value=form.subject />
             </label>
             <label class="visually-hidden" for="compose-text">"Message (Markdown)"</label>
             <textarea
@@ -769,6 +775,7 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
                     })
             }}
             <SaveFailure form close_failed />
+            <NoSubjectQuestion form no_subject form_ref />
             <Show when=move || confirming.get()>
                 <DiscardConfirmation form confirming error />
             </Show>
@@ -825,6 +832,85 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
                 </div>
             </div>
         </form>
+    }
+}
+
+/// Enter in a one-line field (To, Subject) must not submit the form: that would send the
+/// message. Sending takes the Send button or Cmd/Ctrl+Enter; Enter still presses a focused
+/// button and starts a new line in the text.
+fn keep_enter_from_sending(event: leptos::ev::KeyboardEvent) {
+    let in_field = event
+        .target()
+        .is_some_and(|target| target.has_type::<web_sys::HtmlInputElement>());
+    if event.key() == "Enter" && in_field && !event.meta_key() && !event.ctrl_key() {
+        event.prevent_default();
+    }
+}
+
+/// Whether sending asks first because the subject is empty, as mail clients do; once the
+/// user chose to send without one, it does not ask again.
+pub(crate) fn asks_for_subject(subject: &str, send_without: bool) -> bool {
+    subject.trim().is_empty() && !send_without
+}
+
+/// The question before mail without a subject goes.
+#[derive(Clone, Copy)]
+struct NoSubject {
+    /// The question shows.
+    asking: RwSignal<bool>,
+    /// The user chose to send without a subject.
+    send_without: StoredValue<bool>,
+}
+
+impl NoSubject {
+    fn new() -> Self {
+        Self {
+            asking: RwSignal::new(false),
+            send_without: StoredValue::new(false),
+        }
+    }
+
+    /// True if sending stops to ask: the subject field gets the focus, and the question how
+    /// to send without.
+    fn stops(self, form: &Form, subject: NodeRef<html::Input>) -> bool {
+        let empty = form
+            .subject
+            .with_untracked(|text| asks_for_subject(text, self.send_without.get_value()));
+        if empty {
+            self.asking.set(true);
+            if let Some(input) = subject.get_untracked() {
+                let _ = input.focus();
+            }
+        }
+        empty
+    }
+}
+
+/// Asks before mail without a subject goes; a typed subject answers it.
+#[component]
+fn NoSubjectQuestion(
+    form: Form,
+    no_subject: NoSubject,
+    form_ref: NodeRef<html::Form>,
+) -> impl IntoView {
+    let shown = move || no_subject.asking.get() && form.subject.with(|text| text.trim().is_empty());
+    let send_anyway = move |_| {
+        no_subject.send_without.set_value(true);
+        no_subject.asking.set(false);
+        if let Some(element) = form_ref.get_untracked() {
+            let _ = element.request_submit();
+        }
+    };
+    view! {
+        <Show when=shown>
+            <div class="compose-banner warning" role="alertdialog" aria-label="No subject">
+                <Icon icon=icondata::LuCircleAlert />
+                <span class="compose-banner-text">"Send this message without a subject?"</span>
+                <button type="button" class="ghost" on:click=send_anyway>
+                    "Send without subject"
+                </button>
+            </div>
+        </Show>
     }
 }
 
@@ -1216,6 +1302,18 @@ mod tests {
         assert!(unencrypted_answer_warning(true).contains("attachments"));
         assert!(!unencrypted_answer_warning(false).contains("attachments"));
         assert!(unencrypted_answer_warning(false).contains("quoted text and subject"));
+    }
+
+    /// Mail without a subject asks once before it goes; a blank subject counts as none.
+    #[test]
+    fn an_empty_subject_asks_before_sending() {
+        assert!(asks_for_subject("", false));
+        assert!(asks_for_subject("  ", false));
+        assert!(
+            !asks_for_subject("", true),
+            "the user chose to send without"
+        );
+        assert!(!asks_for_subject("Figures", false));
     }
 
     #[test]

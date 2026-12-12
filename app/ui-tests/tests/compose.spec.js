@@ -58,6 +58,39 @@ test('compose: autocomplete, Markdown, attachment, send, undo send', async ({ ap
   await expect(page.getByRole('region', { name: 'Message', exact: true })).toContainText('new figures');
 });
 
+test('Enter never sends: it finishes an address; an empty subject asks first', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await page.keyboard.press('c');
+  const compose = await app.compose();
+  const fields = composeFields(compose);
+  await expect(fields.to).toBeVisible();
+
+  // Enter in To (no suggestion open) finishes the address, ready for the next one.
+  await fields.to.fill('quinn.zephyr@nowhere.invalid');
+  await expect(compose.getByRole('listbox', { name: 'Suggested recipients' })).toBeHidden();
+  await fields.to.press('Enter');
+  await expect(fields.to).toHaveValue('quinn.zephyr@nowhere.invalid, ');
+  // Enter in Subject does nothing either.
+  await fields.subject.press('Enter');
+  await compose.waitForTimeout(500);
+  expect(app.bridge.callsOf('send_compose')).toHaveLength(0);
+  await expect(fields.to).toBeVisible();
+
+  // Cmd/Ctrl+Enter sends, but without a subject it asks first.
+  await fields.body.fill('Just the figures.');
+  await fields.body.press('ControlOrMeta+Enter');
+  const question = compose.getByRole('alertdialog', { name: 'No subject' });
+  await expect(question).toBeVisible();
+  await expect(fields.subject).toBeFocused();
+  expect(app.bridge.callsOf('send_compose')).toHaveLength(0);
+  await shoot(compose, 'compose-no-subject');
+  await question.getByRole('button', { name: 'Send without subject' }).click();
+  await app.bridge.waitForWindow(/^compose-/, { gone: true });
+  expect(app.bridge.callsOf('send_compose')).toHaveLength(1);
+  await expect(page.getByText('Message queued for sending')).toBeVisible();
+});
+
 test('drafts save on their own; discarding asks first', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
