@@ -559,6 +559,43 @@ async fn an_under_reported_size_ends_the_poll_without_deleting_and_the_next_goes
     assert_eq!(failures(&mut events).len(), 0);
 }
 
+/// How many `NewMail` events among the events so far.
+fn announced(events: &mut tokio::sync::broadcast::Receiver<hermod_engine::EngineEvent>) -> usize {
+    std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|event| matches!(event, hermod_engine::EngineEvent::NewMail { .. }))
+        .count()
+}
+
+#[tokio::test]
+async fn mail_stored_before_an_overrun_is_new_mail_of_that_poll() {
+    let setup = Setup::new(|_| {});
+    setup.sync().await;
+    let mut events = setup.engine.subscribe();
+    let uidls = deliver(&setup.pop, &["before", "liar", "after"]);
+    setup.pop.overrun_at_retr(&uidls[1]);
+    setup.sync().await;
+    assert_eq!(announced(&mut events), 1, "before");
+    setup.sync().await;
+    assert_eq!(announced(&mut events), 1, "after, not before again");
+    assert_eq!(setup.inbox().await, ["after", "before"]);
+}
+
+#[tokio::test]
+async fn a_skipped_message_gone_from_the_server_frees_its_uidl() {
+    let setup = Setup::new(|_| {});
+    let mut events = setup.engine.subscribe();
+    let uidls = deliver(&setup.pop, &["huge"]);
+    setup.pop.declare_size(&uidls[0], BIG);
+    setup.sync().await;
+    assert_eq!(failures(&mut events).len(), 1);
+    setup.pop.remove(&uidls[0]);
+    setup.sync().await;
+    setup.pop.deliver_as(&uidls[0], &mail("small"));
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["small"]);
+    assert_eq!(failures(&mut events).len(), 0);
+}
+
 #[tokio::test]
 async fn a_skipped_message_does_not_disturb_the_new_mail_logic() {
     let setup = Setup::new(|_| {});

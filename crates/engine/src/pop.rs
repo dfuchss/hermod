@@ -215,9 +215,9 @@ async fn download_new<C: Connector>(
         if maildrop.records.contains_key(uidl) {
             continue;
         }
-        // LIST gives the size as stored (CRLF lines, without dot-stuffing and the final line),
-        // which the limit on the wire counts too: a message listed within the limit can only
-        // pass it by a margin that is a server's own misreport, caught below.
+        // LIST gives the size as stored (CRLF lines), while the limit also counts the final
+        // `.` line (and the stuffing dot of the line being read): a message listed just within
+        // it, or one a server under-reports, runs over during RETR, caught below.
         let listed = maildrop.sizes.get(number).copied();
         if listed.is_some_and(|size| size > MAX_MESSAGE as u64) {
             skip(context, uidl, *number, listed).await?;

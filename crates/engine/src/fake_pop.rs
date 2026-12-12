@@ -74,7 +74,10 @@ impl FakePopServer {
 
     /// Removes a message as another client (or the provider) would.
     pub fn remove(&self, uidl: &str) {
-        self.state().maildrop.retain(|(id, _)| id != uidl);
+        let mut state = self.state();
+        state.maildrop.retain(|(id, _)| id != uidl);
+        state.declared.remove(uidl);
+        state.oversized.remove(uidl);
     }
 
     /// The unique ids in the maildrop, in order.

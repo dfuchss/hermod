@@ -209,7 +209,7 @@ pub(crate) fn event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> 
         }
         EngineEvent::DownloadFailed { account, error } => writeln!(
             out,
-            "{account}: a message could not be downloaded (tried again next time): {}",
+            "{account}: a message could not be downloaded: {}",
             one_line(error)
         ),
         EngineEvent::MessageSent { account } => writeln!(out, "{account}: message sent"),

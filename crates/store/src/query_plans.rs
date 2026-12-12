@@ -503,6 +503,7 @@ fn local(store: &mut Store) {
         .unwrap();
     store.newest_message_id().unwrap();
     store.pop_downloads_after(local, MessageId(0)).unwrap();
+    store.record_pop_skipped(&account, "uidl-2").unwrap();
     store.move_local_message(popped, sent).unwrap();
     store
         .forget_pop_records(&account, &["uidl-1".to_owned()])
