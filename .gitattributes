@@ -1,0 +1,4 @@
+# Test data is compared byte for byte (frozen schema dumps, signed and encrypted mail): it is
+# checked out exactly as committed, never with converted line endings.
+crates/*/tests/fixtures/** -text
+crates/mime/tests/corpus/** -text
