@@ -7,6 +7,11 @@
 //! midway drops the connection without `QUIT`, which deletes nothing on the server (RFC 1939),
 //! so neither a crash nor a broken connection can lose mail.
 //!
+//! A message larger than the session's limit ([`hermod_pop::MAX_MESSAGE`], 256 MiB) is never
+//! downloaded or deleted: it stays on the server, its UIDL is recorded as skipped (so it is
+//! reported once and passed by later), and the other mail goes on. It is skipped by the size
+//! `LIST` gives; a server that gives less and then sends more ends the poll without `QUIT`.
+//!
 //! Changes to local mail (flags, moves, deletes) are done in the store at once; nothing is
 //! queued for the server.
 //!
@@ -22,7 +27,7 @@ use crate::news;
 use crate::operations::{MailboxRole, mailbox_named};
 use crate::sync::{Synced, unix_now};
 use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid};
-use hermod_pop::PopError;
+use hermod_pop::{MAX_MESSAGE, PopError};
 use hermod_protocol::{EngineEvent, SyncCounts};
 use hermod_store::{Envelope, NewMessage, OutboxState, PopOrigin, PopRecord, Store, SyncState};
 use std::collections::{HashMap, HashSet};
@@ -86,8 +91,11 @@ pub(crate) async fn poll<C: Connector>(context: &ActorContext<C>) -> Result<Sync
     let handled = handled_before(context, inbox).await?;
     let mut session = context.connector.connect_pop(&context.account).await?;
     // On an error the session is dropped without QUIT: nothing is deleted on the server.
-    let (counts, gone) = download_and_clean(&mut session, context, &server, destinations).await?;
-    session.quit().await?;
+    let (counts, gone, complete) =
+        download_and_clean(&mut session, context, &server, destinations).await?;
+    if complete {
+        session.quit().await?;
+    }
     // The records of mail gone from the server (deleted by this poll too) are forgotten after
     // the poll is recorded: until then they tell the new mail among the stored.
     let (stored, newest) = context
@@ -140,15 +148,33 @@ async fn handled_before<C: Connector>(
         .await
 }
 
+/// What a poll knows of the maildrop before it downloads.
+struct Maildrop {
+    /// Message number and UIDL of every message.
+    listing: Vec<(u32, String)>,
+    /// The size `LIST` gives, by message number (empty if the server has no `LIST`).
+    sizes: HashMap<u32, u64>,
+    /// What the store recorded of earlier downloads and skips, by UIDL.
+    records: HashMap<String, PopRecord>,
+}
+
 /// Downloads the messages the store has not seen, then marks the deletions; returns the
-/// UIDLs of mail gone from the server: no longer listed, or marked now.
+/// UIDLs of mail gone from the server (no longer listed, or marked now) and whether the poll
+/// ran to its end. A poll that did not (a message ran over the size limit, so the session is
+/// out of step) marks nothing and must end without `QUIT`.
 async fn download_and_clean<C: Connector>(
     session: &mut C::Pop,
     context: &ActorContext<C>,
     server: &PopServer,
     destinations: Destinations,
-) -> Result<(SyncCounts, Vec<String>), Error> {
+) -> Result<(SyncCounts, Vec<String>, bool), Error> {
     let listing = session.uidl().await.map_err(uidl_error)?;
+    let sizes = match session.list().await {
+        Ok(sizes) => sizes.into_iter().collect(),
+        // Sizes only spare the download of mail too large for it.
+        Err(PopError::Refused { .. }) => HashMap::new(),
+        Err(error) => return Err(error.into()),
+    };
     let records = pop_records(context).await?;
     // Records of mail the server no longer has only block a reused UIDL (whose message would
     // then be skipped, and maybe deleted unseen); not listed now, it cannot be reused in this
@@ -159,16 +185,53 @@ async fn download_and_clean<C: Connector>(
         .filter(|uidl| !listed.contains(uidl.as_str()))
         .cloned()
         .collect();
+    let maildrop = Maildrop {
+        listing,
+        sizes,
+        records,
+    };
     let mut counts = SyncCounts::default();
-    for (number, uidl) in &listing {
-        if records.contains_key(uidl) {
+    let complete =
+        download_new(session, context, destinations.inbox, &maildrop, &mut counts).await?;
+    if complete {
+        gone.extend(
+            mark_deletions(session, context, server, destinations, &maildrop.listing).await?,
+        );
+    }
+    Ok((counts, gone, complete))
+}
+
+/// Downloads every listed message without a record. False if one ran over the size limit
+/// during `RETR`: the rest of its response is still on the wire, so the session is dropped
+/// (without `QUIT`, deleting nothing) and the next poll passes that message by.
+async fn download_new<C: Connector>(
+    session: &mut C::Pop,
+    context: &ActorContext<C>,
+    inbox: MailboxId,
+    maildrop: &Maildrop,
+    counts: &mut SyncCounts,
+) -> Result<bool, Error> {
+    for (number, uidl) in &maildrop.listing {
+        if maildrop.records.contains_key(uidl) {
+            continue;
+        }
+        // LIST gives the size as stored (CRLF lines, without dot-stuffing and the final line),
+        // which the limit on the wire counts too: a message listed within the limit can only
+        // pass it by a margin that is a server's own misreport, caught below.
+        let listed = maildrop.sizes.get(number).copied();
+        if listed.is_some_and(|size| size > MAX_MESSAGE as u64) {
+            skip(context, uidl, *number, listed).await?;
             continue;
         }
         match session.retr(*number).await {
             Ok(raw) => {
-                if store_download(context, destinations.inbox, uidl, raw).await? {
+                if store_download(context, inbox, uidl, raw).await? {
                     counts.new_messages += 1;
                 }
+            }
+            Err(PopError::ResponseTooLarge) => {
+                skip(context, uidl, *number, listed).await?;
+                return Ok(false);
             }
             // This message only (e.g. too broken for the server to send); the next poll tries
             // it again, the others go on.
@@ -179,8 +242,37 @@ async fn download_and_clean<C: Connector>(
             Err(error) => return Err(error.into()),
         }
     }
-    gone.extend(mark_deletions(session, context, server, destinations, &listing).await?);
-    Ok((counts, gone))
+    Ok(true)
+}
+
+/// Leaves a message too large for Hermod on the server for good: records its UIDL (so later
+/// polls pass it by, and no option deletes it, see [`deletable`]) and tells the user once.
+async fn skip<C: Connector>(
+    context: &ActorContext<C>,
+    uidl: &str,
+    number: u32,
+    size: Option<u64>,
+) -> Result<(), Error> {
+    let account = context.account.id.clone();
+    let key = uidl.to_owned();
+    let first = context
+        .store
+        .run(move |store| store.record_pop_skipped(&account, &key))
+        .await?;
+    if first {
+        let limit = MAX_MESSAGE / (1024 * 1024);
+        let sized = size.map_or(String::new(), |octets| {
+            format!(" ({} MiB)", octets / (1024 * 1024))
+        });
+        context.emit(EngineEvent::DownloadFailed {
+            account: context.account.id.to_string(),
+            error: format!(
+                "message {number}{sized} on the server (UIDL {uidl}) is larger than {limit} MiB, \
+                 left on the server"
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// Marks (`DELE`) the stored messages the options delete on the server; returns their UIDLs.
@@ -234,6 +326,10 @@ async fn pop_records<C: Connector>(
 /// Whether a stored message is to be deleted on the server. Only messages with a record are
 /// ever considered, and a record is only written together with the stored message.
 fn deletable(server: &PopServer, record: &PopRecord, trash: MailboxId, now: i64) -> bool {
+    // Never downloaded: deleting it would lose it.
+    if record.is_skipped() {
+        return false;
+    }
     if !server.leave_on_server {
         return true;
     }

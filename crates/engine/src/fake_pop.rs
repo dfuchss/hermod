@@ -16,7 +16,7 @@ use crate::config::AccountConfig;
 use crate::connector::{PasswordSource, PopMaildrop, judge_pop_login, password_of};
 use crate::error::Error;
 use hermod_pop::PopError;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::Notify;
 
@@ -51,6 +51,10 @@ struct PopState {
     refused: Option<String>,
     /// The connection breaks at `RETR` of this message number, once.
     broken_at: Option<u32>,
+    /// What `LIST` says for a message instead of its real size.
+    declared: HashMap<String, u64>,
+    /// `RETR` of these messages runs over the size limit (the listed size was too small).
+    oversized: HashSet<String>,
 }
 
 impl FakePopServer {
@@ -127,6 +131,17 @@ impl FakePopServer {
     /// there (a network failure midway).
     pub fn break_at_retr(&self, message: u32) {
         self.state().broken_at = Some(message);
+    }
+
+    /// `LIST` reports this size for the message, whatever its bytes are.
+    pub fn declare_size(&self, uidl: &str, octets: u64) {
+        self.state().declared.insert(uidl.to_owned(), octets);
+    }
+
+    /// `RETR` of this message runs over the size limit mid-response (the session is out of
+    /// step afterwards), whatever `LIST` said.
+    pub fn overrun_at_retr(&self, uidl: &str) {
+        self.state().oversized.insert(uidl.to_owned());
     }
 
     /// Answers `RETR` of this message with `-ERR`.
@@ -234,12 +249,33 @@ impl PopMaildrop for FakePopSession {
         Ok(self.listing.clone())
     }
 
+    async fn list(&mut self) -> Result<Vec<(u32, u64)>, PopError> {
+        let state = self.server.state();
+        let size = |uidl: &str| {
+            state.declared.get(uidl).copied().unwrap_or_else(|| {
+                state
+                    .maildrop
+                    .iter()
+                    .find(|(id, _)| id == uidl)
+                    .map_or(0, |(_, raw)| raw.len() as u64)
+            })
+        };
+        Ok(self
+            .listing
+            .iter()
+            .map(|(number, uidl)| (*number, size(uidl)))
+            .collect())
+    }
+
     async fn retr(&mut self, message: u32) -> Result<Vec<u8>, PopError> {
         self.server.stall_if(Stall::Retr(message)).await;
         let uidl = self.uidl_of(message)?;
         let mut state = self.server.state();
         if state.broken_at.take_if(|at| *at == message).is_some() {
             return Err(PopError::ConnectionClosed);
+        }
+        if state.oversized.contains(&uidl) {
+            return Err(PopError::ResponseTooLarge);
         }
         if state.refused.as_ref() == Some(&uidl) {
             return Err(PopError::Refused {

@@ -474,8 +474,9 @@ pub enum EngineEvent {
         account: String,
         error: String,
     },
-    /// The POP3 server refused to send one message; the others were downloaded, the next poll
-    /// tries it again.
+    /// One POP3 message was not downloaded; the others were. Either the server refused to send
+    /// it (the next poll tries it again), or it is larger than Hermod takes (it stays on the
+    /// server, is reported only once and never deleted there).
     DownloadFailed {
         account: String,
         error: String,

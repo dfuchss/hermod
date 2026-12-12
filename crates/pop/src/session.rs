@@ -19,8 +19,9 @@ const MAX_STATUS_LINE: usize = 8 * 1024;
 const MAX_CAPA: usize = 1024 * 1024;
 /// Largest `LIST` or `UIDL` listing accepted.
 const MAX_LISTING: usize = 64 * 1024 * 1024;
-/// Largest message accepted by `RETR` and `TOP`.
-const MAX_MESSAGE: usize = 256 * 1024 * 1024;
+/// Largest message accepted by `RETR` and `TOP` (on the wire, dot-stuffing and the final
+/// line included).
+pub const MAX_MESSAGE: usize = 256 * 1024 * 1024;
 
 /// Slowest transfer still accepted, measured over one inactivity period. Without a floor a
 /// peer sending a byte just before every timeout would hold the connection forever.

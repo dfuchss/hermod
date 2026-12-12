@@ -465,6 +465,120 @@ async fn a_message_the_server_will_not_send_does_not_block_the_others() {
     assert_eq!(failures, 1);
 }
 
+const BIG: u64 = 300 * 1024 * 1024;
+
+/// The `DownloadFailed` reasons among the events so far.
+fn failures(
+    events: &mut tokio::sync::broadcast::Receiver<hermod_engine::EngineEvent>,
+) -> Vec<String> {
+    let mut reasons = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let hermod_engine::EngineEvent::DownloadFailed { error, .. } = event {
+            reasons.push(error);
+        }
+    }
+    reasons
+}
+
+#[tokio::test]
+async fn a_message_over_the_limit_is_left_on_the_server_and_reported_once() {
+    let setup = Setup::new(|_| {});
+    setup.sync().await;
+    let mut events = setup.engine.subscribe();
+    let uidls = deliver(&setup.pop, &["before", "huge", "after"]);
+    setup.pop.declare_size(&uidls[1], BIG);
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["after", "before"]);
+    assert_eq!(
+        setup.pop.retrieved(),
+        2,
+        "the big one is not even requested"
+    );
+    let reasons = failures(&mut events);
+    assert_eq!(reasons.len(), 1);
+    assert!(
+        reasons[0].contains("larger than 256 MiB, left on the server"),
+        "{reasons:?}"
+    );
+
+    deliver(&setup.pop, &["later"]);
+    setup.sync().await;
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["after", "before", "later"]);
+    assert_eq!(failures(&mut events).len(), 0, "not reported again");
+    assert_eq!(setup.pop.uidls().len(), 4, "never deleted");
+}
+
+#[tokio::test]
+async fn a_skipped_message_is_never_deleted_by_any_option() {
+    for options in [
+        (false, None, false),
+        (true, Some(1), true),
+        (true, None, true),
+    ] {
+        let setup = Setup::new(|server| {
+            (server.leave_on_server, server.delete_after_days) = (options.0, options.1);
+            server.delete_when_deleted_locally = options.2;
+        });
+        let uidls = deliver(&setup.pop, &["a", "huge", "b"]);
+        setup.pop.declare_size(&uidls[1], BIG);
+        setup.sync().await;
+        // Everything is old enough, whatever the record says.
+        let index =
+            rusqlite::Connection::open(setup.directory.path().join("index.sqlite")).unwrap();
+        index
+            .execute("UPDATE pop_messages SET downloaded_at = downloaded_at - 9 * 86400 WHERE downloaded_at > 0", [])
+            .unwrap();
+        let trashed = message(&setup.engine, "INBOX", "a").await;
+        setup.engine.delete_message(trashed).await.unwrap();
+        setup.sync().await;
+        setup.sync().await;
+        assert!(setup.pop.uidls().contains(&uidls[1]), "{options:?}");
+        assert_eq!(setup.inbox().await, ["b"], "{options:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_under_reported_size_ends_the_poll_without_deleting_and_the_next_goes_on() {
+    let setup = Setup::new(|server| server.leave_on_server = false);
+    let mut events = setup.engine.subscribe();
+    let uidls = deliver(&setup.pop, &["before", "liar", "after"]);
+    setup.pop.overrun_at_retr(&uidls[1]);
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["before"]);
+    assert_eq!(setup.pop.uidls(), uidls, "no QUIT, nothing deleted");
+    assert_eq!(failures(&mut events).len(), 1);
+
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["after", "before"]);
+    assert_eq!(
+        setup.pop.uidls(),
+        [uidls[1].clone()],
+        "the liar stays, the rest goes"
+    );
+    assert_eq!(failures(&mut events).len(), 0);
+}
+
+#[tokio::test]
+async fn a_skipped_message_does_not_disturb_the_new_mail_logic() {
+    let setup = Setup::new(|_| {});
+    setup.sync().await;
+    let mut events = setup.engine.subscribe();
+    let uidls = deliver(&setup.pop, &["huge"]);
+    setup.pop.declare_size(&uidls[0], BIG);
+    setup.sync().await;
+    deliver(&setup.pop, &["fresh"]);
+    setup.sync().await;
+    let mut announced = 0;
+    while let Ok(event) = events.try_recv() {
+        if matches!(event, hermod_engine::EngineEvent::NewMail { .. }) {
+            announced += 1;
+        }
+    }
+    assert_eq!(announced, 1, "only the fresh mail is announced");
+    assert_eq!(setup.inbox().await, ["fresh"]);
+}
+
 #[tokio::test]
 async fn local_changes_stay_local() {
     let setup = Setup::new(|_| {});

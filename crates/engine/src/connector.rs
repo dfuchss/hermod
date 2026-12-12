@@ -24,6 +24,9 @@ pub trait PopMaildrop: Send {
     /// `UIDL`: message number and unique id of every message.
     fn uidl(&mut self) -> impl Future<Output = Result<Vec<(u32, String)>, PopError>> + Send;
 
+    /// `LIST`: message number and size in octets of every message.
+    fn list(&mut self) -> impl Future<Output = Result<Vec<(u32, u64)>, PopError>> + Send;
+
     /// `RETR`: the raw message.
     fn retr(&mut self, message: u32) -> impl Future<Output = Result<Vec<u8>, PopError>> + Send;
 
@@ -38,6 +41,10 @@ pub trait PopMaildrop: Send {
 impl PopMaildrop for PopSession {
     async fn uidl(&mut self) -> Result<Vec<(u32, String)>, PopError> {
         PopSession::uidl(self).await
+    }
+
+    async fn list(&mut self) -> Result<Vec<(u32, u64)>, PopError> {
+        PopSession::list(self).await
     }
 
     async fn retr(&mut self, message: u32) -> Result<Vec<u8>, PopError> {

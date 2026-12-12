@@ -24,6 +24,20 @@ pub struct PopRecord {
     pub mailbox: Option<MailboxId>,
 }
 
+/// The `downloaded_at` of a record of a message that was not downloaded (too large for Hermod):
+/// no stored message, and no real download time (never negative). The table has a column for
+/// neither, and the schema is frozen.
+const SKIPPED: i64 = -1;
+
+impl PopRecord {
+    /// Whether this records a message Hermod left on the server undownloaded, which no option
+    /// may delete there.
+    #[must_use]
+    pub fn is_skipped(&self) -> bool {
+        self.downloaded_at == SKIPPED && self.message.is_none()
+    }
+}
+
 /// Where a message to store came from: its UIDL on the POP3 server and when it was downloaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PopOrigin<'a> {
@@ -142,6 +156,17 @@ impl Store {
             )?;
             Ok(Some(id))
         })
+    }
+
+    /// Records that the message with this UIDL was skipped (see [`PopRecord::is_skipped`]), so
+    /// later polls pass it by. False if the UIDL already has a record.
+    pub fn record_pop_skipped(&mut self, account: &AccountId, uidl: &str) -> Result<bool, Error> {
+        let added = self.connection.execute(
+            "INSERT OR IGNORE INTO pop_messages (account_id, uidl, message_id, downloaded_at)
+             VALUES (?1, ?2, NULL, ?3)",
+            params![account.to_string(), uidl, SKIPPED],
+        )?;
+        Ok(added > 0)
     }
 
     /// Stores a message in a local mailbox (e.g. the copy of sent mail), durably.

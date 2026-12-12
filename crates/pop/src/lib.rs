@@ -15,5 +15,5 @@ mod tls;
 
 pub use error::{PopError, Result};
 pub use session::{
-    Capabilities, Credentials, DEFAULT_INACTIVITY_TIMEOUT, PopSession, Security, Stat,
+    Capabilities, Credentials, DEFAULT_INACTIVITY_TIMEOUT, MAX_MESSAGE, PopSession, Security, Stat,
 };
