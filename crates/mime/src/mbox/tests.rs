@@ -116,6 +116,19 @@ fn a_huge_line_without_line_ends_is_read_in_pieces() {
 }
 
 #[test]
+fn a_crlf_split_between_two_pieces_stays_one_line_end() {
+    let mut file = b"From a@b Sat Jan  3 01:05:34 1996\r\nSubject: long\r\n\r\n".to_vec();
+    let long = vec![b'z'; CHUNK - 1];
+    file.extend_from_slice(&long);
+    file.extend_from_slice(b"\r\nend\r\n");
+    let messages = read_all(&file, LIMIT);
+    let mut expected = b"Subject: long\r\n\r\n".to_vec();
+    expected.extend_from_slice(&long);
+    expected.extend_from_slice(b"\r\nend\r\n");
+    assert_eq!(messages[0].bytes, expected);
+}
+
+#[test]
 fn binary_attachments_pass_through_unchanged() {
     let binary: Vec<u8> = (0..=255u8).filter(|&byte| byte != b'\n').collect();
     let mut file = b"From a@b Sat Jan  3 01:05:34 1996\nContent-Type: application/octet-stream\n\
@@ -218,4 +231,80 @@ Status: body
 fn asctime_pads_the_day() {
     assert_eq!(asctime(0), "Thu Jan  1 00:00:00 1970");
     assert_eq!(asctime(1_765_000_000), "Sat Dec  6 05:46:40 2025");
+}
+
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Bytes rich in what the reader looks for: separators, quotes, line ends.
+    fn mbox_bytes() -> impl Strategy<Value = Vec<u8>> {
+        let piece = prop_oneof![
+            Just(b"From a@b Sat Jan  3 01:05:34 1996\n".to_vec()),
+            Just(b"From ".to_vec()),
+            Just(b">".to_vec()),
+            Just(b"\n".to_vec()),
+            Just(b"\r\n".to_vec()),
+            Just(b"\r".to_vec()),
+            Just(b"Subject: s\n".to_vec()),
+            proptest::collection::vec(any::<u8>(), 0..40),
+        ];
+        proptest::collection::vec(piece, 0..60).prop_map(|pieces| pieces.concat())
+    }
+
+    /// A body line: any bytes but line ends.
+    fn line() -> impl Strategy<Value = Vec<u8>> {
+        prop_oneof![
+            proptest::collection::vec(any::<u8>(), 0..30),
+            "(>{0,3})From [ -~]{0,20}".prop_map(String::into_bytes),
+        ]
+        .prop_map(|line| {
+            line.into_iter()
+                .filter(|b| *b != b'\n' && *b != b'\r')
+                .collect()
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn any_file_reads_without_panic_and_within_the_limit(file in mbox_bytes()) {
+            let mut reader = MboxReader::new(&file[..], 64);
+            let mut count = 0;
+            while let Ok(Some(message)) = reader.next_message() {
+                prop_assert!(message.bytes.len() <= 64);
+                count += 1;
+                prop_assert!(count <= file.len() + 1);
+            }
+        }
+
+        #[test]
+        fn written_messages_read_back(
+            bodies in proptest::collection::vec(proptest::collection::vec(line(), 0..8), 1..5),
+            dates in proptest::collection::vec(0i64..4_000_000_000, 5),
+        ) {
+            let messages: Vec<Vec<u8>> = bodies
+                .iter()
+                .map(|lines| {
+                    let mut message = b"Subject: p\r\n\r\n".to_vec();
+                    for line in lines {
+                        message.extend_from_slice(line);
+                        message.extend_from_slice(b"\r\n");
+                    }
+                    message
+                })
+                .collect();
+            let mut file = Vec::new();
+            for (message, date) in messages.iter().zip(&dates) {
+                write_mbox_message(&mut file, "a@b", *date, &[], message).unwrap();
+            }
+            let read = read_all(&file, LIMIT);
+            prop_assert_eq!(read.len(), messages.len());
+            for ((back, message), date) in read.iter().zip(&messages).zip(&dates) {
+                let mut expected = b"Status: O\r\n".to_vec();
+                expected.extend_from_slice(message);
+                prop_assert_eq!(&back.bytes, &expected);
+                prop_assert_eq!(back.internal_date, Some(*date));
+            }
+        }
+    }
 }

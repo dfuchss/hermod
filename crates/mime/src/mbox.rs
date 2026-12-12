@@ -203,8 +203,12 @@ impl Collected {
         }
         match line.strip_suffix(b"\n") {
             Some(text) => {
-                self.bytes
-                    .extend_from_slice(text.strip_suffix(b"\r").unwrap_or(text));
+                let text = text.strip_suffix(b"\r").unwrap_or(text);
+                // The CR of a CRLF may have ended the piece before.
+                if text.is_empty() && !piece.starts_line && self.bytes.ends_with(b"\r") {
+                    self.bytes.pop();
+                }
+                self.bytes.extend_from_slice(text);
                 self.bytes.extend_from_slice(b"\r\n");
             }
             None => self.bytes.extend_from_slice(line),
