@@ -48,7 +48,7 @@ The compose window has the scheme (**OpenPGP** or **S/MIME**), **Sign** and **En
 - **Pinned keys.** The first key used for an address is pinned (per address and scheme). If the best key for that address changes later, sending stops with *Key changed* until you confirm the new key. Pins are listed in Settings → Security, where they can be forgotten.
 - If an account encrypts by default, turning Encrypt off is an explicit choice; a reply to encrypted mail with encryption off shows a warning.
 - Signed or encrypted messages carry **protected headers** (RFC 9788): the subject, sender and recipients are inside the signature or the encryption. Encrypted mail goes out with the subject `[...]`. A From address inside that differs from the outer one is shown as a warning.
-- The own key or certificate is the one set in Settings → Security, or else the only secret key (or usable certificate) for the sender address.
+- The own key or certificate is the one set in Settings → Security (see [Your own key](#your-own-key)), or else the only secret key (or usable certificate) for the sender address.
 
 ## Autocrypt
 
@@ -66,9 +66,20 @@ A draft of an encrypted message, or of a reply to encrypted mail, is encrypted t
 
 Encrypted mail held for undo is kept as such a draft too, so *Undo* opens it again without plaintext ever reaching the disk.
 
-## Managing keys and certificates
+## Your own key
 
-Keys and certificates are managed with GnuPG itself (for example `gpg --import`, `gpg --quick-generate-key`, or GPG Suite and Kleopatra). The command-line client can import S/MIME certificates and PKCS#12 files:
+After you add an account that can send, Hermod offers to set up your OpenPGP key; the same dialog is in Settings → Security. It looks in your GnuPG keyring for secret keys that can sign, are not expired or revoked, and have a user ID for exactly the account's address (or one of its identities).
+
+- **One or several fit:** confirm the key, or pick one.
+- **None fits:** *Create a key* makes an Ed25519 key with an encryption subkey, valid for two years; GnuPG's own pinentry asks for the passphrase, Hermod never sees it. *Import a key file* reads a secret key exported from GnuPG or another app; the file must hold only keys and user IDs of your account's addresses, and user IDs for other addresses are left out. *Skip* leaves it for later.
+
+Using a key sets it as the account's signing key and turns on *Sign new mail by default*; *Encrypt new mail by default* is yours to tick, since it needs every recipient to have a key.
+
+In Settings → Security you can also **back up** the key: export the public key, or, after a warning, the secret key, to a file you choose. A key that expires within 30 days shows a warning there and once at startup; a subkey that expires earlier than its key counts.
+
+For S/MIME, *Import .p12…* reads a `.p12` or `.pfx` file with your certificate and secret key (GnuPG asks for its passphrase) and shows its subject, issuer and expiry. Trusting the root certificate stays a manual step in GnuPG.
+
+Other keys and certificates are managed with GnuPG itself (for example `gpg --import`, or GPG Suite and Kleopatra). The command-line client can import S/MIME certificates and PKCS#12 files:
 
 ```sh
 cargo run -p hermod-cli -- smime import --pkcs12 me.p12
@@ -76,4 +87,4 @@ cargo run -p hermod-cli -- smime list
 cargo run -p hermod-cli -- verify message.eml   # checks a message as the reader would
 ```
 
-Creating a key from within Hermod is planned (see [Roadmap](Roadmap.md)).
+Publishing a key to a keyserver is not part of Hermod.
