@@ -7,6 +7,12 @@
 //! chooses is applied. Accounts that only an accounts file may set up (insecure plain-text
 //! connections to this computer, for test servers) are refused. New accounts have no password
 //! yet: the app asks for it.
+//!
+//! The rules of the account editor hold: an existing account is not pointed at another server
+//! or user (its stored password would go there), and its security settings (`OpenPGP`, S/MIME
+//! with Autocrypt, the DKIM check and the trusted authserv-id) stay as they are; new accounts
+//! start with the default ones. A new account's servers outside its address's domain are
+//! listed, and the app does not choose such an account for the user.
 
 use crate::config::{AccountConfig, Config, ConnectionSecurity, DavAccountConfig, Incoming};
 use crate::connector::Connector;
@@ -51,7 +57,7 @@ impl<C: Connector> Engine<C> {
         let mut accounts: Vec<AccountChange> = config
             .accounts
             .iter()
-            .map(|account| self.mail_change(account))
+            .map(|account| self.mail_change(account).0)
             .collect();
         accounts.extend(config.dav.iter().map(|account| self.dav_change(account)));
         let known = self.signatures();
@@ -86,10 +92,10 @@ impl<C: Connector> Engine<C> {
                 .any(|wanted| *wanted == id.to_string())
         };
         for account in config.accounts.iter().filter(|account| chosen(&account.id)) {
-            let change = self.mail_change(account);
+            let (change, account) = self.mail_change(account);
             let result = match change.change {
-                SettingsChange::Create => self.add_account(account.clone()).await,
-                SettingsChange::Update => self.update_account(account.clone()).await,
+                SettingsChange::Create => self.add_account(account).await,
+                SettingsChange::Update => self.update_account(account).await,
                 SettingsChange::Unchanged => continue,
                 SettingsChange::Refused => Err(refused(&change)),
             };
@@ -114,7 +120,11 @@ impl<C: Connector> Engine<C> {
         Ok(done)
     }
 
-    fn mail_change(&self, account: &AccountConfig) -> AccountChange {
+    /// What importing the mail account `account` would do, and the account it would set:
+    /// the file's, with the security settings of the account it updates (or the defaults).
+    fn mail_change(&self, account: &AccountConfig) -> (AccountChange, AccountConfig) {
+        let existing = self.account(&account.id).ok();
+        let imported = with_security_of(account, existing.as_ref());
         let (kind, security) = match &account.incoming {
             Incoming::Imap(server) => ("IMAP", server.security),
             Incoming::Pop3(server) => ("POP3", server.security),
@@ -122,9 +132,10 @@ impl<C: Connector> Engine<C> {
         let mut change = AccountChange {
             id: account.id.to_string(),
             kind: kind.to_owned(),
-            server: format!("{}@{}", account.username(), account.host()),
+            server: servers(account),
             change: SettingsChange::Create,
             reason: None,
+            foreign_hosts: Vec::new(),
         };
         let insecure = security == ConnectionSecurity::InsecurePlainLoopback
             || account
@@ -135,27 +146,27 @@ impl<C: Connector> Engine<C> {
             .or_else(|| insecure.then(|| INSECURE.to_owned()))
             .or_else(|| self.dav_account(&account.id).ok().map(|_| TAKEN.to_owned()));
         if let Some(reason) = refusal {
-            return refuse(change, reason);
+            return (refuse(change, reason), imported);
         }
-        if let Ok(existing) = self.account(&account.id) {
-            if existing.pop3().is_some() != account.pop3().is_some() {
-                return refuse(
-                    change,
-                    "IMAP and POP3 cannot change into each other".to_owned(),
-                );
-            }
-            change.change = if existing == *account {
-                SettingsChange::Unchanged
-            } else {
-                SettingsChange::Update
-            };
-            if (existing.host(), existing.username()) != (account.host(), account.username())
-                && account.pop3().is_none()
-            {
-                change.reason = Some(ANEW.to_owned());
-            }
+        let Some(existing) = existing else {
+            change.foreign_hosts = foreign_hosts(account);
+            change.reason = security_note(account, &imported);
+            return (change, imported);
+        };
+        if existing.pop3().is_some() != account.pop3().is_some() {
+            let reason = "IMAP and POP3 cannot change into each other".to_owned();
+            return (refuse(change, reason), imported);
         }
-        change
+        if password_goes_elsewhere(&existing, account) {
+            return (refuse(change, ELSEWHERE.to_owned()), imported);
+        }
+        change.change = if existing == imported {
+            SettingsChange::Unchanged
+        } else {
+            SettingsChange::Update
+        };
+        change.reason = security_note(account, &imported);
+        (change, imported)
     }
 
     fn dav_change(&self, account: &DavAccountConfig) -> AccountChange {
@@ -165,6 +176,7 @@ impl<C: Connector> Engine<C> {
             server: format!("{} at {}", account.username, account.url),
             change: SettingsChange::Create,
             reason: None,
+            foreign_hosts: Vec::new(),
         };
         let refusal = id_problem(&account.id)
             .or_else(|| {
@@ -176,6 +188,11 @@ impl<C: Connector> Engine<C> {
             return refuse(change, reason);
         }
         if let Ok(existing) = self.dav_account(&account.id) {
+            if url_host(&existing.url) != url_host(&account.url)
+                || existing.username != account.username
+            {
+                return refuse(change, ELSEWHERE.to_owned());
+            }
             change.change = if existing == *account {
                 SettingsChange::Unchanged
             } else {
@@ -246,7 +263,88 @@ impl<C: Connector> Engine<C> {
 
 const INSECURE: &str = "it connects without TLS: only the accounts file itself can set that up";
 const TAKEN: &str = "another kind of account has this name";
-const ANEW: &str = "another server or user: its mail is downloaded anew";
+const ELSEWHERE: &str = "it names another server or user than this account has: Hermod \
+                         sends its password there only once you type it, in the account's \
+                         settings";
+const SECURITY: &str = "its security settings (OpenPGP, S/MIME, sender checks) are not \
+                        imported: they stay as set here";
+
+/// `account` with the security settings of `existing` (the account it updates), or the
+/// default ones for a new account.
+fn with_security_of(account: &AccountConfig, existing: Option<&AccountConfig>) -> AccountConfig {
+    AccountConfig {
+        openpgp: existing.map_or_default(|known| known.openpgp.clone()),
+        smime: existing.map_or_default(|known| known.smime.clone()),
+        authentication: existing.map_or_default(|known| known.authentication.clone()),
+        ..account.clone()
+    }
+}
+
+/// The user and incoming server, and the sending server if it is another host.
+fn servers(account: &AccountConfig) -> String {
+    let incoming = format!("{}@{}", account.username(), account.host());
+    match account
+        .smtp
+        .as_ref()
+        .filter(|smtp| !same_host(&smtp.host, account.host()))
+    {
+        Some(smtp) => format!(
+            "{incoming}, sending through {}@{}",
+            smtp.username, smtp.host
+        ),
+        None => incoming,
+    }
+}
+
+/// Whether the changed account would log in somewhere the stored password never went: another
+/// incoming server or user, or another (or a first) SMTP server or user (as in the account
+/// editor).
+fn password_goes_elsewhere(current: &AccountConfig, changed: &AccountConfig) -> bool {
+    let incoming =
+        !same_host(current.host(), changed.host()) || current.username() != changed.username();
+    let smtp = changed.smtp.as_ref().is_some_and(|new| {
+        current
+            .smtp
+            .as_ref()
+            .is_none_or(|old| !same_host(&old.host, &new.host) || old.username != new.username)
+    });
+    incoming || smtp
+}
+
+/// Host names compared as DNS does: without case or a trailing dot.
+fn same_host(one: &str, other: &str) -> bool {
+    let normal = |host: &str| host.trim().trim_end_matches('.').to_ascii_lowercase();
+    normal(one) == normal(other)
+}
+
+/// The host a URL names, in lower case; None if it names none.
+fn url_host(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    parsed.host_str().map(str::to_ascii_lowercase)
+}
+
+/// The servers of `account` outside the domain of its address (the sender's, else the user
+/// name's); none if it has no address.
+fn foreign_hosts(account: &AccountConfig) -> Vec<String> {
+    let address = account
+        .sender
+        .as_ref()
+        .map_or_else(|| account.username(), |sender| sender.email.as_str());
+    let Some((_, domain)) = address.rsplit_once('@') else {
+        return Vec::new();
+    };
+    let hosts =
+        std::iter::once(account.host()).chain(account.smtp.as_ref().map(|smtp| smtp.host.as_str()));
+    crate::discovery::trust::foreign_hosts(hosts, &[domain.to_owned()])
+}
+
+/// The note that the file's security settings for an account are left out, if they differ.
+fn security_note(file: &AccountConfig, imported: &AccountConfig) -> Option<String> {
+    let differs = file.openpgp != imported.openpgp
+        || file.smime != imported.smime
+        || file.authentication != imported.authentication;
+    differs.then(|| SECURITY.to_owned())
+}
 
 /// Why an account id from a file is unfit, if it is: it names a keyring entry.
 fn id_problem(id: &AccountId) -> Option<String> {

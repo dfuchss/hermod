@@ -22,7 +22,7 @@ mod net;
 mod planted;
 mod probe;
 mod srv;
-mod trust;
+pub(crate) mod trust;
 
 #[cfg(any(test, feature = "test-dns"))]
 pub use planted::PlantedDns;

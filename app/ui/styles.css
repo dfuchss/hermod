@@ -914,6 +914,7 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent-ri
   background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger), transparent 65%);
 }
 .found-banner.foreign > svg, .found-banner.blocked > svg { color: var(--danger); }
+.account-row .foreign-hosts { color: var(--danger); overflow-wrap: anywhere; }
 .attempts { font-size: var(--text-sm); color: var(--text-tertiary); }
 .attempts > summary { cursor: pointer; width: fit-content; border-radius: var(--radius-sm); }
 .attempts > summary:hover { color: var(--text-secondary); }

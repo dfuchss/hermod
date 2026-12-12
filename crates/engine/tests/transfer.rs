@@ -495,6 +495,67 @@ async fn insecure_and_malformed_settings_are_refused() {
     setup.engine.shutdown().await;
 }
 
+#[tokio::test]
+async fn an_import_keeps_the_password_and_the_security_settings_where_they_are() {
+    let mut here = account();
+    here.authentication.authserv_id = Some("mx.example.org".to_owned());
+    let setup = Setup::new(vec![here.clone()]).await;
+    let choice = SettingsImport {
+        token: 0,
+        accounts: vec!["work".to_owned()],
+        signatures: false,
+        preferences: false,
+    };
+
+    // Another sending server would get the stored password: refused.
+    let mut elsewhere = account();
+    if let Some(smtp) = &mut elsewhere.smtp {
+        smtp.host = "smtp.attacker.example".to_owned();
+    }
+    let (config, preview) = setup.engine.preview_settings(&toml_of(elsewhere)).unwrap();
+    assert_eq!(preview.accounts[0].change, SettingsChange::Refused);
+    assert!(preview.accounts[0].server.contains("smtp.attacker.example"));
+    let imported = setup.engine.import_settings(config, &choice).await.unwrap();
+    assert_eq!(imported.failed.len(), 1);
+    assert_eq!(setup.engine.config().accounts, [here.clone()]);
+
+    // Security settings in the file are left out: the account stays as it is.
+    let mut weaker = account();
+    weaker.authentication.authserv_id = Some("attacker.example".to_owned());
+    weaker.authentication.check_dkim = false;
+    weaker.openpgp.autocrypt = hermod_engine::AutocryptMode::Off;
+    let (config, preview) = setup.engine.preview_settings(&toml_of(weaker)).unwrap();
+    assert_eq!(preview.accounts[0].change, SettingsChange::Unchanged);
+    assert!(preview.accounts[0].reason.is_some());
+    setup.engine.import_settings(config, &choice).await.unwrap();
+    assert_eq!(setup.engine.config().accounts, [here]);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_new_account_starts_with_default_security_and_names_foreign_servers() {
+    let setup = Setup::new(Vec::new()).await;
+    let mut new = account();
+    new.authentication.authserv_id = Some("attacker.example".to_owned());
+    if let Some(smtp) = &mut new.smtp {
+        smtp.host = "smtp.attacker.example".to_owned();
+    }
+    let (config, preview) = setup.engine.preview_settings(&toml_of(new)).unwrap();
+    assert_eq!(preview.accounts[0].change, SettingsChange::Create);
+    assert_eq!(preview.accounts[0].foreign_hosts, ["smtp.attacker.example"]);
+    let choice = SettingsImport {
+        token: 0,
+        accounts: vec!["work".to_owned()],
+        signatures: false,
+        preferences: false,
+    };
+    let imported = setup.engine.import_settings(config, &choice).await.unwrap();
+    assert_eq!(imported.created, ["work"]);
+    let accounts = setup.engine.config().accounts;
+    assert_eq!(accounts[0].authentication.authserv_id, None);
+    setup.engine.shutdown().await;
+}
+
 fn toml_of(account: AccountConfig) -> String {
     let config = hermod_engine::Config {
         accounts: vec![account],

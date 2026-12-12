@@ -389,7 +389,8 @@ fn SettingsChoice(preview: SettingsPreview) -> impl IntoView {
         preview
             .accounts
             .iter()
-            .filter(|account| choosable(account.change))
+            // An account with servers outside its domain only once the user trusts them.
+            .filter(|account| choosable(account.change) && account.foreign_hosts.is_empty())
             .map(|account| account.id.clone())
             .collect::<Vec<_>>(),
     );
@@ -446,6 +447,14 @@ fn AccountChoice(
         Some(reason) => format!("{} · {} · {reason}", account.kind, account.server),
         None => format!("{} · {}", account.kind, account.server),
     };
+    let foreign = (!account.foreign_hosts.is_empty()).then(|| {
+        let hosts = account.foreign_hosts.join(", ");
+        view! {
+            <span class="hint foreign-hosts">
+                {format!("Servers outside the address's domain: {hosts}. Choose it only if you trust them with the password.")}
+            </span>
+        }
+    });
     let toggle = move |event: leptos::ev::Event| {
         let on = event_target_checked(&event);
         let id = id.get_value();
@@ -464,6 +473,7 @@ fn AccountChoice(
             <div class="setting-text">
                 <span class="setting-label">{account.id.clone()}" " <span class="badge">{change_label(account.change)}</span></span>
                 <span class="hint ellipsis">{detail}</span>
+                {foreign}
             </div>
         </label>
     }

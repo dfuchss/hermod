@@ -85,12 +85,16 @@ pub struct AccountChange {
     pub id: String,
     /// `IMAP`, `POP3` or `DAV`.
     pub kind: String,
-    /// The user and server, e.g. `ada@imap.example.org`.
+    /// The user and server, e.g. `ada@imap.example.org`, and the sending server if it is
+    /// another host.
     pub server: String,
     pub change: SettingsChange,
-    /// Why it is refused, or what an update changes that matters (another server: its mail is
-    /// downloaded anew).
+    /// Why it is refused, or what else matters (its security settings are not taken over).
     pub reason: Option<String>,
+    /// Servers of a new account outside its address's domain: it is imported only if the user
+    /// chooses it, trusting them with its password (as when adding an account).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub foreign_hosts: Vec<String>,
 }
 
 /// What importing a settings file would do; nothing is changed yet.
