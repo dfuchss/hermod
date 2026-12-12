@@ -444,14 +444,17 @@ fn lines(body: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// Parses `number value` lines of a `LIST` or `UIDL` listing.
-fn scan_listing<Value: std::str::FromStr>(body: &[u8]) -> Result<Vec<(u32, Value)>> {
+/// Parses the `number size` lines of a `LIST` listing; what follows the size is ignored (RFC
+/// 1939 lets a server add more there).
+fn scan_listing(body: &[u8]) -> Result<Vec<(u32, u64)>> {
     lines(body)
         .into_iter()
         .map(|line| {
-            let parsed = line.split_once(' ').and_then(|(number, value)| {
-                Some((number.parse().ok()?, value.trim().parse().ok()?))
-            });
+            let mut tokens = line.split_whitespace();
+            let parsed = tokens
+                .next()
+                .zip(tokens.next())
+                .and_then(|(number, size)| Some((number.parse().ok()?, size.parse().ok()?)));
             parsed.ok_or(PopError::UnexpectedResponse(line))
         })
         .collect()

@@ -128,7 +128,8 @@ impl Fake {
             "CAPA" => b"+OK\r\nUSER\r\nUIDL\r\nTOP\r\n.\r\n".to_vec(),
             "STLS" => b"-ERR no TLS here\r\n".to_vec(),
             "STAT" => format!("+OK {} 1234\r\n", self.messages.len()).into_bytes(),
-            "LIST" => self.listing(|index, body| format!("{index} {}", body.len())),
+            // More after the size, which RFC 1939 allows.
+            "LIST" => self.listing(|index, body| format!("{index} {} extra", body.len())),
             "UIDL" => self.listing(|index, _| format!("{index} uid-{index}")),
             "RETR" | "TOP" if message.is_some() => {
                 return self
