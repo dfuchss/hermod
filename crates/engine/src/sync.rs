@@ -383,7 +383,17 @@ pub(crate) async fn finish_mailbox(
     let stored = match sync.news_from {
         Some(from) => {
             store
-                .run(move |store| store.messages_from_uid(mailbox_id, from))
+                .run(move |store| {
+                    let mut stored = store.messages_from_uid(mailbox_id, from)?;
+                    // Imported mail (its APPEND, downloaded by this sync) is no news, however
+                    // its date reads; a missing copy is judged by its date like any mail.
+                    stored.retain(|message| {
+                        !store
+                            .raw_message(message.id)
+                            .is_ok_and(|raw| crate::import::is_imported(&raw))
+                    });
+                    Ok(stored)
+                })
                 .await?
         }
         None => Vec::new(),

@@ -180,6 +180,15 @@ pub(crate) fn export_folder(ui: Ui, transfers: Transfers, mailbox: &MailboxSumma
             Ok(Some(report)) if report.cancelled => {
                 ui.notify(NoticeKind::Info, "Export cancelled.");
             }
+            Ok(Some(report)) if report.skipped > 0 => ui.notify(
+                NoticeKind::Info,
+                format!(
+                    "Exported {} from {folder}; {} not downloaded (too large), skipped: {}.",
+                    messages(report.messages),
+                    messages(report.skipped),
+                    report.skipped_subjects.join(", "),
+                ),
+            ),
             Ok(Some(report)) => ui.notify(
                 NoticeKind::Success,
                 format!("Exported {} from {folder}.", messages(report.messages)),

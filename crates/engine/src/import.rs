@@ -418,6 +418,12 @@ fn issue_at(
     }
 }
 
+/// Whether `stored` is imported mail ([`IMPORTED`] on top): it came from a file, so it is
+/// never new mail, whatever its date.
+pub(crate) fn is_imported(stored: &[u8]) -> bool {
+    stored.starts_with(IMPORTED)
+}
+
 /// The message with [`IMPORTED`] on top.
 fn marked(message: &[u8]) -> Vec<u8> {
     [IMPORTED, message].concat()

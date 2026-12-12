@@ -58,11 +58,20 @@ impl ImportReport {
 }
 
 /// What an export wrote.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportReport {
     pub messages: u32,
+    /// Messages left out because only their header is stored (too large to download).
+    pub skipped: u32,
+    /// The first of them (at most [`ExportReport::MAX_SKIPPED`]), by subject.
+    pub skipped_subjects: Vec<String>,
     /// Stopped by the user: no file was written.
     pub cancelled: bool,
+}
+
+impl ExportReport {
+    /// The most skipped messages a report names; the count includes them all.
+    pub const MAX_SKIPPED: usize = 500;
 }
 
 /// What importing a settings file would do with one account.

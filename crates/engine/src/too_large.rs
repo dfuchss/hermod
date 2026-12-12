@@ -46,6 +46,16 @@ pub(crate) fn stand_in(header: &RawMessage, size: u64) -> RawMessage {
     }
 }
 
+/// Whether `stored` is a stand-in made by [`stand_in`]: its last header field is the mark.
+pub(crate) fn is_stand_in(stored: &[u8]) -> bool {
+    fields(stored).last().is_some_and(|field| {
+        let name = field.split(|byte| *byte == b':').next().unwrap_or_default();
+        String::from_utf8_lossy(name)
+            .trim()
+            .eq_ignore_ascii_case(MARK)
+    })
+}
+
 /// The header fields of `header`, each with its folded lines and line ends, up to the blank
 /// line that ends the header.
 fn fields(header: &[u8]) -> Vec<&[u8]> {

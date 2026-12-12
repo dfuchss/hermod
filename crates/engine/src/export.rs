@@ -5,6 +5,9 @@
 //! (mode 0600: mail is private), synced, then renamed over the destination, so a cancelled or
 //! failed export leaves nothing behind and never a half-written file. The mailbox is read a
 //! page at a time and each message is written before the next is read.
+//!
+//! A message too large to download is stored by its header only ([`crate::too_large`]) and the
+//! client never downloads it, so it cannot be exported: it is left out and the report names it.
 
 use crate::connector::Connector;
 use crate::engine::Engine;
@@ -43,6 +46,7 @@ impl<C: Connector> Engine<C> {
             ..TransferProgress::default()
         };
         let mut told = Instant::now();
+        let mut skipped = Skipped::default();
         let mut after = None;
         loop {
             let page = self
@@ -56,11 +60,18 @@ impl<C: Connector> Engine<C> {
                     return Ok(ExportReport {
                         messages: progress.messages,
                         cancelled: true,
+                        ..ExportReport::default()
                     });
                 }
-                output = self.export_one(output, message).await?;
-                progress.messages += 1;
-                progress.done = u64::from(progress.messages);
+                let subject = message.subject.clone();
+                let (written, was_written) = self.export_one(output, message).await?;
+                output = written;
+                if was_written {
+                    progress.messages += 1;
+                } else {
+                    skipped.add(subject);
+                }
+                progress.done += 1;
                 if told.elapsed() >= PROGRESS_INTERVAL {
                     control.report(progress);
                     told = Instant::now();
@@ -71,6 +82,8 @@ impl<C: Connector> Engine<C> {
         control.report(progress);
         Ok(ExportReport {
             messages: progress.messages,
+            skipped: skipped.count,
+            skipped_subjects: skipped.subjects,
             cancelled: false,
         })
     }
@@ -78,6 +91,11 @@ impl<C: Connector> Engine<C> {
     /// Writes the stored message to the `.eml` file `path`, byte for byte (mode 0600).
     pub async fn save_message(&self, message: MessageId, path: PathBuf) -> Result<(), Error> {
         let raw = self.raw_message(message).await?;
+        if crate::too_large::is_stand_in(&raw) {
+            return Err(Error::Transfer(
+                "this message was not downloaded (too large), so it cannot be saved".to_owned(),
+            ));
+        }
         write_private(path, raw).await
     }
 
@@ -100,14 +118,18 @@ impl<C: Connector> Engine<C> {
             .await
     }
 
-    /// Appends one message to the mbox file. A message whose stored copy is missing or damaged
+    /// Appends one message to the mbox file (false if it is only a stand-in and was left out).
+    /// A message whose stored copy is missing or damaged
     /// (it is fetched again when opened) stops the export rather than leave it out unnoticed.
     async fn export_one(
         &self,
         mut output: Output,
         message: ExportedMessage,
-    ) -> Result<Output, Error> {
+    ) -> Result<(Output, bool), Error> {
         let raw = self.raw_message(message.id).await?;
+        if crate::too_large::is_stand_in(&raw) {
+            return Ok((output, false));
+        }
         let sender = message
             .from
             .as_deref()
@@ -124,9 +146,26 @@ impl<C: Connector> Engine<C> {
             .map_err(|error| {
                 Error::Transfer(format!("the export could not be written: {error}"))
             })?;
-            Ok(output)
+            Ok((output, true))
         })
         .await
+    }
+}
+
+/// The messages an export left out.
+#[derive(Default)]
+struct Skipped {
+    count: u32,
+    subjects: Vec<String>,
+}
+
+impl Skipped {
+    fn add(&mut self, subject: Option<String>) {
+        self.count += 1;
+        if self.subjects.len() < ExportReport::MAX_SKIPPED {
+            self.subjects
+                .push(subject.unwrap_or_else(|| "(no subject)".to_owned()));
+        }
     }
 }
 

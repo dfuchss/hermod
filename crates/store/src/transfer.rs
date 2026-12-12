@@ -36,6 +36,7 @@ pub struct ExportedMessage {
     pub internal_date: i64,
     /// The `From` field as stored, for the separator line.
     pub from: Option<String>,
+    pub subject: Option<String>,
 }
 
 impl Store {
@@ -62,7 +63,7 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<ExportedMessage>, Error> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT id, flags, internal_date, from_header FROM messages
+            "SELECT id, flags, internal_date, from_header, subject FROM messages
              WHERE coalesce(pending_mailbox_id, mailbox_id) = ?1 AND hidden = 0 AND id > ?2
              ORDER BY id LIMIT ?3",
         )?;
@@ -76,6 +77,7 @@ impl Store {
                         flags: crate::flags_from_text(&flags),
                         internal_date: row.get(2)?,
                         from: row.get(3)?,
+                        subject: row.get(4)?,
                     })
                 },
             )?

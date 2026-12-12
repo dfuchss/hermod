@@ -408,6 +408,83 @@ async fn an_exported_folder_reads_back_as_stored() {
     setup.engine.shutdown().await;
 }
 
+/// A message too large to download is stored by its header only: an export names it and leaves
+/// it out instead of writing the stand-in as the message.
+#[tokio::test]
+async fn a_header_only_stand_in_is_not_exported_as_the_message() {
+    let setup = Setup::new(vec![account()]).await;
+    let huge = setup
+        .server
+        .deliver("INBOX", mail("huge").replace('\n', "\r\n").as_bytes());
+    setup.server.set_reported_size_of(huge, 150_000_000);
+    setup.engine.sync(&account_id()).await.unwrap();
+    let inbox = setup.mailbox(&account_id(), "INBOX").await;
+    let path = setup.directory.path().join("inbox.mbox");
+    let report = setup
+        .engine
+        .export_mailbox(inbox, path.clone(), quiet())
+        .await
+        .unwrap();
+    assert_eq!((report.messages, report.skipped), (1, 1));
+    assert_eq!(report.skipped_subjects, ["huge"]);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("Subject: known"));
+    assert!(!text.contains("Too large to download"), "{text}");
+    assert!(!text.contains("Subject: huge"), "{text}");
+
+    let listed = setup
+        .engine
+        .messages_named(&account_id(), "INBOX", 0, 10)
+        .await
+        .unwrap();
+    let stand_in = listed
+        .iter()
+        .find(|message| message.subject.as_deref() == Some("huge"))
+        .unwrap();
+    let saved = setup.directory.path().join("huge.eml");
+    let error = setup
+        .engine
+        .save_message(MessageId(stand_in.id), saved.clone())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("not downloaded"), "{error}");
+    assert!(!saved.exists());
+    setup.engine.shutdown().await;
+}
+
+/// Imported mail is never new mail, whatever its date says: it arrives in INBOX by the
+/// sync after its APPEND, and a future date (or none) would pass for a recent arrival.
+#[tokio::test]
+async fn imported_mail_is_never_announced_as_new() {
+    let setup = Setup::new(vec![account()]).await;
+    let mut events = setup.engine.subscribe();
+    let inbox = setup.mailbox(&account_id(), "INBOX").await;
+    let future = mail("future").replace("Tue, 1 Dec 2026", "Fri, 1 Jan 2100");
+    let undated = mail("undated").replace("Date: Tue, 1 Dec 2026 10:00:00 +0000\n", "");
+    let files = vec![
+        setup.file("future.eml", &future),
+        setup.file("undated.eml", &undated),
+    ];
+    let report = setup
+        .engine
+        .import_files(inbox, files, quiet())
+        .await
+        .unwrap();
+    assert_eq!(report.imported, 2);
+    setup.engine.sync(&account_id()).await.unwrap();
+    assert_eq!(
+        setup.server_subjects("INBOX"),
+        ["future", "known", "undated"]
+    );
+    while let Ok(event) = events.try_recv() {
+        assert!(
+            !matches!(event, hermod_engine::EngineEvent::NewMail { .. }),
+            "{event:?}"
+        );
+    }
+    setup.engine.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_cancelled_export_leaves_no_file() {
     let setup = Setup::new(vec![account()]).await;
