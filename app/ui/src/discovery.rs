@@ -126,7 +126,9 @@ pub(crate) fn step_text(step: &DiscoveryStep) -> String {
         DiscoveryStep::ProviderDatabase(domain) => {
             format!("Looking up {domain} in Thunderbird's database…")
         }
-        DiscoveryStep::Guess(domain) => format!("Trying common server names and mail servers of {domain}…"),
+        DiscoveryStep::Guess(domain) => {
+            format!("Trying common server names and mail servers of {domain}…")
+        }
     }
 }
 
