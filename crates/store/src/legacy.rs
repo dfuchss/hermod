@@ -26,6 +26,9 @@ const OLD_LIMIT: u64 = 64 * 1024 * 1024;
 /// A stand-in is a header and a short note: a larger row is none.
 const MAX_STAND_IN: i64 = 1024 * 1024;
 
+/// How every note of a stand-in ends ([`note`]).
+const NOTE_END: &[u8] = b"open it in your provider's webmail or another mail app.\r\n";
+
 /// The fields Hermod ended a stand-in's header with, before the mark.
 const CONTENT_FIELDS: [&[u8]; 3] = [
     b"MIME-Version: 1.0\r\n",
@@ -35,7 +38,8 @@ const CONTENT_FIELDS: [&[u8]; 3] = [
 
 /// Turns the stand-ins Hermod stored before version 4 into rows stored by their header only,
 /// to download by hand: the row's size becomes the size on the server, and the note leaves the
-/// full-text index. A stand-in whose blob is missing or damaged stays as it is.
+/// full-text index. A stand-in whose blob is missing or damaged stays as it is. Only the
+/// blobs that end like a stand-in's note are read whole.
 pub(crate) fn convert_stand_ins(transaction: &Transaction<'_>, blobs: Option<&Path>) -> HookResult {
     let Some(root) = blobs else {
         return Ok(());
@@ -54,6 +58,10 @@ pub(crate) fn convert_stand_ins(transaction: &Transaction<'_>, blobs: Option<&Pa
         })?
         .collect::<Result<_, _>>()?;
     for (id, hash, size) in candidates {
+        // Most candidates are ordinary mail: only their last bytes are read.
+        if !blobs.ends_with(&hash, NOTE_END).unwrap_or(false) {
+            continue;
+        }
         let Ok(bytes) = blobs.read(&hash) else {
             continue;
         };
@@ -189,6 +197,7 @@ mod tests {
         let moved = text.replace("\r\n\r\nToo large", "\r\nX-Note: 1\r\n\r\nToo large");
         assert_eq!(stand_in_size(moved.as_bytes()), None);
         assert_eq!(stand_in_size(b"Subject: x\r\n\r\nbody"), None);
+        assert!(note(150_000_000).as_bytes().ends_with(NOTE_END));
     }
 }
 
