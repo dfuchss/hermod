@@ -18,7 +18,7 @@ Hermod is a headless mail engine with two front ends: the desktop app (Tauri v2 
 | `crates/testkit` | Real servers in Docker for the integration tests, and the seeding of the local test servers. |
 | `app/src-tauri` | The Tauri app: commands that call the engine, engine events forwarded to the UI, windows and their capabilities, notifications, badge, `mailto:`, links, attachments, the keychain prompt; the demo mode and the UI test bridge (features `demo` and `ui-bridge`, debug builds only). |
 | `app/ui` | The UI in Leptos (client-side rendering, built with Trunk to wasm). |
-| `app/ui-tests` | Click-through tests in Playwright WebKit against the demo app, and the [screenshot](Screenshots) specs. |
+| `app/ui-tests` | Click-through tests in Playwright WebKit against the demo app, and the [screenshot](Screenshots.md) specs. |
 
 ## Engine and actors
 

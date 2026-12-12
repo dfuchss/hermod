@@ -1,7 +1,7 @@
 # Features
 
 - **Mail.** IMAP and POP3 accounts with SMTP for sending, several accounts side by side.
-  - [Server autodiscovery](Usage#adding-an-account) from the email address: the domain's own autoconfig file, DNS SRV records, Thunderbird's provider database, then a probe of the usual host names.
+  - [Server autodiscovery](Usage.md#adding-an-account) from the email address: the domain's own autoconfig file, DNS SRV records, Thunderbird's provider database, then a probe of the usual host names.
   - Offline first: every message is stored locally and readable without a connection; changes made offline are queued and sent when the server is back.
   - IMAP IDLE on the INBOX, QRESYNC and CONDSTORE where the server has them; POP3 mail is downloaded into local folders, with leave-on-server options.
   - Archive, Junk, flag, move, delete, multi-select and bulk actions, with Undo for a few seconds before a change reaches the server.
@@ -24,8 +24,8 @@
   - Recipient keys are pinned; a changed key stops sending until you confirm it.
   - Autocrypt, protected headers (the subject of encrypted mail is hidden), keys looked up on the network only when you ask.
   - DKIM and DMARC of received mail are checked and shown next to the sender.
-- **Privacy.** No server of its own and no telemetry; passwords are in the system keychain. See [Privacy and security](Privacy-and-Security).
-- **Keyboard.** Single-key shortcuts for moving, triage and writing; `?` lists them (see [Usage](Usage#keyboard-shortcuts)).
+- **Privacy.** No server of its own and no telemetry; passwords are in the system keychain. See [Privacy and security](Privacy-and-Security.md).
+- **Keyboard.** Single-key shortcuts for moving, triage and writing; `?` lists them (see [Usage](Usage.md#keyboard-shortcuts)).
 - **Light and dark** following the system setting, and a compact list density.
 
 ## Screenshots
@@ -40,4 +40,4 @@
 | **Invitation** | **Settings** |
 | ![An invitation in the reader](screenshots/invitation-light.png) | ![General settings](screenshots/settings-light.png) |
 
-Every screenshot also exists in dark mode (`-dark.png`), for example [the main window](screenshots/main-dark.png). They show the demo mode with made-up people and accounts (see [Screenshots](Screenshots)).
+Every screenshot also exists in dark mode (`-dark.png`), for example [the main window](screenshots/main-dark.png). They show the demo mode with made-up people and accounts (see [Screenshots](Screenshots.md)).

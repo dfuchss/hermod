@@ -1,28 +1,28 @@
-**[Home](Home)**
+**[Home](Home.md)**
 
 **Using Hermod**
-- [Features](Features)
-- [Usage](Usage)
-- [Contacts and calendar](Contacts-and-Calendar)
-- [Encryption and signatures](Encryption)
-- [Settings](Settings)
-- [Privacy and security](Privacy-and-Security)
-- [Known limitations](Known-Limitations)
-- [Troubleshooting](Troubleshooting)
-- [Roadmap](Roadmap)
+- [Features](Features.md)
+- [Usage](Usage.md)
+- [Contacts and calendar](Contacts-and-Calendar.md)
+- [Encryption and signatures](Encryption.md)
+- [Settings](Settings.md)
+- [Privacy and security](Privacy-and-Security.md)
+- [Known limitations](Known-Limitations.md)
+- [Troubleshooting](Troubleshooting.md)
+- [Roadmap](Roadmap.md)
 
 **Platforms**
-- [macOS](macOS)
-- [Linux](Linux)
-- [Windows](Windows)
+- [macOS](macOS.md)
+- [Linux](Linux.md)
+- [Windows](Windows.md)
 
 **Development**
-- [Building](Building)
-- [Architecture](Architecture)
-- [Checks](Checks)
-- [Screenshots](Screenshots)
-- [Trying Hermod](try-it)
-- [Manual test checklist](manual-test-checklist)
+- [Building](Building.md)
+- [Architecture](Architecture.md)
+- [Checks](Checks.md)
+- [Screenshots](Screenshots.md)
+- [Trying Hermod](try-it.md)
+- [Manual test checklist](manual-test-checklist.md)
 
 **Links**
-- [Repository](https://github.com/<<REPO>>)
+- [Repository](../README.md)

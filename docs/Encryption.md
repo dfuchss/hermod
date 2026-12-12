@@ -76,4 +76,4 @@ cargo run -p hermod-cli -- smime list
 cargo run -p hermod-cli -- verify message.eml   # checks a message as the reader would
 ```
 
-Creating a key from within Hermod is planned (see [Roadmap](Roadmap)).
+Creating a key from within Hermod is planned (see [Roadmap](Roadmap.md)).

@@ -34,7 +34,7 @@ Each account in the sidebar shows its connection state. When a server is unreach
 - **Remote images** are blocked. *Load once* fetches them for this message; *Always for this sender* adds the sender (or its domain) to a list, and its images then load on their own, but only when the message's domain is verified by DKIM/DMARC (a forged sender must not trigger them). Images of encrypted mail never load on their own; decrypted mail never loads them at all. Hermod fetches the images itself, never the web view. The list is in Settings → Remote images.
 - **Links** open in your browser after a dialog showing the full address, with a warning when the link text names a different host. `mailto:` links open a compose window.
 - **Attachments** can be saved (one or all). Documents, pictures, audio, video, calendars and contacts can also be opened with the system's app; anything else (programs, scripts, archives, web pages, attached messages) is only saved, after a warning. Opened and saved files are marked as downloaded (macOS quarantine, the Windows zone identifier), so the system's protections apply; legacy Office files (`.doc`, `.xls`, `.ppt`, `.rtf`) are opened only where that mark exists.
-- The chips below the sender show [signatures, encryption and the domain check](Encryption).
+- The chips below the sender show [signatures, encryption and the domain check](Encryption.md).
 - *Add sender to contacts* next to the sender opens a new contact card.
 
 ## Triage
@@ -71,7 +71,7 @@ Search in the current folder, the account or everywhere, sorted by date (paged) 
 - Recipients complete from your address books and from the addresses in stored mail.
 - **From** picks the identity; with several identities a reply comes from the address the mail was sent to. The identity's signature goes in under `-- `, below the quote or above it (Settings → General).
 - Attach files with the paperclip; forwarding keeps the original's attachments.
-- Sign and Encrypt switch protection on; see [Encryption](Encryption#writing).
+- Sign and Encrypt switch protection on; see [Encryption](Encryption.md#writing).
 - `⌘↩` sends (Ctrl+Enter on Linux and Windows).
 
 **Drafts** save themselves 2.5 seconds after the last change and when the window closes, locally and in the server's Drafts folder. A draft of encrypted mail, or of a reply to encrypted mail, is encrypted to your own key before it is stored. The Drafts folder lists them; *Discard* asks first.
@@ -119,4 +119,4 @@ Hermod handles `mailto:` links (RFC 6068: to, cc, bcc, subject, body, in-reply-t
 
 ## Settings
 
-Settings (`⌘,` or the gear in the sidebar footer) has the sections General, Accounts, Identities & signatures, Security and Remote images. Every change applies at once. All of it is stored in the accounts file; the [Settings reference](Settings) lists every key.
+Settings (`⌘,` or the gear in the sidebar footer) has the sections General, Accounts, Identities & signatures, Security and Remote images. Every change applies at once. All of it is stored in the accounts file; the [Settings reference](Settings.md) lists every key.

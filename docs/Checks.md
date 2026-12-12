@@ -34,8 +34,8 @@ Tests against your own server are opt-in: `cargo test --features it -- --ignored
 
 The browser shows the real UI; a fake `window.__TAURI__` forwards every command and event over stdin and stdout to the demo app, whose real command handlers, permissions and demo state answer. The app's windows stay hidden, and the bridge needs no network socket. Each test gets its own throwaway home, config, data and GnuPG directories. The flows cover accounts, reading and triage, compose and drafts, folders and search, settings and security, contacts, calendar and conflicts, and an accessibility check with axe in both themes.
 
-Screenshots of every step (light and dark), traces and the report land in `app/ui-tests/output/`. The [documentation screenshots](Screenshots) use the same harness with their own configuration.
+Screenshots of every step (light and dark), traces and the report land in `app/ui-tests/output/`. The [documentation screenshots](Screenshots.md) use the same harness with their own configuration.
 
 ## Manual tests
 
-What automated tests cannot prove (the real web view, the keychain, pinentry, other mail clients, real DNS) is in the [manual test checklist](manual-test-checklist), run against the demo or the [local test servers](try-it#against-the-docker-test-servers).
+What automated tests cannot prove (the real web view, the keychain, pinentry, other mail clients, real DNS) is in the [manual test checklist](manual-test-checklist.md), run against the demo or the [local test servers](try-it.md#against-the-docker-test-servers).

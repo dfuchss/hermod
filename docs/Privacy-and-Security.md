@@ -6,7 +6,7 @@ Hermod has no server of its own and no telemetry. It talks to your mail, DAV and
 
 | What | Where |
 |---|---|
-| Accounts and preferences | `accounts.toml` in the platform's config directory, see [Settings](Settings) |
+| Accounts and preferences | `accounts.toml` in the platform's config directory, see [Settings](Settings.md) |
 | Mail, drafts, outbox, contacts, calendars | the data directory: `~/Library/Application Support/org.fuchss.hermod` (macOS), `~/.local/share/org.fuchss.hermod` (Linux), `%APPDATA%\org.fuchss.hermod` (Windows) |
 | Passwords | the system keychain, service `org.fuchss.hermod`, one entry per account id |
 | Keys and certificates | your GnuPG home (`~/.gnupg` or `$GNUPGHOME`); Hermod never copies them |
@@ -35,10 +35,10 @@ Hermod has no update check.
 ## Security design
 
 - **Isolation of the UI.** The UI runs under a strict Content Security Policy (no remote scripts, styles or images; images only from the app itself or `data:`), with a frozen JavaScript prototype. Every compose window has its own Tauri capability that allows only the compose commands, so a compose page cannot read mail or open other windows. Navigation away from the app is blocked.
-- **HTML mail** is cleaned with ammonia and shown in an `iframe` with an empty `sandbox` (no scripts, no forms, no navigation). Remote URLs are replaced before the HTML reaches the web view; see [remote images](Usage#reading-mail).
+- **HTML mail** is cleaned with ammonia and shown in an `iframe` with an empty `sandbox` (no scripts, no forms, no navigation). Remote URLs are replaced before the HTML reaches the web view; see [remote images](Usage.md#reading-mail).
 - **Links** open only through a confirmation that shows the full address and warns when the link text names another host. Domains with non-ASCII characters are shown in punycode.
 - **Attachments** are opened with another app only for an allowlist of document, picture, media, calendar and contact types; everything else, including attached messages, is only saved. Opened or saved files get the platform's download mark (macOS quarantine, Windows `Zone.Identifier`); legacy Office formats are not opened on Linux, which has no such mark.
-- **Crypto** runs in your GnuPG; Hermod decrypts only top-level encrypted messages, refuses OpenPGP without integrity protection, shows S/MIME without integrity as text only, never imports OpenPGP keys from signatures (S/MIME certificates in signed mail do go into your keybox, as `gpgsm` does it), never lets `gpgsm` ask you to trust a root certificate, and pins recipient keys. Details: [Encryption](Encryption).
+- **Crypto** runs in your GnuPG; Hermod decrypts only top-level encrypted messages, refuses OpenPGP without integrity protection, shows S/MIME without integrity as text only, never imports OpenPGP keys from signatures (S/MIME certificates in signed mail do go into your keybox, as `gpgsm` does it), never lets `gpgsm` ask you to trust a root certificate, and pins recipient keys. Details: [Encryption](Encryption.md).
 - **Forged mail.** Autocrypt keys, automatic remote images and invitation changes all require a verified sender domain; `Authentication-Results` count only under your own server's authserv-id.
 - **Sending** never repeats mail that may already have been delivered: when the connection breaks after the message was handed over, it is parked for your decision. Every SMTP step has a time limit.
 - **Parsing** never trusts sizes from the server: IMAP commands and answers are capped (64 MiB), oversized mail is stored as a header-only stand-in, discovery XML is parsed without DTDs and with size and depth limits.

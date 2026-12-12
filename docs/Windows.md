@@ -2,7 +2,7 @@
 
 Hermod is meant to run on Windows 10 and 11, and the CI workflow runs `scripts/check.sh` there (it is currently disabled), but it has not been used on Windows yet. What follows is what the code does.
 
-Build it as described in [Building](Building#linux-and-windows); it needs the WebView2 runtime and the Microsoft C++ build tools.
+Build it as described in [Building](Building.md#linux-and-windows); it needs the WebView2 runtime and the Microsoft C++ build tools.
 
 ## Data locations
 

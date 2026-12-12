@@ -29,7 +29,7 @@ It is written in Rust: a headless engine over SQLite with FTS5, a [Tauri v2](htt
 - Notifications, an unread badge, and `mailto:` links.
 - No server of its own and no telemetry; passwords in the system keychain.
 
-All features: [Features](https://github.com/dfuchss/hermod/wiki/Features).
+All features: [Features](docs/Features.md).
 
 | Signed and encrypted mail | Compose |
 |---|---|
@@ -41,7 +41,7 @@ The screenshots show the demo mode with made-up people; each also exists in dark
 
 ## Status
 
-Hermod is a personal project in development. It is used on macOS; Linux and Windows are meant to work but have not been tried. There are no prebuilt downloads. What is still missing, such as OAuth2 sign-in or creating keys in the app, is on [Known limitations](https://github.com/dfuchss/hermod/wiki/Known-Limitations) and the [Roadmap](https://github.com/dfuchss/hermod/wiki/Roadmap).
+Hermod is a personal project in development. It is used on macOS; Linux and Windows are meant to work but have not been tried. There are no prebuilt downloads. What is still missing, such as OAuth2 sign-in or creating keys in the app, is on [Known limitations](docs/Known-Limitations.md) and the [Roadmap](docs/Roadmap.md).
 
 ## Installation
 
@@ -53,15 +53,15 @@ scripts/check.sh                                        # fmt, UI build, clippy 
 (cd app/src-tauri && cargo tauri build --bundles app)   # → target/release/bundle/macos/Hermod.app
 ```
 
-Details per platform: [Building](https://github.com/dfuchss/hermod/wiki/Building), [macOS](https://github.com/dfuchss/hermod/wiki/macOS), [Linux](https://github.com/dfuchss/hermod/wiki/Linux), [Windows](https://github.com/dfuchss/hermod/wiki/Windows). To try it without a real account, run the demo mode or the local test servers in Docker: [docs/try-it.md](docs/try-it.md).
+Details per platform: [Building](docs/Building.md), [macOS](docs/macOS.md), [Linux](docs/Linux.md), [Windows](docs/Windows.md). To try it without a real account, run the demo mode or the local test servers in Docker: [docs/try-it.md](docs/try-it.md).
 
 ## Privacy
 
-Hermod talks to your mail and DAV servers, and otherwise only when needed: to find server settings when you add an account (your domain's autoconfig, DNS, and optionally Thunderbird's provider database), to check DKIM in DNS, to load remote images you allowed, to look up keys when you ask, and to fetch certificate revocation lists if you turn that on. The local store in your user's data directory is not encrypted; encrypted mail stays encrypted in it, and its decrypted text is never written or indexed. Details: [Privacy and security](https://github.com/dfuchss/hermod/wiki/Privacy-and-Security).
+Hermod talks to your mail and DAV servers, and otherwise only when needed: to find server settings when you add an account (your domain's autoconfig, DNS, and optionally Thunderbird's provider database), to check DKIM in DNS, to load remote images you allowed, to look up keys when you ask, and to fetch certificate revocation lists if you turn that on. The local store in your user's data directory is not encrypted; encrypted mail stays encrypted in it, and its decrypted text is never written or indexed. Details: [Privacy and security](docs/Privacy-and-Security.md).
 
 ## Documentation
 
-The documentation is in [`docs/`](docs/Home.md), mirrored to the [wiki](https://github.com/dfuchss/hermod/wiki): [usage](https://github.com/dfuchss/hermod/wiki/Usage), [contacts and calendar](https://github.com/dfuchss/hermod/wiki/Contacts-and-Calendar), [encryption](https://github.com/dfuchss/hermod/wiki/Encryption), the [settings reference](https://github.com/dfuchss/hermod/wiki/Settings), [troubleshooting](https://github.com/dfuchss/hermod/wiki/Troubleshooting), and for development the [architecture](https://github.com/dfuchss/hermod/wiki/Architecture), the [checks](https://github.com/dfuchss/hermod/wiki/Checks) and the [screenshots](https://github.com/dfuchss/hermod/wiki/Screenshots).
+The documentation is in [`docs/`](docs/Home.md): [usage](docs/Usage.md), [contacts and calendar](docs/Contacts-and-Calendar.md), [encryption](docs/Encryption.md), the [settings reference](docs/Settings.md), [troubleshooting](docs/Troubleshooting.md), and for development the [architecture](docs/Architecture.md), the [checks](docs/Checks.md) and the [screenshots](docs/Screenshots.md).
 
 ## License
 

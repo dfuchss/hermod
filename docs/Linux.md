@@ -2,7 +2,7 @@
 
 Hermod is meant to run on Linux, and the CI workflow runs `scripts/check.sh` there (it is currently disabled), but it has not been used on a Linux desktop yet. What follows is what the code does.
 
-Build it as described in [Building](Building#linux-and-windows); it needs WebKitGTK 4.1.
+Build it as described in [Building](Building.md#linux-and-windows); it needs WebKitGTK 4.1.
 
 ## Data locations
 

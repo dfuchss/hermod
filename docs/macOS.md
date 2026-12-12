@@ -1,6 +1,6 @@
 # macOS
 
-Hermod needs macOS 14 or later. There is no download yet; [build it](Building#macos) with `cargo tauri build --bundles app` and copy `Hermod.app` to `/Applications`.
+Hermod needs macOS 14 or later. There is no download yet; [build it](Building.md#macos) with `cargo tauri build --bundles app` and copy `Hermod.app` to `/Applications`.
 
 The app is ad-hoc signed, not notarized. If macOS refuses a copy that came from a download or AirDrop, right-click it and choose **Open**, or open it from the build folder.
 

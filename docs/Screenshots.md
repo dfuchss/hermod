@@ -1,6 +1,6 @@
 # Screenshots
 
-`scripts/screenshots.sh` takes the screenshots in `docs/screenshots/` (used by the README and this wiki) with demo data only. It reuses the harness of the [UI tests](Checks#ui-tests-in-a-browser): the UI runs in headless WebKit, and its commands go to a hidden demo build of the app with fictional accounts on in-memory fake servers, a throwaway data directory and a mock keychain. No window opens, and nothing real is read or written.
+`scripts/screenshots.sh` takes the screenshots in `docs/screenshots/` (used by the README and these pages) with demo data only. It reuses the harness of the [UI tests](Checks.md#ui-tests-in-a-browser): the UI runs in headless WebKit, and its commands go to a hidden demo build of the app with fictional accounts on in-memory fake servers, a throwaway data directory and a mock keychain. No window opens, and nothing real is read or written.
 
 The specs are in `app/ui-tests/screenshots/` with their own configuration, `app/ui-tests/playwright.screenshots.config.js`, so a normal `scripts/ui-test.sh` run never takes them. Each screen is saved at 1280×800 (rendered at twice the resolution) in the light and the dark theme, as `<name>-light.png` and `<name>-dark.png`. The script then scales them to 1600 pixels wide and recompresses them with ImageMagick (`magick`); without it, they are copied unchanged.
 

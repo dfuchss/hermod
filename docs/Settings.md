@@ -1,6 +1,6 @@
 # Settings and the accounts file
 
-Everything Hermod keeps about accounts and preferences is in one TOML file, `accounts.toml`; passwords are not in it but in the [system keychain](Privacy-and-Security#where-your-data-lives). The Settings view changes every key except the account ids, the protocol of an account (IMAP or POP3) and the two test-only keys marked below, and applies changes at once. You can also edit the file by hand while Hermod is not running. Hermod writes it atomically and readable by you only (mode `0600`).
+Everything Hermod keeps about accounts and preferences is in one TOML file, `accounts.toml`; passwords are not in it but in the [system keychain](Privacy-and-Security.md#where-your-data-lives). The Settings view changes every key except the account ids, the protocol of an account (IMAP or POP3) and the two test-only keys marked below, and applies changes at once. You can also edit the file by hand while Hermod is not running. Hermod writes it atomically and readable by you only (mode `0600`).
 
 | Platform | File |
 |---|---|
@@ -8,7 +8,7 @@ Everything Hermod keeps about accounts and preferences is in one TOML file, `acc
 | Linux | `~/.config/org.fuchss.hermod/accounts.toml` (or under `$XDG_CONFIG_HOME`) |
 | Windows | `%APPDATA%\org.fuchss.hermod\accounts.toml` |
 
-The environment variable `HERMOD_CONFIG` names another file, `HERMOD_DATA_DIR` another [data directory](Privacy-and-Security#where-your-data-lives); the command-line client has flags of the same names.
+The environment variable `HERMOD_CONFIG` names another file, `HERMOD_DATA_DIR` another [data directory](Privacy-and-Security.md#where-your-data-lives); the command-line client has flags of the same names.
 
 ## Example
 
@@ -94,7 +94,7 @@ Without both, the account can read mail but not send it. SMTP logs in with the a
 | `signing_key` | fingerprint, unset | Own key that signs and that encrypted mail is also encrypted to. Unset: the only secret key with a user ID for the sender address. |
 | `sign_by_default` | bool, `false` | New OpenPGP messages start signed. |
 | `encrypt_by_default` | bool, `false` | New OpenPGP messages start encrypted; sending unencrypted then needs an explicit choice. |
-| `autocrypt` | `"off"`, `"on"`, `"mutual"`; `"on"` | [Autocrypt](Encryption#autocrypt). |
+| `autocrypt` | `"off"`, `"on"`, `"mutual"`; `"on"` | [Autocrypt](Encryption.md#autocrypt). |
 
 ### `[account.smime]`
 
@@ -151,4 +151,4 @@ Sender addresses of an account (aliases), edited in Settings → Identities & si
 
 ## Stored elsewhere
 
-Some choices live in the [store](Privacy-and-Security#where-your-data-lives), not in the file: *Show HTML* and the per-sender Text/HTML choice, the remote-image sender list (and whether images may also load over plain `http`), the pinned recipient keys and the Autocrypt keys of other people.
+Some choices live in the [store](Privacy-and-Security.md#where-your-data-lives), not in the file: *Show HTML* and the per-sender Text/HTML choice, the remote-image sender list (and whether images may also load over plain `http`), the pinned recipient keys and the Autocrypt keys of other people.
