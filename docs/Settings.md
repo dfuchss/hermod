@@ -1,6 +1,6 @@
 # Settings and the accounts file
 
-Everything Hermod keeps about accounts and preferences is in one TOML file, `accounts.toml`; passwords are not in it but in the [system keychain](Privacy-and-Security.md#where-your-data-lives). The Settings view changes every key except the account ids, the protocol of an account (IMAP or POP3) and the two test-only keys marked below, and applies changes at once. You can also edit the file by hand while Hermod is not running. Hermod writes it atomically and readable by you only (mode `0600`).
+Everything Hermod keeps about accounts and preferences is in one TOML file, `accounts.toml`; passwords are not in it but in the [system keychain](Privacy-and-Security.md#where-your-data-lives). The Settings view changes every key except the account ids, the protocol of an account (IMAP or POP3) and the two test-only keys marked below, and applies changes at once; the sections are General, Accounts, Identities, Signatures, Rules, Security, Storage and Remote images. You can also edit the file by hand while Hermod is not running. Hermod writes it atomically and readable by you only (mode `0600`).
 
 | Platform | File |
 |---|---|
@@ -45,8 +45,23 @@ username = "ada"
 account = "work"
 name = "Ada Lovelace"
 email = "ada@example.org"
-signature = "Ada Lovelace · Example Org"
+new_mail_signature = "s1"
+reply_signature = "s1"
 default = true
+
+[[signature]]
+id = "s1"
+name = "Work"
+text = "Ada Lovelace · Example Org"
+
+[[download]]
+account = "work"
+bodies = "full"
+max_age_days = 90
+
+[[download.folder]]
+name = "Archive"
+sync = false
 
 [undo]
 seconds = 10
@@ -128,15 +143,59 @@ Contacts (CardDAV) and calendars (CalDAV) of one server, with one login.
 
 ## Identities: `[[identity]]`
 
-Sender addresses of an account (aliases), edited in Settings → Identities & signatures. Once an account has identities, they replace its `sender` as the choices in the compose window; without any, the sender is the only identity.
+Sender addresses of an account (aliases), edited in Settings → Identities. Once an account has identities, they replace its `sender` as the choices in the compose window; without any, the sender is the only identity.
 
 | Key | Type, default | Meaning |
 |---|---|---|
 | `account` | account id | The account that sends for this identity. |
 | `name` | string, unset | Display name. |
 | `email` | string | The From address. |
-| `signature` | Markdown, unset | Inserted under `-- ` in new mail, replies and forwards. |
+| `new_mail_signature` | signature id, unset | The signature of new mail. Unset, or an id that does not exist: none. |
+| `reply_signature` | signature id, unset | The signature of replies and forwards. |
 | `default` | bool, `false` | Used for new mail. A reply uses the identity the original was sent to. |
+
+An older file with an inline `signature = "…"` on an identity is converted when Hermod starts: the text becomes a named signature (named after the address) and the file is saved.
+
+## Signatures: `[[signature]]`
+
+Named plain-text signatures, edited in Settings → Signatures. Deleting one clears it from the identities that use it.
+
+| Key | Type, default | Meaning |
+|---|---|---|
+| `id` | string | `s1`, `s2`, … Given by Hermod; identities refer to it. |
+| `name` | string | Shown in the compose window's list; unique, ignoring case. |
+| `text` | string | Plain text, put under `-- `. It is never read as Markdown. |
+
+## Rules: `[[rule]]`
+
+[Mail rules](Usage.md#mail-rules), edited in Settings → Rules, in the order they run. They name folders by Hermod's own folder numbers, which is why they are not part of a settings export and are better edited in the app than by hand.
+
+| Key | Type, default | Meaning |
+|---|---|---|
+| `id` | string | 1 to 64 letters, digits, `-` or `_`; unique. Hermod gives one if it is missing. It names the rule in the record of the mail it handled. |
+| `name` | string | Shown in Settings. |
+| `enabled` | bool, `true` | Off: the rule does not run. Hermod turns a rule off when its folder is deleted and writes why in `problem`. |
+| `accounts` | list of account ids, unset | Unset: every mail account. |
+| `match` | `"all"`, `"any"`; `"all"` | Whether all or any condition must hold. |
+| `stop` | bool, `false` | No later rule runs on a message this one matched. |
+| `[[rule.condition]]` | `field` = `from`, `recipient`, `subject` or `header` with `value`, `test` (`contains`, `not-contains`, `equals`, `starts-with`, `wildcard`) and, for `header`, `name`; or `field` = `larger-than` or `smaller-than` with `kilobytes`; or `field` = `has-attachment` | The conditions. |
+| `[[rule.action]]` | `action` = `move` or `copy` with `folder`; or `mark-read`, `flag`, `delete`, `junk` | What happens, in this order of effect: flags, copies, then the final move, delete or junk. |
+
+Which rule handled which message is remembered in `rules-applied.json` in the data directory, so a rule does not run twice on a message.
+
+## Download options: `[[download]]`
+
+What an IMAP account downloads, edited in Settings → Storage. An account without an entry downloads everything. POP3 accounts have none.
+
+| Key | Type, default | Meaning |
+|---|---|---|
+| `account` | account id | The IMAP account. |
+| `bodies` | `"full"`, `"headers"`; `"full"` | `headers`: mail is stored by its header, the body comes when it is opened. |
+| `max_age_days` | integer, unset | With `full`: bodies only of mail younger than this. |
+| `max_size_kb` | integer, unset | With `full`: bodies only of mail up to this size (as the server reports it). |
+| `[[download.folder]]` | `name` (the folder's name on the server), `sync` (bool, `true`), and optionally its own `bodies`, `max_age_days` and `max_size_kb` under `[download.folder.policy]` | Folders that differ from the account. `sync = false` leaves a folder unsynced until it is opened. The INBOX is always synced. |
+
+A change applies from the next sync. A folder you rename in Hermod keeps its entry; one renamed by another program falls back to the account's.
 
 ## Preferences
 
@@ -148,6 +207,10 @@ Sender addresses of an account (aliases), edited in Settings → Identities & si
 | `[appearance] density` | `"comfortable"`, `"compact"`; `"comfortable"` | General → Density | Row height of the message list. |
 | `[compose] signature_position` | `"below-quote"`, `"above-quote"`; `"below-quote"` | General → Signature in replies | Where the signature goes in a reply or forward. |
 | `[discovery] provider_database` | bool, `true` | Accounts → Look up settings in Thunderbird's provider database | Ask Mozilla's ISPDB when the domain publishes no settings. Mozilla learns the domain, never the address. |
+
+## Export and import
+
+Settings → Accounts → *Export settings…* writes a TOML file of this file's contents without passwords, file paths and `[[rule]]`; *Import settings…* reads one. Security settings (`[account.openpgp]`, `[account.smime]`, `[account.authentication]`) are never imported: an existing account keeps its own, a new one gets the defaults. See [Usage](Usage.md#import-and-export).
 
 ## Stored elsewhere
 
