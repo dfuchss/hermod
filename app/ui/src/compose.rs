@@ -791,37 +791,38 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
                 </label>
                 <span class="toolbar-divider"></span>
                 <ProtectionToggles protection />
-                <span class="spacer"></span>
-                {move || match protection.blocked() {
-                    Some(reason) => view! { <span class="send-hint">{reason}</span> }.into_any(),
-                    None => view! { <span class="markdown-hint">"Markdown"</span> }.into_any(),
-                }}
-                <button
-                    type="button"
-                    class="icon-button discard-button"
-                    aria-label="Discard draft"
-                    data-tooltip="Discard draft"
-                    on:click=move |_| {
-                        if discard_asks(form.saved.get_untracked(), form.has_content()) {
-                            confirming.set(true);
-                        } else {
-                            leptos::task::spawn_local(close_window());
+                <div class="compose-send">
+                    {move || match protection.blocked() {
+                        Some(reason) => view! { <span class="send-hint">{reason}</span> }.into_any(),
+                        None => view! { <span class="markdown-hint">"Markdown"</span> }.into_any(),
+                    }}
+                    <button
+                        type="button"
+                        class="icon-button discard-button"
+                        aria-label="Discard draft"
+                        data-tooltip="Discard draft"
+                        on:click=move |_| {
+                            if discard_asks(form.saved.get_untracked(), form.has_content()) {
+                                confirming.set(true);
+                            } else {
+                                leptos::task::spawn_local(close_window());
+                            }
                         }
-                    }
-                >
-                    <Icon icon=icondata::LuTrash2 />
-                </button>
-                <button
-                    type="submit"
-                    class="primary"
-                    aria-keyshortcuts="Meta+Enter Control+Enter"
-                    data-tooltip="Send (⌘/Ctrl+Enter)"
-                    disabled=move || busy.get() || protection.blocked().is_some()
-                        || account.with(String::is_empty)
-                >
-                    <Icon icon=icondata::LuSend />
-                    {move || if busy.get() { "Sending…" } else { "Send" }}
-                </button>
+                    >
+                        <Icon icon=icondata::LuTrash2 />
+                    </button>
+                    <button
+                        type="submit"
+                        class="primary"
+                        aria-keyshortcuts="Meta+Enter Control+Enter"
+                        data-tooltip="Send (⌘/Ctrl+Enter)"
+                        disabled=move || busy.get() || protection.blocked().is_some()
+                            || account.with(String::is_empty)
+                    >
+                        <Icon icon=icondata::LuSend />
+                        {move || if busy.get() { "Sending…" } else { "Send" }}
+                    </button>
+                </div>
             </div>
         </form>
     }
