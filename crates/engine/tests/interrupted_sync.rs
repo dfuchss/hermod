@@ -5,8 +5,8 @@
 use hermod_engine::fake::{CONDSTORE_MOVE_UIDPLUS, FakeConnector, FakeServer, Stall};
 use hermod_engine::{
     AccountConfig, AccountId, Config, ConnectionSecurity, Engine, EngineEvent, EngineSettings,
-    ImapServer, Incoming, MailRule, MailboxId, PopServer, RuleAction, RuleCondition, TextCondition,
-    TextTest,
+    ImapServer, Incoming, MailRule, MailboxId, MessageId, PopServer, RuleAction, RuleCondition,
+    TextCondition, TextTest,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -447,4 +447,40 @@ async fn mail_a_poll_deletes_on_the_server_is_still_sorted_and_announced() {
     assert_eq!(setup.sync().await, ["one"]);
     assert_eq!(subjects(&setup.listed("Lists").await), ["digest"]);
     assert!(setup.sync().await.is_empty(), "announced once");
+}
+
+#[tokio::test]
+async fn old_mail_hermod_moves_into_the_inbox_is_neither_sorted_nor_announced() {
+    let mut setup = Setup::with_rules(imap()).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after 1970")
+        .as_secs();
+    let week_ago = i64::try_from(now).expect("seconds fit") - 7 * 24 * 60 * 60;
+    setup
+        .server
+        .deliver_received("Lists", &mail(ALICE, "old receipt"), Some(week_ago));
+    assert!(setup.sync().await.is_empty(), "not in the INBOX");
+    let old = setup
+        .engine
+        .messages_named(&account_id(), "Lists", 0, 100)
+        .await
+        .expect("list")
+        .into_iter()
+        .find(|message| message.subject.as_deref() == Some("old receipt"))
+        .map(|message| MessageId(message.id))
+        .expect("stored");
+    let inbox = setup.folder("INBOX").await;
+    setup.engine.move_message(old, inbox).await.expect("move");
+
+    // The server tells the new UID (UIDPLUS): the row moves into the INBOX above the UIDNEXT
+    // the last sync recorded, but it arrived long ago.
+    assert!(setup.sync().await.is_empty(), "the sync that moves it");
+    assert!(setup.sync().await.is_empty(), "the sync after the move");
+    assert_eq!(setup.server.uids("INBOX").len(), 1, "moved on the server");
+    assert_eq!(
+        setup.listed("INBOX").await,
+        [("old receipt".to_owned(), false)],
+        "the rules did not mark it read"
+    );
 }
