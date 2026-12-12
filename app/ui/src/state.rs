@@ -594,7 +594,10 @@ impl Ui {
     }
 
     /// Loads the mailboxes of an account; opens its INBOX if nothing is open yet. With
-    /// `changed`, the open mailbox of this account is loaded again too.
+    /// `changed`, the open mailbox of this account is loaded again too. Before the account
+    /// list is loaded (a sync event can come first), nothing opens: the order that decides
+    /// which INBOX wins is not known yet, and [`Self::load_accounts`] loads every account
+    /// again in that order.
     pub(crate) async fn load_mailboxes(self, account: &str, changed: bool) {
         let Some(mailboxes) = self.report(api::list_mailboxes(account).await) else {
             return;
@@ -611,9 +614,10 @@ impl Ui {
         let first_sync = inbox.is_some() && !had_inbox;
         let quiet =
             self.message.get_untracked().is_none() && self.query.with_untracked(String::is_empty);
-        let opens = open.as_ref().map_or(inbox.is_some(), |open| {
-            first_sync && quiet && self.inbox_takes_over(&order, open, account)
-        });
+        let opens = self.accounts_loaded.get_untracked()
+            && open.as_ref().map_or(inbox.is_some(), |open| {
+                first_sync && quiet && self.inbox_takes_over(&order, open, account)
+            });
         match open {
             _ if opens => {
                 if let Some(inbox) = inbox {
