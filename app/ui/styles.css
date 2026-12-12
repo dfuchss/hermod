@@ -1258,8 +1258,11 @@ button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
   position: absolute; right: var(--space-2); transform: translateY(-50%);
   color: var(--text-tertiary); font-size: var(--text-xs);
 }
+/* The day's full height of its own: WebKit does not stretch a grid item again when its
+   events arrive after the grid was laid out (a column then collapses to nothing and the
+   grid cannot be clicked there). */
 .week-column {
-  position: relative; border-left: 1px solid var(--line-subtle);
+  position: relative; height: calc(24 * var(--hour-h)); border-left: 1px solid var(--line-subtle);
   background-image: linear-gradient(to bottom, var(--line-subtle) 1px, transparent 1px);
   background-size: 100% var(--hour-h);
 }
