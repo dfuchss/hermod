@@ -770,22 +770,26 @@ impl Store {
             .optional()?)
     }
 
-    /// Up to `limit` messages listed in `mailbox` whose `Message-ID` (without angle brackets)
-    /// is `message_id`, newest first.
+    /// Up to `limit` messages listed in `mailbox`, received within `received` (internal dates,
+    /// Unix seconds), whose `Message-ID` (without angle brackets) is `message_id`, newest
+    /// first. The dates bound the search: the column has no index of its own, so the index
+    /// walk passes over every message of the range.
     pub fn messages_with_message_id(
         &self,
         mailbox: MailboxId,
         message_id: &str,
+        received: std::ops::RangeInclusive<i64>,
         limit: usize,
     ) -> Result<Vec<MessageId>, Error> {
         let mut statement = self.connection.prepare_cached(
             "SELECT id FROM messages
              WHERE coalesce(pending_mailbox_id, mailbox_id) = ?1 AND hidden = 0
-                 AND message_id_header = ?2
-             ORDER BY internal_date DESC, id DESC LIMIT ?3",
+                 AND internal_date BETWEEN ?2 AND ?3 AND message_id_header = ?4
+             ORDER BY internal_date DESC, id DESC LIMIT ?5",
         )?;
+        let (from, to) = received.into_inner();
         let found = statement
-            .query_map(params![mailbox.0, message_id, limit], |row| {
+            .query_map(params![mailbox.0, from, to, message_id, limit], |row| {
                 row.get(0).map(MessageId)
             })?
             .collect::<Result<_, _>>()?;

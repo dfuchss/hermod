@@ -7,14 +7,14 @@
 //!   a login that is an address), and
 //! - it is in the account's Sent or Drafts mailbox, where only the user's own clients put mail,
 //!   or, elsewhere (a mail to oneself in the Inbox), the Sent mailbox holds a copy stored with
-//!   the same `Message-ID` and the very same Markdown: someone who forges the address and
-//!   copies a `Message-ID` still cannot get other text rendered.
+//!   the same `Message-ID` and the very same Markdown, received about the same time: someone
+//!   who forges the address and copies a `Message-ID` still cannot get other text rendered.
 //!
 //! Everything else keeps showing as text. The rendering itself is no less safe for hostile
 //! input: the converter compose uses (raw HTML stays text), then the sanitiser, the remote
 //! image placeholders and the link routing of HTML mail, in the same script-less sandbox.
 
-use hermod_core::MailboxId;
+use hermod_core::{MailboxId, MessageId};
 
 use crate::config::AccountConfig;
 use crate::connector::Connector;
@@ -24,9 +24,13 @@ use crate::operations::MailboxRole;
 
 /// The most copies in Sent with one `Message-ID` compared.
 const MAX_COPIES: usize = 4;
+/// How far apart (seconds) a message and its copy in Sent arrived at most: the copy is looked
+/// for among the Sent mail of that time only, not in all of Sent on every read.
+const COPY_WINDOW: i64 = 30 * 24 * 60 * 60;
 
 /// Where a shown message is and who it says sent it.
 pub(crate) struct MarkdownOrigin<'a> {
+    pub(crate) message: MessageId,
     pub(crate) account: Option<&'a AccountConfig>,
     /// The mailbox it is listed in (where a pending move puts it).
     pub(crate) mailbox: MailboxId,
@@ -53,7 +57,7 @@ impl<C: Connector> Engine<C> {
         }
         let message_id = shown.headers.message_id.clone();
         if !self
-            .written_by_user(account, origin.mailbox, message_id, &markdown)
+            .written_by_user(account, &origin, message_id, &markdown)
             .await
         {
             return Ok(false);
@@ -81,15 +85,17 @@ impl<C: Connector> Engine<C> {
     }
 
     /// The message is in the account's Sent or Drafts mailbox, or Sent has a copy of it with
-    /// the same `markdown`. A failed lookup counts as no.
+    /// the same `markdown`, received within [`COPY_WINDOW`] of it. A failed lookup counts as
+    /// no.
     async fn written_by_user(
         &self,
         account: &AccountConfig,
-        mailbox: MailboxId,
+        origin: &MarkdownOrigin<'_>,
         message_id: Option<String>,
         markdown: &str,
     ) -> bool {
         let account_id = account.id.clone();
+        let (message, mailbox) = (origin.message, origin.mailbox);
         let copies = self
             .store
             .try_read(move |store| {
@@ -104,7 +110,10 @@ impl<C: Connector> Engine<C> {
                 }
                 Ok(Some(match (sent, message_id) {
                     (Some(sent), Some(id)) => {
-                        store.messages_with_message_id(sent.id, &id, MAX_COPIES)?
+                        let received = store.message_summary(message)?.internal_date;
+                        let window = received.saturating_sub(COPY_WINDOW)
+                            ..=received.saturating_add(COPY_WINDOW);
+                        store.messages_with_message_id(sent.id, &id, window, MAX_COPIES)?
                     }
                     _ => Vec::new(),
                 }))

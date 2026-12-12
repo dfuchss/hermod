@@ -522,6 +522,7 @@ impl<C: Connector> Engine<C> {
             .show_own_markdown(
                 &mut shown,
                 crate::own_markdown::MarkdownOrigin {
+                    message,
                     account: config.as_ref(),
                     mailbox: state.location.mailbox,
                     senders: &outer_senders,

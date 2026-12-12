@@ -91,7 +91,17 @@ impl Setup {
 
     /// Delivers `raw` to `mailbox`, syncs and opens it.
     async fn open(&self, mailbox: &str, raw: &[u8]) -> DisplayMessage {
-        self.server.deliver(mailbox, raw);
+        self.open_received(mailbox, raw, None).await
+    }
+
+    /// [`Self::open`] for a message received at `received` (Unix seconds; None: now).
+    async fn open_received(
+        &self,
+        mailbox: &str,
+        raw: &[u8],
+        received: Option<i64>,
+    ) -> DisplayMessage {
+        self.server.deliver_received(mailbox, raw, received);
         self.engine.sync(&account_id()).await.expect("sync");
         let newest = self
             .engine
@@ -174,6 +184,25 @@ async fn a_mail_to_oneself_is_formatted_in_the_inbox() {
     setup.engine.sync(&account_id()).await.expect("sync");
     let delivered = setup.server.sent_mail().last().expect("sent").raw.clone();
     assert_formatted(&setup.open("INBOX", delivered.as_bytes()).await);
+}
+
+/// The copy in Sent counts when it arrived about when the message did: the lookup searches
+/// that time only, not all of Sent.
+#[tokio::test]
+async fn a_copy_in_sent_counts_only_from_about_the_same_time() {
+    const DAY: i64 = 24 * 60 * 60;
+    let setup = Setup::new();
+    let now = 1_800_000_000;
+    let recent = written(ME, ME, "Recent", "recent-1@example.org", NOTE);
+    setup
+        .server
+        .deliver_received("Sent", &recent, Some(now - 2 * DAY));
+    assert_formatted(&setup.open_received("INBOX", &recent, Some(now)).await);
+    let old = written(ME, ME, "Old", "old-1@example.org", NOTE);
+    setup
+        .server
+        .deliver_received("Sent", &old, Some(now - 90 * DAY));
+    assert_text_only(&setup.open_received("INBOX", &old, Some(now)).await);
 }
 
 /// Someone else's address, or the user's address in mail the user did not write here: text.

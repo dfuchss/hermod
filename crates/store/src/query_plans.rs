@@ -70,6 +70,11 @@ const HOT: &[(&str, &str)] = &[
         "WHERE hidden = 0 AND flagged = 1 AND internal_date >= ?",
         "messages_flagged",
     ),
+    // A message's copy in Sent, per message read: within a range of dates, not the mailbox.
+    (
+        "AND internal_date BETWEEN ?2 AND ?3 AND message_id_header = ?4",
+        "messages_by_date (<expr>=? AND internal_date>? AND internal_date<?)",
+    ),
     (
         "FROM operations WHERE account_id = ?1 ORDER BY id LIMIT 1",
         "operations_next",
@@ -226,6 +231,9 @@ fn mail(store: &mut Store) -> (MailboxId, MessageId) {
     store.message_summary(ids[0]).unwrap();
     store.message_state(ids[0]).unwrap();
     store.message_id_of(inbox, Uid(1)).unwrap();
+    store
+        .messages_with_message_id(inbox, "plan@example.org", 1_699_000_000..=1_701_000_000, 4)
+        .unwrap();
     store.message_flags(inbox).unwrap();
     store
         .update_flags(inbox, Uid(1), &Flags::default())
