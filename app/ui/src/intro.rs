@@ -76,13 +76,18 @@ impl Intro {
     /// Closes the intro (finished or skipped); it no longer opens by itself.
     fn finish(self, ui: Ui, settings: Settings) {
         self.step.set(None);
-        if settings
-            .general
-            .with_untracked(|general| general.intro == IntroState::Due)
-        {
+        let intro = settings.general.with_untracked(|general| general.intro);
+        if needs_saving(settings.loaded.get_untracked(), intro) {
             save_general(ui, settings, |general| general.intro = IntroState::Done);
         }
     }
+}
+
+/// Whether closing the intro saves it as done: once, and only over preferences read from the
+/// backend. Before that `general` holds the defaults, and saving would write them over the
+/// user's own (Help → Intro tour can be finished before they arrive, or after reading failed).
+fn needs_saving(loaded: bool, intro: IntroState) -> bool {
+    loaded && intro == IntroState::Due
 }
 
 /// The intro dialog. While the add-account dialog it opened is up, it steps aside.
@@ -258,6 +263,13 @@ fn ShortcutsStep() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_intro_is_saved_once_and_only_over_read_preferences() {
+        assert!(needs_saving(true, IntroState::Due));
+        assert!(!needs_saving(true, IntroState::Done));
+        assert!(!needs_saving(false, IntroState::Due));
+    }
 
     #[test]
     fn the_steps_run_in_order() {
