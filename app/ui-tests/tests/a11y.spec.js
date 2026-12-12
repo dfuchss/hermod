@@ -44,6 +44,9 @@ test('axe: inbox, reader, settings, contacts, calendar, compose', async ({ app }
   await expect(compose.getByRole('list', { name: 'To recipients' }).getByRole('listitem')).toHaveCount(2);
   await check(compose, 'compose with recipients');
   await compose.getByRole('combobox', { name: 'From' }).click();
-  await expect(compose.getByRole('listbox', { name: 'From' })).toBeVisible();
+  const fromList = compose.getByRole('listbox', { name: 'From' });
+  await expect(fromList).toBeVisible();
+  // Its fade-in would count as low contrast.
+  await fromList.evaluate((list) => Promise.all(list.getAnimations().map((animation) => animation.finished)));
   await check(compose, 'compose with the From list');
 });
