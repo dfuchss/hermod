@@ -189,7 +189,8 @@ impl<C: Connector> Engine<C> {
         Ok(run.report)
     }
 
-    /// The mailbox's account and kind, and the Message-IDs it holds.
+    /// The mailbox's account and kind, and the Message-IDs it holds or an import queued for it
+    /// (not stored before the server has it and a sync downloads it).
     async fn import_target(&self, mailbox: MailboxId) -> Result<(Target, HashSet<String>), Error> {
         let local_accounts = self.local_accounts();
         self.store
@@ -200,7 +201,17 @@ impl<C: Connector> Engine<C> {
                         mailbox: format!("#{}", mailbox.0),
                     });
                 };
-                let known = store.message_ids_in(mailbox)?;
+                let mut known = store.message_ids_in(mailbox)?;
+                for queued in store.account_operations(&account)? {
+                    if queued.kind != IMPORT {
+                        continue;
+                    }
+                    if let Ok(Operation::Import(imported)) = Operation::parse(&queued)
+                        && imported.mailbox == mailbox
+                    {
+                        known.extend(imported.message_id);
+                    }
+                }
                 let target = Target {
                     local: local_accounts.contains(&account),
                     account,

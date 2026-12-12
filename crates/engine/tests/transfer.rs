@@ -250,6 +250,30 @@ async fn mail_the_folder_has_is_a_duplicate() {
 }
 
 #[tokio::test]
+async fn a_second_import_before_the_upload_adds_nothing() {
+    let setup = Setup::new(vec![account()]).await;
+    let archive = setup.mailbox(&account_id(), "Archive").await;
+    let file = setup.file("twice.mbox", &mbox(&[("first", ""), ("second", "")]));
+    setup.server.set_offline(true);
+    let report = setup
+        .engine
+        .import_files(archive, vec![file.clone()], quiet())
+        .await
+        .unwrap();
+    assert_eq!(report.imported, 2);
+    let again = setup
+        .engine
+        .import_files(archive, vec![file], quiet())
+        .await
+        .unwrap();
+    assert_eq!((again.imported, again.duplicates), (0, 2));
+    setup.server.set_offline(false);
+    setup.engine.sync(&account_id()).await.unwrap();
+    assert_eq!(setup.server_subjects("Archive"), ["first", "second"]);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_import_whose_append_answer_was_lost_is_appended_once() {
     let setup = Setup::new(vec![account()]).await;
     let archive = setup.mailbox(&account_id(), "Archive").await;
