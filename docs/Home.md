@@ -23,7 +23,8 @@ It is written in Rust: a headless engine over SQLite with FTS5, a [Tauri v2](htt
 ## Platforms
 
 - [macOS](macOS.md): macOS 14 or later; the platform Hermod is used on.
-- [Linux](Linux.md) and [Windows](Windows.md): meant to work, not tried yet.
+- [Linux](Linux.md): AppImage and plain binary.
+- [Windows](Windows.md): meant to work, not tried yet.
 
 ## Development
 

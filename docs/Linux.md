@@ -1,8 +1,6 @@
 # Linux
 
-Hermod is meant to run on Linux, and the CI workflow runs `scripts/check.sh` there (it is currently disabled), but it has not been used on a Linux desktop yet. What follows is what the code does.
-
-Build it as described in [Building](Building.md#linux-and-windows); it needs WebKitGTK 4.1.
+Hermod is meant to run on Linux and has been tried on a KDE Plasma 6 (Wayland) desktop with the AppImage and a debug build; it has not been used on other desktops. There are no prebuilt downloads: build the packages yourself.
 
 ## Data locations
 
@@ -15,9 +13,20 @@ Build it as described in [Building](Building.md#linux-and-windows); it needs Web
 ## Desktop integration
 
 - Desktops with the launcher badge API show the unread count.
+- `Ctrl+P` prints the open message.
 - Default mail app: `xdg-mime default <Hermod's .desktop file> x-scheme-handler/mailto`.
 - Linux has no "downloaded from the internet" mark, so legacy Office attachments (`.doc`, `.xls`, `.ppt`, `.rtf`) are only saved, not opened.
 
+## KDE and Wayland
+
+On KDE Plasma (Wayland) the window follows the system's light or dark theme, scales on HiDPI screens, and a second launch brings the running Hermod forward. Notifications and passwords (through KWallet's Secret Service) work. Not yet nice: there is no tray icon, and the file and print dialogs are GTK's, not KDE's.
+
+## Passwords
+
+Hermod stores passwords in the Secret Service: GNOME Keyring, or KWallet through its Secret Service (`ksecretd`), where the entry is labelled `keyring:<account>@org.fuchss.hermod`. If neither runs, it asks once per session.
+
 ## GnuPG
 
-Install GnuPG 2.4 or newer from your distribution (Debian/Ubuntu: `gnupg` and `gpgsm`; Fedora: `gnupg2` and `gnupg2-smime`); Hermod finds them on `PATH` and reads mail without them.
+Install GnuPG 2.4 or newer from your distribution (Debian/Ubuntu: `gnupg` and `gpgsm`; Fedora: `gnupg2` and `gnupg2-smime`); Hermod finds them on `PATH` and reads mail without them. Creating a key needs a pinentry program for your desktop.
+
+**libksba older than 1.9** (Fedora 1.8): `gpgsm` cannot read S/MIME mail encrypted with AES-GCM; see [Known limitations](Known-Limitations.md). OpenPGP is not affected.
