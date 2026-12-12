@@ -171,7 +171,8 @@ impl<C: Connector> Engine<C> {
         run.tell(&control, true);
         if !target.local && run.report.imported > 0 {
             run.report.uploading = true;
-            self.replay_soon(&target.account).await?;
+            // Unlike other queued changes, imported mail is not in view until synced back.
+            self.sync_soon(&target.account).await?;
         }
         Ok(run.report)
     }

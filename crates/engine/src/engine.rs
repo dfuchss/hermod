@@ -308,6 +308,13 @@ impl<C: Connector> Engine<C> {
             .map_err(|_| Error::ActorStopped(account.to_string()))?
     }
 
+    /// Starts a sync of every mailbox of the account without waiting for it: it uploads the
+    /// queue first, then brings what the server made of it (e.g. imported mail) into view.
+    pub(crate) async fn sync_soon(&self, account: &AccountId) -> Result<(), Error> {
+        let (reply, _) = oneshot::channel();
+        self.send_command(account, Command::Sync { reply }).await
+    }
+
     /// Keeps the account in sync in the background (IDLE on INBOX, polling for the rest)
     /// until [`Engine::shutdown`] or the engine is dropped.
     pub async fn watch(&self, account: &AccountId) -> Result<(), Error> {

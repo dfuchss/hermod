@@ -502,3 +502,36 @@ fn toml_of(account: AccountConfig) -> String {
     };
     toml::to_string(&config).expect("toml")
 }
+
+#[tokio::test]
+async fn an_import_shows_in_the_folder_without_a_sync_of_its_own() {
+    let setup = Setup::new(vec![account()]).await;
+    let archive = setup.mailbox(&account_id(), "Archive").await;
+    let file = setup.file("two.mbox", &mbox(&[("first", ""), ("second", "")]));
+    let report = setup
+        .engine
+        .import_files(archive, vec![file], quiet())
+        .await
+        .expect("import");
+    assert_eq!(report.imported, 2);
+    let mut listed = Vec::new();
+    for _ in 0..100 {
+        listed = setup
+            .engine
+            .messages_named(&account_id(), "Archive", 0, 10)
+            .await
+            .expect("list");
+        if listed.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        listed.len(),
+        2,
+        "server {:?}, pending {}",
+        setup.server_subjects("Archive"),
+        setup.pending().await
+    );
+    setup.engine.shutdown().await;
+}
