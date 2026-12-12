@@ -88,7 +88,8 @@ impl<C: Connector> Engine<C> {
 }
 
 /// Downloads the IMAP message at `location` (stored as `message`) piece by piece into a new
-/// download file of the store, if the disk has room for it.
+/// download file of the store. It must have the size the server gives as its `RFC822.SIZE`
+/// (else [`Error::WrongSize`]), and the disk room for it.
 async fn fetch_to_file(
     session: &mut impl ImapSession,
     store: &StoreHandle,
@@ -103,17 +104,7 @@ async fn fetch_to_file(
         return Err(Error::MailboxRenumbered(location.mailbox_name.clone()));
     }
     let uid = location.uid;
-    let set = UidSet::from_uids(&[uid]).ok_or(Error::MessageGone(message))?;
-    let size = session
-        .fetch_sizes(&set)
-        .await?
-        .into_iter()
-        .find(|size| size.uid == uid)
-        .map(|size| u64::from(size.size))
-        .ok_or(Error::GoneFromServer)?;
-    if size > MAX_BY_HAND {
-        return Err(Error::TooLargeToDownload(crate::too_large::megabytes(size)));
-    }
+    let size = server_size(session, message, uid).await?;
     let mut file = store.run(move |store| store.download_file(size)).await?;
     let mut offset = 0_u32;
     loop {
@@ -130,20 +121,53 @@ async fn fetch_to_file(
             .filter(|length| *length <= PIECE)
             .ok_or(Error::NoPartialFetch)?;
         file = append(file, piece).await?;
-        offset = offset
+        // At most `size` (at most MAX_BY_HAND): a server sending more is stopped at once.
+        let done = offset
             .checked_add(length)
-            .filter(|offset| u64::from(*offset) <= MAX_BY_HAND)
-            .ok_or_else(|| Error::TooLargeToDownload(crate::too_large::megabytes(MAX_BY_HAND)))?;
-        let done = u64::from(offset);
+            .filter(|done| u64::from(*done) <= size)
+            .ok_or(Error::WrongSize {
+                announced: size,
+                received: u64::from(offset) + u64::from(length),
+            })?;
+        offset = done;
         control.report(TransferProgress {
-            done,
-            total: size.max(done),
+            done: u64::from(done),
+            total: size,
             messages: 0,
         });
         if length < PIECE {
-            return Ok(file);
+            break;
         }
     }
+    if u64::from(offset) == size {
+        Ok(file)
+    } else {
+        Err(Error::WrongSize {
+            announced: size,
+            received: u64::from(offset),
+        })
+    }
+}
+
+/// The size of message `uid` (stored as `message`) by its `RFC822.SIZE`; at most
+/// [`MAX_BY_HAND`].
+async fn server_size(
+    session: &mut impl ImapSession,
+    message: MessageId,
+    uid: hermod_core::Uid,
+) -> Result<u64, Error> {
+    let set = UidSet::from_uids(&[uid]).ok_or(Error::MessageGone(message))?;
+    let size = session
+        .fetch_sizes(&set)
+        .await?
+        .into_iter()
+        .find(|size| size.uid == uid)
+        .map(|size| u64::from(size.size))
+        .ok_or(Error::GoneFromServer)?;
+    if size > MAX_BY_HAND {
+        return Err(Error::TooLargeToDownload(crate::too_large::megabytes(size)));
+    }
+    Ok(size)
 }
 
 /// Appends `piece` to the download file, on the blocking pool.

@@ -482,6 +482,11 @@ async fn a_header_only_stand_in_is_not_exported_as_the_message() {
     assert!(error.to_string().contains("not downloaded"), "{error}");
     assert!(!saved.exists());
 
+    // Downloaded by hand, the server gives its true size (else the download is discarded).
+    let length = mail("huge").replace('\n', "\r\n").len();
+    setup
+        .server
+        .set_reported_size_of(huge, u32::try_from(length).unwrap());
     exports_once_downloaded(&setup, MessageId(stand_in.id), inbox, &path).await;
     setup.engine.shutdown().await;
 }

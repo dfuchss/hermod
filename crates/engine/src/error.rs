@@ -73,6 +73,13 @@ pub enum Error {
     /// downloaded without holding it in memory.
     #[error("the server does not send this message in pieces, so it cannot be downloaded")]
     NoPartialFetch,
+    /// A message downloaded by hand did not have the size the server gave for it (IMAP: other
+    /// than its `RFC822.SIZE`; POP3: far beyond its `LIST` size): it is discarded.
+    #[error(
+        "the server sent {received} bytes of a message it gave as {announced} bytes; the \
+         download was discarded"
+    )]
+    WrongSize { announced: u64, received: u64 },
     #[error("mailbox {0} changed its UIDVALIDITY; sync it first")]
     MailboxRenumbered(String),
     #[error("the sync task of account {0} stopped")]
