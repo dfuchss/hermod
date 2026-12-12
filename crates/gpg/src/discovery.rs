@@ -218,6 +218,9 @@ mod tests {
         assert_eq!(found, Some(PathBuf::from("/custom/gpg")));
     }
 
+    // PATH is split, and its entries judged absolute, by the rules of the system running the
+    // tests: the scenarios with Unix syntax run on Unix only.
+    #[cfg(unix)]
     #[test]
     fn a_missing_configured_path_falls_back_to_path_then_install_locations() {
         let environment = mac(vec!["/bin/gpg", "/opt/homebrew/bin/gpg"]);
@@ -232,19 +235,18 @@ mod tests {
 
     #[test]
     fn macos_install_locations_are_searched_in_order() {
-        let candidates = candidate_paths(None, &mac(Vec::new()));
-        let tail: Vec<_> = candidates
-            .iter()
-            .skip(2)
-            .map(|path| path.to_string_lossy())
-            .collect();
+        let environment = FakeEnvironment {
+            path_variable: None,
+            ..mac(Vec::new())
+        };
         assert_eq!(
-            tail,
+            candidate_paths(None, &environment),
             [
-                "/opt/homebrew/bin/gpg",
-                "/usr/local/bin/gpg",
-                "/usr/local/MacGPG2/bin/gpg"
+                "/opt/homebrew/bin",
+                "/usr/local/bin",
+                "/usr/local/MacGPG2/bin"
             ]
+            .map(|directory| Path::new(directory).join("gpg"))
         );
     }
 
@@ -267,6 +269,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn empty_and_relative_path_entries_are_skipped() {
         let environment = FakeEnvironment {
@@ -282,6 +285,31 @@ mod tests {
         assert_eq!(
             find_gpg(None, &environment),
             Some(PathBuf::from("/usr/bin/gpg"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn empty_relative_and_drive_relative_path_entries_are_skipped_on_windows() {
+        let environment = FakeEnvironment {
+            platform: Platform::Windows,
+            path_variable: Some(r";;.;bin;\gpg;C:\GnuPG\bin"),
+            registry: None,
+            existing: vec![
+                "gpg.exe",
+                r".\gpg.exe",
+                r"bin\gpg.exe",
+                r"\gpg\gpg.exe",
+                r"C:\GnuPG\bin\gpg.exe",
+            ],
+        };
+        assert_eq!(
+            candidate_paths(None, &environment).first(),
+            Some(&PathBuf::from(r"C:\GnuPG\bin\gpg.exe"))
+        );
+        assert_eq!(
+            find_gpg(None, &environment),
+            Some(PathBuf::from(r"C:\GnuPG\bin\gpg.exe"))
         );
     }
 
