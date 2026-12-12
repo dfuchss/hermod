@@ -2,7 +2,7 @@
 
 use crate::capabilities::ChangeDetection;
 use crate::error::{ImapError, Result};
-use crate::types::{FlagAction, KnownMailboxState, ModSeq};
+use crate::types::{FlagAction, KnownMailboxState, ModSeq, SearchKey};
 use crate::uid_set::UidSet;
 
 /// Quotes a mailbox name as an IMAP quoted string. Names come from LIST, so they are already
@@ -84,7 +84,67 @@ pub(crate) fn fetch_headers_command(uids: &UidSet) -> String {
 /// `UID FETCH <set> (UID RFC822.SIZE)`: how large the messages are, to download them in
 /// batches of bounded size.
 pub(crate) fn fetch_sizes_command(uids: &UidSet) -> String {
-    format!("UID FETCH {uids} (UID RFC822.SIZE)")
+    format!("UID FETCH {uids} (UID RFC822.SIZE INTERNALDATE)")
+}
+
+/// `UID SEARCH [CHARSET UTF-8] <keys>`: all keys must hold. Text goes in quotes while it is
+/// ASCII; other text needs `CHARSET UTF-8`, and goes as a non-synchronizing literal when the
+/// server takes those (`literal_plus`: LITERAL+, RFC 7888), else quoted (which servers such
+/// as Dovecot read as UTF-8). Text with a line break or NUL is refused.
+pub(crate) fn search_command(keys: &[SearchKey], literal_plus: bool) -> Result<String> {
+    let texts = keys.iter().filter_map(|key| match key {
+        SearchKey::Text(text)
+        | SearchKey::From(text)
+        | SearchKey::To(text)
+        | SearchKey::Subject(text) => Some(text),
+        _ => None,
+    });
+    let mut utf8 = false;
+    for text in texts {
+        if text.is_empty() || text.contains(['\r', '\n', '\0']) {
+            return Err(ImapError::InvalidSearchText(text.clone()));
+        }
+        utf8 |= !text.is_ascii();
+    }
+    let string = |text: &str| {
+        if !text.is_ascii() && literal_plus {
+            format!("{{{}+}}\r\n{text}", text.len())
+        } else {
+            format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+        }
+    };
+    let mut command = "UID SEARCH".to_owned();
+    if utf8 {
+        command.push_str(" CHARSET UTF-8");
+    }
+    if keys.is_empty() {
+        command.push_str(" ALL");
+    }
+    for key in keys {
+        let part = match key {
+            SearchKey::Text(text) => format!("TEXT {}", string(text)),
+            SearchKey::From(text) => format!("FROM {}", string(text)),
+            SearchKey::To(text) => format!("OR TO {} CC {}", string(text), string(text)),
+            SearchKey::Subject(text) => format!("SUBJECT {}", string(text)),
+            SearchKey::Unseen => "UNSEEN".to_owned(),
+            SearchKey::Flagged => "FLAGGED".to_owned(),
+            SearchKey::Since(seconds) => format!("SINCE {}", search_date(*seconds)?),
+            SearchKey::Before(seconds) => format!("BEFORE {}", search_date(*seconds)?),
+        };
+        command.push(' ');
+        command.push_str(&part);
+    }
+    Ok(command)
+}
+
+/// The IMAP `date` (e.g. `1-Feb-1994`) of the UTC day of `seconds`.
+fn search_date(seconds: i64) -> Result<String> {
+    let timestamp = jiff::Timestamp::from_second(seconds)
+        .map_err(|_| ImapError::InvalidSearchText(seconds.to_string()))?;
+    Ok(jiff::tz::Offset::UTC
+        .to_datetime(timestamp)
+        .strftime("%-d-%b-%Y")
+        .to_string())
 }
 
 /// `SELECT` (read-write, for changes). Plain: CONDSTORE is enabled by `UNCHANGEDSINCE` itself.
@@ -197,6 +257,35 @@ mod tests {
         );
         for bad in ["", "a b", "a\r\nb", "grüße"] {
             assert!(search_message_id_command(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn search_commands_quote_ascii_and_send_utf8_as_literals() {
+        let keys = [
+            SearchKey::Text(r#"q3 "report""#.to_owned()),
+            SearchKey::From("ann".to_owned()),
+            SearchKey::To("bob".to_owned()),
+            SearchKey::Unseen,
+            SearchKey::Since(1_700_000_000),
+            SearchKey::Before(1_700_086_400),
+        ];
+        assert_eq!(
+            search_command(&keys, false).unwrap(),
+            r#"UID SEARCH TEXT "q3 \"report\"" FROM "ann" OR TO "bob" CC "bob" UNSEEN SINCE 14-Nov-2023 BEFORE 15-Nov-2023"#
+        );
+        let utf8 = [SearchKey::Subject("grüße".to_owned()), SearchKey::Flagged];
+        assert_eq!(
+            search_command(&utf8, true).unwrap(),
+            "UID SEARCH CHARSET UTF-8 SUBJECT {7+}\r\ngrüße FLAGGED"
+        );
+        assert_eq!(
+            search_command(&utf8, false).unwrap(),
+            "UID SEARCH CHARSET UTF-8 SUBJECT \"grüße\" FLAGGED"
+        );
+        assert_eq!(search_command(&[], false).unwrap(), "UID SEARCH ALL");
+        for bad in ["", "a\r\nb", "a\0"] {
+            assert!(search_command(&[SearchKey::Text(bad.to_owned())], true).is_err());
         }
     }
 
@@ -337,11 +426,11 @@ mod tests {
     }
 
     #[test]
-    fn fetch_sizes_asks_for_sizes_only() {
+    fn fetch_sizes_asks_for_sizes_and_arrival_only() {
         let uids = UidSet::from_uids(&[Uid(4), Uid(9)]).unwrap();
         assert_eq!(
             fetch_sizes_command(&uids),
-            "UID FETCH 4,9 (UID RFC822.SIZE)"
+            "UID FETCH 4,9 (UID RFC822.SIZE INTERNALDATE)"
         );
     }
 

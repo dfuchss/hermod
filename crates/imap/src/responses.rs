@@ -232,7 +232,15 @@ pub(crate) fn message_size(response: &Response<'_>) -> Option<MessageSize> {
         AttributeValue::Rfc822Size(size) => Some(*size),
         _ => None,
     })?;
-    Some(MessageSize { uid, size })
+    let internal_date = attributes.iter().find_map(|attribute| match attribute {
+        AttributeValue::InternalDate(date_time) => parse_internal_date(date_time),
+        _ => None,
+    });
+    Some(MessageSize {
+        uid,
+        size,
+        internal_date,
+    })
 }
 
 /// Parses an IMAP `date-time` such as `17-Jul-1996 02:44:25 -0700` (the day may be
@@ -473,8 +481,16 @@ mod tests {
             message_size(&response),
             Some(MessageSize {
                 uid: Uid(12),
-                size: 4711
+                size: 4711,
+                internal_date: None,
             })
+        );
+        let dated = parse(
+            b"* 3 FETCH (UID 12 RFC822.SIZE 4711 INTERNALDATE \"17-Jul-1996 02:44:25 -0700\")\r\n",
+        );
+        assert_eq!(
+            message_size(&dated).and_then(|size| size.internal_date),
+            Some(837_596_665)
         );
         let flags = parse(b"* 3 FETCH (UID 12 FLAGS (\\Seen))\r\n");
         assert_eq!(message_size(&flags), None);

@@ -95,6 +95,25 @@ pub struct MessageSize {
     pub uid: Uid,
     /// Bytes of the whole message.
     pub size: u32,
+    /// Its INTERNALDATE (arrival) as Unix seconds, if the server sent a valid one.
+    pub internal_date: Option<i64>,
+}
+
+/// One criterion of a search on the server (`UID SEARCH`); a message must meet all of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchKey {
+    /// The text in the header or the body.
+    Text(String),
+    From(String),
+    /// The text in To or Cc (the search asks for either).
+    To(String),
+    Subject(String),
+    Unseen,
+    Flagged,
+    /// Arrived on the day (UTC) of these Unix seconds or later.
+    Since(i64),
+    /// Arrived before the day (UTC) of these Unix seconds.
+    Before(i64),
 }
 
 /// Why an IDLE wait ended.

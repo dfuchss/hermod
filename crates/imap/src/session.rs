@@ -4,7 +4,7 @@ use crate::activity::{Activity, Watched, within};
 use crate::capabilities::{AuthMethod, ChangeDetection, ServerCapabilities};
 use crate::commands::{
     append_command, create_command, delete_command, examine_command, fetch_flags_command,
-    fetch_headers_command, fetch_raw_command, fetch_sizes_command, rename_command,
+    fetch_headers_command, fetch_raw_command, fetch_sizes_command, rename_command, search_command,
     search_message_id_command, select_command, store_command, transfer_command,
 };
 use crate::error::{ImapError, Result};
@@ -14,7 +14,7 @@ use crate::responses::{
 };
 use crate::types::{
     FlagAction, FlagFetch, IdleOutcome, KnownMailboxState, MailboxInfo, MailboxStatus, MessageSize,
-    ModSeq, RawMessage, StoreOutcome, Uid,
+    ModSeq, RawMessage, SearchKey, StoreOutcome, Uid,
 };
 use crate::uid_set::UidSet;
 use async_imap::extensions::idle::IdleResponse;
@@ -150,6 +150,9 @@ pub trait ImapSession: Send {
         &mut self,
         message_id: &str,
     ) -> impl Future<Output = Result<Vec<Uid>>> + Send;
+
+    /// The UIDs of the messages in the selected mailbox that meet every key (`UID SEARCH`).
+    fn search(&mut self, keys: &[SearchKey]) -> impl Future<Output = Result<Vec<Uid>>> + Send;
 
     /// Checks that the connection still answers (`NOOP`). News it brings about the open
     /// mailbox is dropped: callers open a mailbox afresh before they rely on its state.
@@ -480,6 +483,19 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
     async fn search_message_id(&mut self, message_id: &str) -> Result<Vec<Uid>> {
         let mut uids = Vec::new();
         self.run_command_with(&search_message_id_command(message_id)?, |response| {
+            if let Response::MailboxData(MailboxDatum::Search(found)) = response {
+                uids.extend(found.iter().map(|uid| Uid(*uid)));
+            }
+        })
+        .await?;
+        Ok(uids)
+    }
+
+    async fn search(&mut self, keys: &[SearchKey]) -> Result<Vec<Uid>> {
+        let literal_plus = self.capabilities.has("LITERAL+");
+        let command = search_command(keys, literal_plus)?;
+        let mut uids = Vec::new();
+        self.run_command_with(&command, |response| {
             if let Response::MailboxData(MailboxDatum::Search(found)) = response {
                 uids.extend(found.iter().map(|uid| Uid(*uid)));
             }
