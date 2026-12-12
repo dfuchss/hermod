@@ -248,13 +248,12 @@ mod dialogs {
     use crate::mail::CommandResult;
     use std::path::PathBuf;
     use tauri::{AppHandle, Manager};
-    use tauri_plugin_dialog::{DialogExt, FilePath};
+    use tauri_plugin_dialog::FilePath;
 
     /// Mbox files often have no extension (Thunderbird's), so no filter.
     pub(super) async fn pick_mail_files(app: &AppHandle) -> CommandResult<Option<Vec<PathBuf>>> {
         let (answer, answered) = tokio::sync::oneshot::channel();
-        app.dialog()
-            .file()
+        crate::window::file_dialog(app)
             .set_title("Import mail (mbox or .eml files)")
             .pick_files(move |paths| {
                 let _ = answer.send(paths);
@@ -269,8 +268,7 @@ mod dialogs {
 
     pub(super) async fn pick_settings_file(app: &AppHandle) -> CommandResult<Option<PathBuf>> {
         let (answer, answered) = tokio::sync::oneshot::channel();
-        app.dialog()
-            .file()
+        crate::window::file_dialog(app)
             .set_title("Import settings")
             .add_filter("Hermod settings", &["toml"])
             .pick_file(move |path| {
@@ -285,9 +283,7 @@ mod dialogs {
         (kind, extension): (&str, &str),
     ) -> CommandResult<Option<PathBuf>> {
         let (answer, answered) = tokio::sync::oneshot::channel();
-        let mut dialog = app
-            .dialog()
-            .file()
+        let mut dialog = crate::window::file_dialog(app)
             .set_file_name(name)
             .add_filter(kind, &[extension]);
         if let Ok(documents) = app.path().document_dir() {
