@@ -22,6 +22,7 @@ pub mod address_book;
 mod agenda;
 mod authentication;
 mod autocrypt;
+mod bodies;
 mod calendar;
 mod changes;
 mod collection_sync;
@@ -34,6 +35,7 @@ mod dav_actor;
 mod dav_queue;
 mod dav_replay;
 mod discovery;
+mod download;
 mod drafts;
 mod dto;
 mod engine;
@@ -67,9 +69,11 @@ mod schemes;
 mod search;
 pub mod secrets;
 mod security;
+mod server_search;
 mod settings;
 mod settings_transfer;
 mod signatures;
+mod storage;
 mod store_handle;
 mod sync;
 mod too_large;
@@ -95,6 +99,10 @@ pub use hermod_core::collections::BackendError;
 pub use hermod_core::contacts::{AddressBookId, ContactId};
 pub use hermod_core::{AccountId, MailboxId, MessageId};
 pub use hermod_gpg::{GpgBackend, GpgsmBackend, PassphrasePrompt, RevocationChecks};
+pub use hermod_protocol::{
+    AccountStorage, BodyDownload, DownloadOptions, DownloadPolicy, FolderDownload, FreeSpace,
+    FreeSpaceRequest, ServerSearchRequest, ServerSearchResult,
+};
 pub use hermod_protocol::{
     AccountSummary, AddressBookSummary, AgendaItem, AgendaQuery, Attendee, CalendarSummary,
     CancelAction, ConflictChoice, ConnectionState, ContactCard, ContactDetails, ContactListEntry,

@@ -120,6 +120,7 @@ mod tests {
             special_use: None,
             message_count: 10,
             unread_count: unread,
+            synced: true,
         }
     }
 

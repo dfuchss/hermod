@@ -35,6 +35,7 @@ impl<C: Connector> Engine<C> {
             .with_identities(config.identities)
             .with_signatures(config.signatures)
             .with_rules(config.rules)
+            .with_downloads(config.downloads)
             .keeping_config_file(config_file.to_owned(), preferences))
     }
 
@@ -78,6 +79,7 @@ impl<C: Connector> Engine<C> {
             signatures: user.signatures,
             identities,
             rules: self.rules.snapshot(),
+            downloads: self.downloads.snapshot(),
         }
     }
 
@@ -221,6 +223,7 @@ impl<C: Connector> Engine<C> {
         // from them.
         self.forget_identities(id);
         self.forget_rules_of(id);
+        self.downloads.forget(id);
         let result = self.delete_account_data(id).await;
         self.resume_actor(id);
         result

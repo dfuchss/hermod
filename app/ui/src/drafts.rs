@@ -212,6 +212,7 @@ mod tests {
             special_use: special_use.map(str::to_owned),
             message_count: 0,
             unread_count: 0,
+            synced: true,
         }
     }
 

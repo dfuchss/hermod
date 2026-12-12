@@ -135,6 +135,8 @@ pub struct Engine<C: Connector> {
     pub(crate) user: RwLock<crate::settings::UserSettings>,
     /// The mail rules, shared with the actors (which run them on new mail).
     pub(crate) rules: Arc<crate::rules::RuleBook>,
+    /// The download options, shared with the actors (read when a sync starts).
+    pub(crate) downloads: Arc<crate::download::DownloadBook>,
 }
 
 impl<C: Connector> Engine<C> {
@@ -170,6 +172,7 @@ impl<C: Connector> Engine<C> {
             rules: Arc::new(crate::rules::RuleBook::new(Some(
                 data_dir.join(crate::rules::APPLIED_FILE),
             ))),
+            downloads: Arc::default(),
         })
     }
 
@@ -299,6 +302,20 @@ impl<C: Connector> Engine<C> {
             .clone()
     }
 
+    /// Syncs the account's mailbox `name` once (also one the download options leave out).
+    pub(crate) async fn sync_mailbox_named(
+        &self,
+        account: &AccountId,
+        name: String,
+    ) -> Result<(), Error> {
+        let (reply, response) = oneshot::channel();
+        self.send_command(account, Command::SyncMailbox { name, reply })
+            .await?;
+        response
+            .await
+            .map_err(|_| Error::ActorStopped(account.to_string()))?
+    }
+
     /// Syncs every mailbox of the account once; progress also goes out as events.
     pub async fn sync(&self, account: &AccountId) -> Result<(), Error> {
         let (reply, response) = oneshot::channel();
@@ -349,11 +366,19 @@ impl<C: Connector> Engine<C> {
 
     /// The stored mailboxes of the account (without those a queued delete removes).
     pub async fn mailboxes(&self, account: &AccountId) -> Result<Vec<MailboxSummary>, Error> {
-        let account = self.account(account)?.id;
+        let config = self.account(account)?;
+        let local = config.incoming_is_local();
+        let account = config.id;
         let mailboxes = self.visible_mailboxes(&account).await?;
+        let options = self.downloads.of(&account);
         Ok(mailboxes
             .into_iter()
-            .map(|mailbox| dto::mailbox_summary(&account, mailbox))
+            .map(|mailbox| {
+                let synced = local || options.syncs(&mailbox.name);
+                let mut summary = dto::mailbox_summary(&account, mailbox);
+                summary.synced = synced;
+                summary
+            })
             .collect())
     }
 
@@ -440,7 +465,7 @@ impl<C: Connector> Engine<C> {
         prompt: PassphrasePrompt,
         remote: RemoteRequest,
     ) -> Result<DisplayMessage, Error> {
-        let raw = self.raw_message(message).await?;
+        let raw = self.readable_raw(message).await?;
         let state = self
             .store
             .read(move |store| {
@@ -880,18 +905,8 @@ impl<C: Connector> Engine<C> {
         Ok(self.account(&location.account)?.pop3().is_some())
     }
 
-    pub(crate) async fn raw_message(&self, message: MessageId) -> Result<Vec<u8>, Error> {
-        match self
-            .store
-            .read(move |store| store.raw_message(message))
-            .await
-        {
-            Err(Error::Store(hermod_store::Error::MissingBlob(_))) => self.refetch(message).await,
-            other => other,
-        }
-    }
-
-    async fn refetch(&self, message: MessageId) -> Result<Vec<u8>, Error> {
+    /// Downloads a stored message again whose blob is missing or damaged.
+    pub(crate) async fn refetch(&self, message: MessageId) -> Result<Vec<u8>, Error> {
         let location = self
             .store
             .run(move |store| store.message_location(message))
@@ -920,7 +935,11 @@ impl<C: Connector> Engine<C> {
     }
 
     /// Sends a command to the account's actor, starting the actor first if needed.
-    async fn send_command(&self, account: &AccountId, command: Command) -> Result<(), Error> {
+    pub(crate) async fn send_command(
+        &self,
+        account: &AccountId,
+        command: Command,
+    ) -> Result<(), Error> {
         self.actor_commands(account)
             .await?
             .send(command)
@@ -947,6 +966,7 @@ impl<C: Connector> Engine<C> {
                 connection: Arc::default(),
                 retry_now: Arc::default(),
                 rules: Arc::clone(&self.rules),
+                downloads: Arc::clone(&self.downloads),
             })
         });
         Ok(actor.commands.clone())

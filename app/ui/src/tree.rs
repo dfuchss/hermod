@@ -131,6 +131,7 @@ mod tests {
             special_use: None,
             message_count: 0,
             unread_count: 0,
+            synced: true,
         }
     }
 

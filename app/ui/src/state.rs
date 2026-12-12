@@ -897,6 +897,7 @@ mod tests {
             special_use: None,
             message_count: 0,
             unread_count: 0,
+            synced: true,
         };
         let open = OpenMailbox::of(&personal);
         assert!(ui.inbox_takes_over(&order, &open, "Work"));

@@ -72,6 +72,15 @@ impl RuleBook {
         )
     }
 
+    /// Messages got other bytes (see [`applied::Applied::carry_over`]); saved at once.
+    pub(crate) fn carry_over(&self, renamed: &[(String, String)]) {
+        let mut applied = self.applied();
+        if applied.carry_over(renamed) {
+            // A memory that could not be written only means a rule may run again.
+            let _ = applied.save();
+        }
+    }
+
     fn applied(&self) -> MutexGuard<'_, applied::Applied> {
         self.applied.lock().unwrap_or_else(PoisonError::into_inner)
     }

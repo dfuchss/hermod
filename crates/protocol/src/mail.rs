@@ -137,6 +137,14 @@ pub struct MailboxSummary {
     pub message_count: u64,
     /// Messages without `\\Seen`.
     pub unread_count: u64,
+    /// The folder is synced; off, the download options leave it out (it is synced when
+    /// opened). Its stored mail stays.
+    #[serde(default = "synced_by_default")]
+    pub synced: bool,
+}
+
+fn synced_by_default() -> bool {
+    true
 }
 
 /// One line of a message list.

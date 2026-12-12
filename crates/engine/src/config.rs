@@ -274,6 +274,11 @@ impl AccountConfig {
         }
     }
 
+    /// Its mail is local (POP3): no server keeps it for Hermod to fetch again.
+    pub fn incoming_is_local(&self) -> bool {
+        self.pop3().is_some()
+    }
+
     /// The user name on the incoming server.
     pub fn username(&self) -> &str {
         match &self.incoming {
@@ -360,6 +365,10 @@ pub struct Config {
     /// The mail rules, in the order they run (`[[rule]]`).
     #[serde(default, rename = "rule", skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<hermod_protocol::MailRule>,
+    /// What the IMAP accounts download (`[[download]]`), for those that differ from the
+    /// defaults (every folder, every body).
+    #[serde(default, rename = "download", skip_serializing_if = "Vec::is_empty")]
+    pub downloads: Vec<hermod_protocol::DownloadOptions>,
 }
 
 /// The settings of the accounts file that are neither accounts nor identities; the settings
@@ -789,6 +798,7 @@ mod tests {
                 default: true,
             }],
             rules: vec![full_rule()],
+            downloads: vec![full_download()],
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);
@@ -875,6 +885,61 @@ mod tests {
             stop: true,
             problem: Some("Its folder was deleted.".to_owned()),
         }
+    }
+
+    /// Download options with every setting away from its default.
+    fn full_download() -> hermod_protocol::DownloadOptions {
+        use hermod_protocol::{BodyDownload, DownloadOptions, DownloadPolicy, FolderDownload};
+        DownloadOptions {
+            account: "full".to_owned(),
+            policy: DownloadPolicy {
+                bodies: BodyDownload::Full,
+                max_age_days: Some(90),
+                max_size_kb: Some(2048),
+            },
+            folders: vec![
+                FolderDownload {
+                    name: "Archive".to_owned(),
+                    sync: false,
+                    policy: None,
+                },
+                FolderDownload {
+                    name: "Lists".to_owned(),
+                    sync: true,
+                    policy: Some(DownloadPolicy {
+                        bodies: BodyDownload::Headers,
+                        ..DownloadPolicy::default()
+                    }),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn download_options_round_trip_as_tables_per_account_and_folder() {
+        let config = Config {
+            downloads: vec![
+                full_download(),
+                hermod_protocol::DownloadOptions {
+                    account: "plain".to_owned(),
+                    ..hermod_protocol::DownloadOptions::default()
+                },
+            ],
+            ..Config::default()
+        };
+        let text = toml::to_string(&config).unwrap();
+        assert!(text.contains("[[download]]"), "{text}");
+        assert!(text.contains("[download.policy]"), "{text}");
+        assert!(text.contains("[[download.folder]]"), "{text}");
+        assert!(text.contains("[download.folder.policy]"), "{text}");
+        assert!(text.contains("bodies = \"headers\""), "{text}");
+        assert!(text.contains("max_age_days = 90"), "{text}");
+        assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);
+        let written = "[[download]]\naccount = \"work\"\n[[download.folder]]\nname = \"Spam\"\n";
+        let read: Config = toml::from_str(written).unwrap();
+        let options = &read.downloads[0];
+        assert!(options.policy.is_full(), "everything unless set");
+        assert!(options.folders[0].sync, "synced unless set");
     }
 
     #[test]

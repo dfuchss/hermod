@@ -41,6 +41,7 @@ pub(crate) fn mailbox_summary(account: &AccountId, mailbox: StoredMailbox) -> Ma
         special_use: mailbox.special_use,
         message_count: mailbox.message_count,
         unread_count: mailbox.unread_count,
+        synced: true,
     }
 }
 

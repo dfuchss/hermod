@@ -3,11 +3,17 @@
 //! message shows in the list (sender, subject, date) and the reader explains why it is empty.
 //! It is stored like any message, so later syncs do not try again; the rest of the mailbox
 //! syncs as usual.
+//!
+//! The download options and Free space store other messages the same way, by their header
+//! only ([`headers_only`]), but those are marked in the store (`headers_only`), and reading
+//! one downloads its body ([`crate::bodies`]).
 
 use hermod_imap::{MAX_MESSAGE_BYTES, RawMessage};
 
 /// The header field that marks a stored stand-in, with the size the server reported.
 const MARK: &str = "X-Hermod-Too-Large";
+/// The header field that marks the stand-in of a message stored by its header only.
+const HEADERS_ONLY_MARK: &str = "X-Hermod-Headers-Only";
 
 /// Whether a message of `size` bytes (as the server reports it) is too large to download.
 pub(crate) fn is_too_large(size: u64) -> bool {
@@ -56,6 +62,43 @@ pub(crate) fn is_stand_in(stored: &[u8]) -> bool {
     })
 }
 
+/// The message to store for `message` (its header, or the whole message) of `size` bytes on
+/// the server, stored by its header only: its header fields but those of its content, then a
+/// plain text body saying the body is downloaded when the message is read. Built from the
+/// header alone, so the same message always gets the same stand-in.
+pub(crate) fn headers_only(message: &[u8], size: u64) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(message.len().min(64 * 1024) + 512);
+    for field in fields(message) {
+        if !is_content_field(field) {
+            bytes.extend_from_slice(field);
+        }
+    }
+    let kilobytes = size.div_ceil(1024);
+    bytes.extend_from_slice(
+        format!(
+            "MIME-Version: 1.0\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\
+             Content-Transfer-Encoding: 8bit\r\n\
+             {HEADERS_ONLY_MARK}: {size}\r\n\
+             \r\n\
+             Only the header of this message is stored ({kilobytes} KB on the server).\r\n\
+             \r\n\
+             Hermod downloads the rest when you open it while connected to the server.\r\n"
+        )
+        .as_bytes(),
+    );
+    bytes
+}
+
+/// Whether the header of `message` announces attachments (`multipart/mixed` at the top): what
+/// the message list shows for mail stored by its header only.
+pub(crate) fn announces_attachments(message: &[u8]) -> bool {
+    fields(message).into_iter().any(|field| {
+        let text = String::from_utf8_lossy(field).to_ascii_lowercase();
+        text.starts_with("content-type:") && text.contains("multipart/mixed")
+    })
+}
+
 /// The header fields of `header`, each with its folded lines and line ends, up to the blank
 /// line that ends the header.
 fn fields(header: &[u8]) -> Vec<&[u8]> {
@@ -81,7 +124,10 @@ fn fields(header: &[u8]) -> Vec<&[u8]> {
 fn is_content_field(field: &[u8]) -> bool {
     let name = field.split(|byte| *byte == b':').next().unwrap_or_default();
     let name = String::from_utf8_lossy(name).trim().to_ascii_lowercase();
-    name.starts_with("content-") || name == "mime-version" || name == MARK.to_ascii_lowercase()
+    name.starts_with("content-")
+        || name == "mime-version"
+        || name == MARK.to_ascii_lowercase()
+        || name == HEADERS_ONLY_MARK.to_ascii_lowercase()
 }
 
 #[cfg(test)]
@@ -123,6 +169,30 @@ mod tests {
         let fields = hermod_mime::index_fields(text.as_bytes());
         assert_eq!(fields.envelope.subject.as_deref(), Some("Holiday photos"));
         assert!(fields.body_text.contains("Too large to download"));
+    }
+
+    #[test]
+    fn a_headers_only_stand_in_keeps_the_header_and_is_the_same_from_header_or_message() {
+        let header = b"From: Ann <ann@example.org>\r\nSubject: Q3\r\n\
+                       Content-Type: multipart/mixed; boundary=b\r\n\
+                       X-Hermod-Headers-Only: 1\r\n\r\n";
+        let mut message = header.to_vec();
+        message.extend_from_slice(b"--b\r\nContent-Type: text/plain\r\n\r\nsecret\r\n--b--\r\n");
+        let stand_in = headers_only(header, 5_000);
+        assert_eq!(stand_in, headers_only(&message, 5_000));
+        let text = String::from_utf8(stand_in).expect("utf-8");
+        assert!(text.starts_with("From: Ann <ann@example.org>\r\nSubject: Q3\r\nMIME-Version"));
+        assert!(text.contains("X-Hermod-Headers-Only: 5000\r\n"), "{text}");
+        assert_eq!(text.matches("X-Hermod-Headers-Only").count(), 1, "{text}");
+        assert!(
+            !text.contains("secret") && !text.contains("multipart"),
+            "{text}"
+        );
+        assert!(text.contains("(5 KB on the server)"), "{text}");
+        assert!(announces_attachments(header));
+        assert!(!announces_attachments(text.as_bytes()));
+        let fields = hermod_mime::index_fields(text.as_bytes());
+        assert_eq!(fields.envelope.subject.as_deref(), Some("Q3"));
     }
 
     #[test]

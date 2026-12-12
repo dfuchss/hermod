@@ -8,6 +8,7 @@ mod contacts;
 mod crypto;
 mod dav;
 mod discovery;
+mod download;
 mod mail;
 mod own_keys;
 mod reader;
@@ -44,7 +45,10 @@ pub use discovery::{
     Attempt, Discovery, DiscoveryProgress, DiscoveryStep, FoundDav, FoundServer, FoundSettings,
     MailProtocol, SettingsSource, SignIn, StepOutcome,
 };
-
+pub use download::{
+    AccountStorage, BodyDownload, DownloadOptions, DownloadPolicy, FolderDownload, FreeSpace,
+    FreeSpaceRequest, ServerSearchRequest, ServerSearchResult,
+};
 pub use mail::{
     AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, ComposeOpen, ComposeRequest,
     ConnectionState, DisplayMessage, DraftAttachment, DraftOrigin, DraftSaved, DraftSigned,

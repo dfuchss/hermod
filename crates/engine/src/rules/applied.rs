@@ -86,6 +86,36 @@ impl Applied {
         }
     }
 
+    /// The messages with the hashes `renamed` (old, new) got other bytes: a body downloaded
+    /// for a message stored by its header, or dropped again to free space. What a rule did
+    /// to one under its old hash counts for its new hash too. True if anything was added.
+    pub(crate) fn carry_over(&mut self, renamed: &[(String, String)]) -> bool {
+        self.load();
+        if renamed.is_empty() {
+            return false;
+        }
+        let renamed: std::collections::HashMap<&str, &str> = renamed
+            .iter()
+            .map(|(old, new)| (old.as_str(), new.as_str()))
+            .collect();
+        let added: Vec<String> = self
+            .order
+            .iter()
+            .filter_map(|entry| {
+                let (rule, hash) = entry.rsplit_once(' ')?;
+                Some(self::entry(rule, renamed.get(hash)?))
+            })
+            .collect();
+        let mut changed = false;
+        for entry in added {
+            if let Some((rule, hash)) = entry.rsplit_once(' ') {
+                changed |= !self.contains(rule, hash);
+                self.insert(rule, hash);
+            }
+        }
+        changed
+    }
+
     /// Forgets the entries of rules other than `kept` (deleted rules).
     pub(crate) fn keep_rules(&mut self, kept: &HashSet<&str>) {
         self.load();
@@ -136,6 +166,18 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    fn what_a_rule_did_counts_for_the_message_with_its_new_bytes() {
+        let mut applied = Applied::new(None);
+        applied.insert("r1", "header");
+        applied.insert("r2", "other");
+        let renamed = [("header".to_owned(), "full".to_owned())];
+        assert!(applied.carry_over(&renamed));
+        assert!(applied.contains("r1", "full") && applied.contains("r1", "header"));
+        assert!(!applied.contains("r2", "full"));
+        assert!(!applied.carry_over(&renamed), "once");
     }
 
     #[test]

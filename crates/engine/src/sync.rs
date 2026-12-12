@@ -4,6 +4,10 @@
 //! CONDSTORE (flags changed since the known modseq), else the full UID and flag list. The
 //! incremental answers are checked against the server's message count; on a mismatch (e.g.
 //! expunges under CONDSTORE) the full list decides. The server always wins over the store.
+//!
+//! The account's download options ([`DownloadPolicy`]) decide which new messages come whole
+//! and which by their header only ([`crate::bodies`]); once they allow more, the sync also
+//! downloads the bodies of stored headers-only mail, newest first, in the same batches.
 
 use crate::changes::MailboxChanges;
 use crate::error::Error;
@@ -14,8 +18,8 @@ use hermod_imap::{
     ChangeDetection, ImapSession, KnownMailboxState, MailboxInfo, MailboxStatus, MessageSize,
     RawMessage, SpecialUse, UidSet,
 };
-use hermod_protocol::{NewMailItem, SyncCounts};
-use hermod_store::{Envelope, MessageLocation, NewMessage, SyncState};
+use hermod_protocol::{DownloadPolicy, NewMailItem, SyncCounts};
+use hermod_store::{Envelope, MessageLocation, MissingBody, NewMessage, SyncState};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -30,6 +34,9 @@ const FETCH_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const BATCH_MESSAGES: usize = 200;
 /// The size assumed for a message the server reported none for.
 const UNKNOWN_SIZE: u64 = 64 * 1024;
+/// The most stored bodies one mailbox sync downloads for mail stored by its header only (once
+/// the options allow more); the next syncs go on.
+const BODIES_PER_SYNC: usize = 1_000;
 
 /// The selectable mailboxes of the account.
 pub(crate) async fn selectable_mailboxes(
@@ -59,6 +66,19 @@ pub(crate) async fn learn_mailboxes(
         for mailbox in selectable_mailboxes(session).await? {
             open_mailbox(store, account, &mailbox).await?;
         }
+    }
+    Ok(())
+}
+
+/// Stores the mailboxes the download options leave out (with their special use), so they show
+/// in the folder list; their messages and sync state stay as they are.
+pub(crate) async fn note_mailboxes(
+    store: &StoreHandle,
+    account: &AccountId,
+    mailboxes: &[MailboxInfo],
+) -> Result<(), Error> {
+    for mailbox in mailboxes {
+        open_mailbox(store, account, mailbox).await?;
     }
     Ok(())
 }
@@ -152,11 +172,10 @@ pub(crate) struct MailboxSync {
     counts: SyncCounts,
     /// The flags of the new messages by UID.
     new: BTreeMap<Uid, Flags>,
-    /// The batches still to download, newest first.
-    batches: VecDeque<Vec<Uid>>,
-    /// The new messages too large to download, with their reported sizes: only their header
-    /// is fetched ([`crate::too_large`]).
-    too_large: HashMap<Uid, u64>,
+    /// The batches still to download, newest first: new messages, then stored bodies.
+    batches: VecDeque<Batch>,
+    /// The new messages stored by their header, with their reported sizes and why.
+    headers: HashMap<Uid, HeaderOnly>,
     /// The session had other work since the mailbox was opened: open it again first.
     reopen: bool,
 }
@@ -185,6 +204,7 @@ pub(crate) async fn begin_mailbox(
     store: &StoreHandle,
     account: &AccountId,
     mailbox: &MailboxInfo,
+    policy: &DownloadPolicy,
 ) -> Result<MailboxSync, Error> {
     let (mailbox_id, mut state) = open_mailbox(store, account, mailbox).await?;
     let known_state = known_state(session.change_detection(), &state);
@@ -211,7 +231,15 @@ pub(crate) async fn begin_mailbox(
         autocrypt: mailbox.special_use != Some(SpecialUse::Junk),
     };
     apply_changes(store, target, &changes).await?;
-    let (batches, too_large) = plan_downloads(session, &changes.new).await?;
+    // Drafts come whole: they are opened to be edited.
+    let policy = if mailbox.special_use == Some(SpecialUse::Drafts) {
+        DownloadPolicy::default()
+    } else {
+        *policy
+    };
+    let now = unix_now();
+    let (mut batches, headers) = plan_downloads(session, &changes.new, &policy, now).await?;
+    batches.extend(plan_bodies(store, mailbox_id, &policy, now).await?);
     let announces = news::announces(&mailbox.name, state.uid_validity.is_none(), reset);
     Ok(MailboxSync {
         name: mailbox.name.clone(),
@@ -228,7 +256,7 @@ pub(crate) async fn begin_mailbox(
         counts: changes.counts(reset),
         new: changes.new,
         batches,
-        too_large,
+        headers,
         reopen: false,
     })
 }
@@ -248,41 +276,116 @@ fn uid_next(
     status.uid_next.max(listed)
 }
 
+/// One step of a mailbox's download.
+#[derive(Debug, PartialEq, Eq)]
+enum Batch {
+    /// New messages, downloaded whole.
+    Whole(Vec<Uid>),
+    /// New messages stored by their header ([`MailboxSync::headers`]).
+    Headers(Vec<Uid>),
+    /// Stored headers-only messages whose bodies are downloaded now.
+    Bodies(Vec<MissingBody>),
+}
+
+/// A new message stored by its header only: its size on the server, and whether that is too
+/// large to download at all ([`crate::too_large`]) rather than left out by the options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HeaderOnly {
+    size: u64,
+    too_large: bool,
+}
+
 /// The batches to download `new` in, newest (highest UID) first, each within
-/// [`BATCH_BYTES`] and [`BATCH_MESSAGES`] by the sizes the server reports; those too large to
-/// download last, with their sizes (see [`crate::too_large`]).
+/// [`BATCH_BYTES`] and [`BATCH_MESSAGES`] by the sizes the server reports: the messages whose
+/// bodies `policy` wants at `now` whole, then the others by their header, with their sizes.
 async fn plan_downloads(
     session: &mut impl ImapSession,
     new: &BTreeMap<Uid, Flags>,
-) -> Result<(VecDeque<Vec<Uid>>, HashMap<Uid, u64>), Error> {
+    policy: &DownloadPolicy,
+    now: i64,
+) -> Result<(VecDeque<Batch>, HashMap<Uid, HeaderOnly>), Error> {
     let uids: Vec<Uid> = new.keys().copied().collect();
     let Some(set) = UidSet::from_uids(&uids) else {
         return Ok((VecDeque::new(), HashMap::new()));
     };
-    let reported: HashMap<Uid, u64> = session
+    let reported: HashMap<Uid, MessageSize> = session
         .fetch_sizes(&set)
         .await?
         .into_iter()
-        .map(|MessageSize { uid, size }| (uid, u64::from(size)))
+        .map(|size| (size.uid, size))
         .collect();
-    let mut too_large = HashMap::new();
+    let mut headers = HashMap::new();
     let mut sizes = Vec::new();
     for uid in uids {
-        let size = reported.get(&uid).copied().unwrap_or(UNKNOWN_SIZE);
+        let reported = reported.get(&uid);
+        let size = reported.map_or(UNKNOWN_SIZE, |reported| u64::from(reported.size));
+        let arrived = reported.and_then(|reported| reported.internal_date);
         if crate::too_large::is_too_large(size) {
-            too_large.insert(uid, size);
+            let too_large = true;
+            headers.insert(uid, HeaderOnly { size, too_large });
+        } else if !policy.wants_body(size, arrived, now) {
+            let too_large = false;
+            headers.insert(uid, HeaderOnly { size, too_large });
         } else {
             sizes.push((uid, size));
         }
     }
-    let mut batches = batches_newest_first(sizes, BATCH_BYTES, BATCH_MESSAGES);
-    // Their headers are small: they come last, many at a time.
-    batches.extend(batches_newest_first(
-        too_large.keys().map(|uid| (*uid, 0)),
-        u64::MAX,
-        BATCH_MESSAGES,
-    ));
-    Ok((batches, too_large))
+    let mut batches: VecDeque<Batch> = batches_newest_first(sizes, BATCH_BYTES, BATCH_MESSAGES)
+        .into_iter()
+        .map(Batch::Whole)
+        .collect();
+    // Headers are small: they come last, many at a time.
+    batches.extend(
+        batches_newest_first(
+            headers.keys().map(|uid| (*uid, 0)),
+            u64::MAX,
+            BATCH_MESSAGES,
+        )
+        .into_iter()
+        .map(Batch::Headers),
+    );
+    Ok((batches, headers))
+}
+
+/// The batches of stored headers-only messages of the mailbox whose bodies `policy` wants at
+/// `now` (it allows more than when they were stored), newest first, at most
+/// [`BODIES_PER_SYNC`]; none if it wants no bodies at all.
+async fn plan_bodies(
+    store: &StoreHandle,
+    mailbox: MailboxId,
+    policy: &DownloadPolicy,
+    now: i64,
+) -> Result<Vec<Batch>, Error> {
+    if policy.bodies == hermod_protocol::BodyDownload::Headers {
+        return Ok(Vec::new());
+    }
+    let since = policy.oldest(now);
+    let max_size = policy.max_size().min(hermod_imap::MAX_MESSAGE_BYTES);
+    let missing = store
+        .read(move |store| store.missing_bodies(mailbox, since, max_size, BODIES_PER_SYNC))
+        .await?;
+    Ok(body_batches(missing))
+}
+
+/// Groups `missing` (newest first) into batches within [`BATCH_BYTES`] (a larger one alone)
+/// and [`BATCH_MESSAGES`], keeping the order.
+fn body_batches(missing: Vec<MissingBody>) -> Vec<Batch> {
+    let mut batches = Vec::new();
+    let mut batch: Vec<MissingBody> = Vec::new();
+    let mut bytes = 0_u64;
+    for body in missing {
+        let full = batch.len() >= BATCH_MESSAGES || bytes.saturating_add(body.size) > BATCH_BYTES;
+        if !batch.is_empty() && full {
+            batches.push(Batch::Bodies(std::mem::take(&mut batch)));
+            bytes = 0;
+        }
+        bytes = bytes.saturating_add(body.size);
+        batch.push(body);
+    }
+    if !batch.is_empty() {
+        batches.push(Batch::Bodies(batch));
+    }
+    batches
 }
 
 /// Groups messages (UID and size) into batches of at most `max_bytes` (a larger message
@@ -312,52 +415,103 @@ pub(crate) fn batches_newest_first(
     batches
 }
 
-/// Downloads, indexes and stores the next batch of new messages (see [`MailboxSync`]).
-/// Parsing runs on the blocking pool, so it never holds up the runtime.
+/// Downloads, indexes and stores the next batch (see [`MailboxSync`]). Parsing runs on the
+/// blocking pool, so it never holds up the runtime. Returns the old and new hashes of the
+/// stored messages whose bodies came now (for the rules' memory).
 pub(crate) async fn download_batch(
     session: &mut impl ImapSession,
     store: &StoreHandle,
     sync: &mut MailboxSync,
-) -> Result<(), Error> {
+) -> Result<Vec<(String, String)>, Error> {
     if std::mem::take(&mut sync.reopen) {
         let status = session.examine(&sync.name, None).await?;
         if status.uid_validity != Some(sync.uid_validity) {
             return Err(Error::MailboxRenumbered(sync.name.clone()));
         }
     }
-    let Some(batch) = sync.batches.pop_front() else {
-        return Ok(());
+    let fetched = match sync.batches.pop_front() {
+        None => return Ok(Vec::new()),
+        Some(Batch::Bodies(bodies)) => return download_bodies(session, store, sync, bodies).await,
+        Some(Batch::Headers(uids)) => fetch_stand_ins(session, sync, &uids).await?,
+        Some(Batch::Whole(uids)) => {
+            let Some(set) = UidSet::from_uids(&uids) else {
+                return Ok(Vec::new());
+            };
+            let fetched = session.fetch_raw(&set, FETCH_BYTES).await?;
+            requeue_dropped(sync, &uids, &fetched);
+            fetched.into_iter().map(|raw| (raw, None, None)).collect()
+        }
     };
-    let Some(set) = UidSet::from_uids(&batch) else {
-        return Ok(());
-    };
-    let fetched = if batch.iter().all(|uid| sync.too_large.contains_key(uid)) {
-        let headers = session.fetch_headers(&set).await?;
-        headers
-            .into_iter()
-            .filter_map(|header| {
-                let size = *sync.too_large.get(&header.uid)?;
-                Some(crate::too_large::stand_in(&header, size))
-            })
-            .collect()
-    } else {
-        let fetched = session.fetch_raw(&set, FETCH_BYTES).await?;
-        requeue_dropped(sync, &batch, &fetched);
-        fetched
-    };
-    let flags: BTreeMap<Uid, Flags> = batch
+    let flags: BTreeMap<Uid, Flags> = fetched
         .iter()
-        .filter_map(|uid| Some((*uid, sync.new.get(uid)?.clone())))
+        .filter_map(|(raw, _, _)| Some((raw.uid, sync.new.get(&raw.uid)?.clone())))
         .collect();
     let prepared = tokio::task::spawn_blocking(move || {
         fetched
             .into_iter()
-            .map(|raw| PreparedMessage::new(raw, &flags))
+            .map(|(raw, server_size, attachments)| {
+                PreparedMessage::new(raw, &flags, server_size, attachments)
+            })
             .collect::<Vec<_>>()
     })
     .await
     .map_err(|error| Error::StoreTask(error.to_string()))?;
-    store_prepared(store, sync.target, prepared).await
+    store_prepared(store, sync.target, prepared).await?;
+    Ok(Vec::new())
+}
+
+/// A fetched message to store: its bytes, its server size if it is stored by its header only,
+/// and then whether its header announces attachments.
+type Fetched = (RawMessage, Option<u64>, Option<bool>);
+
+/// The headers of `uids` as the stand-ins to store for them ([`crate::too_large`]).
+async fn fetch_stand_ins(
+    session: &mut impl ImapSession,
+    sync: &MailboxSync,
+    uids: &[Uid],
+) -> Result<Vec<Fetched>, Error> {
+    let Some(set) = UidSet::from_uids(uids) else {
+        return Ok(Vec::new());
+    };
+    let headers = session.fetch_headers(&set).await?;
+    Ok(headers
+        .into_iter()
+        .filter_map(|header| {
+            let stand = *sync.headers.get(&header.uid)?;
+            if stand.too_large {
+                return Some((crate::too_large::stand_in(&header, stand.size), None, None));
+            }
+            let attachments = crate::too_large::announces_attachments(&header.bytes);
+            let stand_in = RawMessage {
+                bytes: crate::too_large::headers_only(&header.bytes, stand.size),
+                ..header
+            };
+            Some((stand_in, Some(stand.size), Some(attachments)))
+        })
+        .collect())
+}
+
+/// Downloads the bodies of stored headers-only messages and stores them; puts those the
+/// fetch dropped (over [`FETCH_BYTES`]) back in front, each alone.
+async fn download_bodies(
+    session: &mut impl ImapSession,
+    store: &StoreHandle,
+    sync: &mut MailboxSync,
+    bodies: Vec<MissingBody>,
+) -> Result<Vec<(String, String)>, Error> {
+    let uids: Vec<Uid> = bodies.iter().map(|body| body.uid).collect();
+    let Some(set) = UidSet::from_uids(&uids) else {
+        return Ok(Vec::new());
+    };
+    let fetched = session.fetch_raw(&set, FETCH_BYTES).await?;
+    if bodies.len() > 1 {
+        let kept: HashSet<Uid> = fetched.iter().map(|message| message.uid).collect();
+        for body in bodies.iter().rev().filter(|body| !kept.contains(&body.uid)) {
+            sync.batches.push_front(Batch::Bodies(vec![*body]));
+        }
+    }
+    let ids = bodies.iter().map(|body| (body.uid, body.id)).collect();
+    crate::bodies::store_bodies(store, fetched, ids).await
 }
 
 /// Puts the messages of `batch` that the fetch dropped (over [`FETCH_BYTES`]) back in front,
@@ -369,7 +523,7 @@ fn requeue_dropped(sync: &mut MailboxSync, batch: &[Uid], fetched: &[RawMessage]
     }
     let kept: HashSet<Uid> = fetched.iter().map(|message| message.uid).collect();
     for uid in batch.iter().rev().filter(|uid| !kept.contains(uid)) {
-        sync.batches.push_front(vec![*uid]);
+        sync.batches.push_front(Batch::Whole(vec![*uid]));
     }
 }
 
@@ -577,11 +731,25 @@ async fn store_prepared(
     } = target;
     store
         .run(move |store| {
-            let messages: Vec<NewMessage<'_>> = prepared
+            let (partial, whole): (Vec<&PreparedMessage>, Vec<&PreparedMessage>) = prepared
                 .iter()
-                .map(PreparedMessage::as_new_message)
+                .partition(|message| message.server_size.is_some());
+            let messages: Vec<NewMessage<'_>> = whole
+                .iter()
+                .map(|message| message.as_new_message())
                 .collect();
             store.insert_messages(mailbox_id, &messages)?;
+            if !partial.is_empty() {
+                let messages: Vec<NewMessage<'_>> = partial
+                    .iter()
+                    .map(|message| message.as_new_message())
+                    .collect();
+                let sizes: Vec<u64> = partial
+                    .iter()
+                    .filter_map(|message| message.server_size)
+                    .collect();
+                store.insert_headers_only(mailbox_id, &messages, &sizes)?;
+            }
             if autocrypt {
                 for message in &prepared {
                     message.record_sighting(store)?;
@@ -601,10 +769,19 @@ struct PreparedMessage {
     has_attachments: bool,
     /// The sender's Autocrypt state the message shows, if it counts for Autocrypt.
     sighting: Option<hermod_mime::AutocryptSighting>,
+    /// Stored by its header only: its size on the server.
+    server_size: Option<u64>,
 }
 
 impl PreparedMessage {
-    fn new(raw: RawMessage, flags_by_uid: &BTreeMap<Uid, Flags>) -> Self {
+    /// `raw` with its flags from `flags_by_uid`; a stand-in of a message stored by its header
+    /// only with its `server_size` and whether its header `announces` attachments.
+    fn new(
+        raw: RawMessage,
+        flags_by_uid: &BTreeMap<Uid, Flags>,
+        server_size: Option<u64>,
+        announces: Option<bool>,
+    ) -> Self {
         let fields = hermod_mime::index_fields(&raw.bytes);
         let envelope = fields.envelope;
         Self {
@@ -619,9 +796,15 @@ impl PreparedMessage {
                 in_reply_to: envelope.in_reply_to,
                 references: envelope.references,
             },
-            body_text: fields.body_text,
-            has_attachments: fields.has_attachments,
+            // A stand-in's note is no body: only its header is searchable.
+            body_text: if server_size.is_some() {
+                String::new()
+            } else {
+                fields.body_text
+            },
+            has_attachments: announces.unwrap_or(fields.has_attachments),
             sighting: hermod_mime::autocrypt_sighting(&raw.bytes),
+            server_size,
             raw,
         }
     }

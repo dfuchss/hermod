@@ -19,12 +19,12 @@ use crate::pop;
 use crate::replay;
 use crate::store_handle::StoreHandle;
 use crate::sync;
-use hermod_core::MessageId;
+use hermod_core::{MailboxId, MessageId};
 use hermod_imap::MailboxInfo;
-use hermod_imap::{IdleOutcome, ImapSession};
-use hermod_protocol::{ConnectionState, EngineEvent};
+use hermod_imap::{IdleOutcome, ImapSession, SearchKey};
+use hermod_protocol::{ConnectionState, DownloadOptions, EngineEvent};
 use hermod_store::MessageLocation;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -50,6 +50,23 @@ pub(crate) enum Command {
         location: MessageLocation,
         reply: oneshot::Sender<Result<Vec<u8>, Error>>,
     },
+    /// Download the body of a message stored by its header only (it is being read).
+    FetchBody {
+        message: MessageId,
+        location: MessageLocation,
+        reply: oneshot::Sender<Result<Vec<u8>, Error>>,
+    },
+    /// Sync one mailbox by its name, also one the download options leave out.
+    SyncMailbox {
+        name: String,
+        reply: oneshot::Sender<Result<(), Error>>,
+    },
+    /// Search the mailboxes (id and name) on the server; reply with the stored messages found.
+    ServerSearch {
+        mailboxes: Vec<(MailboxId, String)>,
+        keys: Vec<SearchKey>,
+        reply: oneshot::Sender<Result<Vec<MessageId>, Error>>,
+    },
 }
 
 /// The engine's end of a running actor. Dropping it ends the actor after its current work.
@@ -73,6 +90,8 @@ pub(crate) struct ActorContext<C: Connector> {
     pub(crate) retry_now: Arc<tokio::sync::Notify>,
     /// The mail rules, run on new mail before it is announced.
     pub(crate) rules: Arc<crate::rules::RuleBook>,
+    /// The download options, read when a sync starts.
+    pub(crate) downloads: Arc<crate::download::DownloadBook>,
 }
 
 impl<C: Connector> Clone for ActorContext<C> {
@@ -86,6 +105,7 @@ impl<C: Connector> Clone for ActorContext<C> {
             connection: Arc::clone(&self.connection),
             retry_now: Arc::clone(&self.retry_now),
             rules: Arc::clone(&self.rules),
+            downloads: Arc::clone(&self.downloads),
         }
     }
 }
@@ -209,29 +229,61 @@ struct AccountActor<C: Connector> {
     next_job: Option<SyncJob>,
 }
 
-/// A sync of the account (or of its INBOX only), and who waits for its outcome.
+/// What a sync is asked to cover.
+enum Wanted {
+    /// Every mailbox the download options sync.
+    All,
+    /// One mailbox by its name (INBOX after IDLE news, a folder opened), synced even if the
+    /// options leave it out.
+    Named(String),
+}
+
+/// A sync of the account (or of some mailboxes), and who waits for its outcome.
 struct SyncJob {
-    inbox_only: bool,
+    /// Every mailbox the download options sync, besides [`SyncJob::named`].
+    all: bool,
+    named: BTreeSet<String>,
     replies: Vec<oneshot::Sender<Result<(), Error>>>,
     stage: Stage,
     /// Something left the store: unreferenced blobs are collected at the end.
     storage_shrunk: bool,
+    /// The download options as the sync started: a change takes effect with the next sync.
+    options: DownloadOptions,
 }
 
 impl SyncJob {
-    fn new(inbox_only: bool) -> Self {
+    fn new() -> Self {
         Self {
-            inbox_only,
+            all: false,
+            named: BTreeSet::new(),
             replies: Vec::new(),
             stage: Stage::Start,
             storage_shrunk: false,
+            options: DownloadOptions::default(),
         }
     }
 
-    /// Takes in a later request: a full sync covers an INBOX-only one.
-    fn merge(&mut self, inbox_only: bool, reply: Option<oneshot::Sender<Result<(), Error>>>) {
-        self.inbox_only &= inbox_only;
+    /// Takes in a request: a full sync covers the named ones it syncs anyway.
+    fn merge(&mut self, wanted: Wanted, reply: Option<oneshot::Sender<Result<(), Error>>>) {
+        match wanted {
+            Wanted::All => self.all = true,
+            Wanted::Named(name) => {
+                self.named.insert(name);
+            }
+        }
         self.replies.extend(reply);
+    }
+
+    /// Whether the job syncs `mailbox`.
+    fn wants(&self, mailbox: &MailboxInfo) -> bool {
+        let is_inbox = mailbox.name.eq_ignore_ascii_case("INBOX");
+        (self.all && self.options.syncs(&mailbox.name))
+            || self.named.contains(&mailbox.name)
+            || (is_inbox
+                && self
+                    .named
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case("INBOX")))
     }
 }
 
@@ -270,7 +322,7 @@ impl<C: Connector> AccountActor<C> {
                 }
                 _ = poll.tick(), if self.watching && self.job.is_none() => {
                     // Failures are reported as events; the next tick retries.
-                    self.request_sync(false, None);
+                    self.request_sync(Wanted::All, None);
                 }
                 () = std::future::ready(()), if self.job.is_some() => self.step().await,
             }
@@ -289,9 +341,12 @@ impl<C: Connector> AccountActor<C> {
             Command::Sync { reply } => {
                 // Asked for by the user: the IDLE connection tries again now, too.
                 self.context.retry_now.notify_waiters();
-                self.request_sync(false, Some(reply));
+                self.request_sync(Wanted::All, Some(reply));
             }
-            Command::SyncInbox => self.request_sync(true, None),
+            Command::SyncInbox => self.request_sync(Wanted::Named("INBOX".to_owned()), None),
+            Command::SyncMailbox { name, reply } => {
+                self.request_sync(Wanted::Named(name), Some(reply));
+            }
             Command::Replay => self.replay().await,
             Command::Watch => self.start_watching(),
             Command::Refetch {
@@ -300,6 +355,22 @@ impl<C: Connector> AccountActor<C> {
                 reply,
             } => {
                 let result = self.refetch(message, location).await;
+                let _ = reply.send(result);
+            }
+            Command::FetchBody {
+                message,
+                location,
+                reply,
+            } => {
+                let result = self.fetch_body(message, location).await;
+                let _ = reply.send(result);
+            }
+            Command::ServerSearch {
+                mailboxes,
+                keys,
+                reply,
+            } => {
+                let result = self.server_search(&mailboxes, &keys).await;
                 let _ = reply.send(result);
             }
         }
@@ -313,24 +384,20 @@ impl<C: Connector> AccountActor<C> {
         }
     }
 
-    /// Starts a sync of every mailbox (or INBOX only), or, while one runs, one after it.
-    /// `reply` gets the outcome.
-    fn request_sync(
-        &mut self,
-        inbox_only: bool,
-        reply: Option<oneshot::Sender<Result<(), Error>>>,
-    ) {
+    /// Starts a sync of what is `wanted`, or, while one runs, one after it. `reply` gets the
+    /// outcome.
+    fn request_sync(&mut self, wanted: Wanted, reply: Option<oneshot::Sender<Result<(), Error>>>) {
         if self.job.is_none() {
-            let mut job = SyncJob::new(inbox_only);
-            job.merge(inbox_only, reply);
+            let mut job = SyncJob::new();
+            job.merge(wanted, reply);
             self.context.emit(EngineEvent::SyncStarted {
                 account: self.context.account_name(),
             });
             self.job = Some(job);
         } else {
             self.next_job
-                .get_or_insert_with(|| SyncJob::new(inbox_only))
-                .merge(inbox_only, reply);
+                .get_or_insert_with(SyncJob::new)
+                .merge(wanted, reply);
         }
     }
 
@@ -380,56 +447,83 @@ impl<C: Connector> AccountActor<C> {
                     return Ok(false);
                 };
                 let session = ensure_session(&mut self.session, context).await?;
-                let current =
-                    sync::begin_mailbox(session, &context.store, &context.account.id, &mailbox)
-                        .await?;
+                let policy = job.options.policy(&mailbox.name);
+                let current = sync::begin_mailbox(
+                    session,
+                    &context.store,
+                    &context.account.id,
+                    &mailbox,
+                    &policy,
+                )
+                .await?;
                 job.stage = Stage::Download {
                     current: Box::new(current),
                     rest,
                 };
                 Ok(true)
             }
-            Stage::Download { mut current, rest } => {
-                if current.is_downloaded() {
-                    let name = current.name().to_owned();
-                    let synced = sync::finish_mailbox(&context.store, *current).await?;
-                    job.storage_shrunk |= synced.counts.removed > 0 || synced.counts.reset;
-                    let queued = context.conclude(&name, synced).await?;
-                    if queued && let Some(commands) = self.commands.upgrade() {
-                        // Between the next steps: the rules' moves reach the server now.
-                        let _ = commands.try_send(Command::Replay);
-                    }
-                    job.stage = Stage::Next(rest);
-                } else {
-                    let session = ensure_session(&mut self.session, context).await?;
-                    sync::download_batch(session, &context.store, &mut current).await?;
-                    job.stage = Stage::Download { current, rest };
-                }
+            Stage::Download { current, rest } => {
+                self.download_step(job, current, rest).await?;
                 Ok(true)
             }
         }
     }
 
+    /// Downloads the next batch of the mailbox `current`, or concludes it once all are in.
+    async fn download_step(
+        &mut self,
+        job: &mut SyncJob,
+        mut current: Box<sync::MailboxSync>,
+        rest: VecDeque<MailboxInfo>,
+    ) -> Result<(), Error> {
+        let context = &self.context;
+        if current.is_downloaded() {
+            let name = current.name().to_owned();
+            let synced = sync::finish_mailbox(&context.store, *current).await?;
+            job.storage_shrunk |= synced.counts.removed > 0 || synced.counts.reset;
+            let queued = context.conclude(&name, synced).await?;
+            if queued && let Some(commands) = self.commands.upgrade() {
+                // Between the next steps: the rules' moves reach the server now.
+                let _ = commands.try_send(Command::Replay);
+            }
+            job.stage = Stage::Next(rest);
+        } else {
+            let session = ensure_session(&mut self.session, context).await?;
+            let renamed = sync::download_batch(session, &context.store, &mut current).await?;
+            // The stand-ins of the bodies downloaded are left over.
+            job.storage_shrunk |= !renamed.is_empty();
+            context.rules.carry_over(&renamed);
+            job.stage = Stage::Download { current, rest };
+        }
+        Ok(())
+    }
+
     /// Replays the queued local changes and appends Sent copies, then lists the mailboxes to
     /// sync (INBOX first, so new mail shows up early). A full sync also forgets mailboxes
-    /// deleted on the server.
+    /// deleted on the server and stores those the download options leave out (unsynced, but
+    /// listed), and takes the download options as they are now.
     async fn start_imap_sync(&mut self, job: &mut SyncJob) -> Result<VecDeque<MailboxInfo>, Error> {
         let context = &self.context;
+        job.options = context.downloads.of(&context.account.id);
         let session = live_session(&mut self.session, context).await?;
         replay::replay_queue(session, context).await?;
         outbox::append_sent_copies(session, context).await?;
         let listed = sync::selectable_mailboxes(session).await?;
         let listed =
             crate::folders::without_shadowed(&context.store, &context.account.id, listed).await?;
-        if !job.inbox_only {
+        if job.all {
             let removed =
                 sync::remove_deleted_mailboxes(&context.store, &context.account.id, &listed)
                     .await?;
             job.storage_shrunk = removed > 0;
         }
+        let (wanted, skipped): (Vec<_>, Vec<_>) =
+            listed.into_iter().partition(|mailbox| job.wants(mailbox));
+        if job.all {
+            sync::note_mailboxes(&context.store, &context.account.id, &skipped).await?;
+        }
         let is_inbox = |mailbox: &MailboxInfo| mailbox.name.eq_ignore_ascii_case("INBOX");
-        let (inbox, others): (Vec<_>, Vec<_>) = listed.into_iter().partition(is_inbox);
-        let others = if job.inbox_only { Vec::new() } else { others };
+        let (inbox, others): (Vec<_>, Vec<_>) = wanted.into_iter().partition(is_inbox);
         Ok(inbox.into_iter().chain(others).collect())
     }
 
@@ -483,7 +577,7 @@ impl<C: Connector> AccountActor<C> {
             };
             self.forget_broken_session(&result);
             if matches!(result, Ok(true)) {
-                self.request_sync(false, None);
+                self.request_sync(Wanted::All, None);
             }
         }
         self.schedule_wakeup().await;
@@ -518,6 +612,46 @@ impl<C: Connector> AccountActor<C> {
         }
         let result = match live_session(&mut self.session, context).await {
             Ok(session) => sync::refetch_message(session, &context.store, message, location).await,
+            Err(error) => Err(error),
+        };
+        self.forget_broken_session(&result);
+        result
+    }
+
+    async fn fetch_body(
+        &mut self,
+        message: MessageId,
+        location: MessageLocation,
+    ) -> Result<Vec<u8>, Error> {
+        let context = &self.context;
+        let result = match live_session(&mut self.session, context).await {
+            Ok(session) => {
+                crate::bodies::fetch_body(
+                    session,
+                    &context.store,
+                    &context.rules,
+                    message,
+                    location,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        self.forget_broken_session(&result);
+        result
+    }
+
+    async fn server_search(
+        &mut self,
+        mailboxes: &[(MailboxId, String)],
+        keys: &[SearchKey],
+    ) -> Result<Vec<MessageId>, Error> {
+        let context = &self.context;
+        let result = match live_session(&mut self.session, context).await {
+            Ok(session) => {
+                crate::server_search::search_mailboxes(session, &context.store, mailboxes, keys)
+                    .await
+            }
             Err(error) => Err(error),
         };
         self.forget_broken_session(&result);

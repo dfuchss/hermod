@@ -28,7 +28,7 @@ use hermod_dav::{CalDavBackend, CardDavBackend, Transport};
 use hermod_imap::{
     ChangeDetection, FlagAction, FlagFetch, Flags, IdleOutcome, ImapError, ImapSession,
     KnownMailboxState, MailboxInfo, MailboxStatus, MessageFlags, MessageSize, ModSeq, RawMessage,
-    ServerCapabilities, SpecialUse, StoreOutcome, Uid, UidSet, UidValidity,
+    SearchKey, ServerCapabilities, SpecialUse, StoreOutcome, Uid, UidSet, UidValidity,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -72,6 +72,8 @@ struct ServerState {
     /// The UIDs of each `UID FETCH` of headers, in order.
     header_fetches: Vec<Vec<Uid>>,
     full_flag_listings: usize,
+    /// The keys of each `UID SEARCH` (other than for a Message-ID), in order.
+    searches: Vec<Vec<SearchKey>>,
     store_commands: usize,
     /// UID MOVE and UID COPY commands.
     transfer_commands: usize,
@@ -221,6 +223,7 @@ impl FakeServer {
                 reported_sizes: HashMap::new(),
                 header_fetches: Vec::new(),
                 full_flag_listings: 0,
+                searches: Vec::new(),
                 store_commands: 0,
                 transfer_commands: 0,
                 expunge_commands: 0,
@@ -532,6 +535,11 @@ impl FakeServer {
 
     pub fn set_fetch_delay(&self, delay: Duration) {
         self.state().fetch_delay = delay;
+    }
+
+    /// The keys of every search on the server so far.
+    pub fn searches(&self) -> Vec<Vec<SearchKey>> {
+        self.state().searches.clone()
     }
 
     /// How many flag fetches asked for every message (no `CHANGEDSINCE`).
@@ -887,6 +895,7 @@ impl ImapSession for FakeSession {
                 .filter(|(uid, _)| uids.contains(**uid))
                 .map(|(uid, message)| MessageSize {
                     uid: *uid,
+                    internal_date: Some(message.received),
                     size: reported_sizes
                         .get(uid)
                         .copied()
@@ -1225,6 +1234,19 @@ impl ImapSession for FakeSession {
         })
     }
 
+    async fn search(&mut self, keys: &[SearchKey]) -> Result<Vec<Uid>, ImapError> {
+        self.check_online()?;
+        self.server.state().searches.push(keys.to_vec());
+        self.selected(|mailbox| {
+            mailbox
+                .messages
+                .iter()
+                .filter(|(_, message)| keys.iter().all(|key| matches_key(message, key)))
+                .map(|(uid, _)| *uid)
+                .collect()
+        })
+    }
+
     async fn noop(&mut self) -> Result<(), ImapError> {
         let silent = self.server.state().silent_epoch == Some(self.epoch);
         if silent {
@@ -1235,6 +1257,27 @@ impl ImapSession for FakeSession {
 
     async fn logout(self) -> Result<(), ImapError> {
         Ok(())
+    }
+}
+
+/// Whether `message` meets `key`, as a server searches: text case-insensitively, days in UTC.
+fn matches_key(message: &FakeMessage, key: &SearchKey) -> bool {
+    let contains = |haystack: Option<String>, needle: &str| {
+        haystack.is_some_and(|text| text.to_lowercase().contains(&needle.to_lowercase()))
+    };
+    let day = |seconds: i64| seconds.div_euclid(86_400);
+    match key {
+        SearchKey::Text(text) => contains(Some(String::from_utf8_lossy(&message.raw).into()), text),
+        SearchKey::From(text) => contains(header_value(&message.raw, "from"), text),
+        SearchKey::To(text) => {
+            contains(header_value(&message.raw, "to"), text)
+                || contains(header_value(&message.raw, "cc"), text)
+        }
+        SearchKey::Subject(text) => contains(header_value(&message.raw, "subject"), text),
+        SearchKey::Unseen => !message.flags.contains("\\Seen"),
+        SearchKey::Flagged => message.flags.contains("\\Flagged"),
+        SearchKey::Since(seconds) => day(message.received) >= day(*seconds),
+        SearchKey::Before(seconds) => day(message.received) < day(*seconds),
     }
 }
 
