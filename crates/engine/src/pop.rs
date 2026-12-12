@@ -9,6 +9,10 @@
 //!
 //! Changes to local mail (flags, moves, deletes) are done in the store at once; nothing is
 //! queued for the server.
+//!
+//! New mail is every download newer than the newest message the last completed poll handled
+//! (kept in the Inbox's sync state), so mail a broken-off poll stored is still new to the
+//! next one (see [`crate::sync::Synced`]).
 
 use crate::actor::ActorContext;
 use crate::config::PopServer;
@@ -17,9 +21,9 @@ use crate::error::Error;
 use crate::news;
 use crate::operations::{MailboxRole, mailbox_named};
 use crate::sync::{Synced, unix_now};
-use hermod_core::{AccountId, Flags, MailboxId, MessageId, Uid};
+use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid};
 use hermod_pop::PopError;
-use hermod_protocol::{EngineEvent, NewMailItem, SyncCounts};
+use hermod_protocol::{EngineEvent, SyncCounts};
 use hermod_store::{Envelope, NewMessage, OutboxState, PopOrigin, PopRecord, Store, SyncState};
 use std::collections::{HashMap, HashSet};
 
@@ -79,40 +83,60 @@ pub(crate) async fn poll<C: Connector>(context: &ActorContext<C>) -> Result<Sync
         })
         .await?;
     let inbox = destinations.inbox;
-    // The first poll of an account downloads its whole maildrop: no news.
-    let first_poll = context
-        .store
-        .run(move |store| store.sync_state(inbox))
-        .await?
-        .last_synced_at
-        .is_none();
+    let handled = handled_before(context, inbox).await?;
     let mut session = context.connector.connect_pop(&context.account).await?;
     // On an error the session is dropped without QUIT: nothing is deleted on the server.
-    let (counts, news, deleted) =
+    let (counts, deleted) =
         download_and_clean(&mut session, context, &server, destinations).await?;
     session.quit().await?;
     // Gone from the server: should it hand out one of these UIDLs again, that is new mail.
     forget(context, deleted).await?;
+    let (stored, newest) = context
+        .store
+        .run(move |store| {
+            let stored = match handled {
+                Some(handled) => store.pop_downloads_after(inbox, handled)?,
+                None => Vec::new(),
+            };
+            Ok((stored, store.newest_message_id()?))
+        })
+        .await?;
+    let (fresh, news) = news::sort(stored, None);
     let polled = SyncState {
         last_synced_at: Some(unix_now()),
+        highest_modseq: Some(ModSeq(u64::try_from(newest.0).unwrap_or(0))),
         ..SyncState::default()
     };
-    context
-        .store
-        .run(move |store| store.record_sync_state(inbox, &polled))
-        .await?;
-    let news = if news::announces("INBOX", first_poll, false) {
-        news
-    } else {
-        Vec::new()
-    };
-    // Every download is unread: the mail rules run on what is announced.
-    let fresh = news.iter().map(|item| MessageId(item.id)).collect();
     Ok(Synced {
         counts,
         news,
         fresh,
+        checkpoint: (inbox, polled),
     })
+}
+
+/// The newest message the last completed poll handled: downloads after it are new. None for
+/// the first poll of an account, which downloads its whole maildrop: no news. A poll recorded
+/// before Hermod kept this counts as handling everything stored now.
+async fn handled_before<C: Connector>(
+    context: &ActorContext<C>,
+    inbox: MailboxId,
+) -> Result<Option<MessageId>, Error> {
+    context
+        .store
+        .run(move |store| {
+            let state = store.sync_state(inbox)?;
+            if !news::announces("INBOX", state.last_synced_at.is_none(), false) {
+                return Ok(None);
+            }
+            match state.highest_modseq {
+                Some(ModSeq(handled)) => {
+                    Ok(Some(MessageId(i64::try_from(handled).unwrap_or(i64::MAX))))
+                }
+                None => store.newest_message_id().map(Some),
+            }
+        })
+        .await
 }
 
 /// Downloads the messages the store has not seen, then marks the deletions; returns the
@@ -122,7 +146,7 @@ async fn download_and_clean<C: Connector>(
     context: &ActorContext<C>,
     server: &PopServer,
     destinations: Destinations,
-) -> Result<(SyncCounts, Vec<NewMailItem>, Vec<String>), Error> {
+) -> Result<(SyncCounts, Vec<String>), Error> {
     let listing = session.uidl().await.map_err(uidl_error)?;
     let records = pop_records(context).await?;
     // Records of mail the server no longer has only block a reused UIDL (whose message would
@@ -135,17 +159,14 @@ async fn download_and_clean<C: Connector>(
         .collect();
     forget(context, gone).await?;
     let mut counts = SyncCounts::default();
-    let mut news = Vec::new();
     for (number, uidl) in &listing {
         if records.contains_key(uidl) {
             continue;
         }
         match session.retr(*number).await {
             Ok(raw) => {
-                if let Some(stored) = store_download(context, destinations.inbox, uidl, raw).await?
-                {
+                if store_download(context, destinations.inbox, uidl, raw).await? {
                     counts.new_messages += 1;
-                    news.push(stored);
                 }
             }
             // This message only (e.g. too broken for the server to send); the next poll tries
@@ -158,7 +179,7 @@ async fn download_and_clean<C: Connector>(
         }
     }
     let deleted = mark_deletions(session, context, server, destinations, &listing).await?;
-    Ok((counts, news, deleted))
+    Ok((counts, deleted))
 }
 
 /// Marks (`DELE`) the stored messages the options delete on the server; returns their UIDLs.
@@ -235,14 +256,13 @@ fn deletable(server: &PopServer, record: &PopRecord, trash: MailboxId, now: i64)
     (server.delete_when_deleted_locally && deleted_here) || expired
 }
 
-/// Stores a downloaded message in the Inbox with its UIDL; None if the UIDL was known, else
-/// the message's announcement (a download is always unread).
+/// Stores a downloaded message in the Inbox with its UIDL; false if the UIDL was known.
 async fn store_download<C: Connector>(
     context: &ActorContext<C>,
     inbox: MailboxId,
     uidl: &str,
     raw: Vec<u8>,
-) -> Result<Option<NewMailItem>, Error> {
+) -> Result<bool, Error> {
     let account = context.account.id.clone();
     let uidl = uidl.to_owned();
     context
@@ -259,7 +279,7 @@ async fn store_download<C: Connector>(
             if let Some(sighting) = hermod_mime::autocrypt_sighting(&message.raw) {
                 crate::autocrypt::record_arrival(store, &sighting, downloaded_at)?;
             }
-            Ok(stored.and_then(|id| news::item(id, &message.flags, &message.envelope)))
+            Ok(stored.is_some())
         })
         .await
 }

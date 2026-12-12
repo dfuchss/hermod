@@ -3,7 +3,7 @@
 
 use hermod_core::{Flags, MessageId};
 use hermod_protocol::NewMailItem;
-use hermod_store::Envelope;
+use hermod_store::{Envelope, MessageSummary};
 
 /// Whether a sync of `mailbox` may announce the mail it found. Only INBOX counts: Hermod's own
 /// copies of sent mail and drafts live in other mailboxes, and a mailbox's first sync (a new
@@ -25,6 +25,32 @@ pub(crate) fn arrived_since(received: Option<i64>, previous_sync: Option<i64>) -
         (Some(received), Some(previous)) => received >= previous - ARRIVAL_SLACK_SECONDS,
         _ => true,
     }
+}
+
+/// What is new of the messages stored since the last completed sync (`stored`, oldest
+/// first): those that arrived since `previous_sync` ([`arrived_since`]; None: all), which the
+/// mail rules run on, and the unread ones among them to announce. Their flags are the stored
+/// ones as they are now, so mail read elsewhere (or here) meanwhile is no news.
+pub(crate) fn sort(
+    stored: Vec<MessageSummary>,
+    previous_sync: Option<i64>,
+) -> (Vec<MessageId>, Vec<NewMailItem>) {
+    let arrived: Vec<MessageSummary> = stored
+        .into_iter()
+        .filter(|message| {
+            // 0: the server told no arrival time (and the message no date).
+            let received = Some(message.internal_date).filter(|date| *date != 0);
+            arrived_since(received, previous_sync)
+        })
+        .collect();
+    let news = arrived
+        .iter()
+        .filter_map(|message| item(message.id, &message.flags, &message.envelope))
+        .collect();
+    (
+        arrived.into_iter().map(|message| message.id).collect(),
+        news,
+    )
 }
 
 /// The announcement of a stored message; None if it is read already. Only header fields are
@@ -67,6 +93,38 @@ mod tests {
         assert!(!arrived_since(Some(previous - 86_400), Some(previous)));
         assert!(arrived_since(None, Some(previous)));
         assert!(arrived_since(Some(0), None));
+    }
+
+    fn stored(id: i64, internal_date: i64, flags: &[&str]) -> MessageSummary {
+        MessageSummary {
+            id: MessageId(id),
+            uid: hermod_core::Uid(u32::try_from(id).unwrap()),
+            flags: flags.iter().copied().collect(),
+            internal_date,
+            size: 10,
+            envelope: Envelope {
+                subject: Some(format!("m{id}")),
+                ..Envelope::default()
+            },
+            has_attachments: false,
+        }
+    }
+
+    #[test]
+    fn rules_see_what_arrived_and_unread_mail_of_it_is_news() {
+        let previous = 1_800_000_000;
+        let stored = vec![
+            stored(1, previous - 86_400, &[]),
+            stored(2, previous + 5, &["\\Seen"]),
+            stored(3, previous + 6, &[]),
+            stored(4, 0, &[]),
+        ];
+        let (fresh, news) = sort(stored.clone(), Some(previous));
+        assert_eq!(fresh, [MessageId(2), MessageId(3), MessageId(4)]);
+        let announced: Vec<i64> = news.iter().map(|item| item.id).collect();
+        assert_eq!(announced, [3, 4]);
+        let (fresh, _) = sort(stored, None);
+        assert_eq!(fresh.len(), 4, "without a previous sync all of it arrived");
     }
 
     #[test]

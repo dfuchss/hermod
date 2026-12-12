@@ -113,6 +113,16 @@ impl<C: Connector> ActorContext<C> {
         }
     }
 
+    /// Handles the new mail of a mailbox sync: the rules run on it, the sync is recorded (the
+    /// mail is no longer new), then it is announced; see [`sync::Synced`]. True if the rules
+    /// queued changes.
+    async fn conclude(&self, mailbox: &str, synced: sync::Synced) -> Result<bool, Error> {
+        let (synced, queued) = crate::rules::on_arrival(self, synced).await;
+        synced.record(&self.store).await?;
+        self.announce(mailbox, synced);
+        Ok(queued)
+    }
+
     fn account_name(&self) -> String {
         self.account.id.to_string()
     }
@@ -356,8 +366,7 @@ impl<C: Connector> AccountActor<C> {
                 let _ = outbox::send_outbox(context).await;
                 if context.account.pop3().is_some() {
                     let synced = pop::poll(context).await?;
-                    let (synced, _) = crate::rules::on_arrival(context, synced).await;
-                    context.announce("INBOX", synced);
+                    context.conclude("INBOX", synced).await?;
                     return Ok(false);
                 }
                 job.stage = Stage::Next(self.start_imap_sync(job).await?);
@@ -385,12 +394,11 @@ impl<C: Connector> AccountActor<C> {
                     let name = current.name().to_owned();
                     let synced = sync::finish_mailbox(&context.store, *current).await?;
                     job.storage_shrunk |= synced.counts.removed > 0 || synced.counts.reset;
-                    let (synced, queued) = crate::rules::on_arrival(context, synced).await;
+                    let queued = context.conclude(&name, synced).await?;
                     if queued && let Some(commands) = self.commands.upgrade() {
                         // Between the next steps: the rules' moves reach the server now.
                         let _ = commands.try_send(Command::Replay);
                     }
-                    context.announce(&name, synced);
                     job.stage = Stage::Next(rest);
                 } else {
                     let session = ensure_session(&mut self.session, context).await?;

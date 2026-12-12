@@ -5,8 +5,8 @@
 //! only marks, and only `QUIT` deletes the marked messages; a session dropped without `QUIT`
 //! deletes nothing. Tests can deliver and remove mail between sessions, check a password
 //! through a [`PasswordSource`] (as the real connector does), report the mailbox in use, drop
-//! `UIDL` support, refuse to send one message, and stall a session at a chosen command to
-//! simulate a crash there.
+//! `UIDL` support, refuse to send one message, break the connection at one, and stall a
+//! session at a chosen command to simulate a crash there.
 #![allow(
     clippy::unused_async_trait_impl,
     reason = "the fake answers from memory, but implements the async session trait"
@@ -49,6 +49,8 @@ struct PopState {
     retrieved: usize,
     stall: Option<Stall>,
     refused: Option<String>,
+    /// The connection breaks at `RETR` of this message number, once.
+    broken_at: Option<u32>,
 }
 
 impl FakePopServer {
@@ -119,6 +121,12 @@ impl FakePopServer {
     /// Returns once a session stalled.
     pub async fn wait_until_stalled(&self) {
         self.stalled.notified().await;
+    }
+
+    /// Breaks the connection at `RETR` of this message number in the next session that gets
+    /// there (a network failure midway).
+    pub fn break_at_retr(&self, message: u32) {
+        self.state().broken_at = Some(message);
     }
 
     /// Answers `RETR` of this message with `-ERR`.
@@ -230,6 +238,9 @@ impl PopMaildrop for FakePopSession {
         self.server.stall_if(Stall::Retr(message)).await;
         let uidl = self.uidl_of(message)?;
         let mut state = self.server.state();
+        if state.broken_at.take_if(|at| *at == message).is_some() {
+            return Err(PopError::ConnectionClosed);
+        }
         if state.refused.as_ref() == Some(&uidl) {
             return Err(PopError::Refused {
                 command: "RETR",

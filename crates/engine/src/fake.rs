@@ -6,7 +6,8 @@
 //! modseq, a plain server only lists UIDs and flags. IDLE wakes up on every change. Changes
 //! follow the capabilities too: UID MOVE needs `MOVE`, UID EXPUNGE and the new UIDs of COPY
 //! and APPEND need `UIDPLUS`, `UNCHANGEDSINCE` fails on messages changed after it, STOREs
-//! can be refused. SMTP submissions are recorded; the server can go offline (connecting and sending fail).
+//! can be refused. Downloads can break off (or hang, for a crash) after some messages. SMTP
+//! submissions are recorded; the server can go offline (connecting and sending fail).
 //! A POP3 maildrop ([`FakeServer::pop`], see [`FakePopServer`]) serves POP3 accounts.
 //! DAV accounts get the real `CardDAV` and `CalDAV` backends, allowed to use plain HTTP to this
 //! machine, for a [`FakeDavServer`] the test starts; their password comes from
@@ -50,6 +51,8 @@ pub const PLAIN_UIDPLUS: &[&str] = &["IMAP4rev1", "IDLE", "UIDPLUS"];
 pub struct FakeServer {
     state: Arc<Mutex<ServerState>>,
     changes: Arc<Notify>,
+    /// Woken when a download hangs ([`FakeServer::stall_after_downloads`]).
+    stalled: Arc<Notify>,
     pop: FakePopServer,
     dav_passwords: Arc<Mutex<Option<Arc<dyn PasswordSource>>>>,
 }
@@ -80,6 +83,8 @@ struct ServerState {
     refuse_flag_changes: bool,
     /// The command after which the connection breaks once.
     break_after: Option<BreakAfter>,
+    /// How many more full messages are sent before downloads break off, and how.
+    download_cut: Option<(usize, DownloadCut)>,
     /// What SELECT reports as PERMANENTFLAGS; None sends none (all flags are kept).
     permanent_flags: Option<Flags>,
     sent_mail: Vec<OutgoingMail>,
@@ -113,6 +118,15 @@ enum BreakAfter {
     BeforeCopyOffline,
     /// An APPEND is stored, but its answer is lost: the connection breaks.
     Append,
+}
+
+/// How downloads end after [`ServerState::download_cut`] messages.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DownloadCut {
+    /// The connection breaks.
+    Break,
+    /// The server never answers again on that connection (a crash of the client meanwhile).
+    Stall,
 }
 
 /// Which side of the server answers.
@@ -215,12 +229,14 @@ impl FakeServer {
                 next_mail: NextMail::Answered,
                 refuse_flag_changes: false,
                 break_after: None,
+                download_cut: None,
                 permanent_flags: None,
                 sent_mail: Vec::new(),
                 connection_epoch: 0,
                 silent_epoch: None,
             })),
             changes: Arc::new(Notify::new()),
+            stalled: Arc::new(Notify::new()),
             pop: FakePopServer::default(),
             dav_passwords: Arc::default(),
         };
@@ -344,6 +360,23 @@ impl FakeServer {
     /// nothing is copied and the retry waits for [`Self::set_offline`].
     pub fn drop_next_copy_offline(&self) {
         self.state().break_after = Some(BreakAfter::BeforeCopyOffline);
+    }
+
+    /// Sends `messages` more full messages (a fetch asking for more gets only those), then the
+    /// connection breaks at the next download, once.
+    pub fn break_after_downloads(&self, messages: usize) {
+        self.state().download_cut = Some((messages, DownloadCut::Break));
+    }
+
+    /// Like [`Self::break_after_downloads`], but the next download never gets an answer: the
+    /// client's process may die there ([`Self::wait_until_stalled`]).
+    pub fn stall_after_downloads(&self, messages: usize) {
+        self.state().download_cut = Some((messages, DownloadCut::Stall));
+    }
+
+    /// Returns once a download hangs.
+    pub async fn wait_until_stalled(&self) {
+        self.stalled.notified().await;
     }
 
     /// Lets every STORE fail with `NO`, as for a read-only mailbox.
@@ -633,6 +666,30 @@ impl FakeSession {
         Ok(read(mailbox))
     }
 
+    /// How many full messages a download may still send (None: all it asks for); with none
+    /// left it breaks the connection or hangs, once ([`FakeServer::break_after_downloads`]).
+    async fn download_allowance(&self) -> Result<Option<usize>, ImapError> {
+        let cut = {
+            let mut state = self.server.state();
+            match state.download_cut {
+                Some((0, how)) => {
+                    state.download_cut = None;
+                    if how == DownloadCut::Break {
+                        state.connection_epoch += 1;
+                    }
+                    Some(how)
+                }
+                Some((left, _)) => return Ok(Some(left)),
+                None => return Ok(None),
+            }
+        };
+        if cut == Some(DownloadCut::Stall) {
+            self.server.stalled.notify_one();
+            std::future::pending::<()>().await;
+        }
+        Err(ImapError::ConnectionClosed)
+    }
+
     /// An open connection breaks when the server goes offline or drops it.
     fn check_online(&self) -> Result<(), ImapError> {
         let state = self.server.state();
@@ -814,7 +871,8 @@ impl ImapSession for FakeSession {
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
-        let messages = self.selected(|mailbox| {
+        let allowed = self.download_allowance().await?;
+        let mut messages = self.selected(|mailbox| {
             mailbox
                 .messages
                 .iter()
@@ -826,6 +884,9 @@ impl ImapSession for FakeSession {
                 })
                 .collect::<Vec<_>>()
         })?;
+        if let Some(allowed) = allowed {
+            messages.truncate(allowed);
+        }
         let mut kept = 0_usize;
         let messages: Vec<RawMessage> = messages
             .into_iter()
@@ -838,6 +899,9 @@ impl ImapSession for FakeSession {
             .collect();
         let mut state = self.server.state();
         state.downloaded_messages += messages.len();
+        if let Some((left, _)) = &mut state.download_cut {
+            *left = left.saturating_sub(messages.len());
+        }
         state
             .raw_fetches
             .push(messages.iter().map(|message| message.uid).collect());

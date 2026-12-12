@@ -88,6 +88,15 @@ pub(crate) async fn collect_unreferenced_blobs(store: &StoreHandle) -> Result<()
 }
 
 /// What a mailbox sync changed, and which of the new mail is news.
+///
+/// What is new is decided by the store, not by what one sync downloaded: every message stored
+/// from the UIDNEXT of the last completed sync on (a POP3 Inbox: every download after the
+/// newest message the last completed poll handled). So mail stored by a sync that broke off
+/// (a dropped connection, a crash) is still new to the next one. The actor runs the rules on
+/// `fresh`, then [`Synced::record`]s the server state (the mail is handled), then announces
+/// `news`: a crash before the record runs the rules again (they remember what they did, see
+/// `rules::applied`) and announces then, one after it loses the announcement but never
+/// repeats it.
 pub(crate) struct Synced {
     pub counts: SyncCounts,
     /// New unread mail worth a notification (see [`news::announces`]).
@@ -95,18 +104,33 @@ pub(crate) struct Synced {
     /// The new mail (read or not) the mail rules run on: what arrived in an INBOX since the
     /// previous sync, by the same rules as `news`.
     pub fresh: Vec<MessageId>,
+    /// The mailbox and the state to record once the new mail is handled.
+    pub checkpoint: (MailboxId, SyncState),
+}
+
+impl Synced {
+    /// Records the state the mailbox is now in step with: its new mail is handled.
+    pub(crate) async fn record(&self, store: &StoreHandle) -> Result<(), Error> {
+        let (mailbox, state) = self.checkpoint;
+        store
+            .run(move |store| store.record_sync_state(mailbox, &state))
+            .await
+    }
 }
 
 /// A mailbox sync in progress: changes and removals are applied, the new messages are
-/// downloaded one batch per [`download_batch`], newest first, and [`finish_mailbox`] records
-/// the server state once all are stored (so a sync cut short starts over where it stopped).
+/// downloaded one batch per [`download_batch`], newest first, and [`finish_mailbox`] tells
+/// what is new once all are stored; the server state is recorded after that (so a sync cut
+/// short starts over where it stopped, see [`Synced`]).
 pub(crate) struct MailboxSync {
     name: String,
     target: Target,
     uid_validity: UidValidity,
     synced_state: SyncState,
-    reset: bool,
-    first_sync: bool,
+    /// The UIDNEXT of the last completed sync: messages stored from it on are new. None when
+    /// nothing is news (not an INBOX, its first sync, a download from scratch after
+    /// UIDVALIDITY changed, also one that broke off).
+    news_from: Option<Uid>,
     previous_sync: Option<i64>,
     counts: SyncCounts,
     /// The flags of the new messages by UID.
@@ -116,8 +140,6 @@ pub(crate) struct MailboxSync {
     /// The new messages too large to download, with their reported sizes: only their header
     /// is fetched ([`crate::too_large`]).
     too_large: HashMap<Uid, u64>,
-    news: Vec<NewMailItem>,
-    fresh: Vec<MessageId>,
     /// The session had other work since the mailbox was opened: open it again first.
     reopen: bool,
 }
@@ -173,6 +195,7 @@ pub(crate) async fn begin_mailbox(
     };
     apply_changes(store, target, &changes).await?;
     let (batches, too_large) = plan_downloads(session, &changes.new).await?;
+    let announces = news::announces(&mailbox.name, state.uid_validity.is_none(), reset);
     Ok(MailboxSync {
         name: mailbox.name.clone(),
         target,
@@ -180,20 +203,32 @@ pub(crate) async fn begin_mailbox(
         synced_state: SyncState {
             uid_validity: Some(uid_validity),
             highest_modseq: status.highest_modseq,
-            uid_next: status.uid_next,
+            uid_next: uid_next(&status, &local, &changes),
             last_synced_at: None,
         },
-        reset,
-        first_sync: state.uid_validity.is_none(),
+        news_from: state.uid_next.filter(|_| announces),
         previous_sync: state.last_synced_at,
         counts: changes.counts(reset),
         new: changes.new,
         batches,
         too_large,
-        news: Vec::new(),
-        fresh: Vec::new(),
         reopen: false,
     })
+}
+
+/// The UIDNEXT to record: the server's, but above every message it listed (one may arrive
+/// while the sync runs, and is downloaded with it), also for a server that reports none.
+fn uid_next(
+    status: &MailboxStatus,
+    local: &HashMap<Uid, Flags>,
+    changes: &MailboxChanges,
+) -> Option<Uid> {
+    let listed = local
+        .keys()
+        .chain(changes.new.keys())
+        .max()
+        .map(|uid| Uid(uid.0.saturating_add(1)));
+    status.uid_next.max(listed)
 }
 
 /// The batches to download `new` in, newest (highest UID) first, each within
@@ -305,10 +340,7 @@ pub(crate) async fn download_batch(
     })
     .await
     .map_err(|error| Error::StoreTask(error.to_string()))?;
-    let (fresh, news) = store_prepared(store, sync.target, prepared, sync.previous_sync).await?;
-    sync.fresh.extend(fresh);
-    sync.news.extend(news);
-    Ok(())
+    store_prepared(store, sync.target, prepared).await
 }
 
 /// Puts the messages of `batch` that the fetch dropped (over [`FETCH_BYTES`]) back in front,
@@ -324,28 +356,31 @@ fn requeue_dropped(sync: &mut MailboxSync, batch: &[Uid], fetched: &[RawMessage]
     }
 }
 
-/// Records the server state the mailbox is now in step with; what the sync changed.
+/// What the sync changed and which mail is new, with the server state to record once that
+/// is handled (see [`Synced`]).
 pub(crate) async fn finish_mailbox(
     store: &StoreHandle,
     sync: MailboxSync,
 ) -> Result<Synced, Error> {
     let mailbox_id = sync.target.id;
+    let stored = match sync.news_from {
+        Some(from) => {
+            store
+                .run(move |store| store.messages_from_uid(mailbox_id, from))
+                .await?
+        }
+        None => Vec::new(),
+    };
+    let (fresh, news) = news::sort(stored, sync.previous_sync);
     let synced_state = SyncState {
         last_synced_at: Some(unix_now()),
         ..sync.synced_state
     };
-    store
-        .run(move |store| store.record_sync_state(mailbox_id, &synced_state))
-        .await?;
-    let (mut news, mut fresh) = (sync.news, sync.fresh);
-    if !news::announces(&sync.name, sync.first_sync, sync.reset) {
-        news.clear();
-        fresh.clear();
-    }
     Ok(Synced {
         counts: sync.counts,
         news,
         fresh,
+        checkpoint: (mailbox_id, synced_state),
     })
 }
 
@@ -502,14 +537,12 @@ async fn apply_changes(
         .await
 }
 
-/// Stores a downloaded batch; returns the messages that arrived since the previous sync (see
-/// [`news::arrived_since`]), and the unread ones among them to announce.
+/// Stores a downloaded batch.
 async fn store_prepared(
     store: &StoreHandle,
     target: Target,
     prepared: Vec<PreparedMessage>,
-    previous_sync: Option<i64>,
-) -> Result<(Vec<MessageId>, Vec<NewMailItem>), Error> {
+) -> Result<(), Error> {
     let Target {
         id: mailbox_id,
         autocrypt,
@@ -520,24 +553,13 @@ async fn store_prepared(
                 .iter()
                 .map(PreparedMessage::as_new_message)
                 .collect();
-            let ids = store.insert_messages(mailbox_id, &messages)?;
+            store.insert_messages(mailbox_id, &messages)?;
             if autocrypt {
                 for message in &prepared {
                     message.record_sighting(store)?;
                 }
             }
-            let arrived: Vec<(MessageId, &PreparedMessage)> = ids
-                .into_iter()
-                .zip(&prepared)
-                .filter(|(_, message)| {
-                    news::arrived_since(message.raw.internal_date, previous_sync)
-                })
-                .collect();
-            let news = arrived
-                .iter()
-                .filter_map(|(id, message)| news::item(*id, &message.flags, &message.envelope))
-                .collect::<Vec<_>>();
-            Ok((arrived.into_iter().map(|(id, _)| id).collect(), news))
+            Ok(())
         })
         .await
 }
