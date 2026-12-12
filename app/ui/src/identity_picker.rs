@@ -281,7 +281,9 @@ fn IdentityList(picker: Picker, several: bool) -> impl IntoView {
                         class="picker-option"
                         class:highlighted=highlighted
                         aria-selected=move || chosen().to_string()
-                        on:mouseenter=move |_| picker.highlighted.set(index)
+                        // A pointer that moves, not mouseenter: the list opening under a
+                        // resting pointer keeps the entry the keys chose.
+                        on:mousemove=move |_| if picker.highlighted.get_untracked() != index { picker.highlighted.set(index) }
                         // Mousedown, not click: the button keeps its focus.
                         on:mousedown=move |event| {
                             event.prevent_default();

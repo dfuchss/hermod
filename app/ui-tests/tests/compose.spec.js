@@ -197,6 +197,31 @@ test('recipient chips and the From list work from the keyboard', async ({ app })
   expect(app.bridge.callsOf('send_compose')).toHaveLength(0);
 });
 
+test('the From list follows a moving pointer, not one it opens under', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await page.keyboard.press('c');
+  const compose = await app.compose();
+  const fields = composeFields(compose);
+  const list = compose.getByRole('listbox', { name: 'From' });
+  const second = list.getByRole('option').nth(1);
+
+  await fields.from.focus();
+  await compose.keyboard.press('ArrowDown');
+  await expect(list).toBeVisible();
+  await second.hover();
+  await expect(fields.from).toHaveAttribute('aria-activedescendant', 'compose-from-1');
+
+  // The pointer rests where the second entry shows; opened by key, the list keeps the key's.
+  await compose.keyboard.press('Escape');
+  await expect(list).toBeHidden();
+  await compose.keyboard.press('ArrowDown');
+  await expect(list).toBeVisible();
+  await compose.waitForTimeout(300);
+  await expect(fields.from).toHaveAttribute('aria-activedescendant', 'compose-from-0');
+  await compose.keyboard.press('Escape');
+});
+
 test('drafts save on their own; discarding asks first', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
