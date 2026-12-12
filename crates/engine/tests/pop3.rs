@@ -1171,6 +1171,31 @@ async fn a_download_by_hand_far_beyond_its_listed_size_is_stopped() {
     assert_eq!(std::fs::read_dir(downloads).unwrap().count(), 0);
 }
 
+/// A `LIST` size beyond any message is listed by its header like any too large message,
+/// without failing the poll, and refused for a download by hand before anything is fetched.
+#[tokio::test]
+async fn a_listed_size_beyond_any_message_is_too_large_to_download() {
+    let setup = limited(|_| {}, 10_000);
+    let uidl = setup.pop.deliver(&large_mail("huge", 30_000));
+    setup.pop.declare_size(&uidl, u64::MAX);
+    deliver(&setup.pop, &["small"]);
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, ["huge", "small"]);
+    let huge = message(&setup.engine, "INBOX", "huge").await;
+
+    let retrieved = setup.pop.retrieved();
+    let result = setup
+        .engine
+        .download_message(huge, TransferControl::new(|_| {}))
+        .await;
+    assert!(
+        matches!(result, Err(Error::TooLargeToDownload(_))),
+        "{result:?}"
+    );
+    assert_eq!(setup.pop.retrieved(), retrieved);
+    assert!(setup.pop.uidls().contains(&uidl));
+}
+
 /// Left on the server by the options, a message downloaded by hand stays there.
 #[tokio::test]
 async fn a_message_downloaded_by_hand_stays_on_the_server_if_the_options_say_so() {

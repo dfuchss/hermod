@@ -298,8 +298,12 @@ async fn list_by_header<C: Connector>(
     listed: Listed<'_>,
     counts: &mut SyncCounts,
 ) -> Result<bool, Error> {
-    // Without LIST, it ran over the session's limit.
-    let size = listed.size.unwrap_or(MAX_MESSAGE as u64);
+    // Without LIST, it ran over the session's limit. A size beyond any message (the store
+    // keeps it as a signed 64-bit number) would fail the poll at every try.
+    let size = listed
+        .size
+        .unwrap_or(MAX_MESSAGE as u64)
+        .min(i64::MAX.unsigned_abs());
     let (header, in_step) = match session.top_header(listed.number).await {
         Ok(header) => (header, true),
         Err(PopError::Refused { .. }) => (crate::too_large::unknown_header(size), true),
@@ -355,6 +359,11 @@ pub(crate) async fn download_by_hand<C: Connector>(
     };
     // The record of mail gone from the server is forgotten.
     let record = record.ok_or(Error::GoneFromServer)?;
+    if state.server_size > crate::manual::MAX_BY_HAND {
+        return Err(Error::TooLargeToDownload(crate::too_large::megabytes(
+            state.server_size,
+        )));
+    }
     let mut session = context.connector.connect_pop(&context.account).await?;
     let number = session
         .uidl()
