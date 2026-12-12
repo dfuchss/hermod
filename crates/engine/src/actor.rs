@@ -118,7 +118,7 @@ impl<C: Connector> ActorContext<C> {
     /// queued changes.
     async fn conclude(&self, mailbox: &str, synced: sync::Synced) -> Result<bool, Error> {
         let (synced, queued) = crate::rules::on_arrival(self, synced).await;
-        synced.record(&self.store).await?;
+        synced.record(&self.store, &self.account.id).await?;
         self.announce(mailbox, synced);
         Ok(queued)
     }

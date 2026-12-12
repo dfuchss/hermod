@@ -86,11 +86,10 @@ pub(crate) async fn poll<C: Connector>(context: &ActorContext<C>) -> Result<Sync
     let handled = handled_before(context, inbox).await?;
     let mut session = context.connector.connect_pop(&context.account).await?;
     // On an error the session is dropped without QUIT: nothing is deleted on the server.
-    let (counts, deleted) =
-        download_and_clean(&mut session, context, &server, destinations).await?;
+    let (counts, gone) = download_and_clean(&mut session, context, &server, destinations).await?;
     session.quit().await?;
-    // Gone from the server: should it hand out one of these UIDLs again, that is new mail.
-    forget(context, deleted).await?;
+    // The records of mail gone from the server (deleted by this poll too) are forgotten after
+    // the poll is recorded: until then they tell the new mail among the stored.
     let (stored, newest) = context
         .store
         .run(move |store| {
@@ -112,6 +111,8 @@ pub(crate) async fn poll<C: Connector>(context: &ActorContext<C>) -> Result<Sync
         news,
         fresh,
         checkpoint: (inbox, polled),
+        // Gone from the server: should it hand out one of these UIDLs again, that is new mail.
+        forget: gone,
     })
 }
 
@@ -140,7 +141,7 @@ async fn handled_before<C: Connector>(
 }
 
 /// Downloads the messages the store has not seen, then marks the deletions; returns the
-/// UIDLs marked.
+/// UIDLs of mail gone from the server: no longer listed, or marked now.
 async fn download_and_clean<C: Connector>(
     session: &mut C::Pop,
     context: &ActorContext<C>,
@@ -150,14 +151,14 @@ async fn download_and_clean<C: Connector>(
     let listing = session.uidl().await.map_err(uidl_error)?;
     let records = pop_records(context).await?;
     // Records of mail the server no longer has only block a reused UIDL (whose message would
-    // then be skipped, and maybe deleted unseen).
+    // then be skipped, and maybe deleted unseen); not listed now, it cannot be reused in this
+    // poll, so they are forgotten with its record (see [`Synced::forget`]).
     let listed: HashSet<&str> = listing.iter().map(|(_, uidl)| uidl.as_str()).collect();
-    let gone = records
+    let mut gone: Vec<String> = records
         .keys()
         .filter(|uidl| !listed.contains(uidl.as_str()))
         .cloned()
         .collect();
-    forget(context, gone).await?;
     let mut counts = SyncCounts::default();
     for (number, uidl) in &listing {
         if records.contains_key(uidl) {
@@ -178,8 +179,8 @@ async fn download_and_clean<C: Connector>(
             Err(error) => return Err(error.into()),
         }
     }
-    let deleted = mark_deletions(session, context, server, destinations, &listing).await?;
-    Ok((counts, deleted))
+    gone.extend(mark_deletions(session, context, server, destinations, &listing).await?);
+    Ok((counts, gone))
 }
 
 /// Marks (`DELE`) the stored messages the options delete on the server; returns their UIDLs.
@@ -203,19 +204,6 @@ async fn mark_deletions<C: Connector>(
         }
     }
     Ok(deleted)
-}
-
-/// Forgets the download records of `uidls`.
-async fn forget<C: Connector>(context: &ActorContext<C>, uidls: Vec<String>) -> Result<(), Error> {
-    if uidls.is_empty() {
-        return Ok(());
-    }
-    let account = context.account.id.clone();
-    context
-        .store
-        .run(move |store| store.forget_pop_records(&account, &uidls))
-        .await?;
-    Ok(())
 }
 
 /// A server without `UIDL` cannot be told which mail Hermod already has.

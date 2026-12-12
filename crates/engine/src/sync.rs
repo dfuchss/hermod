@@ -106,14 +106,31 @@ pub(crate) struct Synced {
     pub fresh: Vec<MessageId>,
     /// The mailbox and the state to record once the new mail is handled.
     pub checkpoint: (MailboxId, SyncState),
+    /// POP3: the download records (UIDLs) of mail gone from the server, forgotten only after
+    /// the record. New mail is found by its record, and a poll that deletes what it downloads
+    /// (or mail deleted elsewhere after a poll broke off) must not lose it before it is handled.
+    pub forget: Vec<String>,
 }
 
 impl Synced {
-    /// Records the state the mailbox is now in step with: its new mail is handled.
-    pub(crate) async fn record(&self, store: &StoreHandle) -> Result<(), Error> {
+    /// Records the state the mailbox of `account` is now in step with: its new mail is
+    /// handled. Then forgets the download records in [`Synced::forget`].
+    pub(crate) async fn record(
+        &self,
+        store: &StoreHandle,
+        account: &AccountId,
+    ) -> Result<(), Error> {
         let (mailbox, state) = self.checkpoint;
+        let forget = self.forget.clone();
+        let account = account.clone();
         store
-            .run(move |store| store.record_sync_state(mailbox, &state))
+            .run(move |store| {
+                store.record_sync_state(mailbox, &state)?;
+                if !forget.is_empty() {
+                    store.forget_pop_records(&account, &forget)?;
+                }
+                Ok(())
+            })
             .await
     }
 }
@@ -381,6 +398,7 @@ pub(crate) async fn finish_mailbox(
         news,
         fresh,
         checkpoint: (mailbox_id, synced_state),
+        forget: Vec::new(),
     })
 }
 

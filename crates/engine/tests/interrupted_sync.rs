@@ -433,3 +433,18 @@ async fn a_first_poll_that_broke_off_announces_nothing() {
     pop.deliver(&mail(ALICE, "new"));
     assert_eq!(setup.sync().await, ["new"]);
 }
+
+#[tokio::test]
+async fn mail_a_poll_deletes_on_the_server_is_still_sorted_and_announced() {
+    let mut incoming = pop3();
+    if let Incoming::Pop3(server) = &mut incoming {
+        server.leave_on_server = false;
+    }
+    let mut setup = Setup::with_rules(incoming).await;
+    let pop = setup.server.pop();
+    pop.deliver(&mail(LIST, "digest"));
+    pop.deliver(&mail(ALICE, "one"));
+    assert_eq!(setup.sync().await, ["one"]);
+    assert_eq!(subjects(&setup.listed("Lists").await), ["digest"]);
+    assert!(setup.sync().await.is_empty(), "announced once");
+}
