@@ -98,14 +98,27 @@ async function openSettings(page, section) {
 test('settings', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
-  for (const [section, name] of [['General', 'settings'], ['Security', 'settings-security'], ['Signatures', 'settings-signatures'], ['Rules', 'settings-rules']]) {
+  for (const [section, name] of [['General', 'settings'], ['Security', 'settings-security'], ['Signatures', 'settings-signatures']]) {
     await openSettings(page, section);
     await capture(page, name);
   }
-  const settings = await openSettings(page, 'Rules');
-  await settings.getByRole('button', { name: 'Add rule' }).first().click();
-  await expect(dialog(page)).toBeVisible();
+});
+
+test('rules', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await openMessage(page, /Lunch on Friday/);
+  await page.getByRole('button', { name: 'Create rule from this message…' }).click();
+  const form = dialog(page);
+  await expect(form.getByRole('heading', { name: 'New rule' })).toBeVisible();
+  await form.getByRole('button', { name: 'Remove condition' }).nth(1).click();
+  await form.getByLabel('Folder').selectOption({ label: 'Receipts' });
   await capture(page, 'rule-editor');
+  await form.getByRole('button', { name: 'Save rule' }).click();
+  await expect(form).toBeHidden();
+  const settings = await openSettings(page, 'Rules');
+  await expect(settings.getByRole('list', { name: 'Rules' }).getByRole('listitem')).toHaveCount(1);
+  await capture(page, 'settings-rules');
 });
 
 test('storage', async ({ app }) => {

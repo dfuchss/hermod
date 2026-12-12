@@ -69,6 +69,8 @@ Search in the current folder, the account or everywhere, sorted by date (paged) 
 
 `C` writes a new message, `R` replies, `⇧R` replies to all and `F` forwards. The compose window is independent of the main window: you can keep reading, and keep several drafts open.
 
+![The compose window with two recipients as chips](screenshots/compose-recipients-light.png)
+
 - The text is **Markdown**: it is sent as written in the plain-text part. *Also send as HTML* adds an HTML version rendered from it. Raw HTML in the Markdown is escaped.
 - Recipients complete from your address books and from the addresses in stored mail.
 - **From** picks the identity from a compact list (type its first letter to jump to it); with several identities a reply comes from the address the mail was sent to.
@@ -90,6 +92,8 @@ In the compose window, changing **From** switches to that identity's signature, 
 
 An identity's old inline `signature` is moved into a named signature the first time this version starts.
 
+![Settings → Signatures](screenshots/settings-signatures-light.png)
+
 ## Printing
 
 `⌘P` (Ctrl+P on Linux and Windows), or the print button in the reader toolbar, prints the open message: subject, sender, recipients, date and the body as shown. Remote images print only if you already loaded them. It opens the system's print dialog.
@@ -109,6 +113,10 @@ Rules run on new mail in an INBOX, after it is stored and before it is announced
 
 If the folder of a rule is deleted, the rule is turned off and says why. Rules on other folders than the INBOX do not run by themselves; conditions on the body are not available.
 
+![The rule editor](screenshots/rule-editor-light.png)
+
+![Settings → Rules with one rule](screenshots/settings-rules-light.png)
+
 ## Import and export
 
 - **Import mail…** in a folder's menu reads `.eml` files or an mbox file (with the flags and dates in them) into that folder. On an IMAP account the mail is uploaded in the background and appears after the next sync; in a POP3 account it is stored here. Messages already in the folder (by Message-ID) are reported, not imported twice, and so are those over 64 MiB. A report lists what was skipped. Imported mail is never announced and rules do not run on it; it has no verified sender, so the domain check shows nothing for it.
@@ -116,9 +124,13 @@ If the folder of a rule is deleted, the rule is turned off and says why. Rules o
 - **Save as .eml** in the reader's toolbar saves the open message as it is stored.
 - **Export settings…** and **Import settings…** in Settings → Accounts move your setup to another computer. The file holds accounts, identities, signatures and preferences, but no passwords, no rules and no security settings (keys, certificates, Autocrypt, DKIM). Importing shows what would change first. A new account asks for its password through the usual dialog and starts with default security settings; an existing one keeps its passwords and security settings. A server or user name that differs from the existing account, an insecure connection or a switch between IMAP and POP3 is refused. A new account whose servers are outside its address's domain is not pre-selected.
 
+![The summary after importing an mbox file into a folder](screenshots/import-export-light.png)
+
 ## Download options and storage
 
 By default Hermod downloads every message of an IMAP account whole. Settings → Storage changes that per account, and per folder:
+
+![Settings → Storage](screenshots/settings-storage-light.png)
 
 - **Sync** turns a folder off. It stays in the list, greyed; opening it fetches it once. The INBOX is always synced and Drafts always whole.
 - **Download:** *Whole messages* or *Headers only*. A message stored by its header only shows in the list and is found by subject and sender; its body is fetched when you open it (the reader says so while offline).

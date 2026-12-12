@@ -39,6 +39,8 @@ All features: [Features](docs/Features.md).
 | ![An encrypted message with its security chips](docs/screenshots/security-light.png) | ![The compose window with Markdown](docs/screenshots/compose-light.png) |
 | **Calendar** | **Adding an account** |
 | ![The calendar's week](docs/screenshots/calendar-light.png) | ![The add-account dialog with discovered settings](docs/screenshots/add-account-light.png) |
+| **Mail rules** | **Storage** |
+| ![The rule editor](docs/screenshots/rule-editor-light.png) | ![Settings → Storage](docs/screenshots/settings-storage-light.png) |
 
 The screenshots show the demo mode with made-up people; each also exists in dark mode.
 

@@ -48,5 +48,13 @@
 | ![Week view of the calendar](screenshots/calendar-light.png) | ![A contact card](screenshots/contacts-light.png) |
 | **Invitation** | **Settings** |
 | ![An invitation in the reader](screenshots/invitation-light.png) | ![General settings](screenshots/settings-light.png) |
+| **Signatures** | **Mail rules** |
+| ![Settings → Signatures](screenshots/settings-signatures-light.png) | ![Settings → Rules](screenshots/settings-rules-light.png) |
+| **Rule editor** | **Storage** |
+| ![The rule editor](screenshots/rule-editor-light.png) | ![Settings → Storage](screenshots/settings-storage-light.png) |
+| **Own key** | **Import** |
+| ![The key step of adding an account](screenshots/key-setup-light.png) | ![The summary of a mail import](screenshots/import-export-light.png) |
+| **Recipients** | **Dark mode** |
+| ![Compose with recipient chips](screenshots/compose-recipients-light.png) | ![The compose window in dark mode](screenshots/compose-recipients-dark.png) |
 
 Every screenshot also exists in dark mode (`-dark.png`), for example [the main window](screenshots/main-dark.png). They show the demo mode with made-up people and accounts (see [Screenshots](Screenshots.md)).

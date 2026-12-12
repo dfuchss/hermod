@@ -73,6 +73,8 @@ After you add an account that can send, Hermod offers to set up your OpenPGP key
 - **One or several fit:** confirm the key, or pick one.
 - **None fits:** *Create a key* makes an Ed25519 key with an encryption subkey, valid for two years; GnuPG's own pinentry asks for the passphrase, Hermod never sees it. *Import a key file* reads a secret key exported from GnuPG or another app; the file must hold only keys and user IDs of your account's addresses, and user IDs for other addresses are left out. *Skip* leaves it for later.
 
+![The key step after adding an account](screenshots/key-setup-light.png)
+
 Using a key sets it as the account's signing key and turns on *Sign new mail by default*; *Encrypt new mail by default* is yours to tick, since it needs every recipient to have a key.
 
 In Settings → Security you can also **back up** the key: export the public key, or, after a warning, the secret key, to a file you choose. A key that expires within 30 days shows a warning there and once at startup; a subkey that expires earlier than its key counts.

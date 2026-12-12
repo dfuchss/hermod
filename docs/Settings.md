@@ -166,9 +166,13 @@ Named plain-text signatures, edited in Settings → Signatures. Deleting one cle
 | `name` | string | Shown in the compose window's list; unique, ignoring case. |
 | `text` | string | Plain text, put under `-- `. It is never read as Markdown. |
 
+![Settings → Signatures](screenshots/settings-signatures-light.png)
+
 ## Rules: `[[rule]]`
 
 [Mail rules](Usage.md#mail-rules), edited in Settings → Rules, in the order they run. They name folders by Hermod's own folder numbers, which is why they are not part of a settings export and are better edited in the app than by hand.
+
+![Settings → Rules](screenshots/settings-rules-light.png)
 
 | Key | Type, default | Meaning |
 |---|---|---|
@@ -186,6 +190,8 @@ Which rule handled which message is remembered in `rules-applied.json` in the da
 ## Download options: `[[download]]`
 
 What an IMAP account downloads, edited in Settings → Storage. An account without an entry downloads everything. POP3 accounts have none.
+
+![Settings → Storage](screenshots/settings-storage-light.png)
 
 | Key | Type, default | Meaning |
 |---|---|---|
