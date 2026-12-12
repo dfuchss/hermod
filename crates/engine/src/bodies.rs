@@ -58,10 +58,7 @@ impl<C: Connector> Engine<C> {
     }
 
     async fn stored_raw(&self, message: MessageId) -> Result<StoredRaw, Error> {
-        let (partial, raw) = self
-            .store
-            .read(move |store| Ok((store.headers_only(message)?, store.raw_message(message))))
-            .await?;
+        let (partial, raw) = self.read_stored(message).await?;
         match (partial, raw) {
             (Some(_), Ok(stand_in)) => Ok(StoredRaw::HeadersOnly(stand_in)),
             (Some(_), Err(hermod_store::Error::MissingBlob(_))) => {
@@ -72,6 +69,33 @@ impl<C: Connector> Engine<C> {
                 Ok(StoredRaw::Whole(self.refetch(message).await?))
             }
             (_, Err(error)) => Err(error.into()),
+        }
+    }
+
+    /// Whether the message is stored by its header only, and its stored bytes, read so that
+    /// the two belong together. A body download or Free space may swap the blob (and collect
+    /// the old one) between the reads: then they are read again, so a blob collected just now
+    /// is not taken for a damaged one, nor a stand-in for the whole message.
+    async fn read_stored(
+        &self,
+        message: MessageId,
+    ) -> Result<(Option<u64>, Result<Vec<u8>, hermod_store::Error>), Error> {
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            let (before, raw, after) = self
+                .store
+                .read(move |store| {
+                    let before = store.headers_only(message)?;
+                    let raw = store.raw_message(message);
+                    Ok((before, raw, store.headers_only(message)?))
+                })
+                .await?;
+            let changed =
+                before != after || matches!(raw, Err(hermod_store::Error::MissingBlob(_)));
+            if !changed || attempts == 3 {
+                return Ok((after, raw));
+            }
         }
     }
 
