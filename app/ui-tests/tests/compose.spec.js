@@ -35,7 +35,7 @@ test('compose: autocomplete, Markdown, attachment, send, undo send', async ({ ap
   await shoot(compose, 'compose-autocomplete');
   await fields.to.press('Enter');
   await expect(fields.to).toHaveValue('');
-  await expect(fields.toChips).toHaveText(['Farah Haddad']);
+  await expect(fields.toChips).toHaveText(['Farah Haddad farah.haddad@larkspur.example.invalid']);
   await expect(fields.toChips.first()).toHaveAttribute('title', 'Farah Haddad <farah.haddad@larkspur.example.invalid>');
 
   await fields.subject.fill('Daylight figures for the north wing');
@@ -134,7 +134,8 @@ test('recipient chips and the From list work from the keyboard', async ({ app })
 
   // Several addresses pasted at once: the finished ones become chips, what is no address shows so.
   await fields.to.fill('ann@example.invalid, not an address; "Doe, Jane" <jane@example.invalid>, cy');
-  await expect(fields.toChips).toHaveText(['ann@example.invalid', /^not an address/, 'Doe, Jane']);
+  // A name always comes with its address: a name alone could pass for anyone.
+  await expect(fields.toChips).toHaveText(['ann@example.invalid', /^not an address/, 'Doe, Jane jane@example.invalid']);
   await expect(fields.toChips.nth(1)).toHaveClass(/invalid/);
   await expect(fields.toChips.nth(1)).toContainText('not a valid address');
   await expect(fields.toChips.nth(0)).not.toHaveClass(/invalid/);
@@ -155,23 +156,23 @@ test('recipient chips and the From list work from the keyboard', async ({ app })
   await compose.keyboard.press('Enter');
   await expect(fields.to).toBeFocused();
   await expect(fields.to).toHaveValue('not an address');
-  await expect(fields.toChips).toHaveText(['ann@example.invalid', 'Doe, Jane']);
+  await expect(fields.toChips).toHaveText(['ann@example.invalid', 'Doe, Jane jane@example.invalid']);
   await fields.to.fill('bo@example.invalid');
   await fields.to.press('Enter');
-  await expect(fields.toChips).toHaveText(['ann@example.invalid', 'Doe, Jane', 'bo@example.invalid']);
+  await expect(fields.toChips).toHaveText(['ann@example.invalid', 'Doe, Jane jane@example.invalid', 'bo@example.invalid']);
 
   // Home and Delete: the first chip goes, the focus returns to the field.
   await fields.to.press('ArrowLeft');
   await compose.keyboard.press('Home');
   await expect(fields.toChips.first()).toBeFocused();
   await compose.keyboard.press('Delete');
-  await expect(fields.toChips).toHaveText(['Doe, Jane', 'bo@example.invalid']);
+  await expect(fields.toChips).toHaveText(['Doe, Jane jane@example.invalid', 'bo@example.invalid']);
   await expect(fields.to).toBeFocused();
 
   // A double-click edits a chip too.
   await fields.toChips.last().dblclick();
   await expect(fields.to).toHaveValue('bo@example.invalid');
-  await expect(fields.toChips).toHaveText(['Doe, Jane']);
+  await expect(fields.toChips).toHaveText(['Doe, Jane jane@example.invalid']);
 
   // The From list: arrows open and move, Escape closes only the list, Enter chooses.
   const list = compose.getByRole('listbox', { name: 'From' });

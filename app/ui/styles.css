@@ -1338,6 +1338,9 @@ button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
   padding: 0 var(--space-0-5) 0 var(--space-2); border-radius: var(--radius-pill);
   background: var(--accent-soft); color: var(--text); font-size: var(--text-md); cursor: default;
 }
+/* The address beside a name: never only a name, which could pass for anyone. The name gives way first. */
+.recipient-chip > .ellipsis:first-child { flex: 0 3 auto; min-width: 3ch; }
+.recipient-chip .chip-address { flex: 0 1 auto; color: var(--text-secondary); }
 .recipient-chip.invalid { background: var(--danger-soft); color: var(--danger); }
 .recipient-chip.invalid > .ellipsis { text-decoration: underline wavy; text-decoration-thickness: 1px; text-underline-offset: 3px; }
 .recipient-chip:focus-visible { outline-offset: 1px; background: color-mix(in srgb, var(--accent-soft), var(--accent) 18%); }

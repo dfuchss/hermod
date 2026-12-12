@@ -349,7 +349,7 @@ fn RecipientChips(
 
 #[component]
 fn RecipientChip(chip_field: ChipField, index: usize, entry: String) -> impl IntoView {
-    let shown = display_name(&entry);
+    let (shown, address) = chip_text(&entry);
     let invalid = !is_address(&entry);
     let title = if invalid {
         format!("Not a valid address: {entry}")
@@ -371,6 +371,7 @@ fn RecipientChip(chip_field: ChipField, index: usize, entry: String) -> impl Int
             on:click=|event| event.stop_propagation()
         >
             <span class="ellipsis">{shown.clone()}</span>
+            {address.map(|address| view! { " "<span class="chip-address ellipsis">{address}</span> })}
             {invalid.then(|| view! { <span class="visually-hidden">", not a valid address"</span> })}
             <button
                 type="button"
@@ -575,11 +576,13 @@ fn is_address(entry: &str) -> bool {
             .any(|character| character.is_whitespace() || character == '<' || character == '>')
 }
 
-/// The name of an entry (`Name <address>`, quotes taken off), else its address.
-fn display_name(entry: &str) -> String {
+/// What a chip shows of an entry: the name (`Name <address>`, quotes taken off) and the
+/// address beside it, else the address alone. The address is always shown: a name alone could
+/// pass for anyone (a reply goes to whatever a mail's `Reply-To` names, under any name).
+fn chip_text(entry: &str) -> (String, Option<String>) {
     let entry = entry.trim();
     let Some(open) = entry.rfind('<') else {
-        return entry.to_owned();
+        return (entry.to_owned(), None);
     };
     let address = address_of(entry);
     let name = entry[..open].trim();
@@ -590,10 +593,10 @@ fn display_name(entry: &str) -> String {
             || name.to_owned(),
             |name| name.replace("\\\"", "\"").replace("\\\\", "\\"),
         );
-    if name.is_empty() {
-        address.to_owned()
+    if name.is_empty() || name == address {
+        (address.to_owned(), None)
     } else {
-        name
+        (name, Some(address.to_owned()))
     }
 }
 
@@ -785,14 +788,31 @@ mod tests {
     }
 
     #[test]
-    fn chips_show_the_name_and_mark_what_is_no_address() {
+    fn chips_show_the_name_with_the_address_and_mark_what_is_no_address() {
+        let shown =
+            |name: &str, address: Option<&str>| (name.to_owned(), address.map(str::to_owned));
         assert_eq!(
-            display_name("\"Doe, Jane\" <jane@example.org>"),
-            "Doe, Jane"
+            chip_text("\"Doe, Jane\" <jane@example.org>"),
+            shown("Doe, Jane", Some("jane@example.org"))
         );
-        assert_eq!(display_name("Ann Lee <ann@example.org>"), "Ann Lee");
-        assert_eq!(display_name("<ann@example.org>"), "ann@example.org");
-        assert_eq!(display_name("ann@example.org"), "ann@example.org");
+        assert_eq!(
+            chip_text("Ann Lee <ann@example.org>"),
+            shown("Ann Lee", Some("ann@example.org"))
+        );
+        assert_eq!(
+            chip_text("<ann@example.org>"),
+            shown("ann@example.org", None)
+        );
+        assert_eq!(chip_text("ann@example.org"), shown("ann@example.org", None));
+        // A name that looks like another address shows the real one beside it.
+        assert_eq!(
+            chip_text("\"boss@example.org\" <mallory@attacker.example>"),
+            shown("boss@example.org", Some("mallory@attacker.example"))
+        );
+        assert_eq!(
+            chip_text("ann@example.org <ann@example.org>"),
+            shown("ann@example.org", None)
+        );
         assert!(is_address("ann@example.org"));
         assert!(is_address("\"Doe, Jane\" <jane@example.org>"));
         assert!(is_address("root@localhost"));
