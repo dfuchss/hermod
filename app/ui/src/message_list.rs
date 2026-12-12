@@ -657,11 +657,13 @@ fn RowActions(id: i64) -> impl IntoView {
     }
 }
 
-/// Reads the scroll position and the height of the list.
+/// Reads the scroll position and the height of the list. A scroll event can still arrive
+/// after the list went (a view switch disposes it while the browser has one queued): then
+/// there is nothing to measure.
 fn measure(container: NodeRef<html::Div>, scroll_top: RwSignal<i32>, viewport: RwSignal<i32>) {
-    if let Some(element) = container.get_untracked() {
-        scroll_top.set(element.scroll_top());
-        viewport.set(element.client_height());
+    if let Some(Some(element)) = container.try_get_untracked() {
+        let _ = scroll_top.try_set(element.scroll_top());
+        let _ = viewport.try_set(element.client_height());
     }
 }
 
