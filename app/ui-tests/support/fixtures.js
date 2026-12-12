@@ -121,9 +121,16 @@ export const test = base.extend({
   view: ['none', { option: true }],
   /** More environment for the demo app, e.g. `HERMOD_DEMO_SITE_LOG`. */
   demoEnv: [{}, { option: true }],
-  bridge: async ({ view, demoEnv }, use, testInfo) => {
+  /**
+   * The instant the test runs at, for the demo data (`HERMOD_DEMO_NOW`) and the browser's
+   * clock alike, so no test depends on the day or the hour it runs: a Wednesday morning.
+   */
+  now: ['2026-12-09T10:00:00+01:00', { option: true }],
+  bridge: async ({ view, demoEnv, now, timezoneId }, use, testInfo) => {
     const dir = join(outputDir, 'run', testInfo.testId);
-    const bridge = await Bridge.start({ dir, view, env: demoEnv });
+    // The demo places events in its local time zone: the browser's.
+    const env = { HERMOD_DEMO_NOW: now, ...(timezoneId ? { TZ: timezoneId } : {}), ...demoEnv };
+    const bridge = await Bridge.start({ dir, view, env });
     await use(bridge);
     await bridge.stop();
     // Kept with the test's other output (and in the report) for a look at what happened.
@@ -135,8 +142,10 @@ export const test = base.extend({
       await testInfo.attach('commands', { path: join(testInfo.outputDir, 'commands.json') });
     }
   },
-  app: async ({ context, bridge, origin }, use) => {
+  app: async ({ context, bridge, origin, now }, use) => {
     await isolate(context, origin);
+    // The clock starts at `now` and runs on from there (timers fire as usual).
+    await context.clock.install({ time: new Date(now) });
     const main = await openWindow(context, bridge, 'main', origin);
     const composes = new Map();
     const app = {

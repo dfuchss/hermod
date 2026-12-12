@@ -23,6 +23,10 @@
 //!   (default none), so lists and searches load in pages.
 //! - `HERMOD_DEMO_WINDOW_POSITION`: `x,y` of the window (logical pixels); its size is
 //!   1280×800.
+//! - `HERMOD_DEMO_NOW`: the instant the demo data is made around (RFC 3339, e.g.
+//!   `2026-12-09T10:00:00+01:00`) instead of the current time, for tests that must not depend
+//!   on the day they run. Mail dates and events are placed relative to it, events in the
+//!   local time zone (`TZ`).
 //!
 //! The demo DAV account syncs a fake CardDAV and CalDAV server on 127.0.0.1 (see `demo_dav`);
 //! its people complete addresses in the compose window.
@@ -209,7 +213,13 @@ pub(crate) fn arrange_window(app: &tauri::AppHandle) {
     }
 }
 
+/// The demo's "now": `HERMOD_DEMO_NOW` if set and valid, else the current time.
 fn unix_now() -> i64 {
+    if let Some(pinned) =
+        env("HERMOD_DEMO_NOW").and_then(|text| text.parse::<jiff::Timestamp>().ok())
+    {
+        return pinned.as_second();
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| {

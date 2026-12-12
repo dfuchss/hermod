@@ -18,6 +18,8 @@ export default defineConfig({
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     colorScheme: 'light',
+    // With the fixtures' fixed `now`: the same days and hours wherever the tests run.
+    timezoneId: 'Europe/Berlin',
   },
   projects: [
     { name: 'webkit', use: { ...devices['Desktop Safari'], viewport: { width: 1280, height: 800 } } },

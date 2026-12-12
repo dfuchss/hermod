@@ -160,15 +160,25 @@ fn vcard(index: usize, name: &str, email: &str) -> String {
     )
 }
 
-/// Floating local time (`YYYYMMDDTHHMMSS`) of `hour:minute` on the day `days` from `now`'s day.
+/// The local day of the instant `now` (days since 1970-01-01 in the local time zone): the
+/// day the UI calls today. The UTC day differs around midnight.
+fn local_day(now: i64) -> i64 {
+    let offset = jiff::Timestamp::from_second(now).map_or(0, |time| {
+        jiff::tz::TimeZone::system().to_offset(time).seconds()
+    });
+    (now + i64::from(offset)).div_euclid(DAY)
+}
+
+/// Floating local time (`YYYYMMDDTHHMMSS`) of `hour:minute` on the day `days` from `now`'s
+/// local day.
 fn at(now: i64, days: i64, hour: i64, minute: i64) -> String {
-    let second = (now.div_euclid(DAY) + days) * DAY + hour * 3_600 + minute * 60;
+    let second = (local_day(now) + days) * DAY + hour * 3_600 + minute * 60;
     format_utc(second, "%Y%m%dT%H%M%S")
 }
 
-/// The date (`YYYYMMDD`) of the day `days` from `now`'s day.
+/// The date (`YYYYMMDD`) of the day `days` from `now`'s local day.
 fn date(now: i64, days: i64) -> String {
-    format_utc((now.div_euclid(DAY) + days) * DAY, "%Y%m%d")
+    format_utc((local_day(now) + days) * DAY, "%Y%m%d")
 }
 
 fn format_utc(second: i64, pattern: &str) -> String {
