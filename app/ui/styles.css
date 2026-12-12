@@ -877,6 +877,14 @@ input[type="checkbox"].switch::after {
 input[type="checkbox"].switch:checked { background: var(--accent); }
 input[type="checkbox"].switch:checked::after { transform: translateX(16px); }
 input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
+.storage-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); margin-bottom: var(--space-4); }
+.storage-table th, .storage-table td { padding: var(--space-2) var(--space-3); text-align: right; border-bottom: 1px solid var(--line-subtle); }
+.storage-table th:first-child { text-align: left; font-weight: var(--weight-medium); }
+.storage-table thead th { color: var(--text-secondary); font-weight: var(--weight-medium); }
+.free-space-actions { align-items: center; }
+.folder-downloads .setting-row { min-height: 44px; }
+.folder-downloads .setting-row.unsynced .setting-label, .mailboxes .entry.unsynced { color: var(--text-tertiary); }
+.mailboxes .entry.unsynced svg { opacity: .6; }
 .sidebar-footer .icon-button.active { color: var(--accent-text); background: var(--accent-soft); }
 
 /* Folder context menu */

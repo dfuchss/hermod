@@ -1,6 +1,6 @@
 //! The settings view, in place of the message list and reader: General preferences, the
-//! accounts (edit, remove), the sender identities, the named signatures, security and remote
-//! images. Every change is saved at once (forms on their Save button).
+//! accounts (edit, remove), the sender identities, the named signatures, rules, storage
+//! (`storage.rs`), security and remote images. Every change is saved at once (forms on their Save button).
 
 use crate::account_edit::{EditAccount, EditDavAccount, run_account_change};
 use crate::dialog::Modal;
@@ -107,16 +107,18 @@ enum Section {
     Identities,
     Signatures,
     Rules,
+    Storage,
     Security,
     RemoteImages,
 }
 
-const SECTIONS: [(Section, &str); 7] = [
+const SECTIONS: [(Section, &str); 8] = [
     (Section::General, "General"),
     (Section::Accounts, "Accounts"),
     (Section::Identities, "Identities"),
     (Section::Signatures, "Signatures"),
     (Section::Rules, "Rules"),
+    (Section::Storage, "Storage"),
     (Section::Security, "Security"),
     (Section::RemoteImages, "Remote images"),
 ];
@@ -128,6 +130,7 @@ fn section_icon(section: Section) -> icondata::Icon {
         Section::Identities => icondata::LuAtSign,
         Section::Signatures => icondata::LuSignature,
         Section::Rules => icondata::LuListFilter,
+        Section::Storage => icondata::LuHardDrive,
         Section::Security => icondata::LuShieldCheck,
         Section::RemoteImages => icondata::LuImage,
     }
@@ -171,6 +174,7 @@ pub(crate) fn SettingsView() -> impl IntoView {
                     Section::Identities => view! { <IdentitiesSection /> }.into_any(),
                     Section::Signatures => view! { <crate::signatures::SignaturesSection /> }.into_any(),
                     Section::Rules => view! { <crate::rules::RulesSection /> }.into_any(),
+                    Section::Storage => view! { <crate::storage::StorageSection /> }.into_any(),
                     Section::Security => view! { <SecuritySection /> }.into_any(),
                     Section::RemoteImages => view! {
                         <h2>"Remote images"</h2>
@@ -316,7 +320,11 @@ fn label_control(control: &web_sys::HtmlElement, label: &str, hint: &str) {
 }
 
 #[component]
-fn SettingRow(label: &'static str, hint: &'static str, children: Children) -> impl IntoView {
+pub(crate) fn SettingRow(
+    label: &'static str,
+    hint: &'static str,
+    children: Children,
+) -> impl IntoView {
     let (label_id, hint_id) = row_ids();
     let control = NodeRef::<leptos::html::Div>::new();
     let ids = (label_id.clone(), hint_id.clone());
@@ -553,7 +561,7 @@ pub(crate) fn FormFooter(
 
 /// A picker of the accounts that can send (identities) or of every mail account.
 #[component]
-fn AccountPicker(chosen: RwSignal<String>, sending_only: bool) -> impl IntoView {
+pub(crate) fn AccountPicker(chosen: RwSignal<String>, sending_only: bool) -> impl IntoView {
     let ui = expect_context::<Ui>();
     Effect::new(move |_| {
         if chosen.with(String::is_empty)

@@ -27,6 +27,8 @@ pub(crate) struct SearchSpec {
     pub query: String,
     pub scope: SearchScope,
     pub sort: SearchSort,
+    /// Asks the IMAP servers (for mail stored by its header only) instead of the local index.
+    pub server: bool,
 }
 
 /// Where the user wants to search, relative to the open mailbox.
@@ -45,6 +47,8 @@ pub(crate) enum ScopeChoice {
 pub(crate) struct SearchOptions {
     pub scope: ScopeChoice,
     pub sort: SearchSort,
+    /// Search on the servers; for one query only (a new one searches locally again).
+    pub server: bool,
 }
 
 /// The mailbox shown in the list.
@@ -110,6 +114,7 @@ pub(crate) fn list_source(
         query: query.to_owned(),
         scope,
         sort: options.sort,
+        server: options.server,
     }))
 }
 
@@ -852,6 +857,7 @@ mod tests {
             query: "invoice".to_owned(),
             scope,
             sort: SearchSort::Date,
+            server: false,
         };
         assert_eq!(
             list_source(Some(inbox()), " invoice ", everywhere),

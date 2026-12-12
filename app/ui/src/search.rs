@@ -14,6 +14,9 @@ const SYNTAX: &str = "Filters: from:  to:  subject:  has:attachment  is:unread  
 fn run(ui: Ui, typed: RwSignal<String>, query: String) {
     typed.set(query.clone());
     ui.message.set(None);
+    if ui.search.with_untracked(|options| options.server) {
+        ui.search.update(|options| options.server = false);
+    }
     ui.query.set(query);
 }
 
@@ -101,6 +104,8 @@ fn SearchBar() -> impl IntoView {
         ui.search
             .with(|options| options.sort == SearchSort::Relevance)
     };
+    let server = move || ui.search.with(|options| options.server);
+    let toggle_server = move |_| ui.search.update(|options| options.server = !options.server);
     let toggle_sort = move |_| {
         ui.search.update(|options: &mut SearchOptions| {
             options.sort = match options.sort {
@@ -119,7 +124,18 @@ fn SearchBar() -> impl IntoView {
                 </div>
                 <button
                     type="button"
+                    class="sort-toggle server-search"
+                    aria-pressed=move || server().to_string()
+                    title="Ask the IMAP servers: finds mail whose body is not stored on this computer"
+                    on:click=toggle_server
+                >
+                    <Icon icon=icondata::LuServer />
+                    "On the server"
+                </button>
+                <button
+                    type="button"
                     class="sort-toggle"
+                    disabled=server
                     aria-pressed=move || relevance().to_string()
                     title="Sort by date (newest first) or by best match"
                     on:click=toggle_sort

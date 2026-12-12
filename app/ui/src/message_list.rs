@@ -14,6 +14,7 @@ use crate::state::{ListData, ListSource, SearchSpec, Ui};
 use crate::triage::{self, Triage};
 use hermod_protocol::{
     MessageSummary, OBSCURED_SUBJECT, SearchPage, SearchRequest, SearchScope, SearchSort,
+    ServerSearchRequest, ServerSearchResult,
 };
 use leptos::html;
 use leptos::prelude::*;
@@ -140,6 +141,15 @@ impl Loading {
             let ids = match source {
                 None => Ok(Vec::new()),
                 Some(ListSource::Mailbox(mailbox)) => api::list_message_ids(mailbox.id).await,
+                Some(ListSource::Search(search)) if search.server => {
+                    let request = ServerSearchRequest {
+                        query: search.query.clone(),
+                        scope: search.scope.clone(),
+                    };
+                    api::search_on_server(&request)
+                        .await
+                        .map(|result| self.take_server_hits(ui, result))
+                }
                 Some(ListSource::Search(search)) => {
                     // Best matches come as one page: as many as the engine gives.
                     let limit = if search.sort == SearchSort::Relevance {
@@ -175,6 +185,23 @@ impl Loading {
             rows.extend(page.messages.into_iter().map(|hit| (hit.id, hit)));
         });
         ids
+    }
+
+    /// Keeps the hits of a search on the servers (all at once); says which accounts failed.
+    fn take_server_hits(self, ui: Ui, result: ServerSearchResult) -> Vec<i64> {
+        if !result.failed.is_empty() {
+            ui.error(&format!(
+                "Not searched on the server: {}",
+                result.failed.join("; ")
+            ));
+        }
+        self.take_hits(
+            ui,
+            SearchPage {
+                messages: result.messages,
+                next: None,
+            },
+        )
     }
 
     /// Loads the next page of search hits, once the list is scrolled near its end.

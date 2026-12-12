@@ -265,6 +265,13 @@ fn Account(account: AccountSummary) -> impl IntoView {
     }
 }
 
+/// Fetches a folder the download options leave out, opened in the list.
+fn sync_folder(ui: Ui, mailbox: i64) {
+    leptos::task::spawn_local(async move {
+        ui.report(crate::api::sync_folder(mailbox).await);
+    });
+}
+
 /// The dot before an account: its class and what it says.
 fn connection_badge(connection: Option<Connection>) -> (&'static str, &'static str) {
     match connection.map(|connection| connection.state) {
@@ -370,16 +377,27 @@ fn Entry(entry: TreeEntry) -> impl IntoView {
             };
             let icon = mailbox_icon(&mailbox);
             let unread = mailbox.unread_count;
-            let title = format!("{} · {} messages", entry.label, mailbox.message_count);
+            let synced = mailbox.synced;
+            let title = if synced {
+                format!("{} · {} messages", entry.label, mailbox.message_count)
+            } else {
+                format!("{} · not synced: opening it fetches it once", entry.label)
+            };
             view! {
                 <button
                     class="entry"
+                    class:unsynced=!synced
                     class:active=is_open.clone()
                     class:drop-over=move || over.get()
                     aria-current=move || is_open().then_some("page")
                     style=indent
                     title=title
-                    on:click=move |_| ui.choose_mailbox(&mailbox)
+                    on:click=move |_| {
+                        ui.choose_mailbox(&mailbox);
+                        if !synced {
+                            sync_folder(ui, id);
+                        }
+                    }
                     aria-haspopup="menu"
                     on:contextmenu={
                         let mailbox = menu_mailbox.clone();

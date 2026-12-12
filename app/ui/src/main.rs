@@ -57,6 +57,7 @@ mod sidebar;
 mod signatures;
 mod state;
 mod status;
+mod storage;
 mod tauri;
 mod toasts;
 mod transfer;

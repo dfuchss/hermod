@@ -2,11 +2,12 @@
 
 use crate::tauri::call;
 use hermod_protocol::{
-    AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery, AppInfo,
-    AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, DisplayMessage, FailedMail,
-    FoundKey, Invitation, InvitationResponse, MailboxSummary, MessageAuthentication,
-    MessageSummary, NewAccount, NewDavAccount, ProtectionScheme, RecipientKeyStatus,
-    RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage, SearchRequest, SenderCrypto,
+    AccountStorage, AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery,
+    AppInfo, AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, DisplayMessage,
+    DownloadOptions, FailedMail, FoundKey, FreeSpace, FreeSpaceRequest, Invitation,
+    InvitationResponse, MailboxSummary, MessageAuthentication, MessageSummary, NewAccount,
+    NewDavAccount, ProtectionScheme, RecipientKeyStatus, RecipientSuggestion, ReplyKind,
+    SchemeChoice, SearchPage, SearchRequest, SenderCrypto, ServerSearchRequest, ServerSearchResult,
 };
 use serde::Serialize;
 
@@ -542,4 +543,58 @@ pub(crate) async fn apply_reply(id: i64, allow_unverified: bool) -> Result<(), S
         },
     )
     .await
+}
+
+/// What an IMAP account downloads (an error for a POP3 account).
+pub(crate) async fn download_options(account: &str) -> Result<DownloadOptions, String> {
+    call("download_options", AccountArgument { account }).await
+}
+
+#[derive(Serialize)]
+struct DownloadOptionsArgument<'a> {
+    options: &'a DownloadOptions,
+}
+
+/// Saves what an IMAP account downloads; the options as saved.
+pub(crate) async fn set_download_options(
+    options: &DownloadOptions,
+) -> Result<DownloadOptions, String> {
+    call("set_download_options", DownloadOptionsArgument { options }).await
+}
+
+/// Syncs a folder the download options leave out, once.
+pub(crate) async fn sync_folder(mailbox: i64) -> Result<(), String> {
+    call("sync_folder", MailboxArgument { mailbox }).await
+}
+
+/// What each account's mail takes on disk.
+pub(crate) async fn storage_usage() -> Result<Vec<AccountStorage>, String> {
+    call("storage_usage", ()).await
+}
+
+#[derive(Serialize)]
+struct FreeSpaceArgument<'a> {
+    request: &'a FreeSpaceRequest,
+}
+
+/// What Free space would drop, without dropping anything.
+pub(crate) async fn free_space_preview(request: &FreeSpaceRequest) -> Result<FreeSpace, String> {
+    call("free_space_preview", FreeSpaceArgument { request }).await
+}
+
+/// Drops the bodies of old or large mail the server keeps.
+pub(crate) async fn free_space(request: &FreeSpaceRequest) -> Result<FreeSpace, String> {
+    call("free_space", FreeSpaceArgument { request }).await
+}
+
+#[derive(Serialize)]
+struct ServerSearchArgument<'a> {
+    request: &'a ServerSearchRequest,
+}
+
+/// Searches the IMAP servers; the stored messages they found.
+pub(crate) async fn search_on_server(
+    request: &ServerSearchRequest,
+) -> Result<ServerSearchResult, String> {
+    call("search_on_server", ServerSearchArgument { request }).await
 }
