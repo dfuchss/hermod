@@ -68,7 +68,7 @@ Whenever the account has an own key or certificate of the message's scheme, ever
 
 Without an own key, drafts are saved unencrypted, also those of mail that will be encrypted when sent; the compose window says so while Encrypt is on, and *Saved* (not *Saved encrypted*) shows how it was kept. A reply to encrypted mail is never saved unencrypted: without an own key it is not saved at all. An own key that exists but cannot be used (several candidates, a configured one missing) does not let the draft of an encrypted message be saved in plaintext either; the draft of mail that is not going to be encrypted is then saved unencrypted, as it is when the own key cannot encrypt (a signing-only key).
 
-Encrypted mail held for undo is kept as such a draft too, so *Undo* opens it again; with an own key, without plaintext ever reaching the disk.
+Encrypted mail held for undo is kept as such a draft too, so *Undo* opens it again without plaintext ever reaching the disk. Without an own key, what you wrote is kept in memory only while the mail is held (never on the disk or the server); if Hermod quits meanwhile, the mail is sent as usual and can no longer be undone.
 
 ## Your own key
 

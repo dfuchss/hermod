@@ -49,7 +49,8 @@ pub struct ActionId(pub i64);
 
 /// Mail taken back from the outbox ([`Engine::undo_send`]).
 pub enum UndoneSend {
-    /// Unencrypted mail: its fields, as it was sent (signed or not).
+    /// Its fields: of unencrypted mail as it was sent (signed or not); of mail encrypted
+    /// without an own key as it was written, with the protection it was sent with.
     Fields(Box<FailedDraft>),
     /// Encrypted mail: what was written is in this saved draft, sealed, with the protection it
     /// was sent with; opening it ([`Engine::draft`]) decrypts it.
@@ -164,6 +165,8 @@ pub struct Engine<C: Connector> {
     pub(crate) paused: std::sync::Mutex<std::collections::HashSet<AccountId>>,
     /// Moves of local (POP3) mail that [`Self::undo`] can still take back.
     pub(crate) local_moves: std::sync::Mutex<crate::triage::LocalMoves>,
+    /// What was written in encrypted mail held for undo without an own key (memory only).
+    pub(crate) held_drafts: std::sync::Mutex<crate::outbox::HeldDrafts>,
     /// Remote images fetched this session (memory only).
     pub(crate) remote_cache: crate::remote_images::ImageCache,
     /// Preferences and identities, as the settings screen changes them.
@@ -204,6 +207,7 @@ impl<C: Connector> Engine<C> {
             lifecycle: Mutex::new(()),
             paused: std::sync::Mutex::default(),
             local_moves: std::sync::Mutex::default(),
+            held_drafts: std::sync::Mutex::default(),
             remote_cache: crate::remote_images::ImageCache::default(),
             user: RwLock::new(crate::settings::UserSettings::new(settings.undo_window)),
             rules: Arc::new(crate::rules::RuleBook::new(Some(
@@ -886,27 +890,49 @@ impl<C: Connector> Engine<C> {
         let messages = self
             .outgoing_messages(&config, &draft, &composed, options.protection)
             .await?;
-        let options = self.keep_sealed_for_undo(account, draft, options).await?;
-        self.enqueue_copies(account, messages, options, replaces_failed)
-            .await
+        let (options, held) = self.keep_for_undo(&config, draft, options).await?;
+        let action = self
+            .enqueue_copies(account, messages, options, replaces_failed)
+            .await?;
+        if let Some(held) = held {
+            self.held_drafts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remember(action, self.hold_until(), held);
+        }
+        Ok(action)
     }
 
-    /// Encrypted mail held for undo keeps what was written as a sealed draft beside it (the
-    /// queued bytes are ciphertext even to the sender's own eyes): undo opens that draft
-    /// again, with the protection it was sent with. It goes once the mail is sent, like any
-    /// draft the mail was written in.
-    async fn keep_sealed_for_undo(
+    /// Encrypted mail held for undo keeps what was written beside it (the queued bytes are
+    /// ciphertext even to the sender's own eyes), so undo opens it again with the protection
+    /// it was sent with: as a draft sealed to the own key, which goes once the mail is sent
+    /// like any draft the mail was written in. Without an own key such a draft would be
+    /// plaintext, here and on the server: what was written is then kept in memory only, while
+    /// the mail is held (returned here, for [`crate::outbox::HeldDrafts`]).
+    async fn keep_for_undo(
         &self,
-        account: &AccountId,
+        config: &AccountConfig,
         draft: Draft,
         mut options: SendOptions,
-    ) -> Result<SendOptions, Error> {
+    ) -> Result<(SendOptions, Option<FailedDraft>), Error> {
         if !options.protection.encrypt || self.undo_window().is_zero() {
-            return Ok(options);
+            return Ok((options, None));
+        }
+        if self
+            .own_key_if_any(config, options.protection.scheme)
+            .await?
+            .is_none()
+        {
+            let held = FailedDraft {
+                account: config.id.clone(),
+                draft,
+                options,
+            };
+            return Ok((options, Some(held)));
         }
         let current = self.saved_draft(options.draft).await?;
-        options.draft = Some(self.save_draft(account, current, draft, options).await?);
-        Ok(options)
+        options.draft = Some(self.save_draft(&config.id, current, draft, options).await?);
+        Ok((options, None))
     }
 
     /// Queues a composed message of the account in the outbox (see [`Self::send`]).

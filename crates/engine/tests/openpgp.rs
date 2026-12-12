@@ -1641,6 +1641,60 @@ async fn an_identity_signature_is_inside_the_encrypted_part() {
     setup.engine.shutdown().await;
 }
 
+/// Without an own key, encrypted mail held for undo keeps what was written in memory only:
+/// no plaintext on disk nor in the server's Drafts, also for a reply to encrypted mail (whose
+/// draft could not be saved at all). Undo brings it back with its protection, once.
+#[tokio::test]
+async fn undoing_an_encrypted_send_without_an_own_key_keeps_no_plaintext() {
+    let settings = EngineSettings {
+        undo_window: std::time::Duration::from_hours(1),
+        ..EngineSettings::default()
+    };
+    let Some(setup) = Setup::with_settings(settings).await else {
+        return;
+    };
+    setup
+        .server
+        .add_special_mailbox("Drafts", SpecialUse::Drafts);
+    let other = add_account_without_key(&setup).await;
+    setup.engine.sync(&other).await.expect("sync");
+    setup.home.generate(&format!("Bob <{BOB}>"));
+    let marker = "HELD-WITHOUT-OWN-KEY";
+    let options = SendOptions {
+        protection: ENCRYPT,
+        // A message that cannot be read counts as encrypted: this answers encrypted mail.
+        original: Some((MessageId(i64::MAX), hermod_mime::ReplyKind::Reply)),
+        ..SendOptions::default()
+    };
+    let action = setup
+        .engine
+        .send(&other, draft(&[BOB], &[], &format!("{marker}\n")), options)
+        .await
+        .expect("send");
+    assert!(!setup.on_disk(marker), "only ciphertext is kept");
+    setup.engine.sync(&other).await.expect("sync");
+    assert!(
+        setup.server.uids("Drafts").is_empty(),
+        "no draft on the server"
+    );
+
+    let UndoneSend::Fields(undone) = setup.engine.undo_send(action).await.expect("undo") else {
+        panic!("comes back as what was written");
+    };
+    assert!(undone.draft.body_markdown.contains(marker));
+    assert_eq!(undone.draft.to[0].email, BOB);
+    assert_eq!(undone.options.protection, ENCRYPT);
+    assert_eq!(undone.options.draft, None);
+    assert!(matches!(
+        setup.engine.undo_send(action).await,
+        Err(Error::TooLateToUndo)
+    ));
+    assert!(!setup.on_disk(marker));
+    setup.engine.sync(&other).await.expect("sync");
+    assert_eq!(setup.server.sent_mail(), []);
+    setup.engine.shutdown().await;
+}
+
 /// An own key that cannot encrypt (a signing-only key) does not keep a draft from being
 /// saved: one that may be kept in plaintext is, one of mail to be encrypted is not saved.
 #[tokio::test]

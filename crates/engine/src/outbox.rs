@@ -20,6 +20,30 @@ use hermod_core::{AccountId, MessageId};
 use hermod_imap::ImapSession;
 use hermod_protocol::{EngineEvent, FailedMail};
 use hermod_store::{Batch, NewOutgoing, OutboxState, OutgoingEntry, Store, TakenOutgoing};
+use std::collections::HashMap;
+use std::sync::PoisonError;
+
+/// What was written in encrypted mail held for undo whose account has no own key, by action
+/// ([`Engine::undo_send`]): kept in memory only, since a draft of it would be plaintext on disk
+/// and on the server. Gone once the undo window closed (or Hermod quits: the mail is sent).
+#[derive(Default)]
+pub(crate) struct HeldDrafts {
+    actions: HashMap<ActionId, (i64, FailedDraft)>,
+}
+
+impl HeldDrafts {
+    /// Keeps `draft` of `action` until `due` (Unix milliseconds); forgets the expired.
+    pub(crate) fn remember(&mut self, action: ActionId, due: i64, draft: FailedDraft) {
+        let now = now_millis();
+        self.actions.retain(|_, (until, _)| *until > now);
+        self.actions.insert(action, (due, draft));
+    }
+
+    /// The draft of `action`, once.
+    fn take(&mut self, action: ActionId) -> Option<FailedDraft> {
+        self.actions.remove(&action).map(|(_, draft)| draft)
+    }
+}
 
 /// One copy of a message to queue: its bytes and envelope.
 pub(crate) struct QueuedCopy {
@@ -95,13 +119,19 @@ impl<C: Connector> Engine<C> {
     /// Takes queued mail back while its undo window is open: it is not sent, and comes back as
     /// the draft it was built from, with the protection it was to be sent with. Encrypted mail
     /// comes back as its sealed draft ([`UndoneSend::Sealed`]): the queued bytes are
-    /// ciphertext. Too late once the window closed.
+    /// ciphertext; without an own key as what was written, kept in memory meanwhile
+    /// ([`HeldDrafts`]). Too late once the window closed.
     pub async fn undo_send(&self, action: ActionId) -> Result<UndoneSend, Error> {
         let taken = self
             .store
             .run(move |store| store.take_held_outgoing(Batch(action.0), now_millis()))
             .await?
             .ok_or(Error::TooLateToUndo)?;
+        let held = self
+            .held_drafts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take(action);
         // The visible copy (the one kept in Sent) carries every recipient but the Bcc ones of
         // S/MIME, which have copies of their own.
         let mut recipients = Vec::new();
@@ -119,6 +149,10 @@ impl<C: Connector> Engine<C> {
         }
         let (account, raw) = visible.ok_or(Error::TooLateToUndo)?;
         let saved = self.saved_draft(saved).await?;
+        if let Some(mut held) = held {
+            held.options.draft = saved;
+            return Ok(UndoneSend::Fields(Box::new(held)));
+        }
         let structure = hermod_mime::security_structure(&raw);
         if structure.is_encrypted()
             && let Some(sealed) = saved
