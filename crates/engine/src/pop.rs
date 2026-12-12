@@ -378,8 +378,11 @@ pub(crate) async fn download_by_hand<C: Connector>(
         downloaded_at: now,
         ..record
     };
+    // Nothing stored (the stand-in was deleted here meanwhile, which dismisses the message):
+    // the server keeps it.
+    let stored = !renamed.is_empty();
     let trash = trash_of(context).await?;
-    if deletable(&server, &record, trash, now) {
+    if stored && deletable(&server, &record, trash, now) {
         session.dele(number).await?;
     }
     session.quit().await?;

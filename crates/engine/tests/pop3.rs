@@ -1188,6 +1188,37 @@ async fn a_cancelled_download_by_hand_changes_nothing() {
     assert_eq!(std::fs::read_dir(downloads).unwrap().count(), 0);
 }
 
+/// Deleted here for good while its download runs, the entry is dismissed: the download is not
+/// stored, and the server keeps the message whatever the options say.
+#[tokio::test]
+async fn a_download_by_hand_of_a_dismissed_entry_deletes_nothing() {
+    let setup = limited(|server| server.leave_on_server = false, 10_000);
+    let uidl = setup.pop.deliver(&large_mail("huge", 300_000));
+    setup.sync().await;
+    let huge = message(&setup.engine, "INBOX", "huge").await;
+    setup
+        .pop
+        .set_piece_delay(std::time::Duration::from_millis(20));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let control = TransferControl::new({
+        let started = Arc::clone(&started);
+        move |_| started.notify_one()
+    });
+    let (result, ()) = tokio::join!(setup.engine.download_message(huge, control), async {
+        started.notified().await;
+        setup.engine.delete_message(huge).await.unwrap();
+        setup.engine.delete_message(huge).await.unwrap();
+    });
+    // Nothing to store it in: either way, nothing is stored.
+    assert!(
+        !matches!(result, Err(Error::DownloadCancelled)),
+        "{result:?}"
+    );
+    assert_eq!(setup.pop.uidls(), [uidl]);
+    setup.sync().await;
+    assert_eq!(setup.inbox().await, Vec::<String>::new());
+}
+
 /// The download must be the listed message: another one under its UIDL is refused.
 #[tokio::test]
 async fn a_download_by_hand_takes_only_the_listed_message() {
