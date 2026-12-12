@@ -470,6 +470,31 @@ async fn a_copy_whose_answer_was_lost_is_not_copied_again() {
     assert_eq!(setup.subjects("Archive").await, ["report"]);
 }
 
+/// The COPY is marked sent but never reaches the server, and the folder already holds a mail
+/// with the same Message-ID: that one is not the copy, so the retry copies.
+#[tokio::test]
+async fn a_copy_that_never_reached_the_server_is_sent_again() {
+    let mut setup = Setup::new(imap(), Duration::ZERO, &[(ALICE, "report")]).await;
+    setup.server.deliver("Archive", &mail(ALICE, "report"));
+    let (inbox, archive) = (setup.folder("INBOX").await, setup.folder("Archive").await);
+    setup
+        .engine
+        .set_mail_rules(vec![rule(
+            "Reports",
+            vec![subject("report")],
+            vec![RuleAction::Copy { folder: archive.0 }],
+        )])
+        .await
+        .unwrap();
+    setup.server.drop_next_copy();
+    assert_eq!(setup.engine.run_rules(inbox).await.unwrap().matched, 1);
+    let _ = setup.engine.sync(&account_id()).await;
+    setup.sync().await;
+    setup.sync().await;
+    assert_eq!(setup.on_server("Archive"), ["report", "report"]);
+    assert_eq!(setup.on_server("INBOX"), ["report"]);
+}
+
 #[tokio::test]
 async fn rules_run_in_order_and_stop_or_a_move_ends_the_run() {
     let setup = Setup::new(

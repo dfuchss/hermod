@@ -105,6 +105,15 @@ pub(crate) struct MessageTarget {
     pub(crate) uid_validity: Option<UidValidity>,
 }
 
+/// Where the copy of a sent COPY can be: the destination's UIDNEXT and UIDVALIDITY when it was
+/// sent. Only a message from `uid_next` on counts as the copy; one with the same Message-ID that
+/// was there before (or any one, if the server renumbered or gave no UIDNEXT) does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SentCopy {
+    pub(crate) uid_validity: Option<UidValidity>,
+    pub(crate) uid_next: Option<Uid>,
+}
+
 /// One queued change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -135,8 +144,8 @@ pub(crate) enum Operation {
         destination: MailboxId,
         /// A COPY was sent before: its answer may have been lost after the server copied, so
         /// a retry first looks for the message in `destination`.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        sent: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sent: Option<SentCopy>,
     },
     /// Put the latest saved state of draft `draft` into the Drafts mailbox and delete its older
     /// copy there. Coalesces: while one is queued, saving the draft again queues nothing.
@@ -438,7 +447,7 @@ pub(crate) fn copy_message(
         Operation::Copy {
             target: target_of(store, message)?,
             destination,
-            sent: false,
+            sent: None,
         }
         .enqueue(store, &account, queueing.batch, queueing.not_before)?;
     }

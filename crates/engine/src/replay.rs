@@ -12,7 +12,7 @@ use crate::actor::ActorContext;
 use crate::connector::Connector;
 use crate::error::Error;
 use crate::operations::{
-    MessageTarget, Operation, message_key, now_millis, revert_locally, split_changes,
+    MessageTarget, Operation, SentCopy, message_key, now_millis, revert_locally, split_changes,
 };
 use hermod_core::{Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
 use hermod_imap::{ChangeDetection, FlagAction, ImapSession, MailboxStatus, UidSet};
@@ -582,9 +582,10 @@ async fn replay_move<C: Connector>(
 }
 
 /// UID COPY of a rule's copies; the destination's next sync downloads them. The copies are
-/// marked sent before the COPY: if its answer is lost (the connection broke after the server
-/// copied), the retry finds them in the destination by Message-ID and does not copy them a
-/// second time. A message without a Message-ID cannot be found and is copied again.
+/// marked sent before the COPY, with the destination's UIDNEXT: if its answer is lost (the
+/// connection broke after the server copied), the retry finds them in the destination by
+/// Message-ID from that UID on and does not copy them a second time. A message without a
+/// Message-ID cannot be found and is copied again.
 async fn replay_copy<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
@@ -597,72 +598,100 @@ async fn replay_copy<C: Connector>(
             mailbox: format!("#{}", destination.0),
         });
     };
-    let pending = not_yet_copied(session, context, live, &destination_name).await?;
+    let Some((pending, mark)) = not_yet_copied(session, context, live, &destination_name).await?
+    else {
+        return Ok(());
+    };
     if pending.is_empty() {
         return Ok(());
     }
-    mark_sent(context, &pending).await?;
+    mark_sent(context, &pending, mark).await?;
     let set = uid_set(&uids_of(pending.iter().copied()))?;
     session.copy_messages(&set, &destination_name).await?;
     Ok(())
 }
 
-/// The copies still to make: those sent before whose Message-ID the destination holds are
-/// done. Leaves the source selected again (None of them if it was renumbered meanwhile).
+/// The copies still to make (those sent before whose copy the destination holds are done),
+/// and the destination's state to mark them sent with ([`found_copies`]). Leaves the source
+/// selected again (None if it was renumbered or removed meanwhile).
 async fn not_yet_copied<'steps, C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
     live: &[&'steps Step],
     destination_name: &str,
-) -> Result<Vec<&'steps Step>, Error> {
-    let sent: Vec<MessageId> = live
-        .iter()
-        .filter(|step| matches!(step.operation, Operation::Copy { sent: true, .. }))
-        .filter_map(|step| step.message())
-        .collect();
-    if sent.is_empty() {
-        return Ok(live.to_vec());
-    }
-    let message_ids: HashMap<MessageId, String> = context
-        .store
-        .run(move |store| {
-            Ok(sent
-                .into_iter()
-                .filter_map(|message| {
-                    let summary = store.message_summary(message).ok()?;
-                    Some((message, summary.envelope.message_id?))
-                })
-                .collect())
-        })
-        .await?;
-    session.select(destination_name).await?;
-    let mut copied = HashSet::new();
-    for (message, message_id) in message_ids {
-        if holds_message_id(session, &message_id).await? {
-            copied.insert(message);
-        }
-    }
+) -> Result<Option<(Vec<&'steps Step>, SentCopy)>, Error> {
+    let (copied, mark) = found_copies(session, context, live, destination_name).await?;
     let Some(target) = live.first().and_then(|step| step.target.clone()) else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let Some(source) = mailbox_name(context, target.mailbox).await? else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let status = session.select(&source).await?;
     if target
         .uid_validity
         .is_some_and(|known| status.uid_validity != Some(known))
     {
-        return Ok(Vec::new());
+        return Ok(None);
     }
-    Ok(live
+    let pending = live
         .iter()
         .copied()
         .filter(|step| {
             step.message()
                 .is_none_or(|message| !copied.contains(&message))
         })
-        .collect())
+        .collect();
+    Ok(Some((pending, mark)))
+}
+
+/// Selects the destination: the messages whose COPY was sent before and whose copy it holds,
+/// and its state to mark the next COPY sent with.
+async fn found_copies<C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+    live: &[&Step],
+    destination_name: &str,
+) -> Result<(HashSet<MessageId>, SentCopy), Error> {
+    let sent: Vec<(MessageId, SentCopy)> = live
+        .iter()
+        .filter_map(|step| match step.operation {
+            Operation::Copy {
+                sent: Some(sent), ..
+            } => Some((step.message()?, sent)),
+            _ => None,
+        })
+        .collect();
+    let message_ids: Vec<(MessageId, SentCopy, String)> = context
+        .store
+        .run(move |store| {
+            Ok(sent
+                .into_iter()
+                .filter_map(|(message, sent)| {
+                    let summary = store.message_summary(message).ok()?;
+                    Some((message, sent, summary.envelope.message_id?))
+                })
+                .collect())
+        })
+        .await?;
+    let status = session.select(destination_name).await?;
+    let mut copied = HashSet::new();
+    for (message, sent, message_id) in message_ids {
+        // Renumbered (or no UIDs to go by): any message with the Message-ID may be the copy.
+        let from = match (sent.uid_validity, sent.uid_next) {
+            (Some(known), Some(uid_next)) if status.uid_validity == Some(known) => uid_next,
+            _ => Uid(0),
+        };
+        let found = found_message_id(session, &message_id).await?;
+        if found.iter().any(|uid| *uid >= from) {
+            copied.insert(message);
+        }
+    }
+    let mark = SentCopy {
+        uid_validity: status.uid_validity,
+        uid_next: status.uid_next,
+    };
+    Ok((copied, mark))
 }
 
 /// Whether the selected mailbox holds a message with `message_id` (without angle brackets).
@@ -670,37 +699,46 @@ pub(crate) async fn holds_message_id(
     session: &mut impl ImapSession,
     message_id: &str,
 ) -> Result<bool, Error> {
+    Ok(!found_message_id(session, message_id).await?.is_empty())
+}
+
+/// The UIDs of the selected mailbox's messages with `message_id` (without angle brackets).
+async fn found_message_id(
+    session: &mut impl ImapSession,
+    message_id: &str,
+) -> Result<Vec<Uid>, Error> {
     match session.search_message_id(&format!("<{message_id}>")).await {
-        Ok(found) => Ok(!found.is_empty()),
+        Ok(found) => Ok(found),
         // Not searchable (not plain ASCII, as the ones this engine makes are): nothing to find.
-        Err(hermod_imap::ImapError::InvalidSearchText(_)) => Ok(false),
+        Err(hermod_imap::ImapError::InvalidSearchText(_)) => Ok(Vec::new()),
         Err(error) => Err(error.into()),
     }
 }
 
 /// Records that the copies' COPY is sent, before it is: see [`replay_copy`].
-async fn mark_sent<C: Connector>(context: &ActorContext<C>, steps: &[&Step]) -> Result<(), Error> {
+async fn mark_sent<C: Connector>(
+    context: &ActorContext<C>,
+    steps: &[&Step],
+    sent: SentCopy,
+) -> Result<(), Error> {
     let marked: Vec<(i64, Operation)> = steps
         .iter()
         .filter_map(|step| match &step.operation {
             Operation::Copy {
                 target,
                 destination,
-                sent: false,
+                ..
             } => Some((
                 step.queued.id,
                 Operation::Copy {
                     target: target.clone(),
                     destination: *destination,
-                    sent: true,
+                    sent: Some(sent),
                 },
             )),
             _ => None,
         })
         .collect();
-    if marked.is_empty() {
-        return Ok(());
-    }
     context
         .store
         .try_run(move |store| {

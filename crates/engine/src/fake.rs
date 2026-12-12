@@ -107,6 +107,8 @@ enum BreakAfter {
     Copy,
     /// A COPY is done, but its answer is lost: the connection breaks.
     CopyAnswer,
+    /// The connection breaks before the next COPY reaches the server: nothing is copied.
+    BeforeCopy,
     /// An APPEND is stored, but its answer is lost: the connection breaks.
     Append,
 }
@@ -329,6 +331,11 @@ impl FakeServer {
     /// Copies on the next COPY but breaks the connection before the client hears it was done.
     pub fn lose_next_copy_answer(&self) {
         self.state().break_after = Some(BreakAfter::CopyAnswer);
+    }
+
+    /// Breaks the connection before the next COPY reaches the server, so nothing is copied.
+    pub fn drop_next_copy(&self) {
+        self.state().break_after = Some(BreakAfter::BeforeCopy);
     }
 
     /// Lets every STORE fail with `NO`, as for a read-only mailbox.
@@ -912,7 +919,18 @@ impl ImapSession for FakeSession {
         uids: &UidSet,
         target: &str,
     ) -> Result<Vec<(Uid, Uid)>, ImapError> {
-        self.server.state().transfer_commands += 1;
+        {
+            let mut state = self.server.state();
+            if state
+                .break_after
+                .take_if(|after| *after == BreakAfter::BeforeCopy)
+                .is_some()
+            {
+                state.connection_epoch += 1;
+                return Err(ImapError::ConnectionClosed);
+            }
+            state.transfer_commands += 1;
+        }
         let copies = self.change_selected("COPY", |mailbox| {
             Ok(mailbox
                 .messages
