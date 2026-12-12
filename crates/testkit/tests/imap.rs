@@ -1,5 +1,6 @@
 //! IMAP against a real Dovecot (docker-mailserver): sync, IDLE, flags both ways, move,
-//! delete, non-ASCII mailbox names, a large message, a server restart and a wrong password.
+//! delete, non-ASCII mailbox names, a large message, a server restart, a wrong password, and
+//! mail stored by its header only (search on the server, body on open, Free space).
 //! Tests that share the server each use their own user.
 //!
 //! `scripts/integration.sh imap` (it removes the containers afterwards)
@@ -7,7 +8,9 @@
 
 use hermod_engine::{ConnectionSecurity, Engine, EngineEvent, Incoming, MessageId, TlsConnector};
 use hermod_protocol::{
-    RemoteImageLoad, RemoteImageSettings, RemoteImageState, SearchRequest, SearchScope, SearchSort,
+    BodyDownload, DownloadOptions, DownloadPolicy, FreeSpaceRequest, RemoteImageLoad,
+    RemoteImageSettings, RemoteImageState, SearchRequest, SearchScope, SearchSort,
+    ServerSearchRequest,
 };
 use hermod_testkit::accounts::{
     Passwords, account_id, closed_port, engine, eventually, imap_account, incoming_on, mail_to,
@@ -799,5 +802,132 @@ async fn search_filters_and_scopes_find_the_right_mail() {
             "{query}"
         );
     }
+    engine.shutdown().await;
+}
+
+/// The subjects the IMAP servers find for `query` (stored mail only), sorted.
+async fn found_on_server(engine: &Engine<TlsConnector>, query: &str) -> Vec<String> {
+    let request = ServerSearchRequest {
+        query: query.to_owned(),
+        scope: SearchScope::Everywhere,
+    };
+    let result = engine.search_on_server(&request).await.expect("search");
+    assert_eq!(result.failed, Vec::<String>::new(), "{query}");
+    let mut subjects: Vec<String> = result
+        .messages
+        .into_iter()
+        .filter_map(|message| message.subject)
+        .collect();
+    subjects.sort();
+    subjects
+}
+
+/// How many of the account's messages are stored by their header only.
+async fn headers_only(engine: &Engine<TlsConnector>) -> u64 {
+    engine.storage().await.expect("storage")[0].headers_only
+}
+
+/// Nina's mail: a 28 KB plan and a greeting in UTF-8.
+async fn seed_headers_only_mail(server: &MailServer) {
+    let head = |subject: &str| {
+        format!(
+            "From: Alice <alice@example.org>\r\nTo: nina@example.test\r\nSubject: {subject}\r\n\
+             Message-ID: <{subject}.nina@example.test>\r\nMIME-Version: 1.0\r\n\
+             Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"
+        )
+    };
+    let plan = format!(
+        "{}The zebra crossing plan.\r\n{}\r\n",
+        head("Plan"),
+        "padding line\r\n".repeat(2000)
+    );
+    server.deliver("nina", "INBOX", &plan).await;
+    let greeting = format!("{}Viele Grüße aus Köln\r\n", head("Greeting"));
+    server.deliver("nina", "INBOX", &greeting).await;
+}
+
+/// Free space drops the body of `id` (the only one over 10 KB); opened, it comes back.
+async fn free_space_drops_the_body_again(engine: &Engine<TlsConnector>, id: MessageId) {
+    let request = FreeSpaceRequest {
+        account: account_id().to_string(),
+        older_than_days: None,
+        larger_than_kb: Some(10),
+    };
+    assert_eq!(
+        engine
+            .free_space_preview(&request)
+            .await
+            .expect("preview")
+            .messages,
+        1
+    );
+    assert_eq!(
+        engine
+            .free_space(&request)
+            .await
+            .expect("free space")
+            .messages,
+        1
+    );
+    assert_eq!(headers_only(engine).await, 2);
+    assert_eq!(
+        found(engine, "zebra", SearchScope::Everywhere).await,
+        Vec::<String>::new()
+    );
+    let shown = engine.message(id).await.expect("fetched again");
+    assert!(shown.body_text.contains("zebra crossing"), "{shown:?}");
+}
+
+/// Nina downloads headers only: Dovecot's UID SEARCH finds what only the bodies say (also
+/// in UTF-8, sent as a literal), opening a message fetches its body, and Free space drops it
+/// again.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn headers_only_mail_is_searched_on_the_server_and_fetched_when_opened() {
+    let server = mail::shared().await;
+    seed_headers_only_mail(server).await;
+    let data = TempDir::new().unwrap();
+    let engine = engine(
+        data.path(),
+        imap_account(server, "nina"),
+        Passwords::new(PASSWORD),
+    );
+    engine
+        .set_download_options(DownloadOptions {
+            account: account_id().to_string(),
+            policy: DownloadPolicy {
+                bodies: BodyDownload::Headers,
+                ..DownloadPolicy::default()
+            },
+            folders: Vec::new(),
+        })
+        .await
+        .unwrap();
+    engine.sync(&account_id()).await.unwrap();
+
+    assert_eq!(subjects(&engine, "INBOX").await, ["Greeting", "Plan"]);
+    assert_eq!(headers_only(&engine).await, 2);
+    assert_eq!(
+        found(&engine, "zebra", SearchScope::Everywhere).await,
+        Vec::<String>::new()
+    );
+    assert_eq!(found_on_server(&engine, "zebra").await, ["Plan"]);
+    assert_eq!(found_on_server(&engine, "grüße").await, ["Greeting"]);
+    assert_eq!(
+        found_on_server(&engine, "from:alice subject:plan").await,
+        ["Plan"]
+    );
+
+    let summary = message(&engine, "INBOX", "Plan").await;
+    assert!(summary.size > 20_000, "the server's size: {summary:?}");
+    let shown = engine.message(MessageId(summary.id)).await.unwrap();
+    assert!(shown.body_text.contains("zebra crossing"), "{shown:?}");
+    assert_eq!(headers_only(&engine).await, 1);
+    assert_eq!(
+        found(&engine, "zebra", SearchScope::Everywhere).await,
+        ["Plan"]
+    );
+
+    free_space_drops_the_body_again(&engine, MessageId(summary.id)).await;
     engine.shutdown().await;
 }
