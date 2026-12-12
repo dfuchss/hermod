@@ -495,17 +495,21 @@ async fn move_by_copy_whose_answer_was_lost_is_not_copied_again() {
 
 /// Without MOVE, the server copies but the COPY's answer is lost, and another mail with the
 /// same Message-ID and INTERNALDATE but another size came into the target just before: the
-/// retry takes the copy for the copy, not that mail, and copies nothing again.
+/// retry takes the copy for the copy, not that mail, and copies nothing again. Taken for the
+/// copy, that mail would stand for the moved message and never be listed itself.
 #[tokio::test]
 async fn move_by_copy_whose_answer_was_lost_takes_its_own_copy() {
     for capabilities in [PLAIN_UIDPLUS, PLAIN] {
         let setup = Setup::new(capabilities, &["one"], &[("Archive", None)]).await;
         let message = setup.inbox_message("one").await;
         let received = setup.server.received("INBOX", Uid(1));
-        let other = [mail("one").as_slice(), b"and more\r\n"].concat();
+        let other = String::from_utf8(mail("one"))
+            .unwrap()
+            .replace("Subject: one", "Subject: other one");
+        let other = other.as_bytes();
         setup
             .server
-            .deliver_before_next_copy("Archive", &other, received);
+            .deliver_before_next_copy("Archive", other, received);
         setup.server.lose_next_copy_answer();
 
         setup
@@ -524,6 +528,9 @@ async fn move_by_copy_whose_answer_was_lost_takes_its_own_copy() {
         );
         assert_eq!(setup.server.raw("Archive", Uid(2)), Some(mail("one")));
         assert_original_deleted(&setup, capabilities);
+        let mut archived = listed(&setup, "Archive").await;
+        archived.sort();
+        assert_eq!(archived, ["one", "other one"], "{capabilities:?}");
         assert_eq!(listed(&setup, "INBOX").await, Vec::<String>::new());
         assert_eq!(setup.pending().await, 0);
         setup.engine.shutdown().await;
