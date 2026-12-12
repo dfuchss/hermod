@@ -2,7 +2,7 @@
 
 use crate::capabilities::ChangeDetection;
 use crate::error::{ImapError, Result};
-use crate::types::{FlagAction, KnownMailboxState, ModSeq, SearchKey};
+use crate::types::{FlagAction, KnownMailboxState, ModSeq, SearchKey, Uid};
 use crate::uid_set::UidSet;
 
 /// Quotes a mailbox name as an IMAP quoted string. Names come from LIST, so they are already
@@ -73,6 +73,12 @@ pub(crate) fn fetch_flags_command(
 /// `\Seen`.
 pub(crate) fn fetch_raw_command(uids: &UidSet) -> String {
     format!("UID FETCH {uids} (UID INTERNALDATE BODY.PEEK[])")
+}
+
+/// `UID FETCH <uid> (UID BODY.PEEK[]<offset.length>)`: one piece of a message (RFC 3501
+/// partial fetch), for downloading a large one piece by piece, without setting `\Seen`.
+pub(crate) fn fetch_partial_command(uid: Uid, offset: u32, length: u32) -> String {
+    format!("UID FETCH {} (UID BODY.PEEK[]<{offset}.{length}>)", uid.0)
 }
 
 /// `UID FETCH <set> (UID INTERNALDATE BODY.PEEK[HEADER])`: the header of messages too large
@@ -440,6 +446,14 @@ mod tests {
         assert_eq!(
             fetch_raw_command(&uids),
             "UID FETCH 4:5 (UID INTERNALDATE BODY.PEEK[])"
+        );
+    }
+
+    #[test]
+    fn fetch_partial_peeks_at_one_piece() {
+        assert_eq!(
+            fetch_partial_command(Uid(7), 1_048_576, 1_048_576),
+            "UID FETCH 7 (UID BODY.PEEK[]<1048576.1048576>)"
         );
     }
 }

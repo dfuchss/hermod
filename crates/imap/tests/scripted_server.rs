@@ -460,6 +460,48 @@ async fn too_many_mailboxes_fail_the_listing() {
     server.await.expect("server");
 }
 
+/// A partial fetch gives the piece the server sent with its origin, an empty one past the end,
+/// and None when the server sends nothing for the UID (the message is gone).
+#[tokio::test]
+async fn a_partial_fetch_gives_one_piece() {
+    let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn(async move {
+        let (mut reader, mut writer) = logged_in(server_stream).await;
+        let answers = [
+            (
+                "A0004 UID FETCH 7 (UID BODY.PEEK[]<0.5>)",
+                "* 1 FETCH (UID 7 BODY[]<0> {5}\r\nHello)\r\nA0004 OK done\r\n",
+            ),
+            (
+                "A0005 UID FETCH 7 (UID BODY.PEEK[]<5.5>)",
+                "* 1 FETCH (UID 7 BODY[]<5> \"\")\r\nA0005 OK done\r\n",
+            ),
+            (
+                "A0006 UID FETCH 8 (UID BODY.PEEK[]<0.5>)",
+                "A0006 OK done\r\n",
+            ),
+        ];
+        for (expected, answer) in answers {
+            assert_eq!(read_line(&mut reader).await, expected);
+            writer.write_all(answer.as_bytes()).await.expect("answer");
+        }
+    });
+    let mut session = AsyncImapSession::login(client_stream, &credentials(), Greeting::Pending)
+        .await
+        .expect("login");
+
+    let first = session.fetch_partial(Uid(7), 0, 5).await.expect("first");
+    assert_eq!(first.as_deref(), Some(&b"Hello"[..]));
+    let past_the_end = session.fetch_partial(Uid(7), 5, 5).await.expect("end");
+    assert_eq!(past_the_end.as_deref(), Some(&b""[..]));
+    assert_eq!(
+        session.fetch_partial(Uid(8), 0, 5).await.expect("gone"),
+        None
+    );
+    drop(session);
+    server.await.expect("server");
+}
+
 /// Greets and logs the client in ([`LOGIN_ONLY`]); the halves of the connection for the
 /// test's own answers.
 async fn logged_in(

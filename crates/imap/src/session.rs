@@ -4,8 +4,9 @@ use crate::activity::{Activity, Watched, within};
 use crate::capabilities::{AuthMethod, ChangeDetection, ServerCapabilities};
 use crate::commands::{
     append_command, create_command, delete_command, examine_command, fetch_flags_command,
-    fetch_headers_command, fetch_raw_command, fetch_sizes_command, rename_command, search_command,
-    search_message_id_command, select_command, store_command, transfer_command,
+    fetch_headers_command, fetch_partial_command, fetch_raw_command, fetch_sizes_command,
+    rename_command, search_command, search_message_id_command, select_command, store_command,
+    transfer_command,
 };
 use crate::error::{ImapError, Result};
 use crate::responses::{
@@ -75,6 +76,17 @@ pub trait ImapSession: Send {
         uids: &UidSet,
         max_bytes: usize,
     ) -> impl Future<Output = Result<Vec<RawMessage>>> + Send;
+
+    /// Bytes `offset..offset + length` of a message in the open mailbox
+    /// (`BODY.PEEK[]<offset.length>`): fewer at its end (none past it); None if the server
+    /// sent nothing for the UID (the message is gone). For downloading a message too large to
+    /// hold in memory piece by piece: one answer is never much larger than `length`.
+    fn fetch_partial(
+        &mut self,
+        uid: Uid,
+        offset: u32,
+        length: u32,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>>> + Send;
 
     /// The headers of the given messages (`BODY.PEEK[HEADER]`), for messages too large to
     /// download ([`crate::MAX_MESSAGE_BYTES`]).
@@ -394,6 +406,22 @@ impl<Stream: Transport> ImapSession for AsyncImapSession<Stream> {
         })
         .await?;
         Ok(messages)
+    }
+
+    async fn fetch_partial(
+        &mut self,
+        uid: Uid,
+        offset: u32,
+        length: u32,
+    ) -> Result<Option<Vec<u8>>> {
+        let mut piece = None;
+        self.run_command_with(&fetch_partial_command(uid, offset, length), |response| {
+            if let Some(message) = raw_message(response).filter(|message| message.uid == uid) {
+                piece = Some(message.bytes);
+            }
+        })
+        .await?;
+        Ok(piece)
     }
 
     async fn fetch_headers(&mut self, uids: &UidSet) -> Result<Vec<RawMessage>> {
