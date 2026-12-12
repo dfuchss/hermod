@@ -272,6 +272,10 @@ impl BlobStore {
 
 /// Makes a rename in `directory` durable. Windows has no directory handles to sync; NTFS
 /// journals the rename itself.
+#[cfg_attr(
+    not(unix),
+    expect(clippy::unnecessary_wraps, reason = "fails only on Unix")
+)]
 fn sync_directory(directory: &Path) -> Result<(), Error> {
     #[cfg(unix)]
     fs::File::open(directory)
