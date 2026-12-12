@@ -1,7 +1,7 @@
 // The sidebar footer: one screen at a time (mail, calendar, contacts, settings), the Help menu
 // with About, and tooltips that stay inside the window.
 import { test, expect, shoot } from '../support/fixtures.js';
-import { dialog, footer, intro, mailbox, messageList, openMessage, reader, waitForInbox } from '../support/ui.js';
+import { dialog, footer, intro, mailbox, messageList, openMessage, reader, sidebar, waitForInbox } from '../support/ui.js';
 
 const settings = (page) => page.getByRole('region', { name: 'Settings' });
 const calendar = (page) => page.getByRole('region', { name: 'Calendar' });
@@ -109,6 +109,42 @@ test('every footer tooltip stays inside the window', async ({ app }) => {
   expect(edge.x + edge.width).toBeLessThanOrEqual(viewport.width);
   // Away from the controls, the hint goes.
   await page.mouse.move(1, 1);
+  await expect(tooltip).toHaveCount(0);
+});
+
+test('a tooltip shows on keyboard focus, describes its control and goes on a key or a scroll', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  const tooltip = page.locator('.tooltip.visible');
+  const gear = footer(page).getByRole('button', { name: 'Settings', exact: true });
+  const sync = footer(page).getByRole('button', { name: 'Sync now', exact: true });
+
+  // Keyboard focus shows the hint.
+  // (WebKit's Tab may skip buttons; focus that follows a key press is keyboard focus too.)
+  await page.keyboard.press('Shift');
+  await sync.focus();
+  await expect(sync).toBeFocused();
+  expect(await sync.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
+  await expect(tooltip).toHaveText('Sync now');
+  // A hint that only repeats the name describes nothing.
+  await expect(sync).not.toHaveAttribute('aria-describedby');
+  // The gear's adds the shortcut to the name: it is the gear's description.
+  await gear.hover();
+  await expect(tooltip).toHaveText(await gear.getAttribute('data-tooltip'));
+  await expect(gear).toHaveAttribute('aria-describedby', 'hermod-tooltip');
+  await expect(gear).toHaveAccessibleDescription(await gear.getAttribute('data-tooltip'));
+  await expect(gear).toHaveAccessibleName('Settings');
+
+  // A key press hides it (and drops the description) ...
+  await page.keyboard.press('Shift');
+  await expect(tooltip).toHaveCount(0);
+  await expect(gear).not.toHaveAttribute('aria-describedby');
+
+  // ... and so does a scroll of any element: the hint would stay behind.
+  await page.mouse.move(1, 1);
+  await gear.hover();
+  await expect(tooltip).toHaveCount(1);
+  await sidebar(page).locator('.mailbox-nav').evaluate((element) => element.dispatchEvent(new Event('scroll')));
   await expect(tooltip).toHaveCount(0);
 });
 

@@ -2,9 +2,13 @@
 //! the pointer (or with the keyboard focus) and kept inside the window, so a hint at the edge
 //! of the sidebar or the window is never cut off. Below the control by default, above it with
 //! `tooltip-above` or when there is no room below. Long hints wrap; `\n` starts a new line.
+//! While shown, the hint describes its control (`aria-describedby`) unless it only repeats the
+//! control's name; a key press, a scroll or a resize hides it, the next pointer move or focus
+//! brings it back at the right place.
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Element, EventTarget, HtmlElement};
 
@@ -12,6 +16,8 @@ use web_sys::{Element, EventTarget, HtmlElement};
 const GAP: f64 = 6.0;
 /// The least space between a hint and the window's edge.
 const MARGIN: f64 = 8.0;
+/// The id of the hint, for the `aria-describedby` of the control it belongs to.
+const ID: &str = "hermod-tooltip";
 
 /// A box on the page, in CSS pixels from the window's top left corner.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,7 +69,9 @@ impl Hint {
         let document = web_sys::window()?.document()?;
         let element: HtmlElement = document.create_element("div").ok()?.dyn_into().ok()?;
         element.set_class_name("tooltip");
-        // The controls carry their names (aria-label); the hint is for the eye only.
+        element.set_id(ID);
+        // Out of the accessibility tree, so no stale hint is found there; a control it
+        // describes still gets its text (a description may refer to a hidden element).
         let _ = element.set_attribute("aria-hidden", "true");
         Some(Self {
             element,
@@ -110,12 +118,21 @@ impl Hint {
         let _ = style.set_property("left", &format!("{left}px"));
         let _ = style.set_property("top", &format!("{top}px"));
         let _ = self.element.class_list().add_1("visible");
-        *self.anchor.borrow_mut() = Some(control);
+        if describes(control.get_attribute("aria-label").as_deref(), &text)
+            && !control.has_attribute("aria-describedby")
+        {
+            let _ = control.set_attribute("aria-describedby", ID);
+        }
+        if let Some(previous) = self.anchor.replace(Some(control)) {
+            undescribe(&previous);
+        }
     }
 
     fn hide(&self) {
         let _ = self.element.class_list().remove_1("visible");
-        *self.anchor.borrow_mut() = None;
+        if let Some(previous) = self.anchor.take() {
+            undescribe(&previous);
+        }
     }
 
     /// The pointer or the focus reached `target`: shows the hint of its control, or hides it.
@@ -134,6 +151,19 @@ impl Hint {
             Some(control) => self.show(control),
             None => self.hide(),
         }
+    }
+}
+
+/// Whether a hint `text` tells more than the control's `label` (its `aria-label`), so it is
+/// worth reading out as the control's description.
+fn describes(label: Option<&str>, text: &str) -> bool {
+    label.is_none_or(|label| label.trim() != text.trim())
+}
+
+/// Drops the description [`Hint::show`] gave `control`.
+fn undescribe(control: &Element) {
+    if control.get_attribute("aria-describedby").as_deref() == Some(ID) {
+        let _ = control.remove_attribute("aria-describedby");
     }
 }
 
@@ -166,10 +196,33 @@ pub(crate) fn install() {
     });
     let blur = hint.clone();
     let _ = window_event_listener(leptos::ev::focusout, move |_| blur.hide());
-    // A click or a scroll moves on; the hint would cover what comes next.
+    hide_on_moving_on(&hint);
+}
+
+/// A click, a key press, a scroll (of any element) or a resize moves on: the hint would cover
+/// what comes next, or no longer sit at its control. Tab's focus shows the next hint after it.
+fn hide_on_moving_on(hint: &Hint) {
+    use leptos::prelude::window_event_listener;
     let press = hint.clone();
     let _ = window_event_listener(leptos::ev::mousedown, move |_| press.hide());
-    let _ = window_event_listener(leptos::ev::wheel, move |_| hint.hide());
+    let key = hint.clone();
+    let _ = window_event_listener(leptos::ev::keydown, move |_| key.hide());
+    let wheel = hint.clone();
+    let _ = window_event_listener(leptos::ev::wheel, move |_| wheel.hide());
+    let resize = hint.clone();
+    let _ = window_event_listener(leptos::ev::resize, move |_| resize.hide());
+    // A scroll does not bubble: caught on its way down instead, for every scrolling element.
+    // Leaked on purpose, like the listeners above: they live as long as the window.
+    let scroll = hint.clone();
+    let closure = Closure::<dyn FnMut()>::new(move || scroll.hide());
+    if let Some(window) = web_sys::window() {
+        let _ = window.add_event_listener_with_callback_and_bool(
+            "scroll",
+            closure.as_ref().unchecked_ref(),
+            true,
+        );
+    }
+    closure.forget();
 }
 
 #[cfg(test)]
@@ -185,6 +238,13 @@ mod tests {
             width: 32.0,
             height: 32.0,
         }
+    }
+
+    #[test]
+    fn a_hint_that_repeats_the_name_is_no_description() {
+        assert!(!describes(Some("Sync now"), "Sync now"));
+        assert!(describes(Some("Settings"), "Settings  Ctrl+,"));
+        assert!(describes(None, "Encrypt for every recipient and you"));
     }
 
     #[test]
