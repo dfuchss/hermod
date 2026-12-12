@@ -145,7 +145,7 @@ pub(crate) fn focus_main<R: Runtime>(app: &AppHandle<R>) -> bool {
 /// dialog is asked for there).
 pub(crate) fn file_dialog<R: Runtime>(app: &AppHandle<R>) -> FileDialogBuilder<R> {
     let dialog = app.dialog().file();
-    match app.get_webview_window(MAIN_WINDOW) {
+    match dialog_parent(app) {
         Some(main) => dialog.set_parent(&main),
         None => dialog,
     }
@@ -157,10 +157,20 @@ pub(crate) fn message_dialog<R: Runtime>(
     message: impl Into<String>,
 ) -> MessageDialogBuilder<R> {
     let dialog = app.dialog().message(message);
-    match app.get_webview_window(MAIN_WINDOW) {
+    match dialog_parent(app) {
         Some(main) => dialog.parent(&main),
         None => dialog,
     }
+}
+
+/// The window dialogs are modal to: the main window, except on macOS. There a parent makes the
+/// dialog a sheet, whose animation runs a nested run loop that can re-enter tao's event handler
+/// and deadlock on its mutex; a free-standing panel is app-modal anyway.
+fn dialog_parent<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
+    app.get_webview_window(MAIN_WINDOW)
 }
 
 #[cfg(test)]
@@ -189,6 +199,18 @@ mod tests {
         assert!(app.get_webview_window(MAIN_WINDOW).is_some());
         assert!(!focus_main(app.handle()), "only brought forward");
         assert_eq!(app.webview_windows().len(), 1);
+    }
+
+    /// Dialogs are modal to the main window on Linux and Windows; on macOS, where a parent
+    /// would make them sheets that can deadlock tao, they stand on their own.
+    #[test]
+    fn dialogs_are_modal_to_the_main_window_but_no_sheets() {
+        let app = mock_app();
+        assert!(dialog_parent(app.handle()).is_none(), "no main window");
+        focus_main(app.handle());
+        let parent = dialog_parent(app.handle()).map(|window| window.label().to_owned());
+        let expected = (!cfg!(target_os = "macos")).then(|| MAIN_WINDOW.to_owned());
+        assert_eq!(parent, expected);
     }
 
     fn allowed(url: &str, origins: &[&str]) -> bool {
