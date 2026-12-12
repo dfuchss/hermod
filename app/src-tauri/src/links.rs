@@ -477,6 +477,7 @@ mod tests {
             remote_images: hermod_protocol::RemoteImages::default(),
             idn_sender: None,
             download_size: None,
+            own_markdown: false,
         }
     }
 }

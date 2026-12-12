@@ -17,7 +17,7 @@ use hermod_protocol::{
     AccountSummary, ConnectionState, DisplayMessage, EncryptionSummary, EngineEvent,
     MailboxSummary, MessageSummary,
 };
-use hermod_store::Batch;
+use hermod_store::{Batch, MessageState};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -504,24 +504,7 @@ impl<C: Connector> Engine<C> {
         remote: RemoteRequest,
     ) -> Result<DisplayMessage, Error> {
         let raw = self.readable_raw(message).await?;
-        let state = self
-            .store
-            .read(move |store| {
-                let mut state = store.message_state(message)?;
-                // Shown where a pending move lists it.
-                if let Some(pending) = state.pending_mailbox {
-                    let listed = store
-                        .mailboxes(&state.location.account)?
-                        .into_iter()
-                        .find(|mailbox| mailbox.id == pending);
-                    if let Some(listed) = listed {
-                        state.location.mailbox = listed.id;
-                        state.location.mailbox_name = listed.name;
-                    }
-                }
-                Ok(state)
-            })
-            .await?;
+        let state = self.listed_state(message).await?;
         let config = self.account(&state.location.account).ok();
         let checked = self.message_security(&raw, prompt, config.as_ref()).await?;
         let mut authentication = self
@@ -535,6 +518,16 @@ impl<C: Connector> Engine<C> {
         show_content(&mut shown, &checked);
         let header_protection =
             crate::incoming::apply_protected_headers(&mut shown, &checked, &outer_senders);
+        let own_markdown = self
+            .show_own_markdown(
+                &mut shown,
+                crate::own_markdown::MarkdownOrigin {
+                    account: config.as_ref(),
+                    mailbox: state.location.mailbox,
+                    senders: &outer_senders,
+                },
+            )
+            .await?;
         let remote_context = RemoteContext {
             message,
             senders: &outer_senders,
@@ -556,11 +549,32 @@ impl<C: Connector> Engine<C> {
             },
         );
         display.remote_images = remote_images;
+        display.own_markdown = own_markdown;
         display.idn_sender = outer_senders
             .first()
             .and_then(|sender| hermod_mime::ascii_domain_address(sender));
         self.offer_download(&mut display).await?;
         Ok(display)
+    }
+
+    /// The state of `message`, located where a pending move lists it.
+    async fn listed_state(&self, message: MessageId) -> Result<MessageState, Error> {
+        self.store
+            .read(move |store| {
+                let mut state = store.message_state(message)?;
+                if let Some(pending) = state.pending_mailbox {
+                    let listed = store
+                        .mailboxes(&state.location.account)?
+                        .into_iter()
+                        .find(|mailbox| mailbox.id == pending);
+                    if let Some(listed) = listed {
+                        state.location.mailbox = listed.id;
+                        state.location.mailbox_name = listed.name;
+                    }
+                }
+                Ok(state)
+            })
+            .await
     }
 
     /// Shows a message too large to download by itself by its header and size only: the
@@ -582,6 +596,7 @@ impl<C: Connector> Engine<C> {
             display.download_size = Some(state.server_size);
             display.body_text = String::new();
             display.sanitized_html = None;
+            display.own_markdown = false;
             display.attachments = Vec::new();
         } else if state.is_none() && size > hermod_store::MAX_WHOLE_READ {
             display.attachments = Vec::new();
@@ -1057,9 +1072,11 @@ fn show_content(shown: &mut hermod_mime::DisplayMessage, checked: &crate::incomi
             shown.sanitized_html = None;
             shown.remote_images.clear();
             shown.attachments.clear();
+            shown.markdown = None;
         }
         Some(inner) => {
             shown.body_text.clone_from(&inner.body_text);
+            shown.markdown.clone_from(&inner.markdown);
             shown.sanitized_html.clone_from(&inner.sanitized_html);
             shown.remote_images.clone_from(&inner.remote_images);
             shown.attachments.clone_from(&inner.attachments);
@@ -1073,6 +1090,7 @@ fn show_content(shown: &mut hermod_mime::DisplayMessage, checked: &crate::incomi
             shown.sanitized_html = None;
             shown.remote_images.clear();
             shown.attachments.clear();
+            shown.markdown = None;
         }
         None => {}
     }

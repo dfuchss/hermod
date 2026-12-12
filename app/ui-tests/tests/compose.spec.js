@@ -66,7 +66,9 @@ test('compose: autocomplete, Markdown, attachment, send, undo send', async ({ ap
   await mailbox(page, 'Work', 'Sent').click();
   await expect(row(page, /Daylight figures/)).toBeVisible({ timeout: 30_000 });
   await openMessage(page, /Daylight figures/);
-  await expect(page.getByRole('region', { name: 'Message', exact: true })).toContainText('new figures');
+  // Written in Hermod: its Markdown shows formatted.
+  await expect(page.getByRole('region', { name: 'Message', exact: true })
+    .locator('iframe[title="Formatted message"]')).toHaveAttribute('srcdoc', /new figures/);
 });
 
 test('Enter never sends: it finishes an address; an empty subject asks first', async ({ app }) => {

@@ -1,7 +1,8 @@
 //! Building outgoing messages with `mail-builder`.
 //!
-//! The `text/plain` body is the Markdown source exactly as written (no `format=flowed`); the
-//! optional HTML alternative is rendered from it by `pulldown-cmark`. Every body part comes out
+//! The `text/plain` body is the Markdown source exactly as written (no `format=flowed`), marked
+//! as Markdown by a `Content-Type` parameter (see [`crate::markdown`]); the optional HTML
+//! alternative is rendered from it by `pulldown-cmark`. Every body part comes out
 //! 7-bit and CRLF-only: `mail-builder` picks quoted-printable or base64 for non-ASCII text, long
 //! lines and trailing whitespace, so a part survives transport unchanged and can be signed
 //! (PGP/MIME, M3). [`body_part`] gives that part; multipart boundaries are fixed when the part is
@@ -237,7 +238,7 @@ pub fn body_part(draft: &Draft) -> MimePart<'_> {
 pub(crate) fn body_part_with(draft: &Draft, encoding: TextEncoding) -> MimePart<'_> {
     let body = unix_line_endings(&draft.body_markdown);
     let html = draft.html_alternative.then(|| markdown_to_html(&body));
-    let plain = text_part("text/plain", body, encoding);
+    let plain = markdown_part(body, encoding);
     let text = if let Some(html) = html {
         let html = text_part("text/html", html.into(), encoding);
         multipart("multipart/alternative", vec![plain, html])
@@ -282,9 +283,18 @@ fn has_controls(text: &str) -> bool {
         .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
 }
 
+/// The `text/plain` part of Markdown `text`, marked as Markdown (`hermod-markup="markdown"`):
+/// the reader shows the user's own Markdown formatted.
+pub(crate) fn markdown_part(text: Cow<'_, str>, encoding: TextEncoding) -> MimePart<'_> {
+    let content_type = ContentType::new("text/plain")
+        .attribute("charset", "utf-8")
+        .attribute(crate::markdown::MARKUP_PARAMETER, crate::markdown::MARKDOWN);
+    text_part(content_type, text, encoding)
+}
+
 /// A `text/*` part in UTF-8.
 pub(crate) fn text_part<'x>(
-    content_type: &'x str,
+    content_type: impl Into<ContentType<'x>>,
     text: Cow<'x, str>,
     encoding: TextEncoding,
 ) -> MimePart<'x> {
@@ -424,7 +434,7 @@ fn envelope_recipients(draft: &Draft) -> Vec<String> {
 
 /// The HTML part of `markdown`. Raw HTML in it is shown as text, never passed through: quoted
 /// or pasted text could otherwise turn into a live link or form in a mail from the user.
-fn markdown_to_html(markdown: &str) -> String {
+pub(crate) fn markdown_to_html(markdown: &str) -> String {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
     let markdown = separate_signature_delimiter(markdown);
     let events = Parser::new_ext(&markdown, options).map(|event| match event {

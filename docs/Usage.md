@@ -32,6 +32,7 @@ Each account in the sidebar shows its connection state. When a server is unreach
 
 - Click a message or move with `J`/`K` or the arrow keys. A message counts as read when you open it, or after a delay you set in Settings → General.
 - Mail with an HTML part opens as text unless you turn on **Show HTML** in Settings → General; the Text/HTML switch in the reader remembers your choice per sender. HTML is cleaned of scripts and shown in a sandbox.
+- **Your own Markdown** shows formatted (bold, italics, lists, links, code, quotes, headings) when you wrote the message in Hermod: in Sent and Drafts, and a mail to yourself in the Inbox while its copy is in Sent. The Markdown/Formatted switch shows the source as you wrote it. Everything else in plain text, including mail that only claims to come from your address, shows as text. The formatted view is cleaned and sandboxed like HTML mail: raw HTML in the Markdown stays text, links ask first and remote images stay blocked. The signature check is about the message as sent; formatting only changes the view.
 - **Remote images** are blocked. *Load once* fetches them for this message; *Always for this sender* adds the sender (or its domain) to a list, and its images then load on their own, but only when the message's domain is verified by DKIM/DMARC (a forged sender must not trigger them). Images of encrypted mail never load on their own; decrypted mail never loads them at all. Hermod fetches the images itself, never the web view. The list is in Settings → Remote images.
 - **Links** open in your browser after a dialog showing the full address, with a warning when the link text names a different host. `mailto:` links open a compose window.
 - **Attachments** can be saved (one or all). Documents, pictures, audio, video, calendars and contacts can also be opened with the system's app; anything else (programs, scripts, archives, web pages, attached messages) is only saved, after a warning. Opened and saved files are marked as downloaded (macOS quarantine, the Windows zone identifier), so the system's protections apply; legacy Office files (`.doc`, `.xls`, `.ppt`, `.rtf`) are opened only where that mark exists.
@@ -85,7 +86,7 @@ Search in the current folder, the account or everywhere, sorted by date (paged) 
 
 ![The compose window with two recipients as chips](screenshots/compose-recipients-light.png)
 
-- The text is **Markdown**: it is sent as written in the plain-text part. *Also send as HTML* adds an HTML version rendered from it. Raw HTML in the Markdown is escaped.
+- The text is **Markdown**: it is sent as written in the plain-text part, marked as Markdown (a `hermod-markup="markdown"` parameter other mail clients ignore), so Hermod shows your own mail formatted again. *Also send as HTML* (off by default) adds an HTML version rendered from it for the recipients. Raw HTML in the Markdown is escaped.
 - Recipients complete from your address books and from the addresses in stored mail.
 - **From** picks the identity from a compact list (type its first letter to jump to it); with several identities a reply comes from the address the mail was sent to.
 - The **Signature** list in the footer swaps the [signature](#signatures) in place.

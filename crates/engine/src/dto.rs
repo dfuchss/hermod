@@ -100,5 +100,7 @@ pub(crate) fn display_message(
         remote_images: hermod_protocol::RemoteImages::default(),
         idn_sender: None,
         download_size: None,
+        // Set by the caller, which decides whether the Markdown is the user's own.
+        own_markdown: false,
     }
 }

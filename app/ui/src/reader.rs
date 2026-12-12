@@ -1,5 +1,6 @@
 //! The reader: actions (reply, flags, move, delete), headers, attachments and the body, as text
-//! with clickable links or as sanitised HTML in a sandboxed iframe.
+//! with clickable links or as sanitised HTML in a sandboxed iframe. The user's own Markdown
+//! (written in Hermod) shows formatted the same way, its source a click away.
 
 use crate::actions::{BulkSummary, MessageActions, OpenMessage};
 use crate::api;
@@ -174,7 +175,13 @@ fn Message(message: DisplayMessage) -> impl IntoView {
     };
     let sender_address = address.clone();
     let rule_seed = (format::sender_address(&from), message.subject.clone());
-    let has_html = message.sanitized_html.is_some();
+    let kind = if message.own_markdown {
+        BodyKind::Markdown
+    } else if message.sanitized_html.is_some() {
+        BodyKind::Html
+    } else {
+        BodyKind::Text
+    };
     let remote = RemoteView::new(
         message.id,
         message.sanitized_html.unwrap_or_default(),
@@ -184,7 +191,8 @@ fn Message(message: DisplayMessage) -> impl IntoView {
         view! { <crate::contacts::AddSenderButton name=sender.clone() address=address.clone() /> };
     let avatar_class = format!("avatar tone-{}", format::avatar_tone(&sender));
     let initials = format::initials(&sender);
-    let show_html = RwSignal::new(false);
+    // The user's own Markdown shows formatted at once; HTML mail only as the user chose.
+    let show_html = RwSignal::new(kind == BodyKind::Markdown);
     let subject = message.subject.unwrap_or_else(|| "(no subject)".to_owned());
     let print = print_action(
         ui,
@@ -240,7 +248,7 @@ fn Message(message: DisplayMessage) -> impl IntoView {
                             <Attachments message=message.id attachments=message.attachments />
                             <MessageBody
                                 text=message.body_text
-                                has_html
+                                kind
                                 show_html
                                 remote
                                 sender=sender_address
@@ -285,15 +293,28 @@ fn recipients(label: &'static str, value: Option<String>) -> impl IntoView {
     })
 }
 
+/// What the body of the open message can be shown as.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BodyKind {
+    /// Text only.
+    Text,
+    /// Text or HTML.
+    Html,
+    /// The user's own Markdown: formatted (rendered by the backend, cleaned like HTML) or as
+    /// its source.
+    Markdown,
+}
+
 /// The body as text or, if the message has HTML, as sanitised HTML in an iframe without
 /// scripts and with a unique origin (`sandbox` without any allowance): text unless the user
-/// chose to see mail from `sender` (its domain, or all mail) as HTML. Its links are routed
-/// through the backend's confirmation, its inline images are part of it, and remote images
-/// only come in as the backend fetched them (see [`RemoteImagesBar`]).
+/// chose to see mail from `sender` (its domain, or all mail) as HTML. The user's own Markdown
+/// shows formatted the same way unless the user asks for its source. Links are routed through
+/// the backend's confirmation, inline images are part of the HTML, and remote images only come
+/// in as the backend fetched them (see [`RemoteImagesBar`]).
 #[component]
 fn MessageBody(
     text: String,
-    has_html: bool,
+    kind: BodyKind,
     show_html: RwSignal<bool>,
     remote: RemoteView,
     sender: Option<String>,
@@ -306,7 +327,7 @@ fn MessageBody(
             remote.load_if_listed(ui);
         }
     });
-    if has_html {
+    if kind == BodyKind::Html {
         let lookup = sender.clone().unwrap_or_default();
         leptos::task::spawn_local(async move {
             // Without the choice, the message stays text.
@@ -320,8 +341,26 @@ fn MessageBody(
     }
     let text = StoredValue::new(text);
     let bar_sender = StoredValue::new(sender.clone());
+    let markdown = kind == BodyKind::Markdown;
+    let (text_label, text_icon, html_label, html_icon, frame_title) = if markdown {
+        (
+            "Markdown",
+            icondata::LuCode,
+            "Formatted",
+            icondata::LuType,
+            "Formatted message",
+        )
+    } else {
+        (
+            "Text",
+            icondata::LuAlignLeft,
+            "HTML",
+            icondata::LuCode,
+            "Message as HTML",
+        )
+    };
     view! {
-        {has_html
+        {(kind != BodyKind::Text)
             .then(|| {
                 view! {
                     <div class="message-meta">
@@ -331,19 +370,20 @@ fn MessageBody(
                                 aria-pressed=move || (!show_html.get()).to_string()
                                 on:click=move |_| show_html.set(false)
                             >
-                                <Icon icon=icondata::LuAlignLeft />
-                                "Text"
+                                <Icon icon=text_icon />
+                                {text_label}
                             </button>
                             <button
                                 data-view="html"
                                 aria-pressed=move || show_html.get().to_string()
                                 on:click=move |_| show_html.set(true)
                             >
-                                <Icon icon=icondata::LuCode />
-                                "HTML"
+                                <Icon icon=html_icon />
+                                {html_label}
                             </button>
                         </div>
-                        <HtmlChoice sender=sender.clone() preference show_html />
+                        {(!markdown)
+                            .then(|| view! { <HtmlChoice sender=sender.clone() preference show_html /> })}
                     </div>
                 }
             })}
@@ -355,7 +395,7 @@ fn MessageBody(
                         <RemoteImagesBar remote sender=bar_sender.get_value() />
                         <iframe
                             class="html-body"
-                            title="Message as HTML"
+                            title=frame_title
                             sandbox=""
                             srcdoc=move || remote.html.get()
                         ></iframe>

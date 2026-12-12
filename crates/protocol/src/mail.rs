@@ -187,7 +187,8 @@ pub struct DisplayMessage {
     pub cc: Option<String>,
     pub date: Option<i64>,
     pub body_text: String,
-    /// Sanitised HTML for a sandboxed iframe, if the message has an HTML body.
+    /// Sanitised HTML for a sandboxed iframe, if the message has an HTML body (or is the
+    /// user's own Markdown, see `own_markdown`).
     pub sanitized_html: Option<String>,
     pub attachments: Vec<AttachmentSummary>,
     /// Signature and encryption of the message.
@@ -211,6 +212,10 @@ pub struct DisplayMessage {
     /// text and the attachments are empty).
     #[serde(default)]
     pub download_size: Option<u64>,
+    /// The body is the user's own Markdown, written in Hermod: `sanitized_html` is it rendered
+    /// (cleaned like HTML mail), `body_text` its source. The reader shows it formatted.
+    #[serde(default)]
+    pub own_markdown: bool,
 }
 
 /// What a new draft is based on.

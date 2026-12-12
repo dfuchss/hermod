@@ -58,6 +58,11 @@ pub(crate) fn bounded(html: &str) -> Cow<'_, str> {
     crate::nesting::limit_nesting(truncate_at_char_boundary(html, MAX_HTML_BYTES))
 }
 
+/// `text` cut off after as many bytes as the reader shows ([`MAX_TEXT_BYTES`]).
+pub(crate) fn truncate_text(text: &str) -> &str {
+    truncate_at_char_boundary(text, MAX_TEXT_BYTES)
+}
+
 fn truncate_at_char_boundary(text: &str, max_bytes: usize) -> &str {
     let end = (0..=max_bytes.min(text.len()))
         .rev()

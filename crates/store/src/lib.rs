@@ -770,6 +770,28 @@ impl Store {
             .optional()?)
     }
 
+    /// Up to `limit` messages listed in `mailbox` whose `Message-ID` (without angle brackets)
+    /// is `message_id`, newest first.
+    pub fn messages_with_message_id(
+        &self,
+        mailbox: MailboxId,
+        message_id: &str,
+        limit: usize,
+    ) -> Result<Vec<MessageId>, Error> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT id FROM messages
+             WHERE coalesce(pending_mailbox_id, mailbox_id) = ?1 AND hidden = 0
+                 AND message_id_header = ?2
+             ORDER BY internal_date DESC, id DESC LIMIT ?3",
+        )?;
+        let found = statement
+            .query_map(params![mailbox.0, message_id, limit], |row| {
+                row.get(0).map(MessageId)
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(found)
+    }
+
     /// UIDs and flags of every stored message of the mailbox, for diffing against the server.
     pub fn message_flags(&self, mailbox: MailboxId) -> Result<HashMap<Uid, Flags>, Error> {
         let mut statement = self

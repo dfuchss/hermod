@@ -57,7 +57,7 @@ pub fn compose_with_calendar(
     calendar: &str,
 ) -> Result<ComposedMessage, ComposeError> {
     let text = compose::unix_line_endings(&draft.body_markdown);
-    let plain = compose::text_part("text/plain", text, TextEncoding::Automatic);
+    let plain = compose::markdown_part(text, TextEncoding::Automatic);
     let calendar = MimePart::new(
         ContentType::new("text/calendar")
             .attribute("method", method.to_owned())

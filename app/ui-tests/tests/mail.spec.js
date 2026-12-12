@@ -130,3 +130,60 @@ test('multi-select, bulk archive and delete, undo, select next', async ({ app })
   await expect(row(page, /Lunch on Friday/)).toBeVisible();
   await expect(row(page, /venue shortlist/)).toBeVisible();
 });
+
+test('own Markdown shows formatted, its source a click away; a forged sender stays text', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  const message = reader(page);
+  const as = message.getByRole('group', { name: 'Show the message as' });
+  const formatted = message.locator('iframe[title="Formatted message"]');
+
+  // Written in Hermod and sent: formatted at once, in the same sandbox as HTML mail.
+  await mailbox(page, 'Work', 'Sent').click();
+  await openMessage(page, /Studio handover notes/);
+  await expect(as.getByRole('button', { name: 'Formatted' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(formatted).toBeVisible();
+  await expect(formatted).toHaveAttribute('sandbox', '');
+  const html = await formatted.getAttribute('srcdoc');
+  for (const element of [
+    '<h2>Studio handover</h2>', '<strong>short version</strong>', '<em>lighting test</em>',
+    '<li>Keys are with reception</li>', '<blockquote>', '<code>02:00</code>',
+  ]) {
+    expect(html).toContain(element);
+  }
+  // Its link goes through Hermod's confirmation, as links in HTML mail do.
+  expect(html).toMatch(/<a href="[^"]*hermod-link[^"]*wiki\.larkspur\.example[^"]*"[^>]*>the studio wiki<\/a>/);
+  expect(html).not.toMatch(/<script/i);
+  // Never the choice for HTML mail: this is the user's own.
+  await expect(message.locator('details.html-choice')).toHaveCount(0);
+  await shoot(page, 'mail-reader-markdown');
+
+  // The source: the Markdown as written.
+  await as.getByRole('button', { name: 'Markdown' }).click();
+  await expect(formatted).toHaveCount(0);
+  await expect(message.locator('pre.body')).toContainText('**short version**');
+  await expect(message.locator('pre.body')).toContainText('## Studio handover');
+  await as.getByRole('button', { name: 'Formatted' }).click();
+  await expect(formatted).toBeVisible();
+
+  // A mail to oneself, in the Inbox (the copy in Sent proves it is the user's): formatted.
+  await mailbox(page, 'Work', /^Inbox/).click();
+  const list = messageList(page);
+  await expect(async () => {
+    await list.evaluate((grid) => {
+      const scroller = grid.closest('[class*=list]') ?? grid.parentElement;
+      scroller.scrollTop = scroller.scrollHeight;
+      grid.scrollTop = grid.scrollHeight;
+    });
+    await expect(row(page, /Note to self: parking permit/)).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 30_000 });
+  await openMessage(page, /Note to self: parking permit/);
+  await expect(formatted).toHaveAttribute('srcdoc', /<strong>Renew<\/strong>/);
+
+  // The user's address claimed by someone else (in Junk): the text, no switch, no frame.
+  await mailbox(page, 'Work', 'Junk').click();
+  await openMessage(page, /mailbox is almost full/);
+  await expect(message.locator('pre.body')).toContainText('**Action needed:**');
+  await expect(message.locator('iframe')).toHaveCount(0);
+  await expect(as).toHaveCount(0);
+});

@@ -353,6 +353,9 @@ enum Kind {
     Encrypted,
     /// An iMIP invitation (RFC 6047) to Robin, with a `text/calendar` part.
     Invitation,
+    /// Markdown as Hermod's compose writes it (`text/plain`, marked as Markdown): formatted in
+    /// the reader when it is Robin's own, text when only the address claims so.
+    Markdown,
 }
 
 const HOUR: i64 = 60;
@@ -500,6 +503,7 @@ fn build(mail: &DemoMail, me: (&str, &str), now: i64, gpg: Option<&DemoGpg>) -> 
             builder.body(MimePart::raw(body))
         }
         (Kind::Newsletter, _) => builder.body(newsletter_body(mail.body)),
+        (Kind::Markdown, _) => builder.body(MimePart::raw(markdown_body(mail.body))),
         (Kind::WithAttachments, _) => builder
             .text_body(mail.body)
             .attachment("application/pdf", "Atlas-floor-plan-rev4.pdf", demo_pdf())
@@ -519,6 +523,14 @@ fn build(mail: &DemoMail, me: (&str, &str), now: i64, gpg: Option<&DemoGpg>) -> 
         _ => builder.text_body(mail.body),
     };
     builder.write_to_vec().unwrap_or_default()
+}
+
+/// The body Hermod's compose writes for the Markdown `text`.
+fn markdown_body(text: &str) -> Vec<u8> {
+    hermod_mime::plain_body(&hermod_mime::Draft {
+        body_markdown: text.to_owned(),
+        ..hermod_mime::Draft::default()
+    })
 }
 
 /// The PGP/MIME body of a signed, tampered or encrypted demo message, made with real gpg.
@@ -639,10 +651,72 @@ macro_rules! mail {
     };
 }
 
+/// Markdown Robin wrote in Hermod and sent to Mara.
+const HANDOVER_NOTES: &str = "## Studio handover\n\nHi Mara,\n\nhere is the **short version** \
+    before I leave. The *lighting test* is done.\n\n- Keys are with reception\n- The plotter \
+    needs new paper\n- Backups run at `02:00`\n\n> Moving it two metres east works for me.\n\n\
+    Everything else is on [the studio wiki](https://wiki.larkspur.example/studio).\n\nRobin\n";
+
+/// Robin's work address (the demo mail below spells it out: the `mail!` pattern wants a pair).
+#[cfg(test)]
+const ROBIN_AT_WORK: (&str, &str) = ("Robin Vale", "robin@larkspur.example");
+
+/// Robin's Markdown: sent to Mara, a note to self (in Sent and, delivered, in the Inbox) and a
+/// message in Junk that only claims to be from Robin.
+fn markdown_mails() -> Vec<DemoMail> {
+    use Kind::Markdown;
+    let note = "**Renew** the parking permit before *Friday*:\n\n1. Form from reception\n\
+                2. Pay at the [city portal](https://parking.city.example)\n";
+    vec![
+        mail!(
+            "Sent",
+            ("Mara Lindqvist", "mara@larkspur.example"),
+            "Studio handover notes",
+            2 * DAY + 3 * HOUR,
+            true,
+            false,
+            Markdown,
+            HANDOVER_NOTES
+        ),
+        mail!(
+            "Sent",
+            ("Robin Vale", "robin@larkspur.example"),
+            "Note to self: parking permit",
+            20 * DAY,
+            true,
+            false,
+            Markdown,
+            note
+        ),
+        mail!(
+            "INBOX",
+            ("Robin Vale", "robin@larkspur.example"),
+            "Note to self: parking permit",
+            20 * DAY,
+            true,
+            false,
+            Markdown,
+            note
+        ),
+        mail!(
+            "Junk",
+            ("Robin Vale", "robin@larkspur.example"),
+            "Your mailbox is almost full",
+            DAY + 5 * HOUR,
+            true,
+            false,
+            Markdown,
+            "**Action needed:** your mailbox is almost full. Keep your mail: sign in at \
+             [larkspur.example/mail](https://larkspur-mail.example.invalid/login) today.\n"
+        ),
+    ]
+}
+
 #[expect(clippy::too_many_lines, reason = "a list of demo messages")]
 fn work_mails() -> Vec<DemoMail> {
     use Kind::{Encrypted, Invitation, Locked, Plain, Signed, Tampered, WithAttachments};
-    vec![
+    let mut mails = markdown_mails();
+    mails.extend(vec![
         mail!(
             "INBOX",
             ("Amara Okafor", "amara.okafor@larkspur.example.invalid"),
@@ -953,7 +1027,8 @@ fn work_mails() -> Vec<DemoMail> {
             Plain,
             "Claim your prize now by sending your bank details."
         ),
-    ]
+    ]);
+    mails
 }
 
 #[expect(clippy::too_many_lines, reason = "a list of demo messages")]
@@ -1193,6 +1268,27 @@ mod tests {
         assert_eq!(parts[0].method.as_deref(), Some("REQUEST"));
         assert!(parts[0].text.contains("mailto:robin@larkspur.example\r\n"));
         assert!(parts[0].text.contains("DTSTART:19700102T150000\r\n"));
+    }
+
+    /// The demo's Markdown is written as compose writes it: marked, its text unchanged.
+    #[test]
+    fn the_demo_markdown_is_marked_as_compose_writes_it() {
+        let mails = work_mails();
+        let Some(notes) = mails
+            .iter()
+            .find(|mail| mail.subject == "Studio handover notes")
+        else {
+            panic!("the work mail has the handover notes");
+        };
+        let raw = build(notes, ROBIN_AT_WORK, 0, None);
+        assert_eq!(
+            hermod_mime::markdown_source(&raw)
+                .as_deref()
+                .map(str::trim_end),
+            Some(HANDOVER_NOTES.trim_end())
+        );
+        let (html, _) = hermod_mime::render_markdown(HANDOVER_NOTES);
+        assert!(html.contains("<h2>Studio handover</h2>"), "{html}");
     }
 
     #[test]

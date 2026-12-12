@@ -16,6 +16,7 @@ mod encrypted;
 mod imip;
 mod inline_images;
 mod links;
+mod markdown;
 mod mbox;
 mod nesting;
 mod pgp;
@@ -44,6 +45,7 @@ pub use inline_images::raster_type;
 pub use links::route_links;
 pub use mail_builder;
 pub use mail_parser;
+pub use markdown::{markdown_source, render_markdown};
 pub use mbox::{MboxFlags, MboxMessage, MboxReader, asctime, mbox_flags, write_mbox_message};
 pub use pgp::{encrypted_body, has_from_line, signable_body, signed_body, to_crlf};
 pub use protected::{
@@ -115,6 +117,9 @@ pub struct DisplayMessage {
     pub attachments: Vec<AttachmentInfo>,
     /// The message (or a part of it) is encrypted; the body is not readable yet.
     pub encrypted: bool,
+    /// The Markdown of a message Hermod wrote ([`markdown_source`]): [`render_markdown`] shows
+    /// it formatted once the engine knows it is the user's own (anyone can claim the rest).
+    pub markdown: Option<String>,
 }
 
 /// Parses raw RFC 5322 bytes; `None` if nothing message-like is found.
@@ -236,22 +241,8 @@ fn display_message(raw: &[u8], remote: bool) -> DisplayMessage {
     let (sanitized_html, remote_images) = match body::html(&message) {
         Some(html) if !encrypted => {
             let images = inline_images::inline_images(&message);
-            let html = body::bounded(&html);
-            if remote {
-                let references = std::sync::Arc::new(remote_images::RemoteReferences::default());
-                let cleaned = sanitize::sanitize_html(
-                    &html,
-                    images,
-                    Some(std::sync::Arc::clone(&references)),
-                );
-                let (cleaned, urls) = references.finish(&cleaned);
-                (Some(cleaned), urls)
-            } else {
-                (
-                    Some(sanitize::sanitize_html(&html, images, None)),
-                    Vec::new(),
-                )
-            }
+            let (cleaned, urls) = markdown::clean_html(&html, images, remote);
+            (Some(cleaned), urls)
         }
         _ => (None, Vec::new()),
     };
@@ -263,6 +254,11 @@ fn display_message(raw: &[u8], remote: bool) -> DisplayMessage {
         // A PGP/MIME signature is shown as the verdict, not as a file.
         attachments: attachments::listed(&message).map(attachment_info).collect(),
         encrypted,
+        markdown: if encrypted {
+            None
+        } else {
+            markdown::source(&message)
+        },
     }
 }
 
