@@ -951,7 +951,9 @@ fn handle_keys(
             return;
         }
         match event.key().as_str() {
-            "Enter" if event.meta_key() || event.ctrl_key() => {
+            "Enter"
+                if (event.meta_key() || event.ctrl_key()) && !crate::keys::is_composing(&event) =>
+            {
                 event.prevent_default();
                 if let Some(element) = form_ref.get_untracked() {
                     let _ = element.request_submit();

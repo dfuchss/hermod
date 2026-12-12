@@ -18,6 +18,13 @@ fn is_typing(event: &KeyboardEvent) -> bool {
     })
 }
 
+/// Whether the key belongs to an input method's composition, such as the Enter that confirms a
+/// candidate. `WebKit` ends the composition before that keydown arrives, so `isComposing` is
+/// false there and only the key code 229 ("processed by the input method") tells.
+pub(crate) fn is_composing(event: &KeyboardEvent) -> bool {
+    event.is_composing() || event.key_code() == 229
+}
+
 /// Whether a modal dialog is open; shortcuts must not act on the page behind it.
 pub(crate) fn dialog_open() -> bool {
     web_sys::window()

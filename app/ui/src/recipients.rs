@@ -90,7 +90,7 @@ impl Suggester {
     fn key(self, event: &KeyboardEvent) {
         // Enter also confirms what an input method composes; that is not a choice here. With
         // Cmd or Ctrl it sends the message (the compose window's own key).
-        if event.is_composing() || event.meta_key() || event.ctrl_key() {
+        if crate::keys::is_composing(event) || event.meta_key() || event.ctrl_key() {
             return;
         }
         let count = self.suggestions.with_untracked(Vec::len);

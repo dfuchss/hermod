@@ -66,9 +66,28 @@ test('Enter never sends: it finishes an address; an empty subject asks first', a
   const fields = composeFields(compose);
   await expect(fields.to).toBeVisible();
 
+  // An input method's Enter confirms its candidate: WebKit sends it as key code 229 after the
+  // composition ended. It takes no suggestion, finishes no address and sends nothing, Ctrl or not.
+  const imeEnter = (modifier) =>
+    fields.to.evaluate((input, modifier) => {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Enter', keyCode: 229, ctrlKey: modifier, metaKey: modifier, bubbles: true, cancelable: true,
+      });
+      if (event.keyCode !== 229) Object.defineProperty(event, 'keyCode', { get: () => 229 });
+      input.dispatchEvent(event);
+    }, modifier);
+  const suggestions = compose.getByRole('listbox', { name: 'Suggested recipients' });
+  await fields.to.pressSequentially('farah');
+  await expect(suggestions.getByRole('option').first()).toContainText('Farah Haddad');
+  await imeEnter(false);
+  await expect(fields.to).toHaveValue('farah');
+
   // Enter in To (no suggestion open) finishes the address, ready for the next one.
   await fields.to.fill('quinn.zephyr@nowhere.invalid');
-  await expect(compose.getByRole('listbox', { name: 'Suggested recipients' })).toBeHidden();
+  await expect(suggestions).toBeHidden();
+  await imeEnter(false);
+  await imeEnter(true);
+  await expect(fields.to).toHaveValue('quinn.zephyr@nowhere.invalid');
   await fields.to.press('Enter');
   await expect(fields.to).toHaveValue('quinn.zephyr@nowhere.invalid, ');
   // Enter in Subject does nothing either.
@@ -76,6 +95,8 @@ test('Enter never sends: it finishes an address; an empty subject asks first', a
   await compose.waitForTimeout(500);
   expect(app.bridge.callsOf('send_compose')).toHaveLength(0);
   await expect(fields.to).toBeVisible();
+  // Nor did the Ctrl+Enter of the input method ask about the subject.
+  await expect(compose.getByRole('alertdialog', { name: 'No subject' })).toBeHidden();
 
   // Cmd/Ctrl+Enter sends, but without a subject it asks first.
   await fields.body.fill('Just the figures.');
