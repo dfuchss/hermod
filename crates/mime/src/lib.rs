@@ -16,6 +16,7 @@ mod encrypted;
 mod imip;
 mod inline_images;
 mod links;
+mod mbox;
 mod nesting;
 mod pgp;
 mod protected;
@@ -43,6 +44,7 @@ pub use inline_images::raster_type;
 pub use links::route_links;
 pub use mail_builder;
 pub use mail_parser;
+pub use mbox::{MboxFlags, MboxMessage, MboxReader, asctime, mbox_flags, write_mbox_message};
 pub use pgp::{encrypted_body, has_from_line, signable_body, signed_body, to_crlf};
 pub use protected::{
     HeaderProtection, OBSCURED_SUBJECT, ProtectedHeaders, payload_of, protected_body,
