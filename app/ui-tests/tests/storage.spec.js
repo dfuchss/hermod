@@ -35,10 +35,13 @@ test('download options, free space and search on the server', async ({ app }, te
   await receiptsSync.uncheck();
   await expect(receiptsSync).not.toBeChecked();
   await expect(settings.getByRole('checkbox', { name: 'Sync Inbox' })).toBeDisabled();
-  await expect.poll(() => accountsFile(testInfo)).toContain('bodies = "headers"');
+  // Each click saves on its own, so wait for the last one: the first save alone has no Receipts yet.
+  await expect
+    .poll(() => accountsFile(testInfo))
+    .toMatch(/\[\[download\.folder\]\]\s*name = "Receipts"\s*sync = false/);
   const saved = accountsFile(testInfo);
+  expect(saved).toContain('bodies = "headers"');
   expect(saved).toContain('[[download]]');
-  expect(saved).toMatch(/\[\[download\.folder\]\]\s*name = "Receipts"\s*sync = false/);
   await shoot(page, 'settings-storage');
 
   // Free space: nothing a year old; then everything of 1 MB or more, shown before it is done.
