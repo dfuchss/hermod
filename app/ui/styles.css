@@ -880,14 +880,32 @@ input[type="checkbox"].switch::after {
 input[type="checkbox"].switch:checked { background: var(--accent); }
 input[type="checkbox"].switch:checked::after { transform: translateX(16px); }
 input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
-.storage-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); margin-bottom: var(--space-4); }
-.storage-table th, .storage-table td { padding: var(--space-2) var(--space-3); text-align: right; border-bottom: 1px solid var(--line-subtle); }
-.storage-table th:first-child { text-align: left; font-weight: var(--weight-medium); }
-.storage-table thead th { color: var(--text-secondary); font-weight: var(--weight-medium); }
+input[type="checkbox"].switch:disabled { opacity: .55; cursor: default; }
+/* Settings > Storage: download options, the folder list, the space table and Free space */
+.settings-subhint { margin-bottom: var(--space-3); }
+.storage-usage { overflow-x: auto; }
+.storage-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+.storage-table th, .storage-table td {
+  height: var(--control-h-xl); padding: 0 var(--space-4); text-align: right; white-space: nowrap;
+}
+.storage-table thead th {
+  height: var(--control-h); background: var(--surface-sunken); border-bottom: 1px solid var(--line);
+  color: var(--text-tertiary); font-size: var(--text-xs); font-weight: var(--weight-semibold);
+  letter-spacing: .06em; text-transform: uppercase;
+}
+.storage-table tbody tr + tr > * { border-top: 1px solid var(--line-subtle); }
+.storage-table th:first-child { text-align: left; }
+.storage-table tbody th { color: var(--text); font-weight: var(--weight-medium); }
+.storage-table td { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+@media (max-width: 1100px) { .storage-table th, .storage-table td { padding: 0 var(--space-3); } }
 .free-space-actions { align-items: center; }
-.folder-downloads .setting-row { min-height: 44px; }
-.folder-downloads .setting-row.unsynced .setting-label, .mailboxes .entry.unsynced { color: var(--text-tertiary); }
-.mailboxes .entry.unsynced svg { opacity: .6; }
+.folder-downloads .setting-row { min-height: calc(var(--control-h) + 2 * var(--space-2)); padding-block: var(--space-2); }
+.folder-downloads .setting-row.unsynced .setting-label { color: var(--text-tertiary); }
+/* A folder the download options leave out: greyed, with a cloud (fetched when opened). */
+.mailboxes .entry.unsynced:not(.active) { color: var(--text-tertiary); }
+.mailboxes .entry.unsynced:not(.active) > svg { opacity: .6; }
+.entry .unsynced-mark { display: inline-flex; color: var(--text-tertiary); }
+.entry .unsynced-mark svg { width: var(--icon-xs); height: var(--icon-xs); }
 .sidebar-footer .icon-button.active { color: var(--accent-text); background: var(--accent-soft); }
 
 /* Folder context menu */

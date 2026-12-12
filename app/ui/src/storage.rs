@@ -3,6 +3,8 @@
 //! of old or large mail the server keeps (after showing what it would free).
 
 use crate::api;
+use crate::dialog::Modal;
+use crate::icon::Icon;
 use crate::settings::{AccountPicker, SettingRow};
 use crate::state::{NoticeKind, Ui};
 use crate::toasts::NewToast;
@@ -231,10 +233,12 @@ fn FolderList(downloads: Downloads) -> impl IntoView {
     };
     view! {
         <h3 class="settings-subheading">"Folders"</h3>
-        <p class="hint">"A folder that is not synced is still listed; opening it fetches it once. The Inbox is always synced, Drafts always whole."</p>
+        <p class="hint settings-subhint">"A folder that is not synced is still listed; opening it fetches it once. The Inbox is always synced, Drafts always whole."</p>
         <div class="settings-group folder-downloads">
             {move || {
-                let all = folders();
+                let mut all = folders();
+                // The Inbox first, as in the sidebar.
+                all.sort_by_key(|mailbox| !mailbox.name.eq_ignore_ascii_case("INBOX"));
                 all.iter().map(|mailbox| {
                     let drafts = crate::drafts::is_drafts(mailbox, &all);
                     view! { <FolderRow downloads mailbox=mailbox.clone() drafts /> }
@@ -279,11 +283,18 @@ fn FolderRow(downloads: Downloads, mailbox: MailboxSummary, drafts: bool) -> imp
             name.with_value(|name| change_folder(options, name, |folder| folder.sync = on));
         });
     };
-    let label = mailbox.display_name.clone();
+    let label = if inbox {
+        "Inbox".to_owned()
+    } else {
+        mailbox.display_name.clone()
+    };
     view! {
         <div class="setting-row" class:unsynced=move || !synced()>
             <div class="setting-text">
                 <span class="setting-label">{label.clone()}</span>
+                <Show when=move || !synced()>
+                    <span class="hint">"Not synced: fetched when opened"</span>
+                </Show>
             </div>
             <div class="setting-control">
                 <select aria-label=format!("What {label} downloads") disabled=drafts
@@ -333,12 +344,14 @@ fn StorageUse(account: RwSignal<String>) -> impl IntoView {
     };
     view! {
         <h3 class="settings-subheading">"Space on this computer"</h3>
+        <div class="settings-group storage-usage">
         <table class="storage-table">
             <thead>
                 <tr><th scope="col">"Account"</th><th scope="col">"Index"</th><th scope="col">"Messages"</th><th scope="col">"Whole"</th><th scope="col">"Headers only"</th></tr>
             </thead>
             <tbody>{move || usage.get().into_iter().map(row).collect_view()}</tbody>
         </table>
+        </div>
         <Show when=imap>
             <FreeSpaceForm account reload=load />
         </Show>
@@ -376,7 +389,7 @@ fn FreeSpaceForm(
             let _ = busy.try_set(false);
         });
     };
-    let free = move |_| {
+    let free = move || {
         busy.set(true);
         let request = request();
         leptos::task::spawn_local(async move {
@@ -394,9 +407,17 @@ fn FreeSpaceForm(
         });
     };
     let nothing = move || older.get().is_none() && larger.get().is_none();
+    let empty = move || {
+        preview.with(|found| {
+            found
+                .as_ref()
+                .filter(|found| found.messages == 0)
+                .map(|_| "Nothing to free with these limits")
+        })
+    };
     view! {
         <h3 class="settings-subheading">"Free space"</h3>
-        <p class="hint">"Drops the stored bodies of mail the server keeps; the messages stay listed and their bodies come back when opened. Drafts, unsent mail, mail with changes waiting for the server and local folders keep theirs."</p>
+        <p class="hint settings-subhint">"Drops the stored bodies of mail the server keeps; the messages stay listed and their bodies come back when opened. Drafts, unsent mail, mail with changes waiting for the server and local folders keep theirs."</p>
         <div class="settings-group">
             <SettingRow label="Older than" hint="Mail that arrived before then.">
                 {limit_select(&[30, 90, 180, 365, 730], "Any age", age_text, move || older.get(), move |days| older.set(days))}
@@ -406,22 +427,53 @@ fn FreeSpaceForm(
             </SettingRow>
         </div>
         <div class="settings-actions free-space-actions">
-            <span class="hint" role="status">{move || preview.get().map(|found| {
-                if found.messages == 0 {
-                    "Nothing to free with these limits".to_owned()
-                } else {
-                    format!("Frees about {} from {}", size_text(found.bytes), messages_text(found.messages))
-                }
-            })}</span>
-            <Show
-                when=move || preview.with(|found| found.as_ref().is_some_and(|found| found.messages > 0))
-                fallback=move || view! {
-                    <button type="button" disabled=move || busy.get() || nothing() on:click=check>"Show what it frees"</button>
-                }
-            >
-                <button type="button" class="primary" disabled=move || busy.get() on:click=free>"Free space"</button>
-            </Show>
+            <span class="hint" role="status">{empty}</span>
+            <button type="button" class="primary" disabled=move || busy.get() || nothing() on:click=check>"Show what it frees"</button>
         </div>
+        <FreeSpaceDialog account preview busy on_free=free />
+    }
+}
+
+/// What Free space would drop, before it does; closing it (preview None) keeps everything.
+#[component]
+fn FreeSpaceDialog(
+    account: RwSignal<String>,
+    preview: RwSignal<Option<FreeSpace>>,
+    busy: RwSignal<bool>,
+    on_free: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let open = Signal::derive(move || {
+        preview.with(|found| found.as_ref().is_some_and(|found| found.messages > 0))
+    });
+    let close = move || preview.set(None);
+    let summary = move || {
+        preview.with(|found| {
+            found.as_ref().map(|found| {
+                format!(
+                    "Frees about {} from {}",
+                    size_text(found.bytes),
+                    messages_text(found.messages)
+                )
+            })
+        })
+    };
+    view! {
+        <Modal open on_close=close class="free-space-dialog">
+            <div class="dialog-body">
+                <div class="dialog-header">
+                    <div class="dialog-icon"><Icon icon=icondata::LuHardDrive /></div>
+                    <div>
+                        <h3>{move || format!("Free space for {}?", account.get())}</h3>
+                        <p class="tabular">{summary}</p>
+                    </div>
+                </div>
+                <p class="dialog-text">"Their bodies are dropped from this computer. The messages stay listed, the server keeps them whole, and a body comes back when you open its message."</p>
+                <div class="dialog-actions">
+                    <button type="button" on:click=move |_| close()>"Cancel"</button>
+                    <button type="button" class="primary" autofocus disabled=move || busy.get() on:click=move |_| on_free()>"Free space"</button>
+                </div>
+            </div>
+        </Modal>
     }
 }
 

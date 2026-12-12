@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect, shoot } from '../support/fixtures.js';
 import { outputDir } from '../support/paths.js';
-import { mailbox, messageList, openMessage, reader, row, toast, waitForInbox } from '../support/ui.js';
+import { dialog, mailbox, messageList, openMessage, reader, row, toast, waitForInbox } from '../support/ui.js';
 
 /** The demo's accounts file, or '' before it is written. */
 function accountsFile(testInfo) {
@@ -48,10 +48,13 @@ test('download options, free space and search on the server', async ({ app }, te
   await settings.getByRole('combobox', { name: 'Older than' }).selectOption({ label: 'Any age' });
   await settings.getByRole('combobox', { name: 'Or larger than' }).selectOption({ label: '1 MB' });
   await check.click();
-  await expect(settings.getByText(/Frees about [\d.]+ MB from 1 message$/)).toBeVisible();
+  const confirm = dialog(page);
+  await expect(confirm.getByRole('heading', { name: 'Free space for Work?' })).toBeVisible();
+  await expect(confirm.getByText(/^Frees about [\d.]+ MB from 1 message$/)).toBeVisible();
   await shoot(page, 'settings-free-space');
-  await settings.getByRole('button', { name: 'Free space', exact: true }).click();
+  await confirm.getByRole('button', { name: 'Free space', exact: true }).click();
   await expect(toast(page, /Freed [\d.]+ MB from 1 message/)).toBeVisible();
+  await expect(confirm).toBeHidden();
   await settings.getByRole('button', { name: 'Close settings' }).click();
 
   // Receipts is greyed; opening it syncs it once.

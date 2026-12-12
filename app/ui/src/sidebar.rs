@@ -427,6 +427,14 @@ fn Entry(entry: TreeEntry) -> impl IntoView {
                 >
                     <Icon icon />
                     <span class="label ellipsis">{entry.label}</span>
+                    {(!synced)
+                        .then(|| {
+                            view! {
+                                <span class="unsynced-mark">
+                                    <Icon icon=icondata::LuCloud />
+                                </span>
+                            }
+                        })}
                     {(unread > 0)
                         .then(|| {
                             view! {
