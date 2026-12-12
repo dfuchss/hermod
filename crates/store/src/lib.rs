@@ -34,6 +34,7 @@ mod private;
 mod queue;
 mod remote_images;
 mod search;
+mod transfer;
 
 pub use autocrypt::{AutocryptKey, AutocryptPeer};
 use blobs::BlobStore;
@@ -58,6 +59,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+pub use transfer::{ExportedMessage, imported_blob_target};
 
 /// Everything that can go wrong in the store.
 #[derive(Debug, thiserror::Error)]
@@ -896,7 +898,8 @@ impl Store {
         self.blobs.read(&hash)
     }
 
-    /// Deletes blobs no message, outgoing mail or draft references any more; returns how many.
+    /// Deletes blobs no message, outgoing mail, draft or queued import references any more;
+    /// returns how many.
     /// Must not run while another store instance on the same directory inserts messages.
     pub fn gc_blobs(&self) -> Result<usize, Error> {
         let unreferenced: Vec<String> = self
@@ -905,7 +908,8 @@ impl Store {
                 "SELECT hash FROM blob_candidates
                  WHERE NOT EXISTS (SELECT 1 FROM messages WHERE blob_hash = hash)
                      AND NOT EXISTS (SELECT 1 FROM outbox WHERE blob_hash = hash)
-                     AND NOT EXISTS (SELECT 1 FROM drafts WHERE blob_hash = hash)",
+                     AND NOT EXISTS (SELECT 1 FROM drafts WHERE blob_hash = hash)
+                     AND NOT EXISTS (SELECT 1 FROM operations WHERE target = 'blob:' || hash)",
             )?
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
@@ -944,7 +948,8 @@ const MAILBOXES: &str = "SELECT id, name, delimiter, special_use,
      FROM mailboxes WHERE account_id = ?1 ORDER BY name";
 
 /// Every referenced blob hash (as the `blob_hash` column).
-const REFERENCES: &str = "SELECT blob_hash FROM messages UNION SELECT blob_hash FROM outbox UNION SELECT blob_hash FROM drafts";
+/// Queued imports keep their blobs (see [`transfer`]).
+const REFERENCES: &str = "SELECT blob_hash FROM messages UNION SELECT blob_hash FROM outbox UNION SELECT blob_hash FROM drafts UNION SELECT substr(target, 6) FROM operations WHERE target GLOB 'blob:*'";
 
 /// Inserts the row and its search entry unless the UID is already stored; returns the row id.
 pub(crate) fn insert_message_row(
@@ -1035,7 +1040,7 @@ fn flags_to_text(flags: &Flags) -> String {
     flags.iter().collect::<Vec<_>>().join(" ")
 }
 
-fn flags_from_text(text: &str) -> Flags {
+pub(crate) fn flags_from_text(text: &str) -> Flags {
     text.split_whitespace().collect()
 }
 
