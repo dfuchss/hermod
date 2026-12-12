@@ -58,6 +58,7 @@ mod state;
 mod status;
 mod tauri;
 mod toasts;
+mod transfer;
 mod tree;
 mod triage;
 
@@ -260,6 +261,7 @@ fn App() -> impl IntoView {
     let settings = settings::Settings::provide();
     printing::Printing::provide();
     rules::Rules::provide();
+    transfer::Transfers::provide();
     connect(ui);
     shortcuts::handle(ui);
     let welcome = move || ui.accounts_loaded.get() && ui.accounts.with(Vec::is_empty);
@@ -287,6 +289,7 @@ fn App() -> impl IntoView {
             <shortcuts::ShortcutsOverlay />
             <AddAccountDialog />
             <PasswordDialog />
+            <transfer::TransferDialog />
             <compose::ComposeOpener />
         </div>
         <printing::PrintView />

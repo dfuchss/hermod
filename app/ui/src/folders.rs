@@ -268,6 +268,21 @@ fn MenuItems() -> impl IntoView {
             </button>
         }
     });
+    let (ui, transfers) = (
+        expect_context::<Ui>(),
+        expect_context::<crate::transfer::Transfers>(),
+    );
+    let transfer_items = menu.mailbox.clone().map(|mailbox| {
+        let export = mailbox.clone();
+        view! {
+            <button role="menuitem" on:click=move |_| { actions.close_menu(false); crate::transfer::import_into(ui, transfers, &mailbox); }>
+                <Icon icon=icondata::LuFolderInput />"Import mail…"
+            </button>
+            <button role="menuitem" on:click=move |_| { actions.close_menu(false); crate::transfer::export_folder(ui, transfers, &export); }>
+                <Icon icon=icondata::LuFolderOutput />"Export folder…"
+            </button>
+        }
+    });
     let changes = menu.mailbox.map(|mailbox| {
         let fixed = fixed_reason(&mailbox);
         let (rename, delete) = (mailbox.clone(), mailbox);
@@ -294,6 +309,7 @@ fn MenuItems() -> impl IntoView {
             <button role="menuitem" on:click=move |_| open(create.clone())>
                 <Icon icon=icondata::LuFolderPlus />{create_label}
             </button>
+            {transfer_items}
             {changes}
             {run_rules}
         </div>

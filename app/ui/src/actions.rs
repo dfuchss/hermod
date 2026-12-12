@@ -148,11 +148,30 @@ pub(crate) fn MessageActions(
                 </button>
             </div>
             <span class="toolbar-divider"></span>
+            <SaveButton id=open.id />
             <PrintButton print />
             {rule_seed.map(|(sender, subject)| view! {
                 <crate::rules::CreateRuleButton account=open.account.get_value() sender subject />
             })}
         </div>
+    }
+}
+
+/// Saves the open message as an `.eml` file, as it is stored.
+#[component]
+fn SaveButton(id: i64) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let save = move |_| {
+        let subject = ui
+            .list()
+            .with_untracked(|list| list.rows.get(&id).and_then(|row| row.subject.clone()))
+            .unwrap_or_default();
+        crate::transfer::save_message(ui, id, subject);
+    };
+    view! {
+        <button class="icon-button" aria-label="Save as .eml" data-tooltip="Save as .eml" on:click=save>
+            <Icon icon=icondata::LuDownload />
+        </button>
     }
 }
 

@@ -358,6 +358,7 @@ enum AccountTask {
 #[component]
 fn AccountsSection() -> impl IntoView {
     let ui = expect_context::<Ui>();
+    let transfers = expect_context::<crate::transfer::Transfers>();
     let task = RwSignal::new(None::<AccountTask>);
     let dav = LocalResource::new(|| call::<Vec<DavAccountSummary>>("list_dav_accounts", ()));
     let edit = move |account: String| {
@@ -395,9 +396,17 @@ fn AccountsSection() -> impl IntoView {
     view! {
         <h2>"Accounts"</h2>
         <div class="settings-group">{mail_rows}{dav_rows}</div>
-        <button type="button" class="settings-add" on:click=move |_| ui.adding_account().set(true)>
-            <Icon icon=icondata::LuUserPlus />"Add account"
-        </button>
+        <div class="settings-actions">
+            <button type="button" class="settings-add" on:click=move |_| ui.adding_account().set(true)>
+                <Icon icon=icondata::LuUserPlus />"Add account"
+            </button>
+            <button type="button" on:click=move |_| crate::transfer::import_settings(ui, transfers)>
+                <Icon icon=icondata::LuFileInput />"Import settings…"
+            </button>
+            <button type="button" on:click=move |_| crate::transfer::export_settings(ui)>
+                <Icon icon=icondata::LuFileOutput />"Export settings…"
+            </button>
+        </div>
         <AccountLookup />
         <AccountTaskDialog task dav />
     }
