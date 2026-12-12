@@ -97,6 +97,10 @@ impl Suggester {
 
     /// Backspace in the empty field takes the last chip back; other keys go to [`Self::key`].
     fn key_down(self, event: &KeyboardEvent) {
+        // An input method's keys (keyCode 229) are its own, Backspace too.
+        if crate::keys::is_composing(event) {
+            return;
+        }
         let empty = self
             .value
             .with_untracked(|text| current_entry(text).is_empty());
@@ -109,6 +113,23 @@ impl Suggester {
             return;
         }
         self.key(event);
+    }
+
+    /// The left arrow in the empty field goes to the last chip; true if it did.
+    fn to_chips(self, event: &KeyboardEvent, field: NodeRef<leptos::html::Div>) -> bool {
+        if event.key() != "ArrowLeft" || crate::keys::is_composing(event) {
+            return false;
+        }
+        let (empty, count) = self
+            .value
+            .with_untracked(|text| (current_entry(text).is_empty(), entries(text).len()));
+        if !empty || count == 0 {
+            return false;
+        }
+        event.prevent_default();
+        self.close();
+        focus_chip(field, count - 1);
+        true
     }
 
     /// Leaving the field closes the list and finishes the address typed.
@@ -182,17 +203,15 @@ pub(crate) fn RecipientInput(
     };
     let typed = move || value.with(|text| text[entry_start(text)..].trim_start().to_owned());
     let input_ref = NodeRef::<leptos::html::Input>::new();
+    let field = NodeRef::<leptos::html::Div>::new();
     let chips_label = format!("{label} recipients");
     view! {
         <div
             class="recipient-input"
-            on:click=move |_| {
-                if let Some(input) = input_ref.get_untracked() {
-                    let _ = input.focus();
-                }
-            }
+            node_ref=field
+            on:click=move |_| focus_input(input_ref)
         >
-            <RecipientChips value on_change label=chips_label />
+            <RecipientChips value on_change label=chips_label field input=input_ref />
             <input
                 id=id
                 type="text"
@@ -209,7 +228,7 @@ pub(crate) fn RecipientInput(
                 node_ref=input_ref
                 prop:value=typed
                 on:input=move |event| suggester.type_text(&event_target_value(&event))
-                on:keydown=move |event| suggester.key_down(&event)
+                on:keydown=move |event| if !suggester.to_chips(&event, field) { suggester.key_down(&event) }
                 on:blur=move |_| suggester.leave()
                 on:change=move |_| on_change.run(())
             />
@@ -226,13 +245,88 @@ fn remove_entry(value: RwSignal<String>, index: usize, on_change: Callback<()>) 
     on_change.run(());
 }
 
-/// The finished addresses of a field as chips, each with a button that removes it.
+/// Puts finished entry `index` back into the text field to be edited; what was being typed
+/// there becomes a chip.
+fn edit_entry(value: RwSignal<String>, index: usize, input: NodeRef<leptos::html::Input>) {
+    value.update(|text| *text = editing_entry(text, index));
+    focus_input(input);
+}
+
+fn focus_input(input: NodeRef<leptos::html::Input>) {
+    if let Some(input) = input.get_untracked() {
+        let _ = input.focus();
+    }
+}
+
+/// Focuses chip `index` of the field.
+fn focus_chip(field: NodeRef<leptos::html::Div>, index: usize) {
+    use leptos::wasm_bindgen::JsCast;
+    let Some(field) = field.get_untracked() else {
+        return;
+    };
+    let Ok(chips) = field.query_selector_all(".recipient-chip") else {
+        return;
+    };
+    let chip = u32::try_from(index)
+        .ok()
+        .and_then(|index| chips.item(index))
+        .and_then(|chip| chip.dyn_into::<leptos::web_sys::HtmlElement>().ok());
+    if let Some(chip) = chip {
+        let _ = chip.focus();
+    }
+}
+
+/// Where the chips of a field and its text field are, for moving between them.
+#[derive(Clone, Copy)]
+struct ChipField {
+    value: RwSignal<String>,
+    on_change: Callback<()>,
+    field: NodeRef<leptos::html::Div>,
+    input: NodeRef<leptos::html::Input>,
+}
+
+impl ChipField {
+    /// Keys on chip `index`: arrows move between the chips and to the text field, Backspace or
+    /// Delete remove it, Enter or F2 edit it.
+    fn key(self, event: &KeyboardEvent, index: usize) {
+        // Cmd or Ctrl+Enter sends the message (the compose window's own key).
+        if event.meta_key() || event.ctrl_key() || event.alt_key() {
+            return;
+        }
+        let count = self.value.with_untracked(|text| entries(text).len());
+        match event.key().as_str() {
+            "ArrowLeft" => focus_chip(self.field, index.saturating_sub(1)),
+            "ArrowRight" if index + 1 < count => focus_chip(self.field, index + 1),
+            "ArrowRight" | "End" => focus_input(self.input),
+            "Home" => focus_chip(self.field, 0),
+            "Backspace" | "Delete" => {
+                remove_entry(self.value, index, self.on_change);
+                focus_input(self.input);
+            }
+            "Enter" | "F2" => edit_entry(self.value, index, self.input),
+            _ => return,
+        }
+        event.prevent_default();
+    }
+}
+
+/// The finished addresses of a field as chips, each with a button that removes it. A chip is
+/// reached with the left arrow from the start of the text field; double-click, Enter or F2 edit
+/// it, Backspace or Delete remove it.
 #[component]
 fn RecipientChips(
     value: RwSignal<String>,
     on_change: Callback<()>,
     label: String,
+    field: NodeRef<leptos::html::Div>,
+    input: NodeRef<leptos::html::Input>,
 ) -> impl IntoView {
+    let chip_field = ChipField {
+        value,
+        on_change,
+        field,
+        input,
+    };
     let chips = move || {
         value
             .with(|text| {
@@ -243,34 +337,56 @@ fn RecipientChips(
             })
             .into_iter()
             .enumerate()
-            .map(|(index, entry)| {
-                let shown = display_name(&entry);
-                let invalid = !entry.contains('@');
-                view! {
-                    <li class="recipient-chip" class:invalid=invalid title=entry.clone()>
-                        <span class="ellipsis">{shown.clone()}</span>
-                        <button
-                            type="button"
-                            class="chip-remove"
-                            tabindex="-1"
-                            aria-label=format!("Remove {shown}")
-                            on:mousedown=|event| event.prevent_default()
-                            on:click=move |event| {
-                                event.stop_propagation();
-                                remove_entry(value, index, on_change);
-                            }
-                        >
-                            <Icon icon=icondata::LuX />
-                        </button>
-                    </li>
-                }
-            })
+            .map(|(index, entry)| view! { <RecipientChip chip_field index entry /> })
             .collect_view()
     };
     view! {
         <Show when=move || value.with(|text| !entries(text).is_empty())>
             <ul class="recipient-chips" aria-label=label.clone()>{chips}</ul>
         </Show>
+    }
+}
+
+#[component]
+fn RecipientChip(chip_field: ChipField, index: usize, entry: String) -> impl IntoView {
+    let shown = display_name(&entry);
+    let invalid = !is_address(&entry);
+    let title = if invalid {
+        format!("Not a valid address: {entry}")
+    } else {
+        entry
+    };
+    view! {
+        <li
+            class="recipient-chip"
+            class:invalid=invalid
+            title=title
+            tabindex="-1"
+            aria-keyshortcuts="Enter F2 Delete Backspace"
+            on:keydown=move |event| chip_field.key(&event, index)
+            on:dblclick=move |event| {
+                event.stop_propagation();
+                edit_entry(chip_field.value, index, chip_field.input);
+            }
+            on:click=|event| event.stop_propagation()
+        >
+            <span class="ellipsis">{shown.clone()}</span>
+            {invalid.then(|| view! { <span class="visually-hidden">", not a valid address"</span> })}
+            <button
+                type="button"
+                class="chip-remove"
+                tabindex="-1"
+                aria-label=format!("Remove {shown}")
+                on:mousedown=|event| event.prevent_default()
+                on:click=move |event| {
+                    event.stop_propagation();
+                    remove_entry(chip_field.value, index, chip_field.on_change);
+                    focus_input(chip_field.input);
+                }
+            >
+                <Icon icon=icondata::LuX />
+            </button>
+        </li>
     }
 }
 
@@ -418,13 +534,54 @@ fn without_entry(text: &str, index: usize) -> String {
     join_entries(&finished, text[entry_start(text)..].trim_start())
 }
 
+/// `text` with finished entry `index` taken out and put in the place of the entry being typed;
+/// what was being typed is finished first.
+fn editing_entry(text: &str, index: usize) -> String {
+    let mut finished = entries(text);
+    if index >= finished.len() {
+        return text.to_owned();
+    }
+    let edited = finished.remove(index);
+    let typed = text[entry_start(text)..].trim();
+    if !typed.is_empty() {
+        finished.push(typed);
+    }
+    join_entries(&finished, edited)
+}
+
+/// The address of an entry: inside `<…>`, else the entry itself.
+fn address_of(entry: &str) -> &str {
+    let entry = entry.trim();
+    match entry.rfind('<') {
+        Some(open) => entry[open + 1..].trim_end_matches('>').trim(),
+        None => entry,
+    }
+}
+
+/// Whether an entry holds something that can be an address: one `@` with text before and a
+/// domain after it, no spaces.
+fn is_address(entry: &str) -> bool {
+    let address = address_of(entry);
+    let Some((local, domain)) = address.rsplit_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !local.contains('@')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !address
+            .chars()
+            .any(|character| character.is_whitespace() || character == '<' || character == '>')
+}
+
 /// The name of an entry (`Name <address>`, quotes taken off), else its address.
 fn display_name(entry: &str) -> String {
     let entry = entry.trim();
     let Some(open) = entry.rfind('<') else {
         return entry.to_owned();
     };
-    let address = entry[open + 1..].trim_end_matches('>').trim();
+    let address = address_of(entry);
     let name = entry[..open].trim();
     let name = name
         .strip_prefix('"')
@@ -582,5 +739,73 @@ mod tests {
             mailbox(&suggestion(None, "x@example.invalid")),
             "x@example.invalid"
         );
+    }
+
+    /// Pasting several addresses makes chips of all but the last, which stays to be finished.
+    #[test]
+    fn pasted_addresses_become_chips() {
+        let text = replace_entry(
+            "ann@example.org, ",
+            "bo@example.org, \"Doe, Jane\" <jane@example.org>; cy@ex",
+        );
+        assert_eq!(
+            entries(&text),
+            [
+                "ann@example.org",
+                "bo@example.org",
+                "\"Doe, Jane\" <jane@example.org>"
+            ]
+        );
+        assert_eq!(current_entry(&text), "cy@ex");
+    }
+
+    #[test]
+    fn a_chip_is_removed_and_the_typed_entry_kept() {
+        let text = "ann@example.org, bo@example.org, cy";
+        assert_eq!(without_entry(text, 0), "bo@example.org, cy");
+        assert_eq!(without_entry(text, 1), "ann@example.org, cy");
+        assert_eq!(
+            without_entry(text, 5),
+            "ann@example.org, bo@example.org, cy"
+        );
+    }
+
+    /// Editing a chip puts it into the field; what was typed there becomes a chip.
+    #[test]
+    fn an_edited_chip_goes_back_into_the_field() {
+        assert_eq!(
+            editing_entry("ann@example.org, bo@example.org, ", 0),
+            "bo@example.org, ann@example.org"
+        );
+        assert_eq!(
+            editing_entry("ann@example.org, bo@example.org, cy@example.org", 1),
+            "ann@example.org, cy@example.org, bo@example.org"
+        );
+        assert_eq!(editing_entry("ann@example.org, ", 3), "ann@example.org, ");
+    }
+
+    #[test]
+    fn chips_show_the_name_and_mark_what_is_no_address() {
+        assert_eq!(
+            display_name("\"Doe, Jane\" <jane@example.org>"),
+            "Doe, Jane"
+        );
+        assert_eq!(display_name("Ann Lee <ann@example.org>"), "Ann Lee");
+        assert_eq!(display_name("<ann@example.org>"), "ann@example.org");
+        assert_eq!(display_name("ann@example.org"), "ann@example.org");
+        assert!(is_address("ann@example.org"));
+        assert!(is_address("\"Doe, Jane\" <jane@example.org>"));
+        assert!(is_address("root@localhost"));
+        for invalid in [
+            "ann",
+            "ann@",
+            "@example.org",
+            "ann@@example.org",
+            "ann lee@example.org",
+            "Ann <ann>",
+            "a@example.",
+        ] {
+            assert!(!is_address(invalid), "{invalid}");
+        }
     }
 }

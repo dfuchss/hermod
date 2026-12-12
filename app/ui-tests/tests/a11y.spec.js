@@ -39,4 +39,11 @@ test('axe: inbox, reader, settings, contacts, calendar, compose', async ({ app }
   const compose = await app.compose();
   await expect(compose.getByRole('combobox', { name: 'To' })).toBeVisible();
   await check(compose, 'compose');
+  // The recipient chips (one of them no address) and the open From list.
+  await compose.getByRole('combobox', { name: 'To' }).fill('farah.haddad@larkspur.example.invalid, not an address, ');
+  await expect(compose.getByRole('list', { name: 'To recipients' }).getByRole('listitem')).toHaveCount(2);
+  await check(compose, 'compose with recipients');
+  await compose.getByRole('combobox', { name: 'From' }).click();
+  await expect(compose.getByRole('listbox', { name: 'From' })).toBeVisible();
+  await check(compose, 'compose with the From list');
 });

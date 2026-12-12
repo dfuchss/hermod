@@ -124,6 +124,76 @@ test('Enter never sends: it finishes an address; an empty subject asks first', a
   await expect(page.getByText('Message queued for sending')).toBeVisible();
 });
 
+test('recipient chips and the From list work from the keyboard', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await page.keyboard.press('c');
+  const compose = await app.compose();
+  const fields = composeFields(compose);
+  await expect(fields.to).toBeVisible();
+
+  // Several addresses pasted at once: the finished ones become chips, what is no address shows so.
+  await fields.to.fill('ann@example.invalid, not an address; "Doe, Jane" <jane@example.invalid>, cy');
+  await expect(fields.toChips).toHaveText(['ann@example.invalid', /^not an address/, 'Doe, Jane']);
+  await expect(fields.toChips.nth(1)).toHaveClass(/invalid/);
+  await expect(fields.toChips.nth(1)).toContainText('not a valid address');
+  await expect(fields.toChips.nth(0)).not.toHaveClass(/invalid/);
+  await expect(fields.to).toHaveValue('cy');
+  await fields.to.press('Enter');
+  await expect(fields.toChips).toHaveCount(4);
+
+  // Backspace in the empty field removes the last chip.
+  await fields.to.press('Backspace');
+  await expect(fields.toChips).toHaveCount(3);
+  await expect(fields.to).toHaveValue('');
+
+  // The left arrow goes to the chips; Enter puts one back into the field to be edited.
+  await fields.to.press('ArrowLeft');
+  await expect(fields.toChips.nth(2)).toBeFocused();
+  await compose.keyboard.press('ArrowLeft');
+  await expect(fields.toChips.nth(1)).toBeFocused();
+  await compose.keyboard.press('Enter');
+  await expect(fields.to).toBeFocused();
+  await expect(fields.to).toHaveValue('not an address');
+  await expect(fields.toChips).toHaveText(['ann@example.invalid', 'Doe, Jane']);
+  await fields.to.fill('bo@example.invalid');
+  await fields.to.press('Enter');
+  await expect(fields.toChips).toHaveText(['ann@example.invalid', 'Doe, Jane', 'bo@example.invalid']);
+
+  // Home and Delete: the first chip goes, the focus returns to the field.
+  await fields.to.press('ArrowLeft');
+  await compose.keyboard.press('Home');
+  await expect(fields.toChips.first()).toBeFocused();
+  await compose.keyboard.press('Delete');
+  await expect(fields.toChips).toHaveText(['Doe, Jane', 'bo@example.invalid']);
+  await expect(fields.to).toBeFocused();
+
+  // A double-click edits a chip too.
+  await fields.toChips.last().dblclick();
+  await expect(fields.to).toHaveValue('bo@example.invalid');
+  await expect(fields.toChips).toHaveText(['Doe, Jane']);
+
+  // The From list: arrows open and move, Escape closes only the list, Enter chooses.
+  const list = compose.getByRole('listbox', { name: 'From' });
+  await fields.from.focus();
+  await compose.keyboard.press('ArrowDown');
+  await expect(list).toBeVisible();
+  await expect(fields.from).toHaveAttribute('aria-expanded', 'true');
+  await expect(fields.from).toHaveAttribute('aria-activedescendant', 'compose-from-0');
+  await compose.keyboard.press('Escape');
+  await expect(list).toBeHidden();
+  await expect(fields.from).toBeFocused();
+  await compose.keyboard.press('r');
+  await expect(list).toBeVisible();
+  await expect(fields.from).toHaveAttribute('aria-activedescendant', 'compose-from-1');
+  await compose.keyboard.press('Enter');
+  await expect(list).toBeHidden();
+  await expect(fields.from).toContainText('robin.vale@fjordmail.example');
+  await compose.keyboard.press('Tab');
+  await expect(fields.from).not.toBeFocused();
+  expect(app.bridge.callsOf('send_compose')).toHaveLength(0);
+});
+
 test('drafts save on their own; discarding asks first', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);

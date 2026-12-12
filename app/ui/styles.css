@@ -1310,6 +1310,8 @@ button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
   background: var(--accent-soft); color: var(--text); font-size: var(--text-md); cursor: default;
 }
 .recipient-chip.invalid { background: var(--danger-soft); color: var(--danger); }
+.recipient-chip.invalid > .ellipsis { text-decoration: underline wavy; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.recipient-chip:focus-visible { outline-offset: 1px; background: color-mix(in srgb, var(--accent-soft), var(--accent) 18%); }
 .recipient-chip .chip-remove { width: 20px; height: 20px; color: var(--text-tertiary); }
 .recipient-chip .chip-remove:hover { color: var(--text); background: var(--surface-active); }
 .suggestions {
