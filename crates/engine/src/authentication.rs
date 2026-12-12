@@ -15,7 +15,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use hermod_core::MessageId;
+use hermod_core::{AccountId, MessageId};
 use hermod_protocol::{
     DkimOutcome, DkimSignatureResult, DmarcOutcome, DmarcPolicy, DmarcSummary, DomainCheck,
     DomainVerification, MessageAuthentication, ServerAuthentication,
@@ -32,6 +32,7 @@ use crate::config::AccountConfig;
 use crate::connector::Connector;
 use crate::engine::Engine;
 use crate::error::Error;
+use crate::operations::MailboxRole;
 
 /// How long one whole check (every lookup of it) may take.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -318,7 +319,8 @@ pub(crate) fn server_results(raw: &[u8], config: &AccountConfig) -> Option<Serve
 
 impl<C: Connector> Engine<C> {
     /// What the reader shows at once: the stored DKIM/DMARC result (or that it is pending or
-    /// off) and the own server's results. Never does DNS.
+    /// off) and the own server's results. Never does DNS. The user's own mail is not checked
+    /// ([`Self::is_own_mail`]).
     pub(crate) async fn known_authentication(
         &self,
         message: MessageId,
@@ -326,8 +328,12 @@ impl<C: Connector> Engine<C> {
         config: Option<&AccountConfig>,
     ) -> Result<MessageAuthentication, Error> {
         let server = config.and_then(|config| server_results(raw, config));
-        let enabled = self.authenticator.is_some()
-            && config.is_some_and(|config| config.authentication.check_dkim);
+        let enabled = match config {
+            Some(config) if self.authenticator.is_some() && config.authentication.check_dkim => {
+                !self.is_own_mail(message, raw, &config.id).await?
+            }
+            _ => false,
+        };
         let verification = if enabled {
             match self.stored_check(message).await? {
                 Some(check) => DomainVerification::Checked { check },
@@ -340,6 +346,42 @@ impl<C: Connector> Engine<C> {
             verification,
             server,
         })
+    }
+
+    /// Whether `message` is the user's own mail, which Hermod does not check for DKIM and
+    /// DMARC: it lies in the account's Sent or Drafts mailbox (found by special use, like
+    /// everywhere), or each of its `From` addresses is one of the user's own (an identity or
+    /// login of any account). Mail waiting in the outbox is no stored message at all.
+    async fn is_own_mail(
+        &self,
+        message: MessageId,
+        raw: &[u8],
+        account: &AccountId,
+    ) -> Result<bool, Error> {
+        let from = hermod_mime::sender_addresses(raw);
+        let own = self.own_identity_addresses();
+        if !from.is_empty()
+            && from
+                .iter()
+                .all(|address| own.contains(&address.trim().to_ascii_lowercase()))
+        {
+            return Ok(true);
+        }
+        let account = account.clone();
+        self.store
+            .try_run(move |store| {
+                let mailbox = store.message_location(message)?.mailbox;
+                for role in [MailboxRole::Sent, MailboxRole::Drafts] {
+                    if role
+                        .find(store, &account)?
+                        .is_some_and(|found| found.id == mailbox)
+                    {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            })
+            .await
     }
 
     async fn stored_check(&self, message: MessageId) -> Result<Option<DomainCheck>, Error> {

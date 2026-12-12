@@ -360,3 +360,48 @@ async fn a_look_alike_sender_domain_comes_with_its_a_label() {
     assert_eq!(shown.idn_sender, None);
     setup.engine.shutdown().await;
 }
+
+/// The user's own mail gets no DKIM/DMARC check of Hermod's: mail in Sent or Drafts (found by
+/// their special use, whatever their name) and mail from one of the user's own addresses.
+/// Received mail of others still is checked.
+#[tokio::test]
+async fn own_mail_is_not_checked() {
+    let signer = Signer::new();
+    let setup = Setup::new(&signer, true).await;
+    setup
+        .server
+        .add_special_mailbox("Gesendet", hermod_imap::SpecialUse::Sent);
+    setup
+        .server
+        .add_special_mailbox("Brouillons", hermod_imap::SpecialUse::Drafts);
+    let others = signer.sign(
+        "example.com",
+        &message("billing@example.com", "Pay 10 EUR."),
+    );
+    for folder in ["Gesendet", "Brouillons"] {
+        setup.server.deliver(folder, others.as_bytes());
+    }
+    setup.engine.sync(&account_id()).await.expect("sync");
+    for folder in ["Gesendet", "Brouillons"] {
+        let listed = setup
+            .engine
+            .messages_named(&account_id(), folder, 0, 10)
+            .await
+            .expect("list");
+        let id = MessageId(listed[0].id);
+        assert_eq!(setup.shown(id).await.verification, DomainVerification::Off);
+        let checked = setup.engine.verify_domain(id).await.expect("verify");
+        assert_eq!(checked.verification, DomainVerification::Off, "{folder}");
+    }
+
+    let own = setup
+        .deliver(&message("Me@Example.org", "A note to myself."))
+        .await;
+    assert_eq!(setup.shown(own).await.verification, DomainVerification::Off);
+    let checked = setup.engine.verify_domain(own).await.expect("verify");
+    assert_eq!(checked.verification, DomainVerification::Off);
+
+    // The same mail in the Inbox is checked.
+    setup.check(&others).await;
+    setup.engine.shutdown().await;
+}

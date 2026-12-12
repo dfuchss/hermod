@@ -215,6 +215,20 @@ impl<C: Connector> Engine<C> {
 
     /// The identity mail of `account` is sent from: the one with the address `from`, else the
     /// default; None for an account without any.
+    /// Every address the user sends from or logs in with, in any account, lowercase.
+    pub(crate) fn own_identity_addresses(&self) -> std::collections::HashSet<String> {
+        let user = self.user_snapshot();
+        self.account_configs()
+            .iter()
+            .flat_map(|config| {
+                account_identities(config, &user.identities, &user.signatures)
+                    .into_iter()
+                    .map(|identity| identity.email.trim().to_ascii_lowercase())
+                    .chain(Self::own_addresses(config))
+            })
+            .collect()
+    }
+
     pub(crate) fn sending_identity(
         &self,
         account: &AccountConfig,
