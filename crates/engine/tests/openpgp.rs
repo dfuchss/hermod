@@ -1040,6 +1040,8 @@ async fn a_saved_draft_opens_again_with_every_field() {
     let options = SendOptions {
         original: Some((original, hermod_mime::ReplyKind::Reply)),
         protection: SIGN,
+        // Which signature block is the user's own is kept too.
+        signature: hermod_protocol::DraftSigned::OwnBlock(1),
         ..SendOptions::default()
     };
     let id = setup
@@ -1098,6 +1100,7 @@ async fn save_plain_then_sealed(
 ) -> (i64, Draft) {
     let options = SendOptions {
         protection: SIGN_AND_ENCRYPT,
+        signature: hermod_protocol::DraftSigned::OwnBlock(2),
         ..SendOptions::default()
     };
     let plain = SendOptions::default();
@@ -1172,6 +1175,11 @@ async fn an_encrypted_draft_is_kept_only_as_ciphertext_and_opens_decrypted() {
         }
     );
     assert_eq!(opened.options.protection, SIGN_AND_ENCRYPT);
+    // Kept beside the sealed bytes, so the compose window knows the user's own signature.
+    assert_eq!(
+        opened.options.signature,
+        hermod_protocol::DraftSigned::OwnBlock(2)
+    );
     assert!(!setup.home.asked_for_passphrase());
     setup.engine.shutdown().await;
 }

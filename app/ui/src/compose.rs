@@ -15,8 +15,8 @@ use crate::recipients::RecipientInput;
 use crate::state::{NoticeKind, Ui};
 use gloo_timers::future::TimeoutFuture;
 use hermod_protocol::{
-    AccountSummary, ComposeDraft, ComposeOpen, DraftAttachment, DraftOrigin, EncryptionChoice,
-    Signature, SignaturePosition, event,
+    AccountSummary, ComposeDraft, ComposeOpen, DraftAttachment, DraftOrigin, DraftSigned,
+    EncryptionChoice, Signature, SignaturePosition, event,
 };
 use leptos::html;
 use leptos::prelude::*;
@@ -185,7 +185,9 @@ fn split_from(value: &str) -> (String, Option<String>) {
 }
 
 /// The signature a compose window's text carries: the identity's default until the user picks
-/// one in the picker, which then stays when the From address changes.
+/// one in the picker, which then stays when the From address changes. Its block is followed
+/// through the user's edits; once they remove or edit it, picking one puts a new block in and
+/// leaves every other text (a forwarded copy of the same signature too) alone.
 #[derive(Clone, Copy)]
 struct ComposeSignature {
     /// The signatures offered, and where one goes in an answer without one.
@@ -193,15 +195,18 @@ struct ComposeSignature {
     /// The id of the signature in the text; None: none.
     current: RwSignal<Option<String>>,
     by_hand: StoredValue<bool>,
+    /// Where the block of `current` is in the text.
+    own: StoredValue<crate::signatures::OwnSignature>,
     /// The draft answers or forwards mail: the identities' reply signatures apply.
     answering: bool,
 }
 
 impl ComposeSignature {
     /// New mail gets the signature of the identity it is from; a fresh answer starts with it
-    /// (signed by the backend); other text, such as a saved draft, keeps the one it surely
-    /// carries (none if the block might be the forwarded mail's own, which is left alone),
-    /// as picked by hand if it is not the identity's default.
+    /// (signed by the backend); a saved draft keeps the block it saved as the user's own;
+    /// other text keeps the one it surely carries (none if the block might be the forwarded
+    /// mail's own, which is left alone), as picked by hand if it is not the identity's
+    /// default.
     fn start(ui: Ui, draft: &mut ComposeDraft) -> Self {
         let answering = draft.original.is_some() || draft.in_reply_to.is_some();
         let (offered, default) = ui.accounts.with_untracked(|accounts| {
@@ -215,32 +220,48 @@ impl ComposeSignature {
                 ),
             )
         });
-        let (current, by_hand) = crate::signatures::opening(draft, &offered, default);
+        let (current, by_hand, own) = crate::signatures::opening(draft, &offered, default);
         Self {
             offered: StoredValue::new(offered),
             current: RwSignal::new(current),
             by_hand: StoredValue::new(by_hand),
+            own: StoredValue::new(own),
             answering,
         }
     }
 
+    /// Follows an edit of the text: once the user removed or edited the block, the text has
+    /// no signature, and a change of From does not put one back.
+    fn observe(self, body: &str) {
+        let lost = self.own.try_update_value(|own| own.follow(body));
+        if lost == Some(true) {
+            self.by_hand.set_value(true);
+            self.current.set(None);
+        }
+    }
+
+    /// What the saved draft keeps of the block in `body`.
+    fn signed(self, body: &str) -> DraftSigned {
+        self.observe(body);
+        self.own.with_value(crate::signatures::OwnSignature::signed)
+    }
+
     /// Puts signature `new` in place of the current one.
     fn switch_to(self, body: RwSignal<String>, new: Option<String>) {
-        let old = self.current.get_untracked();
-        if old == new {
+        body.with_untracked(|text| self.observe(text));
+        if self.current.get_untracked() == new {
             return;
         }
-        self.offered.with_value(|(signatures, position)| {
-            body.update(|body| {
-                *body = crate::signatures::switch(
-                    body,
-                    signatures,
-                    old.as_deref(),
-                    new.as_deref(),
-                    *position,
-                );
-            });
+        let switched = self.offered.with_value(|(signatures, position)| {
+            let text = crate::signatures::text_of(signatures, new.as_deref());
+            body.with_untracked(|body| {
+                self.own
+                    .try_update_value(|own| own.switch(body, text, *position))
+            })
         });
+        if let Some(switched) = switched {
+            body.set(switched);
+        }
         self.current.set(new);
     }
 
@@ -252,6 +273,7 @@ impl ComposeSignature {
 
     /// From changed to `from` of `account`: its default signature, unless one was picked.
     fn follow_identity(self, ui: Ui, body: RwSignal<String>, account: &str, from: Option<&str>) {
+        body.with_untracked(|text| self.observe(text));
         if self.by_hand.get_value() {
             return;
         }
@@ -392,10 +414,11 @@ struct Form {
     status: RwSignal<SaveStatus>,
     /// Sent, discarded or closed: nothing saves any more.
     finished: StoredValue<bool>,
+    signature: ComposeSignature,
 }
 
 impl Form {
-    fn new(draft: &ComposeDraft, protection: Protection) -> Self {
+    fn new(draft: &ComposeDraft, protection: Protection, signature: ComposeSignature) -> Self {
         Self {
             account: RwSignal::new(draft.account.clone()),
             from: RwSignal::new(draft.from.clone()),
@@ -421,6 +444,7 @@ impl Form {
                 SaveStatus::Unsaved
             }),
             finished: StoredValue::new(false),
+            signature,
         }
     }
 
@@ -448,7 +472,7 @@ impl Form {
                 self.protection.unencrypted_chosen.get_untracked(),
             ),
             draft: self.saved.get_untracked(),
-            signed: hermod_protocol::DraftSigned::InText,
+            signed: self.body.with_untracked(|body| self.signature.signed(body)),
         }
     }
 
@@ -618,7 +642,9 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
     let ui = expect_context::<Ui>();
     let (protection, fresh) = protection_of(&draft);
     let signature = ComposeSignature::start(ui, &mut draft);
-    let form = Form::new(&draft, protection);
+    let form = Form::new(&draft, protection, signature);
+    // Every edit of the text moves or loses the signature block.
+    Effect::new(move |_| form.body.with(|body| signature.observe(body)));
     let account = form.account;
     let choose_from = move |event: leptos::ev::Event| {
         let (chosen_account, chosen) = split_from(&event_target_value(&event));

@@ -872,7 +872,7 @@ fn work_mails() -> Vec<DemoMail> {
             true,
             false,
             Plain,
-            "Dear Priya,\n\nthank you for the meeting. I will send the contract comments by next week.\n\nBest,\nRobin"
+            "Dear Priya,\n\nthank you for the meeting. I will send the contract comments by next week.\n\nBest regards\n\n-- \nRobin"
         ),
         mail!(
             "Trash",

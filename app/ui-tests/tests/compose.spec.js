@@ -163,3 +163,63 @@ test('the signature picker switches the signature and leaves the text alone', as
   await signature.selectOption({ label: 'No signature' });
   await expect(fields.body).toHaveValue(`${text}\nP.S. bring boots`);
 });
+
+test('a forward of own mail keeps its copy of the signature, also opened again', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  // Work answers and forwards with the Short signature, which its sent mail carries too.
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const settings = page.getByRole('region', { name: 'Settings' });
+  await settings.getByRole('button', { name: 'Identities', exact: true }).click();
+  const picker = settings.getByRole('combobox').first();
+  const work = await picker.locator('option', { hasText: 'Work' }).getAttribute('value');
+  await picker.selectOption(work);
+  await settings.locator('.identity-card').first()
+    .getByRole('combobox', { name: 'Signature for replies' }).selectOption({ label: 'Short' });
+  await settings.getByRole('button', { name: 'Save identities' }).click();
+  await expect(page.getByText('Identities saved')).toBeVisible();
+  await settings.getByRole('button', { name: 'Close settings' }).click();
+
+  await mailbox(page, 'Work', 'Sent').click();
+  await openMessage(page, /Harbor pavilion/);
+  await page.keyboard.press('f');
+  const compose = await app.compose();
+  const fields = composeFields(compose);
+  const signature = compose.getByRole('combobox', { name: 'Signature' });
+  await expect(signature).toHaveValue('s2');
+  // The forwarded copy ends with the signature, and the user's own is put under it.
+  const own = '\n-- \nRobin\n';
+  await expect(fields.body).toHaveValue(/-- \nRobin\n\n-- \nRobin\n$/);
+  const forwarded = (await fields.body.inputValue()).slice(0, -own.length);
+  expect(forwarded).toMatch(/Forwarded message[\s\S]*Best regards\n\n-- \nRobin\n$/);
+
+  // The user deletes their own signature by hand, then picks another one: the copy stays.
+  await fields.body.focus();
+  await fields.body.evaluate((area) => area.setSelectionRange(area.value.length, area.value.length));
+  for (let typed = 0; typed < own.length; typed += 1) await compose.keyboard.press('Backspace');
+  await expect(fields.body).toHaveValue(forwarded);
+  await expect(signature).toHaveValue('');
+  await signature.selectOption({ label: 'Studio' });
+  const studio = '-- \nRobin Vale  \nLighting design · Larkspur Studio  \n+44 20 7946 0000\n';
+  const signed = `${forwarded.slice(0, -1)}\n\n${studio}`;
+  await expect(fields.body).toHaveValue(signed);
+
+  // Saved with the number of the user's own block, closed, and opened again from Drafts.
+  await expect.poll(() => {
+    const saved = app.bridge.callsOf('save_draft').filter((call) => 'ok' in call).at(-1);
+    return saved?.args.draft.body_markdown === signed ? saved.args.draft.signed : null;
+  }, { timeout: 15_000 }).toEqual({ 'own-block': 1 });
+  await compose.keyboard.press('Escape');
+  await app.bridge.waitForWindow(/^compose-/, { gone: true });
+  await mailbox(page, 'Work', 'Drafts').click();
+  const drafts = page.getByRole('list', { name: 'Drafts' });
+  await drafts.getByRole('listitem').filter({ hasText: 'Harbor pavilion' }).locator('.draft-open').click();
+  const again = await app.compose();
+  const opened = composeFields(again);
+  await expect(opened.body).toHaveValue(signed);
+  const reopened = again.getByRole('combobox', { name: 'Signature' });
+  await expect(reopened).toHaveValue('s1');
+  // Its block is the user's: swapped in place, the forwarded copy untouched, no second one.
+  await reopened.selectOption({ label: 'Short' });
+  await expect(opened.body).toHaveValue(`${forwarded.slice(0, -1)}\n\n-- \nRobin\n`);
+});

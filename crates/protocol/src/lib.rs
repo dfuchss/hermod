@@ -65,7 +65,8 @@ pub use settings::{
     RevocationChoice, SchemeDefaults, SignaturePosition,
 };
 pub use signature::{
-    Signature, carries_signature, literal_markdown, plain_text_markdown, signature_block,
+    Signature, carries_signature, delimiter_number, delimiter_start, insert_signature, is_block_at,
+    literal_markdown, plain_text_markdown, replace_signature, signature_block, signature_start,
     swap_signature,
 };
 

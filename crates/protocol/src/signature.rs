@@ -159,36 +159,110 @@ pub fn swap_signature(
     new: Option<&str>,
     position: SignaturePosition,
 ) -> String {
-    let new = new
-        .filter(|new| !new.trim().is_empty())
-        .map(signature_block);
     if let Some(old) = old.filter(|old| !old.trim().is_empty())
         && let Some(at) = find_signature(body, old, position)
     {
-        let end = at + signature_block(old).len();
-        return match new {
-            Some(new) => format!("{}{new}{}", &body[..at], &body[end..]),
-            None => format!("{}{}", body[..at].trim_end_matches('\n'), &body[end..]),
-        };
-    }
-    let Some(block) = new else {
-        return body.to_owned();
-    };
-    if body.trim().is_empty() {
-        return format!("\n\n{block}\n");
-    }
-    match quote_start(body).filter(|_| position == SignaturePosition::AboveQuote) {
-        Some(at) => {
-            let text = body[..at].trim_end_matches(['\n', '\r']);
-            let quote = &body[at..];
-            if text.trim().is_empty() {
-                format!("\n\n{block}\n\n{quote}")
-            } else {
-                format!("{text}\n\n{block}\n\n{quote}")
-            }
+        let block = signature_block(old);
+        if let Some((swapped, _)) = replace_signature(body, at, &block, new) {
+            return swapped;
         }
-        None => format!("{}\n\n{block}\n", body.trim_end()),
     }
+    match new.and_then(|new| insert_signature(body, new, position)) {
+        Some((signed, _)) => signed,
+        None => body.to_owned(),
+    }
+}
+
+/// `body` with the block of signature `text` put in where [`SignaturePosition`] puts it, and
+/// where the block starts; nothing else in `body` changes but the empty lines around it. None
+/// for an empty `text`.
+pub fn insert_signature(
+    body: &str,
+    text: &str,
+    position: SignaturePosition,
+) -> Option<(String, usize)> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    let block = signature_block(text);
+    if body.trim().is_empty() {
+        return Some((format!("\n\n{block}\n"), 2));
+    }
+    if let Some(at) = quote_start(body).filter(|_| position == SignaturePosition::AboveQuote) {
+        let text = body[..at].trim_end_matches(['\n', '\r']);
+        let quote = &body[at..];
+        return Some(if text.trim().is_empty() {
+            (format!("\n\n{block}\n\n{quote}"), 2)
+        } else {
+            (format!("{text}\n\n{block}\n\n{quote}"), text.len() + 2)
+        });
+    }
+    let text = body.trim_end_matches(['\n', '\r']);
+    Some((format!("{text}\n\n{block}\n"), text.len() + 2))
+}
+
+/// `body` with `block`, the signature block starting at `at`, replaced by the block of
+/// signature `new` (and where that starts), or removed with the empty lines above it for None.
+/// None if `block` does not stand at `at` as whole lines.
+pub fn replace_signature(
+    body: &str,
+    at: usize,
+    block: &str,
+    new: Option<&str>,
+) -> Option<(String, Option<usize>)> {
+    if !is_block_at(body, at, block) {
+        return None;
+    }
+    let end = at + block.len();
+    Some(match new.filter(|new| !new.trim().is_empty()) {
+        Some(new) => (
+            format!("{}{}{}", &body[..at], signature_block(new), &body[end..]),
+            Some(at),
+        ),
+        None => (
+            format!("{}{}", body[..at].trim_end_matches('\n'), &body[end..]),
+            None,
+        ),
+    })
+}
+
+/// Where the block of signature `text` starts in `body` as the message's own, looked for where
+/// `position` puts it ([`swap_signature`] replaces that one).
+pub fn signature_start(body: &str, text: &str, position: SignaturePosition) -> Option<usize> {
+    find_signature(body, text, position)
+}
+
+/// The signature delimiter line `-- ` that starts a signature block.
+const DELIMITER: &str = "-- ";
+
+/// Where the delimiter lines (`-- `) of `body` start, front to back.
+fn delimiters(body: &str) -> impl Iterator<Item = usize> + '_ {
+    let mut offset = 0;
+    body.split_inclusive('\n').filter_map(move |line| {
+        let start = offset;
+        offset += line.len();
+        (line.trim_end_matches(['\n', '\r']) == DELIMITER).then_some(start)
+    })
+}
+
+/// How many delimiter lines (`-- `) of `body` start before `at`: the number of the one at `at`.
+pub fn delimiter_number(body: &str, at: usize) -> usize {
+    delimiters(body).take_while(|&start| start < at).count()
+}
+
+/// Where delimiter line (`-- `) number `number` of `body` starts, counted from 0.
+pub fn delimiter_start(body: &str, number: usize) -> Option<usize> {
+    delimiters(body).nth(number)
+}
+
+/// Whether `block` stands in `body` at `at` as whole lines.
+pub fn is_block_at(body: &str, at: usize, block: &str) -> bool {
+    body.get(at..at + block.len()) == Some(block)
+        && (at == 0 || body[..at].ends_with('\n'))
+        && body[at + block.len()..]
+            .chars()
+            .next()
+            .is_none_or(|next| next == '\n' || next == '\r')
 }
 
 /// Where the block of signature `text` starts in `body`, looked for where `position` puts it:
@@ -234,11 +308,7 @@ pub fn carries_signature(body: &str, text: &str, position: SignaturePosition) ->
 fn whole_blocks<'a>(body: &'a str, block: &'a str) -> impl Iterator<Item = usize> + 'a {
     body.match_indices(block)
         .map(|(at, _)| at)
-        .filter(move |&at| {
-            let starts_line = at == 0 || body[..at].ends_with('\n');
-            let rest = &body[at + block.len()..];
-            starts_line && (rest.is_empty() || rest.starts_with(['\n', '\r']))
-        })
+        .filter(move |&at| is_block_at(body, at, block))
 }
 
 /// The forward's separator line.
@@ -454,5 +524,54 @@ mod tests {
                 format!("{pasted}\n")
             );
         }
+    }
+
+    /// Placing and replacing a block report where it starts; delimiter lines are numbered
+    /// front to back, as a saved draft keeps the user's own block.
+    #[test]
+    fn blocks_are_placed_and_numbered() {
+        let forward = "\n\n---------- Forwarded message ----------\nFrom: Ada\n\nHi\n\n-- \nAda\n";
+        let below = SignaturePosition::BelowQuote;
+        let (signed, at) = insert_signature(forward, "Bo", below).expect("placed");
+        assert_eq!(signed, format!("{forward}\n-- \nBo\n"));
+        assert!(is_block_at(&signed, at, "-- \nBo"));
+        assert_eq!(delimiter_number(&signed, at), 1);
+        assert_eq!(delimiter_start(&signed, 1), Some(at));
+        assert_eq!(delimiter_start(&signed, 2), None);
+        assert_eq!(insert_signature(forward, " \n", below), None);
+        // Trailing spaces of the text stay; only line breaks make room for the block.
+        assert_eq!(
+            insert_signature("Hi  \n", "Bo", below),
+            Some(("Hi  \n\n-- \nBo\n".to_owned(), 6))
+        );
+        let (above, at) =
+            insert_signature(forward, "Bo", SignaturePosition::AboveQuote).expect("placed");
+        assert_eq!(at, 2);
+        assert_eq!(delimiter_number(&above, at), 0);
+    }
+
+    /// A block is replaced where it stands as whole lines, never elsewhere.
+    #[test]
+    fn blocks_are_replaced_only_where_they_stand() {
+        let forward = "\n\n---------- Forwarded message ----------\nFrom: Ada\n\nHi\n\n-- \nAda\n";
+        let signed = format!("{forward}\n-- \nBo\n");
+        let at = 2;
+        assert_eq!(
+            replace_signature(&signed, at, "-- \nBo", Some("Cy")),
+            None,
+            "not there"
+        );
+        let at = delimiter_start(&signed, 1).expect("block");
+        assert_eq!(
+            replace_signature(&signed, at, "-- \nBo", Some("Cy")),
+            Some((format!("{forward}\n-- \nCy\n"), Some(at)))
+        );
+        assert_eq!(
+            replace_signature(&signed, at, "-- \nBo", None),
+            Some((forward.to_owned(), None))
+        );
+        assert!(!is_block_at("-- \nBob", 0, "-- \nBo"));
+        assert!(!is_block_at("x-- \nBo", 1, "-- \nBo"));
+        assert!(is_block_at("-- \nBo\r\n", 0, "-- \nBo"));
     }
 }

@@ -21,7 +21,9 @@ use hermod_core::{AccountId, MessageId};
 use hermod_gpg::{CryptoBackend, EncryptRequest, Fingerprint, PassphrasePrompt};
 use hermod_imap::ImapSession;
 use hermod_mime::{Draft, Mailbox};
-use hermod_protocol::{DraftSummary, EncryptionChoice, OBSCURED_SUBJECT, ProtectionScheme};
+use hermod_protocol::{
+    DraftSigned, DraftSummary, EncryptionChoice, OBSCURED_SUBJECT, ProtectionScheme,
+};
 use hermod_store::{Batch, ServerCopy, Store, StoredDraft};
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +49,11 @@ struct DraftFields {
     /// Whether the user turned encryption off ([`SendOptions::unencrypted_chosen`]).
     #[serde(default, skip_serializing_if = "EncryptionChoice::is_automatic")]
     encryption_choice: EncryptionChoice,
+    /// Which signature block of the text is the user's own ([`SendOptions::signature`]):
+    /// a delimiter number at most, kept beside the sealed bytes too. Missing in drafts saved
+    /// before it was kept: then it is looked for in the text.
+    #[serde(default, skip_serializing_if = "DraftSigned::is_in_text")]
+    signature: DraftSigned,
 }
 
 impl DraftFields {
@@ -122,6 +129,7 @@ impl<C: Connector> Engine<C> {
                 .is_encrypted(options.original.map(|(message, _)| message))
                 .await,
             encryption_choice: EncryptionChoice::of(options.unencrypted_chosen),
+            signature: kept_signature(options.signature),
         };
         let state = self.draft_state(&config, &draft, fields).await?;
         self.store_draft(&config, id, state).await
@@ -345,6 +353,7 @@ impl<C: Connector> Engine<C> {
             encrypt: scheme.is_some(),
             original_encrypted: false,
             encryption_choice: EncryptionChoice::Automatic,
+            signature: DraftSigned::InText,
         };
         let adopted = ServerCopy {
             mailbox: state.location.mailbox,
@@ -425,6 +434,15 @@ fn new_message_id(sender: &str) -> String {
     format!("draft.{nanos}.{}@{domain}", std::process::id())
 }
 
+/// What a saved draft keeps of where its signature is known from: a fresh answer is no longer
+/// fresh once saved, so its signature is looked for in the text then.
+fn kept_signature(signature: DraftSigned) -> DraftSigned {
+    match signature {
+        DraftSigned::AsAnswer => DraftSigned::InText,
+        kept => kept,
+    }
+}
+
 /// `raw` is the content: decrypted if the draft is sealed.
 fn saved_draft(stored: StoredDraft, fields: &DraftFields, raw: &[u8]) -> SavedDraft {
     SavedDraft {
@@ -443,6 +461,7 @@ fn saved_draft(stored: StoredDraft, fields: &DraftFields, raw: &[u8]) -> SavedDr
             },
             draft: Some(stored.id),
             unencrypted_chosen: !fields.encryption_choice.is_automatic(),
+            signature: fields.signature,
         },
         saved_at: stored.updated_at,
         original_encrypted: fields.original_encrypted,
@@ -760,4 +779,36 @@ async fn drop_save<C: Connector>(context: &ActorContext<C>, draft: i64) -> Resul
             Ok(())
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Drafts saved before the signature block was kept still load: their signature is
+    /// looked for in the text. A kept one goes into the fields and back.
+    #[test]
+    fn draft_fields_without_the_signature_still_load() {
+        let old = r#"{"message_id":"draft.1@example.org","bcc":[],"scheme":"openpgp","sign":false,"encrypt":true,"original_encrypted":false}"#;
+        let fields: DraftFields = serde_json::from_str(old).expect("old fields");
+        assert_eq!(fields.signature, DraftSigned::InText);
+        assert!(fields.sealed());
+        let written = serde_json::to_string(&fields).expect("write");
+        assert!(!written.contains("signature"), "{written}");
+        let kept = DraftFields {
+            signature: DraftSigned::OwnBlock(1),
+            ..fields
+        };
+        let written = serde_json::to_string(&kept).expect("write");
+        assert!(
+            written.contains(r#""signature":{"own-block":1}"#),
+            "{written}"
+        );
+        assert_eq!(
+            serde_json::from_str::<DraftFields>(&written).expect("read"),
+            kept
+        );
+        assert_eq!(kept_signature(DraftSigned::AsAnswer), DraftSigned::InText);
+        assert_eq!(kept_signature(DraftSigned::Unsigned), DraftSigned::Unsigned);
+    }
 }

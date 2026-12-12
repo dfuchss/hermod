@@ -36,6 +36,10 @@ pub struct SendOptions {
     /// The user turned encryption off for this message themselves: only then does mail of an
     /// account that encrypts by default (in [`Protection::scheme`]) go out unencrypted.
     pub unencrypted_chosen: bool,
+    /// Which signature block of the text is the user's own: kept with a saved draft, so the
+    /// compose window tells it from a forwarded copy when the draft is opened again. Sending
+    /// ignores it.
+    pub signature: hermod_protocol::DraftSigned,
 }
 
 /// One user action (a bulk move, a sent message): its changes are replayed together and can
@@ -827,6 +831,7 @@ impl<C: Connector> Engine<C> {
                 draft: saved,
                 // It was queued unencrypted, so that was settled.
                 unencrypted_chosen: true,
+                signature: hermod_protocol::DraftSigned::InText,
             },
         })
     }

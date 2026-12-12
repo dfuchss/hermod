@@ -135,6 +135,7 @@ impl<C: Connector> Engine<C> {
                 draft: saved,
                 // It was queued unencrypted, so that was settled.
                 unencrypted_chosen: !protection.encrypt,
+                signature: hermod_protocol::DraftSigned::InText,
             },
         })))
     }

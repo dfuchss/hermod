@@ -464,6 +464,7 @@ pub(crate) fn send_options(compose: &ComposeDraft) -> SendOptions {
         },
         draft: compose.draft,
         unencrypted_chosen: !(compose.encrypt || compose.encryption_choice.is_automatic()),
+        signature: compose.signed,
     }
 }
 

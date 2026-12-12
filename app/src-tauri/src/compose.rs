@@ -432,6 +432,7 @@ fn compose_draft(saved: SavedDraft) -> ComposeDraft {
                 encrypt,
             },
         unencrypted_chosen,
+        signature,
         ..
     } = options;
     ComposeDraft {
@@ -469,7 +470,8 @@ fn compose_draft(saved: SavedDraft) -> ComposeDraft {
         encrypt,
         encryption_choice: hermod_protocol::EncryptionChoice::of(unencrypted_chosen),
         draft: Some(id),
-        signed: hermod_protocol::DraftSigned::InText,
+        // Which block is the user's own, as the window saved it (older drafts: looked for).
+        signed: signature,
     }
 }
 

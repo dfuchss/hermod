@@ -283,6 +283,19 @@ pub enum DraftSigned {
     /// A fresh reply or forward: the text carries exactly the reply signature of the identity
     /// it is from, where the settings put it (the backend signed it so).
     AsAnswer,
+    /// The user's own signature block starts at this delimiter line (`-- `) of the text,
+    /// counted from 0 ([`crate::delimiter_start`]): kept with a saved draft, so opened again
+    /// a forwarded or quoted copy of the same signature is never taken for it.
+    OwnBlock(u32),
+    /// The text carries no signature block of the user's own (none was put in, or the user
+    /// removed or edited it).
+    Unsigned,
+}
+
+impl DraftSigned {
+    pub fn is_in_text(&self) -> bool {
+        *self == Self::InText
+    }
 }
 
 /// Whether the user decided against encryption of a message.
