@@ -165,9 +165,12 @@ impl Store {
     }
 
     /// A new file in the store's blob directory for a message being downloaded (written by
-    /// the caller, then handed to [`Store::fill_body_from_file`]); removed when dropped.
-    pub fn download_file(&self) -> Result<tempfile::NamedTempFile, Error> {
-        self.blobs.download_file()
+    /// the caller, then handed to [`Store::fill_body_from_file`]); removed when dropped. For
+    /// a message of `size` bytes (as the server gives it): refused
+    /// ([`Error::NotEnoughSpace`]) unless the disk has room for it and
+    /// [`crate::DOWNLOAD_SPACE_MARGIN`].
+    pub fn download_file(&self, size: u64) -> Result<tempfile::NamedTempFile, Error> {
+        self.blobs.download_file(size)
     }
 
     /// Stores the body of a message stored by its header only, downloaded whole into `file`

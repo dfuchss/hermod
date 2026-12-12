@@ -88,7 +88,7 @@ impl<C: Connector> Engine<C> {
 }
 
 /// Downloads the IMAP message at `location` (stored as `message`) piece by piece into a new
-/// download file of the store.
+/// download file of the store, if the disk has room for it.
 async fn fetch_to_file(
     session: &mut impl ImapSession,
     store: &StoreHandle,
@@ -114,7 +114,7 @@ async fn fetch_to_file(
     if size > MAX_BY_HAND {
         return Err(Error::TooLargeToDownload(crate::too_large::megabytes(size)));
     }
-    let mut file = store.run(|store| store.download_file()).await?;
+    let mut file = store.run(move |store| store.download_file(size)).await?;
     let mut offset = 0_u32;
     loop {
         if control.cancelled() {

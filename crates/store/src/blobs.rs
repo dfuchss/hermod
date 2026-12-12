@@ -15,6 +15,10 @@ pub(crate) struct BlobStore {
 /// its start or streamed.
 pub const MAX_WHOLE_READ: u64 = 256 * 1024 * 1024;
 
+/// The free space a download by hand must leave on the disk beyond the message itself (for
+/// the index, the journal and everything else on the disk).
+pub const DOWNLOAD_SPACE_MARGIN: u64 = 128 * 1024 * 1024;
+
 /// The directory of downloads in progress, inside the blob directory (no shard is named so).
 const DOWNLOADS: &str = "downloads";
 
@@ -34,9 +38,16 @@ impl BlobStore {
     /// A new file for a message being downloaded, in the blob directory (so it becomes a blob
     /// by a rename, [`BlobStore::write_from_file`]); private to the user, removed when dropped.
     /// One a crash leaves behind is removed by the next sweep.
-    pub(crate) fn download_file(&self) -> Result<tempfile::NamedTempFile, Error> {
+    /// It is for a message of `size` bytes: the disk must have room for it and
+    /// [`DOWNLOAD_SPACE_MARGIN`], else [`Error::NotEnoughSpace`].
+    pub(crate) fn download_file(&self, size: u64) -> Result<tempfile::NamedTempFile, Error> {
         let directory = self.root.join(DOWNLOADS);
         crate::private::create_dir(&directory).map_err(io_error(&directory))?;
+        let free = fs4::available_space(&directory).map_err(io_error(&directory))?;
+        let needed = size.saturating_add(DOWNLOAD_SPACE_MARGIN);
+        if free < needed {
+            return Err(Error::NotEnoughSpace { needed, free });
+        }
         tempfile::NamedTempFile::new_in(&directory).map_err(io_error(&directory))
     }
 

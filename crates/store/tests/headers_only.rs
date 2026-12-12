@@ -284,7 +284,7 @@ fn mail_to_download_by_hand_is_filled_from_a_file_only() {
         })
     );
 
-    let mut file = store.download_file().unwrap();
+    let mut file = store.download_file(FULL.len() as u64).unwrap();
     std::io::Write::write_all(&mut file, FULL).unwrap();
     let body = hermod_store::FileBody {
         body_text: "quarterly figures inside".to_owned(),
@@ -307,11 +307,41 @@ fn mail_to_download_by_hand_is_filled_from_a_file_only() {
     assert!(summary.has_attachments);
     assert_eq!(found(&store, "quarterly"), [manual.0]);
     // Filled once: a second file changes nothing.
-    let file = store.download_file().unwrap();
+    let file = store.download_file(FULL.len() as u64).unwrap();
     assert_eq!(
         store
             .fill_body_from_file(manual, file, &body, None)
             .unwrap(),
         None
     );
+}
+
+/// A download file is refused when the disk has no room for the message and the margin.
+#[test]
+fn a_download_file_needs_room_for_the_message() {
+    let (_dir, store, _) = open_with_inbox();
+    let result = store.download_file(u64::MAX / 2);
+    assert!(
+        matches!(result, Err(hermod_store::Error::NotEnoughSpace { .. })),
+        "{result:?}"
+    );
+    let message = result.unwrap_err().to_string();
+    assert!(message.contains("free disk space"), "{message}");
+    assert!(store.download_file(1024).is_ok());
+}
+
+/// A download file is private to the user, and one a crash left behind is removed by the
+/// sweep at startup.
+#[test]
+fn a_download_left_behind_is_swept() {
+    let (_dir, store, _) = open_with_inbox();
+    let (_, path) = store.download_file(1024).unwrap().keep().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    store.sweep_blobs().unwrap();
+    assert!(!path.exists());
 }

@@ -40,7 +40,7 @@ mod transfer;
 
 pub use autocrypt::{AutocryptKey, AutocryptPeer};
 use blobs::BlobStore;
-pub use blobs::MAX_WHOLE_READ;
+pub use blobs::{DOWNLOAD_SPACE_MARGIN, MAX_WHOLE_READ};
 pub use calendar::{
     AgendaEntry, AgendaRange, EventChanges, NewEvent, Occurrence, StoredCalendar, StoredEvent,
 };
@@ -131,6 +131,13 @@ pub enum Error {
     /// ([`Store::message_file`]).
     #[error("blob {0} is too large to read whole")]
     TooLargeToRead(String),
+    /// The disk has too little free space for a download by hand ([`Store::download_file`]).
+    #[error(
+        "not enough free disk space to download the message: it needs {} MB, {} MB are free",
+        .needed.div_ceil(1_000_000),
+        .free / 1_000_000
+    )]
+    NotEnoughSpace { needed: u64, free: u64 },
     #[error("unknown mailbox {0}")]
     UnknownMailbox(MailboxId),
     #[error("unknown message {0}")]

@@ -513,7 +513,7 @@ mod tests {
 
     /// Fills the listed stand-in `listed` from a file: it counts as downloaded.
     fn fill_listed(store: &mut Store, listed: MessageId) {
-        let mut file = store.download_file().unwrap();
+        let mut file = store.download_file(1024).unwrap();
         std::io::Write::write_all(&mut file, b"Subject: Big\r\n\r\nthe whole thing\r\n").unwrap();
         let body = crate::FileBody {
             body_text: "the whole thing".to_owned(),

@@ -252,7 +252,7 @@ fn partial(store: &mut Store, inbox: MailboxId) {
     store.headers_only(ids[0]).unwrap();
     store.partial_state(ids[0]).unwrap();
     store.mark_manual(ids[1]).unwrap();
-    let mut file = store.download_file().unwrap();
+    let mut file = store.download_file(1024).unwrap();
     std::io::Write::write_all(&mut file, b"Subject: other\r\n\r\nthe body\r\n").unwrap();
     let body = crate::FileBody {
         envelope: Some(Envelope::default()),
@@ -529,7 +529,7 @@ fn local(store: &mut Store) {
         .unwrap()
         .unwrap();
     store.pop_record_of(listed).unwrap();
-    let mut file = store.download_file().unwrap();
+    let mut file = store.download_file(1024).unwrap();
     std::io::Write::write_all(&mut file, b"Subject: large\r\n\r\nlarge\r\n").unwrap();
     store
         .fill_body_from_file(listed, file, &crate::FileBody::default(), Some(5))

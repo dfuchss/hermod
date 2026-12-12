@@ -405,6 +405,7 @@ async fn trash_of<C: Connector>(context: &ActorContext<C>) -> Result<MailboxId, 
 
 /// `RETR` of message `number` (`size` bytes by `LIST`) streamed into a new download file of
 /// the store, never held in memory; `control` gets the progress, and stops it when cancelled.
+/// The disk must have room for `size`.
 async fn retrieve_to_file<P: PopMaildrop>(
     session: &mut P,
     store: &StoreHandle,
@@ -412,7 +413,7 @@ async fn retrieve_to_file<P: PopMaildrop>(
     size: u64,
     control: &TransferControl,
 ) -> Result<tempfile::NamedTempFile, Error> {
-    let mut file = store.run(|store| store.download_file()).await?;
+    let mut file = store.run(move |store| store.download_file(size)).await?;
     let mut done = 0_u64;
     let mut sink = |bytes: &[u8]| -> std::io::Result<()> {
         if control.cancelled() {
