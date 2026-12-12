@@ -661,6 +661,45 @@ async fn a_new_account_starts_with_default_security_and_names_foreign_servers() 
     setup.engine.shutdown().await;
 }
 
+/// A new DAV account is checked like a mail account: a server outside the domain of its user
+/// name (an address) is named, so the app does not choose it for the user.
+#[tokio::test]
+async fn a_new_dav_account_names_a_foreign_server() {
+    let setup = Setup::new(Vec::new()).await;
+    let dav = |id: &str, url: &str, username: &str| hermod_engine::DavAccountConfig {
+        id: AccountId::new(id).expect("valid id"),
+        url: url.to_owned(),
+        username: username.to_owned(),
+        contacts: true,
+        calendars: true,
+        insecure_plain_loopback: false,
+    };
+    let config = hermod_engine::Config {
+        dav: vec![
+            dav("own", "https://dav.example.org/", "me@example.org"),
+            dav("foreign", "https://dav.attacker.example/", "me@example.org"),
+            dav("plain", "https://cloud.example.net/", "me"),
+        ],
+        ..hermod_engine::Config::default()
+    };
+    let text = toml::to_string(&config).expect("toml");
+    let (_, preview) = setup.engine.preview_settings(&text).unwrap();
+    let foreign: Vec<(&str, &[String])> = preview
+        .accounts
+        .iter()
+        .map(|account| (account.id.as_str(), account.foreign_hosts.as_slice()))
+        .collect();
+    assert_eq!(
+        foreign,
+        [
+            ("own", &[][..]),
+            ("foreign", &["dav.attacker.example".to_owned()][..]),
+            ("plain", &[][..]),
+        ]
+    );
+    setup.engine.shutdown().await;
+}
+
 fn toml_of(account: AccountConfig) -> String {
     let config = hermod_engine::Config {
         accounts: vec![account],

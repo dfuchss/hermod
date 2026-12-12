@@ -11,8 +11,9 @@
 //! The rules of the account editor hold: an existing account is not pointed at another server
 //! or user (its stored password would go there), and its security settings (`OpenPGP`, S/MIME
 //! with Autocrypt, the DKIM check and the trusted authserv-id) stay as they are; new accounts
-//! start with the default ones. A new account's servers outside its address's domain are
-//! listed, and the app does not choose such an account for the user.
+//! start with the default ones. A new account's servers outside its address's domain (a DAV
+//! account's: its user name's, if that is an address) are listed, and the app does not choose
+//! such an account for the user.
 
 use crate::config::{AccountConfig, Config, ConnectionSecurity, DavAccountConfig, Incoming};
 use crate::connector::Connector;
@@ -198,6 +199,8 @@ impl<C: Connector> Engine<C> {
             } else {
                 SettingsChange::Update
             };
+        } else {
+            change.foreign_hosts = dav_foreign_hosts(account);
         }
         change
     }
@@ -336,6 +339,19 @@ fn foreign_hosts(account: &AccountConfig) -> Vec<String> {
     let hosts =
         std::iter::once(account.host()).chain(account.smtp.as_ref().map(|smtp| smtp.host.as_str()));
     crate::discovery::trust::foreign_hosts(hosts, &[domain.to_owned()])
+}
+
+/// The server of a new DAV account if it lies outside the domain of its user name, when that
+/// is an address (as a mail account's servers are checked against its address): the file
+/// could otherwise send the password the app asks for to any server.
+fn dav_foreign_hosts(account: &DavAccountConfig) -> Vec<String> {
+    let Some((_, domain)) = account.username.rsplit_once('@') else {
+        return Vec::new();
+    };
+    let Some(host) = url_host(&account.url) else {
+        return Vec::new();
+    };
+    crate::discovery::trust::foreign_hosts([host.as_str()], &[domain.to_owned()])
 }
 
 /// The note that the file's security settings for an account are left out, if they differ.
