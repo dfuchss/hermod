@@ -247,3 +247,37 @@ async fn a_download_by_hand_of_another_size_is_discarded() {
     assert!(engine.message(id).await.unwrap().download_size.is_some());
     assert_eq!(downloads_left(&data_dir), 0);
 }
+
+/// While a message is being downloaded by hand, a second download of it is refused; once the
+/// first is done, it is whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_is_downloaded_by_hand_once_at_a_time() {
+    let server = FakeServer::new(QRESYNC);
+    let raw = mail("huge", 2_500_000);
+    server.deliver("INBOX", &raw);
+    let data_dir = TempDir::new().unwrap();
+    let engine = Arc::new(open_engine(&server, &data_dir));
+    engine.sync(&account_id()).await.unwrap();
+    let id = id_of(&engine, "huge").await;
+    server.set_fetch_delay(std::time::Duration::from_millis(300));
+
+    let first = tokio::spawn({
+        let engine = Arc::clone(&engine);
+        async move {
+            engine
+                .download_message(id, TransferControl::new(|_| {}))
+                .await
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let second = engine
+        .download_message(id, TransferControl::new(|_| {}))
+        .await;
+    assert!(
+        matches!(second, Err(Error::AlreadyDownloading)),
+        "{second:?}"
+    );
+    first.await.unwrap().unwrap();
+    assert_eq!(engine.message(id).await.unwrap().download_size, None);
+    assert_eq!(server.partial_fetches().len(), 3);
+}

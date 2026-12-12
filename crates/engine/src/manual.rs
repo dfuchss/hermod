@@ -21,7 +21,9 @@ use hermod_core::MessageId;
 use hermod_imap::{ImapSession, UidSet};
 use hermod_protocol::TransferProgress;
 use hermod_store::{Envelope, FileBody, MessageLocation};
+use std::collections::HashSet;
 use std::io::{Read, Write};
+use std::sync::PoisonError;
 use tempfile::NamedTempFile;
 use tokio::sync::oneshot;
 
@@ -61,6 +63,7 @@ impl<C: Connector> Engine<C> {
         if state.is_none() {
             return Ok(());
         }
+        let _downloading = Downloading::begin(&self.downloading, message)?;
         let account = self.account(&location.account)?;
         if account.pop3().is_some() {
             // In the account's actor: a poll must not hold the maildrop meanwhile.
@@ -84,6 +87,36 @@ impl<C: Connector> Engine<C> {
         self.rules.carry_over(&renamed);
         // The stand-in is left over.
         crate::sync::collect_unreferenced_blobs(&self.store).await
+    }
+}
+
+/// A message being downloaded by hand, for as long as this lives: a second download of it
+/// meanwhile (the reader opened again) is refused instead of running beside the first, which
+/// would fetch it twice and pass the check for free disk space twice.
+struct Downloading<'a> {
+    running: &'a std::sync::Mutex<HashSet<MessageId>>,
+    message: MessageId,
+}
+
+impl<'a> Downloading<'a> {
+    fn begin(
+        running: &'a std::sync::Mutex<HashSet<MessageId>>,
+        message: MessageId,
+    ) -> Result<Self, Error> {
+        let mut set = running.lock().unwrap_or_else(PoisonError::into_inner);
+        if !set.insert(message) {
+            return Err(Error::AlreadyDownloading);
+        }
+        Ok(Self { running, message })
+    }
+}
+
+impl Drop for Downloading<'_> {
+    fn drop(&mut self) {
+        self.running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.message);
     }
 }
 

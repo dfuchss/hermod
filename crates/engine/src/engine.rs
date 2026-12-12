@@ -172,6 +172,8 @@ pub struct Engine<C: Connector> {
     pub(crate) rules: Arc<crate::rules::RuleBook>,
     /// The download options, shared with the actors (read when a sync starts).
     pub(crate) downloads: Arc<crate::download::DownloadBook>,
+    /// Messages being downloaded by hand ([`Self::download_message`]): one download each.
+    pub(crate) downloading: std::sync::Mutex<std::collections::HashSet<MessageId>>,
 }
 
 impl<C: Connector> Engine<C> {
@@ -208,6 +210,7 @@ impl<C: Connector> Engine<C> {
                 data_dir.join(crate::rules::APPLIED_FILE),
             ))),
             downloads: Arc::default(),
+            downloading: std::sync::Mutex::default(),
         })
     }
 

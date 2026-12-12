@@ -80,6 +80,9 @@ pub enum Error {
          download was discarded"
     )]
     WrongSize { announced: u64, received: u64 },
+    /// The message is being downloaded by hand already.
+    #[error("this message is being downloaded already")]
+    AlreadyDownloading,
     #[error("mailbox {0} changed its UIDVALIDITY; sync it first")]
     MailboxRenumbered(String),
     #[error("the sync task of account {0} stopped")]
