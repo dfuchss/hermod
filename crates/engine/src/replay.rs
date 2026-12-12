@@ -15,7 +15,7 @@ use crate::operations::{
     MessageTarget, Operation, SentCopy, message_key, now_millis, revert_locally, split_changes,
 };
 use hermod_core::{Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
-use hermod_imap::{ChangeDetection, FlagAction, ImapSession, MailboxStatus, UidSet};
+use hermod_imap::{ChangeDetection, FlagAction, ImapSession, MailboxStatus, MessageSize, UidSet};
 use hermod_protocol::EngineEvent;
 use hermod_store::{NextOperation, QueuedOperation, Store};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -639,10 +639,11 @@ async fn destination_name<C: Connector>(
 /// Copies the messages of a copy or of a move without MOVE to the destination, never twice.
 /// The changes are marked sent before the COPY, with the destination's UIDNEXT: if its answer
 /// is lost (the connection broke after the server copied), the retry finds the copies in the
-/// destination by Message-ID from that UID on and does not copy them a second time. A message
-/// without a Message-ID cannot be found and is copied again. So is a move's if the
-/// destination was renumbered (or gave no UIDNEXT): any message with its Message-ID could be
-/// taken for the copy then, and the original deleted without one.
+/// destination by Message-ID, size and INTERNALDATE from that UID on and does not copy them a
+/// second time ([`found_copies`]). A message without a Message-ID cannot be found and is
+/// copied again. So is a move's if the destination was renumbered (or gave no UIDNEXT): any
+/// message with its Message-ID could be taken for the copy then, and the original deleted
+/// without one.
 ///
 /// Returns the copies' UIDs by source UID (those found, and those copied if the server has
 /// UIDPLUS), with the source selected again; None if the source was removed or renumbered
@@ -676,18 +677,17 @@ async fn not_yet_copied<'steps, C: Connector>(
     live: &[&'steps Step],
     destination_name: &str,
 ) -> Result<Option<(Vec<&'steps Step>, HashMap<Uid, Uid>, SentCopy)>, Error> {
-    let (copied, mark) = found_copies(session, context, live, destination_name).await?;
     let Some(target) = live.first().and_then(|step| step.target.clone()) else {
         return Ok(None);
     };
     let Some(source) = mailbox_name(context, target.mailbox).await? else {
         return Ok(None);
     };
-    let status = session.select(&source).await?;
-    if target
-        .uid_validity
-        .is_some_and(|known| status.uid_validity != Some(known))
-    {
+    let Some(originals) = sent_originals(session, live, &source, target.uid_validity).await? else {
+        return Ok(None);
+    };
+    let (copied, mark) = found_copies(session, context, live, destination_name, &originals).await?;
+    if !select_source(session, &source, target.uid_validity).await? {
         return Ok(None);
     }
     let (found, pending): (Vec<&Step>, Vec<&Step>) = live.iter().partition(|step| {
@@ -701,36 +701,88 @@ async fn not_yet_copied<'steps, C: Connector>(
     Ok(Some((pending, found, mark)))
 }
 
+/// Selects the source; false if it was renumbered since `uid_validity`.
+async fn select_source(
+    session: &mut impl ImapSession,
+    source: &str,
+    uid_validity: Option<UidValidity>,
+) -> Result<bool, Error> {
+    let status = session.select(source).await?;
+    Ok(uid_validity.is_none_or(|known| status.uid_validity == Some(known)))
+}
+
+/// The size and INTERNALDATE of the originals whose COPY was sent before, by source UID, which
+/// their copies must have; None if the source was renumbered. Selects the source only if
+/// there are such originals: a first COPY needs nothing of them.
+async fn sent_originals(
+    session: &mut impl ImapSession,
+    live: &[&Step],
+    source: &str,
+    uid_validity: Option<UidValidity>,
+) -> Result<Option<HashMap<Uid, MessageSize>>, Error> {
+    let originals: Vec<Uid> = live
+        .iter()
+        .filter(|step| step.operation.sent_copy().is_some())
+        .filter_map(|step| step.uid())
+        .collect();
+    let Some(set) = UidSet::from_uids(&originals) else {
+        return Ok(Some(HashMap::new()));
+    };
+    if !select_source(session, source, uid_validity).await? {
+        return Ok(None);
+    }
+    let sizes = session.fetch_sizes(&set).await?;
+    Ok(Some(
+        sizes.into_iter().map(|size| (size.uid, size)).collect(),
+    ))
+}
+
 /// Selects the destination: the messages whose COPY was sent before and whose copy it holds
-/// (with the copy's UID), and its state to mark the next COPY sent with.
+/// (with the copy's UID), and its state to mark the next COPY sent with. A copy has the
+/// original's Message-ID, size and INTERNALDATE (COPY keeps it) and came from the UIDNEXT of
+/// the COPY on; any other message that shares the Message-ID (delivered meanwhile) is not
+/// taken for it, nor is any if several could be it: the COPY is sent again then.
 async fn found_copies<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
     live: &[&Step],
     destination_name: &str,
+    originals: &HashMap<Uid, MessageSize>,
 ) -> Result<(HashMap<MessageId, Uid>, SentCopy), Error> {
-    let sent: Vec<(MessageId, SentCopy, bool)> = live
+    let sent: Vec<(MessageId, SentCopy, bool, MessageSize)> = live
         .iter()
         .filter_map(|step| {
             let is_move = matches!(step.operation, Operation::Move { .. });
-            Some((step.message()?, step.operation.sent_copy()?, is_move))
+            let original = *originals.get(&step.uid()?)?;
+            Some((
+                step.message()?,
+                step.operation.sent_copy()?,
+                is_move,
+                original,
+            ))
         })
         .collect();
-    let message_ids: Vec<(MessageId, SentCopy, bool, String)> = context
+    let message_ids: Vec<(MessageId, SentCopy, bool, MessageSize, String)> = context
         .store
         .run(move |store| {
             Ok(sent
                 .into_iter()
-                .filter_map(|(message, sent, is_move)| {
+                .filter_map(|(message, sent, is_move, original)| {
                     let summary = store.message_summary(message).ok()?;
-                    Some((message, sent, is_move, summary.envelope.message_id?))
+                    Some((
+                        message,
+                        sent,
+                        is_move,
+                        original,
+                        summary.envelope.message_id?,
+                    ))
                 })
                 .collect())
         })
         .await?;
     let status = session.select(destination_name).await?;
     let mut copied = HashMap::new();
-    for (message, sent, is_move, message_id) in message_ids {
+    for (message, sent, is_move, original, message_id) in message_ids {
         let from = match (sent.uid_validity, sent.uid_next) {
             (Some(known), Some(uid_next)) if status.uid_validity == Some(known) => uid_next,
             // Renumbered (or no UIDs to go by): a move copies again rather than delete its
@@ -740,12 +792,13 @@ async fn found_copies<C: Connector>(
             _ => Uid(0),
         };
         // Each copy counts once: two messages with one Message-ID have two copies.
-        let found = found_message_id(session, &message_id).await?;
-        let copy = found
+        let candidates: Vec<Uid> = found_message_id(session, &message_id)
+            .await?
             .into_iter()
             .filter(|uid| *uid >= from && !copied.values().any(|taken| taken == uid))
-            .min();
-        if let Some(copy) = copy {
+            .collect();
+        let same = the_same_message(session, &candidates, original.size, original.internal_date);
+        if let Some(copy) = same.await? {
             copied.insert(message, copy);
         }
     }
@@ -754,6 +807,32 @@ async fn found_copies<C: Connector>(
         uid_next: status.uid_next,
     };
     Ok((copied, mark))
+}
+
+/// The one message of `candidates` in the selected mailbox with this size (`RFC822.SIZE`) and
+/// INTERNALDATE: None if none or several have them, or if the INTERNALDATE is unknown on
+/// either side. How a retry tells an earlier COPY's or APPEND's message from another one with
+/// the same Message-ID; unsure, it sends the command again (a duplicate at worst, never a
+/// message taken for one it is not).
+pub(crate) async fn the_same_message(
+    session: &mut impl ImapSession,
+    candidates: &[Uid],
+    size: u32,
+    internal_date: Option<i64>,
+) -> Result<Option<Uid>, Error> {
+    let (Some(set), Some(internal_date)) = (UidSet::from_uids(candidates), internal_date) else {
+        return Ok(None);
+    };
+    let mut same = session
+        .fetch_sizes(&set)
+        .await?
+        .into_iter()
+        .filter(|found| found.size == size && found.internal_date == Some(internal_date))
+        .map(|found| found.uid);
+    Ok(match (same.next(), same.next()) {
+        (Some(uid), None) => Some(uid),
+        _ => None,
+    })
 }
 
 /// Whether the selected mailbox holds a message with `message_id` (without angle brackets).
@@ -765,7 +844,7 @@ pub(crate) async fn holds_message_id(
 }
 
 /// The UIDs of the selected mailbox's messages with `message_id` (without angle brackets).
-async fn found_message_id(
+pub(crate) async fn found_message_id(
     session: &mut impl ImapSession,
     message_id: &str,
 ) -> Result<Vec<Uid>, Error> {

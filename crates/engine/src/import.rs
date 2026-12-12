@@ -569,7 +569,7 @@ pub(crate) async fn replay_import<C: Connector>(
             Error::Transfer("an imported message was not uploaded: its copy is damaged".to_owned())
         })?;
     let status = session.select(&name).await?;
-    if appended_before(session, imported, status.uid_validity).await? {
+    if appended_before(session, imported, &raw, status.uid_validity).await? {
         return Ok(());
     }
     let marked = ImportedMessage {
@@ -598,26 +598,34 @@ pub(crate) async fn replay_import<C: Connector>(
     }
 }
 
-/// Whether an APPEND sent before is in the selected mailbox: a message with the Message-ID
-/// from the UIDNEXT of then on (any one if the mailbox was renumbered since).
+/// Whether an APPEND sent before is in the selected mailbox: the one message with the
+/// Message-ID, the size of `raw` and the INTERNALDATE the APPEND gave it, from the UIDNEXT of
+/// then on (any one if the mailbox was renumbered since). Another message with the
+/// Message-ID is not taken for it: the import would be dropped for good.
 async fn appended_before(
     session: &mut impl ImapSession,
     imported: &ImportedMessage,
+    raw: &[u8],
     uid_validity: Option<UidValidity>,
 ) -> Result<bool, Error> {
     let (Some(sent), Some(message_id)) = (imported.sent, &imported.message_id) else {
+        return Ok(false);
+    };
+    let Ok(size) = u32::try_from(raw.len()) else {
         return Ok(false);
     };
     let from = match (sent.uid_validity, sent.uid_next) {
         (Some(known), Some(uid_next)) if uid_validity == Some(known) => uid_next,
         _ => Uid(0),
     };
-    let found = match session.search_message_id(&format!("<{message_id}>")).await {
-        Ok(found) => found,
-        Err(hermod_imap::ImapError::InvalidSearchText(_)) => Vec::new(),
-        Err(error) => return Err(error.into()),
-    };
-    Ok(found.into_iter().any(|uid| uid >= from))
+    let candidates: Vec<Uid> = crate::replay::found_message_id(session, message_id)
+        .await?
+        .into_iter()
+        .filter(|uid| *uid >= from)
+        .collect();
+    let date = Some(imported.internal_date);
+    let same = crate::replay::the_same_message(session, &candidates, size, date).await?;
+    Ok(same.is_some())
 }
 
 #[cfg(test)]

@@ -85,6 +85,9 @@ struct ServerState {
     refuse_flag_changes: bool,
     /// The command after which the connection breaks once.
     break_after: Option<BreakAfter>,
+    /// A message delivered into the target of the next COPY just before it is copied: the
+    /// mailbox's name, the bytes and the INTERNALDATE.
+    before_next_copy: Option<(String, Vec<u8>, Option<i64>)>,
     /// How many more full messages are sent before downloads break off, and how.
     download_cut: Option<(usize, DownloadCut)>,
     /// What SELECT reports as PERMANENTFLAGS; None sends none (all flags are kept).
@@ -120,6 +123,9 @@ enum BreakAfter {
     BeforeCopyOffline,
     /// An APPEND is stored, but its answer is lost: the connection breaks.
     Append,
+    /// The connection breaks before the next APPEND reaches the server, which goes offline:
+    /// nothing is stored.
+    BeforeAppendOffline,
 }
 
 /// How downloads end after [`ServerState::download_cut`] messages.
@@ -232,6 +238,7 @@ impl FakeServer {
                 next_mail: NextMail::Answered,
                 refuse_flag_changes: false,
                 break_after: None,
+                before_next_copy: None,
                 download_cut: None,
                 permanent_flags: None,
                 sent_mail: Vec::new(),
@@ -328,6 +335,12 @@ impl FakeServer {
         self.state().break_after = Some(BreakAfter::Append);
     }
 
+    /// Breaks the connection before the next APPEND reaches the server and goes offline, so
+    /// nothing is stored and the retry waits for [`Self::set_offline`].
+    pub fn drop_next_append_offline(&self) {
+        self.state().break_after = Some(BreakAfter::BeforeAppendOffline);
+    }
+
     /// Cuts every open IMAP connection (a network change, a laptop waking up): those sessions
     /// fail from now on, while new ones work.
     pub fn drop_connections(&self) {
@@ -352,6 +365,12 @@ impl FakeServer {
     /// Copies on the next COPY but breaks the connection before the client hears it was done.
     pub fn lose_next_copy_answer(&self) {
         self.state().break_after = Some(BreakAfter::CopyAnswer);
+    }
+
+    /// Delivers `raw` (received at `received`, None: now) into `mailbox` just before the
+    /// next COPY copies: another client's mail that comes in between.
+    pub fn deliver_before_next_copy(&self, mailbox: &str, raw: &[u8], received: Option<i64>) {
+        self.state().before_next_copy = Some((mailbox.to_owned(), raw.to_vec(), received));
     }
 
     /// Breaks the connection before the next COPY reaches the server, so nothing is copied.
@@ -771,6 +790,18 @@ impl FakeSession {
         message: &[u8],
     ) -> Result<Option<Uid>, ImapError> {
         self.check_online()?;
+        {
+            let mut state = self.server.state();
+            if state
+                .break_after
+                .take_if(|after| *after == BreakAfter::BeforeAppendOffline)
+                .is_some()
+            {
+                state.reachable = Reachable::Neither;
+                state.connection_epoch += 1;
+                return Err(ImapError::ConnectionClosed);
+            }
+        }
         let uid = self.add_to(
             mailbox,
             message.to_vec(),
@@ -1060,6 +1091,10 @@ impl ImapSession for FakeSession {
                 return Err(ImapError::ConnectionClosed);
             }
             state.transfer_commands += 1;
+        }
+        let delivery = self.server.state().before_next_copy.take();
+        if let Some((mailbox, raw, received)) = delivery {
+            self.server.deliver_received(&mailbox, &raw, received);
         }
         let copies = self.change_selected("COPY", |mailbox| {
             Ok(mailbox

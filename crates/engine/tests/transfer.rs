@@ -292,6 +292,38 @@ async fn an_import_whose_append_answer_was_lost_is_appended_once() {
     setup.engine.shutdown().await;
 }
 
+/// The APPEND is marked sent but never reaches the server, and meanwhile another mail with
+/// the same Message-ID and date but another size comes into the folder: it is not the
+/// import, so the retry appends.
+#[tokio::test]
+async fn an_import_does_not_take_a_later_mail_with_its_message_id_for_its_append() {
+    let setup = Setup::new(vec![account()]).await;
+    let archive = setup.mailbox(&account_id(), "Archive").await;
+    let file = setup.file("once.mbox", &mbox(&[("once", "")]));
+    setup.server.drop_next_append_offline();
+    setup
+        .engine
+        .import_files(archive, vec![file], quiet())
+        .await
+        .unwrap();
+    let _ = setup.engine.sync(&account_id()).await;
+    assert_eq!(setup.pending().await, 1);
+    // The date of the mbox's From line, which the APPEND gives the import.
+    let date = 820_631_134;
+    setup.server.deliver_received(
+        "Archive",
+        mail("once").replace('\n', "\r\n").as_bytes(),
+        Some(date),
+    );
+    setup.server.set_offline(false);
+
+    setup.engine.sync(&account_id()).await.unwrap();
+    assert_eq!(setup.server_subjects("Archive"), ["once", "once"]);
+    assert_eq!(setup.server.received("Archive", Uid(2)), Some(date));
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
 #[tokio::test]
 async fn an_offline_import_is_uploaded_once_online() {
     let setup = Setup::new(vec![account()]).await;

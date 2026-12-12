@@ -493,6 +493,91 @@ async fn move_by_copy_whose_answer_was_lost_is_not_copied_again() {
     }
 }
 
+/// Without MOVE, the server copies but the COPY's answer is lost, and another mail with the
+/// same Message-ID and INTERNALDATE but another size came into the target just before: the
+/// retry takes the copy for the copy, not that mail, and copies nothing again.
+#[tokio::test]
+async fn move_by_copy_whose_answer_was_lost_takes_its_own_copy() {
+    for capabilities in [PLAIN_UIDPLUS, PLAIN] {
+        let setup = Setup::new(capabilities, &["one"], &[("Archive", None)]).await;
+        let message = setup.inbox_message("one").await;
+        let received = setup.server.received("INBOX", Uid(1));
+        let other = [mail("one").as_slice(), b"and more\r\n"].concat();
+        setup
+            .server
+            .deliver_before_next_copy("Archive", &other, received);
+        setup.server.lose_next_copy_answer();
+
+        setup
+            .engine
+            .move_message(message, setup.mailbox("Archive").await)
+            .await
+            .unwrap();
+        let _ = setup.engine.sync(&account_id()).await;
+
+        setup.sync().await;
+        setup.sync().await;
+        assert_eq!(
+            setup.server.uids("Archive"),
+            [Uid(1), Uid(2)],
+            "{capabilities:?}"
+        );
+        assert_eq!(setup.server.raw("Archive", Uid(2)), Some(mail("one")));
+        assert_original_deleted(&setup, capabilities);
+        assert_eq!(listed(&setup, "INBOX").await, Vec::<String>::new());
+        assert_eq!(setup.pending().await, 0);
+        setup.engine.shutdown().await;
+    }
+}
+
+/// Without MOVE, the COPY is marked sent but never reaches the server, and meanwhile another
+/// mail with the same Message-ID comes into the target (another size, or the same bytes
+/// received at another time): it is not the copy, so the original is not deleted for it and
+/// the retry copies.
+#[tokio::test]
+async fn move_by_copy_does_not_take_a_later_mail_with_its_message_id_for_the_copy() {
+    for capabilities in [PLAIN_UIDPLUS, PLAIN] {
+        for other_size in [true, false] {
+            let setup = Setup::new(capabilities, &["one"], &[("Archive", None)]).await;
+            let message = setup.inbox_message("one").await;
+            let received = setup.server.received("INBOX", Uid(1)).unwrap();
+            setup.server.drop_next_copy_offline();
+
+            setup
+                .engine
+                .move_message(message, setup.mailbox("Archive").await)
+                .await
+                .unwrap();
+            let _ = setup.engine.sync(&account_id()).await;
+            assert_eq!(setup.pending().await, 1, "{capabilities:?}");
+            if other_size {
+                let other = [mail("one").as_slice(), b"and more\r\n"].concat();
+                setup
+                    .server
+                    .deliver_received("Archive", &other, Some(received));
+            } else {
+                let other = Some(received + 3600);
+                setup
+                    .server
+                    .deliver_received("Archive", &mail("one"), other);
+            }
+            setup.server.set_offline(false);
+
+            setup.sync().await;
+            setup.sync().await;
+            let case = format!("{capabilities:?}, other size: {other_size}");
+            assert_eq!(setup.server.uids("Archive"), [Uid(1), Uid(2)], "{case}");
+            assert_eq!(setup.server.raw("Archive", Uid(2)), Some(mail("one")));
+            assert_eq!(setup.server.received("Archive", Uid(2)), Some(received));
+            assert_original_deleted(&setup, capabilities);
+            assert_eq!(listed(&setup, "Archive").await, ["one", "one"], "{case}");
+            assert_eq!(listed(&setup, "INBOX").await, Vec::<String>::new());
+            assert_eq!(setup.pending().await, 0);
+            setup.engine.shutdown().await;
+        }
+    }
+}
+
 /// Without MOVE, the COPY is marked sent but never reaches the server, and the target already
 /// holds a mail with the same Message-ID: that one is not the copy, so the retry copies.
 #[tokio::test]
