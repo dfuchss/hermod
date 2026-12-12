@@ -833,6 +833,9 @@ select:disabled { opacity: .55; cursor: default; }
 .settings-content {
   position: relative; overflow-y: auto; min-width: 0;
   display: grid; grid-template-columns: minmax(0, var(--form-width)); justify-content: center; align-content: start;
+  /* Rows as tall as their content: auto rows shrink the overflow-hidden groups of a page
+     taller than the window down to nothing. */
+  grid-auto-rows: max-content;
   padding: var(--space-6) var(--space-8) var(--space-10);
 }
 .settings-content > button { justify-self: start; }
