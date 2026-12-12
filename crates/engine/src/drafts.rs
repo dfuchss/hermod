@@ -11,8 +11,9 @@
 //! it again decrypts it, which may ask for the passphrase. Sign and Encrypt, as the user set
 //! them, are kept here beside the bytes ([`DraftFields`]), not in the message. Without an own
 //! key, a draft is kept in plaintext, even one that will be encrypted when sent; one that
-//! quotes encrypted mail is then not saved at all. Drafts of POP3 accounts stay on this
-//! machine: there is no server to keep them on.
+//! quotes encrypted mail is then not saved at all. A draft that is neither is kept in plaintext
+//! too when its own key cannot seal it. Drafts of POP3 accounts stay on this machine: there is
+//! no server to keep them on.
 
 use crate::actor::ActorContext;
 use crate::config::AccountConfig;
@@ -210,17 +211,25 @@ impl<C: Connector> Engine<C> {
     ) -> Result<NewState, Error> {
         let raw = hermod_mime::compose_draft(draft, &fields.message_id)?;
         let own_key = self.own_key(config, fields.scheme).await;
-        let raw = match draft_sealing(&fields, own_key)? {
-            DraftSealing::Sealed(own) => {
+        let sealed = match draft_sealing(&fields, own_key)? {
+            DraftSealing::Sealed(own) => match self.seal(config, &fields, own, &raw).await {
+                Ok(sealed) => Some(sealed),
+                // Sealing is "if possible" for text that may be kept in plaintext: an own key
+                // that cannot encrypt (a signing-only key, an expired certificate) must not
+                // keep such a draft from being saved at all.
+                Err(_) if !fields.secret() => None,
+                Err(error) => return Err(error),
+            },
+            DraftSealing::Plaintext => None,
+        };
+        fields.kept_sealed = Some(sealed.is_some());
+        let raw = match sealed {
+            Some(sealed) => {
                 fields.bcc.clear();
-                fields.kept_sealed = Some(true);
                 fields.listed = (!fields.secret()).then(|| ListedDraft::of(draft));
-                self.seal(config, &fields, own, &raw).await?
+                sealed
             }
-            DraftSealing::Plaintext => {
-                fields.kept_sealed = Some(false);
-                raw
-            }
+            None => raw,
         };
         Ok(NewState {
             raw,

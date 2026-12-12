@@ -1640,3 +1640,51 @@ async fn an_identity_signature_is_inside_the_encrypted_part() {
     );
     setup.engine.shutdown().await;
 }
+
+/// An own key that cannot encrypt (a signing-only key) does not keep a draft from being
+/// saved: one that may be kept in plaintext is, one of mail to be encrypted is not saved.
+#[tokio::test]
+async fn a_signing_only_own_key_keeps_only_drafts_that_may_be_plaintext() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let other = add_account_without_key(&setup).await;
+    setup.home.gpg(
+        &[
+            "--passphrase",
+            "",
+            "--pinentry-mode",
+            "loopback",
+            "--quick-gen-key",
+            "No Key <nokey@example.org>",
+            "ed25519",
+            "sign",
+            "never",
+        ],
+        b"",
+    );
+    let options = |protection| SendOptions {
+        protection,
+        ..SendOptions::default()
+    };
+    let plain = "SIGNED-MAIL-DRAFT";
+    let id = setup
+        .engine
+        .save_draft(&other, None, draft(&[BOB], &[], plain), options(SIGN))
+        .await
+        .expect("kept in plaintext");
+    assert!(!setup.engine.draft_sealed(id).await.expect("fields"));
+    let opened = setup.engine.draft(id).await.expect("open");
+    assert!(opened.draft.body_markdown.contains(plain));
+    assert_eq!(opened.options.protection, SIGN);
+    let secret = "NEVER-IN-PLAINTEXT";
+    assert!(
+        setup
+            .engine
+            .save_draft(&other, None, draft(&[BOB], &[], secret), options(ENCRYPT))
+            .await
+            .is_err()
+    );
+    assert!(!setup.on_disk(secret));
+    setup.engine.shutdown().await;
+}
