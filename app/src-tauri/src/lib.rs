@@ -227,7 +227,12 @@ fn single_instance(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
         return builder;
     }
     builder.plugin(tauri_plugin_single_instance::init(
-        |app, _arguments, _directory| bring_back_main(app),
+        |app, _arguments, _directory| {
+            // The callback runs on a thread of its own (D-Bus, socket). On the main thread, where
+            // the dock click runs too, two reopens cannot both find no main window and make one.
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || bring_back_main(&handle));
+        },
     ))
 }
 
