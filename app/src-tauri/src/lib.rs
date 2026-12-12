@@ -471,14 +471,19 @@ mod tests {
         assert!(main.is_disjoint(&compose_only), "main window may compose");
     }
 
-    /// Printing and the signature list are the main window's: compose windows get nothing
-    /// new (they read the signatures with the accounts), and no window gets the webview
-    /// plugin's print, which the app calls from Rust.
+    /// Printing, the signature list and downloading mail by hand are the main window's:
+    /// compose windows get nothing new (they read the signatures with the accounts), and no
+    /// window gets the webview plugin's print, which the app calls from Rust.
     #[test]
     fn printing_and_signatures_belong_to_the_main_window() {
         let main = include_str!("../capabilities/main.json");
         let (commands, others) = granted(main);
-        for command in ["print_message", "signatures", "set_signatures"] {
+        for command in [
+            "print_message",
+            "signatures",
+            "set_signatures",
+            "download_message",
+        ] {
             assert!(commands.contains(command), "{command}");
             assert!(!COMPOSE.contains(&command), "{command}");
         }

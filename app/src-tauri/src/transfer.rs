@@ -1,6 +1,7 @@
 //! Import and export: mail files into a folder, a folder into an mbox file, a message into an
-//! `.eml` file, and the settings; and downloading a message too large to download by itself. Every path comes from the system's file dialog (never from
-//! the page); the demo answers the dialogs with files of its own directory instead.
+//! `.eml` file, and the settings; and downloading a message too large to download by itself.
+//! Every path comes from the system's file dialog (never from the page); the demo answers the
+//! dialogs with files of its own directory instead.
 //!
 //! An import, export or download runs while its command waits; the page polls its progress
 //! with [`transfer_progress`] under an id it chose, and [`cancel_transfer`] stops it.
