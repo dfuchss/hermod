@@ -12,6 +12,7 @@ use hermod_protocol::{
     ExportReport, ImportReport, SettingsImport, SettingsImported, SettingsPreview, TransferProgress,
 };
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use tauri::{AppHandle, State};
@@ -220,14 +221,21 @@ async fn read_settings_file(path: PathBuf) -> CommandResult<String> {
     tauri::async_runtime::spawn_blocking(move || {
         let cannot_read =
             |error: std::io::Error| format!("{} could not be read: {error}", path.display());
-        let size = std::fs::metadata(&path).map_err(cannot_read)?.len();
-        if size > hermod_engine::MAX_SETTINGS_BYTES {
+        // Read up to the limit, whatever size the file had a moment before.
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path)
+            .and_then(|file| {
+                file.take(hermod_engine::MAX_SETTINGS_BYTES + 1)
+                    .read_to_end(&mut bytes)
+            })
+            .map_err(cannot_read)?;
+        if bytes.len() as u64 > hermod_engine::MAX_SETTINGS_BYTES {
             return Err(format!(
                 "{} is too large for a settings file",
                 path.display()
             ));
         }
-        std::fs::read_to_string(&path).map_err(cannot_read)
+        String::from_utf8(bytes).map_err(|_| format!("{} is not a text file", path.display()))
     })
     .await
     .map_err(text)?
