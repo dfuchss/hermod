@@ -14,6 +14,12 @@ use leptos::prelude::*;
 /// The logo, copied into the page's assets by Trunk (index.html).
 pub(crate) const LOGO: &str = "/assets/hermod-logo.png";
 
+/// The sidebar's 30 px logo at 1x, 2x and 3x, scaled down from the icon beforehand: `WebKit`
+/// shrinks the large logo without mipmaps, which looks pixelated at scale 1.
+const SMALL_LOGO: &str = "/assets/hermod-logo-30.png";
+const SMALL_LOGO_SET: &str =
+    "/assets/hermod-logo-30.png 1x, /assets/hermod-logo-60.png 2x, /assets/hermod-logo-90.png 3x";
+
 /// The icon of a mailbox: by its RFC 6154 special use, INBOX by name, else a folder.
 pub(crate) fn mailbox_icon(mailbox: &MailboxSummary) -> IconData {
     if mailbox.name.eq_ignore_ascii_case("INBOX") {
@@ -44,7 +50,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
     view! {
         <nav class="sidebar" aria-label="Accounts and mailboxes">
             <div class="brand">
-                <img src=LOGO alt="" />
+                <img src=SMALL_LOGO srcset=SMALL_LOGO_SET width="30" height="30" alt="" />
                 <span class="brand-name">"Hermod"</span>
             </div>
             <button
