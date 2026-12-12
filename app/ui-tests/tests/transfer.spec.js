@@ -27,8 +27,9 @@ test('import mail into a folder, again for duplicates, and export it', async ({ 
   await summary.getByRole('button', { name: 'Close' }).click();
   await expect(summary).toBeHidden();
 
+  // They go up to the server and come back with the next sync.
   await receipts.click();
-  await expect(row(page, /Postcard from Lisbon/)).toBeVisible();
+  await expect(row(page, /Postcard from Lisbon/)).toBeVisible({ timeout: 30_000 });
   await expect(row(page, /Your invoice for January/)).toBeVisible();
   await expect(row(page, /You won!/)).toHaveCount(0);
 
