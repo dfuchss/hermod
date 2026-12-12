@@ -29,6 +29,7 @@ base64.workspace = true
 calcard.workspace = true
 chrono.workspace = true
 dirs.workspace = true
+futures-util.workspace = true
 hermod-core.workspace = true
 hermod-dav.workspace = true
 hermod-gpg.workspace = true

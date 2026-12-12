@@ -8,7 +8,8 @@
 //! 3. Thunderbird's provider database at Mozilla, for the domain and else for the registrable
 //!    domain of its mail exchanger (hosted domains of Google, Microsoft and others), unless
 //!    the user turned that off: it tells Mozilla the domain;
-//! 4. a guess: common host names that answer a TLS probe.
+//! 4. a guess: common host names and the domain's first mail exchangers that answer a TLS
+//!    probe (a hosted domain's own names often carry only the hoster's certificate).
 //!
 //! Nothing here logs in or touches a password; the user sees and confirms what was found.
 //! Plaintext servers are never offered, implicit TLS goes before STARTTLS, and hosts outside
@@ -102,6 +103,7 @@ impl Discoverer {
             address: parsed,
             attempts: Vec::new(),
             current: None,
+            exchangers: None,
             progress,
         };
         let deadline = tokio::time::Instant::now() + self.network.limits.lookup;
@@ -129,6 +131,8 @@ struct Search<'a> {
     attempts: Vec<Attempt>,
     /// The step running now.
     current: Option<DiscoveryStep>,
+    /// The domain's mail exchangers, once looked up.
+    exchangers: Option<Vec<String>>,
     progress: &'a (dyn Fn(&DiscoveryStep) + Send + Sync),
 }
 
@@ -333,11 +337,18 @@ impl Search<'_> {
         Ok(Some(settings))
     }
 
-    /// Step 4: probes of common host names, after the others (and outside their time limit).
+    /// Step 4: probes of common host names and of the mail exchangers, after the others (and
+    /// outside their time limit).
     async fn guess(&mut self) -> Option<FoundSettings> {
         let domain = self.address.domain.clone();
         self.start(DiscoveryStep::Guess(domain.clone()));
-        let (incoming, smtp) = probe::guess(&self.discoverer.network, &domain).await;
+        let exchangers: Vec<String> = self
+            .mail_exchangers()
+            .await
+            .iter()
+            .filter_map(|exchanger| host_name(exchanger))
+            .collect();
+        let (incoming, smtp) = probe::guess(&self.discoverer.network, &domain, &exchangers).await;
         let username = self.address.address();
         let server = |answered: probe::Answered| FoundServer {
             protocol: answered.protocol,
@@ -346,26 +357,37 @@ impl Search<'_> {
             starttls: answered.starttls,
             username: username.clone(),
         };
-        let found = incoming.map(|incoming| FoundSettings {
-            source: SettingsSource::Guess,
-            provider: None,
-            incoming: Some(server(incoming)),
-            smtp: smtp.map(server),
-            sign_in: SignIn::Password,
-            foreign_hosts: Vec::new(),
-            dav: None,
+        let found = incoming.map(|incoming| {
+            let mut settings = FoundSettings {
+                source: SettingsSource::Guess,
+                provider: None,
+                incoming: Some(server(incoming)),
+                smtp: smtp.map(server),
+                sign_in: SignIn::Password,
+                foreign_hosts: Vec::new(),
+                dav: None,
+            };
+            // A mail exchanger outside the domain is the user's to confirm (MX can be forged).
+            settings.foreign_hosts = self.foreign_hosts(&settings, &[]);
+            settings
         });
         self.conclude(Ok(found))
     }
 
-    /// The domain's mail exchangers (none if that fails).
-    async fn mail_exchangers(&self) -> Vec<String> {
-        self.discoverer
+    /// The domain's mail exchangers (none if that fails), looked up once per search.
+    async fn mail_exchangers(&mut self) -> Vec<String> {
+        if let Some(known) = &self.exchangers {
+            return known.clone();
+        }
+        let found = self
+            .discoverer
             .network
             .dns
             .mx(&self.address.domain)
             .await
-            .unwrap_or_default()
+            .unwrap_or_default();
+        self.exchangers = Some(found.clone());
+        found
     }
 
     /// The hosts of `settings` outside the address's domain and `trusted`. Nothing found

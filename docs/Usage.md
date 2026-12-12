@@ -10,7 +10,7 @@ Without an account Hermod shows a welcome page; later, accounts are added from t
    1. the domain's own autoconfig file, over HTTPS only (`autoconfig.<domain>` and `<domain>/.well-known/autoconfig`),
    2. DNS SRV records (RFC 6186 and 8314),
    3. Thunderbird's provider database (ISPDB) at Mozilla, for the domain and then for the domain of its mail exchanger; this step can be switched off in Settings → Accounts,
-   4. a probe of `imap.`/`mail.<domain>` on port 993 and `smtp.<domain>` on 465 and 587 (TLS handshake and greeting only, no login).
+   4. a probe of `imap.`/`mail.<domain>` on port 993 and `smtp.<domain>` on 465 and 587, then of the domain's first two mail exchangers on the same ports (TLS handshake with a valid certificate and greeting only, no login). The mail exchanger helps hosted domains whose own names carry only the hoster's certificate: it is offered as a server outside your domain, to be confirmed.
 2. Check the settings. Servers outside your address's domain are listed, and you must confirm that you trust them before the account is saved: a forged autoconfig file must not get your password quietly. Providers that only offer OAuth2 (for example Gmail without an app password) cannot be added yet.
 3. Enter the password. It goes to the system keychain, never into a file.
 

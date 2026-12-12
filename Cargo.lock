@@ -2667,6 +2667,7 @@ dependencies = [
  "calcard",
  "chrono",
  "dirs",
+ "futures-util",
  "hermod-core",
  "hermod-dav",
  "hermod-engine",

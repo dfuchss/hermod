@@ -31,10 +31,17 @@ const NAMES: &[&str] = &[
     "attacker.example",
 ];
 
-/// The certificate chain and key of the test servers, from a CA this process trusts.
-fn server_identity() -> &'static (Vec<CertificateDer<'static>>, Vec<u8>) {
-    static IDENTITY: OnceLock<(Vec<CertificateDer<'static>>, Vec<u8>)> = OnceLock::new();
-    IDENTITY.get_or_init(|| {
+/// A certificate chain and its key.
+type Identity = (Vec<CertificateDer<'static>>, Vec<u8>);
+
+/// The names of a hoster's own certificate, which its customers' domains also present.
+const HOSTER_NAMES: &[&str] = &["*.hosting.example"];
+
+/// The identities of the test servers (for [`NAMES`] and for [`HOSTER_NAMES`]), from a CA
+/// this process trusts.
+fn identities() -> &'static [Identity; 2] {
+    static IDENTITIES: OnceLock<[Identity; 2]> = OnceLock::new();
+    IDENTITIES.get_or_init(|| {
         use rcgen::{
             BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
             KeyPair, KeyUsagePurpose,
@@ -65,23 +72,35 @@ fn server_identity() -> &'static (Vec<CertificateDer<'static>>, Vec<u8>) {
         let ca_certificate = ca.self_signed(&ca_key).unwrap();
         hermod_core::test_roots::trust(ca_certificate.der().to_vec());
         let issuer = Issuer::new(ca, ca_key);
-        let key = KeyPair::generate().unwrap();
-        let names: Vec<String> = NAMES.iter().map(|name| (*name).to_owned()).collect();
-        let mut leaf = CertificateParams::new(names).unwrap();
-        leaf.distinguished_name.push(DnType::CommonName, NAMES[0]);
-        leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-        validity(&mut leaf);
-        let certificate = leaf.signed_by(&key, &issuer).unwrap();
-        (
-            vec![certificate.der().clone(), ca_certificate.der().clone()],
-            key.serialize_der(),
-        )
+        let leaf = |names: &[&str]| {
+            let key = KeyPair::generate().unwrap();
+            let owned: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+            let mut leaf = CertificateParams::new(owned).unwrap();
+            leaf.distinguished_name.push(DnType::CommonName, names[0]);
+            leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+            leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+            validity(&mut leaf);
+            let certificate = leaf.signed_by(&key, &issuer).unwrap();
+            (
+                vec![certificate.der().clone(), ca_certificate.der().clone()],
+                key.serialize_der(),
+            )
+        };
+        [leaf(NAMES), leaf(HOSTER_NAMES)]
     })
 }
 
+/// A TLS acceptor with the certificate for [`NAMES`].
 fn acceptor() -> TlsAcceptor {
-    let (chain, key) = server_identity();
+    acceptor_of(&identities()[0])
+}
+
+/// A TLS acceptor with the hoster's certificate ([`HOSTER_NAMES`]).
+fn hoster_acceptor() -> TlsAcceptor {
+    acceptor_of(&identities()[1])
+}
+
+fn acceptor_of((chain, key): &Identity) -> TlsAcceptor {
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.clone()));
     let config = ServerConfig::builder()
         .with_no_client_auth()
@@ -166,9 +185,17 @@ impl HttpsServer {
 /// A TLS server that greets each connection with `greeting` and then answers each line it
 /// reads with `reply` (for SMTP's EHLO).
 async fn mail_server(greeting: &'static str, reply: &'static str) -> SocketAddr {
+    mail_server_with(acceptor(), greeting, reply).await
+}
+
+/// [`mail_server`] with the certificate of `acceptor`.
+async fn mail_server_with(
+    acceptor: TlsAcceptor,
+    greeting: &'static str,
+    reply: &'static str,
+) -> SocketAddr {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
-    let acceptor = acceptor();
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let acceptor = acceptor.clone();
@@ -822,4 +849,97 @@ async fn the_guess_takes_submission_with_starttls_only_if_offered() {
         .endpoint("smtp.example.com", 587, refusing);
     let settings = discover(dns, false).await.settings.unwrap();
     assert_eq!(settings.smtp, None, "no submission without STARTTLS");
+}
+
+/// A hoster's machine as a hosted domain sees it: IMAP on 993 and submission on 465, with the
+/// hoster's certificate only. Planted under `names` (both ports).
+async fn hoster_machine(dns: PlantedDns, names: &[&str]) -> PlantedDns {
+    let imap = mail_server_with(hoster_acceptor(), "* OK IMAP4rev1 ready\r\n", "").await;
+    let smtp = mail_server_with(
+        hoster_acceptor(),
+        "220 mx1.hosting.example ESMTP\r\n",
+        "250-mx1.hosting.example\r\n250 AUTH PLAIN\r\n",
+    )
+    .await;
+    names.iter().fold(dns, |dns, name| {
+        dns.endpoint(name, 993, imap).endpoint(name, 465, smtp)
+    })
+}
+
+#[tokio::test]
+async fn a_hosted_domain_is_found_through_its_mail_exchanger_for_confirmation() {
+    let server = HttpsServer::start(|_, _| missing()).await;
+    // mail.example.com is the hoster's machine, presenting the hoster's certificate.
+    let dns = server.dns().mx("example.com", 10, "mail.example.com.").mx(
+        "example.com",
+        20,
+        "MX1.hosting.example.",
+    );
+    let dns = hoster_machine(dns, &["mail.example.com", "mx1.hosting.example"]).await;
+    let discovery = discover(dns, true).await;
+    assert_eq!(
+        discovery
+            .attempts
+            .last()
+            .map(|attempt| attempt.step.clone()),
+        Some(DiscoveryStep::Guess("example.com".to_owned()))
+    );
+    let settings = discovery.settings.unwrap();
+    assert_eq!(settings.source, SettingsSource::Guess);
+    let incoming = settings.incoming.unwrap();
+    assert_eq!(
+        (incoming.host.as_str(), incoming.port),
+        ("mx1.hosting.example", 993)
+    );
+    assert_eq!(incoming.username, "ada@example.com");
+    let smtp = settings.smtp.unwrap();
+    assert_eq!(
+        (smtp.host.as_str(), smtp.port, smtp.starttls),
+        ("mx1.hosting.example", 465, false)
+    );
+    assert_eq!(settings.foreign_hosts, ["mx1.hosting.example"]);
+}
+
+#[tokio::test]
+async fn a_mail_exchanger_without_a_valid_certificate_is_never_offered() {
+    let server = HttpsServer::start(|_, _| missing()).await;
+    // Neither name is in the hoster's certificate.
+    let dns = server.dns().mx("example.com", 10, "mail.example.com.").mx(
+        "example.com",
+        20,
+        "mx.other.example.",
+    );
+    let dns = hoster_machine(dns, &["mail.example.com", "mx.other.example"]).await;
+    let discovery = discover(dns, false).await;
+    assert_eq!(discovery.settings, None);
+}
+
+#[tokio::test]
+async fn the_domains_own_names_go_before_its_mail_exchangers() {
+    let server = HttpsServer::start(|_, _| missing()).await;
+    let imap = mail_server("* OK IMAP4rev1 ready\r\n", "").await;
+    let dns = server.dns().endpoint("imap.example.com", 993, imap).mx(
+        "example.com",
+        10,
+        "mx1.hosting.example.",
+    );
+    let dns = hoster_machine(dns, &["mx1.hosting.example"]).await;
+    let settings = discover(dns, false).await.settings.unwrap();
+    assert_eq!(settings.incoming.unwrap().host, "imap.example.com");
+    // Only the submission server comes from the exchanger, and only it is to confirm.
+    assert_eq!(settings.smtp.unwrap().host, "mx1.hosting.example");
+    assert_eq!(settings.foreign_hosts, ["mx1.hosting.example"]);
+}
+
+#[tokio::test]
+async fn only_the_first_mail_exchangers_are_probed() {
+    let server = HttpsServer::start(|_, _| missing()).await;
+    let dns = server
+        .dns()
+        .mx("example.com", 10, "mx0.hosting.example.")
+        .mx("example.com", 20, "mx2.hosting.example.")
+        .mx("example.com", 30, "mx1.hosting.example.");
+    let dns = hoster_machine(dns, &["mx1.hosting.example"]).await;
+    assert_eq!(probe::MAX_EXCHANGERS, 2);
+    assert_eq!(discover(dns, false).await.settings, None);
 }

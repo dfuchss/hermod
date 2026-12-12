@@ -1,9 +1,13 @@
 //! The last resort: common server names under the domain, probed in parallel. A probe only
 //! connects, completes the TLS handshake (certificate checked) and reads the greeting (SMTP:
 //! also EHLO, and STARTTLS on port 587); it never logs in. What answers is a guess the user
-//! has to check.
+//! has to check. Besides the domain's own names, its first mail exchangers are probed: a
+//! hosted domain's `mail.<domain>` often presents only the hoster's certificate (rightly
+//! refused), while the exchanger's own name has a valid one. Such a host lies outside the
+//! domain and is flagged for the user (see `trust`), since MX records can be forged.
 
 use super::net::{Failure, Network};
+use futures_util::future::join_all;
 use hermod_protocol::MailProtocol;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use url::Host;
@@ -24,36 +28,59 @@ pub(crate) struct Answered {
     pub starttls: bool,
 }
 
+/// The most mail exchangers probed, in order of preference.
+pub(crate) const MAX_EXCHANGERS: usize = 2;
+
+/// The host names to probe, best first, each once: `prefixes` under `domain`, then the first
+/// [`MAX_EXCHANGERS`] of the domain's mail `exchangers`.
+fn hosts(prefixes: &[&str], domain: &str, exchangers: &[String]) -> Vec<String> {
+    let mut hosts: Vec<String> = Vec::new();
+    let named = prefixes.iter().map(|prefix| format!("{prefix}.{domain}"));
+    for host in named.chain(exchangers.iter().take(MAX_EXCHANGERS).cloned()) {
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    hosts
+}
+
 /// The incoming candidates, best first.
-fn incoming(domain: &str) -> [Answered; 2] {
-    let imap = |host: String| Answered {
-        protocol: MailProtocol::Imap,
-        host,
-        port: 993,
-        starttls: false,
-    };
-    [
-        imap(format!("imap.{domain}")),
-        imap(format!("mail.{domain}")),
-    ]
+fn incoming(domain: &str, exchangers: &[String]) -> Vec<Answered> {
+    hosts(&["imap", "mail"], domain, exchangers)
+        .into_iter()
+        .map(|host| Answered {
+            protocol: MailProtocol::Imap,
+            host,
+            port: 993,
+            starttls: false,
+        })
+        .collect()
 }
 
-/// The submission candidates, best first.
-fn outgoing(domain: &str) -> [Answered; 2] {
-    let smtp = |port, starttls| Answered {
-        protocol: MailProtocol::Smtp,
-        host: format!("smtp.{domain}"),
-        port,
-        starttls,
-    };
-    [smtp(465, false), smtp(587, true)]
+/// The submission candidates, best first: each host with implicit TLS, then with STARTTLS.
+fn outgoing(domain: &str, exchangers: &[String]) -> Vec<Answered> {
+    hosts(&["smtp"], domain, exchangers)
+        .into_iter()
+        .flat_map(|host| {
+            [(465, false), (587, true)].map(|(port, starttls)| Answered {
+                protocol: MailProtocol::Smtp,
+                host: host.clone(),
+                port,
+                starttls,
+            })
+        })
+        .collect()
 }
 
-/// Probes every candidate at once within the probe limit; the best incoming and outgoing
-/// server that answered.
-pub(crate) async fn guess(network: &Network, domain: &str) -> (Option<Answered>, Option<Answered>) {
-    let [first, second] = incoming(domain);
-    let [tls, starttls] = outgoing(domain);
+/// Probes every candidate at once within the probe limit: the common names under `domain`,
+/// then its first mail `exchangers` (a hosted domain's own names often carry the hoster's
+/// certificate, its mail exchanger one of its own). The best incoming and outgoing server
+/// that answered.
+pub(crate) async fn guess(
+    network: &Network,
+    domain: &str,
+    exchangers: &[String],
+) -> (Option<Answered>, Option<Answered>) {
     let limit = network.limits.probe;
     let within = |candidate: Answered| async move {
         match tokio::time::timeout(limit, probe(network, &candidate)).await {
@@ -61,13 +88,19 @@ pub(crate) async fn guess(network: &Network, domain: &str) -> (Option<Answered>,
             _ => None,
         }
     };
-    let (first, second, tls, starttls) = tokio::join!(
-        Box::pin(within(first)),
-        Box::pin(within(second)),
-        Box::pin(within(tls)),
-        Box::pin(within(starttls))
+    let all = |candidates: Vec<Answered>| {
+        join_all(
+            candidates
+                .into_iter()
+                .map(|candidate| Box::pin(within(candidate))),
+        )
+    };
+    let (incoming, outgoing) = tokio::join!(
+        all(incoming(domain, exchangers)),
+        all(outgoing(domain, exchangers))
     );
-    (first.or(second), tls.or(starttls))
+    let best = |answered: Vec<Option<Answered>>| answered.into_iter().flatten().next();
+    (best(incoming), best(outgoing))
 }
 
 async fn probe(network: &Network, candidate: &Answered) -> Result<(), Failure> {
@@ -173,6 +206,41 @@ async fn expect_smtp<S: AsyncRead + AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn candidates_add_the_first_mail_exchangers_once_each() {
+        let exchangers = [
+            "mail.example.com".to_owned(),
+            "mx1.hosting.example".to_owned(),
+            "mx2.hosting.example".to_owned(),
+        ];
+        let hosts_of = |candidates: Vec<Answered>| -> Vec<(String, u16)> {
+            candidates
+                .into_iter()
+                .map(|candidate| (candidate.host, candidate.port))
+                .collect()
+        };
+        let pair = |host: &str, port| (host.to_owned(), port);
+        assert_eq!(
+            hosts_of(incoming("example.com", &exchangers)),
+            [
+                pair("imap.example.com", 993),
+                pair("mail.example.com", 993),
+                pair("mx1.hosting.example", 993)
+            ]
+        );
+        assert_eq!(
+            hosts_of(outgoing("example.com", &exchangers)),
+            [
+                pair("smtp.example.com", 465),
+                pair("smtp.example.com", 587),
+                pair("mail.example.com", 465),
+                pair("mail.example.com", 587),
+                pair("mx1.hosting.example", 465),
+                pair("mx1.hosting.example", 587)
+            ]
+        );
+    }
 
     #[tokio::test]
     async fn smtp_replies_are_read_to_their_last_line() {

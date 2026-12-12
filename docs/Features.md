@@ -1,7 +1,7 @@
 # Features
 
 - **Mail.** IMAP and POP3 accounts with SMTP for sending, several accounts side by side.
-  - [Server autodiscovery](Usage.md#adding-an-account) from the email address: the domain's own autoconfig file, DNS SRV records, Thunderbird's provider database, then a probe of the usual host names.
+  - [Server autodiscovery](Usage.md#adding-an-account) from the email address: the domain's own autoconfig file, DNS SRV records, Thunderbird's provider database, then a probe of the usual host names and of the domain's mail exchangers.
   - Offline first: every message is stored locally and readable without a connection; changes made offline are queued and sent when the server is back.
   - IMAP IDLE on the INBOX, QRESYNC and CONDSTORE where the server has them; POP3 mail is downloaded into local folders, with leave-on-server options.
   - Archive, Junk, flag, move, delete, multi-select and bulk actions, with Undo for a few seconds before a change reaches the server.
