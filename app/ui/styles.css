@@ -1042,6 +1042,40 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent-ri
 }
 .found-banner.foreign > svg, .found-banner.blocked > svg { color: var(--danger); }
 .account-row .foreign-hosts { color: var(--danger); overflow-wrap: anywhere; }
+
+/* Import and export (transfer.rs): progress, the import summary and the settings preview. */
+.dialog.transfer-dialog:has(.transfer-accounts, .transfer-issues li) { width: min(var(--dialog-md), calc(100vw - var(--dialog-margin))); }
+.transfer-dialog .dialog-header { align-items: flex-start; }
+.transfer-dialog .dialog-header p + p { margin-top: var(--space-1); }
+.transfer-progress {
+  display: block; width: 100%; height: var(--space-2); appearance: none; border: none;
+  border-radius: var(--radius-pill); overflow: hidden; background: var(--surface-sunken);
+}
+.transfer-progress::-webkit-progress-bar { background: var(--surface-sunken); border-radius: var(--radius-pill); }
+.transfer-progress::-webkit-progress-value { background: var(--accent); border-radius: var(--radius-pill); transition: width var(--duration-normal) var(--ease); }
+.transfer-progress::-moz-progress-bar { background: var(--accent); border-radius: var(--radius-pill); }
+.transfer-issues {
+  list-style: none; margin: 0; padding: 0; max-height: 200px; overflow-y: auto;
+  border: 1px solid var(--line); border-radius: var(--radius-md); font-size: var(--text-sm); color: var(--text-secondary);
+}
+.transfer-issues:empty { display: none; }
+.transfer-issues li { padding: var(--space-2) var(--space-3); overflow-wrap: anywhere; }
+.transfer-issues li + li { border-top: 1px solid var(--line-subtle); }
+.transfer-issues strong { color: var(--text); font-weight: var(--weight-semibold); }
+.transfer-accounts { border: 1px solid var(--line); border-radius: var(--radius-lg); }
+.form .transfer-accounts label.setting-row {
+  flex-direction: row; align-items: flex-start; gap: var(--space-3); min-height: 0;
+  font-weight: var(--weight-regular); cursor: pointer;
+}
+.form .transfer-accounts label.setting-row input { margin-top: 3px; flex: none; }
+.transfer-accounts .badge { margin-left: var(--space-1); background: var(--accent-soft); color: var(--accent-text); font-size: var(--text-xs); }
+.form label.checkbox-row {
+  flex-direction: row; align-items: flex-start; gap: var(--space-2);
+  font-weight: var(--weight-regular); color: var(--text);
+}
+.form label.checkbox-row input { margin-top: 3px; flex: none; }
+.settings-actions:has(.settings-transfer) { flex-wrap: wrap; }
+.settings-transfer { display: inline-flex; gap: var(--space-2); margin-left: auto; }
 .attempts { font-size: var(--text-sm); color: var(--text-tertiary); }
 .attempts > summary { cursor: pointer; width: fit-content; border-radius: var(--radius-sm); }
 .attempts > summary:hover { color: var(--text-secondary); }

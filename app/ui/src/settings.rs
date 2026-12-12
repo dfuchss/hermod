@@ -400,12 +400,14 @@ fn AccountsSection() -> impl IntoView {
             <button type="button" class="settings-add" on:click=move |_| ui.adding_account().set(true)>
                 <Icon icon=icondata::LuUserPlus />"Add account"
             </button>
-            <button type="button" on:click=move |_| crate::transfer::import_settings(ui, transfers)>
-                <Icon icon=icondata::LuFileInput />"Import settings…"
-            </button>
-            <button type="button" on:click=move |_| crate::transfer::export_settings(ui)>
-                <Icon icon=icondata::LuFileOutput />"Export settings…"
-            </button>
+            <span class="settings-transfer">
+                <button type="button" on:click=move |_| crate::transfer::import_settings(ui, transfers)>
+                    <Icon icon=icondata::LuFileInput />"Import settings…"
+                </button>
+                <button type="button" on:click=move |_| crate::transfer::export_settings(ui)>
+                    <Icon icon=icondata::LuFileOutput />"Export settings…"
+                </button>
+            </span>
         </div>
         <AccountLookup />
         <AccountTaskDialog task dav />

@@ -168,6 +168,22 @@ test('survey: settings', async ({ app }) => {
   }
 });
 
+test('survey: import and export', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await mailbox(page, 'Work', 'Receipts').click({ button: 'right' });
+  await page.getByRole('menu', { name: 'Folder actions' }).getByRole('menuitem', { name: 'Import mail…' }).click();
+  await expect(dialog(page).getByRole('heading', { name: 'Import finished' })).toBeVisible();
+  await survey(page, 'transfer-import-summary');
+  await dialog(page).getByRole('button', { name: 'Close' }).click();
+
+  await openSettings(page, 'Accounts');
+  await page.getByRole('region', { name: 'Settings' }).getByRole('button', { name: 'Import settings…' }).click();
+  await expect(dialog(page).getByRole('heading', { name: 'Import settings' })).toBeVisible();
+  await survey(page, 'transfer-settings-preview');
+  await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+});
+
 test('survey: calendar and contacts', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
