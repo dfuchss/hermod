@@ -39,6 +39,10 @@ pub trait DiscoveryEnvironment {
     /// The `GnuPG` install directory from the Windows registry.
     fn registry_install_directory(&self) -> Option<PathBuf>;
     fn is_executable_file(&self, path: &Path) -> bool;
+    /// The program a launcher at `path` starts in its stead, else `path`.
+    fn real_program(&self, path: PathBuf) -> PathBuf {
+        path
+    }
 }
 
 /// The real system.
@@ -59,6 +63,10 @@ impl DiscoveryEnvironment for SystemEnvironment {
 
     fn is_executable_file(&self, path: &Path) -> bool {
         is_executable_file(path)
+    }
+
+    fn real_program(&self, path: PathBuf) -> PathBuf {
+        real_program(path)
     }
 }
 
@@ -92,10 +100,53 @@ fn is_executable_file(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
-/// On Windows also: not built for MSYS or Cygwin ([`is_posix_runtime_build`]).
+/// On Windows also: not built for MSYS or Cygwin ([`is_posix_runtime_build`]), and not a
+/// Chocolatey shim.
 #[cfg(not(unix))]
 fn is_executable_file(path: &Path) -> bool {
-    path.is_file() && !is_posix_runtime_build(path)
+    path.is_file() && !is_posix_runtime_build(path) && !is_chocolatey_shim(path)
+}
+
+/// Whether `path` is one of the launchers Chocolatey puts into its `bin` directory (next to
+/// `choco.exe` one level up). They start the program as a child process, which gets past the
+/// checks of who reads gpgsm's input, and the program itself is installed (and found) elsewhere.
+#[cfg(not(unix))]
+fn is_chocolatey_shim(path: &Path) -> bool {
+    path.parent()
+        .filter(|directory| directory.file_name().is_some_and(|name| name == "bin"))
+        .and_then(Path::parent)
+        .is_some_and(|root| root.join("choco.exe").is_file())
+}
+
+/// The program a Scoop shim at `path` starts: the `path = "…"` of the `.shim` file beside it,
+/// unless the shim adds arguments of its own. Like Chocolatey's, Scoop's launchers start the
+/// program as a child, which would fail the check of who reads gpgsm's input, and a run's
+/// timeout would end the launcher rather than the program.
+#[cfg(windows)]
+fn real_program(path: PathBuf) -> PathBuf {
+    let Ok(shim) = std::fs::read_to_string(path.with_extension("shim")) else {
+        return path;
+    };
+    let mut target = None;
+    for line in shim.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim().trim_matches('"');
+        match key.trim() {
+            "path" => target = Some(PathBuf::from(value)),
+            "args" if !value.is_empty() => return path,
+            _ => {}
+        }
+    }
+    target
+        .filter(|target| target.is_absolute() && target.is_file())
+        .unwrap_or(path)
+}
+
+#[cfg(not(windows))]
+fn real_program(path: PathBuf) -> PathBuf {
+    path
 }
 
 /// Whether the program at `path` is built for MSYS or Cygwin, such as the `GnuPG` of Git for
@@ -167,6 +218,7 @@ pub fn find_gpg(
 ) -> Option<PathBuf> {
     candidate_paths(configured, environment)
         .into_iter()
+        .map(|candidate| environment.real_program(candidate))
         .find(|candidate| environment.is_executable_file(candidate))
 }
 
@@ -183,6 +235,7 @@ pub fn find_gpgsm(
         .into_iter()
         .chain(beside_gpg)
         .chain(program_candidates("gpgsm", None, environment))
+        .map(|candidate| environment.real_program(candidate))
         .find(|candidate| environment.is_executable_file(candidate))
 }
 
@@ -339,6 +392,46 @@ mod tests {
             crate::GpgBackend::discover(Some(&gpg), None).err(),
             Some(crate::GpgError::PosixRuntimeBuild(gpg.clone()))
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_scoop_shim_gives_the_program_it_starts() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let program = directory.path().join("app").join("gpgsm.exe");
+        std::fs::create_dir(directory.path().join("app")).unwrap();
+        std::fs::write(&program, b"").unwrap();
+        let shims = directory.path().join("shims");
+        std::fs::create_dir(&shims).unwrap();
+        let shim = shims.join("gpgsm.exe");
+        std::fs::write(&shim, b"").unwrap();
+        std::fs::write(
+            shims.join("gpgsm.shim"),
+            format!("path = \"{}\"\r\n", program.display()),
+        )
+        .unwrap();
+        assert_eq!(SystemEnvironment.real_program(shim.clone()), program);
+        assert_eq!(find_gpgsm(Some(&shim), &SystemEnvironment), Some(program));
+        // A shim that adds arguments of its own stays.
+        std::fs::write(
+            shims.join("gpgsm.shim"),
+            format!("path = {}\nargs = --x\n", directory.path().display()),
+        )
+        .unwrap();
+        assert_eq!(SystemEnvironment.real_program(shim.clone()), shim);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_chocolatey_shim_is_not_taken() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let bin = directory.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let shim = bin.join("gpg.exe");
+        std::fs::write(&shim, b"").unwrap();
+        assert!(SystemEnvironment.is_executable_file(&shim));
+        std::fs::write(directory.path().join("choco.exe"), b"").unwrap();
+        assert!(!SystemEnvironment.is_executable_file(&shim));
     }
 
     #[test]

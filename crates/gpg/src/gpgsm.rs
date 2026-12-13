@@ -459,9 +459,13 @@ async fn run_gpgsm(
     // that), so a run that succeeded without it read something else, or nothing.
     match served {
         Some(Ok(())) => Ok(output),
-        Some(Err(error)) if crate::input_pipe::WrongClient::is(&error) => Err(GpgError::Failed(
-            format!("another program opened gpgsm's input: {error}"),
-        )),
+        Some(Err(error)) if crate::input_pipe::WrongClient::is(&error) => {
+            Err(GpgError::Failed(format!(
+                "another program opened gpgsm's input ({error}); if {} is a launcher that \
+                 starts gpgsm in turn, configure the real gpgsm.exe instead",
+                runner.program().display()
+            )))
+        }
         _ if output.succeeded() => Err(GpgError::Failed(
             "gpgsm finished without reading all of its input".to_owned(),
         )),
