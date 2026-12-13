@@ -81,6 +81,9 @@ tempfile = "3"
 # The free space of the disk a download by hand goes to (no libc or unsafe: rustix and
 # windows-sys, already in the tree).
 fs4 = { version = "1", default-features = false }
+# The user's own id, to tell a file system without modes from a file of another user (no libc
+# or unsafe; already in the tree through tempfile).
+rustix = { version = "1", default-features = false, features = ["std", "process"] }
 percent-encoding = "2"
 url = "2"
 # Extended attributes, to mark saved and opened attachments with macOS' quarantine (Steven

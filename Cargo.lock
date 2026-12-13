@@ -2676,6 +2676,7 @@ dependencies = [
  "calcard",
  "chrono",
  "dirs",
+ "fs4",
  "futures-util",
  "hermod-core",
  "hermod-dav",
@@ -2815,6 +2816,7 @@ dependencies = [
  "hermod-protocol",
  "rusqlite",
  "rusqlite_migration",
+ "rustix",
  "tempfile",
  "thiserror 2.0.21",
 ]

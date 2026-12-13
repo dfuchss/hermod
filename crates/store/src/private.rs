@@ -48,6 +48,20 @@ pub(crate) fn tighten_file(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Whether `error` from changing the mode of `path` means its file system has no Unix modes
+/// (FAT, exFAT, some network shares; their mount options decide who can read it): refused
+/// although the path is the user's own. Refused for a path of another user is not that.
+#[cfg(unix)]
+fn without_modes(path: &Path, error: &io::Error) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match error.kind() {
+        io::ErrorKind::Unsupported => true,
+        io::ErrorKind::PermissionDenied => std::fs::metadata(path)
+            .is_ok_and(|metadata| metadata.uid() == rustix::process::getuid().as_raw()),
+        _ => false,
+    }
+}
+
 /// Restricts `path` (a directory if `directory`) to the user.
 #[cfg_attr(
     not(unix),
@@ -59,16 +73,14 @@ fn tighten(path: &Path, directory: bool) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let mode = if directory { DIRECTORY_MODE } else { FILE_MODE };
         match std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)) {
-            // A file system without Unix permissions (FAT, exFAT, some network shares)
-            // refuses the change; its mount options decide who can read it.
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
-                ) && path.exists() =>
-            {
-                Ok(())
-            }
+            Err(error) if without_modes(path, &error) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Err(io::Error::new(
+                error.kind(),
+                format!(
+                    "{} belongs to another user, so Hermod cannot make it private to you",
+                    path.display()
+                ),
+            )),
             other => other,
         }
     }
@@ -76,5 +88,23 @@ fn tighten(path: &Path, directory: bool) -> io::Result<()> {
     {
         let _ = (path, directory);
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A refused mode change counts as "no modes here" only for the user's own path.
+    #[test]
+    fn only_an_own_path_is_taken_for_a_file_system_without_modes() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert!(without_modes(directory.path(), &denied));
+        assert!(!without_modes(&directory.path().join("missing"), &denied));
+        let unsupported = io::Error::from(io::ErrorKind::Unsupported);
+        assert!(without_modes(directory.path(), &unsupported));
+        let other = io::Error::from(io::ErrorKind::NotFound);
+        assert!(!without_modes(directory.path(), &other));
     }
 }
