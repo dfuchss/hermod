@@ -8,6 +8,11 @@ repository.workspace = true
 authors.workspace = true
 description.workspace = true
 
+[features]
+# Test only: on Windows, build the pinentry program of `testing::TestHome` (build.rs). Turned on
+# by the tests and the testkit; never in the app or the CLI (scripts/check.sh).
+test-pinentry = []
+
 [dependencies]
 jiff.workspace = true
 percent-encoding.workspace = true
@@ -24,6 +29,7 @@ widestring.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+hermod-gpg = { workspace = true, features = ["test-pinentry"] }
 proptest.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }
 

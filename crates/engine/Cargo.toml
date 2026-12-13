@@ -82,6 +82,7 @@ hyper-util = { workspace = true, features = ["server"] }
 rusqlite.workspace = true
 hermod-mime.workspace = true
 hermod-engine = { workspace = true, features = ["fake", "test-dns", "test-roots"] }
+hermod-gpg = { workspace = true, features = ["test-pinentry"] }
 # The test CA of discovery's HTTPS and TLS test servers.
 rcgen.workspace = true
 hermod-imap.workspace = true

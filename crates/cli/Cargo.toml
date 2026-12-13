@@ -24,6 +24,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal"] }
 
 [dev-dependencies]
 hermod-engine = { workspace = true, features = ["fake"] }
+hermod-gpg = { workspace = true, features = ["test-pinentry"] }
 keyring-core.workspace = true
 tempfile.workspace = true
 

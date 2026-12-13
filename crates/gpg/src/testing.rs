@@ -160,10 +160,17 @@ impl TestHome {
             .status();
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "test-pinentry"))]
     fn write_pinentry(&self) {
         let program = concat!(env!("OUT_DIR"), "/pinentry.exe");
-        std::fs::copy(program, self.path().join(PINENTRY)).expect("pinentry program");
+        std::fs::copy(program, self.path().join(PINENTRY))
+            .expect("the test pinentry (see the build warnings of hermod-gpg)");
+    }
+
+    #[cfg(all(windows, not(feature = "test-pinentry")))]
+    fn write_pinentry(&self) {
+        let _ = self;
+        panic!("test homes on Windows need hermod-gpg's feature test-pinentry");
     }
 
     #[cfg(not(windows))]
