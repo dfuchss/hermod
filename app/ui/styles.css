@@ -135,7 +135,7 @@
   /* The list above the reader (stacked layout): its height (set by the splitter), the least
      height of both panes (MIN_LIST and MIN_READER in split.rs match), and the list's columns. */
   --stack-list-h: 40%;
-  --stack-list-min: 160px;
+  --stack-list-min: 200px;
   --stack-reader-min: 200px;
   --col-sender-w: clamp(160px, 26%, 300px);
   --col-date-w: 128px;

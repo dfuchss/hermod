@@ -108,7 +108,7 @@ test('stacked: the splitter height and the layout survive a reload', async ({ ap
   await expect.poll(async () => (await reader(page).boundingBox()).height).toBeGreaterThanOrEqual(199);
   await page.keyboard.press('Home');
   const saved = await listPane(page).boundingBox();
-  expect(Math.round(saved.height)).toBe(160);
+  expect(Math.round(saved.height)).toBe(200);
 
   await page.reload();
   await waitForInbox(page);

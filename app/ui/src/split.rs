@@ -10,7 +10,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 /// The least height of the list above the reader (`--stack-list-min` in the stylesheet).
-const MIN_LIST: i32 = 160;
+const MIN_LIST: i32 = 200;
 /// The least height of the reader below the list (`--stack-reader-min` in the stylesheet).
 const MIN_READER: i32 = 200;
 /// How far an arrow key moves the splitter; with Shift, four times as far.

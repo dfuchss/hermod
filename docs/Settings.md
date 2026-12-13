@@ -226,7 +226,7 @@ A change applies from the next sync. A folder you rename in Hermod keeps its ent
 | `[reading] mark_read_seconds` | integer, `0` | General → Mark as read | Seconds an opened message stays unread; `0` marks it read when opened. |
 | `[appearance] density` | `"comfortable"`, `"compact"`; `"comfortable"` | General → Density | Row height of the message list. |
 | `[appearance] mail_layout` | `"columns"`, `"stacked"`; `"columns"` | General → Mail layout | The message list beside the reader (Columns) or above it (List above message, one line per message). Omitted from the file while it is `"columns"`. |
-| `[appearance] stacked_list_height` | integer (pixels); not set | Drag the bar between list and reader | Height of the message list above the reader. Not set: 40 % of the window. The list keeps at least 160 px and the reader at least 200 px. |
+| `[appearance] stacked_list_height` | integer (pixels); not set | Drag the bar between list and reader | Height of the message list above the reader. Not set: 40 % of the window. The list keeps at least 200 px and the reader at least 200 px. |
 | `[appearance] calendar_view` | `"list"`, `"week"`, `"month"`; `"week"` | General → Calendar view | The view the calendar opens in; switching views in the calendar does not change it. Omitted from the file while it is `"week"`. |
 | `[appearance] intro_done` | bool, `false` | Help → Intro tour (Skip or Done) | The first-start intro was finished or skipped, so it no longer opens by itself. |
 | `[compose] signature_position` | `"below-quote"`, `"above-quote"`; `"below-quote"` | General → Signature in replies | Where the signature goes in a reply or forward. |
