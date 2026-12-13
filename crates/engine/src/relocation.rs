@@ -470,9 +470,9 @@ fn removable(name: &OsStr, config_file: &Path) -> bool {
 /// Whether `name` in `folder` (neither the accounts file's folder nor the platform's data
 /// folder) is a stale copy of a settings file an older Hermod's move made, or a temporary file
 /// left there. The folder may still hold the settings of another setup (`HERMOD_CONFIG`), so
-/// an accounts file goes only if it is the same as the one in use (`config_file`), and a
-/// location file only if it is the same as the one in use or names another data folder; the
-/// updater's state goes (it is downloaded again).
+/// an accounts file or a location file goes only if it is the same as the one in use
+/// (`config_file`, the location file next to it); the updater's state goes (it is downloaded
+/// again).
 fn stale(folder: &Path, name: &OsStr, config_file: &Path) -> bool {
     let path = folder.join(name);
     let same_as = |live: &Path| match (fs::read(&path), fs::read(live)) {
@@ -483,11 +483,6 @@ fn stale(folder: &Path, name: &OsStr, config_file: &Path) -> bool {
         same_as(config_file)
     } else if name == LOCATION_FILE {
         same_as(&StorageLocation::file(config_file))
-            || fs::read_to_string(&path)
-                .ok()
-                .and_then(|text| toml::from_str::<StorageLocation>(&text).ok())
-                .and_then(|location| location.data_dir)
-                .is_some_and(|data_dir| !same_folder(&data_dir, folder))
     } else {
         settings_name(name) || temporary(folder, name)
     }

@@ -1008,10 +1008,13 @@ fn stale_settings_copies_in_an_old_copy_elsewhere_go_with_it() {
         )
         .unwrap();
         write_settings(&setup.data(), "stale");
-        // The accounts file in use is unchanged since that move; the location file copied
-        // then named another folder.
+        // The settings in use are unchanged since that move.
         fs::write(setup.config(), "# stale").unwrap();
-        stale_location(&setup.data(), &setup.path("elsewhere"));
+        fs::copy(
+            StorageLocation::file(&setup.config()),
+            setup.data().join(LOCATION_FILE),
+        )
+        .unwrap();
         fs::write(setup.data().join(".updater.json.tmp"), "{").unwrap();
         fs::write(setup.data().join(".tmpQ7x9Zk"), "half").unwrap();
         if !with_own_file {
@@ -1078,6 +1081,29 @@ fn the_settings_of_another_setup_in_an_old_copy_stay() {
             .unwrap()
             .data_dir,
         Some(setup.data())
+    );
+}
+
+/// Another setup (`HERMOD_CONFIG` in the old copy's folder) keeps its data elsewhere: its
+/// location file, which names that other folder, stays and keeps the folder.
+#[test]
+fn another_setups_location_file_naming_another_folder_stays() {
+    let setup = Setup::new();
+    let to = setup.path("moved");
+    move_data_dir(
+        &setup.request(&to, &setup.path("default")),
+        false,
+        &mut no_progress(),
+    )
+    .unwrap();
+    stale_location(&setup.data(), &setup.path("elsewhere"));
+    let removed = remove_previous(&setup.config(), &to, &setup.path("default")).unwrap();
+    assert_eq!(removed.kept_for.as_deref(), Some(LOCATION_FILE));
+    assert_eq!(
+        StorageLocation::load(&setup.data().join("accounts.toml"))
+            .unwrap()
+            .data_dir,
+        Some(setup.path("elsewhere"))
     );
 }
 
