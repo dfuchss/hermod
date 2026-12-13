@@ -305,16 +305,41 @@ fn confirm_view(location: Location, target: DataDirTarget, back: bool) -> impl I
 fn existing_view(location: Location, target: DataDirTarget) -> impl IntoView {
     let path = target.path.clone();
     let replaced = target.clone();
+    let (age, newer) = ages(&target);
+    let warning = if newer {
+        "The data in this folder changed more recently than the data Hermod uses now. Replacing it deletes that newer data for good."
+    } else {
+        "The data in this folder may be newer than the data Hermod uses now. Replacing it deletes it for good."
+    };
     view! {
         {header("This folder holds Hermod data already", path, true)}
-        <p class="dialog-text">"For example from an earlier move. It may be older than the data Hermod uses now."</p>
-        <p class="dialog-text"><strong>"Replace it with a fresh copy"</strong>" copies the current data there; Hermod's old files in the folder are deleted, nothing else."</p>
+        <p class="dialog-text">{age}</p>
         <p class="dialog-text"><strong>"Use it as is"</strong>" restarts Hermod on that data and copies nothing. The data Hermod uses now stays where it is but is no longer shown, including mail that exists only there (local folders, drafts, unsent mail)."</p>
+        <p class="dialog-text"><strong>"Replace it"</strong>" copies the current data there and deletes Hermod's files in the folder, nothing else. "<strong>{warning}</strong></p>
         <div class="dialog-actions">
-            <button type="button" autofocus on:click=move |_| location.step.set(Step::Closed)>"Cancel"</button>
-            <button type="button" class="danger-button" on:click=move |_| location.start_move(&target, DataDirMoveMode::UseExisting)>"Use it as is"</button>
-            <button type="button" class="primary" on:click=move |_| location.start_move(&replaced, DataDirMoveMode::Replace)>"Replace it with a fresh copy"</button>
+            <button type="button" class="primary" autofocus on:click=move |_| location.step.set(Step::Closed)>"Cancel"</button>
+            <button type="button" on:click=move |_| location.start_move(&target, DataDirMoveMode::UseExisting)>"Use it as is"</button>
+            <button type="button" class="danger-button" on:click=move |_| location.start_move(&replaced, DataDirMoveMode::Replace)>"Replace it"</button>
         </div>
+    }
+}
+
+/// When the data in the folder and the data in use last changed, and whether the folder's is
+/// the newer.
+fn ages(target: &DataDirTarget) -> (String, bool) {
+    match (target.target_modified, target.current_modified) {
+        (Some(there), Some(here)) => (
+            format!(
+                "Its data last changed {}; the data Hermod uses now last changed {}.",
+                crate::format::day_time(there),
+                crate::format::day_time(here)
+            ),
+            there > here,
+        ),
+        _ => (
+            "Hermod cannot tell whether it is older or newer than the data it uses now.".to_owned(),
+            false,
+        ),
     }
 }
 

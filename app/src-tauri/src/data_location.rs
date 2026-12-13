@@ -136,6 +136,8 @@ pub(crate) async fn choose_data_dir(
         existing: checked.existing,
         required_bytes: checked.required,
         free_bytes: checked.free,
+        target_modified: checked.target_modified,
+        current_modified: checked.current_modified,
     }))
 }
 
@@ -150,6 +152,15 @@ pub(crate) async fn move_data_dir(
     token: u64,
     mode: DataDirMoveMode,
 ) -> CommandResult<DataDirMoved> {
+    // A stale token fails before any compose window is asked to close.
+    if CHOSEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .is_none_or(|(chosen, _)| *chosen != token)
+    {
+        return Err("Choose the folder again.".to_owned());
+    }
     if !crate::compose::close_all(&app).await {
         return Err(
             "A draft could not be saved, so its window stayed open. Save or close it, then \

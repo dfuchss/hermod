@@ -69,6 +69,11 @@ pub(crate) fn full_date(timestamp: i64, offset_seconds: i32) -> String {
     })
 }
 
+/// A moment in the user's time zone with weekday and time, e.g. `Tue 8 Dec 2026, 14:05`.
+pub(crate) fn day_time(timestamp: i64) -> String {
+    full_date(timestamp, local_offset_seconds(timestamp))
+}
+
 /// A fingerprint in groups of four, e.g. `ABCD 1234 …`, as gpg shows it.
 pub(crate) fn fingerprint(fingerprint: &str) -> String {
     let characters: Vec<char> = fingerprint.chars().collect();

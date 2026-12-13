@@ -275,6 +275,10 @@ pub struct DataDirTarget {
     pub required_bytes: u64,
     /// The free space there.
     pub free_bytes: u64,
+    /// When the Hermod data there last changed (Unix seconds), if it holds some.
+    pub target_modified: Option<i64>,
+    /// When the data in use last changed (Unix seconds).
+    pub current_modified: Option<i64>,
 }
 
 /// What a move does with the chosen folder.

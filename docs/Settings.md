@@ -247,7 +247,8 @@ Settings → Storage → Location shows the [data directory](Privacy-and-Securit
 
 A folder that holds Hermod data already (for example on a synced drive, or the old copy of an earlier move) may be older than the data in use. Hermod offers two choices:
 
-- *Replace it with a fresh copy* copies the current data there. Only Hermod's own files in that folder are deleted; if it holds other files, Hermod refuses and names one.
+- *Replace it* copies the current data there. Only Hermod's own files in that folder are deleted; if it holds other files, Hermod refuses and names one. The data deleted there may be newer than yours. The dialog shows when each last changed and warns when the folder's is newer. *Cancel* is the default button.
+- Hermod refuses both while another Hermod process uses that folder, such as `hermod-cli --data-dir`.
 - *Use it as is* restarts Hermod on that data and copies nothing. The data Hermod used before stays where it is and is not shown any more, including mail that exists only there (local folders, drafts, unsent mail). It is not offered as an old copy to remove, because it may be the newer one.
 
 *Reset to default location* moves the data back to the platform's folder the same way.
