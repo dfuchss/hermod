@@ -1254,3 +1254,44 @@ async fn a_flood_in_a_writable_calendar_takes_one_turn_and_holds_back_only_itsel
         Some(utc("2026-03-10 07:45"))
     );
 }
+
+#[tokio::test]
+async fn a_meeting_in_two_calendars_is_shown_once_from_the_users_own() {
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    let text = meeting(&alarm("TRIGGER:-PT15M"));
+    setup.store_in("team", true, "team.ics", &text).await;
+    let own = setup.store_in("personal", false, "own.ics", &text).await;
+    let clock = TestClock::at("2026-03-10 07:45");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    let reminders = announced(&mut events);
+    assert_eq!(summaries(&reminders), ["Planning"]);
+    assert_eq!(reminders[0].event, own.0);
+}
+
+#[tokio::test]
+async fn events_of_two_feeds_with_one_uid_are_both_shown() {
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    setup
+        .store_in(
+            "feed",
+            true,
+            "first.ics",
+            &meeting(&alarm("TRIGGER:-PT15M")),
+        )
+        .await;
+    // Another event that reuses the UID, at 11:00, also reminded at 07:45.
+    let other = meeting(&alarm("TRIGGER:-PT2H15M"))
+        .replace("Planning", "Other")
+        .replace("20260310T090000", "20260310T110000")
+        .replace("20260310T100000", "20260310T120000");
+    setup
+        .store_in("other feed", true, "other.ics", &other)
+        .await;
+    let clock = TestClock::at("2026-03-10 07:45");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Planning", "Other"]);
+}

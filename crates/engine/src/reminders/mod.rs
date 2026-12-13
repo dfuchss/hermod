@@ -493,19 +493,24 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         due
     }
 
-    /// Announces the due alarms, the latest of each occurrence, unless the last announcement
+    /// Announces the due alarms, the latest of each occurrence (of its own calendars, if any),
+    /// unless the last announcement
     /// was less than [`ANNOUNCE_EVERY`] ago: at most [`MAX_SHOWN`] occurrences, one of each
     /// calendar in turn ([`in_turn_by_calendar`]). Only the announced ones are remembered;
     /// the time of the last check of a calendar stays before those it has left.
     fn handle(&mut self, now: i64, due: Vec<Due>) {
-        let mut occurrences: HashMap<(String, Option<i64>), Vec<Due>> = HashMap::new();
+        // One occurrence, also when it is in several calendars (a meeting in the user's own
+        // and a team's): by UID, instance and start, so events of feeds that reuse a UID stay
+        // apart.
+        let mut occurrences: HashMap<(String, Option<i64>, i64), Vec<Due>> = HashMap::new();
         for alarm in due {
-            let occurrence = (alarm.key.uid.clone(), alarm.key.recurrence);
+            let occurrence = (alarm.key.uid.clone(), alarm.key.recurrence, alarm.start);
             occurrences.entry(occurrence).or_default().push(alarm);
         }
         let mut occurrences: Vec<Vec<Due>> = occurrences.into_values().collect();
         for alarms in &mut occurrences {
-            alarms.sort_by_key(|alarm| alarm.key.due);
+            // The one shown last: the latest of the user's own calendars, if it is in one.
+            alarms.sort_by_key(|alarm| (alarm.own, alarm.key.due));
         }
         let mut occurrences = in_turn_by_calendar(occurrences);
         let left: Vec<Vec<Due>> = occurrences.split_off(MAX_SHOWN.min(occurrences.len()));
@@ -540,7 +545,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             .collect()
     }
 
-    /// Announces the latest alarm of each of `occurrences` and remembers all of them.
+    /// Announces the last alarm of each of `occurrences` and remembers all of them.
     fn announce(&mut self, now: i64, occurrences: Vec<Vec<Due>>) {
         if occurrences.is_empty() {
             return;
@@ -703,7 +708,8 @@ fn range_around(window: Window, lead: i64) -> AgendaRange {
 /// of the user's own calendar, its start and event.
 type Turn = (usize, bool, i64, i64);
 
-/// Orders the due alarms of `occurrences` (each sorted by due time) for announcing: the first
+/// Orders the due alarms of `occurrences` (each with the one to show last, which places it)
+/// for announcing: the first
 /// (by start) of each calendar, then the second of each, and so on; within a round those of
 /// the user's own calendars first.
 fn in_turn_by_calendar(mut occurrences: Vec<Vec<Due>>) -> Vec<Vec<Due>> {
