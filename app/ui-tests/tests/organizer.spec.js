@@ -1,5 +1,6 @@
 // Flow: the user's own event with attendees. Invite someone from the event editor (with the
-// address book's suggestions), confirm the mail, and see the attendees' answers.
+// address book's suggestions), confirm the mail (Hermod sends it: the demo's server does not
+// schedule), see the attendees' answers; a move with changes and a delete say what happens.
 import { test, expect, shoot } from '../support/fixtures.js';
 import { dialog, waitForInbox } from '../support/ui.js';
 
@@ -22,12 +23,14 @@ test('invitation: invite people to an event, confirm the mail, see their answers
   await attendees.press('Enter');
   await expect(editor.getByRole('list', { name: 'Attendees recipients' }).getByRole('listitem'))
     .toHaveCount(1);
+  await editor.getByRole('textbox', { name: 'Notes' }).fill('Bring the drawings.');
 
   // Saving asks first, and Back keeps the editor open with nothing saved.
   await editor.getByRole('button', { name: 'Save' }).click();
   const confirm = editor.getByRole('group', { name: 'Send invitations' });
-  await expect(confirm.getByText('Send invitations to 1 person?')).toBeVisible();
+  await expect(confirm.getByText('Hermod will email invitations to 1 person.')).toBeVisible();
   await expect(confirm).toContainText('Farah Haddad');
+  await expect(confirm).toContainText('Notes are included.');
   await shoot(page, 'event-invitations-confirm');
   await confirm.getByRole('button', { name: 'Back' }).click();
   await expect(confirm).toHaveCount(0);
@@ -46,7 +49,20 @@ test('invitation: invite people to an event, confirm the mail, see their answers
   await expect(answers).toContainText('No answer yet');
   await shoot(page, 'event-attendees');
 
-  // Deleting it says who is told.
+  // Changes do not go along with a move: refused before anything is saved or mailed.
+  await editor.getByRole('textbox', { name: 'Title' }).fill('Facade walkthrough, moved');
+  await editor.getByRole('button', { name: 'Move to…' }).click();
+  await page.locator('dialog.move-dialog[open] .move-group').getByRole('button').first().click();
+  await expect(page.getByText(/This event has attendees/)).toBeVisible();
+  expect(app.bridge.callsOf('update_event')).toHaveLength(0);
+  expect(app.bridge.callsOf('move_event')).toHaveLength(0);
+  await editor.getByRole('textbox', { name: 'Title' }).fill('Facade walkthrough');
+
+  // Deleting it says who is told, and deletes once that is known.
   await editor.getByRole('button', { name: 'Delete' }).click();
-  await expect(editor.getByRole('button', { name: /send cancellations to 1 person/ })).toBeVisible();
+  const armed = editor.getByRole('button', { name: /send cancellations to 1 person/ });
+  await expect(armed).toBeVisible();
+  await armed.click();
+  await expect(page.getByText(/Event deleted; the attendees are told/)).toBeVisible();
+  expect(app.bridge.callsOf('delete_event').at(-1).error).toBeUndefined();
 });

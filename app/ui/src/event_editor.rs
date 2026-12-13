@@ -167,7 +167,8 @@ fn EventForm(
     let confirm = RwSignal::new(None::<(InvitationPlan, EventDraft)>);
     let event = details.as_ref().map(|details| details.event);
     let series = scope.is_none_or(|(scope, _)| scope.get_untracked() == Scope::Series);
-    let store = Callback::new(move |(draft, mailed): (EventDraft, bool)| {
+    // `told`: the attendees are told of the change, by the server (true) or Hermod's mail.
+    let store = Callback::new(move |(draft, told): (EventDraft, Option<bool>)| {
         saving.set(true);
         let occurrence = scoped_occurrence(scope);
         leptos::task::spawn_local(async move {
@@ -178,10 +179,10 @@ fn EventForm(
             saving.set(false);
             match result {
                 Ok(()) => {
-                    let saved = if mailed {
-                        "Event saved; the mail goes out once the server has it"
-                    } else {
-                        "Event saved"
+                    let saved = match told {
+                        Some(true) => "Event saved; your calendar server tells the attendees",
+                        Some(false) => "Event saved; the mail goes out once the server has it",
+                        None => "Event saved",
                     };
                     ui.notify(NoticeKind::Success, saved);
                     editor.close();
@@ -209,7 +210,7 @@ fn EventForm(
                     saving.set(false);
                     confirm.set(Some((plan, draft)));
                 }
-                Ok(_) => store.run((draft, false)),
+                Ok(_) => store.run((draft, None)),
                 Err(message) => {
                     saving.set(false);
                     error.set(Some(crate::errors::readable(&message).text));
@@ -253,13 +254,16 @@ fn EventForm(
             {answers.map(|attendees| view! { <AttendeeList attendees /> })}
             <label>"Notes" <textarea rows="3" bind:value=form.description /></label>
             {move || error.get().map(|error| view! { <p class="form-error" role="alert"><Icon icon=icondata::LuCircleAlert />{error}</p> })}
-            {move || confirm.get().map(|(plan, draft)| view! {
-                <SendConfirm plan
-                    on_send=Callback::new(move |()| {
-                        confirm.set(None);
-                        store.run((draft.clone(), true));
-                    })
-                    on_back=Callback::new(move |()| confirm.set(None)) />
+            {move || confirm.get().map(|(plan, draft)| {
+                let (by_server, notes) = (plan.by_server, !draft.description.trim().is_empty());
+                view! {
+                    <SendConfirm plan notes
+                        on_send=Callback::new(move |()| {
+                            confirm.set(None);
+                            store.run((draft.clone(), Some(by_server)));
+                        })
+                        on_back=Callback::new(move |()| confirm.set(None)) />
+                }
             })}
             <div class="dialog-actions event-actions">
                 {event.map(|event| view! {
@@ -284,24 +288,29 @@ fn people_count(count: usize) -> String {
     }
 }
 
-/// The question before mail goes to attendees: how many get invitations (new or changed) and
-/// how many cancellations.
+/// What saving tells the attendees and who does: how many get invitations (new or changed)
+/// and how many cancellations, from Hermod's mail or the calendar server.
 fn send_question(plan: &InvitationPlan) -> String {
     let invited = plan.invited.len() + plan.updated.len();
     let cancelled = plan.cancelled.len();
-    match (invited, cancelled) {
-        (0, cancelled) => format!("Send cancellations to {}?", people_count(cancelled)),
-        (invited, 0) => format!("Send invitations to {}?", people_count(invited)),
+    let what = match (invited, cancelled) {
+        (0, cancelled) => format!("cancellations to {}", people_count(cancelled)),
+        (invited, 0) => format!("invitations to {}", people_count(invited)),
         (invited, cancelled) => format!(
-            "Send invitations to {} and cancellations to {}?",
+            "invitations to {} and cancellations to {}",
             people_count(invited),
             people_count(cancelled)
         ),
+    };
+    if plan.by_server {
+        format!("Your calendar server will send {what}.")
+    } else {
+        format!("Hermod will email {what}.")
     }
 }
 
 /// Who gets which mail, and from whom.
-fn send_details(plan: &InvitationPlan) -> String {
+fn send_details(plan: &InvitationPlan, notes: bool) -> String {
     let name = |person: &hermod_protocol::Person| {
         person.name.clone().unwrap_or_else(|| person.email.clone())
     };
@@ -322,21 +331,26 @@ fn send_details(plan: &InvitationPlan) -> String {
         .from
         .as_ref()
         .map_or_else(String::new, |from| format!(" From {}.", from.email));
-    format!(
-        "{}.{from} The mail goes out once the server has the change.",
-        parts.join(". ")
-    )
+    let notes = if notes { " Notes are included." } else { "" };
+    let when = if plan.by_server {
+        "It sends them once it has the change."
+    } else {
+        "The mail goes out once the server has the change."
+    };
+    format!("{}.{from}{notes} {when}", parts.join(". "))
 }
 
 /// Asks before the invitations or cancellations of a change go out.
 #[component]
 fn SendConfirm(
     plan: InvitationPlan,
+    /// The event has notes, which go along.
+    notes: bool,
     on_send: Callback<()>,
     on_back: Callback<()>,
 ) -> impl IntoView {
     let question = send_question(&plan);
-    let details = send_details(&plan);
+    let details = send_details(&plan, notes);
     let send = NodeRef::<leptos::html::Button>::new();
     Effect::new(move || {
         if let Some(button) = send.get() {
@@ -429,54 +443,78 @@ fn DeleteButton(event: i64, occurrence: Option<OccurrenceRef>) -> impl IntoView 
     let ui = expect_context::<Ui>();
     let editor = expect_context::<EventEditor>();
     let armed = RwSignal::new(false);
-    // The attendees told by the deletion (asked for once the button is armed).
-    let told = RwSignal::new(None::<InvitationPlan>);
+    // Who the deletion tells (asked for once the button is armed): None while asking; the
+    // second click deletes only once it is known, so the label said what happens.
+    let told = RwSignal::new(None::<Result<InvitationPlan, String>>);
     let label = move || match (armed.get(), occurrence.is_some()) {
         (false, true) => "Delete this event".to_owned(),
         (false, false) => "Delete".to_owned(),
-        (true, _) => match told.get() {
-            Some(plan) if !plan.cancelled.is_empty() => format!(
-                "Click again to delete and send cancellations to {}",
-                people_count(plan.cancelled.len())
-            ),
-            Some(plan) if plan.sends() => format!(
-                "Click again to delete and update {}",
-                people_count(plan.invited.len() + plan.updated.len())
-            ),
-            _ => "Click again to delete".to_owned(),
-        },
+        (true, _) => told.with(|told| match told {
+            None => "Checking who would be told…".to_owned(),
+            Some(Err(_)) => "Could not check who would be told; click to try again".to_owned(),
+            Some(Ok(plan)) => delete_label(plan),
+        }),
+    };
+    let ask = move || {
+        told.set(None);
+        leptos::task::spawn_local(async move {
+            let plan = dav_api::invitation_plan(Some(event), occurrence, None).await;
+            told.set(Some(plan));
+        });
     };
     let delete = move |_| {
         if !armed.get_untracked() {
             armed.set(true);
-            leptos::task::spawn_local(async move {
-                if let Ok(plan) = dav_api::invitation_plan(Some(event), occurrence, None).await {
-                    told.set(Some(plan));
-                }
-            });
-            return;
+            return ask();
         }
-        let mailed = told.with_untracked(|plan| plan.as_ref().is_some_and(InvitationPlan::sends));
+        let plan = match told.get_untracked() {
+            None => return,
+            Some(Err(_)) => return ask(),
+            Some(Ok(plan)) => plan,
+        };
+        let deleted = match (plan.sends(), plan.by_server) {
+            (true, true) => "Event deleted; your calendar server tells the attendees",
+            (true, false) => "Event deleted; the attendees are told once the server has it",
+            (false, _) => "Event deleted",
+        };
         leptos::task::spawn_local(async move {
             if ui
                 .report(dav_api::delete_event(event, occurrence).await)
                 .is_some()
             {
-                let deleted = if mailed {
-                    "Event deleted; the attendees are told once the server has it"
-                } else {
-                    "Event deleted"
-                };
                 ui.notify(NoticeKind::Success, deleted);
                 editor.close();
                 ui.load_calendars().await;
             }
         });
     };
+    let checking = move || armed.get() && told.with(Option::is_none);
     view! {
-        <button type="button" class="ghost danger-text" class:armed=move || armed.get() on:click=delete>
+        <button type="button" class="ghost danger-text" class:armed=move || armed.get()
+            aria-busy=move || checking().then_some("true") on:click=delete>
             <Icon icon=icondata::LuTrash2 />{label}
         </button>
+    }
+}
+
+/// The armed delete button: what a second click does, and whom it tells.
+fn delete_label(plan: &InvitationPlan) -> String {
+    let count = if plan.cancelled.is_empty() {
+        plan.invited.len() + plan.updated.len()
+    } else {
+        plan.cancelled.len()
+    };
+    match (plan.sends(), plan.cancelled.is_empty(), plan.by_server) {
+        (false, _, _) => "Click again to delete".to_owned(),
+        (true, false, false) => format!(
+            "Click again to delete and send cancellations to {}",
+            people_count(count)
+        ),
+        (true, true, false) => format!("Click again to delete and update {}", people_count(count)),
+        (true, _, true) => format!(
+            "Click again to delete; your calendar server tells {}",
+            people_count(count)
+        ),
     }
 }
 

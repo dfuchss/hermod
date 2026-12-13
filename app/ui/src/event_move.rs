@@ -78,6 +78,15 @@ pub(crate) fn MoveButton(
         if pristine.as_ref() == Some(&draft) {
             return run(ui, editor, busy, (event, calendar), Plan::Move);
         }
+        // Saving the changes would tell the attendees of them unasked, and an event with
+        // attendees does not move anyway: refused before anything is saved.
+        let invites = !draft.attendees.is_empty()
+            || pristine
+                .as_ref()
+                .is_some_and(|pristine| !pristine.attendees.is_empty());
+        if invites {
+            return ui.notify(NoticeKind::Error, WITH_ATTENDEES);
+        }
         match scoped_occurrence(scope) {
             None => run(ui, editor, busy, (event, calendar), Plan::Series(draft)),
             Some(occurrence) => asked.set(Some(Asked {
@@ -97,6 +106,10 @@ pub(crate) fn MoveButton(
         <SaveFirst asked event busy />
     }
 }
+
+/// Why changes to an event with attendees do not go along with a move.
+const WITH_ATTENDEES: &str = "This event has attendees. Moving it could tell them it was \
+     cancelled, so move it in another calendar app. Nothing was saved.";
 
 fn heading(title: &str) -> String {
     if title.trim().is_empty() {
