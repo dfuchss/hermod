@@ -29,7 +29,7 @@ mod fired;
 
 use crate::connector::Connector;
 use crate::engine::Engine;
-use alarms::{Moment, Planned};
+use alarms::{Moment, Planned, Window};
 use chrono::{DateTime, LocalResult, Offset, TimeDelta, TimeZone};
 use fired::{Fired, FiredKey};
 use hermod_core::calendar::EventId;
@@ -297,7 +297,11 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         {
             self.find_far(now).await;
         }
-        let window = (now - LOOKBACK, now + AHEAD);
+        let window = Window {
+            from: now - LOOKBACK,
+            now,
+            to: now + AHEAD,
+        };
         let Some(events) = self.events(window).await else {
             return false;
         };
@@ -306,7 +310,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         for event in events {
             let hash = hash_of(&event.ical);
             match self.plans.remove(&event.id) {
-                Some(plan) if plan.hash == hash && now - plan.made < DAY => {
+                Some(plan) if plan.hash == hash && !self.outdated(&plan, now) => {
                     kept.insert(event.id, plan);
                 }
                 _ => stale.push((event, hash)),
@@ -342,9 +346,22 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         true
     }
 
+    /// Whether a plan must be made anew: after a day, and when it holds the most due times
+    /// an object plans ([`alarms::MAX_PLANNED`]) and all have passed, as there may be more.
+    fn outdated(&self, plan: &Plan, now: i64) -> bool {
+        let capped = plan.planned.len() >= alarms::MAX_PLANNED;
+        now - plan.made >= DAY
+            || now < plan.made
+            || capped
+                && plan
+                    .planned
+                    .iter()
+                    .all(|planned| self.instant(planned.due) <= now)
+    }
+
     /// The events with alarms near `window` and the [`Self::far`] ones, by id; None if the
     /// store could not be read.
-    async fn events(&self, window: (i64, i64)) -> Option<Vec<StoredEvent>> {
+    async fn events(&self, window: Window) -> Option<Vec<StoredEvent>> {
         let range = range_around(window, alarms::MAX_LEAD);
         let far: Vec<EventId> = self.far.iter().copied().collect();
         let mut events = self
@@ -367,7 +384,11 @@ impl<C: Connector> ReminderScheduler<'_, C> {
     /// reach that is further than [`alarms::MAX_LEAD`] from its occurrence; once a day and
     /// after a change, as it reads the events of a year.
     async fn find_far(&mut self, now: i64) {
-        let window = (now - LOOKBACK, now + DAY + AHEAD);
+        let window = Window {
+            from: now - LOOKBACK,
+            now,
+            to: now + DAY + AHEAD,
+        };
         let range = range_around(window, alarms::FAR_LEAD);
         let Ok(events) = self
             .engine
@@ -564,8 +585,8 @@ fn changes_calendars(event: &EngineEvent) -> bool {
 
 /// The stored occurrences `lead` around `window` (floating ones by their wall-clock times,
 /// whatever the zone).
-fn range_around(window: (i64, i64), lead: i64) -> AgendaRange {
-    let reach = (window.0 - lead, window.1 + lead);
+fn range_around(window: Window, lead: i64) -> AgendaRange {
+    let reach = (window.from - lead, window.to + lead);
     AgendaRange {
         utc: reach,
         local: (reach.0 - DAY, reach.1 + DAY),

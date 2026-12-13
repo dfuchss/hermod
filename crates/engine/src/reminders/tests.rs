@@ -3,7 +3,7 @@
 //! time zones, repetitions, whose alarms count, and the scheduler's memory across restarts
 //! and its grace window. Nothing is shown: the reminders are engine events the tests read.
 
-use super::alarms::{MAX_PLANNED, Moment, planned};
+use super::alarms::{MAX_PLANNED, Moment, Window, planned};
 use super::*;
 use crate::EngineSettings;
 use crate::fake::{FakeConnector, FakeServer, PLAIN};
@@ -39,8 +39,12 @@ fn utc(text: &str) -> i64 {
 }
 
 /// A plan's window around `now`, as the scheduler makes it.
-fn window(now: &str) -> (i64, i64) {
-    (utc(now) - LOOKBACK, utc(now) + AHEAD)
+fn window(now: &str) -> Window {
+    Window {
+        from: utc(now) - LOOKBACK,
+        now: utc(now),
+        to: utc(now) + AHEAD,
+    }
 }
 
 fn dues(planned: &[Planned]) -> Vec<i64> {
@@ -149,7 +153,11 @@ fn series() -> String {
 fn each_occurrence_of_a_series_has_the_alarms_of_its_component() {
     let planned = planned(
         &series(),
-        (utc("2026-03-01 00:00"), utc("2026-04-30 00:00")),
+        Window {
+            from: utc("2026-03-01 00:00"),
+            now: utc("2026-03-01 00:00"),
+            to: utc("2026-04-30 00:00"),
+        },
         &[],
     );
     // 09:00 CET is 08:00 UTC; the override at 14:00 CET is 13:00 UTC. From 29 March on it
@@ -775,4 +783,49 @@ fn objects_with_far_alarms_are_told_by_their_triggers() {
     assert!(far("TRIGGER;RELATED=END:P45DT1H"));
     assert!(!far("TRIGGER:-P1DT2H"));
     assert!(!far("TRIGGER:-PT15M"));
+}
+
+/// Eight alarms of the meeting (08:00 UTC), an hour apart from 00:00, each with twelve
+/// repetitions `minutes` apart.
+fn crowded(minutes: u32) -> String {
+    let alarms: String = (1..=8)
+        .map(|hours| {
+            alarm(&format!(
+                "TRIGGER:-PT{hours}H\r\nREPEAT:12\r\nDURATION:PT{minutes}M"
+            ))
+        })
+        .collect();
+    meeting(&alarms)
+}
+
+#[test]
+fn an_object_with_too_many_alarms_keeps_the_times_nearest_to_now() {
+    // 104 due times from 00:00 to 08:00; at 03:30 the coming ones from 03:15 (grace) count
+    // first (62 of them), then the latest past ones: 03:10 and 03:05.
+    let planned = planned(&crowded(5), window("2026-03-10 03:30"), &[]);
+    let dues = dues(&planned);
+    assert_eq!(dues.len(), MAX_PLANNED);
+    assert_eq!(dues[0], utc("2026-03-10 03:05"));
+    assert_eq!(dues[MAX_PLANNED - 1], utc("2026-03-10 08:00"));
+}
+
+#[tokio::test]
+async fn a_plan_cut_short_is_made_anew_once_its_times_have_passed() {
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    // At midnight the plan holds the times up to 04:11, of 104 up to 08:12.
+    setup.store("meeting.ics", &crowded(1)).await;
+    let clock = TestClock::at("2026-03-10 00:00");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
+    clock.set("2026-03-10 05:00");
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
+    // The alarm of 05:00 was in the new plan, not one of 04:11 in the old.
+    assert!(scheduler.fired.contains(&FiredKey {
+        uid: "meeting".to_owned(),
+        recurrence: None,
+        due: utc("2026-03-10 05:00"),
+    }));
 }

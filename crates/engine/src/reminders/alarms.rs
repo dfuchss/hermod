@@ -16,7 +16,7 @@
 //!   [`MIN_INTERVAL`] apart).
 //! - Bounds against objects made to flood (a shared calendar is anyone's to write): at most
 //!   [`MAX_ALARMS`] alarms of a component count, and an object plans at most
-//!   [`MAX_PLANNED`] due times.
+//!   [`MAX_PLANNED`] due times: those nearest to now, the coming ones first.
 //! - An alarm acknowledged (RFC 9074 `ACKNOWLEDGED`, set by other clients when it is
 //!   dismissed there) is not due again before that time.
 //! - Each occurrence uses the alarms of the component that describes it: an override has its
@@ -54,8 +54,17 @@ const MIN_INTERVAL: i64 = 60;
 /// Alarms of one component that count; the others are ignored.
 const MAX_ALARMS: usize = 8;
 
-/// Due times one object plans at most (the earliest).
+/// Due times one object plans at most (those nearest to now, the coming ones first).
 pub(crate) const MAX_PLANNED: usize = 64;
+
+/// The times plans are made for (UTC seconds): due times from `from` to `to`, `now` in
+/// between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Window {
+    pub(crate) from: i64,
+    pub(crate) now: i64,
+    pub(crate) to: i64,
+}
 
 /// How long before its occurrence's start (or after its end) an alarm may come due and still
 /// be found: occurrences this far around a window are expanded for it.
@@ -142,12 +151,12 @@ struct Alarm {
 /// The due times of the alarms of the object `text` that fall into `window` (UTC seconds;
 /// floating ones within a day of it, whatever the zone), by due time. `me`: the user's
 /// addresses, lowercase.
-pub(crate) fn planned(text: &str, window: (i64, i64), me: &[String]) -> Vec<Planned> {
+pub(crate) fn planned(text: &str, window: Window, me: &[String]) -> Vec<Planned> {
     planned_within(text, window, me, MAX_LEAD)
 }
 
 /// [`planned`] for alarms up to [`FAR_LEAD`] from their occurrences.
-pub(crate) fn planned_far(text: &str, window: (i64, i64), me: &[String]) -> Vec<Planned> {
+pub(crate) fn planned_far(text: &str, window: Window, me: &[String]) -> Vec<Planned> {
     planned_within(text, window, me, FAR_LEAD)
 }
 
@@ -169,8 +178,8 @@ pub(crate) fn may_reach_far(text: &str) -> bool {
         })
 }
 
-fn planned_within(text: &str, window: (i64, i64), me: &[String], lead: i64) -> Vec<Planned> {
-    let reach = (window.0 - lead, window.1 + lead);
+fn planned_within(text: &str, window: Window, me: &[String], lead: i64) -> Vec<Planned> {
+    let reach = (window.from - lead, window.to + lead);
     let Some((calendar, described)) = ical::described(text, reach) else {
         return Vec::new();
     };
@@ -208,14 +217,20 @@ fn planned_within(text: &str, window: (i64, i64), me: &[String], lead: i64) -> V
             );
         }
     }
-    planned.sort_by_key(|planned| planned.due.rough());
+    // The coming times first, then the past ones from the latest.
+    let coming = window.now - super::GRACE;
+    planned.sort_by_key(|planned| {
+        let at = planned.due.rough();
+        if at >= coming { (0, at) } else { (1, -at) }
+    });
     planned.truncate(MAX_PLANNED);
+    planned.sort_by_key(|planned| planned.due.rough());
     planned
 }
 
-fn within(due: Moment, window: (i64, i64)) -> bool {
+fn within(due: Moment, window: Window) -> bool {
     let slack = if due.floating { DAY } else { 0 };
-    due.rough() >= window.0 - slack && due.rough() < window.1 + slack
+    due.rough() >= window.from - slack && due.rough() < window.to + slack
 }
 
 fn is_cancelled(occurrence: &Occurrence) -> bool {
