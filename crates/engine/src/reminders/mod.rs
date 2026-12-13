@@ -162,6 +162,8 @@ struct Plan {
     uid: String,
     /// When it was made (UTC seconds).
     made: i64,
+    /// Made for alarms far from their occurrences ([`alarms::planned_far`]).
+    far: bool,
     planned: Vec<Planned>,
 }
 
@@ -310,7 +312,11 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         for event in events {
             let hash = hash_of(&event.ical);
             match self.plans.remove(&event.id) {
-                Some(plan) if plan.hash == hash && !self.outdated(&plan, now) => {
+                Some(plan)
+                    if plan.hash == hash
+                        && plan.far == self.far.contains(&event.id)
+                        && !self.outdated(&plan, now) =>
+                {
                     kept.insert(event.id, plan);
                 }
                 _ => stale.push((event, hash)),
@@ -318,27 +324,9 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         }
         let me = self.engine.own_calendar_addresses();
         let far = self.far.clone();
-        let made = tokio::task::spawn_blocking(move || {
-            stale
-                .into_iter()
-                .map(|(event, hash)| {
-                    let planned = if far.contains(&event.id) {
-                        alarms::planned_far(&event.ical, window, &me)
-                    } else {
-                        alarms::planned(&event.ical, window, &me)
-                    };
-                    let plan = Plan {
-                        hash,
-                        uid: event.uid.unwrap_or_else(|| format!("#{}", event.id.0)),
-                        made: now,
-                        planned,
-                    };
-                    (event.id, plan)
-                })
-                .collect::<Vec<_>>()
-        })
-        .await
-        .unwrap_or_default();
+        let made = tokio::task::spawn_blocking(move || make_plans(stale, window, &me, &far))
+            .await
+            .unwrap_or_default();
         kept.extend(made);
         limit(&mut kept);
         self.plans = kept;
@@ -570,6 +558,35 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             .map_or(MAX_WAIT, |at| at - now);
         Duration::from_secs(next.clamp(1, MAX_WAIT).unsigned_abs())
     }
+}
+
+/// The plans of the events `stale` (with the hashes of their iCalendar); `far`: the events
+/// planned for alarms far from their occurrences.
+fn make_plans(
+    stale: Vec<(StoredEvent, u64)>,
+    window: Window,
+    me: &[String],
+    far: &HashSet<EventId>,
+) -> Vec<(EventId, Plan)> {
+    stale
+        .into_iter()
+        .map(|(event, hash)| {
+            let is_far = far.contains(&event.id);
+            let planned = if is_far {
+                alarms::planned_far(&event.ical, window, me)
+            } else {
+                alarms::planned(&event.ical, window, me)
+            };
+            let plan = Plan {
+                hash,
+                uid: event.uid.unwrap_or_else(|| format!("#{}", event.id.0)),
+                made: window.now,
+                far: is_far,
+                planned,
+            };
+            (event.id, plan)
+        })
+        .collect()
 }
 
 /// Whether the event may have changed stored events.

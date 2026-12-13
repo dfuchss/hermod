@@ -162,21 +162,60 @@ pub(crate) fn planned_far(text: &str, window: Window, me: &[String]) -> Vec<Plan
 }
 
 /// Whether an alarm of the object `text` may be further than [`MAX_LEAD`] from its
-/// occurrence: an absolute trigger, or one of weeks or of 30 days and more. A quick look at
-/// the text, generous rather than exact.
+/// occurrence: an absolute trigger, or a duration of a day less than that or more, or one
+/// that cannot be read. A quick look at the (unfolded) text, generous rather than exact.
 pub(crate) fn may_reach_far(text: &str) -> bool {
-    text.lines()
+    let unfolded = text
+        .replace("\r\n ", "")
+        .replace("\r\n\t", "")
+        .replace("\n ", "")
+        .replace("\n\t", "");
+    unfolded
+        .lines()
+        .map(str::to_ascii_uppercase)
         .filter(|line| line.starts_with("TRIGGER"))
         .any(|line| {
             let value = line.rsplit(':').next().unwrap_or_default();
-            let days = value.split_once('D').map_or_default(|(before, _)| {
-                before
-                    .trim_start_matches(['+', '-', 'P'])
-                    .parse::<u32>()
-                    .unwrap_or(u32::MAX)
-            });
-            line.contains("VALUE=DATE-TIME") || value.contains('W') || days >= 30
+            line.contains("VALUE=DATE-TIME")
+                || duration_seconds(value).is_none_or(|seconds| seconds >= MAX_LEAD - DAY)
         })
+}
+
+/// The length of a duration value (`-P1W`, `PT15M`, `P1DT2H`) in seconds, without its sign;
+/// None if it cannot be read.
+fn duration_seconds(value: &str) -> Option<i64> {
+    let value = value.trim();
+    let body = value
+        .strip_prefix(['+', '-'])
+        .unwrap_or(value)
+        .strip_prefix('P')?;
+    let mut total: i64 = 0;
+    let mut number = String::new();
+    let mut time = false;
+    let mut parts = 0;
+    for character in body.chars() {
+        if character.is_ascii_digit() {
+            number.push(character);
+            continue;
+        }
+        if character == 'T' && number.is_empty() && !time {
+            time = true;
+            continue;
+        }
+        let unit = match (character, time) {
+            ('W', false) => 7 * DAY,
+            ('D', false) => DAY,
+            ('H', true) => 3_600,
+            ('M', true) => 60,
+            ('S', true) => 1,
+            _ => return None,
+        };
+        let count: i64 = number.parse().ok()?;
+        number.clear();
+        total = total.checked_add(count.checked_mul(unit)?)?;
+        parts += 1;
+    }
+    (number.is_empty() && parts > 0).then_some(total)
 }
 
 fn planned_within(text: &str, window: Window, me: &[String], lead: i64) -> Vec<Planned> {

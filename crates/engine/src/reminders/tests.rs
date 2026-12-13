@@ -740,6 +740,7 @@ fn one_reading_plans_a_bounded_number_of_reminders() {
             hash: 0,
             uid: "x".to_owned(),
             made: 0,
+            far: false,
             planned: vec![entry; count],
         }
     };
@@ -779,10 +780,21 @@ async fn alarms_far_from_their_event_come_when_due() {
 fn objects_with_far_alarms_are_told_by_their_triggers() {
     let far = |trigger: &str| alarms::may_reach_far(&meeting(&alarm(trigger)));
     assert!(far("TRIGGER;VALUE=DATE-TIME:20260105T080000Z"));
+    assert!(far("trigger;value=date-time:20260105T080000Z"));
     assert!(far("TRIGGER:-P6W"));
     assert!(far("TRIGGER;RELATED=END:P45DT1H"));
+    // 720 hours are 30 days.
+    assert!(far("TRIGGER:-PT720H"));
+    assert!(far("TRIGGER:-P29DT24H"));
+    // Folded after the sign.
+    assert!(far("TRIGGER:-\r\n P40D"));
+    // Unreadable: may be anything.
+    assert!(far("TRIGGER:-P1Y"));
+    assert!(far("TRIGGER:soon"));
     assert!(!far("TRIGGER:-P1DT2H"));
     assert!(!far("TRIGGER:-PT15M"));
+    assert!(!far("trigger:-pt15m"));
+    assert!(!far("TRIGGER;RELATED=END:-P29D"));
 }
 
 /// Eight alarms of the meeting (08:00 UTC), an hour apart from 00:00, each with twelve
@@ -845,4 +857,24 @@ fn the_days_of_an_end_trigger_are_wall_clock_days_in_the_zone_of_the_end() {
         dues(&planned(&text, window("2026-03-28 06:00"), &[])),
         [utc("2026-03-28 08:00")]
     );
+}
+
+#[tokio::test]
+async fn a_plan_is_made_anew_when_the_event_turns_out_to_have_far_alarms() {
+    let setup = Setup::new();
+    // Weekly from 10 March, each reminded six weeks before: the alarms come on Tuesdays at
+    // 08:00 UTC from 27 January.
+    let weekly = meeting(&format!("RRULE:FREQ=WEEKLY\r\n{}", alarm("TRIGGER:-P6W")));
+    let event = setup.store("weekly.ics", &weekly).await;
+    // On Friday evening the next alarm (10 February) is too far off for the search of far
+    // alarms (three days); the event is found by its first occurrence nonetheless.
+    let clock = TestClock::at("2026-02-06 20:00");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    assert!(!scheduler.plans[&event].far);
+    // On Saturday it is not: after a change elsewhere the plan is made for far alarms.
+    clock.set("2026-02-07 12:00");
+    scheduler.changed();
+    scheduler.check().await;
+    assert!(scheduler.plans[&event].far);
 }
