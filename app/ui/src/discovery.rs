@@ -5,6 +5,7 @@
 
 use crate::state::Ui;
 use crate::tauri::call;
+use crate::technical_text::technical_text;
 use hermod_protocol::{
     Discovery, DiscoveryStep, FoundSettings, MailProtocol, SettingsSource, SignIn, StepOutcome,
 };
@@ -373,6 +374,7 @@ pub(crate) fn EmailStep(
             <label>
                 "Email address"
                 <input
+                    {..technical_text()}
                     type="email"
                     required
                     autofocus

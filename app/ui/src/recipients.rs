@@ -7,6 +7,7 @@
 use crate::api;
 use crate::format;
 use crate::icon::Icon;
+use crate::technical_text::technical_text;
 use hermod_protocol::{RecipientSuggestion, SuggestionSource};
 use leptos::prelude::*;
 use leptos::web_sys::KeyboardEvent;
@@ -213,11 +214,11 @@ pub(crate) fn RecipientInput(
         >
             <RecipientChips value on_change label=chips_label field input=input_ref />
             <input
+                {..technical_text()}
                 id=id
                 type="text"
                 role="combobox"
                 autocomplete="off"
-                spellcheck="false"
                 aria-autocomplete="list"
                 aria-controls=list_id.clone()
                 aria-expanded=move || suggester.is_open().to_string()

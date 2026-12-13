@@ -9,6 +9,7 @@ use crate::key_setup::{KeyBackup, KeySetupDialog, SmimeImport, key_summary};
 use crate::signatures::SignatureSelect;
 use crate::state::{NoticeKind, Ui};
 use crate::tauri::call;
+use crate::technical_text::technical_text;
 use hermod_protocol::{
     AccountSecurity, AccountSummary, AutocryptChoice, DavAccountSummary, Density, GeneralSettings,
     Identity, NewAccount, NewDavAccount, OwnKey, OwnKeys, PinnedKey, ProtectionScheme,
@@ -704,7 +705,7 @@ fn IdentityCard(
         <div class="identity-card form">
             <div class="row-fields equal">
                 <label>"Name" <input prop:value=field(|i| i.name.clone().unwrap_or_default()) on:input=edit(|i, v| i.name = Some(v)) /></label>
-                <label>"Email address" <input type="email" required prop:value=field(|i| i.email.clone()) on:input=edit(|i, v| i.email = v) /></label>
+                <label>"Email address" <input {..technical_text()} type="email" required prop:value=field(|i| i.email.clone()) on:input=edit(|i, v| i.email = v) /></label>
             </div>
             <div class="row-fields equal">
                 <SignatureSelect label="Signature for new mail" signatures
@@ -856,7 +857,7 @@ impl SecurityState {
         set: fn(&mut AccountSecurity, Option<String>),
     ) -> impl IntoView {
         view! {
-            <input class="mono setting-text-input" placeholder=placeholder spellcheck="false" autocomplete="off"
+            <input {..technical_text()} class="mono setting-text-input" placeholder=placeholder autocomplete="off"
                 prop:value=move || self.security.with(|s| s.as_ref().and_then(get).unwrap_or_default())
                 on:change=move |event| {
                     let typed = event_target_value(&event);

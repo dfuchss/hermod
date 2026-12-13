@@ -63,6 +63,7 @@ mod state;
 mod status;
 mod storage;
 mod tauri;
+mod technical_text;
 mod toasts;
 mod tooltip;
 mod transfer;

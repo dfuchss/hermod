@@ -13,6 +13,7 @@ use crate::icon::Icon;
 use crate::settings::{DialogHeading, FormFooter};
 use crate::state::{NoticeKind, Ui};
 use crate::tauri::call;
+use crate::technical_text::technical_text;
 use hermod_protocol::{NewAccount, NewDavAccount};
 use leptos::prelude::*;
 use serde::Serialize;
@@ -211,9 +212,9 @@ pub(crate) fn EditDavAccount(
             <Show when=move || !foreign.with(Vec::is_empty)>
                 <ForeignHosts hosts=Signal::from(foreign) trusted />
             </Show>
-            <label>"Server URL" <input required bind:value=url /></label>
+            <label>"Server URL" <input {..technical_text()} required inputmode="url" bind:value=url /></label>
             <div class="row-fields equal">
-                <label>"User name" <input required autocomplete="username" bind:value=username /></label>
+                <label>"User name" <input {..technical_text()} required autocomplete="username" bind:value=username /></label>
                 <PasswordField password needed=Some(needed) />
             </div>
             <PasswordAgain needed />

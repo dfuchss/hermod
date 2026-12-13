@@ -13,6 +13,7 @@ use crate::discovery::{
 };
 use crate::key_setup::KeySetup;
 use crate::state::{NoticeKind, Ui};
+use crate::technical_text::technical_text;
 use hermod_protocol::{Discovery, FoundDav, NewAccount, PopOptions};
 use leptos::prelude::*;
 use leptos_icons::Icon;
@@ -470,6 +471,7 @@ pub(crate) fn IncomingFields(
                 <label>
                     "Server"
                     <input
+                        {..technical_text()}
                         required
                         placeholder=move || if pop.pop3.get() { "pop.example.org" } else { "imap.example.org" }
                         bind:value=fields.host
@@ -482,10 +484,10 @@ pub(crate) fn IncomingFields(
                         <option value="starttls" selected=move || starttls.get()>"STARTTLS"</option>
                     </select>
                 </label>
-                <label>"Port" <input required inputmode="numeric" bind:value=fields.port /></label>
+                <label>"Port" <input {..technical_text()} required inputmode="numeric" bind:value=fields.port /></label>
             </div>
             <div class="row-fields equal">
-                <label>"User name" <input required autocomplete="username" bind:value=fields.username /></label>
+                <label>"User name" <input {..technical_text()} required autocomplete="username" bind:value=fields.username /></label>
                 <PasswordField password needed=password_needed />
             </div>
             {password_needed.map(|needed| view! { <PasswordAgain needed /> })}
@@ -543,10 +545,10 @@ pub(crate) fn SendingFields(fields: Fields) -> impl IntoView {
             <legend>"Sending (optional)"</legend>
             <div class="row-fields equal">
                 <label>"Your name" <input placeholder="Ada Lovelace" bind:value=fields.display_name /></label>
-                <label>"Email address" <input type="email" placeholder="me@example.org" bind:value=fields.email /></label>
+                <label>"Email address" <input {..technical_text()} type="email" placeholder="me@example.org" bind:value=fields.email /></label>
             </div>
             <div class="row-fields server">
-                <label>"SMTP server" <input placeholder="smtp.example.org" bind:value=fields.smtp_host /></label>
+                <label>"SMTP server" <input {..technical_text()} placeholder="smtp.example.org" bind:value=fields.smtp_host /></label>
                 <label>
                     "Security"
                     <select on:change=on_smtp_security>
@@ -554,11 +556,11 @@ pub(crate) fn SendingFields(fields: Fields) -> impl IntoView {
                         <option value="tls" selected=move || !starttls.get()>"TLS"</option>
                     </select>
                 </label>
-                <label>"Port" <input inputmode="numeric" bind:value=fields.smtp_port /></label>
+                <label>"Port" <input {..technical_text()} inputmode="numeric" bind:value=fields.smtp_port /></label>
             </div>
             <label>
                 "SMTP user name"
-                <input autocomplete="off" placeholder="The same as for incoming mail" bind:value=fields.smtp_username />
+                <input {..technical_text()} autocomplete="off" placeholder="The same as for incoming mail" bind:value=fields.smtp_username />
             </label>
             <p class="hint">"SMTP logs in with the password above."</p>
         </fieldset>

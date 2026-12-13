@@ -3,6 +3,7 @@
 
 use crate::icon::Icon;
 use crate::state::{ScopeChoice, SearchOptions, Ui};
+use crate::technical_text::technical_text;
 use hermod_protocol::{ParsedQuery, SearchSort};
 use leptos::prelude::*;
 
@@ -39,6 +40,7 @@ pub(crate) fn SearchBox() -> impl IntoView {
         <form class="search" role="search" on:submit=submit>
             <Icon icon=icondata::LuSearch />
             <input
+                {..technical_text()}
                 id="search"
                 type="search"
                 placeholder="Search mail"

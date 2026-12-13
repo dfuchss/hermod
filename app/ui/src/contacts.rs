@@ -11,6 +11,7 @@ use crate::format;
 use crate::icon::Icon;
 use crate::keys;
 use crate::state::{NoticeKind, Screen, Ui};
+use crate::technical_text::technical_text;
 use hermod_protocol::{ContactCard, ContactDetails, ContactListEntry, LabeledValue};
 use leptos::prelude::*;
 
@@ -183,6 +184,7 @@ fn ContactsToolbar() -> impl IntoView {
             <label class="contacts-search">
                 <Icon icon=icondata::LuSearch />
                 <input
+                    {..technical_text()}
                     id="search"
                     type="search"
                     placeholder="Search names and addresses"

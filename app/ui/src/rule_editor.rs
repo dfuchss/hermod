@@ -7,6 +7,7 @@ use crate::rule_form::{ActionForm, ActionKind, ConditionForm, Field, RuleForm};
 use crate::rules::{Editing, Rules};
 use crate::settings::{DialogHeading, FormFooter};
 use crate::state::{NoticeKind, Ui};
+use crate::technical_text::technical_text;
 use hermod_protocol::{RuleMatch, TextTest};
 use leptos::prelude::*;
 
@@ -196,7 +197,7 @@ fn ConditionRow(form: RwSignal<RuleForm>, index: usize) -> impl IntoView {
     let details = move || {
         match field.get() {
         Some(Field::Header) => view! {
-            <input class="header-name" aria-label="Header field name" placeholder="List-Id" prop:value=read(|c| c.header.clone()) on:input=write(|c, v| c.header = v) />
+            <input {..technical_text()} class="header-name" aria-label="Header field name" placeholder="List-Id" prop:value=read(|c| c.header.clone()) on:input=write(|c, v| c.header = v) />
             <TextTestFields form index />
         }.into_any(),
         Some(field) if field.is_text() => view! { <TextTestFields form index /> }.into_any(),

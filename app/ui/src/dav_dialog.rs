@@ -6,6 +6,7 @@ use crate::account_dialog::AccountKindPicker;
 use crate::api;
 use crate::icon::Icon;
 use crate::state::{NoticeKind, Ui};
+use crate::technical_text::technical_text;
 use hermod_protocol::{AddedDavAccount, FoundDav, NewDavAccount};
 use leptos::prelude::*;
 
@@ -125,6 +126,7 @@ fn ServerFields(
                 <label>
                     "Server address"
                     <input
+                        {..technical_text()}
                         required
                         autofocus
                         inputmode="url"
@@ -133,7 +135,7 @@ fn ServerFields(
                     />
                 </label>
                 <div class="row-fields equal">
-                    <label>"User name" <input required autocomplete="username" bind:value=username /></label>
+                    <label>"User name" <input {..technical_text()} required autocomplete="username" bind:value=username /></label>
                     <label>
                         "App password"
                         <input required type="password" autocomplete="current-password" bind:value=password />

@@ -6,6 +6,7 @@ use crate::contacts::ContactsView;
 use crate::dav_api;
 use crate::icon::Icon;
 use crate::state::{NoticeKind, Ui};
+use crate::technical_text::technical_text;
 use hermod_protocol::{ContactCard, LabeledValue, PostalAddress};
 use leptos::prelude::*;
 
@@ -339,7 +340,7 @@ fn LabeledRows(
                         <select aria-label="Label" on:change=move |event| row.label.set(event_target_value(&event))>
                             {label_options(labels, &row.label.get_untracked())}
                         </select>
-                        <input type=kind bind:value=row.value placeholder=placeholder aria-label=legend />
+                        <input {..technical_text()} type=kind bind:value=row.value placeholder=placeholder aria-label=legend />
                         <button type="button" class="icon-button" aria-label=format!("Remove {}", legend.to_lowercase()) on:click=remove>
                             <Icon icon=icondata::LuX />
                         </button>
