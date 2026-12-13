@@ -147,6 +147,12 @@ impl Placed {
             && (self.end > day_start || (self.end == self.start && self.start >= day_start))
     }
 
+    /// Whether it covers the whole local `day`: it starts at or before the day's midnight and
+    /// ends at or after the next one.
+    pub(crate) fn covers(&self, day: i64) -> bool {
+        self.start <= day * DAY && self.end >= (day + 1) * DAY
+    }
+
     /// Minutes since the day's midnight where it starts and ends on `day` (clipped to it).
     pub(crate) fn minutes_on(&self, day: i64) -> (i64, i64) {
         let day_start = day * DAY;
@@ -221,7 +227,7 @@ pub(crate) fn day_label(day: i64, today: i64) -> (String, String) {
 /// The time of an item on `day`: `All day`, `09:00 – 10:00`, or for one continuing from or into
 /// another day `until 10:00`, `from 22:00`, `all day` (in between).
 pub(crate) fn time_label(placed: &Placed, day: i64) -> String {
-    if placed.item.all_day {
+    if placed.item.all_day || placed.covers(day) {
         return "All day".to_owned();
     }
     let (day_start, day_end) = (day * DAY, (day + 1) * DAY);
@@ -259,7 +265,7 @@ pub(crate) fn month_label(anchor: i64) -> String {
 
 /// The time of an item as a month chip shows it: nothing for all-day events, else the start.
 pub(crate) fn chip_time(placed: &Placed, day: i64) -> Option<String> {
-    let all_day = placed.item.all_day || (placed.start < day * DAY && placed.end > (day + 1) * DAY);
+    let all_day = placed.item.all_day || placed.covers(day);
     (!all_day).then(|| format_local(placed.start.max(day * DAY), "%H:%M"))
 }
 
@@ -467,6 +473,25 @@ mod tests {
             .map(|(day, _)| day)
             .collect();
         assert_eq!(days, vec![day(2027, 3, 28)]);
+    }
+
+    #[test]
+    fn an_event_ending_at_midnight_covers_the_days_in_between() {
+        // Wednesday 20:00 to Friday 00:00: Thursday is all of it, Friday none.
+        let trip = Placed::new(
+            item(
+                WEDNESDAY * DAY + 20 * 3_600,
+                (WEDNESDAY + 2) * DAY,
+                true,
+                false,
+            ),
+            east,
+        );
+        assert!(trip.covers(WEDNESDAY + 1) && !trip.covers(WEDNESDAY));
+        assert_eq!(chip_time(&trip, WEDNESDAY + 1), None);
+        assert_eq!(time_label(&trip, WEDNESDAY + 1), "All day");
+        assert_eq!(time_label(&trip, WEDNESDAY), "from 20:00");
+        assert!(!trip.on(WEDNESDAY + 2));
     }
 
     #[test]
