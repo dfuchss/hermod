@@ -79,12 +79,9 @@ const ANNOUNCE_EVERY: i64 = 60;
 /// Reminders of one announcement at most; the others wait for the next.
 const MAX_SHOWN: usize = 64;
 
-/// Events whose alarms may come due far from their occurrences that are followed at most.
-const MAX_FAR: usize = 256;
-
-/// Events the search for far alarms plans at most (of those whose text names such an
-/// alarm), the user's own calendars first, then a calendar at a time in turn.
-const MAX_FAR_EXAMINED: usize = 1_024;
+/// Events of one calendar the search for far alarms plans at most: of those whose text names
+/// such an alarm, the nearest to now ([`alarms::far_alarm_nearness`]).
+const MAX_FAR_PER_CALENDAR: usize = 64;
 
 /// After a change the search for far alarms runs again this long after the last at the
 /// earliest (seconds); it runs at least once a day.
@@ -418,10 +415,10 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         Some(events)
     }
 
-    /// Finds the events (at most [`MAX_FAR`]) with an alarm due within a day and the plans'
-    /// reach that is further than [`alarms::MAX_LEAD`] from its occurrence. It reads the
-    /// events of a year: once a day, and after a change at most every [`FAR_AFTER_CHANGE`];
-    /// of those whose text names a far alarm it plans [`MAX_FAR_EXAMINED`] at most.
+    /// Finds the events with an alarm due within a day and the plans' reach that is further
+    /// than [`alarms::MAX_LEAD`] from its occurrence. It reads the events of a year: once a
+    /// day, and after a change at most every [`FAR_AFTER_CHANGE`]; of each calendar it plans
+    /// [`MAX_FAR_PER_CALENDAR`] at most.
     async fn find_far(&mut self, now: i64) {
         let window = Window {
             from: now - LOOKBACK,
@@ -433,10 +430,8 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             .engine
             .store
             .read(move |store| {
-                let mut events = store.events_with_alarms(range)?;
-                events.retain(|event| alarms::may_reach_far(&event.ical));
-                let read_only = read_only_calendars(store, &events);
-                Ok(in_turn(events, &read_only))
+                let events = store.events_with_alarms(range)?;
+                Ok(nearest_per_calendar(events, window))
             })
             .await
         else {
@@ -446,10 +441,8 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         let found = tokio::task::spawn_blocking(move || {
             candidates
                 .into_iter()
-                .take(MAX_FAR_EXAMINED)
                 .filter(|event| !alarms::planned_far(&event.ical, window, &me).is_empty())
                 .map(|event| event.id)
-                .take(MAX_FAR)
                 .collect::<HashSet<_>>()
         })
         .await;
@@ -675,26 +668,24 @@ fn read_only_calendars(store: &hermod_store::Store, events: &[StoredEvent]) -> H
         .collect()
 }
 
-/// `events` in turn: those of the user's own calendars first, then those of the `read_only`
-/// ones; within each, one event of each calendar after the other.
-fn in_turn(events: Vec<StoredEvent>, read_only: &HashSet<CalendarId>) -> Vec<StoredEvent> {
-    let mut seen: HashMap<CalendarId, usize> = HashMap::new();
-    let mut ranked: Vec<((bool, usize, i64, i64), StoredEvent)> = events
+/// Of `events`, those with a far alarm ([`alarms::far_alarm_nearness`]), at most
+/// [`MAX_FAR_PER_CALENDAR`] of each calendar: the nearest.
+fn nearest_per_calendar(events: Vec<StoredEvent>, window: Window) -> Vec<StoredEvent> {
+    let mut ranked: Vec<(i64, StoredEvent)> = events
         .into_iter()
-        .map(|event| {
-            let index = seen.entry(event.calendar).or_default();
-            let rank = (
-                read_only.contains(&event.calendar),
-                *index,
-                event.calendar.0,
-                event.id.0,
-            );
-            *index += 1;
-            (rank, event)
-        })
+        .filter_map(|event| Some((alarms::far_alarm_nearness(&event.ical, window)?, event)))
         .collect();
-    ranked.sort_by_key(|(rank, _)| *rank);
-    ranked.into_iter().map(|(_, event)| event).collect()
+    ranked.sort_by_key(|(nearness, event)| (event.calendar.0, *nearness, event.id.0));
+    let mut taken: HashMap<CalendarId, usize> = HashMap::new();
+    ranked
+        .into_iter()
+        .filter(|(_, event)| {
+            let count = taken.entry(event.calendar).or_default();
+            *count += 1;
+            *count <= MAX_FAR_PER_CALENDAR
+        })
+        .map(|(_, event)| event)
+        .collect()
 }
 
 /// The stored occurrences `lead` around `window` (floating ones by their wall-clock times,

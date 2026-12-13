@@ -811,11 +811,30 @@ async fn alarms_far_from_their_event_come_when_due() {
     assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
 }
 
+/// [`alarms::far_alarm_nearness`] of the meeting with one alarm, at 06:00 on 5 January.
+fn far_at(trigger: &str, action: &str) -> Option<i64> {
+    let alarm = alarm(trigger).replace("ACTION:DISPLAY", action);
+    alarms::far_alarm_nearness(&meeting(&alarm), window("2026-01-05 06:00"))
+}
+
+fn far(trigger: &str) -> bool {
+    far_at(trigger, "ACTION:DISPLAY").is_some()
+}
+
 #[test]
-fn objects_with_far_alarms_are_told_by_their_triggers() {
-    let far = |trigger: &str| alarms::may_reach_far(&meeting(&alarm(trigger)));
-    assert!(far("TRIGGER;VALUE=DATE-TIME:20260105T080000Z"));
+fn absolute_alarms_are_far_when_shown_and_near_now() {
+    let at = "TRIGGER;VALUE=DATE-TIME:20260105T080000Z";
+    assert_eq!(far_at(at, "ACTION:DISPLAY"), Some(2 * 3_600));
     assert!(far("trigger;value=date-time:20260105T080000Z"));
+    assert!(far_at(at, "ACTION:AUDIO").is_some());
+    // Not shown, or long past (Apple's "no alert").
+    assert_eq!(far_at(at, "ACTION:NONE"), None);
+    assert_eq!(far_at(at, "ACTION:EMAIL"), None);
+    assert!(!far("TRIGGER;VALUE=DATE-TIME:19760401T005545Z"));
+}
+
+#[test]
+fn relative_alarms_are_far_by_their_whole_duration() {
     assert!(far("TRIGGER:-P6W"));
     assert!(far("TRIGGER;RELATED=END:P45DT1H"));
     // 720 hours are 30 days.
@@ -1042,29 +1061,29 @@ async fn a_flood_in_a_read_only_calendar_does_not_hold_the_time_of_the_last_chec
     assert!(!summaries(&announced(&mut events)).contains(&"Synced"));
 }
 
-#[test]
-fn far_alarms_are_looked_for_in_the_users_calendars_first_then_in_turn() {
-    let event = |id: i64, calendar: i64| StoredEvent {
-        id: EventId(id),
-        calendar: CalendarId(calendar),
-        remote_id: String::new(),
-        version: String::new(),
-        ical: String::new(),
-        uid: None,
-    };
-    let events = vec![
-        event(1, 1),
-        event(2, 1),
-        event(3, 1),
-        event(4, 2),
-        event(5, 3),
-        event(6, 3),
-    ];
-    let ids: Vec<i64> = in_turn(events, &HashSet::from([CalendarId(1)]))
-        .iter()
-        .map(|event| event.id.0)
-        .collect();
-    assert_eq!(ids, [4, 5, 6, 1, 2, 3]);
+#[tokio::test]
+async fn alarms_that_show_nothing_do_not_crowd_out_a_far_one() {
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    // Many events with Apple's "no alert", and with alarms that show nothing at the time.
+    for index in 0..70 {
+        let none = meeting(&alarm("TRIGGER;VALUE=DATE-TIME:19760401T005545Z"))
+            .replace("ACTION:DISPLAY", "ACTION:NONE")
+            .replace("UID:meeting", &format!("UID:none{index}"));
+        setup.store(&format!("none{index}.ics"), &none).await;
+        let silent = meeting(&alarm("TRIGGER;VALUE=DATE-TIME:20260105T080000Z"))
+            .replace("ACTION:DISPLAY", "ACTION:NONE")
+            .replace("UID:meeting", &format!("UID:silent{index}"));
+        setup.store(&format!("silent{index}.ics"), &silent).await;
+    }
+    let real = meeting(&alarm("TRIGGER;VALUE=DATE-TIME:20260105T080000Z"));
+    setup.store("real.ics", &real).await;
+    let clock = TestClock::at("2026-01-05 07:59");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    clock.set("2026-01-05 08:00");
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
 }
 
 #[tokio::test]

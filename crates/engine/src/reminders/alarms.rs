@@ -72,7 +72,7 @@ pub(crate) struct Window {
 /// be found: occurrences this far around a window are expanded for it.
 pub(crate) const MAX_LEAD: i64 = 31 * DAY;
 
-/// The same for the objects [`may_reach_far`] picks: an absolute alarm up to a year before
+/// The same for the objects [`far_alarm_nearness`] picks: an absolute alarm up to a year before
 /// its event, or a trigger of more than [`MAX_LEAD`].
 pub(crate) const FAR_LEAD: i64 = 366 * DAY;
 
@@ -162,24 +162,58 @@ pub(crate) fn planned_far(text: &str, window: Window, me: &[String]) -> Vec<Plan
     planned_within(text, window, me, FAR_LEAD)
 }
 
-/// Whether an alarm of the object `text` may be further than [`MAX_LEAD`] from its
-/// occurrence: an absolute trigger, or a duration of a day less than that or more, or one
-/// that cannot be read. A quick look at the (unfolded) text, generous rather than exact.
-pub(crate) fn may_reach_far(text: &str) -> bool {
+/// How near to `window.now` (seconds; less is nearer) a shown (DISPLAY or AUDIO) alarm of the
+/// object `text` may come due that is further than [`MAX_LEAD`] from its occurrence; None if
+/// it has none. Such an alarm has an absolute trigger within `window` (a day around it for a
+/// time without a zone), or a duration a day less than [`MAX_LEAD`] or longer, or one that
+/// cannot be read (those count as a day off). A quick look at the (unfolded) text, generous
+/// rather than exact.
+pub(crate) fn far_alarm_nearness(text: &str, window: Window) -> Option<i64> {
     let unfolded = text
         .replace("\r\n ", "")
         .replace("\r\n\t", "")
         .replace("\n ", "")
         .replace("\n\t", "");
-    unfolded
+    let mut nearest: Option<i64> = None;
+    let mut shown = false;
+    let mut triggers: Vec<String> = Vec::new();
+    for line in unfolded
         .lines()
-        .map(str::to_ascii_uppercase)
-        .filter(|line| line.starts_with("TRIGGER"))
-        .any(|line| {
-            let value = line.rsplit(':').next().unwrap_or_default();
-            line.contains("VALUE=DATE-TIME")
-                || duration_seconds(value).is_none_or(|seconds| seconds >= MAX_LEAD - DAY)
-        })
+        .map(|line| line.trim_end().to_ascii_uppercase())
+    {
+        if line == "BEGIN:VALARM" {
+            shown = false;
+            triggers.clear();
+        } else if line == "END:VALARM" {
+            let found = triggers.iter().filter_map(|line| far_trigger(line, window));
+            if let Some(near) = found.filter(|_| shown).min() {
+                nearest = Some(nearest.map_or(near, |known| known.min(near)));
+            }
+        } else if let Some(action) = line.strip_prefix("ACTION:") {
+            shown = matches!(action, "DISPLAY" | "AUDIO");
+        } else if line.starts_with("TRIGGER") {
+            triggers.push(line);
+        }
+    }
+    nearest
+}
+
+/// [`far_alarm_nearness`] of one (upper-case) TRIGGER line.
+fn far_trigger(line: &str, window: Window) -> Option<i64> {
+    let value = line.rsplit(':').next().unwrap_or_default().trim();
+    if line.contains("VALUE=DATE-TIME") {
+        let at = chrono::NaiveDateTime::parse_from_str(value.get(..15)?, "%Y%m%dT%H%M%S")
+            .ok()?
+            .and_utc()
+            .timestamp();
+        let slack = if value.ends_with('Z') { 0 } else { DAY };
+        let inside = at >= window.from - slack && at < window.to + slack;
+        return inside.then_some((at - window.now).abs());
+    }
+    match duration_seconds(value) {
+        Some(seconds) if seconds < MAX_LEAD - DAY => None,
+        _ => Some(DAY),
+    }
 }
 
 /// The length of a duration value (`-P1W`, `PT15M`, `P1DT2H`) in seconds, without its sign;
