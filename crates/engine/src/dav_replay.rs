@@ -85,7 +85,7 @@ async fn ready<C: Connector>(
         .try_run(move |store| dav_move::gate(store, id, item))
         .await?;
     Ok(match gate {
-        Gate::Send(payload) => Some(payload),
+        Gate::Send(payload) => Some(*payload),
         Gate::Wait | Gate::Dropped => None,
     })
 }

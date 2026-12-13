@@ -79,6 +79,7 @@ impl<C: Connector> Engine<C> {
             appearance: preferences.appearance,
             compose: preferences.compose,
             discovery: preferences.discovery,
+            contacts: preferences.contacts,
             signatures: user.signatures,
             identities,
             rules: self.rules.snapshot(),
@@ -107,6 +108,18 @@ impl<C: Connector> Engine<C> {
         &self,
         change: impl FnOnce(&mut Vec<DavAccountConfig>) -> Result<(), Error>,
     ) -> Result<(), Error> {
+        self.commit_contact_defaults(None, change).await
+    }
+
+    /// [`Self::commit_dav_accounts`] that also sets whether Local is the chosen default address
+    /// book (`local`; None keeps it) in the same save. There is one default address book: one
+    /// of a DAV account that becomes the default takes it from Local. Only the choice changes in
+    /// memory, and only once the file is written.
+    pub(crate) async fn commit_contact_defaults(
+        &self,
+        local: Option<bool>,
+        change: impl FnOnce(&mut Vec<DavAccountConfig>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let _saving = match &self.config_file {
             Some(file) => Some(file.saving.lock().await),
             None => None,
@@ -116,18 +129,25 @@ impl<C: Connector> Engine<C> {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        let before = address_book_defaults(&accounts);
         change(&mut accounts)?;
         for account in &mut accounts {
             account.collections.normalise();
         }
+        let newly_chosen = address_book_defaults(&accounts)
+            .iter()
+            .any(|chosen| !before.contains(chosen));
+        let local_default = local.unwrap_or_else(|| self.local_chosen() && !newly_chosen);
         if let Some(file) = &self.config_file {
             let mut config = self.config();
             config.dav.clone_from(&accounts);
+            config.contacts.local_default = local_default;
             let path = file.path.clone();
             tokio::task::spawn_blocking(move || config.save(&path))
                 .await
                 .map_err(|error| Error::StoreTask(error.to_string()))??;
         }
+        self.user_settings().preferences.contacts.local_default = local_default;
         *self
             .dav_accounts
             .write()
@@ -511,6 +531,19 @@ pub(crate) enum DavEdit {
 /// Whose mail the account's server copy is: the server and the user.
 fn server_user(account: &AccountConfig) -> (&str, &str) {
     (account.host(), account.username())
+}
+
+/// The chosen default address books of the DAV accounts, by account.
+fn address_book_defaults(accounts: &[DavAccountConfig]) -> Vec<(AccountId, String)> {
+    accounts
+        .iter()
+        .filter_map(|account| {
+            let chosen = account
+                .collections
+                .default_of(hermod_protocol::DavCollectionKind::AddressBook)?;
+            Some((account.id.clone(), chosen.to_owned()))
+        })
+        .collect()
 }
 
 #[cfg(test)]

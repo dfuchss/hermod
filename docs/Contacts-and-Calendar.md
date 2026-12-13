@@ -1,29 +1,42 @@
 # Contacts and calendar
 
-Contacts and calendars come from a **DAV account**: one login to a CardDAV and CalDAV server such as Nextcloud or Radicale, with a switch each for contacts and calendars. Add one from Settings → Accounts, or from the prefilled form Hermod opens after a mail account whose autoconfig file names a DAV server.
+Contacts live in the **Local** address book on this computer, or come from a **DAV account**: one login to a CardDAV and CalDAV server such as Nextcloud or Radicale, with a switch each for contacts and calendars. Add one from Settings → Accounts, or from the prefilled form Hermod opens after a mail account whose autoconfig file names a DAV server.
 
 - The URL must be `https://`: the server (Hermod finds the rest through `/.well-known/carddav` and `/.well-known/caldav`), the DAV root (for Nextcloud `https://cloud.example.org/remote.php/dav`) or a home set.
 - The login is HTTP Basic; for Nextcloud use an app password. The password goes to the system keychain.
 - Address books and calendars sync incrementally (`sync-collection`, or by comparing ETags where the server has no sync tokens).
 - Settings → Accounts lists every address book and calendar of the server with a switch each; all are synced until you switch one off, also those added later. Switched off, its contacts or events are deleted from this computer (Contacts, Calendar, search and the recipient suggestions no longer have them); it stays listed, and switched on again it is synced afresh. A change you made to it that has not reached the server yet keeps it on: Hermod sends such changes first, and if it cannot (offline, or a conflict waits for your choice), it says so and changes nothing.
-- **Default** next to a synced, writable address book or calendar makes it the one new contacts (also a sender you add to contacts) and new events go to, and accepted invitations unless you pick another calendar or the mail account the invitation is in has its own ([Invitations](#invitations)). There is one of each, across all DAV accounts. If it is switched off, becomes read-only or is gone from the server, Hermod chooses as without a default: the first writable address book or calendar (for invitations too; only if every calendar is read-only, the first).
+- **Default** next to a synced, writable address book or calendar makes it the one new contacts (also an address you add to contacts from a message) and new events go to, and accepted invitations unless you pick another calendar or the mail account the invitation is in has its own ([Invitations](#invitations)). There is one of each, across all DAV accounts and Local. If it is switched off, becomes read-only or is gone from the server, Hermod chooses as without a default: the first writable address book or calendar (for invitations too; only if every calendar is read-only, the first).
+
+## The Local address book
+
+**Local** is Hermod's own address book. It is always there, also without a DAV account, and nothing syncs it: its contacts stay in Hermod's data on this computer.
+
+- It works like a synced address book: Contacts lists its people, the editor creates, changes and deletes them (at once, with no waiting changes), and the recipient suggestions in the compose window include them.
+- Without a DAV address book, the **Contacts** switch in the sidebar footer appears once Local has a contact; `⌘3` and *Add to contacts…* on an address in a message open Contacts at any time.
+- Settings → Accounts lists it under **On this device**, with **Default**. It is the default address book when you choose it there, and whenever no DAV address book can take new contacts (there is none, or all are read-only). Choosing a DAV address book as the default takes it back from Local.
+- **Move to…** moves contacts between Local and synced address books (see [Moving](#moving)).
+- Local contacts are part of Hermod's data folder: moving it in Settings → Storage takes them along. They are in no settings export, and deleting the data folder deletes them. To keep a contact on a server as well, move it to a synced address book.
 
 ## Contacts
 
-Contacts (`⌘3`, Ctrl+3) lists the people of every address book, with a prefix search. A card shows names, email addresses and phone numbers with their labels, addresses, organization, birthday, note and an inline photo (photo URLs are never fetched).
+Contacts (`⌘3`, Ctrl+3) lists the people of every address book (Local and the synced ones), with a prefix search. A card shows names, email addresses and phone numbers with their labels, addresses, organization, birthday, note and an inline photo (photo URLs are never fetched).
 
 - **New** (`N`), **Edit** and **Delete** work offline: a change is applied at once and sent to the server in order when it is reachable. Only the fields you changed are written back; everything else in the vCard, including what other apps stored there, stays as it was.
 - Read-only address books (for example a company directory) show a banner, and their cards cannot be edited.
 - In the compose window, recipients complete from the address books and from the addresses in stored mail.
+- In the reader, every address (the sender, To and Cc) opens a menu: **Add to contacts…** opens a new card with the name and the address in the default address book (the editor lets you pick Local or a synced one instead), **Edit contact** opens the card of a contact that has the address, **New message to…** writes to it and **Copy address** copies it. The menu works with the keyboard: Enter, Space or the arrows open it, the arrows, Home and End move, Escape closes it.
 
 ## Moving
 
-**Move to…** moves a contact to another address book, or an event to another calendar, also to one of another DAV account. It is next to Edit on the contact's card, and next to Delete in the event editor. It lists the synced, writable address books or calendars by account.
+**Move to…** moves a contact to another address book, or an event to another calendar, also to one of another DAV account. It is next to Edit on the contact's card, and next to Delete in the event editor. It lists the synced, writable address books or calendars by account, and Local under *On this device*.
 
 - The item shows in its new place at once. On the servers, Hermod first makes the copy in the target and deletes the original only once the target has it. Offline, or if the target is down, the original stays on its server until then. A failure in between can leave both copies, never neither.
 - The item keeps its UID, and changes waiting to be saved go along.
 - A repeating event moves as the whole series. Events with attendees (in the series or in one changed event, with or without an organizer) and invitations do not move: deleting them from one calendar could tell the others that the event was cancelled or declined.
 - Nothing moves out of a read-only address book or calendar.
+- From Local to a synced address book, the contact shows in the target at once; Local keeps it, hidden, until the server has the copy, and only then deletes it. If the server refuses the copy and you choose **Take theirs**, it shows in Local again.
+- From a synced address book to Local, the contact is in Local at once, and Hermod deletes the original on its server when it can be reached.
 - If the target refuses the copy (for example because it has an item with the same UID), a banner says so. **Take theirs** keeps the original where it was. If the original was changed on the server meanwhile, a banner asks before it is deleted.
 - In the event editor, changes not saved yet go along: for the whole series they are saved and moved in one step; for one event of a series, Hermod asks whether to save them first or to move without them.
 - Switching off **Sync address books** or **Sync calendars** for an account first sends its waiting changes. If some still wait (the server cannot be reached, or a move waits for its target), Hermod refuses and offers **Switch off and discard the waiting changes**. Discarded changes never reach the server. A contact or event moved out of the account then stays on that server too.

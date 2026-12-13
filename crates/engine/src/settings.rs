@@ -54,6 +54,23 @@ pub struct ComposeSettings {
     pub signature_position: SignaturePosition,
 }
 
+/// The `[contacts]` table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactsSettings {
+    /// New contacts go to the Local address book (Hermod's own, synced nowhere), chosen as the
+    /// default; then no DAV address book is the default (see `local_contacts.rs`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_default: bool,
+}
+
+impl ContactsSettings {
+    /// Nothing chosen (the accounts file then omits the table).
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
 /// An `[[identity]]`: a sender address of `account`. Once an account has any, they are its
 /// identities (its `sender` no longer counts as one); without, the sender is its only one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

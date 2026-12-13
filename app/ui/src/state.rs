@@ -298,6 +298,7 @@ struct Views {
     calendar_revision: RwSignal<u32>,
     address_books: RwSignal<Vec<AddressBookSummary>>,
     contact_prefill: RwSignal<Option<ContactCard>>,
+    contact_edit: RwSignal<Option<i64>>,
     dav_revision: RwSignal<u32>,
 }
 
@@ -349,14 +350,19 @@ impl Ui {
         self.dav.get_value().calendar_revision
     }
 
-    /// The synced address books of the DAV accounts.
+    /// The synced address books of the DAV accounts, then the Local one.
     pub(crate) fn address_books(self) -> RwSignal<Vec<AddressBookSummary>> {
         self.dav.get_value().address_books
     }
 
-    /// A new contact to open in the editor (e.g. "Add sender to contacts").
+    /// A new contact to open in the editor (e.g. "Add to contacts…" on an address).
     pub(crate) fn contact_prefill(self) -> RwSignal<Option<ContactCard>> {
         self.dav.get_value().contact_prefill
+    }
+
+    /// A contact to open in the editor (e.g. "Edit contact" on an address).
+    pub(crate) fn contact_edit(self) -> RwSignal<Option<i64>> {
+        self.dav.get_value().contact_edit
     }
 
     /// Bumped when contacts or events changed (a sync, saved or refused changes), so the
@@ -438,6 +444,7 @@ impl Ui {
                 calendar_revision: RwSignal::new(0),
                 address_books: RwSignal::new(Vec::new()),
                 contact_prefill: RwSignal::new(None),
+                contact_edit: RwSignal::new(None),
                 dav_revision: RwSignal::new(0),
             }),
         }
@@ -628,10 +635,13 @@ impl Ui {
             self.calendars().set(calendars);
         }
         if let Some(accounts) = self.report(crate::dav_api::list_dav_accounts().await) {
+            // The DAV accounts' address books, then Local (always there).
+            let local = self.report(crate::dav_api::local_address_book().await);
             self.address_books().set(
                 accounts
                     .into_iter()
                     .flat_map(|account| account.address_books)
+                    .chain(local)
                     .collect(),
             );
         }

@@ -7,7 +7,7 @@ use crate::dav_api;
 use crate::icon::Icon;
 use crate::state::{NoticeKind, Ui};
 use crate::technical_text::technical_text;
-use hermod_protocol::{ContactCard, LabeledValue, PostalAddress};
+use hermod_protocol::{AddressBookSummary, ContactCard, LabeledValue, PostalAddress};
 use leptos::prelude::*;
 
 /// A contact in the editor: an existing one (`id`) or a new one for the address book `book`.
@@ -222,7 +222,8 @@ pub(crate) fn ContactEditor(editing: Editing) -> impl IntoView {
                     ui.notify(NoticeKind::Success, "Contact saved");
                     view.editing.set(None);
                     view.select(saved);
-                    ui.dav_revision().update(|revision| *revision += 1);
+                    // Reloads the address books too (their counts; bumps the revision).
+                    ui.load_calendars().await;
                 }
                 Err(message) => error.set(Some(crate::errors::readable(&message).text)),
             }
@@ -257,6 +258,20 @@ pub(crate) fn ContactEditor(editing: Editing) -> impl IntoView {
     }
 }
 
+/// The writable address books by the account they are listed under (Local under "On this
+/// device"), accounts in the order they first appear.
+fn book_groups(books: &[AddressBookSummary]) -> Vec<(String, Vec<AddressBookSummary>)> {
+    let mut groups: Vec<(String, Vec<AddressBookSummary>)> = Vec::new();
+    for book in books.iter().filter(|book| !book.read_only) {
+        let group = crate::move_dialog::book_group(book);
+        match groups.iter_mut().find(|(known, _)| *known == group) {
+            Some((_, members)) => members.push(book.clone()),
+            None => groups.push((group, vec![book.clone()])),
+        }
+    }
+    groups
+}
+
 #[component]
 fn BookChoice(book: RwSignal<i64>) -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -268,9 +283,12 @@ fn BookChoice(book: RwSignal<i64>) -> impl IntoView {
                     book.set(id);
                 }
             }>
-                {move || ui.address_books().get().into_iter().filter(|candidate| !candidate.read_only).map(|candidate| {
-                    let selected = candidate.id == book.get_untracked();
-                    view! { <option value=candidate.id.to_string() selected=selected>{candidate.name}</option> }
+                {move || book_groups(&ui.address_books().get()).into_iter().map(|(group, members)| {
+                    let options = members.into_iter().map(|candidate| {
+                        let selected = candidate.id == book.get_untracked();
+                        view! { <option value=candidate.id.to_string() selected=selected>{candidate.name}</option> }
+                    }).collect_view();
+                    view! { <optgroup label=group>{options}</optgroup> }
                 }).collect_view()}
             </select>
         </label>
