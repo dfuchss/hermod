@@ -107,11 +107,7 @@ impl<C: Connector> Engine<C> {
             let change = self.dav_change(account);
             let result = match change.change {
                 SettingsChange::Create => self.add_dav_account(account.clone()).await,
-                SettingsChange::Update => {
-                    let _lifecycle = self.lifecycle.lock().await;
-                    self.update_dav_account_locked(account.clone(), DavEdit::Import)
-                        .await
-                }
+                SettingsChange::Update => self.import_dav_update(account).await,
                 SettingsChange::Unchanged => continue,
                 SettingsChange::Refused => Err(refused(&change)),
             };
@@ -173,6 +169,19 @@ impl<C: Connector> Engine<C> {
         };
         change.reason = security_note(account, &imported);
         (change, imported)
+    }
+
+    /// Updates the DAV account from the file, if it is still on the same server: `dav_change`
+    /// checked that without the lifecycle lock, and an edit may have come in between.
+    async fn import_dav_update(&self, account: &DavAccountConfig) -> Result<(), Error> {
+        let _lifecycle = self.lifecycle.lock().await;
+        if let Ok(existing) = self.dav_account(&account.id)
+            && !existing.same_server(account)
+        {
+            return Err(Error::Transfer(ELSEWHERE.to_owned()));
+        }
+        self.update_dav_account_locked(account.clone(), DavEdit::Import)
+            .await
     }
 
     fn dav_change(&self, account: &DavAccountConfig) -> AccountChange {
