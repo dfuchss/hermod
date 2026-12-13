@@ -196,7 +196,11 @@ impl<C: Connector> Engine<C> {
             if !existing.same_server(account) {
                 return refuse(change, ELSEWHERE.to_owned());
             }
-            change.change = if existing == *account {
+            // The file's choices as they would be kept: another spelling of the same hrefs
+            // changes nothing.
+            let mut imported = account.clone();
+            imported.collections.normalise();
+            change.change = if existing == imported {
                 SettingsChange::Unchanged
             } else {
                 SettingsChange::Update

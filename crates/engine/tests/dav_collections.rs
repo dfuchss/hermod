@@ -11,7 +11,7 @@ use hermod_engine::{
     AccountId, AgendaQuery, CalendarId, Config, DavAccountConfig, DavCollection, DavCollectionKind,
     DavCollections, Engine, EngineSettings, Error, PasswordSource, collection_key,
 };
-use hermod_protocol::SettingsImport;
+use hermod_protocol::{SettingsChange, SettingsImport};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -725,5 +725,30 @@ async fn an_account_added_or_imported_with_a_default_takes_it_over() {
     assert_eq!(imported.updated, ["third"]);
     assert_eq!(setup.saved(&third), book("/books/ada/friends"));
     assert_eq!(setup.saved(&fourth), DavCollections::default());
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_import_with_other_spellings_of_the_same_choices_changes_nothing() {
+    let setup = Setup::new(&[]).await;
+    let choices = |href: &str| DavCollections {
+        unsynced_calendars: vec![href.to_owned()],
+        ..DavCollections::default()
+    };
+    setup
+        .engine
+        .add_dav_account(unreachable("third", choices("/calendars/ada/%7Eteam")))
+        .await
+        .expect("add");
+    let mut file = Config::default();
+    file.dav.push(unreachable(
+        "third",
+        choices("https://127.0.0.1:9/calendars/ada/~team/"),
+    ));
+    let path = setup.directory.path().join("import.toml");
+    file.save(&path).expect("save");
+    let text = std::fs::read_to_string(&path).expect("read");
+    let (_, preview) = setup.engine.preview_settings(&text).expect("preview");
+    assert_eq!(preview.accounts[0].change, SettingsChange::Unchanged);
     setup.engine.shutdown().await;
 }
