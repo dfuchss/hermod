@@ -7,6 +7,12 @@ const views = (page) => calendar(page).getByRole('group', { name: 'View' });
 const days = (page) => calendar(page).locator('.month-day');
 const title = (page, name) => calendar(page).getByRole('heading', { level: 1, name });
 
+/** A day's accessible name; WebKit on macOS writes `Mon, 1 March 2027`, its ICU on Linux `Mon 1 March 2027`. */
+const day = (weekday, date, prefix = '') => new RegExp(`^${prefix.replace('+', '\\+')}${weekday},? ${date}$`);
+
+/** A week's title in March 2027: `8 – 14 March 2027` on macOS, `8–14 March 2027` on Linux. */
+const range = (from, to) => new RegExp(`^${from} ?– ?${to} March 2027$`);
+
 // A fixed Wednesday, 10 March 2027: March has five weeks from Monday 1 March to Sunday 4 April.
 // The demo's calendars around it: a stand-up every weekday at 09:30, four events on Thursday
 // 11 March, Hana's birthday (all day) on the 15th, the Studio offsite (two all-day days) on the
@@ -37,7 +43,7 @@ test('month: the grid, chips, today, dimmed neighbours', async ({ app }) => {
   await expect(calendar(page).locator('[role=row]')).toHaveCount(6);
   await expect(calendar(page).locator('[role=cell]')).toHaveCount(35);
   await expect(calendar(page).locator('.month-day-head')).toHaveText(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
-  await expect(days(page).first().getByRole('button', { name: 'Mon, 1 March 2027' })).toBeVisible();
+  await expect(days(page).first().getByRole('button', { name: day('Mon', '1 March 2027') })).toBeVisible();
   await expect(calendar(page).locator('.month-day.outside')).toHaveCount(4);
   await expect(days(page).first()).not.toHaveClass(/outside/);
   await expect(days(page).last()).toHaveClass(/outside/);
@@ -47,7 +53,7 @@ test('month: the grid, chips, today, dimmed neighbours', async ({ app }) => {
   await expect(today).toHaveCount(1);
   await expect(today).toHaveAttribute('aria-current', 'date');
   await expect(calendar(page).locator('.month-day[aria-current]')).toHaveCount(1);
-  await expect(today.getByRole('button', { name: 'Wed, 10 March 2027' })).toBeVisible();
+  await expect(today.getByRole('button', { name: day('Wed', '10 March 2027') })).toBeVisible();
   const standup = today.locator('.month-chip').filter({ hasText: 'Team stand-up' });
   await expect(standup.locator('.month-chip-time')).toHaveText('09:30');
   await expect(standup).toHaveAttribute('style', /--calendar-color: #e9a23b/i);
@@ -69,17 +75,17 @@ test('month: a crowded day, day numbers and events lead to the week and the edit
   // Thursday 11 March has four events: two chips, and the rest behind "+2 more".
   const thursday = days(page).nth(10);
   await expect(thursday.locator('.month-chip')).toHaveCount(2);
-  await expect(thursday.getByRole('button', { name: '+2 more, Thu, 11 March 2027' })).toBeVisible();
+  await expect(thursday.getByRole('button', { name: day('Thu', '11 March 2027', '+2 more, ') })).toBeVisible();
   await thursday.getByRole('button', { name: '+2 more' }).click();
   await expect(views(page).getByRole('button', { name: 'Week' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(title(page, '8 – 14 March 2027')).toBeVisible();
+  await expect(title(page, range(8, 14))).toBeVisible();
   await expect(calendar(page).locator('.week-column')).toHaveCount(7);
   await expect(dialog(page)).toHaveCount(0);
 
   // The day's number does the same.
   await page.keyboard.press('m');
-  await days(page).nth(14).getByRole('button', { name: 'Mon, 15 March 2027' }).click();
-  await expect(title(page, '15 – 21 March 2027')).toBeVisible();
+  await days(page).nth(14).getByRole('button', { name: day('Mon', '15 March 2027') }).click();
+  await expect(title(page, range(15, 21))).toBeVisible();
   await expect(calendar(page).locator('.week-column')).toHaveCount(7);
 
   // An event opens in the editor, by click and by Enter.
