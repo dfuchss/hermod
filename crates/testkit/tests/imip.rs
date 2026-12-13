@@ -489,6 +489,23 @@ async fn my_event_on_radicale_invites_its_attendee_by_mail() {
     setup.engine.shutdown().await;
 }
 
+/// Left to Hermod, deleting `event`, which Nextcloud scheduled: Hermod marks Nextcloud's copy
+/// SCHEDULE-AGENT=CLIENT first (Nextcloud takes it), then deletes it and mails the only
+/// cancellation.
+async fn deletes_with_a_mark(setup: &Setup<'_>, event: EventId) {
+    choose(setup, InvitationsBy::Hermod).await;
+    setup.engine.delete_event(event).await.expect("delete");
+    setup.land().await;
+    let cancel = setup.mailed_to("leo", "Cancelled: Budget review").await;
+    assert_has(&cancel, &["METHOD:CANCEL", "STATUS:CANCELLED"]);
+    let conflicts = setup.engine.dav_conflicts().await.expect("conflicts");
+    assert!(
+        conflicts.is_empty(),
+        "Nextcloud took the marked copy: {conflicts:?}"
+    );
+    assert_eq!(setup.told("leo", "Cancelled: Budget review").await, 1);
+}
+
 /// From now on the calendar account's invitations are sent `by`.
 async fn choose(setup: &Setup<'_>, by: InvitationsBy) {
     let mut account = setup.engine.config().dav[0].clone();
@@ -571,5 +588,8 @@ async fn my_event_on_nextcloud_is_left_to_its_scheduling_for_my_address() {
     assert!(scheduled(&copy), "Nextcloud scheduled it: {copy}");
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(setup.told("leo", "Budget review").await, 0);
+
+    deletes_with_a_mark(&setup, known).await;
+    choose(&setup, InvitationsBy::Automatic).await;
     setup.engine.shutdown().await;
 }
