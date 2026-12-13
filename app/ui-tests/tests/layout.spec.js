@@ -31,7 +31,7 @@ test('the list goes above the reader and back', async ({ app }) => {
   await shoot(page, 'layout-columns');
 
   await chooseLayout(page, 'List above message');
-  expect(app.bridge.callsOf('set_general_settings').at(-1).args.settings.mail_layout).toBe('stacked');
+  expect(app.bridge.callsOf('set_mail_layout').at(-1).args.layout).toBe('stacked');
   await expect(splitter(page)).toBeVisible();
   await openMessage(page, /revised floor plan/);
   list = await listPane(page).boundingBox();
@@ -43,11 +43,14 @@ test('the list goes above the reader and back', async ({ app }) => {
   const oneLine = await row(page, /revised floor plan/).boundingBox();
   expect(oneLine.height).toBeLessThan(twoLines.height);
   expect(oneLine.width).toBeGreaterThan(twoLines.width);
-  await expect(messageList(page).getByRole('columnheader')).toHaveText(['From', 'Subject', 'Date']);
+  // Every cell has its header: the marks and the quick actions have hidden ones.
+  await expect(messageList(page).getByRole('columnheader'))
+    .toHaveText(['From', 'Subject', 'Status', 'Date', 'Actions']);
+  await expect(row(page, /revised floor plan/).getByRole('gridcell')).toHaveCount(5);
   await shoot(page, 'layout-stacked');
 
   await chooseLayout(page, 'Columns');
-  expect(app.bridge.callsOf('set_general_settings').at(-1).args.settings.mail_layout).toBe('columns');
+  expect(app.bridge.callsOf('set_mail_layout').at(-1).args.layout).toBe('columns');
   await expect(splitter(page)).toHaveCount(0);
   await expect(messageList(page).getByRole('columnheader')).toHaveCount(0);
   list = await listPane(page).boundingBox();
@@ -82,22 +85,43 @@ test('stacked: the splitter height and the layout survive a reload', async ({ ap
   const page = app.main;
   await waitForInbox(page);
   await chooseLayout(page, 'List above message');
+  const saves = () => app.bridge.callsOf('set_mail_layout');
+  const savedHeight = () => saves().at(-1).args.listHeight;
   const before = await listPane(page).boundingBox();
   const bar = await splitter(page).boundingBox();
-  await page.mouse.move(bar.x + bar.width / 2, bar.y + bar.height / 2);
+  const middle = { x: bar.x + bar.width / 2, y: bar.y + bar.height / 2 };
+
+  // A click without a move fixes no height.
+  const afterLayout = saves().length;
+  await page.mouse.click(middle.x, middle.y);
+  await page.waitForTimeout(600);
+  expect(saves().length).toBe(afterLayout);
+
+  await page.mouse.move(middle.x, middle.y);
   await page.mouse.down();
-  await page.mouse.move(bar.x + bar.width / 2, bar.y + 80, { steps: 4 });
+  await page.mouse.move(middle.x, middle.y + 80, { steps: 4 });
   await page.mouse.up();
-  const savedHeight = () => app.bridge.callsOf('set_general_settings').at(-1).args.settings.stacked_list_height;
-  await expect.poll(() => Math.abs((savedHeight() ?? 0) - before.height - 80)).toBeLessThanOrEqual(1);
+  await expect.poll(() => saves().length).toBe(afterLayout + 1);
+  expect(Math.abs(savedHeight() - before.height - 80)).toBeLessThanOrEqual(1);
   const dragged = await listPane(page).boundingBox();
   expect(Math.abs(dragged.height - before.height - 80)).toBeLessThanOrEqual(1);
 
-  // The arrow keys move it too, without moving the selection.
+  // The arrow keys move it at once and save once they rest, without moving the selection.
   await splitter(page).focus();
-  await page.keyboard.press('ArrowUp');
-  await expect.poll(async () => (await listPane(page).boundingBox()).height).toBeCloseTo(dragged.height - 16, 0);
+  for (let i = 0; i < 3; i += 1) await page.keyboard.press('ArrowUp');
+  await expect.poll(async () => (await listPane(page).boundingBox()).height).toBeCloseTo(dragged.height - 48, 0);
+  await expect.poll(() => saves().length).toBe(afterLayout + 2);
+  await page.waitForTimeout(600);
+  expect(saves().length).toBe(afterLayout + 2);
+  expect(Math.abs(savedHeight() - (dragged.height - 48))).toBeLessThanOrEqual(1);
   await expect(heading(page)).toHaveText('No message selected');
+
+  // A double click goes back to the default share with one write.
+  await page.mouse.dblclick(middle.x, (await splitter(page).boundingBox()).y + 0.5);
+  await expect.poll(() => savedHeight()).toBeNull();
+  await page.waitForTimeout(600);
+  expect(saves().length).toBe(afterLayout + 3);
+  expect(Math.abs((await listPane(page).boundingBox()).height - before.height)).toBeLessThanOrEqual(1);
 
   // Dragged far down, the reader keeps its minimum.
   const moved = await splitter(page).boundingBox();
@@ -106,15 +130,28 @@ test('stacked: the splitter height and the layout survive a reload', async ({ ap
   await page.mouse.move(moved.x + 40, 2000, { steps: 4 });
   await page.mouse.up();
   await expect.poll(async () => (await reader(page).boundingBox()).height).toBeGreaterThanOrEqual(199);
+  await splitter(page).focus();
   await page.keyboard.press('Home');
-  const saved = await listPane(page).boundingBox();
-  expect(Math.round(saved.height)).toBe(200);
+  await expect.poll(async () => Math.round((await listPane(page).boundingBox()).height)).toBe(200);
+  await expect.poll(() => savedHeight()).toBe(200);
+
+  // At the least height, a taller header (the bulk bar) scrolls on its own: two rows stay
+  // under the column headers, and nothing reaches over the splitter.
+  await openMessage(page, /revised floor plan/);
+  await page.keyboard.press('Shift+J');
+  await page.keyboard.press('Shift+J');
+  await expect(page.getByRole('toolbar', { name: 'Actions for the selected messages' })).toBeVisible();
+  const grid = await messageList(page).boundingBox();
+  const line = await splitter(page).boundingBox();
+  expect(grid.height).toBeGreaterThanOrEqual(2 * 36 + 28);
+  expect(grid.y + grid.height).toBeLessThanOrEqual(line.y + 1);
+  await page.keyboard.press('Escape');
 
   await page.reload();
   await waitForInbox(page);
   await expect(splitter(page)).toBeVisible();
   const reloaded = await listPane(page).boundingBox();
-  expect(Math.abs(reloaded.height - saved.height)).toBeLessThanOrEqual(1);
+  expect(Math.round(reloaded.height)).toBe(200);
   // A smaller window keeps both panes usable.
   await page.setViewportSize({ width: 900, height: 480 });
   const small = await reader(page).boundingBox();

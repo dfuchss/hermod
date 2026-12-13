@@ -405,6 +405,20 @@ fn scroll_into_view(container: NodeRef<html::Div>, index: usize) {
     }
 }
 
+/// Scrolls the focused row into view, if the list is still there.
+fn reveal_focus(ui: Ui, container: NodeRef<html::Div>) {
+    if !matches!(container.try_get_untracked(), Some(Some(_))) {
+        return;
+    }
+    let index = ui.list().with_untracked(|ListData { order, .. }| {
+        let focus = ui.selection().with_untracked(Selection::focus)?;
+        order.iter().position(|id| *id == focus)
+    });
+    if let Some(index) = index {
+        scroll_into_view(container, index);
+    }
+}
+
 /// Focuses the row of `id` once rendered, if the keyboard is in the list already.
 fn focus_row(container: NodeRef<html::Div>, id: i64) {
     let Some(element) = container.get_untracked() else {
@@ -670,7 +684,7 @@ fn RowIcons(has_attachments: bool, answered: bool, flagged: bool) -> impl IntoVi
     }
 }
 
-/// A row of the stacked layout: sender, subject (with the marks) and date on one line, each a
+/// A row of the stacked layout: sender, subject, the marks and the date on one line, each a
 /// cell under its column header.
 #[component]
 fn LineContent(row: MessageRow) -> impl IntoView {
@@ -692,27 +706,47 @@ fn LineContent(row: MessageRow) -> impl IntoView {
                 {unread.then(|| view! { <span class="unread-dot" aria-label="Unread"></span> })}
                 {from}
             </span>
-            <span class="subject-cell" role="gridcell">
-                <span class="subject ellipsis" class:encrypted-subject=encrypted_subject title=subject_tooltip>
-                    {encrypted_subject.then(|| view! { <Icon icon=icondata::LuLock /> })}
-                    {subject}
-                </span>
-                <RowIcons has_attachments answered flagged />
+            <span class="subject ellipsis" role="gridcell" class:encrypted-subject=encrypted_subject title=subject_tooltip>
+                {encrypted_subject.then(|| view! { <Icon icon=icondata::LuLock /> })}
+                {subject}
             </span>
+            <LineMarks has_attachments answered flagged />
             <span class="date" role="gridcell">{date}</span>
         </div>
     }
 }
 
-/// The column headers of the stacked layout (the sort is in the list header).
+/// The marks of a one-line row, each in a slot of its own, so a mark never moves when
+/// another is missing.
+#[component]
+fn LineMarks(has_attachments: bool, answered: bool, flagged: bool) -> impl IntoView {
+    view! {
+        <span class="marks" role="gridcell">
+            <span class="mark">
+                {has_attachments.then(|| view! { <span aria-label="Has attachments"><Icon icon=icondata::LuPaperclip /></span> })}
+            </span>
+            <span class="mark">
+                {answered.then(|| view! { <span aria-label="Answered"><Icon icon=icondata::LuReply /></span> })}
+            </span>
+            <span class="mark">
+                {flagged.then(|| view! { <span class="flagged" aria-label="Flagged"><Icon icon=icondata::LuFlag /></span> })}
+            </span>
+        </span>
+    }
+}
+
+/// The column headers of the stacked layout (the sort is in the list header). The marks and
+/// the quick actions have headers too, read but not shown, so every cell has one.
 #[component]
 fn ColumnHeaders() -> impl IntoView {
     view! {
         <div class="list-columns" role="rowgroup">
             <div class="row line" role="row" aria-rowindex="1">
-                <span class="sender" role="columnheader">"From"</span>
-                <span class="subject-cell" role="columnheader">"Subject"</span>
-                <span class="date" role="columnheader">"Date"</span>
+                <span role="columnheader">"From"</span>
+                <span role="columnheader">"Subject"</span>
+                <span role="columnheader"><span class="visually-hidden">"Status"</span></span>
+                <span class="column-date" role="columnheader">"Date"</span>
+                <span class="visually-hidden" role="columnheader">"Actions"</span>
             </div>
         </div>
     }
@@ -768,7 +802,11 @@ fn measure(container: NodeRef<html::Div>, scroll_top: RwSignal<i32>, viewport: R
 
 /// Measures the list at its first frame, whenever the window is resized and whenever its pane
 /// changes size otherwise.
-fn follow_size(measure: impl Fn() + Copy + Send + Sync + 'static) {
+fn follow_size(
+    ui: Ui,
+    container: NodeRef<html::Div>,
+    measure: impl Fn() + Copy + Send + Sync + 'static,
+) {
     // The list can go before its first frame (a view switch): the frame must not come.
     let first_frame = request_animation_frame_with_handle(measure).ok();
     let resize = window_event_listener(leptos::ev::resize, move |_| measure());
@@ -778,12 +816,16 @@ fn follow_size(measure: impl Fn() + Copy + Send + Sync + 'static) {
             frame.cancel();
         }
     });
-    follow_pane_size(measure);
+    follow_pane_size(ui, container, measure);
 }
 
 /// Measures the list again after its pane changed size other than with the window: the
-/// layout switched, or the splitter above the reader moved.
-fn follow_pane_size(measure: impl Fn() + Copy + Send + Sync + 'static) {
+/// layout switched, or the splitter above the reader moved. The focused row stays in view.
+fn follow_pane_size(
+    ui: Ui,
+    container: NodeRef<html::Div>,
+    measure: impl Fn() + Copy + Send + Sync + 'static,
+) {
     let (Some(split), Some(settings)) = (
         use_context::<crate::split::Split>(),
         use_context::<crate::settings::Settings>(),
@@ -792,7 +834,10 @@ fn follow_pane_size(measure: impl Fn() + Copy + Send + Sync + 'static) {
     };
     Effect::new(move |_| {
         let _height = split.list_height(settings);
-        request_animation_frame(measure);
+        request_animation_frame(move || {
+            measure();
+            reveal_focus(ui, container);
+        });
     });
 }
 
@@ -834,7 +879,7 @@ pub(crate) fn MessageList() -> impl IntoView {
     follow_selection(ui);
     navigate_with_keys(ui, container);
     let measure = move || measure(container, scroll_top, viewport);
-    follow_size(measure);
+    follow_size(ui, container, measure);
     let count = Memo::new(move |_| ui.list().with(|list| list.order.len()));
     let visible = Memo::new(move |_| {
         ui.list()
