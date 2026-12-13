@@ -143,9 +143,30 @@ fn describe_tally(changes: Tally) -> String {
     }
 }
 
+/// The scheme, host and non-default port of `url`, as the user is shown where a redirect leads
+/// (never the user info, path or query: the engine refuses user info, and the path is not
+/// where the login goes).
+pub(crate) fn origin_of(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, authority)| authority);
+    let default = if scheme.eq_ignore_ascii_case("http") {
+        ":80"
+    } else {
+        ":443"
+    };
+    let authority = authority.strip_suffix(default).unwrap_or(authority);
+    format!("{}://{authority}", scheme.to_ascii_lowercase())
+}
+
 /// What the user is told when an account's discovery leads to another host.
 pub(crate) fn redirect_text(from: &str, to: &str) -> String {
-    format!("{from} sends contacts and calendars to {to}; use that address only if you trust it")
+    format!(
+        "{from} sends contacts and calendars to {}; use that address only if you trust it",
+        origin_of(to)
+    )
 }
 
 /// One text per account, e.g. `work: synced (3 new)`.
@@ -189,6 +210,32 @@ mod tests {
     }
 
     #[test]
+    fn the_origin_shows_scheme_host_and_a_non_default_port_only() {
+        assert_eq!(
+            origin_of("https://dav.other.example/remote.php/dav/"),
+            "https://dav.other.example"
+        );
+        assert_eq!(
+            origin_of("https://dav.other.example:8443/x?y=1"),
+            "https://dav.other.example:8443"
+        );
+        assert_eq!(
+            origin_of("https://dav.other.example:443/"),
+            "https://dav.other.example"
+        );
+        assert_eq!(
+            origin_of("HTTPS://Dav.Other.example/"),
+            "https://Dav.Other.example"
+        );
+        assert_eq!(origin_of("http://localhost:80/"), "http://localhost");
+        // User info never makes it into what is shown as the host.
+        assert_eq!(
+            origin_of("https://dav.other.example@evil.example/"),
+            "https://evil.example"
+        );
+    }
+
+    #[test]
     fn a_redirect_to_another_host_fails_the_account_with_its_target_named() {
         let mut status = SyncStatus::new();
         apply(
@@ -207,7 +254,7 @@ mod tests {
             panic!("one account");
         };
         assert!(line.starts_with("cloud: cloud.example.org sends"), "{line}");
-        assert!(line.contains("https://dav.other.example/dav/"), "{line}");
+        assert!(line.contains("https://dav.other.example;"), "{line}");
         // A later successful sync clears it.
         apply(
             &mut status,

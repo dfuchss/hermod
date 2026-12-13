@@ -26,7 +26,8 @@ pub(crate) enum ToastAction {
     Reconnect,
     /// Asks for the account's password again.
     EnterPassword(String),
-    /// Uses the address a DAV account's discovery was redirected to as the account's URL.
+    /// Asks whether to use the address a DAV account's discovery was redirected to as the
+    /// account's URL (`target`, which is only shown: the backend knows the address).
     UseAddress { account: String, target: String },
 }
 
@@ -36,9 +37,7 @@ impl ToastAction {
             Self::Undo { .. } | Self::UndoSend { .. } | Self::UndoFlag { .. } => "Undo".to_owned(),
             Self::Reconnect => "Reconnect".to_owned(),
             Self::EnterPassword(_) => "Enter password".to_owned(),
-            Self::UseAddress { target, .. } => {
-                format!("Use {}", crate::discovery::url_host(target))
-            }
+            Self::UseAddress { target, .. } => format!("Use {}", crate::status::origin_of(target)),
         }
     }
 }
@@ -135,6 +134,15 @@ impl ToastStack {
 
     pub(crate) fn dismiss(&mut self, id: u64) {
         self.toasts.retain(|toast| toast.id != id);
+    }
+
+    /// Takes away the toast asking about a redirect of DAV account `account` (whatever
+    /// address it named): it was settled, or a newer one replaces it.
+    pub(crate) fn dismiss_redirect(&mut self, account: &str) {
+        self.toasts.retain(|toast| {
+            !matches!(&toast.action, Some(ToastAction::UseAddress { account: waiting, .. })
+                if waiting == account)
+        });
     }
 
     /// Takes away the error toast of `group` that says `text`, once it no longer applies.
@@ -275,6 +283,36 @@ mod tests {
     }
 
     #[test]
+    fn redirect_toasts_merge_by_account_and_go_when_settled() {
+        let mut stack = ToastStack::default();
+        let show = |stack: &mut ToastStack, account: &str, to: &str| {
+            stack.dismiss_redirect(account);
+            stack.push(redirect_notice(account, "cloud.example.org", to));
+        };
+        // The address varies (nonces): still one toast per account.
+        show(&mut stack, "cloud", "https://dav.other.example/a1/");
+        show(&mut stack, "cloud", "https://dav.other.example/b2/");
+        show(&mut stack, "cloud", "https://dav.other.example:8443/c3/");
+        show(&mut stack, "work", "https://dav.other.example/a1/");
+        stack.push(error("Offline."));
+        assert_eq!(stack.toasts().len(), 3);
+        assert!(
+            stack.toasts()[0]
+                .text
+                .contains("https://dav.other.example:8443")
+        );
+        stack.dismiss_redirect("cloud");
+        let left: Vec<_> = stack
+            .toasts()
+            .iter()
+            .map(|toast| toast.text.as_str())
+            .collect();
+        assert_eq!(left.len(), 2);
+        assert!(left[0].starts_with("work:"), "{left:?}");
+        assert_eq!(left[1], "Offline.");
+    }
+
+    #[test]
     fn the_offline_button_says_it_reconnects() {
         assert_eq!(ToastAction::Reconnect.label(), "Reconnect");
     }
@@ -293,12 +331,12 @@ mod tests {
             toast.text
         );
         assert!(
-            toast.text.contains("https://dav.other.example/dav/"),
+            toast.text.contains("https://dav.other.example;"),
             "{}",
             toast.text
         );
         let action = toast.action.expect("action");
-        assert_eq!(action.label(), "Use dav.other.example");
+        assert_eq!(action.label(), "Use https://dav.other.example");
         assert_eq!(
             action,
             ToastAction::UseAddress {

@@ -224,6 +224,9 @@ impl Ui {
 struct AccountPrompts {
     password_requests: RwSignal<Vec<String>>,
     password_postponed: RwSignal<Vec<String>>,
+    /// The DAV account and the address its discovery was redirected to, which the user is
+    /// asked to confirm.
+    redirect_request: RwSignal<Option<(String, String)>>,
     adding_account: RwSignal<bool>,
     /// The last step the backend's search for server settings started.
     discovery_progress: RwSignal<Option<DiscoveryProgress>>,
@@ -233,6 +236,16 @@ impl Ui {
     /// Accounts waiting for the user to type their password.
     pub(crate) fn password_requests(self) -> RwSignal<Vec<String>> {
         self.account_prompts.get_value().password_requests
+    }
+
+    /// The DAV account and redirect target the user is asked to confirm.
+    pub(crate) fn redirect_request(self) -> RwSignal<Option<(String, String)>> {
+        self.account_prompts.get_value().redirect_request
+    }
+
+    /// Asks whether DAV account `account` should use `target`, where its discovery leads.
+    pub(crate) fn request_redirect(self, account: String, target: String) {
+        self.redirect_request().set(Some((account, target)));
     }
 
     /// Accounts whose password request the user put off ("Later"); the sidebar offers to
@@ -398,6 +411,7 @@ impl Ui {
             account_prompts: StoredValue::new(AccountPrompts {
                 password_requests: RwSignal::new(Vec::new()),
                 password_postponed: RwSignal::new(Vec::new()),
+                redirect_request: RwSignal::new(None),
                 adding_account: RwSignal::new(false),
                 discovery_progress: RwSignal::new(None),
             }),
@@ -782,7 +796,14 @@ impl Ui {
                 true
             }
             EngineEvent::DavRedirected { account, from, to } => {
+                self.toasts()
+                    .update(|stack| stack.dismiss_redirect(&account));
                 self.toast(crate::toasts::redirect_notice(&account, &from, &to));
+                false
+            }
+            EngineEvent::DavSyncFinished { account } => {
+                self.toasts()
+                    .update(|stack| stack.dismiss_redirect(&account));
                 false
             }
             _ => true,
@@ -824,6 +845,7 @@ impl Ui {
             | EngineEvent::ContactsSynced { .. }
             | EngineEvent::DavChangesSaved { .. }
             | EngineEvent::DavRedirected { .. }
+            | EngineEvent::DavSyncFinished { .. }
             | EngineEvent::DavConflict { .. }) => {
                 self.dav_event(event);
                 None
