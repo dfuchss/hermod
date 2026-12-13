@@ -269,7 +269,7 @@ test('compose: one usable scheme has no switch; without an own key only Encrypt 
   await expect(sign).toBeDisabled();
   await expect(encrypt).toBeEnabled();
   await fields.to.fill('Mara Lindqvist <mara@larkspur.example>');
-  await fields.subject.click();
+  // fill focuses the field itself: a click would wait on the suggestion list still over it.
   await fields.subject.fill('Lighting budget');
   await encrypt.click();
   await expect(encrypt).toHaveAttribute('aria-pressed', 'true');
