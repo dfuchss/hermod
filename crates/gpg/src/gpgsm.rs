@@ -142,12 +142,15 @@ impl GpgsmBackend {
         data: &[u8],
     ) -> Result<(Vec<u8>, Vec<SignatureVerdict>), GpgError> {
         let verify = arguments(&["--verify", "--output", "-", "--", "-"]);
-        let (output, revocation_checked) = self.run_verify(verify, data).await?;
+        let backend = self.for_verification().await;
+        let (output, revocation_checked) = backend.run_verify(verify, data).await?;
         let verdicts = signature_verdicts(&output.status);
         if verdicts.is_empty() {
             return Err(failure(&output, GpgError::NoSignature));
         }
-        let verdicts = self.with_certificates(verdicts, revocation_checked).await?;
+        let verdicts = backend
+            .with_certificates(verdicts, revocation_checked)
+            .await?;
         Ok((output.stdout, verdicts))
     }
 
@@ -222,6 +225,26 @@ impl GpgsmBackend {
             .prepare_daemons(prompt, self.revocation == RevocationChecks::Online)
             .await?;
         run_gpgsm(&self.runner, all_arguments, stdin, limit).await
+    }
+
+    /// The backend a verification runs with. On Windows dirmngr must run before gpgsm when it
+    /// checks online (see `ProcessRunner::prepare_daemons`), else the run fails; a verification,
+    /// whose verdicts say whether revocation was checked, checks offline instead when dirmngr
+    /// can neither be started nor answers. Elsewhere gpgsm starts dirmngr itself.
+    #[cfg(windows)]
+    async fn for_verification(&self) -> Self {
+        if self.revocation == RevocationChecks::Online
+            && self.runner.ensure_running("dirmngr").await.is_err()
+        {
+            return self.with_revocation_checks(RevocationChecks::Offline);
+        }
+        self.clone()
+    }
+
+    /// See the Windows version: here the backend itself.
+    #[cfg(not(windows))]
+    fn for_verification(&self) -> std::future::Ready<Self> {
+        std::future::ready(self.clone())
     }
 
     /// Runs a verification; with revocation checks on, gpgsm writes an audit log, which tells
@@ -601,12 +624,15 @@ impl CryptoBackend for GpgsmBackend {
             signature_file.path().as_os_str().to_owned(),
             OsString::from("-"),
         ]);
-        let (output, revocation_checked) = self.run_verify(verify, data).await?;
+        let backend = self.for_verification().await;
+        let (output, revocation_checked) = backend.run_verify(verify, data).await?;
         let verdicts = signature_verdicts(&output.status);
         if verdicts.is_empty() {
             return Err(failure(&output, GpgError::NoSignature));
         }
-        self.with_certificates(verdicts, revocation_checked).await
+        backend
+            .with_certificates(verdicts, revocation_checked)
+            .await
     }
 
     /// One certificate per address among those whose chain gpgsm validates; certificates of

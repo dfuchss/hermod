@@ -30,6 +30,10 @@ use crate::status::{StatusEvent, parse_status};
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// How long a running daemon may take to answer ([`ProcessRunner::answers`]).
+#[cfg(windows)]
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// How long `gpgconf --launch` may take to start a daemon: on Windows, where it must start,
 /// long enough for a slow first start; elsewhere, where gpg could still start it, short.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 10 } else { 3 });
@@ -351,7 +355,7 @@ impl ProcessRunner {
 
     /// Launches `daemon`; when that fails, it is still fine if the daemon answers.
     #[cfg(windows)]
-    async fn ensure_running(&self, daemon: &str) -> Result<(), GpgError> {
+    pub(crate) async fn ensure_running(&self, daemon: &str) -> Result<(), GpgError> {
         match self.launch(daemon).await {
             Err(error) if !self.answers(daemon).await => Err(error),
             _ => Ok(()),
@@ -377,7 +381,7 @@ impl ProcessRunner {
             _ => {}
         }
         command.args(["GETINFO version", "/bye"]);
-        match tokio::time::timeout(LAUNCH_TIMEOUT, command.output()).await {
+        match tokio::time::timeout(ANSWER_TIMEOUT, command.output()).await {
             Ok(Ok(output)) => output
                 .stdout
                 .split(|&byte| byte == b'\n')

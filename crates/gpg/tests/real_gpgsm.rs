@@ -416,6 +416,29 @@ async fn online_checks_say_checked_only_after_a_crl_check() {
     assert!(!revoked.revocation_checked);
 }
 
+/// On Windows dirmngr must run before gpgsm (gpgsm loses its stderr when it starts one): a
+/// verification that finds none checks offline and says so, it does not fail or claim a check.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_online_verification_without_dirmngr_says_unchecked() {
+    let Some(home) = Home::new().await else {
+        return;
+    };
+    let home = home.with_crl_ca().await;
+    home.directory.kill_daemons();
+    // An option dirmngr does not know keeps it from starting.
+    std::fs::write(home.path().join("dirmngr.conf"), "no-such-option\n").expect("dirmngr.conf");
+    let online = home
+        .backend()
+        .with_revocation_checks(RevocationChecks::Online);
+    let verdicts = online
+        .verify_detached(&fixture("crl-alice.txt"), &fixture("crl-alice.p7s"))
+        .await
+        .expect("verify");
+    assert_eq!(verdicts[0].status, SignatureStatus::Good);
+    assert!(!verdicts[0].revocation_checked);
+}
+
 #[tokio::test]
 async fn offline_checks_never_start_dirmngr() {
     let Some(home) = Home::new().await else {
