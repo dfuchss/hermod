@@ -31,6 +31,7 @@ mod drafts;
 mod errors;
 mod event_editor;
 mod event_fields;
+mod event_move;
 mod folders;
 mod format;
 mod help;

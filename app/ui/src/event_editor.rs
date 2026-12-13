@@ -7,8 +7,8 @@
 use crate::dav_api;
 use crate::dialog::Modal;
 use crate::event_fields::{DraftForm, ReminderField, RepeatFields, TimeFields};
+use crate::event_move::{MoveButton, MoveTarget};
 use crate::icon::Icon;
-use crate::move_dialog::{MoveDialog, MoveRequest, calendar_destinations};
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{EventDetails, EventDraft, InvitationResponse, OccurrenceRef, Participation};
 use leptos::prelude::*;
@@ -27,7 +27,7 @@ pub(crate) enum Target {
 
 /// Whether a change is about one occurrence or the whole series.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scope {
+pub(crate) enum Scope {
     Occurrence,
     Series,
 }
@@ -72,7 +72,7 @@ impl EventEditor {
         })));
     }
 
-    fn close(self) {
+    pub(crate) fn close(self) {
         self.target.set(None);
     }
 }
@@ -136,7 +136,9 @@ fn ScopeChoice(scope: RwSignal<Scope>) -> impl IntoView {
 }
 
 /// The occurrence a change or answer is about, given the scope.
-fn scoped_occurrence(scope: Option<(RwSignal<Scope>, OccurrenceRef)>) -> Option<OccurrenceRef> {
+pub(crate) fn scoped_occurrence(
+    scope: Option<(RwSignal<Scope>, OccurrenceRef)>,
+) -> Option<OccurrenceRef> {
     scope.and_then(|(scope, occurrence)| {
         (scope.get_untracked() == Scope::Occurrence).then_some(occurrence)
     })
@@ -151,6 +153,8 @@ fn EventForm(
     let ui = expect_context::<Ui>();
     let editor = expect_context::<EventEditor>();
     let form = DraftForm::new(&draft);
+    // The fields as opened, read like a change would be: "Move to…" saves changes first.
+    let pristine = form.draft().ok();
     let error = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
     let event = details.as_ref().map(|details| details.event);
@@ -207,7 +211,7 @@ fn EventForm(
                 {event.map(|event| view! {
                     <div class="actions-start">
                         <DeleteButton event occurrence=scoped_occurrence(scope) />
-                        <MoveButton event calendar=draft.calendar title=draft.summary.clone() recurring=scope.is_some() />
+                        <MoveButton target=MoveTarget { event, calendar: draft.calendar, title: draft.summary.clone(), pristine: pristine.clone() } form scope />
                     </div>
                 })}
                 <button type="button" on:click=move |_| editor.close()>"Cancel"</button>
@@ -271,62 +275,6 @@ fn DeleteButton(event: i64, occurrence: Option<OccurrenceRef>) -> impl IntoView 
         <button type="button" class="ghost danger-text" class:armed=move || armed.get() on:click=delete>
             <Icon icon=icondata::LuTrash2 />{label}
         </button>
-    }
-}
-
-/// "Move to…": the event (a repeating one as the whole series) into another writable
-/// calendar; nothing if there is none.
-#[component]
-fn MoveButton(event: i64, calendar: i64, title: String, recurring: bool) -> impl IntoView {
-    let ui = expect_context::<Ui>();
-    let editor = expect_context::<EventEditor>();
-    let request = RwSignal::new(None::<MoveRequest>);
-    let destinations = Memo::new(move |_| {
-        ui.calendars()
-            .with(|calendars| calendar_destinations(calendars, calendar))
-    });
-    let open = move |_| {
-        let heading = if title.trim().is_empty() {
-            "Move event".to_owned()
-        } else {
-            format!("Move “{}”", title.trim())
-        };
-        let hint = if recurring {
-            "Choose the calendar it moves to. All its events move."
-        } else {
-            "Choose the calendar it moves to."
-        };
-        request.set(Some(MoveRequest {
-            title: heading,
-            hint: hint.to_owned(),
-            destinations: destinations.get_untracked(),
-        }));
-    };
-    let pick = Callback::new(move |target: i64| {
-        let place = ui.calendars().with_untracked(|calendars| {
-            calendars
-                .iter()
-                .find(|candidate| candidate.id == target)
-                .map_or_default(|candidate| candidate.name.clone())
-        });
-        leptos::task::spawn_local(async move {
-            if ui
-                .report(dav_api::move_event(event, target).await)
-                .is_some()
-            {
-                ui.notify(NoticeKind::Success, format!("Event moved to {place}"));
-                editor.close();
-                ui.load_calendars().await;
-            }
-        });
-    });
-    view! {
-        {move || (!destinations.with(Vec::is_empty)).then(|| view! {
-            <button type="button" class="ghost" on:click=open.clone()>
-                <Icon icon=icondata::LuFolderInput />"Move to…"
-            </button>
-        })}
-        <MoveDialog request on_pick=pick />
     }
 }
 

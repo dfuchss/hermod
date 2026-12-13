@@ -80,3 +80,36 @@ test('move: a repeating event to another calendar', async ({ app }) => {
   const calendarChoice = dialog(page).first().getByRole('combobox', { name: 'Calendar' });
   await expect(calendarChoice.locator('option:checked')).toHaveText(/Rowing club/);
 });
+
+test('move: changes in the editor go along', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await page.getByRole('button', { name: 'Calendar' }).click();
+  await calendar(page).getByRole('group', { name: 'View' }).getByRole('button', { name: 'List' }).click();
+
+  // A single event with a new title: saved and moved in one step.
+  await calendar(page).getByText('Dentist').first().click();
+  let editor = dialog(page).first();
+  await editor.getByRole('textbox', { name: 'Title' }).fill('Dentist (new place)');
+  await editor.getByRole('button', { name: 'Move to…' }).click();
+  await moveDialog(page).getByRole('button', { name: 'Work' }).click();
+  await expect(page.getByText('Event moved to Work')).toBeVisible();
+  expect(app.bridge.callsOf('update_event').at(-1).error).toBeUndefined();
+  const dentist = calendar(page).locator('.agenda-item').filter({ hasText: 'Dentist (new place)' }).first();
+  await expect(dentist).toContainText('Work');
+
+  // A change to one occurrence of a series: asked first, then saved and moved.
+  await calendar(page).getByText('Team stand-up').first().click();
+  editor = dialog(page).first();
+  await editor.getByRole('textbox', { name: 'Location' }).fill('Boathouse');
+  await editor.getByRole('button', { name: 'Move to…' }).click();
+  await moveDialog(page).getByRole('button', { name: 'Personal' }).click();
+  const ask = page.locator('dialog.save-first-dialog[open]');
+  await expect(ask).toBeVisible();
+  await shoot(page, 'move-save-first');
+  await ask.getByRole('button', { name: 'Save and move' }).click();
+  await expect(page.getByText('Event moved to Personal')).toBeVisible();
+  expect(app.bridge.callsOf('update_event').at(-1).error).toBeUndefined();
+  expect(app.bridge.callsOf('move_event').at(-1).error).toBeUndefined();
+  await expect(calendar(page).getByText('Boathouse').first()).toBeVisible();
+});
