@@ -51,7 +51,7 @@ Each account in the sidebar shows its connection state. When a server is unreach
 
 Double-click a message in the list (in either layout), press `⌘O` (Ctrl+O on Linux and Windows) or use **Open in new window** in the reader toolbar to read it in a window of its own. The window shows the same reader as the pane, with signatures, the domain check, attachments, invitations and remote images under the same rules, and the same actions: reply, reply all, forward, mark as read or unread, flag, archive, junk, move, delete, save and print. The window title is the subject.
 
-Each message opens in one window only: opening it again brings its window to the front. Moving or deleting the message in its window closes the window, and the main window confirms the action with **Undo**. If the message is moved or deleted elsewhere (in the main window, or by another client on the server), its window says that it is gone. A double-click on a draft (a message in Drafts, for example in a search) opens it in a compose window instead.
+Each message opens in one window only: opening it again brings its window to the front. Moving or deleting the message in its window closes the window, and the main window confirms the action with **Undo**. If the message is moved or deleted elsewhere (in the main window, or by another client on the server), its window says that it is gone; if the move or delete is undone, the window shows the message again. A double-click on a draft (a message in Drafts, for example in a search) opens it in a compose window instead.
 
 ### Large mail
 

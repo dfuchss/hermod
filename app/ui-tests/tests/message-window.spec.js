@@ -86,6 +86,36 @@ test('a message deleted in the main window shows as gone in its window', async (
   await app.bridge.waitForWindow(/^message-/, { gone: true });
 });
 
+test('a delete undone in the main window brings the message back into its window', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await row(page, FLOOR_PLAN).getByRole('gridcell').first().dblclick();
+  const window = await app.message();
+  const heading = reader(window).getByRole('heading', { level: 2 });
+  await expect(heading).toContainText('revised floor plan');
+  await openMessage(page, FLOOR_PLAN);
+  await page.keyboard.press('Delete');
+  const gone = window.getByRole('alert').filter({ hasText: 'This message is no longer here' });
+  await expect(gone).toBeVisible();
+
+  // Undo: the window shows the message again, and follows its flags as before.
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(row(page, FLOOR_PLAN)).toBeVisible();
+  await expect(gone).toHaveCount(0);
+  await expect(heading).toContainText('revised floor plan');
+  const actions = reader(window).getByRole('toolbar', { name: 'Message actions' });
+  await expect(actions.getByRole('button', { name: 'Remove flag' })).toBeVisible();
+  await openMessage(page, FLOOR_PLAN);
+  await page.keyboard.press('s');
+  await expect(actions.getByRole('button', { name: 'Flag', exact: true })).toBeVisible();
+
+  // A double-click brings that window forward rather than opening another.
+  await row(page, FLOOR_PLAN).getByRole('gridcell').first().dblclick();
+  await expect.poll(() => app.bridge.callsOf('open_message_window').length).toBe(2);
+  await page.waitForTimeout(500);
+  expect(messageWindows(app)).toHaveLength(1);
+});
+
 test('stacked layout: a double-click opens the message window too', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);

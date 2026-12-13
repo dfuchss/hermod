@@ -1,15 +1,16 @@
 //! Message windows: one message read by itself, opened by a double-click in the list, Mod+O or
 //! "Open in new window". The page shows the same reader as the main window's pane, with its
 //! actions; a move or delete closes the window and the main window confirms it (with Undo).
-//! What changes the message elsewhere (new flags, or that it is gone) comes through the channel
-//! handed over in `message_window_start`: the page may not listen to events.
+//! What changes the message elsewhere (new flags, that it is gone, that it is back after an
+//! undone move or delete) comes through the channel handed over in `message_window_start`: the
+//! page may not listen to events.
 
 use crate::api;
 use crate::icon::Icon;
 use crate::reader::Reader;
 use crate::state::{ListData, NoticeKind, OpenMailbox, Ui};
 use crate::toasts::{NewToast, ToastAction};
-use hermod_protocol::{MessageSummary, MessageWindowNotice, WindowAction};
+use hermod_protocol::{MessageSummary, MessageWindowNotice, MessageWindowStart, WindowAction};
 use leptos::prelude::*;
 use serde::Serialize;
 use wasm_bindgen::JsValue;
@@ -35,7 +36,7 @@ pub(crate) fn open(ui: Ui, id: i64) {
     });
 }
 
-async fn start(notices: &JsValue) -> Result<i64, String> {
+async fn start(notices: &JsValue) -> Result<MessageWindowStart, String> {
     crate::tauri::call_with_channel("message_window_start", "notices", notices).await
 }
 
@@ -139,26 +140,34 @@ enum Shown {
     Failed(String),
 }
 
+/// The flags of the window's message changed elsewhere.
+fn patch_flags(ui: Ui, flags: Vec<String>) {
+    let Some(id) = ui.message.get_untracked() else {
+        return;
+    };
+    ui.list().update(|ListData { rows, .. }| {
+        if let Some(row) = rows.get_mut(&id) {
+            row.flags = flags;
+        }
+    });
+}
+
 /// Hands the backend the channel for what changes the message elsewhere, learns which message
-/// this window shows and opens it.
-fn start_page(ui: Ui, shown: RwSignal<Shown>) {
+/// this window shows (and whether it is gone already) and opens it. `gone`: the message is not
+/// where the window opened it, as last heard.
+fn start_page(ui: Ui, shown: RwSignal<Shown>, gone: RwSignal<bool>) {
     leptos::task::spawn_local(async move {
-        let notices = crate::tauri::channel_of(move |notice: MessageWindowNotice| match notice {
-            MessageWindowNotice::Gone => {
-                // A move or delete made here closes the window anyway.
-                if shown.get_untracked() == Shown::Reading {
-                    shown.set(Shown::Gone);
+        // A notice is newer than what the start answered.
+        let heard = StoredValue::new(false);
+        let notices = crate::tauri::channel_of(move |notice: MessageWindowNotice| {
+            heard.set_value(true);
+            match notice {
+                MessageWindowNotice::Gone => gone.set(true),
+                MessageWindowNotice::Flags(flags) => patch_flags(ui, flags),
+                MessageWindowNotice::Back(flags) => {
+                    patch_flags(ui, flags);
+                    gone.set(false);
                 }
-            }
-            MessageWindowNotice::Flags(flags) => {
-                let Some(id) = ui.message.get_untracked() else {
-                    return;
-                };
-                ui.list().update(|ListData { rows, .. }| {
-                    if let Some(row) = rows.get_mut(&id) {
-                        row.flags = flags;
-                    }
-                });
             }
         });
         let opened = match notices {
@@ -166,7 +175,12 @@ fn start_page(ui: Ui, shown: RwSignal<Shown>) {
             Err(error) => Err(error),
         };
         let prepared = match opened {
-            Ok(id) => prepare(ui, id).await.map(|subject| (id, subject)),
+            Ok(MessageWindowStart { message, gone: was }) => {
+                if was && !heard.get_value() {
+                    gone.set(true);
+                }
+                prepare(ui, message).await.map(|subject| (message, subject))
+            }
             Err(error) => Err(error),
         };
         match prepared {
@@ -191,12 +205,17 @@ pub(crate) fn MessageWindowApp() -> impl IntoView {
     crate::tooltip::install();
     crate::shortcuts::handle(ui);
     let shown = RwSignal::new(Shown::Opening);
-    start_page(ui, shown);
+    let gone = RwSignal::new(false);
+    start_page(ui, shown, gone);
     view! {
         <div class=move || format!("{} message-app", settings.app_class())>
-            {move || match shown.get() {
-                Shown::Reading => view! { <Reader /> }.into_any(),
-                other => view! { <PageState shown=other /> }.into_any(),
+            {move || match (shown.get(), gone.get()) {
+                (Shown::Reading, false) => view! { <Reader /> }.into_any(),
+                // A move or delete made here closes the window anyway.
+                (Shown::Reading | Shown::Failed(_), true) => {
+                    view! { <PageState shown=Shown::Gone /> }.into_any()
+                }
+                (other, _) => view! { <PageState shown=other /> }.into_any(),
             }}
             <crate::toasts::Toasts />
             <crate::actions::MoveDialog />

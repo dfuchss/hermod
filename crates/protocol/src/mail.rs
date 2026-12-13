@@ -365,6 +365,16 @@ pub enum MessageWindowNotice {
     Gone,
     /// Its flags changed (in another window, or by a sync).
     Flags(Vec<String>),
+    /// It is back where the window opened it (a move or delete was undone), with these flags.
+    Back(Vec<String>),
+}
+
+/// What a message window shows, from `message_window_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageWindowStart {
+    pub message: i64,
+    /// The message is no longer where the window opened it.
+    pub gone: bool,
 }
 
 /// A move or delete a message window made before it closed, for the main window to confirm

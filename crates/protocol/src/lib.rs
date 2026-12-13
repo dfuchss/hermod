@@ -56,8 +56,8 @@ pub use mail::{
     AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, ComposeOpen, ComposeRequest,
     ConnectionState, DisplayMessage, DraftAttachment, DraftOrigin, DraftSaved, DraftSigned,
     DraftSummary, EncryptionChoice, EngineEvent, FailedMail, MailboxSummary, MessageSummary,
-    MessageWindowNotice, NewAccount, NewMailItem, OBSCURED_SUBJECT, PopOptions, ReplyKind,
-    SyncCounts, WindowAction,
+    MessageWindowNotice, MessageWindowStart, NewAccount, NewMailItem, OBSCURED_SUBJECT, PopOptions,
+    ReplyKind, SyncCounts, WindowAction,
 };
 pub use own_keys::{
     EXPIRY_WARNING_DAYS, ImportedCertificate, KeyExpiryWarning, NewOwnKey, OwnKey, OwnKeyChoice,

@@ -78,7 +78,7 @@ pub fn run() {
     }
     with_menu(with_plugins(tauri::Builder::default()))
         .setup(setup)
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(message_window::guarded(tauri::generate_handler![
             commands::app_info,
             commands::list_accounts,
             commands::add_account,
@@ -221,7 +221,7 @@ pub fn run() {
             message_window::message_window_start,
             message_window::message_window_title,
             message_window::close_message_window,
-        ])
+        ]))
         .build(tauri::generate_context!())
         .unwrap_or_else(|error| panic!("error while building Hermod: {error}"))
         .run(|app, event| {
