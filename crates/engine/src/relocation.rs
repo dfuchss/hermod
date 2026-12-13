@@ -368,12 +368,7 @@ pub fn remove_previous(
             "there is no old copy",
         ));
     };
-    let mut removed = RemovedCopy {
-        folder: previous.clone(),
-        data_removed: false,
-        kept_for: None,
-    };
-    if previous.exists() {
+    let removed = if previous.exists() {
         check_apart(running, &previous, &previous)
             .map_err(|_| refusal(&previous, "Hermod uses this folder now"))?;
         if location
@@ -386,59 +381,79 @@ pub fn remove_previous(
                 "Hermod uses this folder after its restart",
             ));
         }
-        let live_settings = config_file
-            .parent()
-            .is_some_and(|folder| same_folder(folder, &previous))
-            || same_folder(default_data_dir, &previous);
-        let present = names(&previous)?;
-        // Without a store, Hermod's names may be another program's (its own `index.sqlite`).
-        // Only the lock file of them left: a removal that broke off just before the end.
-        if !hermod_store::holds_store(&previous)
-            && present
-                .iter()
-                .any(|name| name != LOCK_FILE && removable(name, config_file))
-        {
-            return Err(refusal(&previous, "the folder holds no Hermod data"));
+        remove_copy(&previous, config_file, default_data_dir)?
+    } else {
+        RemovedCopy {
+            folder: previous.clone(),
+            data_removed: false,
+            kept_for: None,
         }
-        removed.data_removed = present.iter().any(|name| hermod_name(name));
-        let lock = ensure_unused(&previous)?;
-        // The database next to last, so a removal that breaks off (a file another program
-        // keeps open, as Windows' indexer or a virus scanner may) leaves a folder that still
-        // counts as Hermod data and can be removed again. The lock file last, once the lock
-        // is let go (Windows cannot remove an open file). Held while the rest goes, it keeps
-        // out a Hermod that opens this folder by hand (`--data-dir`); none does in normal
-        // use, as Hermod refuses to open the old copy.
-        let mut doomed: Vec<OsString> = present
-            .into_iter()
-            .filter(|name| {
-                name != LOCK_FILE
-                    && (removable(name, config_file) || (!live_settings && stale(name)))
-            })
-            .collect();
-        doomed.sort_by_key(|name| name == DATABASE);
-        for name in doomed {
-            remove_path(&previous.join(&name))?;
-        }
-        drop(lock);
-        let lock_file = previous.join(LOCK_FILE);
-        if let Err(error) = fs::remove_file(&lock_file)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            return Err(refusal(&lock_file, error));
-        }
-        // The settings in use or files of others may be left: the folder stays then.
-        let left = names(&previous)?;
-        if left.is_empty() {
-            fs::remove_dir_all(&previous).map_err(|error| refusal(&previous, error))?;
-        }
-        removed.kept_for = left
-            .into_iter()
-            .find(|name| !(live_settings && stale(name)))
-            .map(|name| name.to_string_lossy().into_owned());
-    }
+    };
     location.previous = None;
     location.save(config_file)?;
     Ok(removed)
+}
+
+/// Removes Hermod's mail data in the old copy `previous` (checked to be out of use), stale
+/// settings copies where they are not the settings in use, and the folder if nothing is left.
+fn remove_copy(
+    previous: &Path,
+    config_file: &Path,
+    default_data_dir: &Path,
+) -> Result<RemovedCopy, Error> {
+    let live_settings = config_file
+        .parent()
+        .is_some_and(|folder| same_folder(folder, previous))
+        || same_folder(default_data_dir, previous);
+    let present = names(previous)?;
+    // Without a store, Hermod's names may be another program's (its own `index.sqlite`).
+    // Only the lock file of them left: a removal that broke off just before the end.
+    if !hermod_store::holds_store(previous)
+        && present
+            .iter()
+            .any(|name| name != LOCK_FILE && removable(name, config_file))
+    {
+        return Err(refusal(previous, "the folder holds no Hermod data"));
+    }
+    let data_removed = present.iter().any(|name| hermod_name(name));
+    let lock = ensure_unused(previous)?;
+    // The database next to last, so a removal that breaks off (a file another program
+    // keeps open, as Windows' indexer or a virus scanner may) leaves a folder that still
+    // counts as Hermod data and can be removed again. The lock file last, once the lock
+    // is let go (Windows cannot remove an open file). Held while the rest goes, it keeps
+    // out a Hermod that opens this folder by hand (`--data-dir`); none does in normal
+    // use, as Hermod refuses to open the old copy.
+    let mut doomed: Vec<OsString> = present
+        .into_iter()
+        .filter(|name| {
+            name != LOCK_FILE && (removable(name, config_file) || (!live_settings && stale(name)))
+        })
+        .collect();
+    doomed.sort_by_key(|name| name == DATABASE);
+    for name in doomed {
+        remove_path(&previous.join(&name))?;
+    }
+    drop(lock);
+    let lock_file = previous.join(LOCK_FILE);
+    if let Err(error) = fs::remove_file(&lock_file)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(refusal(&lock_file, error));
+    }
+    // The settings in use or files of others may be left: the folder stays then.
+    let left = names(previous)?;
+    if left.is_empty() {
+        fs::remove_dir_all(previous).map_err(|error| refusal(previous, error))?;
+    }
+    let kept_for = left
+        .into_iter()
+        .find(|name| !(live_settings && stale(name)))
+        .map(|name| name.to_string_lossy().into_owned());
+    Ok(RemovedCopy {
+        folder: previous.to_owned(),
+        data_removed,
+        kept_for,
+    })
 }
 
 /// Whether `name`, at the top of a data directory, is Hermod's mail data: copied by a move
