@@ -11,8 +11,19 @@ use hermod_protocol::{
 };
 use serde::Serialize;
 
+thread_local! {
+    /// The app info, asked for once: it does not change while the app runs.
+    static APP_INFO: std::cell::RefCell<Option<AppInfo>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Name, version and regional format of the app; the backend is asked the first time only.
 pub(crate) async fn app_info() -> Result<AppInfo, String> {
-    call("app_info", ()).await
+    if let Some(info) = APP_INFO.with_borrow(Clone::clone) {
+        return Ok(info);
+    }
+    let info: AppInfo = call("app_info", ()).await?;
+    APP_INFO.set(Some(info.clone()));
+    Ok(info)
 }
 
 /// Prints the main window (its print view, laid out by [`crate::printing`]).

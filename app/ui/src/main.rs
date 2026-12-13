@@ -110,10 +110,6 @@ fn connect(ui: Ui) {
             compose::listen(ui).await
         };
         ui.report(listening.await);
-        // Before anything shows a date: the system's regional format for them.
-        if let Some(info) = ui.report(api::app_info().await) {
-            dates::set_regional(&info.regional);
-        }
         if let Some(requests) = ui.report(api::password_requests().await) {
             for account in requests {
                 ui.request_password(account);
@@ -301,9 +297,22 @@ fn main() {
     std::panic::set_hook(Box::new(|panic| {
         web_sys::console::error_1(&format!("Hermod UI panicked: {panic}").into());
     }));
-    if compose::is_compose_window() {
-        mount_to_body(compose::ComposeApp);
-    } else {
-        mount_to_body(App);
-    }
+    // Every window is its own instance of this module: each one asks for the system's regional
+    // format before its first render, so no date is ever written in the web view's own locale.
+    wasm_bindgen_futures::spawn_local(async {
+        if tauri::available() {
+            match api::app_info().await {
+                Ok(info) => dates::set_regional(&info.regional),
+                Err(error) => web_sys::console::error_1(
+                    &format!("Hermod UI: no regional format, dates use the defaults: {error}")
+                        .into(),
+                ),
+            }
+        }
+        if compose::is_compose_window() {
+            mount_to_body(compose::ComposeApp);
+        } else {
+            mount_to_body(App);
+        }
+    });
 }
