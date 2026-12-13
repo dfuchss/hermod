@@ -20,6 +20,8 @@ demo = ["hermod-engine/fake", "dep:hermod-dav", "dep:hermod-imap", "dep:keyring-
 ui-bridge = ["demo"]
 
 [dependencies]
+# The local time of event reminders.
+chrono.workspace = true
 hermod-engine.workspace = true
 hermod-dav = { workspace = true, optional = true, features = ["fake"] }
 hermod-imap = { workspace = true, optional = true }
