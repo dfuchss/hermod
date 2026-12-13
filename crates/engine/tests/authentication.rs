@@ -431,3 +431,74 @@ async fn mail_in_sent_and_drafts_is_not_checked_but_own_mail_elsewhere_is() {
     assert!(setup.check(&others).await.verifies_sender());
     setup.engine.shutdown().await;
 }
+
+/// A `DKIM-Signature` of `domain` that expired on 2020-09-13 (`x=1600000000`), with a made-up
+/// body hash and signature: mail-auth judges the expiry before anything else, so a forged
+/// one is reported like a genuine old one.
+fn expired_signature(domain: &str) -> String {
+    format!(
+        "DKIM-Signature: v=1; a=ed25519-sha256; c=relaxed/relaxed; d={domain}; s=ed;\r\n \
+         t=1500000000; x=1600000000; h=From:To:Subject:Date;\r\n \
+         bh=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=;\r\n \
+         b=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==\r\n"
+    )
+}
+
+/// An expired signature is explained as such, but its verdict stays: neutral, and DMARC
+/// still fails with the domain's policy (it was never checked and may be forged).
+#[tokio::test]
+async fn an_expired_signature_is_marked_but_dmarc_still_fails() {
+    let signer = Signer::new();
+    let setup = Setup::new(&signer, true).await;
+    let raw = format!(
+        "{}{}",
+        expired_signature("example.com"),
+        message("billing@example.com", "Pay 10 EUR.")
+    );
+    let check = setup.check(&raw).await;
+    assert_eq!(check.signatures.len(), 1, "{check:?}");
+    let signature = &check.signatures[0];
+    assert_eq!(signature.outcome, DkimOutcome::Neutral);
+    assert!(signature.aligned);
+    assert!(signature.expired);
+    assert_eq!(signature.expired_on, Some(1_600_000_000));
+    let dmarc = check.dmarc.clone().expect("DMARC");
+    assert_eq!(dmarc.outcome, DmarcOutcome::Fail);
+    assert_eq!(dmarc.policy, DmarcPolicy::Reject);
+    assert!(check.dmarc_fails_on_expiry());
+    assert!(!check.verifies_sender());
+
+    // Next to a valid aligned signature, DMARC passes and needs no note.
+    let both = format!(
+        "{}{}",
+        expired_signature("example.com"),
+        signer.sign(
+            "example.com",
+            &message("billing@example.com", "Pay 200 EUR.")
+        )
+    );
+    let check = setup.check(&both).await;
+    assert_eq!(
+        check.dmarc.clone().expect("DMARC").outcome,
+        DmarcOutcome::Pass
+    );
+    assert!(!check.dmarc_fails_on_expiry());
+
+    // A broken aligned signature next to the expired one: DMARC fails for that, no note.
+    let broken = format!(
+        "{}{}",
+        expired_signature("example.com"),
+        signer.sign(
+            "example.com",
+            &message("billing@example.com", "Pay 3000 EUR.")
+        )
+    )
+    .replace("Pay 3000 EUR.", "Pay 9999 EUR.");
+    let check = setup.check(&broken).await;
+    assert_eq!(
+        check.dmarc.clone().expect("DMARC").outcome,
+        DmarcOutcome::Fail
+    );
+    assert!(!check.dmarc_fails_on_expiry());
+    setup.engine.shutdown().await;
+}

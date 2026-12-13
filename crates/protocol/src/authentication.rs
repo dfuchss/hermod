@@ -34,6 +34,16 @@ pub struct DkimSignatureResult {
     /// Why it did not pass, for people.
     #[serde(default)]
     pub reason: Option<String>,
+    /// The signature was not evaluated because its expiry (`x=`) lay before the time of the
+    /// check (outcome [`DkimOutcome::Neutral`]). Expiry is judged before the body and the
+    /// cryptographic signature, so this says nothing about whether the signature was ever
+    /// valid: anyone can add one with a past expiry. Results stored before this was kept
+    /// lack it; the engine marks them when it reads them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expired: bool,
+    /// When an [`expired`](Self::expired) signature expired (Unix seconds), if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expired_on: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +97,23 @@ impl DomainCheck {
                 }),
                 outcome => outcome == DmarcOutcome::Pass,
             })
+    }
+
+    /// Whether DMARC fails although signatures aligned with the `From` domain are there, all
+    /// of them [`expired`](DkimSignatureResult::expired): none of them could be evaluated.
+    /// Only explains the failure; the verdict stays a failure, since an expired signature was
+    /// never checked and may be forged.
+    pub fn dmarc_fails_on_expiry(&self) -> bool {
+        let mut aligned = self
+            .signatures
+            .iter()
+            .filter(|signature| signature.aligned)
+            .peekable();
+        self.dmarc
+            .as_ref()
+            .is_some_and(|dmarc| dmarc.outcome == DmarcOutcome::Fail)
+            && aligned.peek().is_some()
+            && aligned.all(|signature| signature.expired)
     }
 }
 

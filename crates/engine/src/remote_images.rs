@@ -392,6 +392,8 @@ mod tests {
             aligned: domain.ends_with("shop.example"),
             outcome,
             reason: None,
+            expired: false,
+            expired_on: None,
         }
     }
 
