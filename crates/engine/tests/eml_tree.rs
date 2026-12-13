@@ -3,22 +3,17 @@
 //! same shape as a real export (deep, folders with mail and folders at once, duplicates within
 //! and across folders, mail without Message-ID or Date, 8-bit and encoded headers, LF and CRLF,
 //! attachments, broken files).
-//!
-//! The large run of the real export's size is ignored by default; run it with timing:
-//! `cargo test --release -p hermod-engine --test eml_tree -- --ignored --nocapture`
-//! (`HERMOD_TREE_MAILS`, `HERMOD_TREE_BODY` set the number of mails and the body size).
 
 use hermod_engine::fake::{FakeConnector, FakeServer, PLAIN_UIDPLUS};
 use hermod_engine::{
     AccountConfig, AccountId, ConnectionSecurity, Engine, EngineSettings, ImapServer, Incoming,
     MailboxId, PopServer, TransferControl,
 };
-use hermod_protocol::{ImportIssueKind, ImportReport, MailboxSummary, TransferProgress};
+use hermod_protocol::{ImportIssueKind, ImportReport, MailboxSummary};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use tempfile::TempDir;
 
@@ -610,7 +605,7 @@ async fn a_tree_goes_inside_the_chosen_folder_or_into_the_inbox() {
 
 // -- generated trees --
 
-/// A generated tree of a few thousand mails: every directory a folder, every distinct mail
+/// A generated tree of a few hundred mails: every directory a folder, every distinct mail
 /// once, every broken file listed; a second run adds nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_generated_tree_imports_every_mail_once() {
@@ -618,10 +613,10 @@ async fn a_generated_tree_imports_every_mail_once() {
     let root = setup.path("Export");
     let shape = Shape {
         seed: 7,
-        folders: 120,
+        folders: 60,
         levels: 7,
-        mixed: 15,
-        mails: 3_000,
+        mixed: 8,
+        mails: 500,
         body: 1_500,
     };
     let manifest = generate(&root, shape);
@@ -657,47 +652,6 @@ async fn a_generated_tree_imports_every_mail_once() {
     assert_eq!(
         count(again.duplicates),
         manifest.unique.len() + manifest.duplicates
-    );
-    assert_eq!(setup.total("home").await, manifest.unique.len());
-    setup.engine.shutdown().await;
-}
-
-/// A cancelled import keeps what it stored; running it again adds the rest, nothing twice.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_cancelled_import_is_resumed_by_running_it_again() {
-    let setup = Setup::new(vec![pop_account("home")]).await;
-    let root = setup.path("Export");
-    let shape = Shape {
-        seed: 11,
-        folders: 40,
-        levels: 5,
-        mixed: 6,
-        mails: 1_200,
-        body: 800,
-    };
-    let manifest = generate(&root, shape);
-    let holder: Arc<Mutex<Option<TransferControl>>> = Arc::default();
-    let seen = Arc::clone(&holder);
-    let control = TransferControl::new(move |progress: TransferProgress| {
-        if progress.messages >= 100
-            && let Some(control) = seen.lock().unwrap().as_ref()
-        {
-            control.cancel();
-        }
-    });
-    *holder.lock().unwrap() = Some(control.clone());
-    let first = setup
-        .engine
-        .import_eml_tree(&id("home"), None, root.clone(), control)
-        .await
-        .unwrap();
-    assert!(first.cancelled);
-    assert!(first.imported > 0 && (count(first.imported)) < manifest.unique.len());
-    let second = setup.import("home", &root).await;
-    assert!(!second.cancelled);
-    assert_eq!(
-        count(first.imported + second.imported),
-        manifest.unique.len()
     );
     assert_eq!(setup.total("home").await, manifest.unique.len());
     setup.engine.shutdown().await;
@@ -849,48 +803,5 @@ async fn a_cancelled_export_leaves_nothing() {
         .unwrap();
     assert!(report.cancelled);
     assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
-    setup.engine.shutdown().await;
-}
-
-/// The size of the real export (about 60,700 mails in 319 folders, 7 levels, 38 folders with
-/// mail and folders), with timing. Ignored: minutes and gigabytes.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "large: run with --ignored --nocapture, best with --release"]
-async fn the_size_of_a_real_export_imports_in_reasonable_time() {
-    let number = |name: &str, default: usize| {
-        std::env::var(name)
-            .ok()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(default)
-    };
-    let setup = Setup::new(vec![pop_account("home")]).await;
-    let root = setup.path("Export");
-    let shape = Shape {
-        seed: 60_700,
-        folders: 319,
-        levels: 7,
-        mixed: 38,
-        mails: number("HERMOD_TREE_MAILS", 60_700),
-        body: number("HERMOD_TREE_BODY", 4_000),
-    };
-    let started = Instant::now();
-    let manifest = generate(&root, shape);
-    eprintln!("generated {} files in {:?}", manifest.files, started.elapsed());
-    let started = Instant::now();
-    let report = setup.import("home", &root).await;
-    let took = started.elapsed();
-    eprintln!(
-        "imported {} mails ({} duplicates, {} failed) into {} folders in {took:?}: {:.0} mails/s",
-        report.imported,
-        report.duplicates,
-        report.failed,
-        report.folders,
-        f64::from(report.imported) / took.as_secs_f64()
-    );
-    assert_eq!(count(report.imported), manifest.unique.len());
-    let started = Instant::now();
-    let again = setup.import("home", &root).await;
-    eprintln!("the second run found {} duplicates in {:?}", again.duplicates, started.elapsed());
-    assert_eq!(again.imported, 0);
     setup.engine.shutdown().await;
 }

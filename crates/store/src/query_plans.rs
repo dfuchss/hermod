@@ -553,13 +553,6 @@ fn local(store: &mut Store) {
         .fill_body_from_file(listed, file, &crate::FileBody::default(), Some(5))
         .unwrap();
     store.purge_message(listed).unwrap();
-    let known_as = [crate::blob_hash(b"imported")];
-    let imported = crate::NewLocalMail {
-        mailbox: local,
-        message: message(13, "imported"),
-        known_as: &known_as,
-    };
-    store.insert_new_local_mail(&account, &[imported]).unwrap();
     store.move_local_message(popped, sent).unwrap();
     store
         .forget_pop_records(&account, &["uidl-1".to_owned()])
@@ -585,6 +578,18 @@ fn local(store: &mut Store) {
         .unwrap();
     store.remove_message(copy).unwrap();
     store.purge_message(popped).unwrap();
+}
+
+/// An import into a local mailbox, which looks for the mail in the account first.
+fn import(store: &mut Store) {
+    let local = store.upsert_mailbox(&account(), "Imported", Some('/')).unwrap();
+    let known_as = [crate::blob_hash(b"imported")];
+    let imported = crate::NewLocalMail {
+        mailbox: local,
+        message: message(13, "imported"),
+        known_as: &known_as,
+    };
+    store.insert_new_local_mail(&account(), &[imported]).unwrap();
 }
 
 /// A DAV sync of an address book and editing its contacts.
@@ -708,6 +713,7 @@ fn hot_path_plans(store: &mut Store) -> Vec<(String, Vec<String>)> {
         lookups(store, message);
         sync(store, inbox, message);
         local(store);
+        import(store);
         address_books(store);
         calendars(store);
         // Last: they delete everything.
