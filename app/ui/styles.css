@@ -1618,12 +1618,21 @@ button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
 }
 
-.calendar-legend {
-  list-style: none; margin: 0 var(--space-3) 0 0; padding: 0; display: flex; flex-wrap: wrap;
-  gap: var(--space-1) var(--space-3); font-size: var(--text-sm); color: var(--text-secondary);
+/* The calendars of the agenda: a titled strip under the toolbar, a chip per calendar. */
+.calendar-bar {
+  flex-shrink: 0; display: flex; align-items: center; gap: var(--space-3);
+  padding: var(--space-1-5) var(--space-4); border-bottom: 1px solid var(--line); background: var(--surface-list);
 }
-.calendar-legend li { display: inline-flex; align-items: center; gap: var(--space-1-5); }
-@media (max-width: 1100px) { .calendar-legend { display: none; } }
+.calendar-bar-title {
+  flex-shrink: 0; font-size: var(--text-xs); font-weight: var(--weight-semibold); letter-spacing: .04em;
+  text-transform: uppercase; color: var(--text-tertiary);
+}
+.calendar-bar ul { list-style: none; margin: 0; padding: 0; min-width: 0; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
+.calendar-bar li {
+  display: inline-flex; align-items: center; gap: var(--space-1-5); min-width: 0; max-width: 220px;
+  padding: 2px var(--space-2) 2px var(--space-1-5); border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface-raised); font-size: var(--text-sm); color: var(--text-secondary);
+}
 .agenda-body { flex: 1; min-height: 0; overflow-y: auto; }
 .agenda-body .empty-state svg { width: 36px; height: 36px; color: var(--text-tertiary); }
 
