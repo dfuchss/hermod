@@ -742,7 +742,7 @@ async fn reminders_are_announced_at_most_once_a_minute() {
     let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
     scheduler.check().await;
     assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
-    // Third due at 07:45:50, second at 07:45:30: held until a minute after the first.
+    // Third due at 07:45:50, second at 07:45:30: both wait until a minute after the first.
     clock.now.fetch_add(30, Ordering::SeqCst);
     assert_eq!(scheduler.check().await, Duration::from_secs(20));
     clock.now.fetch_add(20, Ordering::SeqCst);
@@ -932,4 +932,66 @@ async fn a_shared_calendar_full_of_alarms_leaves_the_users_own_reminders() {
     let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
     scheduler.check().await;
     assert_eq!(summaries(&announced(&mut events)), ["Own"]);
+}
+
+#[tokio::test]
+async fn reminders_beyond_one_announcement_come_with_the_next_the_users_own_first() {
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    for index in 0..65 {
+        let shared = meeting(&alarm("TRIGGER:-PT15M"))
+            .replace("UID:meeting", &format!("UID:shared{index}"))
+            .replace("Planning", "Shared");
+        setup
+            .store_in("shared", true, &format!("shared{index}.ics"), &shared)
+            .await;
+    }
+    let own = meeting(&alarm("TRIGGER:-PT15M"))
+        .replace("UID:meeting", "UID:own")
+        .replace("Planning", "Own");
+    setup.store_in("personal", false, "own.ics", &own).await;
+    let clock = TestClock::at("2026-03-10 07:45");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    let first = announced(&mut events);
+    assert_eq!(first.len(), 64);
+    assert_eq!(summaries(&first)[0], "Own");
+    // The two left are neither lost nor shown before a minute has passed.
+    clock.now.fetch_add(30, Ordering::SeqCst);
+    assert_eq!(scheduler.check().await, Duration::from_secs(30));
+    assert_eq!(announced(&mut events), Vec::<EventReminder>::new());
+    clock.set("2026-03-10 07:46");
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Shared", "Shared"]);
+}
+
+#[tokio::test]
+async fn a_reminder_waiting_for_the_next_announcement_comes_after_a_restart() {
+    let mut setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    setup
+        .store("first.ics", &meeting(&alarm("TRIGGER:-PT15M")))
+        .await;
+    // At 10:00, reminded at 07:45:30.
+    let later = meeting(&alarm("TRIGGER:-PT2H14M30S"))
+        .replace("UID:meeting", "UID:later")
+        .replace("Planning", "Later")
+        .replace("20260310T090000", "20260310T110000")
+        .replace("20260310T100000", "20260310T120000");
+    setup.store("later.ics", &later).await;
+    let clock = TestClock::at("2026-03-10 07:45");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
+    clock.now.fetch_add(30, Ordering::SeqCst);
+    scheduler.check().await;
+    assert_eq!(announced(&mut events), Vec::<EventReminder>::new());
+    // Hermod quits before the next announcement and comes back after the grace time.
+    drop(scheduler);
+    setup.restart();
+    let mut events = setup.engine().subscribe();
+    clock.set("2026-03-10 08:30");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Later"]);
 }

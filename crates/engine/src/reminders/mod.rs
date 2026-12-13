@@ -21,8 +21,10 @@
 //! that was already past when its event arrived (an event synced from elsewhere, a new
 //! account) is not, beyond [`GRACE`]: no flood of old reminders. Of several alarms of one
 //! occurrence due at once, only the latest is shown. At most one batch of reminders is
-//! announced per [`ANNOUNCE_EVERY`]: what comes due meanwhile waits for the next batch (at most
-//! [`MAX_HELD`] reminders), so even a calendar made to flood shows a notification a minute.
+//! announced per [`ANNOUNCE_EVERY`], of at most [`MAX_SHOWN`] (those of the user's own
+//! calendars first), so even a calendar made to flood shows a notification a minute. What
+//! does not fit is not remembered: it is still due at the next check (and after a restart,
+//! by the rules above), and the last check's time stays before it.
 
 mod alarms;
 mod fired;
@@ -72,8 +74,8 @@ const MAX_PLANNED_IN_ALL: usize = 4_096;
 /// Seconds between two announcements at least.
 const ANNOUNCE_EVERY: i64 = 60;
 
-/// Reminders waiting for the next announcement at most; later ones are dropped.
-const MAX_HELD: usize = 64;
+/// Reminders of one announcement at most; the others wait for the next.
+const MAX_SHOWN: usize = 64;
 
 /// Events whose alarms may come due far from their occurrences that are followed at most.
 const MAX_FAR: usize = 256;
@@ -178,6 +180,8 @@ struct Due {
     event: EventId,
     /// The occurrence's start as a UTC instant.
     start: i64,
+    /// Of the user's own calendar ([`Plan::own`]).
+    own: bool,
     occurrence: hermod_store::Occurrence,
 }
 
@@ -196,8 +200,8 @@ pub struct ReminderScheduler<'engine, C: Connector> {
     far: HashSet<EventId>,
     /// When [`Self::far`] was found; None: not yet, or the calendars changed.
     far_found: Option<i64>,
-    /// Reminders shown with the next announcement.
-    held: Vec<EventReminder>,
+    /// Alarms were due that the last check could not announce.
+    waiting: bool,
     /// When reminders were last announced.
     announced: Option<i64>,
 }
@@ -220,7 +224,7 @@ impl<C: Connector> Engine<C> {
             saved: None,
             far: HashSet::new(),
             far_found: None,
-            held: Vec::new(),
+            waiting: false,
             announced: None,
         }
     }
@@ -290,7 +294,6 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             due = self.due(now);
         }
         self.handle(now, due);
-        self.announce(now);
         self.save(now).await;
         self.wait(now)
     }
@@ -464,6 +467,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
                         key,
                         event: *event,
                         start,
+                        own: plan.own,
                         occurrence: occurrence.clone(),
                     });
                 }
@@ -472,48 +476,57 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         due
     }
 
-    /// Remembers the due alarms as shown and holds them for the next announcement: the latest
-    /// of each occurrence.
+    /// Announces the due alarms, the latest of each occurrence, unless the last announcement
+    /// was less than [`ANNOUNCE_EVERY`] ago: at most [`MAX_SHOWN`] occurrences, those of the
+    /// user's own calendars first, then by start. Only the announced ones are remembered; the
+    /// last check's time stays before those left.
     fn handle(&mut self, now: i64, due: Vec<Due>) {
-        let mut shown: HashMap<(String, Option<i64>), Due> = HashMap::new();
+        let mut occurrences: HashMap<(String, Option<i64>), Vec<Due>> = HashMap::new();
         for alarm in due {
-            let at = alarm.key.due;
-            self.fired
-                .insert(alarm.key.clone(), (at + GRACE).max(alarm.start));
             let occurrence = (alarm.key.uid.clone(), alarm.key.recurrence);
-            match shown.get(&occurrence) {
-                Some(known) if known.key.due >= at => {}
-                _ => {
-                    shown.insert(occurrence, alarm);
-                }
-            }
+            occurrences.entry(occurrence).or_default().push(alarm);
         }
-        self.fired.set_checked_until(now);
-        self.fired.prune(now - LOOKBACK);
-        let mut shown: Vec<Due> = shown.into_values().collect();
-        if shown.is_empty() {
-            return;
+        let mut occurrences: Vec<Vec<Due>> = occurrences.into_values().collect();
+        for alarms in &mut occurrences {
+            alarms.sort_by_key(|alarm| alarm.key.due);
         }
-        shown.sort_by_key(|alarm| (alarm.start, alarm.event.0));
-        let reminders: Vec<EventReminder> = shown
-            .into_iter()
-            .map(|alarm| self.reminder(now, alarm))
-            .collect();
-        self.held.extend(reminders);
-        self.held.truncate(MAX_HELD);
-    }
-
-    /// Announces the held reminders, unless the last announcement was less than
-    /// [`ANNOUNCE_EVERY`] ago.
-    fn announce(&mut self, now: i64) {
+        occurrences.sort_by_key(|alarms| {
+            let last = alarms.last();
+            last.map(|alarm| (!alarm.own, alarm.start, alarm.event.0))
+        });
         let recent = self
             .announced
             .is_some_and(|at| now >= at && now - at < ANNOUNCE_EVERY);
-        if self.held.is_empty() || recent {
+        let shown = if recent { 0 } else { MAX_SHOWN };
+        let left: Vec<Vec<Due>> = occurrences.split_off(shown.min(occurrences.len()));
+        self.waiting = !left.is_empty();
+        let first_left = left.iter().flatten().map(|alarm| alarm.key.due).min();
+        let checked = first_left.map_or(now, |first| now.min(first - 1));
+        let checked = self
+            .fired
+            .checked_until()
+            .map_or(checked, |was| was.max(checked));
+        self.fired.set_checked_until(checked);
+        self.fired.prune(now - LOOKBACK);
+        self.announce(now, occurrences);
+    }
+
+    /// Announces the latest alarm of each of `occurrences` and remembers all of them.
+    fn announce(&mut self, now: i64, occurrences: Vec<Vec<Due>>) {
+        if occurrences.is_empty() {
             return;
         }
+        let mut reminders = Vec::new();
+        for mut alarms in occurrences {
+            for alarm in &alarms {
+                let expires = (alarm.key.due + GRACE).max(alarm.start);
+                self.fired.insert(alarm.key.clone(), expires);
+            }
+            if let Some(latest) = alarms.pop() {
+                reminders.push(self.reminder(now, latest));
+            }
+        }
         self.announced = Some(now);
-        let reminders = std::mem::take(&mut self.held);
         let _ = self
             .engine
             .events
@@ -569,7 +582,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             .map(|planned| self.instant(planned.due))
             .chain(
                 self.announced
-                    .filter(|_| !self.held.is_empty())
+                    .filter(|_| self.waiting)
                     .map(|at| at + ANNOUNCE_EVERY),
             )
             .filter(|at| *at > now)
