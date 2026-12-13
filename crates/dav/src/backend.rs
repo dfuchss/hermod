@@ -113,6 +113,9 @@ pub struct DavBackend<K: Kind> {
     pub(crate) sync_support: HashMap<String, bool>,
     /// Which other hosts discovery may follow a redirect to without asking the user.
     trust: wellknown::Trust,
+    /// Whether the server schedules itself (RFC 6638), as the last listing of calendars
+    /// found out.
+    pub(crate) server_schedules: Option<bool>,
     kind: PhantomData<K>,
 }
 
@@ -173,6 +176,7 @@ impl<K: Kind> DavBackend<K> {
             service,
             sync_support: HashMap::new(),
             trust: |_, _| false,
+            server_schedules: None,
             kind: PhantomData,
         })
     }
@@ -340,6 +344,42 @@ impl<K: Kind> DavBackend<K> {
             .await?
             .map_err(from_request)?;
         Ok(head)
+    }
+
+    /// The compliance classes in the `DAV` header of the answer to an OPTIONS request of
+    /// `uri` (RFC 4918, 10.1), lowercase; empty if the server answers with an error.
+    pub(crate) async fn compliance(&self, uri: &Uri) -> Result<Vec<String>, BackendError> {
+        let request = Request::builder()
+            .method(Method::OPTIONS)
+            .uri(self.absolute(uri))
+            .body(String::new())
+            .map_err(|error| BackendError::Configuration(format!("invalid URL: {error}")))?;
+        let (head, _) = timed(self.client.request_raw(request))
+            .await?
+            .map_err(from_request)?;
+        if !head.status.is_success() {
+            return Ok(Vec::new());
+        }
+        Ok(head
+            .headers
+            .get_all("dav")
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .map(|class| class.trim().to_ascii_lowercase())
+            .filter(|class| !class.is_empty())
+            .collect())
+    }
+
+    /// `uri` on the server of the base URL if it names no server itself (a home set's href is
+    /// often only a path).
+    pub(crate) fn absolute(&self, uri: &Uri) -> Uri {
+        if uri.scheme().is_some() {
+            return uri.clone();
+        }
+        let mut parts = self.client.base_url().clone().into_parts();
+        parts.path_and_query = uri.path_and_query().cloned();
+        Uri::from_parts(parts).unwrap_or_else(|_| uri.clone())
     }
 
     /// The outcome of a well-known answer that is no redirect: the URL reached after at least

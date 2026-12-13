@@ -120,6 +120,27 @@ async fn events_sync_through_sync_collection_and_calendar_multiget() {
     assert!(matches!(listing.changes, Changes::Complete(items) if items.len() == 1));
 }
 
+#[tokio::test]
+async fn the_listing_finds_out_whether_the_server_schedules_itself() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    let mut backend = backend(&server.dav_url());
+    assert_eq!(backend.server_schedules(), None);
+    backend.calendars().await.expect("calendars");
+    assert_eq!(backend.server_schedules(), Some(false));
+    assert!(
+        server
+            .requests()
+            .iter()
+            .any(|request| request.starts_with("OPTIONS ")),
+        "{:?}",
+        server.requests()
+    );
+
+    server.set_auto_schedule(true);
+    backend.calendars().await.expect("calendars");
+    assert_eq!(backend.server_schedules(), Some(true));
+}
+
 async fn backend_without_sync(server: &FakeDavServer) -> CalDavBackend {
     let mut backend = backend(&server.dav_url());
     backend.calendars().await.expect("calendars");

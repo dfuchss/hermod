@@ -4,7 +4,7 @@
 
 use crate::{Error, Store};
 use hermod_core::AccountId;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 /// Address book or calendar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -35,6 +35,29 @@ pub struct ListedCollection {
 }
 
 impl Store {
+    /// Whether `account`'s server schedules itself (see `schema_v7.sql`); None if not found
+    /// out yet.
+    pub fn server_schedules(&self, account: &AccountId) -> Result<Option<bool>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT server_schedules FROM dav_scheduling WHERE account_id = ?1",
+                params![account.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Keeps what the discovery of `account` found out about its server's scheduling.
+    pub fn set_server_schedules(&self, account: &AccountId, schedules: bool) -> Result<(), Error> {
+        self.connection.execute(
+            "INSERT INTO dav_scheduling (account_id, server_schedules) VALUES (?1, ?2)
+             ON CONFLICT (account_id) DO UPDATE SET server_schedules = excluded.server_schedules",
+            params![account.as_str(), schedules],
+        )?;
+        Ok(())
+    }
+
     /// Replaces what `account` lists of `kind` with `listed` (what the server listed now).
     pub fn set_listed_collections(
         &mut self,

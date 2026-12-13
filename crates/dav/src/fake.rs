@@ -87,6 +87,8 @@ struct DavState {
     etags: u64,
     collections: BTreeMap<String, Collection>,
     requests: Vec<String>,
+    /// The compliance classes OPTIONS answers announce (the `DAV` header).
+    compliance: &'static str,
     /// Items a multiget answers with this status instead of their data, collections whose
     /// REPORTs answer it, and under [`EVERYTHING`] the status of every request.
     refused: BTreeMap<String, StatusCode>,
@@ -202,6 +204,7 @@ impl FakeDavServer {
                 etags: 0,
                 collections: BTreeMap::new(),
                 requests: Vec::new(),
+                compliance: COMPLIANCE,
                 refused: BTreeMap::new(),
             })),
             address,
@@ -430,6 +433,16 @@ impl FakeDavServer {
         }
     }
 
+    /// With it, OPTIONS answers announce that the server schedules itself
+    /// (`calendar-auto-schedule`, RFC 6638), as Nextcloud, iCloud or Fastmail do.
+    pub fn set_auto_schedule(&self, schedules: bool) {
+        self.state().compliance = if schedules {
+            SCHEDULING_COMPLIANCE
+        } else {
+            COMPLIANCE
+        };
+    }
+
     /// Only this password is accepted from now on.
     pub fn set_password(&self, password: &str) {
         password.clone_into(&mut self.state().password);
@@ -554,6 +567,7 @@ fn route(state: &mut DavState, call: &Call) -> Response<Full<Bytes>> {
         "PUT" => put(state, call),
         "DELETE" => delete(state, call),
         "GET" if call.path.starts_with(DAV_ROOT) => status(StatusCode::OK),
+        "OPTIONS" if call.path.starts_with(DAV_ROOT) => options(state),
         _ => status(StatusCode::METHOD_NOT_ALLOWED),
     }
 }
@@ -947,6 +961,20 @@ fn xml(code: StatusCode, body: String) -> Response<Full<Bytes>> {
 fn status(code: StatusCode) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(Bytes::new()));
     *response.status_mut() = code;
+    response
+}
+
+/// The compliance classes of the server (RFC 4918, 10.1; RFC 4791, 5.1).
+const COMPLIANCE: &str = "1, 3, access-control, addressbook, calendar-access";
+/// Those of a server that schedules itself (RFC 6638, 2.1).
+const SCHEDULING_COMPLIANCE: &str =
+    "1, 3, access-control, addressbook, calendar-access, calendar-auto-schedule";
+
+fn options(state: &DavState) -> Response<Full<Bytes>> {
+    let mut response = status(StatusCode::OK);
+    response
+        .headers_mut()
+        .insert("dav", http::HeaderValue::from_static(state.compliance));
     response
 }
 

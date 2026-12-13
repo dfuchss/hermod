@@ -271,6 +271,10 @@ impl<Backend: CalendarBackend> CalendarBackend for CheckedLogin<Backend> {
         let result = self.backend.respond(answer).await;
         self.judge(result)
     }
+
+    fn server_schedules(&self) -> Option<bool> {
+        self.backend.server_schedules()
+    }
 }
 
 impl<Backend: CollectionBackend> CollectionBackend for CheckedLogin<Backend> {

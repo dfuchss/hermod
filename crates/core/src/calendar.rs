@@ -71,4 +71,11 @@ pub trait CalendarBackend: CollectionBackend {
         &mut self,
         answer: &InvitationAnswer<'_>,
     ) -> impl Future<Output = Result<Responded, BackendError>> + Send;
+
+    /// Whether the server delivers the invitations, updates and cancellations of events the
+    /// user organizes itself (RFC 6638 scheduling), as the last [`Self::calendars`] found
+    /// out; None if it has not asked.
+    fn server_schedules(&self) -> Option<bool> {
+        None
+    }
 }

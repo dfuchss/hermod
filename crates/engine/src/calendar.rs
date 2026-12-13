@@ -39,6 +39,14 @@ pub(crate) async fn discovered<'slot, C: Connector>(
         .connect_calendars(&context.account)
         .await?;
     let mut calendars = backend.calendars().await?;
+    // Kept for the events the user organizes, saved also offline: who tells the attendees.
+    if let Some(schedules) = backend.server_schedules() {
+        let account = context.account.id.clone();
+        context
+            .store
+            .run(move |store| store.set_server_schedules(&account, schedules))
+            .await?;
+    }
     // Task lists and journals are not shown.
     calendars.retain(|calendar| calendar.has_events);
     Ok(slot.insert(DiscoveredCalendars { backend, calendars }))

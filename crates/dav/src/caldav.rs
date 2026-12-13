@@ -4,8 +4,23 @@ use crate::backend::{CalDavBackend, display_name, is_read_only, property, timed}
 use crate::error::from_webdav;
 use hermod_core::calendar::{CalendarBackend, InvitationAnswer, RemoteCalendar, Responded};
 use hermod_core::collections::{BackendError, CollectionBackend};
+use http::Uri;
 use libdav::caldav::{CalendarComponent, FindCalendars, GetSupportedComponents};
 use libdav::names;
+
+/// The compliance class of a server that schedules itself (RFC 6638, 2.1).
+const AUTO_SCHEDULE: &str = "calendar-auto-schedule";
+
+/// Whether `home` is on Google's CalDAV servers, which deliver the invitations of the events
+/// they keep themselves (and do not honour SCHEDULE-AGENT=CLIENT), without saying so.
+fn is_google(home: &Uri) -> bool {
+    home.host().is_some_and(|host| {
+        let host = host.to_ascii_lowercase();
+        host == "apidata.googleusercontent.com"
+            || host == "google.com"
+            || host.ends_with(".google.com")
+    })
+}
 
 impl CalDavBackend {
     /// Whether the calendar may hold events: its `supported-calendar-component-set` lists
@@ -27,7 +42,17 @@ impl CalDavBackend {
 impl CalendarBackend for CalDavBackend {
     async fn calendars(&mut self) -> Result<Vec<RemoteCalendar>, BackendError> {
         let mut calendars: Vec<RemoteCalendar> = Vec::new();
-        for home in self.home_sets().await? {
+        let homes = self.home_sets().await?;
+        let mut schedules = homes.iter().any(|home| is_google(&self.absolute(home)));
+        if let Some(home) = homes.first().filter(|_| !schedules) {
+            schedules = self
+                .compliance(home)
+                .await?
+                .iter()
+                .any(|class| class == AUTO_SCHEDULE);
+        }
+        self.server_schedules = Some(schedules);
+        for home in homes {
             let found = timed(self.client.request(FindCalendars::new(home.path())))
                 .await?
                 .map_err(from_webdav)?
@@ -52,6 +77,10 @@ impl CalendarBackend for CalDavBackend {
         Ok(calendars)
     }
 
+    fn server_schedules(&self) -> Option<bool> {
+        self.server_schedules
+    }
+
     /// iTIP over iMIP: the user's copy is PUT (guarded like any change), and the reply is left
     /// to the caller to mail. The copy keeps SCHEDULE-AGENT=CLIENT on the organizer, so a
     /// scheduling server (RFC 6638) does not send a reply of its own.
@@ -65,5 +94,26 @@ impl CalendarBackend for CalDavBackend {
             item,
             reply_by_mail: Some(answer.reply.to_owned()),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_google;
+    use http::Uri;
+
+    #[test]
+    fn google_is_told_by_its_host() {
+        let google = |url: &str| is_google(&url.parse::<Uri>().expect("url"));
+        assert!(google(
+            "https://apidata.googleusercontent.com/caldav/v2/ada%40example.invalid/events/"
+        ));
+        assert!(google(
+            "https://calendar.google.com/calendar/dav/ada/events/"
+        ));
+        assert!(!google(
+            "https://cloud.example.org/remote.php/dav/calendars/ada/"
+        ));
+        assert!(!google("https://notgoogle.com/dav/"));
     }
 }
