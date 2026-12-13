@@ -128,7 +128,9 @@ impl BlobStore {
     /// the server. An existing blob is checked against its hash and synced, or rewritten.
     pub(crate) fn write_durable(&self, bytes: &[u8]) -> Result<String, Error> {
         let mut hashes = self.write_durable_all(&[bytes])?;
-        hashes.pop().ok_or_else(|| Error::MissingBlob(String::new()))
+        hashes
+            .pop()
+            .ok_or_else(|| Error::MissingBlob(String::new()))
     }
 
     /// [`BlobStore::write_durable`] for several blobs at once (their hashes in order): each

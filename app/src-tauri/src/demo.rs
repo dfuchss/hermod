@@ -1265,11 +1265,26 @@ pub(crate) fn write_import_tree(root: &std::path::Path) -> std::io::Result<()> {
     let regatta = root.join("Regattas").join("2015");
     std::fs::create_dir_all(&regatta)?;
     let files = [
-        (root.join("0001.eml"), tree_mail("Membership renewal 2015", "renewal")),
-        (root.join("0002.eml"), tree_mail("Spring cleaning at the boathouse", "cleaning")),
-        (root.join("Regattas").join("0003.eml"), tree_mail("Regatta calendar", "calendar")),
-        (regatta.join("0004.eml"), tree_mail("Results of the autumn regatta", "results")),
-        (regatta.join("0005.eml"), tree_mail("Results of the autumn regatta", "results")),
+        (
+            root.join("0001.eml"),
+            tree_mail("Membership renewal 2015", "renewal"),
+        ),
+        (
+            root.join("0002.eml"),
+            tree_mail("Spring cleaning at the boathouse", "cleaning"),
+        ),
+        (
+            root.join("Regattas").join("0003.eml"),
+            tree_mail("Regatta calendar", "calendar"),
+        ),
+        (
+            regatta.join("0004.eml"),
+            tree_mail("Results of the autumn regatta", "results"),
+        ),
+        (
+            regatta.join("0005.eml"),
+            tree_mail("Results of the autumn regatta", "results"),
+        ),
         (root.join("0006.eml"), "not a mail at all".to_owned()),
     ];
     for (path, contents) in files {

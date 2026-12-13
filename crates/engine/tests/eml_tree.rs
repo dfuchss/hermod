@@ -193,11 +193,13 @@ fn generate(root: &Path, shape: Shape) -> Manifest {
                 .then(|| index - 1 - random.below(recent.len().min(index)));
             (mail(index, shape, same_id_as, &mut random), Kind::Unique)
         };
-        let file = folder
-            .path
-            .join(format!("{:08X}-{index:06}.eml", random.next() & 0xFFFF_FFFF));
+        let file = folder.path.join(format!(
+            "{:08X}-{index:06}.eml",
+            random.next() & 0xFFFF_FFFF
+        ));
         std::fs::write(&file, &bytes).unwrap();
-        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_400_000_000 + u64::try_from(index).unwrap());
+        let modified = SystemTime::UNIX_EPOCH
+            + Duration::from_secs(1_400_000_000 + u64::try_from(index).unwrap());
         std::fs::File::options()
             .write(true)
             .open(&file)
@@ -274,9 +276,8 @@ fn mail(index: usize, shape: Shape, same_id_as: Option<usize>, random: &mut Rand
     head.extend_from_slice(b"\nTo: me@example.invalid\n");
     match random.below(5) {
         0 => head.extend_from_slice(format!("Subject: Report {index}\n").as_bytes()),
-        1 => head.extend_from_slice(
-            format!("Subject: =?ISO-8859-1?Q?Gr=FC=DFe_{index}?=\n").as_bytes(),
-        ),
+        1 => head
+            .extend_from_slice(format!("Subject: =?ISO-8859-1?Q?Gr=FC=DFe_{index}?=\n").as_bytes()),
         2 => head.extend_from_slice(
             format!("Subject: =?UTF-8?B?w5xiZXJzaWNodA==?= {index}\n").as_bytes(),
         ),
@@ -469,7 +470,9 @@ fn write(path: &Path, contents: &[u8]) {
 }
 
 fn simple(subject: &str, id: Option<&str>, body: &str) -> String {
-    let id = id.map_or_else(String::new, |id| format!("Message-ID: <{id}@example.org>\r\n"));
+    let id = id.map_or_else(String::new, |id| {
+        format!("Message-ID: <{id}@example.org>\r\n")
+    });
     format!(
         "From: Ada <ada@example.org>\r\nTo: me@example.org\r\nSubject: {subject}\r\n\
          Date: Sun, 1 Mar 2015 10:00:00 +0000\r\n{id}\r\n{body}\r\n"
@@ -497,9 +500,15 @@ async fn an_eml_tree_becomes_folders_without_duplicates() {
     write(&root.join("Inbox/a.eml"), twice.as_bytes());
     write(&root.join("Inbox/b.eml"), twice.as_bytes());
     write(&root.join("Inbox/c.eml"), shared.as_bytes());
-    write(&root.join("Inbox/d.eml"), in_inbox.replace("\r\n", "\n").as_bytes());
+    write(
+        &root.join("Inbox/d.eml"),
+        in_inbox.replace("\r\n", "\n").as_bytes(),
+    );
     write(&root.join("Inbox/e.eml"), anonymous.as_bytes());
-    write(&root.join("Inbox/f.eml"), anonymous.replace("\r\n", "\n").as_bytes());
+    write(
+        &root.join("Inbox/f.eml"),
+        anonymous.replace("\r\n", "\n").as_bytes(),
+    );
     write(&root.join("Inbox/2015/g.eml"), shared.as_bytes());
     let first = simple("Same id", Some("same-id"), "first content");
     let second = simple("Same id", Some("same-id"), "second content");
@@ -516,7 +525,10 @@ async fn an_eml_tree_becomes_folders_without_duplicates() {
         .unwrap();
     write(&root.join("Other/empty.eml"), b"");
     write(&root.join("Other/binary.eml"), &[0xff, 0xfe, 0x00, 0x01]);
-    write(&root.join("Other/notes.txt"), b"Subject: not an eml\r\n\r\nx\r\n");
+    write(
+        &root.join("Other/notes.txt"),
+        b"Subject: not an eml\r\n\r\nx\r\n",
+    );
     write(&root.join("Other/.DS_Store"), b"\0\0");
     std::fs::create_dir_all(root.join("Empty")).unwrap();
 
@@ -533,7 +545,10 @@ async fn an_eml_tree_becomes_folders_without_duplicates() {
         .filter(|issue| issue.kind == ImportIssueKind::Failed)
         .map(|issue| issue.file.as_str())
         .collect();
-    assert_eq!(failed, BTreeSet::from(["Other/binary.eml", "Other/empty.eml"]));
+    assert_eq!(
+        failed,
+        BTreeSet::from(["Other/binary.eml", "Other/empty.eml"])
+    );
 
     let folders = setup.folders("home").await;
     let subjects = |name: &str| folders.get(name).cloned().unwrap_or_default();
@@ -588,14 +603,20 @@ async fn a_tree_goes_inside_the_chosen_folder_or_into_the_inbox() {
         .await
         .unwrap();
     let root = setup.path("Old");
-    write(&root.join("Sub/a.eml"), simple("Inside", Some("inside"), "x").as_bytes());
+    write(
+        &root.join("Sub/a.eml"),
+        simple("Inside", Some("inside"), "x").as_bytes(),
+    );
     setup
         .engine
         .import_eml_tree(&id("home"), Some(archive), root, quiet())
         .await
         .unwrap();
     let inbox = setup.path("inbox");
-    write(&inbox.join("b.eml"), simple("To the Inbox", Some("in"), "x").as_bytes());
+    write(
+        &inbox.join("b.eml"),
+        simple("To the Inbox", Some("in"), "x").as_bytes(),
+    );
     setup.import("home", &inbox).await;
     let folders = setup.folders("home").await;
     assert_eq!(folders["Archive 2015/Old/Sub"], ["Inside"]);
@@ -689,7 +710,12 @@ fn tree_files(root: &Path) -> BTreeMap<String, Vec<Vec<u8>>> {
 /// export too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_exported_tree_reads_back_the_same() {
-    let setup = Setup::new(vec![pop_account("home"), pop_account("copy"), imap_account()]).await;
+    let setup = Setup::new(vec![
+        pop_account("home"),
+        pop_account("copy"),
+        imap_account(),
+    ])
+    .await;
     let root = setup.path("Export");
     let shape = Shape {
         seed: 3,
@@ -789,7 +815,10 @@ async fn dates(setup: &Setup, account: &str) -> Vec<(String, i64)> {
 async fn a_cancelled_export_leaves_nothing() {
     let setup = Setup::new(vec![pop_account("home")]).await;
     let root = setup.path("Export");
-    write(&root.join("a.eml"), simple("One", Some("one"), "x").as_bytes());
+    write(
+        &root.join("a.eml"),
+        simple("One", Some("one"), "x").as_bytes(),
+    );
     setup.import("home", &root).await;
     let top = setup.mailbox("home", "Export").await;
     let out = setup.path("out");

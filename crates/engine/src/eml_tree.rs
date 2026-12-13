@@ -74,10 +74,7 @@ enum Item {
     Total(u64),
     /// A directory, numbered from 0 in this order; `parent` is the number of the one it is in
     /// (None: the picked directory).
-    Folder {
-        parent: Option<usize>,
-        name: String,
-    },
+    Folder { parent: Option<usize>, name: String },
     Mail {
         folder: usize,
         file: String,
@@ -221,7 +218,8 @@ impl<C: Connector> Engine<C> {
                 if kind != ImportIssueKind::Skipped {
                     tree.run.progress.messages += 1;
                 }
-                tree.run.issue(issue_at((file.as_str(), 0), None, kind, reason));
+                tree.run
+                    .issue(issue_at((file.as_str(), 0), None, kind, reason));
             }
         }
         Ok(())
@@ -365,7 +363,10 @@ impl<C: Connector> Engine<C> {
         };
         for (folder, path) in &tree {
             let place = places.directory(staging.path(), path)?;
-            if !self.export_tree_folder(&mut export, folder.id, &place).await? {
+            if !self
+                .export_tree_folder(&mut export, folder.id, &place)
+                .await?
+            {
                 return Ok(ExportReport {
                     messages: export.progress.messages,
                     cancelled: true,
@@ -501,9 +502,7 @@ fn read_tree(root: &Path, sender: &mpsc::Sender<Item>, cancel: &AtomicBool) {
         }
         let item = match entry {
             Err(error) => {
-                let file = error
-                    .path()
-                    .map_or_default(|path| relative(root, path));
+                let file = error.path().map_or_default(|path| relative(root, path));
                 Item::Issue {
                     file,
                     kind: ImportIssueKind::Failed,
@@ -570,7 +569,10 @@ fn tree_item(
         return Some(Item::Folder { parent, name });
     }
     let name = entry.file_name().to_string_lossy();
-    if name.starts_with('.') || name.eq_ignore_ascii_case("Thumbs.db") || name.eq_ignore_ascii_case("desktop.ini") {
+    if name.starts_with('.')
+        || name.eq_ignore_ascii_case("Thumbs.db")
+        || name.eq_ignore_ascii_case("desktop.ini")
+    {
         return None;
     }
     let skipped = |reason: &str| Item::Issue {
@@ -585,7 +587,12 @@ fn tree_item(
     if !kind.is_file() || !is_eml(entry) {
         return Some(skipped("not an .eml file"));
     }
-    let Some(folder) = entry.path().parent().and_then(|parent| folders.get(parent)).copied() else {
+    let Some(folder) = entry
+        .path()
+        .parent()
+        .and_then(|parent| folders.get(parent))
+        .copied()
+    else {
         return Some(skipped("outside the picked folder"));
     };
     let metadata = entry.metadata().ok();
@@ -852,9 +859,7 @@ mod tests {
         let second = places.directory(root, &path(&["Top", "A_B"])).unwrap();
         assert_eq!(first, root.join("a_b"));
         assert_eq!(second, root.join("A_B (2)"));
-        let inner = places
-            .directory(root, &path(&["Top", "a:b", "x"]))
-            .unwrap();
+        let inner = places.directory(root, &path(&["Top", "a:b", "x"])).unwrap();
         assert_eq!(inner, root.join("a_b").join("x"));
         assert!(inner.is_dir());
         assert_eq!(free_path(root, "a_b"), root.join("a_b (2)"));

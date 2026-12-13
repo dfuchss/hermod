@@ -385,7 +385,9 @@ pub(crate) fn local_folder_name(parent: Option<&str>, leaf: &str) -> String {
         .trim()
         .chars()
         .map(|character| {
-            if character == LOCAL_DELIMITER || matches!(character, '%' | '*') || character.is_control()
+            if character == LOCAL_DELIMITER
+                || matches!(character, '%' | '*')
+                || character.is_control()
             {
                 '_'
             } else {
@@ -393,7 +395,11 @@ pub(crate) fn local_folder_name(parent: Option<&str>, leaf: &str) -> String {
             }
         })
         .collect();
-    let cleaned = if cleaned.is_empty() { "_".to_owned() } else { cleaned };
+    let cleaned = if cleaned.is_empty() {
+        "_".to_owned()
+    } else {
+        cleaned
+    };
     match parent {
         None if cleaned.eq_ignore_ascii_case("INBOX") => "INBOX".to_owned(),
         None => hermod_imap::encode_mailbox_name(&cleaned),

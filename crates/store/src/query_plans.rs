@@ -582,14 +582,18 @@ fn local(store: &mut Store) {
 
 /// An import into a local mailbox, which looks for the mail in the account first.
 fn import(store: &mut Store) {
-    let local = store.upsert_mailbox(&account(), "Imported", Some('/')).unwrap();
+    let local = store
+        .upsert_mailbox(&account(), "Imported", Some('/'))
+        .unwrap();
     let known_as = [crate::blob_hash(b"imported")];
     let imported = crate::NewLocalMail {
         mailbox: local,
         message: message(13, "imported"),
         known_as: &known_as,
     };
-    store.insert_new_local_mail(&account(), &[imported]).unwrap();
+    store
+        .insert_new_local_mail(&account(), &[imported])
+        .unwrap();
 }
 
 /// A DAV sync of an address book and editing its contacts.

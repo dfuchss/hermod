@@ -617,7 +617,9 @@ mod tests {
         let other = AccountId::new("other").unwrap();
         store.upsert_account(&other).unwrap();
         let elsewhere = store.upsert_mailbox(&other, "INBOX", None).unwrap();
-        store.insert_local_message(trash, &message(b"held")).unwrap();
+        store
+            .insert_local_message(trash, &message(b"held"))
+            .unwrap();
         store
             .insert_local_message(elsewhere, &message(b"theirs"))
             .unwrap();

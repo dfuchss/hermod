@@ -343,7 +343,10 @@ mod dialogs {
             .transpose()
     }
 
-    pub(super) async fn pick_folder(app: &AppHandle, title: &str) -> CommandResult<Option<PathBuf>> {
+    pub(super) async fn pick_folder(
+        app: &AppHandle,
+        title: &str,
+    ) -> CommandResult<Option<PathBuf>> {
         let (answer, answered) = tokio::sync::oneshot::channel();
         crate::window::file_dialog(app)
             .set_title(title)
