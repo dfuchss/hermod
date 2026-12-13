@@ -41,36 +41,138 @@ fn read() -> RegionalFormat {
     }
 }
 
-/// The language, script and region of a system locale name as a BCP 47 tag that
-/// `Intl.DateTimeFormat` always takes: `en_DE` and `en_DE.UTF-8@euro` give `en-DE`,
-/// `zh-Hans_CN` gives `zh-Hans-CN`, `de-DE_phoneb` gives `de-DE`. None for `C`, `POSIX` and
-/// anything else without a two- or three-letter language.
+/// A system locale name as a BCP 47 tag that `Intl.DateTimeFormat` always takes: language,
+/// script and region, and the calendar if one is chosen. `en_DE` and `en_DE.UTF-8@euro` give
+/// `en-DE`, `zh-Hans_CN` gives `zh-Hans-CN`, `de-DE_phoneb` gives `de-DE`. The keywords after
+/// `@` count: macOS' region override `en_US@rg=dezzzz` gives `en-DE`, `calendar=buddhist`
+/// adds `-u-ca-buddhist`, glibc's `sr_RS@latin` gives `sr-Latn-RS`. None for `C`, `POSIX`
+/// and anything else without a two- or three-letter language.
 pub(crate) fn language_tag(name: &str) -> Option<String> {
-    let base = name.trim().split(['.', '@']).next().unwrap_or_default();
-    let mut subtags = base.split(['-', '_']).peekable();
-    let language = subtags.next()?;
-    let letters = |subtag: &str, length: usize| {
-        subtag.len() == length && subtag.bytes().all(|byte| byte.is_ascii_alphabetic())
+    let name = name.trim();
+    let (base, keywords) = name.split_once('@').unwrap_or((name, ""));
+    let mut tag = Tag::parse(base.split('.').next().unwrap_or_default())?;
+    for keyword in keywords.split([';', ',']) {
+        tag.apply(keyword.trim());
+    }
+    Some(tag.text())
+}
+
+/// The parts of a language tag Hermod passes on.
+struct Tag {
+    language: String,
+    script: Option<String>,
+    region: Option<String>,
+    calendar: Option<&'static str>,
+}
+
+fn letters(subtag: &str, length: usize) -> bool {
+    subtag.len() == length && subtag.bytes().all(|byte| byte.is_ascii_alphabetic())
+}
+
+fn is_region(subtag: &str) -> bool {
+    letters(subtag, 2) || (subtag.len() == 3 && subtag.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+impl Tag {
+    /// `language[-Script][-REGION]`, separated by `-` or `_`; whatever follows is left out.
+    fn parse(base: &str) -> Option<Self> {
+        let mut subtags = base.split(['-', '_']).peekable();
+        let language = subtags.next()?;
+        if !(letters(language, 2) || letters(language, 3)) {
+            return None;
+        }
+        let script = subtags.next_if(|subtag| letters(subtag, 4)).map(title_case);
+        let region = subtags
+            .next_if(|subtag| is_region(subtag))
+            .map(str::to_ascii_uppercase);
+        Some(Self {
+            language: language.to_ascii_lowercase(),
+            script,
+            region,
+            calendar: None,
+        })
+    }
+
+    /// Applies one keyword after `@`: `rg=dezzzz`, `calendar=gregorian` (macOS, ICU) or a
+    /// glibc modifier such as `latin`. Unknown ones are left out.
+    fn apply(&mut self, keyword: &str) {
+        match keyword.split_once('=') {
+            Some((key, value)) => match key.trim().to_ascii_lowercase().as_str() {
+                "rg" => self.region = override_region(value.trim()).or(self.region.take()),
+                "calendar" | "ca" => self.calendar = calendar(value.trim()),
+                _ => {}
+            },
+            None => self.script = self.script.take().or_else(|| modifier_script(keyword)),
+        }
+    }
+
+    fn text(&self) -> String {
+        let mut text = self.language.clone();
+        for subtag in [&self.script, &self.region].into_iter().flatten() {
+            text.push('-');
+            text.push_str(subtag);
+        }
+        if let Some(calendar) = self.calendar {
+            text.push_str("-u-ca-");
+            text.push_str(calendar);
+        }
+        text
+    }
+}
+
+fn title_case(subtag: &str) -> String {
+    let (first, rest) = subtag.split_at(1);
+    format!(
+        "{}{}",
+        first.to_ascii_uppercase(),
+        rest.to_ascii_lowercase()
+    )
+}
+
+/// The region of an ICU region override, `dezzzz` (a region and `zzzz`).
+fn override_region(value: &str) -> Option<String> {
+    let (region, rest) = value.split_at_checked(2)?;
+    (letters(region, 2) && rest.eq_ignore_ascii_case("zzzz")).then(|| region.to_ascii_uppercase())
+}
+
+/// The BCP 47 name of an ICU calendar keyword; None for unknown ones.
+fn calendar(value: &str) -> Option<&'static str> {
+    const CALENDARS: [&str; 18] = [
+        "buddhist",
+        "chinese",
+        "coptic",
+        "dangi",
+        "ethioaa",
+        "ethiopic",
+        "gregory",
+        "hebrew",
+        "indian",
+        "islamic",
+        "islamic-civil",
+        "islamic-rgsa",
+        "islamic-tbla",
+        "islamic-umalqura",
+        "iso8601",
+        "japanese",
+        "persian",
+        "roc",
+    ];
+    let value = value.to_ascii_lowercase();
+    let value = match value.as_str() {
+        "gregorian" => "gregory",
+        "ethiopic-amete-alem" => "ethioaa",
+        other => other,
     };
-    if !(letters(language, 2) || letters(language, 3)) {
-        return None;
+    CALENDARS.into_iter().find(|known| *known == value)
+}
+
+/// The script a glibc locale modifier names, e.g. `sr_RS@latin`.
+fn modifier_script(modifier: &str) -> Option<String> {
+    match modifier.to_ascii_lowercase().as_str() {
+        "latin" => Some("Latn".to_owned()),
+        "cyrillic" => Some("Cyrl".to_owned()),
+        _ => None,
     }
-    let mut tag = language.to_ascii_lowercase();
-    if let Some(script) = subtags.next_if(|subtag| letters(subtag, 4)) {
-        let (first, rest) = script.split_at(1);
-        tag.push('-');
-        tag.push_str(&first.to_ascii_uppercase());
-        tag.push_str(&rest.to_ascii_lowercase());
-    }
-    let is_region = |subtag: &&str| {
-        letters(subtag, 2)
-            || (subtag.len() == 3 && subtag.bytes().all(|byte| byte.is_ascii_digit()))
-    };
-    if let Some(region) = subtags.next_if(is_region) {
-        tag.push('-');
-        tag.push_str(&region.to_ascii_uppercase());
-    }
-    Some(tag)
 }
 
 /// The clock of a Windows time pattern such as `HH:mm` or `h:mm tt`: `H` is the 24-hour,
@@ -170,8 +272,30 @@ mod tests {
             ("en_DE", Some("en-DE")),
             ("en-DE", Some("en-DE")),
             ("de_DE.UTF-8", Some("de-DE")),
-            ("sr_RS@latin", Some("sr-RS")),
-            ("en_DE@rg=gbzzzz", Some("en-DE")),
+            ("sr_RS@latin", Some("sr-Latn-RS")),
+            ("uz_UZ@cyrillic", Some("uz-Cyrl-UZ")),
+            ("zh-Hans_CN@latin", Some("zh-Hans-CN")),
+            ("de_DE.UTF-8@euro", Some("de-DE")),
+            ("en_DE@rg=gbzzzz", Some("en-GB")),
+            ("en_US@rg=dezzzz", Some("en-DE")),
+            ("en@rg=DEZZZZ", Some("en-DE")),
+            ("en_US@rg=de", Some("en-US")),
+            ("en_US@rg=1234zz", Some("en-US")),
+            ("de_DE@calendar=gregorian", Some("de-DE-u-ca-gregory")),
+            (
+                "en_US@rg=dezzzz;calendar=buddhist",
+                Some("en-DE-u-ca-buddhist"),
+            ),
+            (
+                "ar_SA@calendar=islamic-umalqura",
+                Some("ar-SA-u-ca-islamic-umalqura"),
+            ),
+            (
+                "am_ET@calendar=ethiopic-amete-alem",
+                Some("am-ET-u-ca-ethioaa"),
+            ),
+            ("en_US@calendar=bogus", Some("en-US")),
+            ("en_US@calendar=-u-x", Some("en-US")),
             ("zh-Hans_CN", Some("zh-Hans-CN")),
             ("ZH-hans-cn", Some("zh-Hans-CN")),
             ("de-DE_phoneb", Some("de-DE")),
