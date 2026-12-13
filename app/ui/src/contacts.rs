@@ -5,6 +5,7 @@
 
 use crate::conflicts::ConflictBanner;
 use crate::contact_editor::{ContactEditor, Editing};
+use crate::contact_photos::Photos;
 use crate::dav_api;
 use crate::dialog::Modal;
 use crate::format;
@@ -259,17 +260,28 @@ fn grouped(mut entries: Vec<ContactListEntry>) -> Vec<(String, Vec<ContactListEn
 fn ContactList() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let view = expect_context::<ContactsView>();
+    let photos = Photos::provide();
+    let list = NodeRef::<leptos::html::Nav>::new();
+    Effect::new(move |_| {
+        if let Some(list) = list.get() {
+            photos.attach(&list);
+        }
+    });
     let entries = LocalResource::new(move || {
         let query = view.query.get();
         ui.dav_revision().track();
         async move { dav_api::list_contacts(&query).await }
     });
     view! {
-        <nav class="contact-list" aria-label="Contact list">
+        <nav node_ref=list class="contact-list" aria-label="Contact list">
             <Transition fallback=|| ()>
                 {move || {
                     entries.get().map(|loaded| match loaded {
                         Ok(entries) => {
+                            // The whole list: the photos of contacts that are gone can go.
+                            if view.query.with_untracked(|query| query.trim().is_empty()) {
+                                photos.keep_only(&entries);
+                            }
                             let groups = grouped(entries);
                             view.order.set(groups.iter().flat_map(|(_, members)| members.iter().map(|entry| entry.id)).collect());
                             view! { <ContactGroups groups /> }.into_any()
@@ -316,10 +328,15 @@ fn ContactRow(entry: ContactListEntry) -> impl IntoView {
     let name = shown_name(&entry);
     let avatar = format!("avatar small tone-{}", format::avatar_tone(&name));
     let initials = format::initials(&name);
+    // The photo comes row by row, so the list itself carries none; the initials show until it
+    // is there, and stay if the contact turns out to have none (or it cannot be read).
+    let row = NodeRef::<leptos::html::Button>::new();
+    let photo = expect_context::<Photos>().of(&entry, row);
     let selected = move || view.selected.get() == Some(id);
     view! {
         <li>
             <button
+                node_ref=row
                 class="contact-row"
                 class:selected=selected
                 aria-current=move || selected().then_some("true")
@@ -329,7 +346,16 @@ fn ContactRow(entry: ContactListEntry) -> impl IntoView {
                     view.selected.set(Some(id));
                 }
             >
-                <span class=avatar aria-hidden="true">{initials}</span>
+                {move || match photo() {
+                    Some(photo) => {
+                        view! { <img class="avatar small contact-photo" src=photo alt="" aria-hidden="true" /> }
+                            .into_any()
+                    }
+                    None => {
+                        view! { <span class=avatar.clone() aria-hidden="true">{initials.clone()}</span> }
+                            .into_any()
+                    }
+                }}
                 <span class="contact-row-text">
                     <span class="contact-row-name ellipsis">{name}</span>
                     {entry.email.map(|email| view! { <span class="contact-row-email ellipsis">{email}</span> })}

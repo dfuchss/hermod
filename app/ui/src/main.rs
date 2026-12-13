@@ -17,6 +17,7 @@ mod compose;
 mod compose_api;
 mod conflicts;
 mod contact_editor;
+mod contact_photos;
 mod contacts;
 mod dav_api;
 mod dav_dialog;
