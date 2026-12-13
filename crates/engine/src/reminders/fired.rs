@@ -46,12 +46,36 @@ pub(crate) struct Fired {
     /// Each shown alarm with when it expires.
     entries: HashMap<FiredKey, i64>,
     changed: bool,
+    /// Read from the file (or tried to): not [`Self::unloaded`].
+    loaded: bool,
 }
 
 impl Fired {
-    /// Reads the file; a missing or unreadable one is an empty memory (the worst then is an
-    /// alarm of the last [`super::GRACE`] shown again).
-    pub(crate) fn load(path: Option<PathBuf>) -> Self {
+    /// An empty memory of the file `path`, to be [`Self::load`]ed.
+    pub(crate) fn unloaded(path: Option<PathBuf>) -> Self {
+        Self {
+            path,
+            ..Self::default()
+        }
+    }
+
+    /// Reads the file, off the async runtime; a missing or unreadable one is an empty memory
+    /// (the worst then is an alarm of the last [`super::GRACE`] shown again).
+    pub(crate) async fn load(path: Option<PathBuf>) -> Self {
+        let fallback = path.clone();
+        tokio::task::spawn_blocking(move || Self::read(path))
+            .await
+            .unwrap_or_else(|_| Self {
+                loaded: true,
+                ..Self::unloaded(fallback)
+            })
+    }
+
+    pub(crate) fn loaded(&self) -> bool {
+        self.loaded
+    }
+
+    fn read(path: Option<PathBuf>) -> Self {
         let file = path
             .as_deref()
             .and_then(|path| std::fs::read(path).ok())
@@ -66,6 +90,7 @@ impl Fired {
                 .map(|entry| (entry.key, entry.expires))
                 .collect(),
             changed: false,
+            loaded: true,
         }
     }
 
@@ -150,7 +175,7 @@ mod tests {
     async fn the_memory_survives_a_restart_and_forgets_what_expired() {
         let directory = tempfile::TempDir::new().unwrap();
         let path = directory.path().join("reminders-fired.json");
-        let mut fired = Fired::load(Some(path.clone()));
+        let mut fired = Fired::load(Some(path.clone())).await;
         assert_eq!(fired.checked_until(), None);
         fired.insert(key("single", 100), 1_000);
         fired.insert(key("series", 200), 5_000);
@@ -160,7 +185,7 @@ mod tests {
         fired.saved();
         assert!(!fired.changed());
 
-        let mut again = Fired::load(Some(path.clone()));
+        let mut again = Fired::load(Some(path.clone())).await;
         assert!(again.contains(&key("single", 100)));
         assert!(again.contains(&key("series", 200)));
         assert!(!again.contains(&key("series", 100)));
@@ -171,12 +196,12 @@ mod tests {
         assert!(again.contains(&key("series", 200)));
     }
 
-    #[test]
-    fn a_broken_file_is_an_empty_memory() {
+    #[tokio::test]
+    async fn a_broken_file_is_an_empty_memory() {
         let directory = tempfile::TempDir::new().unwrap();
         let path = directory.path().join("reminders-fired.json");
         std::fs::write(&path, "not json").unwrap();
-        let fired = Fired::load(Some(path));
+        let fired = Fired::load(Some(path)).await;
         assert!(!fired.contains(&key("single", 100)));
         assert_eq!(fired.checked_until(), None);
     }

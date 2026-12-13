@@ -227,14 +227,15 @@ impl<C: Connector> Engine<C> {
         self.reminder_scheduler(Arc::new(SystemClock)).run().await;
     }
 
-    /// A scheduler of reminders on `clock`, with the memory of the reminders shown before.
+    /// A scheduler of reminders on `clock`; its first check reads the memory of the reminders
+    /// shown before.
     pub fn reminder_scheduler(&self, clock: Arc<dyn ReminderClock>) -> ReminderScheduler<'_, C> {
         ReminderScheduler {
             engine: self,
             clock,
             plans: HashMap::new(),
             refreshed: None,
-            fired: Fired::load(self.reminders.file.clone()),
+            fired: Fired::unloaded(self.reminders.file.clone()),
             saved: None,
             far: HashSet::new(),
             far_found: None,
@@ -295,6 +296,9 @@ impl<C: Connector> ReminderScheduler<'_, C> {
     /// Announces the alarms due now that were not shown before (one
     /// [`EngineEvent::EventReminders`]) and returns how long to wait for the next check.
     pub async fn check(&mut self) -> Duration {
+        if !self.fired.loaded() {
+            self.fired = Fired::load(self.engine.reminders.file.clone()).await;
+        }
         let now = self.clock.now();
         let mut fresh = false;
         if self
