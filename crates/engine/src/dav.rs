@@ -115,12 +115,18 @@ impl<C: Connector> Engine<C> {
         let result = self
             .update_dav_account_locked(account, crate::accounts::DavEdit::Redirect)
             .await;
-        if result.is_err() {
-            // Still waiting for the user to try again.
+        // Still waiting for the user to try again, if the account still has the URL the redirect
+        // was reported for (an error after the new settings were saved leaves them on), and no
+        // newer report came meanwhile.
+        let unchanged = self
+            .dav_account(id)
+            .is_ok_and(|account| crate::normalized_url(&account.url) == pending.synced);
+        if result.is_err() && unchanged {
             self.dav_redirects
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(id.clone(), pending);
+                .entry(id.clone())
+                .or_insert(pending);
         }
         result
     }
