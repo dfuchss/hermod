@@ -414,10 +414,10 @@ async fn coach(setup: &Setup) -> String {
         .expect("search")
 }
 
-#[tokio::test]
-async fn an_address_book_is_switched_off_and_on_by_name_or_url() {
+/// A DAV account `cloud` with the address book "Rowing club" (the coach), synced; returns the
+/// server and the address book's URL.
+async fn with_club(setup: &Setup) -> (FakeDavServer, String) {
     use_mock_keyring();
-    let setup = Setup::new();
     let dav = FakeDavServer::start("ada", "secret").await;
     let club = dav.add_address_book("club", "Rowing club");
     dav.put(
@@ -432,6 +432,13 @@ async fn an_address_book_is_switched_off_and_on_by_name_or_url() {
         .await
         .expect("dav add");
     setup.run(&["dav", "sync"]).await.expect("sync");
+    (dav, club)
+}
+
+#[tokio::test]
+async fn an_address_book_is_switched_off_and_on_by_name_or_url() {
+    let setup = Setup::new();
+    let (_dav, club) = with_club(&setup).await;
     let listed = setup
         .run(&["dav", "collections"])
         .await
@@ -478,6 +485,52 @@ async fn an_address_book_is_switched_off_and_on_by_name_or_url() {
         .unwrap_err()
         .to_string();
     assert!(unknown.contains("dav collections"), "{unknown}");
+}
+
+#[tokio::test]
+async fn the_default_address_book_is_chosen_and_cleared() {
+    let setup = Setup::new();
+    let (_dav, club) = with_club(&setup).await;
+    let chosen = setup
+        .run(&["dav", "default", "Rowing club"])
+        .await
+        .expect("default");
+    assert!(
+        chosen.contains("New contacts go to Rowing club."),
+        "{chosen}"
+    );
+    let listed = setup
+        .run(&["dav", "collections"])
+        .await
+        .expect("collections");
+    assert!(
+        listed.contains(&format!("[x] address book\tRowing club (default)\t{club}")),
+        "{listed}"
+    );
+    let off_default = setup
+        .run(&["dav", "disable", "Rowing club"])
+        .await
+        .expect("disable");
+    assert!(off_default.contains("no longer synced"), "{off_default}");
+    // Off, it is no default; it cannot become one until it is on again.
+    let listed = setup
+        .run(&["dav", "collections"])
+        .await
+        .expect("collections");
+    assert!(!listed.contains("(default)"), "{listed}");
+    let refused = setup
+        .run(&["dav", "default", "Rowing club"])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("not synced"), "{refused}");
+    let cleared = setup
+        .run(&["dav", "default", "Rowing club", "--clear"])
+        .await
+        .expect("clear");
+    assert!(cleared.contains("No default address book"), "{cleared}");
+    let config = std::fs::read_to_string(setup.directory.path().join("accounts.toml")).unwrap();
+    assert!(!config.contains("default_address_book"), "{config}");
 }
 
 #[tokio::test]

@@ -4,8 +4,8 @@
 use crate::{CliError, Console, output};
 use clap::{Args, Subcommand};
 use hermod_engine::{
-    AccountId, Config, Connector, DavAccountConfig, DavAccountSummary, DavCollection, Engine,
-    secrets,
+    AccountId, Config, Connector, DavAccountConfig, DavAccountSummary, DavCollection,
+    DavCollectionKind, Engine, secrets,
 };
 use std::io::Write;
 
@@ -33,6 +33,14 @@ pub enum DavCommand {
     /// Stop syncing an address book or calendar and delete what Hermod keeps of it; refused
     /// while changes to it have not reached the server
     Disable(CollectionArgs),
+    /// Make a synced, writable address book or calendar the one new contacts or events go to
+    Default {
+        #[command(flatten)]
+        target: CollectionArgs,
+        /// Instead: no default of its kind any more
+        #[arg(long)]
+        clear: bool,
+    },
 }
 
 /// Which address book or calendar.
@@ -128,6 +136,29 @@ pub(crate) async fn run<C: Connector>(
         }
         DavCommand::Enable(target) => switch(engine, config, target, true, out).await,
         DavCommand::Disable(target) => switch(engine, config, target, false, out).await,
+        DavCommand::Default { target, clear } => {
+            let (account, collection) = find_collection(engine, config, target).await?;
+            let href = (!clear).then_some(collection.href.as_str());
+            engine
+                .set_default_collection(&account, collection.kind, href)
+                .await?;
+            let kind = output::kind_name(collection.kind);
+            if clear {
+                writeln!(out, "No default {kind} any more.")?;
+            } else {
+                writeln!(
+                    out,
+                    "New {}s go to {}.",
+                    if collection.kind == DavCollectionKind::Calendar {
+                        "event"
+                    } else {
+                        "contact"
+                    },
+                    output::one_line(&collection.name)
+                )?;
+            }
+            Ok(())
+        }
     }
 }
 

@@ -69,6 +69,14 @@ pub(crate) fn dav_accounts(
     Ok(())
 }
 
+/// `address book` or `calendar`.
+pub(crate) fn kind_name(kind: DavCollectionKind) -> &'static str {
+    match kind {
+        DavCollectionKind::AddressBook => "address book",
+        DavCollectionKind::Calendar => "calendar",
+    }
+}
+
 /// Every address book and calendar of the DAV accounts: synced or not, with its URL.
 pub(crate) fn dav_collections(
     out: &mut dyn Write,
@@ -77,16 +85,16 @@ pub(crate) fn dav_collections(
     for account in accounts {
         writeln!(out, "{}", account.id)?;
         for collection in &account.collections {
-            let kind = match collection.kind {
-                DavCollectionKind::AddressBook => "address book",
-                DavCollectionKind::Calendar => "calendar",
-            };
+            let kind = kind_name(collection.kind);
             let mut marks = Vec::new();
             if !collection.synced {
                 marks.push("not synced");
             }
             if collection.read_only {
                 marks.push("read-only");
+            }
+            if collection.default {
+                marks.push("default");
             }
             let marks = if marks.is_empty() {
                 String::new()
