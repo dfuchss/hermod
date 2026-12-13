@@ -1320,6 +1320,30 @@ mod tests {
     }
 
     #[test]
+    fn who_sends_invitations_is_automatic_unless_chosen_and_round_trips() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("accounts.toml");
+        let mut config: Config = toml::from_str(
+            "[[dav]]\nid = \"cloud\"\nurl = \"https://cloud.example.org\"\nusername = \"ada\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.dav[0].invitations_by, InvitationsBy::Automatic);
+        config.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("invitations_by"), "{text}");
+        for (choice, written) in [
+            (InvitationsBy::Hermod, "invitations_by = \"hermod\""),
+            (InvitationsBy::Server, "invitations_by = \"server\""),
+        ] {
+            config.dav[0].invitations_by = choice;
+            config.save(&path).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains(written), "{text}");
+            assert_eq!(Config::load(&path).unwrap(), config);
+        }
+    }
+
+    #[test]
     fn the_same_server_is_its_host_port_and_user() {
         let account = |url: &str, username: &str| DavAccountConfig {
             id: AccountId::new("cloud").unwrap(),
