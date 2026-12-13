@@ -1,5 +1,4 @@
-//! Which alarms were handled (shown, or let pass as too old), so none is shown twice, also
-//! across restarts, and until when the alarms were looked at, so those missed while Hermod was
+//! Which alarms were shown, so none is shown twice, also across restarts, and until when the alarms were looked at, so those missed while Hermod was
 //! not running can be told from those that were already past when they were synced.
 //!
 //! Like the rules' memory (`rules/applied.rs`), this is a JSON file in the data directory,
@@ -44,7 +43,7 @@ pub(crate) struct Fired {
     /// None: kept in memory only.
     path: Option<PathBuf>,
     checked_until: Option<i64>,
-    /// Each handled alarm with when it expires.
+    /// Each shown alarm with when it expires.
     entries: HashMap<FiredKey, i64>,
     changed: bool,
 }

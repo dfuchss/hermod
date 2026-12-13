@@ -582,3 +582,26 @@ async fn an_event_another_process_stored_is_read_within_minutes() {
     scheduler.check().await;
     assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
 }
+
+#[tokio::test]
+async fn a_clock_that_jumps_ahead_and_back_loses_no_reminder() {
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    setup
+        .store("meeting.ics", &meeting(&alarm("TRIGGER:-PT30M")))
+        .await;
+    let clock = TestClock::at("2026-03-10 07:00");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    // Two hours ahead: due 07:30 for 08:00, which has begun; too late to show.
+    clock.set("2026-03-10 09:00");
+    scheduler.check().await;
+    assert_eq!(announced(&mut events), Vec::<EventReminder>::new());
+    // Back to the real time: it comes when due.
+    clock.set("2026-03-10 07:20");
+    scheduler.check().await;
+    assert_eq!(announced(&mut events), Vec::<EventReminder>::new());
+    clock.set("2026-03-10 07:30");
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
+}

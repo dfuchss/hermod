@@ -10,7 +10,7 @@
 //! before it shows anything, so a deleted event shows nothing. Floating and all-day times
 //! are placed in the local zone at each check, so a change of the time zone applies at once.
 //!
-//! Each alarm of each occurrence is shown once: the handled ones are remembered on disk (see
+//! Each alarm of each occurrence is shown once: the shown ones are remembered on disk (see
 //! `fired.rs`). An alarm is shown up to [`GRACE`] after it was due; one missed while Hermod
 //! was not running (or the machine slept) also later, until its occurrence starts. An alarm
 //! that was already past when its event arrived (an event synced from elsewhere, a new
@@ -36,7 +36,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::sync::broadcast::error::RecvError;
 
-/// The memory of the handled alarms, in the data directory.
+/// The memory of the shown alarms, in the data directory.
 pub(crate) const FIRED_FILE: &str = "reminders-fired.json";
 
 const DAY: i64 = 86_400;
@@ -145,7 +145,7 @@ struct Plan {
     planned: Vec<Planned>,
 }
 
-/// An alarm due now, not handled yet.
+/// An alarm due now, not shown yet.
 struct Due {
     key: FiredKey,
     event: EventId,
@@ -226,7 +226,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         }
     }
 
-    /// Announces the alarms due now that were not handled before (one
+    /// Announces the alarms due now that were not shown before (one
     /// [`EngineEvent::EventReminders`]) and returns how long to wait for the next check.
     pub async fn check(&mut self) -> Duration {
         let now = self.clock.now();
@@ -309,8 +309,13 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         }
     }
 
-    /// The alarms due by `now` (and since [`LOOKBACK`]) that were not handled.
+    /// The alarms due by `now` that were not shown and are still worth showing: due within
+    /// [`GRACE`], or missed while Hermod was not running (due after the last check, of an
+    /// occurrence that has not started). Others are not remembered: they age out by
+    /// themselves, and come again if the clock goes back to their time.
     fn due(&self, now: i64) -> Vec<Due> {
+        // None: the first check ever, which has missed nothing.
+        let checked = self.fired.checked_until().unwrap_or(now);
         let mut due = Vec::new();
         for (event, plan) in &self.plans {
             for planned in &plan.planned {
@@ -318,43 +323,37 @@ impl<C: Connector> ReminderScheduler<'_, C> {
                 if at > now || at <= now - LOOKBACK {
                     continue;
                 }
+                let occurrence = &planned.occurrence;
+                let start = self.instant(Moment::at(occurrence.start, occurrence.floating));
+                let missed = at > checked && now < start;
+                if now - at > GRACE && !missed {
+                    continue;
+                }
                 let key = FiredKey {
                     uid: plan.uid.clone(),
                     recurrence: planned.recurrence,
                     due: at,
                 };
-                if self.fired.contains(&key) {
-                    continue;
+                if !self.fired.contains(&key) {
+                    due.push(Due {
+                        key,
+                        event: *event,
+                        start,
+                        occurrence: occurrence.clone(),
+                    });
                 }
-                let occurrence = &planned.occurrence;
-                due.push(Due {
-                    key,
-                    event: *event,
-                    start: self.instant(Moment {
-                        seconds: occurrence.start,
-                        floating: occurrence.floating,
-                    }),
-                    occurrence: occurrence.clone(),
-                });
             }
         }
         due
     }
 
-    /// Remembers the due alarms as handled and announces those still worth showing: the latest
-    /// of each occurrence.
+    /// Remembers the due alarms as shown and announces them: the latest of each occurrence.
     fn handle(&mut self, now: i64, due: Vec<Due>) {
-        // Missed while Hermod was not running: after the last check (none yet: nothing missed).
-        let checked = self.fired.checked_until().unwrap_or(now);
         let mut shown: HashMap<(String, Option<i64>), Due> = HashMap::new();
         for alarm in due {
             let at = alarm.key.due;
             self.fired
                 .insert(alarm.key.clone(), (at + GRACE).max(alarm.start));
-            let missed = at > checked && now < alarm.start;
-            if now - at > GRACE && !missed {
-                continue;
-            }
             let occurrence = (alarm.key.uid.clone(), alarm.key.recurrence);
             match shown.get(&occurrence) {
                 Some(known) if known.key.due >= at => {}
@@ -401,7 +400,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         }
     }
 
-    /// Saves the memory if alarms were handled, or every [`SAVE_EVERY`] for its time.
+    /// Saves the memory if alarms were shown, or every [`SAVE_EVERY`] for its time.
     async fn save(&mut self, now: i64) {
         if !self.fired.changed()
             && self

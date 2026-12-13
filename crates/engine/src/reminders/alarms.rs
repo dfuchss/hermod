@@ -50,6 +50,12 @@ pub(crate) struct Moment {
     pub(crate) floating: bool,
 }
 
+impl Moment {
+    pub(crate) fn at(seconds: i64, floating: bool) -> Self {
+        Self { seconds, floating }
+    }
+}
+
 /// One due time of an alarm of an occurrence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Planned {
