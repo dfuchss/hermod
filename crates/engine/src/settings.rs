@@ -142,6 +142,7 @@ impl<C: Connector> Engine<C> {
         Ok(GeneralSettings {
             undo_seconds: preferences.undo.seconds,
             notifications: preferences.notifications.enabled,
+            reminders: preferences.notifications.reminders,
             html_by_default: html == Some(true),
             mark_read_seconds: preferences.reading.mark_read_seconds,
             density: preferences.appearance.density,
@@ -168,6 +169,7 @@ impl<C: Connector> Engine<C> {
             let preferences = &mut user.preferences;
             preferences.undo.seconds = general.undo_seconds;
             preferences.notifications.enabled = general.notifications;
+            preferences.notifications.reminders = general.reminders;
             preferences.reading.mark_read_seconds = general.mark_read_seconds;
             preferences.appearance.density = general.density;
             preferences.appearance.intro_done = general.intro == IntroState::Done;

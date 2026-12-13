@@ -286,6 +286,7 @@ mod tests {
             density: Density::Compact,
             signature_position: SignaturePosition::AboveQuote,
             html_by_default: true,
+            reminders: false,
             ..GeneralSettings::default()
         };
         set_general_settings(&setup.engine, general).await.unwrap();
@@ -293,6 +294,7 @@ mod tests {
         let saved = setup.saved();
         assert_eq!(saved.reading.mark_read_seconds, 3);
         assert_eq!(saved.undo.seconds, 0);
+        assert!(saved.notifications.enabled && !saved.notifications.reminders);
 
         let security = AccountSecurity {
             scheme: ProtectionScheme::Smime,
