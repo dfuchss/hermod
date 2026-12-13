@@ -44,6 +44,8 @@ pub use own_keys::{
 pub use resolution::{
     RecipientKey, RecipientRequest, RecipientResolution, Resolution, resolve, usable_keys,
 };
+#[cfg(windows)]
+pub use runner::CREATE_NO_WINDOW;
 pub use runner::{ProcessRunner, RunOutput};
 pub use status::{StatusEvent, TrustLevel, parse_status, parse_status_line};
 pub use verdict::{SignatureStatus, SignatureVerdict, signature_verdicts};

@@ -71,16 +71,17 @@ impl Keyring {
     }
 
     fn run(&self, arguments: &[&str], input: &[u8]) -> Option<Vec<u8>> {
-        let mut child = Command::new(&self.gpg)
+        let mut command = Command::new(&self.gpg);
+        command
             .arg("--homedir")
             .arg(&self.home)
             .args(["--batch", "--no-tty", "--quiet", "--yes"])
             .args(arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
+            .stderr(Stdio::null());
+        no_window(&mut command);
+        let mut child = command.spawn().ok()?;
         child.stdin.take()?.write_all(input).ok()?;
         let output = child.wait_with_output().ok()?;
         output.status.success().then_some(output.stdout)
@@ -267,13 +268,23 @@ pub(crate) fn shut_down() {
 }
 
 fn stop_agent(gpg: &Path, home: &Path) {
-    let _ = Command::new(gpg.with_file_name("gpgconf"))
+    let mut command = Command::new(gpg.with_file_name("gpgconf"));
+    command
         .arg("--homedir")
         .arg(home)
         .args(["--kill", "all"])
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+        .stderr(Stdio::null());
+    no_window(&mut command);
+    let _ = command.status();
+}
+
+/// No console window flashes up on Windows when the app runs gpg.
+fn no_window(command: &mut Command) {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(command, hermod_gpg::CREATE_NO_WINDOW);
+    #[cfg(not(windows))]
+    let _ = command;
 }
 
 #[cfg(unix)]

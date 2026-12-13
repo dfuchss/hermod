@@ -23,9 +23,10 @@ use crate::GpgError;
 use crate::backend::PassphrasePrompt;
 use crate::status::{StatusEvent, parse_status};
 
-/// `CREATE_NO_WINDOW`: no console window flashes up for a GUI app.
+/// The process creation flag `CREATE_NO_WINDOW` (Windows): no console window flashes up when a
+/// GUI app runs a console program such as gpg.
 #[cfg(windows)]
-pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// How long `gpgconf --launch` may take to start a daemon.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(10);
