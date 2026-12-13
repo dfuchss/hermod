@@ -1,11 +1,12 @@
 //! The mail panes: the message list beside the reader (the columns layout), or above it with
 //! a splitter between them (the stacked layout, Thunderbird's classic view). The splitter is
 //! dragged with the pointer or moved with the arrow keys; the height is saved when it is let
-//! go (`stacked_list_height` in the General preferences). The stylesheet keeps the height
+//! go or the keys rest (`stacked_list_height`, saved on its own with the layout). The stylesheet keeps the height
 //! between the minimums of both panes, so a smaller window never hides either.
 
-use crate::settings::{Settings, save_general};
+use crate::settings::{Settings, save_layout};
 use crate::state::Ui;
+use leptos::html;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
@@ -110,10 +111,13 @@ fn keyed_height(key: &str, shift: bool, height: i32, available: i32) -> Option<i
     Some(clamp_height(wanted, available))
 }
 
-/// Saves the list height (None: back to the default share).
+/// How long the arrow keys rest before their height is saved: holding a key saves once.
+const KEY_SAVE_DELAY_MS: u32 = 400;
+
+/// Saves the list height (None: back to the default share); nothing when it is the saved one.
 fn save(ui: Ui, settings: Settings, height: Option<i32>) {
     let height = height.and_then(|height| u32::try_from(height).ok());
-    save_general(ui, settings, |general| {
+    save_layout(ui, settings, |general| {
         general.stacked_list_height = height;
     });
 }
@@ -125,21 +129,29 @@ struct Bar {
     settings: Settings,
     split: Split,
     drag: StoredValue<Option<Drag>>,
+    /// Counts the key presses, so only the last of a run saves.
+    keys: StoredValue<u32>,
     /// What assistive technology reads: the list's height and the most it can have.
     value: RwSignal<(i32, i32)>,
+    node: NodeRef<html::Div>,
 }
 
 impl Bar {
-    fn refresh(self, splitter: &web_sys::Element) {
-        if let Some((height, available)) = measure(splitter) {
-            self.value
-                .set((height, (available - MIN_READER).max(MIN_LIST)));
+    /// Reads the list's height and the room there is again.
+    fn refresh(self) {
+        let Some(Some(splitter)) = self.node.try_get_untracked() else {
+            return;
+        };
+        if let Some((height, available)) = measure(&splitter) {
+            let _ = self
+                .value
+                .try_set((height, (available - MIN_READER).max(MIN_LIST)));
         }
     }
 
     /// Measures again once the panes have their new size.
-    fn refresh_later(self, splitter: web_sys::Element) {
-        request_animation_frame(move || self.refresh(&splitter));
+    fn refresh_later(self) {
+        request_animation_frame(move || self.refresh());
     }
 
     fn pointer_down(self, event: &web_sys::PointerEvent) {
@@ -162,50 +174,69 @@ impl Bar {
             height,
             available,
         }));
-        self.split.dragged.set(Some(height));
     }
 
+    /// Follows the pointer; a click that does not move fixes no height.
     fn pointer_move(self, event: &web_sys::PointerEvent) {
-        if let Some(start) = self.drag.get_value() {
-            let wanted = start.height + event.client_y() - start.y;
-            self.split
-                .dragged
-                .set(Some(clamp_height(wanted, start.available)));
+        let Some(start) = self.drag.get_value() else {
+            return;
+        };
+        let height = clamp_height(start.height + event.client_y() - start.y, start.available);
+        if height != start.height || self.split.dragged.get_untracked().is_some() {
+            self.split.dragged.set(Some(height));
         }
     }
 
-    fn pointer_up(self, event: &web_sys::PointerEvent) {
+    fn pointer_up(self) {
         if self.drag.get_value().is_none() {
             return;
         }
         self.drag.set_value(None);
-        save(self.ui, self.settings, self.split.dragged.get_untracked());
-        self.split.dragged.set(None);
-        if let Some(splitter) = splitter_of(event) {
-            self.refresh_later(splitter);
+        if let Some(height) = self.split.dragged.get_untracked() {
+            save(self.ui, self.settings, Some(height));
+            self.split.dragged.set(None);
         }
+        self.refresh_later();
     }
 
+    /// Moves the splitter at once and saves after the keys rest.
     fn key_down(self, event: &web_sys::KeyboardEvent) {
         let Some(splitter) = splitter_of(event) else {
             return;
         };
-        let Some((height, available)) = measure(&splitter) else {
+        let Some((measured, available)) = measure(&splitter) else {
             return;
         };
-        if let Some(height) = keyed_height(&event.key(), event.shift_key(), height, available) {
-            // Handled: the list's own arrow keys must not move the selection as well.
-            event.prevent_default();
-            save(self.ui, self.settings, Some(height));
-            self.refresh_later(splitter);
-        }
+        // Keys pressed in a quick run go on from the last one's height, laid out or not.
+        let height = self.split.dragged.get_untracked().unwrap_or(measured);
+        let Some(height) = keyed_height(&event.key(), event.shift_key(), height, available) else {
+            return;
+        };
+        // Handled: the list's own arrow keys must not move the selection as well.
+        event.prevent_default();
+        self.split.dragged.set(Some(height));
+        self.keys.update_value(|keys| *keys += 1);
+        let press = self.keys.get_value();
+        leptos::task::spawn_local(async move {
+            gloo_timers::future::TimeoutFuture::new(KEY_SAVE_DELAY_MS).await;
+            if self.keys.try_get_value() != Some(press) {
+                return;
+            }
+            if let Some(Some(height)) = self.split.dragged.try_get_untracked() {
+                save(self.ui, self.settings, Some(height));
+                let _ = self.split.dragged.try_set(None);
+            }
+            self.refresh_later();
+        });
+        self.refresh_later();
     }
 
-    fn reset(self, event: &web_sys::MouseEvent) {
+    fn reset(self) {
+        // A key save still waiting would fix a height again.
+        self.keys.update_value(|keys| *keys += 1);
+        self.split.dragged.set(None);
         save(self.ui, self.settings, None);
-        if let Some(splitter) = splitter_of(event) {
-            self.refresh_later(splitter);
-        }
+        self.refresh_later();
     }
 }
 
@@ -219,8 +250,17 @@ pub(crate) fn Splitter() -> impl IntoView {
         settings,
         split: expect_context::<Split>(),
         drag: StoredValue::new(None),
+        keys: StoredValue::new(0),
         value: RwSignal::new((MIN_LIST, MIN_LIST)),
+        node: NodeRef::new(),
     };
+    // The values follow the list's size: a new height, layout or window size.
+    Effect::new(move |_| {
+        let _height = bar.split.list_height(settings);
+        bar.refresh_later();
+    });
+    let resize = window_event_listener(leptos::ev::resize, move |_| bar.refresh());
+    on_cleanup(move || resize.remove());
     let dragged = bar.split.dragged;
     let value = bar.value;
     move || {
@@ -228,6 +268,7 @@ pub(crate) fn Splitter() -> impl IntoView {
             view! {
                 <div
                     class="splitter"
+                    node_ref=bar.node
                     role="separator"
                     tabindex="0"
                     aria-orientation="horizontal"
@@ -238,15 +279,10 @@ pub(crate) fn Splitter() -> impl IntoView {
                     title="Drag to resize; double-click for the default height"
                     on:pointerdown=move |event| bar.pointer_down(&event)
                     on:pointermove=move |event| bar.pointer_move(&event)
-                    on:pointerup=move |event| bar.pointer_up(&event)
-                    on:pointercancel=move |event| bar.pointer_up(&event)
+                    on:pointerup=move |_| bar.pointer_up()
+                    on:pointercancel=move |_| bar.pointer_up()
                     on:keydown=move |event| bar.key_down(&event)
-                    on:dblclick=move |event| bar.reset(&event)
-                    on:focus=move |event| {
-                        if let Some(splitter) = splitter_of(&event) {
-                            bar.refresh(&splitter);
-                        }
-                    }
+                    on:dblclick=move |_| bar.reset()
                 ></div>
             }
         })

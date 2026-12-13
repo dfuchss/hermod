@@ -197,6 +197,23 @@ impl<C: Connector> Engine<C> {
         self.save_or_restore(old).await
     }
 
+    /// Changes the mail layout and the height of the list above the reader, and nothing else:
+    /// the splitter saves often, and must never write back other preferences.
+    pub async fn set_mail_layout(
+        &self,
+        layout: MailLayout,
+        stacked_list_height: Option<u32>,
+    ) -> Result<(), Error> {
+        let old = {
+            let mut user = self.user_settings();
+            let old = user.clone();
+            user.preferences.appearance.mail_layout = layout;
+            user.preferences.appearance.stacked_list_height = stacked_list_height;
+            old
+        };
+        self.save_or_restore(old).await
+    }
+
     /// Saves the accounts file; if that fails, the settings are `old` again.
     pub(crate) async fn save_or_restore(&self, old: UserSettings) -> Result<(), Error> {
         let saved = self.save_config().await;

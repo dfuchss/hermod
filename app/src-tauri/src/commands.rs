@@ -16,9 +16,9 @@ use hermod_protocol::{
     AppInfo, AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, ComposeOpen,
     DavAccountSummary, DavCollectionDefault, DavCollectionSync, DisplayMessage, FailedMail,
     FoundKey, GeneralSettings, HtmlPreference, HtmlScope, Identity, Invitation, InvitationResponse,
-    MailboxSummary, MessageAuthentication, MessageSummary, NewAccount, NewDavAccount, PinnedKey,
-    ProtectionScheme, RecipientKeyStatus, RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage,
-    SearchRequest, SenderCrypto, Signature,
+    MailLayout, MailboxSummary, MessageAuthentication, MessageSummary, NewAccount, NewDavAccount,
+    PinnedKey, ProtectionScheme, RecipientKeyStatus, RecipientSuggestion, ReplyKind, SchemeChoice,
+    SearchPage, SearchRequest, SenderCrypto, Signature,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -787,6 +787,16 @@ pub(crate) async fn set_general_settings(
     settings: GeneralSettings,
 ) -> CommandResult<()> {
     settings::set_general_settings(&state.engine, settings).await
+}
+
+/// Changes and saves only the mail layout and the list height above the reader.
+#[tauri::command]
+pub(crate) async fn set_mail_layout(
+    state: State<'_, AppState>,
+    layout: MailLayout,
+    list_height: Option<u32>,
+) -> CommandResult<()> {
+    settings::set_mail_layout(&state.engine, layout, list_height).await
 }
 
 /// The edit form of a mail account (without its password).

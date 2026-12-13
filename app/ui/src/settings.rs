@@ -28,6 +28,8 @@ const LINE_ROW_HEIGHT: i32 = 36;
 const COMPACT_LINE_ROW_HEIGHT: i32 = 28;
 
 thread_local! {
+    /// The mail layout saves: whether one is on its way, and the latest wanted after it.
+    static LAYOUT_SAVES: std::cell::RefCell<LayoutSaves> = std::cell::RefCell::default();
     /// The row height of the last settings seen, for code outside the reactive tree.
     static ROW: Cell<i32> = const { Cell::new(ROW_HEIGHT) };
     /// The settings of the main window, for code outside the reactive tree (the demo).
@@ -217,6 +219,69 @@ pub(crate) fn save_general(ui: Ui, settings: Settings, change: impl FnOnce(&mut 
     });
 }
 
+/// The mail layout and the list height above the reader, as `set_mail_layout` saves them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MailLayoutSave {
+    layout: MailLayout,
+    list_height: Option<u32>,
+}
+
+/// One save at a time: a save asked for while one is on its way waits, and only the latest
+/// of those is sent, so the file never ends with an older value.
+#[derive(Default)]
+struct LayoutSaves {
+    busy: bool,
+    pending: Option<MailLayoutSave>,
+}
+
+impl LayoutSaves {
+    /// Takes `wanted` in; true if it is to be sent now.
+    fn ask(&mut self, wanted: MailLayoutSave) -> bool {
+        if self.busy {
+            self.pending = Some(wanted);
+            false
+        } else {
+            self.busy = true;
+            true
+        }
+    }
+
+    /// A save finished: the one to send next, if any.
+    fn done(&mut self) -> Option<MailLayoutSave> {
+        let next = self.pending.take();
+        self.busy = next.is_some();
+        next
+    }
+}
+
+/// Changes the mail layout or the list height and saves just those (never the rest of the
+/// General preferences, which may have changed elsewhere since they were read). Nothing is
+/// written when nothing changed.
+pub(crate) fn save_layout(ui: Ui, settings: Settings, change: impl FnOnce(&mut GeneralSettings)) {
+    let before = settings.general.get_untracked();
+    let mut general = before;
+    change(&mut general);
+    if general == before {
+        return;
+    }
+    settings.general.set(general);
+    let wanted = MailLayoutSave {
+        layout: general.mail_layout,
+        list_height: general.stacked_list_height,
+    };
+    if !LAYOUT_SAVES.with(|saves| saves.borrow_mut().ask(wanted)) {
+        return;
+    }
+    leptos::task::spawn_local(async move {
+        let mut next = Some(wanted);
+        while let Some(save) = next {
+            ui.report(call::<()>("set_mail_layout", save).await);
+            next = LAYOUT_SAVES.with(|saves| saves.borrow_mut().done());
+        }
+    });
+}
+
 #[component]
 fn GeneralSection() -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -298,7 +363,7 @@ fn GeneralChoices() -> impl IntoView {
     let layout = move |choice: MailLayout, label: &'static str| {
         view! {
             <button type="button" aria-pressed=move || general.with(|g| g.mail_layout == choice).to_string()
-                on:click=move |_| save_general(ui, settings, |g| g.mail_layout = choice)>{label}</button>
+                on:click=move |_| save_layout(ui, settings, |g| g.mail_layout = choice)>{label}</button>
         }
     };
     let calendar_view = move |choice: CalendarView, label: &'static str| {
@@ -1218,6 +1283,23 @@ mod tests {
         ROW.with(|row| row.set(COMPACT_ROW_HEIGHT));
         assert_eq!(row_height(), COMPACT_ROW_HEIGHT);
         ROW.with(|row| row.set(ROW_HEIGHT));
+    }
+
+    #[test]
+    fn layout_saves_go_one_at_a_time_and_only_the_latest_waits() {
+        let save = |height| MailLayoutSave {
+            layout: MailLayout::Stacked,
+            list_height: Some(height),
+        };
+        let mut saves = LayoutSaves::default();
+        assert!(saves.ask(save(300)));
+        assert!(!saves.ask(save(310)));
+        assert!(!saves.ask(save(320)));
+        assert_eq!(saves.done(), Some(save(320)));
+        assert!(!saves.ask(save(330)), "still busy with 320");
+        assert_eq!(saves.done(), Some(save(330)));
+        assert_eq!(saves.done(), None);
+        assert!(saves.ask(save(340)), "idle again");
     }
 
     #[test]

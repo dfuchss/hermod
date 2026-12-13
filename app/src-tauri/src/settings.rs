@@ -5,7 +5,7 @@
 use crate::mail::{CommandResult, account_id};
 use hermod_engine::{ConnectionSecurity, Connector, Engine, Incoming};
 use hermod_protocol::{
-    AccountSecurity, GeneralSettings, Identity, NewAccount, PinnedKey, PopOptions,
+    AccountSecurity, GeneralSettings, Identity, MailLayout, NewAccount, PinnedKey, PopOptions,
     ProtectionScheme, Signature,
 };
 
@@ -24,6 +24,17 @@ pub(crate) async fn set_general_settings<C: Connector>(
     settings: GeneralSettings,
 ) -> CommandResult<()> {
     engine.set_general_settings(settings).await.map_err(text)
+}
+
+pub(crate) async fn set_mail_layout<C: Connector>(
+    engine: &Engine<C>,
+    layout: MailLayout,
+    list_height: Option<u32>,
+) -> CommandResult<()> {
+    engine
+        .set_mail_layout(layout, list_height)
+        .await
+        .map_err(text)
 }
 
 /// The edit form of a mail account as it is configured, with an empty password (sending
@@ -275,6 +286,42 @@ mod tests {
         let listed = &setup.engine.accounts()[0];
         assert_eq!(listed.identities, identities);
         assert_eq!(listed.signatures, saved_signatures);
+    }
+
+    /// The splitter's narrow save writes the layout and the list height only: a choice made
+    /// elsewhere since the settings were read (HTML for all mail, from the reader) stays.
+    #[tokio::test]
+    async fn the_mail_layout_is_saved_alone() {
+        let setup = Setup::with_account("work").await;
+        let general = GeneralSettings {
+            density: Density::Compact,
+            ..GeneralSettings::default()
+        };
+        set_general_settings(&setup.engine, general).await.unwrap();
+        setup
+            .engine
+            .set_html_preference(
+                "ann@example.org",
+                hermod_protocol::HtmlScope::All,
+                Some(true),
+            )
+            .await
+            .unwrap();
+        set_mail_layout(&setup.engine, MailLayout::Stacked, Some(280))
+            .await
+            .unwrap();
+        let read = general_settings(&setup.engine).await.unwrap();
+        assert!(read.html_by_default, "the reader's choice was kept");
+        assert_eq!(read.density, Density::Compact);
+        assert_eq!(read.mail_layout, MailLayout::Stacked);
+        assert_eq!(read.stacked_list_height, Some(280));
+        let saved = setup.saved();
+        assert_eq!(saved.appearance.mail_layout, MailLayout::Stacked);
+        assert_eq!(saved.appearance.stacked_list_height, Some(280));
+        set_mail_layout(&setup.engine, MailLayout::Columns, None)
+            .await
+            .unwrap();
+        assert_eq!(setup.saved().appearance.stacked_list_height, None);
     }
 
     #[tokio::test]
