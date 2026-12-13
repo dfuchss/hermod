@@ -420,7 +420,7 @@ fn ContactSheet(details: ContactDetails) -> impl IntoView {
                     <button data-shortcut="edit-contact" title="Edit (E)" disabled=locked on:click=edit>
                         <Icon icon=icondata::LuPencil />"Edit"
                     </button>
-                    <button class="icon-button danger" aria-label="Delete contact" data-tooltip="Delete (⌫)"
+                    <button class="icon-button danger" aria-label="Delete contact" data-tooltip=format!("Delete contact  {}", keys::label("Backspace"))
                         data-shortcut="delete-contact" disabled=locked on:click=delete>
                         <Icon icon=icondata::LuTrash2 />
                     </button>

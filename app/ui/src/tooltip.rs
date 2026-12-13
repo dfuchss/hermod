@@ -18,6 +18,9 @@ const GAP: f64 = 6.0;
 const MARGIN: f64 = 8.0;
 /// The id of the hint, for the `aria-describedby` of the control it belongs to.
 const ID: &str = "hermod-tooltip";
+/// The id of the spoken form of a hint with a shortcut ("Print, shortcut Ctrl+P"): a hidden
+/// element, which a description may still refer to.
+const SPOKEN_ID: &str = "hermod-tooltip-spoken";
 
 /// A box on the page, in CSS pixels from the window's top left corner.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,10 +60,66 @@ fn area(rect: &web_sys::DomRect) -> Area {
     }
 }
 
+/// Keys written as a name (Windows and Linux; the Mac writes symbols, see `SYMBOLS`).
+const NAMED_KEYS: [&str; 24] = [
+    "Esc",
+    "Escape",
+    "Delete",
+    "Del",
+    "Backspace",
+    "Enter",
+    "Return",
+    "Tab",
+    "Space",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+    "PgUp",
+    "PgDn",
+    "Up",
+    "Down",
+    "Left",
+    "Right",
+    "Insert",
+    "Shift",
+    "Ctrl",
+    "Alt",
+    "Cmd",
+];
+/// The symbols of the Mac's modifier and special keys.
+const SYMBOLS: [char; 8] = ['⌘', '⇧', '⌥', '⌃', '↩', '⌫', '⎋', '⇥'];
+
+/// Whether `text` is how a shortcut is written: one character, keys joined by `+`, a Mac key
+/// symbol, a key's name or a function key. A word of a hint ("Open  Inbox") is none of these.
+fn is_key(text: &str) -> bool {
+    let function_key = text
+        .strip_prefix('F')
+        .and_then(|number| number.parse::<u8>().ok())
+        .is_some_and(|number| (1..=12).contains(&number));
+    text.chars().count() == 1
+        || text.contains('+')
+        || text.contains(SYMBOLS)
+        || function_key
+        || NAMED_KEYS.contains(&text)
+}
+
+/// A hint `text` split into its label and its shortcut: the convention is `Label  Key`, the key
+/// after the last two spaces (see `keys::label`); only a [`is_key`] counts as one.
+fn split_shortcut(text: &str) -> (&str, Option<&str>) {
+    match text.rsplit_once("  ") {
+        Some((label, key)) if !label.trim().is_empty() && is_key(key) => {
+            (label.trim_end(), Some(key))
+        }
+        _ => (text, None),
+    }
+}
+
 /// The floating hint and the control it belongs to.
 #[derive(Clone)]
 struct Hint {
     element: HtmlElement,
+    spoken: HtmlElement,
     anchor: Rc<RefCell<Option<Element>>>,
 }
 
@@ -73,8 +132,12 @@ impl Hint {
         // Out of the accessibility tree, so no stale hint is found there; a control it
         // describes still gets its text (a description may refer to a hidden element).
         let _ = element.set_attribute("aria-hidden", "true");
+        let spoken: HtmlElement = document.create_element("div").ok()?.dyn_into().ok()?;
+        spoken.set_id(SPOKEN_ID);
+        spoken.set_hidden(true);
         Some(Self {
             element,
+            spoken,
             anchor: Rc::default(),
         })
     }
@@ -98,8 +161,12 @@ impl Hint {
         };
         if self.element.parent_element().as_ref() != Some(&container) {
             let _ = container.append_child(&self.element);
+            let _ = container.append_child(&self.spoken);
         }
-        self.element.set_text_content(Some(&text));
+        let (label, shortcut) = split_shortcut(&text);
+        let aria_label = control.get_attribute("aria-label");
+        let spoken = description(aria_label.as_deref(), label, shortcut);
+        self.fill(label, shortcut, spoken.as_deref());
         // Measured at the window's left edge, where nothing narrows it.
         let style = self.element.style();
         let _ = style.set_property("left", "0px");
@@ -118,14 +185,27 @@ impl Hint {
         let _ = style.set_property("left", &format!("{left}px"));
         let _ = style.set_property("top", &format!("{top}px"));
         let _ = self.element.class_list().add_1("visible");
-        if describes(control.get_attribute("aria-label").as_deref(), &text)
-            && !control.has_attribute("aria-describedby")
-        {
-            let _ = control.set_attribute("aria-describedby", ID);
+        if spoken.is_some() && !control.has_attribute("aria-describedby") {
+            let id = if shortcut.is_some() { SPOKEN_ID } else { ID };
+            let _ = control.set_attribute("aria-describedby", id);
         }
         if let Some(previous) = self.anchor.replace(Some(control)) {
             undescribe(&previous);
         }
+    }
+
+    /// Puts the label into the hint, and the shortcut after it as a key chip; `spoken` is what
+    /// a control with a shortcut is described with.
+    fn fill(&self, label: &str, shortcut: Option<&str>, spoken: Option<&str>) {
+        self.element.set_text_content(Some(label));
+        if let Some(key) = shortcut
+            && let Some(document) = web_sys::window().and_then(|window| window.document())
+            && let Ok(kbd) = document.create_element("kbd")
+        {
+            kbd.set_text_content(Some(key));
+            let _ = self.element.append_child(&kbd);
+        }
+        self.spoken.set_text_content(spoken);
     }
 
     fn hide(&self) {
@@ -154,15 +234,26 @@ impl Hint {
     }
 }
 
-/// Whether a hint `text` tells more than the control's `label` (its `aria-label`), so it is
-/// worth reading out as the control's description.
-fn describes(label: Option<&str>, text: &str) -> bool {
-    label.is_none_or(|label| label.trim() != text.trim())
+/// What a hint with this `label` and `shortcut` adds to the control it belongs to (whose name
+/// is its `aria-label`, if any): the shortcut alone where the name already is the label, so the
+/// name is not read twice; the whole hint where it tells more than the name; None where it only
+/// repeats the name.
+fn description(aria_label: Option<&str>, label: &str, shortcut: Option<&str>) -> Option<String> {
+    let named = aria_label.is_some_and(|name| name.trim() == label.trim());
+    match shortcut {
+        Some(key) if named => Some(format!("Shortcut {key}")),
+        Some(key) => Some(format!("{label}, shortcut {key}")),
+        None if named => None,
+        None => Some(label.to_owned()),
+    }
 }
 
 /// Drops the description [`Hint::show`] gave `control`.
 fn undescribe(control: &Element) {
-    if control.get_attribute("aria-describedby").as_deref() == Some(ID) {
+    if matches!(
+        control.get_attribute("aria-describedby").as_deref(),
+        Some(ID | SPOKEN_ID)
+    ) {
         let _ = control.remove_attribute("aria-describedby");
     }
 }
@@ -241,10 +332,89 @@ mod tests {
     }
 
     #[test]
-    fn a_hint_that_repeats_the_name_is_no_description() {
-        assert!(!describes(Some("Sync now"), "Sync now"));
-        assert!(describes(Some("Settings"), "Settings  Ctrl+,"));
-        assert!(describes(None, "Encrypt for every recipient and you"));
+    fn a_hint_describes_what_the_name_does_not_say() {
+        assert_eq!(description(Some("Sync now"), "Sync now", None), None);
+        assert_eq!(
+            description(Some("Settings"), "Settings", Some("Ctrl+,")).as_deref(),
+            Some("Shortcut Ctrl+,")
+        );
+        assert_eq!(
+            description(None, "Settings", Some("Ctrl+,")).as_deref(),
+            Some("Settings, shortcut Ctrl+,")
+        );
+        assert_eq!(
+            description(None, "Encrypt for every recipient and you", None).as_deref(),
+            Some("Encrypt for every recipient and you")
+        );
+    }
+
+    /// Every shortcut the app writes with `keys::label` (and the named keys of `keys::label_for`)
+    /// is told from a word of a hint, as the Mac and as Windows and Linux write it.
+    #[test]
+    fn every_label_of_a_key_is_a_key() {
+        let shortcuts = [
+            "Delete",
+            "Backspace",
+            "Enter",
+            "Escape",
+            "Tab",
+            "Space",
+            "Mod+,",
+            "Mod+Enter",
+            "Mod+P",
+            "Mod+Shift+K",
+            "Shift+J",
+            "Shift+K",
+            "Shift+R",
+            "Alt+Enter",
+            "Up",
+            "Down",
+            "Home",
+            "End",
+            "PageUp",
+            "PageDown",
+            "F1",
+            "F5",
+            "F12",
+            "J",
+            "?",
+            "/",
+        ];
+        for shortcut in shortcuts {
+            for mac in [true, false] {
+                let label = crate::keys::label_for(shortcut, mac);
+                assert!(is_key(&label), "{shortcut} as {label} (mac: {mac})");
+            }
+        }
+        for word in ["Inbox", "Draft", "F13", "Function", "Open"] {
+            assert!(!is_key(word), "{word}");
+        }
+    }
+
+    #[test]
+    fn a_shortcut_follows_the_two_spaces_of_the_label() {
+        for (text, label, key) in [
+            ("Calendar  A", "Calendar", "A"),
+            ("Print  Ctrl+P", "Print", "Ctrl+P"),
+            ("Settings  Ctrl+,", "Settings", "Ctrl+,"),
+            ("Print  ⌘P", "Print", "⌘P"),
+            ("Delete  ⌫", "Delete", "⌫"),
+            ("Delete  Delete", "Delete", "Delete"),
+            ("Clear the selection  Esc", "Clear the selection", "Esc"),
+            ("Search  /", "Search", "/"),
+        ] {
+            assert_eq!(split_shortcut(text), (label, Some(key)), "{text}");
+        }
+        for text in [
+            "Sync now",
+            "Open  Inbox",
+            "Two  words here",
+            "  A",
+            "Label  ",
+            "Label  two words",
+        ] {
+            assert_eq!(split_shortcut(text), (text, None), "{text}");
+        }
     }
 
     #[test]
