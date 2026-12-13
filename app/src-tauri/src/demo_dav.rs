@@ -83,6 +83,7 @@ pub(crate) fn start(now: i64) -> Result<DemoDav, Error> {
         contacts: true,
         calendars: true,
         insecure_plain_loopback: false,
+        invitations_by: hermod_engine::InvitationsBy::default(),
         collections: hermod_engine::DavCollections::default(),
     };
     Ok(DemoDav { server, account })

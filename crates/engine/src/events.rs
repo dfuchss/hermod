@@ -24,7 +24,8 @@ use hermod_core::AccountId;
 use hermod_core::calendar::{CalendarId, EventId};
 use hermod_mime::Mailbox;
 use hermod_protocol::{
-    Attendee, EventDetails, EventDraft, InvitationPlan, InvitationResponse, OccurrenceRef, Person,
+    Attendee, EventDetails, EventDraft, InvitationPlan, InvitationResponse, InvitationsBy,
+    OccurrenceRef, Person,
 };
 use hermod_store::{Store, StoredCalendar, StoredEvent};
 
@@ -40,6 +41,8 @@ struct Loaded {
     event: StoredEvent,
     calendar: StoredCalendar,
     object: ICalendar,
+    /// Who tells the attendees for the calendar's account.
+    scheduling: Mode,
 }
 
 impl<C: Connector> Engine<C> {
@@ -190,6 +193,7 @@ impl<C: Connector> Engine<C> {
             updated: planned.updated,
             cancelled: planned.removed,
             by_server: prepared.server,
+            organizer_unknown: prepared.organizer_unknown && planned.significant,
         })
     }
 
@@ -209,7 +213,7 @@ impl<C: Connector> Engine<C> {
                     return Ok((Vec::new(), false));
                 }
                 let (base, whom) = organizing.told(store, &stored)?;
-                let by_server = !Organizing::mails_cancellation(store, &stored, base.as_ref())?;
+                let by_server = !organizing.mails_cancellation(store, &stored, base.as_ref())?;
                 Ok((whom, by_server))
             })
             .await?;
@@ -233,11 +237,16 @@ impl<C: Connector> Engine<C> {
             .iter()
             .any(|person| !me.contains(&person.email.trim().to_ascii_lowercase()))
         {
-            let stored = self
+            let choices = self.invitation_choices();
+            let (stored, scheduling) = self
                 .store
-                .run(move |store| store.calendar(calendar))
+                .try_run(move |store| {
+                    let stored = store.calendar(calendar)?;
+                    let scheduling = scheduling_of(store, calendar, &choices)?;
+                    Ok((stored, scheduling))
+                })
                 .await?;
-            let organizer = self.organizer_for(&stored)?.person();
+            let organizer = self.organizer_for(&stored, &scheduling)?.person();
             text = with_attendees(&text, &draft.attendees, &organizer)?;
         }
         Ok(Change {
@@ -289,7 +298,9 @@ impl<C: Connector> Engine<C> {
         if !one_occurrence && addresses(&draft.attendees) != addresses(&listed) {
             let organizer = match imip::organizer(&loaded.object) {
                 Some(organizer) => organizer,
-                None => self.organizer_for(&loaded.calendar)?.person(),
+                None => self
+                    .organizer_for(&loaded.calendar, &loaded.scheduling)?
+                    .person(),
             };
             changed = with_attendees(&changed, &draft.attendees, &organizer)?;
         }
@@ -314,6 +325,15 @@ impl<C: Connector> Engine<C> {
 
     /// The user's own event per the ORGANIZER of `text`: who "me" is and who sends for it.
     /// None if someone else (or nobody) organizes it.
+    /// Who sends the invitations and answers for each DAV account, as the user chose.
+    pub(crate) fn invitation_choices(&self) -> Choices {
+        self.config()
+            .dav
+            .iter()
+            .map(|account| (account.id.clone(), account.invitations_by))
+            .collect()
+    }
+
     fn organizing(&self, text: &str) -> Option<Organizing> {
         let object = ICalendar::parse(text).ok()?;
         let me = self.all_own_addresses();
@@ -324,26 +344,45 @@ impl<C: Connector> Engine<C> {
             me,
             now: now(),
             least_sequence: 0,
+            choices: self.invitation_choices(),
         })
     }
 
-    /// Who sends a new event's invitations: the mail account whose address is the login of
-    /// the calendar's DAV account, else the first mail account that can send.
-    fn organizer_for(&self, calendar: &StoredCalendar) -> Result<Sender, Error> {
+    /// Who organizes a new event: on a server that schedules, a mail account that can send
+    /// from one of the user's calendar addresses there (so that the server schedules for it);
+    /// else (and if none can) the mail account whose address is the login of the calendar's
+    /// DAV account, else the first mail account that can send, and Hermod mails.
+    fn organizer_for(&self, calendar: &StoredCalendar, scheduling: &Mode) -> Result<Sender, Error> {
         let login = self.dav_account(&calendar.account).map_or_else(
             |_| String::new(),
             |account| account.username.trim().to_ascii_lowercase(),
         );
-        let senders: Vec<crate::config::AccountConfig> = self
+        let senders: Vec<Sender> = self
             .account_configs()
-            .into_iter()
-            .filter(|account| account.sender.is_some() && account.smtp.is_some())
-            .collect();
-        senders
             .iter()
-            .find(|account| Self::own_addresses(account).contains(&login))
-            .or_else(|| senders.first())
-            .and_then(sender_of)
+            .filter(|account| account.smtp.is_some())
+            .filter_map(sender_of)
+            .collect();
+        let address = |sender: &Sender| sender.from.email.to_ascii_lowercase();
+        let first = |candidates: Vec<&Sender>| {
+            candidates
+                .iter()
+                .find(|sender| address(sender) == login)
+                .or_else(|| candidates.first())
+                .map(|sender| (*sender).clone())
+        };
+        let scheduled = senders
+            .iter()
+            .filter(|sender| {
+                scheduling.server
+                    && scheduling
+                        .addresses
+                        .as_ref()
+                        .is_some_and(|addresses| addresses.contains(&address(sender)))
+            })
+            .collect();
+        first(scheduled)
+            .or_else(|| first(senders.iter().collect()))
             .ok_or_else(|| {
                 refused("add a mail account that can send mail to invite people to events")
             })
@@ -426,6 +465,7 @@ impl<C: Connector> Engine<C> {
         let summary = ical_summary(&loaded.object);
         let sending = self.sending_account(&me.email)?;
         let respond = Respond {
+            me: me.email.clone(),
             uid: loaded.event.uid.clone().unwrap_or_default(),
             calendar: loaded.calendar,
             event: Some(loaded.event),
@@ -450,12 +490,14 @@ impl<C: Connector> Engine<C> {
     }
 
     async fn load_event(&self, event: EventId) -> Result<Loaded, Error> {
-        let (event, calendar) = self
+        let choices = self.invitation_choices();
+        let (event, calendar, scheduling) = self
             .store
-            .run(move |store| {
+            .try_run(move |store| {
                 let event = store.event(event)?;
                 let calendar = store.calendar(event.calendar)?;
-                Ok((event, calendar))
+                let scheduling = scheduling_of(store, calendar.id, &choices)?;
+                Ok((event, calendar, scheduling))
             })
             .await?;
         let object = ICalendar::parse(&event.ical).map_err(|_| {
@@ -465,6 +507,7 @@ impl<C: Connector> Engine<C> {
             event,
             calendar,
             object,
+            scheduling,
         })
     }
 
@@ -574,6 +617,8 @@ pub(crate) struct Organizing {
     /// The least SEQUENCE the event gets (a version kept over a newer one of the server, see
     /// `dav_queue::keep_mine`); 0 otherwise.
     least_sequence: i64,
+    /// Who sends for each DAV account, as the user chose.
+    choices: Choices,
 }
 
 /// A change of the user's own event made ready to save: its text and the mail that waits with
@@ -584,6 +629,9 @@ pub(crate) struct Prepared {
     pub(crate) plan: Plan,
     /// The calendar's server tells the attendees itself (RFC 6638), so no mail waits.
     pub(crate) server: bool,
+    /// The server schedules, but not for this event's organizer (not one of the user's
+    /// calendar addresses there), so Hermod mails.
+    pub(crate) organizer_unknown: bool,
 }
 
 impl Organizing {
@@ -601,22 +649,16 @@ impl Organizing {
         text: String,
         compose: bool,
     ) -> Result<Prepared, Error> {
-        let server = server_schedules(store, calendar)?;
-        let waiting = match event {
-            Some(id) => dav_queue::waiting_invitations(store, Item::Event(id))?,
-            None => None,
-        };
-        let base_text = match (&waiting, event) {
-            (Some(waiting), _) => waiting.base.clone(),
-            (None, Some(id)) => Some(store.event(id)?.ical),
-            (None, None) => None,
-        };
+        let scheduling = scheduling_of(store, calendar, &self.choices)?;
+        let (waiting, base_text) = heard(store, event)?;
         let base = base_text
             .as_deref()
             .and_then(|base| ICalendar::parse(base).ok());
         let mut new = ICalendar::parse(&text).map_err(|_| {
             Error::InvalidEvent("the event is no valid iCalendar object".to_owned())
         })?;
+        let server = server_tells(&scheduling, &new, base.as_ref());
+        let organizer_unknown = scheduling.server && !organized_for(&scheduling, &new);
         let others_now = !organizer::others(&new, &self.me).is_empty();
         let others_before = base
             .as_ref()
@@ -627,6 +669,7 @@ impl Organizing {
                 invitations: None,
                 plan: Plan::default(),
                 server,
+                organizer_unknown,
             });
         }
         let plan = organizer::plan(base.as_ref(), &new, &self.me);
@@ -635,13 +678,19 @@ impl Organizing {
         organizer::set_sequence(&mut new, sequence);
         if server {
             // The server tells the attendees once it has the change; mail still waiting from
-            // before is dropped, the server's message covers it.
+            // before is dropped, the server's message covers it. What they last heard of
+            // stays, for a deletion before the change lands.
             organizer::server_schedules(&mut new);
             return Ok(Prepared {
                 text: new.to_string(),
-                invitations: None,
+                invitations: Some(Invitations {
+                    base: base_text,
+                    mail: Vec::new(),
+                    significant: plan.significant,
+                }),
                 plan,
                 server,
+                organizer_unknown,
             });
         }
         organizer::client_schedules(&mut new);
@@ -655,9 +704,11 @@ impl Organizing {
             invitations: Some(Invitations {
                 base: base_text,
                 mail,
+                significant: plan.significant,
             }),
             plan,
             server,
+            organizer_unknown,
         })
     }
 
@@ -706,7 +757,7 @@ impl Organizing {
             return Ok(Vec::new());
         }
         let (base, whom) = self.told(store, stored)?;
-        if !Self::mails_cancellation(store, stored, base.as_ref())? {
+        if !self.mails_cancellation(store, stored, base.as_ref())? {
             return Ok(Vec::new());
         }
         match base {
@@ -718,16 +769,18 @@ impl Organizing {
     }
 
     /// Whether Hermod mails the cancellations of deleting `stored`, whose attendees last heard
-    /// of `base`: if its server does not schedule, or the copy it has says the client tells
-    /// them (SCHEDULE-AGENT=CLIENT, written when the server did not schedule yet), as the
-    /// server then sends none.
+    /// of `base` (the server's copy): unless the server tells them (see [`server_tells`]).
     fn mails_cancellation(
+        &self,
         store: &Store,
         stored: &StoredEvent,
         base: Option<&ICalendar>,
     ) -> Result<bool, Error> {
-        Ok(!server_schedules(store, stored.calendar)?
-            || base.is_some_and(organizer::client_scheduled))
+        let Some(base) = base else {
+            return Ok(true);
+        };
+        let scheduling = scheduling_of(store, stored.calendar, &self.choices)?;
+        Ok(!server_tells(&scheduling, base, Some(base)))
     }
 
     /// The mail account that sends the event's mail, if one can.
@@ -745,11 +798,97 @@ impl Organizing {
     }
 }
 
-/// Whether the server of `calendar`'s DAV account delivers the invitations itself (RFC 6638,
-/// or Google), as its last discovery found out; not known yet counts as no.
-fn server_schedules(store: &Store, calendar: CalendarId) -> Result<bool, Error> {
+/// The invitation mail waiting with the queued save of `event`, and what its attendees last
+/// heard of it: the base waiting with that save, else the stored copy (None for a new event).
+fn heard(
+    store: &Store,
+    event: Option<EventId>,
+) -> Result<(Option<Invitations>, Option<String>), Error> {
+    let waiting = match event {
+        Some(id) => dav_queue::waiting_invitations(store, Item::Event(id))?,
+        None => None,
+    };
+    let base = match (&waiting, event) {
+        (Some(waiting), _) => waiting.base.clone(),
+        (None, Some(id)) => Some(store.event(id)?.ical),
+        (None, None) => None,
+    };
+    Ok((waiting, base))
+}
+
+/// Who sends the invitations and answers for each DAV account, as the user chose.
+pub(crate) type Choices = Vec<(AccountId, InvitationsBy)>;
+
+/// Who tells the attendees for a DAV account: the server (`server`), for an ORGANIZER among
+/// `addresses` (None: any, as the user chose the server), or Hermod.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Mode {
+    server: bool,
+    addresses: Option<Vec<String>>,
+}
+
+/// Who tells the attendees for the DAV account of `calendar`: as the user chose, or by
+/// default (Automatic) as the last discovery found out about its server, Hermod if not yet.
+pub(crate) fn scheduling_of(
+    store: &Store,
+    calendar: CalendarId,
+    choices: &[(AccountId, InvitationsBy)],
+) -> Result<Mode, Error> {
     let account = store.calendar(calendar)?.account;
-    Ok(store.server_schedules(&account)?.unwrap_or(false))
+    let choice = choices
+        .iter()
+        .find(|(id, _)| *id == account)
+        .map_or(InvitationsBy::Automatic, |(_, choice)| *choice);
+    Ok(match choice {
+        InvitationsBy::Hermod => Mode::default(),
+        InvitationsBy::Server => Mode {
+            server: true,
+            addresses: None,
+        },
+        InvitationsBy::Automatic => {
+            let found = store.scheduling(&account)?.unwrap_or_default();
+            Mode {
+                server: found.server,
+                addresses: Some(found.addresses),
+            }
+        }
+    })
+}
+
+/// Whether the server sends the user's (`me`) answer to an invitation, so that Hermod mails
+/// none: it tells the attendees (see [`Mode`]) for `me`, and the stored copy (`stored`) was not
+/// answered by Hermod before (SCHEDULE-AGENT=CLIENT on its organizer, RFC 6638, 3.2.2): an
+/// event stays Hermod's to answer for its whole life.
+pub(crate) fn replies_by_server(mode: &Mode, me: &str, stored: Option<&ICalendar>) -> bool {
+    mode.server
+        && mode
+            .addresses
+            .as_ref()
+            .is_none_or(|addresses| addresses.contains(&me.to_ascii_lowercase()))
+        && !stored.is_some_and(organizer::client_scheduled)
+}
+
+/// Whether the server tells the attendees of `event` (the user's own, as it will be) itself,
+/// so that Hermod mails nothing: it schedules, the ORGANIZER is one of the user's calendar
+/// addresses there (else it would take the user for an attendee and tell nobody), and the
+/// copy the attendees last heard of (`base`, the server's) was not written for Hermod to tell
+/// them (SCHEDULE-AGENT=CLIENT: the server then sends neither updates nor cancellations for
+/// it, RFC 6638, 3.2). Such an event stays Hermod's to tell for its whole life.
+fn server_tells(scheduling: &Mode, event: &ICalendar, base: Option<&ICalendar>) -> bool {
+    scheduling.server
+        && organized_for(scheduling, event)
+        && !base.is_some_and(organizer::client_scheduled)
+}
+
+/// Whether the ORGANIZER of `event` is one of the user's calendar addresses on the server
+/// (any, if the user chose the server).
+fn organized_for(scheduling: &Mode, event: &ICalendar) -> bool {
+    imip::organizer(event).is_some_and(|organizer| {
+        scheduling
+            .addresses
+            .as_ref()
+            .is_none_or(|addresses| addresses.contains(&organizer.email.to_ascii_lowercase()))
+    })
 }
 
 /// The account's sender, if it has one.

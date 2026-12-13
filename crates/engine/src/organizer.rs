@@ -358,6 +358,18 @@ pub(crate) fn server_schedules(calendar: &mut ICalendar) {
     }
 }
 
+/// `text` (an iCalendar object) without SCHEDULE-AGENT=CLIENT (see [`server_schedules`]);
+/// unchanged if it does not parse.
+pub(crate) fn without_client_agent(text: &str) -> String {
+    ICalendar::parse(text).map_or_else(
+        |_| text.to_owned(),
+        |mut calendar| {
+            server_schedules(&mut calendar);
+            calendar.to_string()
+        },
+    )
+}
+
 /// Drops the CalDAV scheduling parameters (RFC 6638), which are for the server, not for mail.
 fn without_scheduling_parameters(calendar: &mut ICalendar) {
     for component in &mut calendar.components {

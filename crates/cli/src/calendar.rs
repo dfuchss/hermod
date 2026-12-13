@@ -138,7 +138,7 @@ async fn act<C: Connector>(
                 .await?;
             writeln!(
                 out,
-                "Answered; the reply waits in the outbox and is sent with the next `sync`."
+                "Answered; the calendar server sends the reply, or it waits in the outbox for the next `sync`."
             )?;
         }
         CalendarCommand::Cancel {

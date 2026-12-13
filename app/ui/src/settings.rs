@@ -608,6 +608,7 @@ fn dav_form(account: &DavAccountSummary) -> NewDavAccount {
         password: String::new(),
         contacts: account.sync_contacts,
         calendars: account.sync_calendars,
+        invitations_by: account.invitations_by,
     }
 }
 

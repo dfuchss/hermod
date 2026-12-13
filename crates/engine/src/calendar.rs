@@ -40,11 +40,11 @@ pub(crate) async fn discovered<'slot, C: Connector>(
         .await?;
     let mut calendars = backend.calendars().await?;
     // Kept for the events the user organizes, saved also offline: who tells the attendees.
-    if let Some(schedules) = backend.server_schedules() {
+    if let Some(scheduling) = backend.scheduling() {
         let account = context.account.id.clone();
         context
             .store
-            .run(move |store| store.set_server_schedules(&account, schedules))
+            .run(move |store| store.set_scheduling(&account, &scheduling))
             .await?;
     }
     // Task lists and journals are not shown.
@@ -255,6 +255,8 @@ fn new_event(item: RemoteItem, window: (i64, i64)) -> (NewEvent, bool) {
 /// An answer to an invitation for [`respond`]: the stored copy to replace (or None), the
 /// user's copy and the iTIP reply.
 pub(crate) struct Respond {
+    /// The user's address among the attendees.
+    pub(crate) me: String,
     pub(crate) calendar: StoredCalendar,
     pub(crate) event: Option<StoredEvent>,
     pub(crate) uid: String,

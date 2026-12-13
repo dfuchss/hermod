@@ -121,9 +121,9 @@ pub use hermod_protocol::{
     DavAccountSummary, DavCollection, DavCollectionKind, DavConflict, DavItemKind, DavProblem,
     DisplayMessage, EngineEvent, EventDetails, EventDraft, EventReminder, EventStatus, EventTime,
     FailedMail, Frequency, Invitation, InvitationMethod, InvitationPlan, InvitationResponse,
-    ItemCounts, LabeledValue, MailboxSummary, MessageSummary, OccurrenceRef, Participation, Person,
-    PostalAddress, ProtectionScheme, RecipientSuggestion, Recurrence, Repeat, RepeatEnd,
-    SchemeChoice, StoredCopy, SuggestionSource, SyncCounts,
+    InvitationsBy, ItemCounts, LabeledValue, MailboxSummary, MessageSummary, OccurrenceRef,
+    Participation, Person, PostalAddress, ProtectionScheme, RecipientSuggestion, Recurrence,
+    Repeat, RepeatEnd, SchemeChoice, StoredCopy, SuggestionSource, SyncCounts,
 };
 pub use hermod_protocol::{
     HeaderCondition, MailRule, RuleAction, RuleCondition, RuleMatch, RuleRun, TextCondition,

@@ -21,6 +21,7 @@ use crate::engine::Engine;
 use crate::error::Error;
 use crate::event_edit;
 use crate::imip::{self, Scheduling};
+use crate::organizer;
 use calcard::icalendar::{ICalendar, ICalendarProperty};
 use hermod_core::calendar::CalendarId;
 use hermod_core::{AccountId, MessageId};
@@ -130,6 +131,7 @@ impl<C: Connector> Engine<C> {
                 self.require_verified(&found, allow_unverified).await?;
             }
             Respond {
+                me: me.email.clone(),
                 calendar: stored.calendar,
                 event: Some(stored.event),
                 uid: found.uid.clone(),
@@ -137,22 +139,9 @@ impl<C: Connector> Engine<C> {
                 reply,
             }
         } else {
-            let copy = (response != InvitationResponse::Decline)
-                .then(|| imip::invited_copy(invitation, None, &me.email, response))
-                .map(|copy| copy.ok_or_else(|| refused("you are not among the attendees")))
-                .transpose()?;
             let calendar = self.target_calendar(calendar).await?;
-            let calendar = self
-                .store
-                .run(move |store| store.calendar(calendar))
-                .await?;
-            Respond {
-                calendar,
-                event: None,
-                uid: found.uid.clone(),
-                copy,
-                reply,
-            }
+            self.new_copy(&found, (&me.email, response), calendar, reply)
+                .await?
         };
         let summary = summary_of(invitation);
         let Some(reply) = self.respond_through_backend(respond).await? else {
@@ -172,6 +161,34 @@ impl<C: Connector> Engine<C> {
         self.send_reply(&mail, &answer).await
     }
 
+    /// The answer to an invitation not in the calendar yet: a copy with the answer for
+    /// `calendar` (none for a decline, which stays out).
+    async fn new_copy(
+        &self,
+        found: &Found,
+        (me, response): (&str, InvitationResponse),
+        calendar: CalendarId,
+        reply: String,
+    ) -> Result<Respond, Error> {
+        let invitation = &found.scheduling.calendar;
+        let copy = (response != InvitationResponse::Decline)
+            .then(|| imip::invited_copy(invitation, None, me, response))
+            .map(|copy| copy.ok_or_else(|| refused("you are not among the attendees")))
+            .transpose()?;
+        let calendar = self
+            .store
+            .run(move |store| store.calendar(calendar))
+            .await?;
+        Ok(Respond {
+            me: me.to_owned(),
+            calendar,
+            event: None,
+            uid: found.uid.clone(),
+            copy,
+            reply,
+        })
+    }
+
     /// Answers through the calendar backend of the event's account (online: the answer must
     /// reach the organizer as it is stored); returns the reply still to mail, if any.
     pub(crate) async fn respond_through_backend(
@@ -179,9 +196,16 @@ impl<C: Connector> Engine<C> {
         respond: Respond,
     ) -> Result<Option<String>, Error> {
         let accounts = self.dav_account_ids();
+        let choices = self.invitation_choices();
         let calendar = respond.calendar.id;
         let event = respond.event.as_ref().map(|event| event.id);
-        self.store
+        let stored = respond
+            .event
+            .as_ref()
+            .and_then(|event| ICalendar::parse(&event.ical).ok());
+        let me = respond.me.clone();
+        let mode = self
+            .store
             .try_run(move |store| {
                 writable_calendar(store, calendar, &accounts)?;
                 if let Some(event) = event
@@ -192,9 +216,19 @@ impl<C: Connector> Engine<C> {
                          answer once it is saved",
                     ));
                 }
-                Ok(())
+                crate::events::scheduling_of(store, calendar, &choices)
             })
             .await?;
+        // The server can send the answer only from a copy it gets (a declined invitation
+        // that is not stored gets none): else Hermod mails it.
+        let by_server =
+            respond.copy.is_some() && crate::events::replies_by_server(&mode, &me, stored.as_ref());
+        let mut respond = respond;
+        if by_server {
+            respond.copy = respond
+                .copy
+                .map(|copy| organizer::without_client_agent(&copy));
+        }
         let account = respond.calendar.account.clone();
         let (reply, response) = oneshot::channel();
         let command = DavCommand::Respond {
@@ -202,9 +236,10 @@ impl<C: Connector> Engine<C> {
             reply,
         };
         self.send_dav_command(&account, command).await?;
-        response
+        let reply = response
             .await
-            .map_err(|_| Error::ActorStopped(account.to_string()))?
+            .map_err(|_| Error::ActorStopped(account.to_string()))??;
+        Ok(reply.filter(|_| !by_server))
     }
 
     /// Applies the cancellation in the message to the cancelled event in the user's calendar:

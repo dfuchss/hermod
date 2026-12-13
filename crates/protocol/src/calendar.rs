@@ -271,6 +271,10 @@ pub struct InvitationPlan {
     /// them from `from`.
     #[serde(default)]
     pub by_server: bool,
+    /// The calendar server schedules, but not for `from` (not one of the user's addresses
+    /// there), so Hermod mails them.
+    #[serde(default)]
+    pub organizer_unknown: bool,
 }
 
 impl InvitationPlan {

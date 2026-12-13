@@ -248,6 +248,7 @@ mod tests {
             address_books: Vec::new(),
             calendars: Vec::new(),
             insecure_local_test: false,
+            invitations_by: hermod_protocol::InvitationsBy::default(),
             collections: vec![
                 collection(DavCollectionKind::Calendar, "work"),
                 collection(DavCollectionKind::AddressBook, "Rowing club"),

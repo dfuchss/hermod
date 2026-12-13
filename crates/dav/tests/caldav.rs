@@ -2,7 +2,7 @@
 //! calendars with their colors, sync with and without `sync-collection`, `calendar-multiget`,
 //! and changes guarded by `ETag`s.
 
-use hermod_core::calendar::{CalendarBackend, InvitationAnswer, Responded};
+use hermod_core::calendar::{CalendarBackend, InvitationAnswer, Responded, Scheduling};
 use hermod_core::collections::{BackendError, Changes, CollectionBackend, ItemVersion};
 use hermod_dav::fake::FakeDavServer;
 use hermod_dav::{CalDavBackend, Credentials, Transport};
@@ -123,10 +123,10 @@ async fn events_sync_through_sync_collection_and_calendar_multiget() {
 #[tokio::test]
 async fn the_listing_finds_out_whether_the_server_schedules_itself() {
     let server = FakeDavServer::start("ada", "secret").await;
-    let mut backend = backend(&server.dav_url());
-    assert_eq!(backend.server_schedules(), None);
-    backend.calendars().await.expect("calendars");
-    assert_eq!(backend.server_schedules(), Some(false));
+    let mut listing = backend(&server.dav_url());
+    assert_eq!(listing.scheduling(), None);
+    listing.calendars().await.expect("calendars");
+    assert_eq!(listing.scheduling(), Some(Scheduling::default()));
     assert!(
         server
             .requests()
@@ -137,8 +137,22 @@ async fn the_listing_finds_out_whether_the_server_schedules_itself() {
     );
 
     server.set_auto_schedule(true);
-    backend.calendars().await.expect("calendars");
-    assert_eq!(backend.server_schedules(), Some(true));
+    server.set_calendar_addresses(&["Ada@Example.invalid"]);
+    listing.calendars().await.expect("calendars");
+    assert_eq!(
+        listing.scheduling(),
+        Some(Scheduling {
+            server: true,
+            addresses: vec!["ada@example.invalid".to_owned()],
+        })
+    );
+
+    // A server that does not answer OPTIONS for a moment says nothing about it: the listing
+    // goes on, and what was found before is not overwritten.
+    server.refuse_options();
+    let mut later = backend(&server.dav_url());
+    assert_eq!(later.calendars().await.expect("calendars").len(), 1);
+    assert_eq!(later.scheduling(), None);
 }
 
 async fn backend_without_sync(server: &FakeDavServer) -> CalDavBackend {

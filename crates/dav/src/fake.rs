@@ -87,8 +87,11 @@ struct DavState {
     etags: u64,
     collections: BTreeMap<String, Collection>,
     requests: Vec<String>,
-    /// The compliance classes OPTIONS answers announce (the `DAV` header).
-    compliance: &'static str,
+    /// The compliance classes OPTIONS answers announce (the `DAV` header); None: OPTIONS is
+    /// answered with 503.
+    compliance: Option<&'static str>,
+    /// The principal's `calendar-user-address-set` (`mailto:` hrefs).
+    calendar_addresses: Vec<String>,
     /// Items a multiget answers with this status instead of their data, collections whose
     /// REPORTs answer it, and under [`EVERYTHING`] the status of every request.
     refused: BTreeMap<String, StatusCode>,
@@ -204,7 +207,8 @@ impl FakeDavServer {
                 etags: 0,
                 collections: BTreeMap::new(),
                 requests: Vec::new(),
-                compliance: COMPLIANCE,
+                compliance: Some(COMPLIANCE),
+                calendar_addresses: Vec::new(),
                 refused: BTreeMap::new(),
             })),
             address,
@@ -436,11 +440,25 @@ impl FakeDavServer {
     /// With it, OPTIONS answers announce that the server schedules itself
     /// (`calendar-auto-schedule`, RFC 6638), as Nextcloud, iCloud or Fastmail do.
     pub fn set_auto_schedule(&self, schedules: bool) {
-        self.state().compliance = if schedules {
+        self.state().compliance = Some(if schedules {
             SCHEDULING_COMPLIANCE
         } else {
             COMPLIANCE
-        };
+        });
+    }
+
+    /// From now on OPTIONS requests are answered with 503, as by a server busy for a moment.
+    pub fn refuse_options(&self) {
+        self.state().compliance = None;
+    }
+
+    /// The user's calendar addresses (`calendar-user-address-set` of the principal), e.g.
+    /// `ada@example.invalid`; none at first.
+    pub fn set_calendar_addresses(&self, addresses: &[&str]) {
+        self.state().calendar_addresses = addresses
+            .iter()
+            .map(|address| format!("mailto:{address}"))
+            .collect();
     }
 
     /// Only this password is accepted from now on.
@@ -623,6 +641,13 @@ fn principal_properties(
             "<cal:calendar-home-set><d:href>{}</d:href></cal:calendar-home-set>",
             state.calendar_home()
         );
+    }
+    if asks("calendar-user-address-set") {
+        properties.push_str("<cal:calendar-user-address-set>");
+        for address in &state.calendar_addresses {
+            let _ = write!(properties, "<d:href>{}</d:href>", escape(address));
+        }
+        properties.push_str("</cal:calendar-user-address-set>");
     }
     if properties.is_empty() {
         return status(StatusCode::NOT_FOUND);
@@ -971,10 +996,13 @@ const SCHEDULING_COMPLIANCE: &str =
     "1, 3, access-control, addressbook, calendar-access, calendar-auto-schedule";
 
 fn options(state: &DavState) -> Response<Full<Bytes>> {
+    let Some(compliance) = state.compliance else {
+        return status(StatusCode::SERVICE_UNAVAILABLE);
+    };
     let mut response = status(StatusCode::OK);
     response
         .headers_mut()
-        .insert("dav", http::HeaderValue::from_static(state.compliance));
+        .insert("dav", http::HeaderValue::from_static(compliance));
     response
 }
 

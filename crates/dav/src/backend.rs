@@ -113,9 +113,9 @@ pub struct DavBackend<K: Kind> {
     pub(crate) sync_support: HashMap<String, bool>,
     /// Which other hosts discovery may follow a redirect to without asking the user.
     trust: wellknown::Trust,
-    /// Whether the server schedules itself (RFC 6638), as the last listing of calendars
-    /// found out.
-    pub(crate) server_schedules: Option<bool>,
+    /// Whether the server schedules itself (RFC 6638) and for which addresses, as the last
+    /// listing of calendars found out.
+    pub(crate) scheduling: Option<hermod_core::calendar::Scheduling>,
     kind: PhantomData<K>,
 }
 
@@ -176,7 +176,7 @@ impl<K: Kind> DavBackend<K> {
             service,
             sync_support: HashMap::new(),
             trust: |_, _| false,
-            server_schedules: None,
+            scheduling: None,
             kind: PhantomData,
         })
     }
@@ -347,28 +347,33 @@ impl<K: Kind> DavBackend<K> {
     }
 
     /// The compliance classes in the `DAV` header of the answer to an OPTIONS request of
-    /// `uri` (RFC 4918, 10.1), lowercase; empty if the server answers with an error.
-    pub(crate) async fn compliance(&self, uri: &Uri) -> Result<Vec<String>, BackendError> {
+    /// `uri` (RFC 4918, 10.1), lowercase; None if the server did not answer it (an error, a
+    /// connection that broke off), which is not the same as announcing none.
+    pub(crate) async fn compliance(&self, uri: &Uri) -> Option<Vec<String>> {
         let request = Request::builder()
             .method(Method::OPTIONS)
             .uri(self.absolute(uri))
             .body(String::new())
-            .map_err(|error| BackendError::Configuration(format!("invalid URL: {error}")))?;
-        let (head, _) = timed(self.client.request_raw(request))
-            .await?
-            .map_err(from_request)?;
+            .ok()?;
+        let (head, _) = timed(self.client.request_raw(request)).await.ok()?.ok()?;
         if !head.status.is_success() {
-            return Ok(Vec::new());
+            return None;
         }
-        Ok(head
-            .headers
-            .get_all("dav")
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .flat_map(|value| value.split(','))
-            .map(|class| class.trim().to_ascii_lowercase())
-            .filter(|class| !class.is_empty())
-            .collect())
+        Some(
+            head.headers
+                .get_all("dav")
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .flat_map(|value| value.split(','))
+                .map(|class| class.trim().to_ascii_lowercase())
+                .filter(|class| !class.is_empty())
+                .collect(),
+        )
+    }
+
+    /// The current user's principal, also after discovery moved the base URL.
+    pub(crate) async fn current_principal(&self) -> Option<Uri> {
+        self.principal().await.ok().flatten()
     }
 
     /// `uri` on the server of the base URL if it names no server itself (a home set's href is

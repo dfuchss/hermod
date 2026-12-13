@@ -950,6 +950,7 @@ mod tests {
             password: "not the mail password".to_owned(),
             contacts: true,
             calendars: true,
+            invitations_by: hermod_protocol::InvitationsBy::default(),
         };
         let error = crate::dav::update_dav_account(&setup.engine, &setup.passwords, as_dav)
             .await

@@ -4,6 +4,7 @@
 
 use crate::{Error, Store};
 use hermod_core::AccountId;
+use hermod_core::calendar::Scheduling;
 use rusqlite::{OptionalExtension, params};
 
 /// Address book or calendar.
@@ -35,25 +36,39 @@ pub struct ListedCollection {
 }
 
 impl Store {
-    /// Whether `account`'s server schedules itself (see `schema_v7.sql`); None if not found
-    /// out yet.
-    pub fn server_schedules(&self, account: &AccountId) -> Result<Option<bool>, Error> {
+    /// How `account`'s server schedules (see `schema_v7.sql`); None if not found out yet.
+    pub fn scheduling(&self, account: &AccountId) -> Result<Option<Scheduling>, Error> {
         Ok(self
             .connection
             .query_row(
-                "SELECT server_schedules FROM dav_scheduling WHERE account_id = ?1",
+                "SELECT server_schedules, addresses FROM dav_scheduling WHERE account_id = ?1",
                 params![account.as_str()],
-                |row| row.get(0),
+                |row| {
+                    let addresses: String = row.get(1)?;
+                    Ok(Scheduling {
+                        server: row.get(0)?,
+                        addresses: addresses.lines().map(str::to_owned).collect(),
+                    })
+                },
             )
             .optional()?)
     }
 
     /// Keeps what the discovery of `account` found out about its server's scheduling.
-    pub fn set_server_schedules(&self, account: &AccountId, schedules: bool) -> Result<(), Error> {
+    pub fn set_scheduling(
+        &self,
+        account: &AccountId,
+        scheduling: &Scheduling,
+    ) -> Result<(), Error> {
         self.connection.execute(
-            "INSERT INTO dav_scheduling (account_id, server_schedules) VALUES (?1, ?2)
-             ON CONFLICT (account_id) DO UPDATE SET server_schedules = excluded.server_schedules",
-            params![account.as_str(), schedules],
+            "INSERT INTO dav_scheduling (account_id, server_schedules, addresses) VALUES (?1, ?2, ?3)
+             ON CONFLICT (account_id) DO UPDATE SET server_schedules = excluded.server_schedules,
+                 addresses = excluded.addresses",
+            params![
+                account.as_str(),
+                scheduling.server,
+                scheduling.addresses.join("\n")
+            ],
         )?;
         Ok(())
     }

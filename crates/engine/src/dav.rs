@@ -9,6 +9,7 @@ use crate::dav_queue;
 use crate::engine::Engine;
 use crate::error::Error;
 use hermod_core::AccountId;
+use hermod_core::calendar::Scheduling;
 use hermod_protocol::{
     AddressBookSummary, ConflictChoice, DavAccountSummary, DavCollectionKind, DavConflict,
 };
@@ -185,6 +186,7 @@ impl<C: Connector> Engine<C> {
                     .map(|calendar| calendar_summary(calendar, choices))
                     .collect(),
                 insecure_local_test: account.insecure_plain_loopback,
+                invitations_by: account.invitations_by,
                 collections,
             });
         }
@@ -433,6 +435,16 @@ pub(crate) fn register(
     account: &DavAccountConfig,
 ) -> Result<(), hermod_store::Error> {
     store.upsert_account(&account.id)?;
+    // Google always schedules, for the account's address: so taken until the first discovery
+    // says more, also offline.
+    if hermod_dav::is_google_url(&account.url) && store.scheduling(&account.id)?.is_none() {
+        let login = account.username.trim().to_ascii_lowercase();
+        let scheduling = Scheduling {
+            server: true,
+            addresses: login.contains('@').then_some(login).into_iter().collect(),
+        };
+        store.set_scheduling(&account.id, &scheduling)?;
+    }
     // If the queue cannot be read, nothing is removed.
     let Ok((books, calendars)) = dav_queue::collections_with_changes(store, &account.id) else {
         return Ok(());

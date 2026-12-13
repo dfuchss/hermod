@@ -147,6 +147,9 @@ pub(crate) struct Invitations {
     pub(crate) base: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) mail: Vec<InvitationMail>,
+    /// The waiting change is one the attendees are told of (by `mail` or by the server).
+    #[serde(default)]
+    pub(crate) significant: bool,
 }
 
 /// A deleted item: its collection (store id) and the server's id and version.
@@ -312,6 +315,7 @@ pub(crate) fn queue_delete(store: &Store, deletion: &Deletion<'_>) -> Result<(),
             invitations: (!deletion.mail.is_empty()).then(|| Invitations {
                 base: None,
                 mail: deletion.mail.clone(),
+                significant: true,
             }),
             ..Payload::default()
         })?;
@@ -979,15 +983,16 @@ fn keep_mine(
 }
 
 /// The least SEQUENCE the user's own event may go to the server with over `theirs` (another
-/// client changed it meanwhile): above theirs and above what the attendees last heard if mail
-/// waits to tell them, so that they take the change (RFC 5546, 2.1.4); else not below theirs.
+/// client changed it meanwhile): above theirs and above what the attendees last heard if they
+/// are told of the change (by mail or by the server), so that they take it (RFC 5546,
+/// 2.1.4); else not below theirs.
 fn sequence_over(theirs: &str, invitations: &Invitations) -> i64 {
     let sequence = |text: &str| {
         calcard::icalendar::ICalendar::parse(text)
             .map_or(0, |object| crate::imip::sequence(&object))
     };
     let theirs = sequence(theirs);
-    if invitations.mail.is_empty() {
+    if !invitations.significant && invitations.mail.is_empty() {
         return theirs;
     }
     let heard = invitations.base.as_deref().map_or(0, sequence);

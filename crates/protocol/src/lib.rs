@@ -40,8 +40,8 @@ pub use crypto::{
 };
 pub use dav::{
     AddedDavAccount, ConflictChoice, DavAccountSummary, DavCollection, DavCollectionDefault,
-    DavCollectionKind, DavCollectionSync, DavConflict, DavItemKind, DavProblem, ItemCounts,
-    NewDavAccount, WAITING_CHANGES,
+    DavCollectionKind, DavCollectionSync, DavConflict, DavItemKind, DavProblem, InvitationsBy,
+    ItemCounts, NewDavAccount, WAITING_CHANGES,
 };
 pub use discovery::{
     Attempt, Discovery, DiscoveryProgress, DiscoveryStep, FoundDav, FoundServer, FoundSettings,

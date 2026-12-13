@@ -422,6 +422,7 @@ mod tests {
             contacts: true,
             calendars: false,
             insecure_plain_loopback: false,
+            invitations_by: crate::InvitationsBy::default(),
             collections: DavCollections::default(),
         }
     }

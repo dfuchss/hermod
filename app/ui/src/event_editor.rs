@@ -337,7 +337,12 @@ fn send_details(plan: &InvitationPlan, notes: bool) -> String {
     } else {
         "The mail goes out once the server has the change."
     };
-    format!("{}.{from}{notes} {when}", parts.join(". "))
+    let unknown = if plan.organizer_unknown {
+        " Your calendar server does not send for this address, so Hermod does."
+    } else {
+        ""
+    };
+    format!("{}.{from}{unknown}{notes} {when}", parts.join(". "))
 }
 
 /// Asks before the invitations or cancellations of a change go out.
@@ -584,10 +589,7 @@ fn AnswerButtons(
             let result = dav_api::respond_to_event(event, occurrence, response).await;
             busy.set(false);
             if ui.report(result).is_some() {
-                ui.notify(
-                    NoticeKind::Success,
-                    "Answered; the reply waits in the outbox",
-                );
+                ui.notify(NoticeKind::Success, "Answered; the reply is on its way");
                 editor.close();
                 ui.load_calendars().await;
             }

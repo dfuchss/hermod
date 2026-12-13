@@ -32,6 +32,7 @@ pub(crate) fn DavAccountForm(contacts: RwSignal<bool>, prefill: Option<FoundDav>
             password: password.get_untracked(),
             contacts: sync_contacts.get_untracked(),
             calendars: sync_calendars.get_untracked(),
+            invitations_by: hermod_protocol::InvitationsBy::default(),
         };
         busy.set(true);
         leptos::task::spawn_local(async move {

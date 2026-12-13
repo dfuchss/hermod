@@ -328,6 +328,7 @@ fn dav_config_with(
         calendars: new.calendars,
         insecure_plain_loopback,
         collections: hermod_engine::DavCollections::default(),
+        invitations_by: new.invitations_by,
     })
 }
 
@@ -360,6 +361,7 @@ mod tests {
             password: "app-password".to_owned(),
             contacts: true,
             calendars: true,
+            invitations_by: hermod_protocol::InvitationsBy::default(),
         }
     }
 
@@ -399,6 +401,7 @@ mod tests {
                 contacts: true,
                 calendars: false,
                 insecure_plain_loopback: false,
+                invitations_by: hermod_engine::InvitationsBy::default(),
                 collections: hermod_engine::DavCollections::default(),
             })
             .await
@@ -687,6 +690,7 @@ mod tests {
             contacts: true,
             calendars: true,
             insecure_plain_loopback: true,
+            invitations_by: hermod_engine::InvitationsBy::default(),
             collections: hermod_engine::DavCollections {
                 unsynced_calendars: vec!["/calendars/ada/holidays".to_owned()],
                 default_address_book: Some("/addressbooks/ada/work".to_owned()),
@@ -710,6 +714,7 @@ mod tests {
             password: password.to_owned(),
             contacts: true,
             calendars: false,
+            invitations_by: hermod_protocol::InvitationsBy::default(),
         }
     }
 

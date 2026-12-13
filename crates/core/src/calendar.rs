@@ -29,6 +29,16 @@ pub struct RemoteCalendar {
     pub read_only: bool,
 }
 
+/// How a calendar server handles the events the user organizes (RFC 6638).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scheduling {
+    /// The server delivers invitations, updates and cancellations itself.
+    pub server: bool,
+    /// The user's calendar addresses on the server (its `calendar-user-address-set`), as
+    /// lowercase email addresses: it schedules only for an ORGANIZER among them.
+    pub addresses: Vec<String>,
+}
+
 /// The user's answer to an invitation, as [`CalendarBackend::respond`] takes it. The caller
 /// has written both the user's copy and the iTIP reply (RFC 5546); the backend decides how the
 /// answer reaches the organizer.
@@ -73,9 +83,9 @@ pub trait CalendarBackend: CollectionBackend {
     ) -> impl Future<Output = Result<Responded, BackendError>> + Send;
 
     /// Whether the server delivers the invitations, updates and cancellations of events the
-    /// user organizes itself (RFC 6638 scheduling), as the last [`Self::calendars`] found
-    /// out; None if it has not asked.
-    fn server_schedules(&self) -> Option<bool> {
+    /// user organizes itself (RFC 6638 scheduling), and for which addresses, as the last
+    /// [`Self::calendars`] found out; None if it has not asked or got no answer.
+    fn scheduling(&self) -> Option<Scheduling> {
         None
     }
 }

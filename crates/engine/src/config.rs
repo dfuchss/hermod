@@ -6,6 +6,7 @@ use hermod_core::AccountId;
 use hermod_dav::collection_key;
 use hermod_imap::{Security, ServerAddress};
 use hermod_protocol::DavCollectionKind as CollectionKind;
+use hermod_protocol::InvitationsBy;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -338,6 +339,10 @@ pub struct DavAccountConfig {
     /// and events (`[dav.collections]`).
     #[serde(default, skip_serializing_if = "DavCollections::is_empty")]
     pub collections: DavCollections,
+    /// Who sends the invitations and answers of its calendars (`invitations_by = "hermod"` or
+    /// `"server"`); by default the server if it schedules, else Hermod.
+    #[serde(default, skip_serializing_if = "InvitationsBy::is_automatic")]
+    pub invitations_by: InvitationsBy,
 }
 
 impl DavAccountConfig {
@@ -923,6 +928,7 @@ mod tests {
                 contacts: false,
                 calendars: true,
                 insecure_plain_loopback: false,
+                invitations_by: InvitationsBy::default(),
                 collections: DavCollections::default(),
             }],
             notifications: Notifications {
@@ -1225,6 +1231,7 @@ mod tests {
             contacts: true,
             calendars: false,
             insecure_plain_loopback: false,
+            invitations_by: InvitationsBy::default(),
             collections: DavCollections::default(),
         };
         config.add_dav_account(cloud.clone()).unwrap();
@@ -1263,6 +1270,7 @@ mod tests {
             contacts: true,
             calendars: true,
             insecure_plain_loopback: false,
+            invitations_by: InvitationsBy::default(),
             collections: DavCollections::default(),
         };
         let cloud = account("https://cloud.example.org", "ada");

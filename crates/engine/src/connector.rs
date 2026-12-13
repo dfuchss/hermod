@@ -5,7 +5,9 @@ use crate::config::{AccountConfig, DavAccountConfig, Incoming};
 use crate::error::Error;
 use crate::operations::OutgoingMail;
 use hermod_core::AccountId;
-use hermod_core::calendar::{CalendarBackend, InvitationAnswer, RemoteCalendar, Responded};
+use hermod_core::calendar::{
+    CalendarBackend, InvitationAnswer, RemoteCalendar, Responded, Scheduling,
+};
 use hermod_core::collections::{
     BackendError, ChangeSet, CollectionBackend, ItemVersion, RemoteItem,
 };
@@ -272,8 +274,8 @@ impl<Backend: CalendarBackend> CalendarBackend for CheckedLogin<Backend> {
         self.judge(result)
     }
 
-    fn server_schedules(&self) -> Option<bool> {
-        self.backend.server_schedules()
+    fn scheduling(&self) -> Option<Scheduling> {
+        self.backend.scheduling()
     }
 }
 
