@@ -26,7 +26,7 @@ Contacts (`P`) lists the people of every address book, with a prefix search. A c
 - Nothing moves out of a read-only address book or calendar.
 - If the target refuses the copy (for example because it has an item with the same UID), a banner says so. **Take theirs** keeps the original where it was. If the original was changed on the server meanwhile, a banner asks before it is deleted.
 - In the event editor, changes not saved yet go along: for the whole series they are saved and moved in one step; for one event of a series, Hermod asks whether to save them first or to move without them.
-- Contacts and calendars cannot be switched off for an account while a move out of it waits for the server.
+- Switching off **Sync address books** or **Sync calendars** for an account first sends its waiting changes. If some still wait (the server cannot be reached, or a move waits for its target), Hermod refuses and offers **Switch off and discard the waiting changes**. Discarded changes never reach the server. A contact or event moved out of the account then stays on that server too.
 - Known limits: a contact group (a card that lists members, `X-ADDRESSBOOKSERVER-MEMBER`) still names its members by their old place, and a photo stored as a link keeps pointing to the source server.
 
 ## Calendar

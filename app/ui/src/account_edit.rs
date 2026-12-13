@@ -14,7 +14,7 @@ use crate::settings::{DialogHeading, FormFooter};
 use crate::state::{NoticeKind, Ui};
 use crate::tauri::call;
 use crate::technical_text::technical_text;
-use hermod_protocol::{NewAccount, NewDavAccount};
+use hermod_protocol::{NewAccount, NewDavAccount, WAITING_CHANGES};
 use leptos::prelude::*;
 use serde::Serialize;
 
@@ -24,8 +24,11 @@ struct NewAccountArgument<'a> {
 }
 
 #[derive(Serialize)]
-struct NewDavArgument<'a> {
+#[serde(rename_all = "camelCase")]
+struct DavUpdateArgument<'a> {
     account: &'a NewDavAccount,
+    /// Discard the waiting changes of the contacts or calendars switched off.
+    discard_waiting: bool,
 }
 
 /// Runs an account change; reloads the accounts and closes the dialog, or shows the error.
@@ -184,8 +187,7 @@ pub(crate) fn EditDavAccount(
         })
     });
     let blocked = Signal::derive(move || !foreign.with(Vec::is_empty) && !trusted.get());
-    let submit = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
+    let save = move |discard_waiting: bool| {
         let account = NewDavAccount {
             url: url.get_untracked(),
             username: username.get_untracked(),
@@ -194,16 +196,11 @@ pub(crate) fn EditDavAccount(
             calendars: calendars.get_untracked(),
             ..original.get_value()
         };
-        run_account_change(ui, error, done, async move {
-            let saved = call::<hermod_protocol::AddedDavAccount>(
-                "update_dav_account",
-                NewDavArgument { account: &account },
-            )
-            .await
-            .map(drop);
-            ui.load_calendars().await;
-            saved
-        });
+        run_account_change(ui, error, done, update_dav(ui, account, discard_waiting));
+    };
+    let submit = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        save(false);
     };
     view! {
         <form class="dialog-body form" on:submit=submit>
@@ -220,8 +217,46 @@ pub(crate) fn EditDavAccount(
             <PasswordAgain needed />
             <label class="check"><input type="checkbox" bind:checked=contacts />"Sync address books"</label>
             <label class="check"><input type="checkbox" bind:checked=calendars />"Sync calendars"</label>
+            <DiscardOffer error discard=Callback::new(move |()| save(true)) />
             <FormFooter error done action="Save" disabled=blocked />
         </form>
+    }
+}
+
+/// Saves the DAV account's settings (see [`DavUpdateArgument`]), then reads the calendars
+/// again.
+async fn update_dav(ui: Ui, account: NewDavAccount, discard_waiting: bool) -> Result<(), String> {
+    let saved = call::<hermod_protocol::AddedDavAccount>(
+        "update_dav_account",
+        DavUpdateArgument {
+            account: &account,
+            discard_waiting,
+        },
+    )
+    .await
+    .map(drop);
+    ui.load_calendars().await;
+    saved
+}
+
+/// After a refusal to switch off contacts or calendars whose changes still wait for the
+/// server: the way out, losing those changes.
+#[component]
+fn DiscardOffer(error: RwSignal<Option<String>>, discard: Callback<()>) -> impl IntoView {
+    let refused = move || {
+        error.with(|error| {
+            error
+                .as_deref()
+                .is_some_and(|message| message.contains(WAITING_CHANGES))
+        })
+    };
+    view! {
+        <Show when=refused>
+            <div class="discard-offer" role="group" aria-label="Discard the waiting changes">
+                <p>"You can switch off now and discard those changes. They are lost: the server never gets them. If one of them is a contact or event you moved to another account, it stays in this account on the server too."</p>
+                <button type="button" class="danger-button" on:click=move |_| discard.run(())>"Switch off and discard the waiting changes"</button>
+            </div>
+        </Show>
     }
 }
 

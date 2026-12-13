@@ -823,6 +823,13 @@ select:disabled { opacity: .55; cursor: default; }
   border-radius: var(--radius-md); background: var(--danger-soft); color: var(--danger); font-size: var(--text-sm);
 }
 .form-error svg { width: var(--icon-md); height: var(--icon-md); margin-top: 1px; flex-shrink: 0; }
+/* After a refused switch-off: discard the waiting changes instead. */
+.discard-offer {
+  display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2);
+  padding: var(--space-2) var(--space-3); border: 1px solid var(--danger-soft); border-radius: var(--radius-md);
+  font-size: var(--text-sm); color: var(--text-secondary);
+}
+.discard-offer p { margin: 0; }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
 .dialog-actions button { min-width: 84px; }
 /* In a dialog that scrolls, its buttons stay at the bottom edge. */

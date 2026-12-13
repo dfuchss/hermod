@@ -439,6 +439,25 @@ pub(crate) fn check_switched_off(store: &Store, account: &DavAccountConfig) -> R
     Ok(())
 }
 
+/// Drops the waiting changes (parked ones too) of the account's contacts or events that
+/// `account` (as it will be) no longer syncs, in one transaction. A moved item's deletion that
+/// goes leaves the original on the server (the copy stays where it went); a moved item's copy
+/// that goes lets its original come back (see `dav_move.rs`).
+pub(crate) fn discard_switched_off(store: &Store, account: &DavAccountConfig) -> Result<(), Error> {
+    store.atomically(|store| {
+        for (operation, change, _) in dav_queue::queued(store, &account.id)? {
+            let off = match change.item() {
+                dav_queue::Item::Contact(_) => !account.contacts,
+                dav_queue::Item::Event(_) => !account.calendars,
+            };
+            if off {
+                store.remove_operation(operation.id)?;
+            }
+        }
+        Ok(())
+    })
+}
+
 fn address_book_summary(book: StoredAddressBook, choices: &DavCollections) -> AddressBookSummary {
     AddressBookSummary {
         id: book.id.0,

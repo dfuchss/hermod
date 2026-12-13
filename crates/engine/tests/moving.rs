@@ -444,6 +444,43 @@ async fn a_copy_saved_before_its_answer_was_lost_counts_as_saved() {
 }
 
 #[tokio::test]
+async fn a_copy_the_target_has_synced_already_gives_way_to_it() {
+    let (setup, original) = with_eve().await;
+    let target = setup.book("office", "Contacts").await;
+    let eve = setup.contact("Eve").await;
+    // The same card is in the target and synced here before the move.
+    setup
+        .office
+        .put(&contacts_of("ben"), "eve.vcf", &vcard("eve", "Eve"));
+    setup.sync().await;
+    setup.engine.move_contact(eve, target).await.expect("move");
+    setup.replay("office").await;
+    setup.replay("cloud").await;
+    assert_eq!(setup.conflicts().await, Vec::new());
+    assert_eq!(setup.cloud.data(&original), None);
+    assert_eq!(setup.pending().await, 0);
+    assert_eq!(setup.contacts().await, vec![(target.0, "Eve".to_owned())]);
+    // The account's queue goes on: a later change reaches the server.
+    let kept = setup.contact("Eve").await;
+    let mut card = setup
+        .engine
+        .contact_details(kept)
+        .await
+        .expect("details")
+        .card;
+    card.note = "later".to_owned();
+    setup
+        .engine
+        .update_contact(kept, &card)
+        .await
+        .expect("saved here");
+    setup.replay("office").await;
+    assert_eq!(setup.pending().await, 0);
+    setup.sync().await;
+    assert_eq!(setup.contacts().await, vec![(target.0, "Eve".to_owned())]);
+}
+
+#[tokio::test]
 async fn keep_mine_on_a_released_deletion_deletes_the_original() {
     let (setup, original) = with_eve().await;
     let target = setup.book("cloud", "Friends").await;
@@ -493,12 +530,79 @@ async fn switching_contacts_off_waits_for_a_moves_deletion() {
         matches!(refused, Err(Error::CollectionHasChanges { .. })),
         "{refused:?}"
     );
+    // The settings find the refusal by this.
+    let message = refused.map_or_else(|error| error.to_string(), |()| String::new());
+    assert!(
+        message.contains(hermod_protocol::WAITING_CHANGES),
+        "{message}"
+    );
     assert_eq!(setup.pending().await, 2);
     // The deletion still goes once the copy is saved.
     setup.office.set_unavailable(false);
     setup.replay("office").await;
     setup.replay("cloud").await;
     assert_eq!(setup.cloud.data(&original), None);
+}
+
+#[tokio::test]
+async fn switching_contacts_off_sends_their_waiting_changes_first() {
+    let (setup, original) = with_eve().await;
+    let eve = setup.contact("Eve").await;
+    let mut card = setup
+        .engine
+        .contact_details(eve)
+        .await
+        .expect("details")
+        .card;
+    card.note = "sent before".to_owned();
+    setup
+        .engine
+        .update_contact(eve, &card)
+        .await
+        .expect("saved here");
+    let mut off = account("cloud", "ada", &setup.cloud);
+    off.contacts = false;
+    setup
+        .engine
+        .update_dav_account(off)
+        .await
+        .expect("switched off");
+    assert_eq!(setup.pending().await, 0);
+    let there = setup.cloud.data(&original).unwrap_or_default();
+    assert!(there.contains("sent before"), "{there}");
+}
+
+#[tokio::test]
+async fn switching_off_and_discarding_leaves_a_moved_original_on_the_server() {
+    let (setup, original) = with_eve().await;
+    let target = setup.book("office", "Contacts").await;
+    setup.office.set_unavailable(true);
+    setup
+        .engine
+        .move_contact(setup.contact("Eve").await, target)
+        .await
+        .expect("move");
+    let mut off = account("cloud", "ada", &setup.cloud);
+    off.contacts = false;
+    setup
+        .engine
+        .update_dav_account_discarding(off)
+        .await
+        .expect("switched off");
+    // The deletion went; the copy's save still waits for its own server.
+    assert_eq!(setup.pending().await, 1);
+    setup.office.set_unavailable(false);
+    setup.replay("office").await;
+    setup.replay("cloud").await;
+    assert!(setup.cloud.data(&original).is_some());
+    assert!(
+        setup
+            .office
+            .data(&format!("{}eve.vcf", contacts_of("ben")))
+            .is_some()
+    );
+    assert_eq!(setup.contacts().await, vec![(target.0, "Eve".to_owned())]);
+    assert_eq!(setup.pending().await, 0);
 }
 
 #[tokio::test]
@@ -632,6 +736,13 @@ async fn attendees_of_one_occurrence_or_without_an_organizer_keep_the_event() {
         .await;
     assert!(matches!(moved, Err(Error::DavChange(_))), "{moved:?}");
     assert_eq!(setup.pending().await, 0);
+    // Editing and deleting stay as they were: only moving is held back.
+    let details = setup
+        .engine
+        .event_details(EventId(events[0].0), None)
+        .await
+        .expect("details");
+    assert_eq!(details.locked, None);
 }
 
 #[tokio::test]

@@ -176,6 +176,7 @@ untrusted throwaway CA. Any other build (e.g. the bundle) runs against them afte
 
 - [ ] Contacts → pick a contact → **Move to…** (folder icon next to Edit). Expected: a dialog lists the other writable address books by account (not the read-only directory, not the contact's own); arrow keys, Home, End and Enter work, Escape closes; long names end in "…" with the full name as a hint; the contact then shows in the chosen address book. A read-only contact has the button disabled.
 - [ ] **[DOCKER]** Move a contact from `dev-cloud` to `dev-radicale` (two DAV accounts), first with `dev-radicale` stopped. Expected: the contact shows in the target at once; the original stays on Nextcloud until Radicale has the copy, then it is deleted there; the vCard keeps its UID.
+- [ ] **[DOCKER]** With `dev-radicale` stopped, move a contact from `dev-cloud` to it, then Settings → edit `dev-cloud` → clear **Sync address books** → Save. Expected: Hermod refuses and offers **Switch off and discard the waiting changes**; choosing it switches off; once Radicale runs again the copy is there and the original is still on Nextcloud.
 
 ## 9. Calendar
 
