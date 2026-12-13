@@ -183,11 +183,11 @@ impl<C: Connector> Engine<C> {
 
     /// The part of [`Self::update_dav_account`] that runs while no actor of the account does.
     ///
-    /// Parking the waiting changes (`park_queue`) comes first, in one transaction, then the rest
-    /// of the store step, and the new settings only after both: whatever goes wrong, no change
-    /// is ever replayed to the new address. If the store step fails, the settings stay
-    /// as they were; if saving them fails after it, the changes stay parked, which only
-    /// leaves the user to settle them.
+    /// With `park_queue` (a confirmed redirect) the waiting changes are parked in one
+    /// transaction after the store step and before the new settings are taken, so none is ever
+    /// replayed to the new address. If the store step fails, the settings stay as they were. If
+    /// saving them fails, the changes parked by this call wait again, as before the move. Once
+    /// the settings are saved, changes queued meanwhile are parked too.
     async fn apply_dav_update(
         &self,
         account: DavAccountConfig,
@@ -195,13 +195,32 @@ impl<C: Connector> Engine<C> {
         other_server: bool,
         park_queue: bool,
     ) -> Result<(), Error> {
-        if park_queue {
-            self.update_dav_store(&account, other_server, park_queue)
-                .await?;
-            return self.switch_dav_settings(account, old).await;
+        if !park_queue {
+            self.switch_dav_settings(account.clone(), old).await?;
+            return self.update_dav_store(&account, other_server).await;
         }
-        self.switch_dav_settings(account.clone(), old).await?;
-        self.update_dav_store(&account, other_server, park_queue)
+        self.update_dav_store(&account, other_server).await?;
+        let parked = self.park_dav_changes(&account).await?;
+        if let Err(error) = self.switch_dav_settings(account.clone(), old).await {
+            let id = account.id.clone();
+            let _ = self
+                .store
+                .try_run(move |store| crate::dav_queue::unpark(store, &id, &parked))
+                .await;
+            return Err(error);
+        }
+        self.park_dav_changes(&account).await.map(drop)
+    }
+
+    /// Parks the waiting changes of the account for the user (all or none); returns which.
+    async fn park_dav_changes(&self, account: &DavAccountConfig) -> Result<Vec<i64>, Error> {
+        let account = account.clone();
+        self.store
+            .try_run(move |store| {
+                store.atomically(|store| {
+                    crate::dav_queue::park_all(store, &account.id, &account.url)
+                })
+            })
             .await
     }
 
@@ -229,22 +248,16 @@ impl<C: Connector> Engine<C> {
         Ok(())
     }
 
-    /// What the store keeps for the account after the update: its waiting changes parked (all
-    /// or none, first), its data dropped for another server, its collections to what it syncs.
+    /// What the store keeps for the account after the update: its data dropped for another
+    /// server, its collections to what it syncs.
     async fn update_dav_store(
         &self,
         account: &DavAccountConfig,
         other_server: bool,
-        park_queue: bool,
     ) -> Result<(), Error> {
         let account = account.clone();
         self.store
             .try_run(move |store| {
-                if park_queue {
-                    store.atomically(|store| {
-                        crate::dav_queue::park_all(store, &account.id, &account.url)
-                    })?;
-                }
                 if other_server {
                     store.remove_account(&account.id)?;
                 }

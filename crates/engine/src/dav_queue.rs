@@ -473,9 +473,11 @@ pub(crate) fn park(
 
 /// Parks every waiting change of the account for the user, because the account now points at
 /// `url`, which nothing shows to serve the collections the changes were made for.
-pub(crate) fn park_all(store: &Store, account: &AccountId, url: &str) -> Result<(), Error> {
+pub(crate) fn park_all(store: &Store, account: &AccountId, url: &str) -> Result<Vec<i64>, Error> {
+    let mut parked = Vec::new();
     for (operation, _, payload) in queued(store, account)? {
         if payload.problem.is_none() {
+            parked.push(operation.id);
             park(
                 store,
                 &operation,
@@ -486,6 +488,17 @@ pub(crate) fn park_all(store: &Store, account: &AccountId, url: &str) -> Result<
                     ),
                 },
             )?;
+        }
+    }
+    Ok(parked)
+}
+
+/// Makes the changes `operations` (parked by [`park_all`]) wait to be sent again.
+pub(crate) fn unpark(store: &Store, account: &AccountId, operations: &[i64]) -> Result<(), Error> {
+    for (operation, _, mut payload) in queued(store, account)? {
+        if operations.contains(&operation.id) {
+            payload.problem = None;
+            store.replace_operation(operation.id, &operation.kind, &json(&payload)?)?;
         }
     }
     Ok(())

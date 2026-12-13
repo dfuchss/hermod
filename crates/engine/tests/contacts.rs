@@ -1221,11 +1221,15 @@ async fn waiting_changes_are_parked_before_the_new_address_is_saved() {
         .await
         .expect_err("not saved");
     assert_eq!(engine.config().dav_account(&cloud()).cloned(), before);
-    let conflicts = engine.dav_conflicts().await.expect("conflicts");
-    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
-    assert!(
-        matches!(&conflicts[0].problem, DavProblem::Refused(reason) if reason.contains(MOVED)),
-        "{conflicts:?}"
+    // The change waits as before the move: not parked, so not lost either.
+    assert_eq!(
+        engine.dav_conflicts().await.expect("conflicts").len(),
+        0,
+        "unparked again"
+    );
+    assert_eq!(
+        engine.pending_dav_changes().await.expect("pending"),
+        vec![(cloud(), 1)]
     );
     // Still waiting for the user to try again.
     assert_eq!(
