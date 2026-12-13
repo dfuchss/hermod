@@ -696,6 +696,10 @@ async fn a_clock_that_jumps_ahead_and_back_loses_no_reminder() {
     clock.set("2026-03-10 07:20");
     scheduler.check().await;
     assert_eq!(announced(&mut events), Vec::<EventReminder>::new());
+    assert_eq!(
+        scheduler.fired.checked_until(),
+        Some(utc("2026-03-10 07:20"))
+    );
     clock.set("2026-03-10 07:30");
     scheduler.check().await;
     assert_eq!(summaries(&announced(&mut events)), ["Planning"]);

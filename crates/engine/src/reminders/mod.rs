@@ -518,10 +518,11 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             .min();
         let checked = first_left.map_or(now, |first| now.min(first - 1));
         if self.read {
-            let checked = self
-                .fired
-                .checked_until()
-                .map_or(checked, |was| was.max(checked));
+            // It only moves on, unless the clock went back.
+            let checked = match self.fired.checked_until() {
+                Some(was) if was <= now => was.max(checked),
+                _ => checked,
+            };
             self.fired.set_checked_until(checked);
         }
         self.fired.prune(now - LOOKBACK);
