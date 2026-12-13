@@ -11,7 +11,9 @@ const title = (page, name) => calendar(page).getByRole('heading', { level: 1, na
 // The demo's calendars around it: a stand-up every weekday at 09:30, four events on Thursday
 // 11 March, Hana's birthday (all day) on the 15th, the Studio offsite (two all-day days) on the
 // 18th and 19th, Dentist on the 14th.
-test.use({ now: '2027-03-10T10:00:00+01:00' });
+// The demo places its events in the time zone it runs in, the browser's: pinned here, so the
+// times in the chips never depend on the machine (the fixtures hand it to the demo as TZ).
+test.use({ now: '2027-03-10T10:00:00+01:00', timezoneId: 'Europe/Berlin' });
 
 async function openCalendar(page) {
   await waitForInbox(page);
@@ -30,6 +32,10 @@ test('month: the grid, chips, today, dimmed neighbours', async ({ app }) => {
 
   // Five weeks from Monday; 1-4 April are the next month's, dimmed.
   await expect(days(page)).toHaveCount(35);
+  await expect(calendar(page).getByRole('grid', { name: 'Month' })).toBeVisible();
+  await expect(calendar(page).getByRole('columnheader', { name: 'Monday' })).toHaveText('Mon');
+  await expect(calendar(page).locator('[role=row]')).toHaveCount(6);
+  await expect(calendar(page).locator('[role=gridcell]')).toHaveCount(35);
   await expect(calendar(page).locator('.month-day-head')).toHaveText(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
   await expect(days(page).first().getByRole('button', { name: 'Monday, 1 March 2027' })).toBeVisible();
   await expect(calendar(page).locator('.month-day.outside')).toHaveCount(4);
@@ -39,6 +45,8 @@ test('month: the grid, chips, today, dimmed neighbours', async ({ app }) => {
   // Today is marked; its chip has the time and the calendar's colour.
   const today = calendar(page).locator('.month-day.today');
   await expect(today).toHaveCount(1);
+  await expect(today).toHaveAttribute('aria-current', 'date');
+  await expect(calendar(page).locator('.month-day[aria-current]')).toHaveCount(1);
   await expect(today.getByRole('button', { name: 'Wednesday, 10 March 2027' })).toBeVisible();
   const standup = today.locator('.month-chip').filter({ hasText: 'Team stand-up' });
   await expect(standup.locator('.month-chip-time')).toHaveText('09:30');
@@ -61,6 +69,7 @@ test('month: a crowded day, day numbers and events lead to the week and the edit
   // Thursday 11 March has four events: two chips, and the rest behind "+2 more".
   const thursday = days(page).nth(10);
   await expect(thursday.locator('.month-chip')).toHaveCount(2);
+  await expect(thursday.getByRole('button', { name: '+2 more, Thursday, 11 March 2027' })).toBeVisible();
   await thursday.getByRole('button', { name: '+2 more' }).click();
   await expect(views(page).getByRole('button', { name: 'Week' })).toHaveAttribute('aria-pressed', 'true');
   await expect(title(page, '8 – 14 March 2027')).toBeVisible();
@@ -80,11 +89,13 @@ test('month: a crowded day, day numbers and events lead to the week and the edit
   await expect(dialog(page).getByRole('textbox', { name: 'Title' })).toHaveValue('Dentist');
   await page.keyboard.press('Escape');
   await expect(dialog(page)).toHaveCount(0);
-  await dentist.focus();
-  await page.keyboard.press('Enter');
-  await expect(dialog(page).getByRole('textbox', { name: 'Title' })).toHaveValue('Dentist');
-  await page.keyboard.press('Escape');
-  await expect(dialog(page)).toHaveCount(0);
+  for (const key of ['Enter', 'Space']) {
+    await dentist.focus();
+    await page.keyboard.press(key);
+    await expect(dialog(page).getByRole('textbox', { name: 'Title' })).toHaveValue('Dentist');
+    await page.keyboard.press('Escape');
+    await expect(dialog(page)).toHaveCount(0);
+  }
 
   // A free spot of a day creates an event there at nine.
   await days(page).nth(8).click({ position: { x: 10, y: 85 } });
@@ -105,7 +116,6 @@ test('month: keys move by month, M, W, L and T switch views', async ({ app }) =>
   // May 2027 starts on a Saturday and ends on a Monday: six weeks from 26 April.
   await expect(days(page)).toHaveCount(42);
   await page.keyboard.press('k');
-  await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('ArrowLeft');
   await expect(title(page, 'February 2027')).toBeVisible();
@@ -138,7 +148,7 @@ test('month: small windows keep the grid usable', async ({ app }) => {
 test('settings: the calendar opens in the chosen view, switching views does not change it', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press('ControlOrMeta+,');
   const settings = page.getByRole('region', { name: 'Settings' });
   await expect(settings).toBeVisible();
   await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'General' }).click();
@@ -165,7 +175,7 @@ test('settings: the calendar opens in the chosen view, switching views does not 
   expect(app.bridge.callsOf('set_general_settings').length).toBe(saved);
 
   // The List choice opens the list.
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await choice('List').click();
   await settings.getByRole('button', { name: 'Close settings' }).click();
   await page.getByRole('button', { name: 'Calendar' }).click();
