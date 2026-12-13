@@ -66,7 +66,7 @@ test('dav collections: an address book switched off and on again', async ({ app 
   expect(app.bridge.callsOf('set_dav_collection_sync').at(-1).error).toBeUndefined();
   // The calendar of the same name is another collection: untouched.
   await expect(group.getByRole('checkbox', { name: 'Sync calendar Rowing club' })).toBeChecked();
-  await expect.poll(() => accountsFile(testInfo)).toMatch(/unsynced_address_books = \[".*\/rowing-club\/"\]/);
+  await expect.poll(() => accountsFile(testInfo)).toMatch(/unsynced_address_books = \[".*\/rowing-club"\]/);
   await shoot(page, 'settings-dav-collection-off');
 
   await closeSettings(page);
@@ -99,8 +99,8 @@ test('dav collections: the default calendar and address book are where new thing
   await book.click();
   await expect(book).toHaveAttribute('aria-pressed', 'true');
   for (const call of app.bridge.callsOf('set_default_dav_collection')) expect(call.error).toBeUndefined();
-  await expect.poll(() => accountsFile(testInfo)).toMatch(/default_calendar = ".*\/work\/"/);
-  await expect.poll(() => accountsFile(testInfo)).toMatch(/default_address_book = ".*\/rowing-club\/"/);
+  await expect.poll(() => accountsFile(testInfo)).toMatch(/default_calendar = ".*\/work"/);
+  await expect.poll(() => accountsFile(testInfo)).toMatch(/default_address_book = ".*\/rowing-club"/);
   await shoot(page, 'settings-dav-defaults');
   await closeSettings(page);
 
