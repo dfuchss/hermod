@@ -1,0 +1,547 @@
+//! Alarms and their reminders on a clock the tests set: triggers relative to the start or end
+//! and absolute ones, series with exceptions and overrides, all-day events at local midnight,
+//! time zones, repetitions, whose alarms count, and the scheduler's memory across restarts
+//! and its grace window. Nothing is shown: the reminders are engine events the tests read.
+
+use super::alarms::{Moment, planned};
+use super::*;
+use crate::EngineSettings;
+use crate::fake::{FakeConnector, FakeServer, PLAIN};
+use crate::ical;
+use calcard::common::timezone::Tz;
+use chrono::NaiveDateTime;
+use hermod_core::AccountId;
+use hermod_store::NewEvent;
+use std::str::FromStr;
+use std::sync::atomic::{AtomicI64, Ordering};
+use tempfile::TempDir;
+use tokio::sync::broadcast;
+
+const BERLIN: &str = "BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\n\
+    BEGIN:DAYLIGHT\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nTZNAME:CEST\r\n\
+    DTSTART:19700329T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nEND:DAYLIGHT\r\n\
+    BEGIN:STANDARD\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nTZNAME:CET\r\n\
+    DTSTART:19701025T030000\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\n\
+    END:VTIMEZONE\r\n";
+
+fn object(events: &str) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n{BERLIN}{events}END:VCALENDAR\r\n"
+    )
+}
+
+/// Seconds of `text` (`2026-03-10 09:00`) read as UTC.
+fn utc(text: &str) -> i64 {
+    NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M")
+        .expect("test date")
+        .and_utc()
+        .timestamp()
+}
+
+/// A plan's window around `now`, as the scheduler makes it.
+fn window(now: &str) -> (i64, i64) {
+    (utc(now) - LOOKBACK, utc(now) + AHEAD)
+}
+
+fn dues(planned: &[Planned]) -> Vec<i64> {
+    planned.iter().map(|planned| planned.due.seconds).collect()
+}
+
+fn alarm(trigger: &str) -> String {
+    format!("BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\n{trigger}\r\nEND:VALARM\r\n")
+}
+
+/// A meeting on 10 March 2026, 09:00 to 10:00 in Berlin (08:00 to 09:00 UTC).
+fn meeting(extra: &str) -> String {
+    object(&format!(
+        "BEGIN:VEVENT\r\nUID:meeting\r\nDTSTAMP:20260101T000000Z\r\n\
+         DTSTART;TZID=Europe/Berlin:20260310T090000\r\n\
+         DTEND;TZID=Europe/Berlin:20260310T100000\r\n\
+         SUMMARY:Planning\r\nLOCATION:Room 4\r\n{extra}END:VEVENT\r\n"
+    ))
+}
+
+#[test]
+fn triggers_count_from_the_start_the_end_or_an_absolute_time() {
+    let text = meeting(&format!(
+        "{}{}{}",
+        alarm("TRIGGER:-PT15M"),
+        alarm("TRIGGER;RELATED=END:-PT5M"),
+        alarm("TRIGGER;VALUE=DATE-TIME:20260310T070000Z"),
+    ));
+    let planned = planned(&text, window("2026-03-10 06:00"), &[]);
+    assert_eq!(
+        dues(&planned),
+        [
+            utc("2026-03-10 07:00"),
+            utc("2026-03-10 07:45"),
+            utc("2026-03-10 08:55")
+        ]
+    );
+    assert!(planned.iter().all(|planned| !planned.due.floating));
+    assert_eq!(planned[0].recurrence, None);
+    assert_eq!(planned[0].occurrence.summary.as_deref(), Some("Planning"));
+    assert_eq!(planned[0].occurrence.location.as_deref(), Some("Room 4"));
+}
+
+#[test]
+fn audio_alarms_count_and_repeat_but_email_alarms_do_not() {
+    let text = meeting(
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT10M\r\nREPEAT:2\r\nDURATION:PT5M\r\n\
+         END:VALARM\r\n\
+         BEGIN:VALARM\r\nACTION:EMAIL\r\nTRIGGER:-PT1H\r\nSUMMARY:x\r\nDESCRIPTION:x\r\n\
+         ATTENDEE:mailto:ada@example.org\r\nEND:VALARM\r\n",
+    );
+    let planned = planned(&text, window("2026-03-10 06:00"), &[]);
+    assert_eq!(
+        dues(&planned),
+        [
+            utc("2026-03-10 07:50"),
+            utc("2026-03-10 07:55"),
+            utc("2026-03-10 08:00")
+        ]
+    );
+}
+
+#[test]
+fn alarms_outside_the_window_and_acknowledged_ones_are_left_out() {
+    let text = meeting(&alarm("TRIGGER:-PT15M"));
+    assert_eq!(
+        planned(&text, window("2026-03-20 06:00"), &[]),
+        Vec::<Planned>::new()
+    );
+    let acknowledged = meeting(&alarm("TRIGGER:-PT15M\r\nACKNOWLEDGED:20260310T074600Z"));
+    assert_eq!(
+        planned(&acknowledged, window("2026-03-10 06:00"), &[]),
+        Vec::<Planned>::new()
+    );
+}
+
+/// Weekly from 10 March 2026 at 09:00 Berlin, four times: the second excluded, the third
+/// moved to 14:00 by an override with an alarm of its own, the fourth cancelled.
+fn series() -> String {
+    object(&format!(
+        "BEGIN:VEVENT\r\nUID:series\r\nDTSTAMP:20260101T000000Z\r\n\
+         DTSTART;TZID=Europe/Berlin:20260310T090000\r\n\
+         DTEND;TZID=Europe/Berlin:20260310T100000\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=4\r\nEXDATE;TZID=Europe/Berlin:20260317T090000\r\n\
+         SUMMARY:Planning\r\n{}END:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:series\r\nDTSTAMP:20260101T000000Z\r\n\
+         RECURRENCE-ID;TZID=Europe/Berlin:20260324T090000\r\n\
+         DTSTART;TZID=Europe/Berlin:20260324T140000\r\n\
+         DTEND;TZID=Europe/Berlin:20260324T150000\r\n\
+         SUMMARY:Planning (afternoon)\r\n{}END:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:series\r\nDTSTAMP:20260101T000000Z\r\n\
+         RECURRENCE-ID;TZID=Europe/Berlin:20260331T090000\r\n\
+         DTSTART;TZID=Europe/Berlin:20260331T090000\r\n\
+         DTEND;TZID=Europe/Berlin:20260331T100000\r\n\
+         STATUS:CANCELLED\r\nSUMMARY:Planning\r\n{}END:VEVENT\r\n",
+        alarm("TRIGGER:-PT10M"),
+        alarm("TRIGGER:-PT30M"),
+        alarm("TRIGGER:-PT10M"),
+    ))
+}
+
+#[test]
+fn each_occurrence_of_a_series_has_the_alarms_of_its_component() {
+    let planned = planned(
+        &series(),
+        (utc("2026-03-01 00:00"), utc("2026-04-30 00:00")),
+        &[],
+    );
+    // 09:00 CET is 08:00 UTC; the override at 14:00 CET is 13:00 UTC. From 29 March on it
+    // would be summer time, but the last instance is cancelled.
+    assert_eq!(
+        dues(&planned),
+        [utc("2026-03-10 07:50"), utc("2026-03-24 12:30")]
+    );
+    assert_eq!(planned[0].recurrence, Some(utc("2026-03-10 09:00")));
+    assert_eq!(planned[1].recurrence, Some(utc("2026-03-24 09:00")));
+    assert_eq!(
+        planned[1].occurrence.summary.as_deref(),
+        Some("Planning (afternoon)")
+    );
+}
+
+#[test]
+fn an_all_day_event_counts_from_local_midnight() {
+    let text = object(&format!(
+        "BEGIN:VEVENT\r\nUID:birthday\r\nDTSTAMP:20260101T000000Z\r\n\
+         DTSTART;VALUE=DATE:20260310\r\nDTEND;VALUE=DATE:20260311\r\n\
+         SUMMARY:Birthday\r\n{}END:VEVENT\r\n",
+        alarm("TRIGGER:-PT15H"),
+    ));
+    let planned = planned(&text, window("2026-03-09 06:00"), &[]);
+    assert_eq!(
+        planned
+            .iter()
+            .map(|planned| planned.due)
+            .collect::<Vec<_>>(),
+        [Moment {
+            seconds: utc("2026-03-09 09:00"),
+            floating: true
+        }]
+    );
+    assert!(planned[0].occurrence.all_day);
+    // 09:00 in Berlin (CET) is 08:00 UTC; in New York (EDT since 8 March) 13:00 UTC.
+    let berlin = Tz::from_str("Europe/Berlin").expect("zone");
+    let new_york = Tz::from_str("America/New_York").expect("zone");
+    assert_eq!(
+        instant_in(&berlin, planned[0].due.seconds),
+        utc("2026-03-09 08:00")
+    );
+    assert_eq!(
+        instant_in(&new_york, planned[0].due.seconds),
+        utc("2026-03-09 13:00")
+    );
+}
+
+#[test]
+fn a_local_time_in_the_gap_of_summer_time_moves_forward() {
+    let berlin = Tz::from_str("Europe/Berlin").expect("zone");
+    // 02:30 on 29 March 2026 does not exist in Berlin: 03:30 CEST, 01:30 UTC.
+    assert_eq!(
+        instant_in(&berlin, utc("2026-03-29 02:30")),
+        utc("2026-03-29 01:30")
+    );
+    assert_eq!(
+        local_in(&berlin, utc("2026-03-29 01:30")),
+        utc("2026-03-29 03:30")
+    );
+}
+
+fn invitation(partstat: &str, organizer: &str) -> String {
+    meeting(&format!(
+        "ORGANIZER;CN=Olga:mailto:{organizer}\r\n\
+         ATTENDEE;PARTSTAT={partstat}:mailto:Ada@Example.org\r\n{}",
+        alarm("TRIGGER:-PT15M")
+    ))
+}
+
+#[test]
+fn only_the_users_own_alarms_of_events_they_take_part_in_count() {
+    let me = ["ada@example.org".to_owned()];
+    let count = |text: &str| planned(text, window("2026-03-10 06:00"), &me).len();
+    // Answered: the copy carries the user's own alarms.
+    assert_eq!(count(&invitation("ACCEPTED", "olga@example.org")), 1);
+    assert_eq!(count(&invitation("TENTATIVE", "olga@example.org")), 1);
+    assert_eq!(count(&invitation("DECLINED", "olga@example.org")), 0);
+    // Not answered: the alarms are the organizer's.
+    assert_eq!(count(&invitation("NEEDS-ACTION", "olga@example.org")), 0);
+    // The user's own event, listing themselves.
+    assert_eq!(count(&invitation("NEEDS-ACTION", "ada@example.org")), 1);
+    // Someone else's address: the user takes no part, the calendar is theirs.
+    let others = ["bob@example.org".to_owned()];
+    assert_eq!(
+        planned(
+            &invitation("DECLINED", "olga@example.org"),
+            window("2026-03-10 06:00"),
+            &others
+        )
+        .len(),
+        1
+    );
+}
+
+/// A clock in Berlin the tests set.
+struct TestClock {
+    now: AtomicI64,
+    zone: Tz,
+}
+
+impl TestClock {
+    fn at(now: &str) -> Arc<Self> {
+        Self::in_zone(now, "Europe/Berlin")
+    }
+
+    fn in_zone(now: &str, zone: &str) -> Arc<Self> {
+        Arc::new(Self {
+            now: AtomicI64::new(utc(now)),
+            zone: Tz::from_str(zone).expect("zone"),
+        })
+    }
+
+    fn set(&self, now: &str) {
+        self.now.store(utc(now), Ordering::SeqCst);
+    }
+}
+
+impl ReminderClock for TestClock {
+    fn now(&self) -> i64 {
+        self.now.load(Ordering::SeqCst)
+    }
+
+    fn instant_of_local(&self, local: i64) -> i64 {
+        instant_in(&self.zone, local)
+    }
+
+    fn local_of_instant(&self, instant: i64) -> i64 {
+        local_in(&self.zone, instant)
+    }
+}
+
+struct Setup {
+    directory: TempDir,
+    /// None only while it restarts.
+    running: Option<Engine<FakeConnector>>,
+}
+
+impl Setup {
+    fn new() -> Self {
+        let directory = TempDir::new().expect("test setup");
+        let running = Some(open(&directory));
+        Self { directory, running }
+    }
+
+    fn engine(&self) -> &Engine<FakeConnector> {
+        self.running.as_ref().expect("running")
+    }
+
+    /// The engine on the same data directory, as after a restart (one process at a time
+    /// has the store).
+    fn restart(&mut self) {
+        self.running = None;
+        self.running = Some(open(&self.directory));
+    }
+
+    /// Stores the object as an event of a calendar, expanded for 2026.
+    async fn store(&self, remote_id: &str, text: &str) -> EventId {
+        let account = AccountId::new("cloud").expect("account id");
+        let window = (utc("2026-01-01 00:00"), utc("2027-01-01 00:00"));
+        let read = ical::read(text, window);
+        let event = NewEvent {
+            remote_id: remote_id.to_owned(),
+            version: "1".to_owned(),
+            ical: text.to_owned(),
+            uid: read.uid,
+            window,
+            occurrences: read.occurrences,
+        };
+        self.engine()
+            .store
+            .run(move |store| {
+                store.upsert_account(&account)?;
+                let calendar = store.upsert_calendar(&account, "personal", None, None)?;
+                store.insert_event(calendar, &event)
+            })
+            .await
+            .expect("stored")
+    }
+
+    async fn remove(&self, event: EventId) {
+        self.engine()
+            .store
+            .run(move |store| store.remove_event(event))
+            .await
+            .expect("removed");
+    }
+}
+
+/// The reminders announced since the last call.
+fn announced(events: &mut broadcast::Receiver<EngineEvent>) -> Vec<EventReminder> {
+    let mut reminders = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let EngineEvent::EventReminders { reminders: due } = event {
+            reminders.extend(due);
+        }
+    }
+    reminders
+}
+
+fn open(directory: &TempDir) -> Engine<FakeConnector> {
+    Engine::open(
+        directory.path(),
+        Vec::new(),
+        FakeConnector(FakeServer::new(PLAIN)),
+        EngineSettings::default(),
+    )
+    .expect("test setup")
+}
+
+fn summaries(reminders: &[EventReminder]) -> Vec<&str> {
+    reminders
+        .iter()
+        .filter_map(|reminder| reminder.summary.as_deref())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_reminder_comes_once_when_due_also_across_a_restart() {
+    let mut setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    setup
+        .store("meeting.ics", &meeting(&alarm("TRIGGER:-PT15M")))
+        .await;
+    let clock = TestClock::at("2026-03-10 07:40");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    // Due at 07:45 UTC: the scheduler waits for it, a minute at most.
+    assert_eq!(scheduler.check().await, Duration::from_mins(1));
+    clock.set("2026-03-10 07:44");
+    assert_eq!(scheduler.check().await, Duration::from_mins(1));
+    assert_eq!(announced(&mut events), Vec::<EventReminder>::new());
+
+    clock.set("2026-03-10 07:45");
+    scheduler.check().await;
+    let reminders = announced(&mut events);
+    assert_eq!(
+        reminders,
+        [EventReminder {
+            event: reminders[0].event,
+            summary: Some("Planning".to_owned()),
+            location: Some("Room 4".to_owned()),
+            all_day: false,
+            starts_in: 15 * 60,
+            local_now: utc("2026-03-10 08:45"),
+            local_start: utc("2026-03-10 09:00"),
+            local_end: utc("2026-03-10 10:00"),
+        }]
+    );
+    clock.set("2026-03-10 07:47");
+    scheduler.check().await;
+    assert_eq!(
+        announced(&mut events),
+        Vec::<EventReminder>::new(),
+        "shown once"
+    );
+
+    drop(scheduler);
+    setup.restart();
+    let mut events = setup.engine().subscribe();
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    assert_eq!(
+        announced(&mut events),
+        Vec::<EventReminder>::new(),
+        "not again after a restart"
+    );
+}
+
+#[tokio::test]
+async fn only_the_next_due_time_is_waited_for() {
+    let setup = Setup::new();
+    setup
+        .store("meeting.ics", &meeting(&alarm("TRIGGER:-PT15M")))
+        .await;
+    let clock = TestClock::at("2026-03-10 07:44");
+    clock.now.fetch_add(30, Ordering::SeqCst);
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    assert_eq!(scheduler.check().await, Duration::from_secs(30));
+}
+
+#[tokio::test]
+async fn reminders_missed_while_closed_come_until_their_event_starts() {
+    let mut setup = Setup::new();
+    // 08:00 UTC, due 07:00.
+    let soon = meeting(&alarm("TRIGGER:-PT1H")).replace("Planning", "Soon");
+    // 07:00 UTC, due 06:00.
+    let begun = meeting(&alarm("TRIGGER:-PT1H"))
+        .replace("UID:meeting", "UID:begun")
+        .replace("20260310T090000", "20260310T080000")
+        .replace("Planning", "Begun");
+    setup.store("soon.ics", &soon).await;
+    setup.store("begun.ics", &begun).await;
+    // Hermod last ran at 05:00 UTC, then not until 07:30 UTC.
+    let clock = TestClock::at("2026-03-10 05:00");
+    setup
+        .engine()
+        .reminder_scheduler(clock.clone())
+        .check()
+        .await;
+    setup.restart();
+    let mut events = setup.engine().subscribe();
+    clock.set("2026-03-10 07:30");
+    setup
+        .engine()
+        .reminder_scheduler(clock.clone())
+        .check()
+        .await;
+    // Soon has not started: shown late. Begun has: its reminder is too old.
+    let reminders = announced(&mut events);
+    assert_eq!(summaries(&reminders), ["Soon"]);
+    assert_eq!(reminders[0].starts_in, 30 * 60);
+}
+
+#[tokio::test]
+async fn an_alarm_already_past_when_its_event_arrives_comes_only_within_the_grace() {
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    let clock = TestClock::at("2026-03-10 06:00");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    clock.set("2026-03-10 07:40");
+    scheduler.check().await;
+    // Synced at 07:40 UTC: due 07:00 for 08:00 (no), and 07:30 for 08:00 (yes, within 15
+    // minutes).
+    setup
+        .store(
+            "early.ics",
+            &meeting(&alarm("TRIGGER:-PT1H")).replace("Planning", "Early"),
+        )
+        .await;
+    setup
+        .store(
+            "late.ics",
+            &meeting(&alarm("TRIGGER:-PT30M"))
+                .replace("UID:meeting", "UID:late")
+                .replace("Planning", "Late"),
+        )
+        .await;
+    // What a sync or a change here tells the scheduler.
+    scheduler.refreshed = None;
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Late"]);
+}
+
+#[tokio::test]
+async fn several_due_alarms_of_an_occurrence_show_once_and_a_deleted_event_never() {
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    let both = meeting(&format!(
+        "{}{}",
+        alarm("TRIGGER:-PT15M"),
+        alarm("TRIGGER:-PT10M")
+    ));
+    setup.store("both.ics", &both).await;
+    let gone = setup
+        .store(
+            "gone.ics",
+            &meeting(&alarm("TRIGGER:-PT15M")).replace("UID:meeting", "UID:gone"),
+        )
+        .await;
+    let clock = TestClock::at("2026-03-10 07:00");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    // Deleted without a word to the scheduler: it reads the store again before it shows.
+    setup.remove(gone).await;
+    clock.set("2026-03-10 07:52");
+    scheduler.check().await;
+    let reminders = announced(&mut events);
+    assert_eq!(summaries(&reminders), ["Planning"]);
+    assert_eq!(reminders[0].starts_in, 8 * 60);
+}
+
+#[tokio::test]
+async fn floating_times_follow_the_local_zone() {
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    let floating = meeting(&alarm("TRIGGER:-PT15M"))
+        .replace("DTSTART;TZID=Europe/Berlin:", "DTSTART:")
+        .replace("DTEND;TZID=Europe/Berlin:", "DTEND:");
+    setup.store("floating.ics", &floating).await;
+    // 08:45 wall clock: 07:45 UTC in Berlin, 12:45 UTC in New York (EDT).
+    let berlin = TestClock::at("2026-03-10 07:45");
+    setup.engine().reminder_scheduler(berlin).check().await;
+    let reminders = announced(&mut events);
+    assert_eq!(summaries(&reminders), ["Planning"]);
+    assert_eq!(reminders[0].local_start, utc("2026-03-10 09:00"));
+
+    let new_york = TestClock::in_zone("2026-03-10 07:45", "America/New_York");
+    let mut scheduler = setup.engine().reminder_scheduler(new_york.clone());
+    scheduler.check().await;
+    assert_eq!(announced(&mut events), Vec::<EventReminder>::new());
+    new_york.set("2026-03-10 12:45");
+    scheduler.check().await;
+    let reminders = announced(&mut events);
+    assert_eq!(summaries(&reminders), ["Planning"]);
+    assert_eq!(reminders[0].local_now, utc("2026-03-10 08:45"));
+}

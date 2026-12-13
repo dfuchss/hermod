@@ -332,6 +332,80 @@ fn expand(calendar: &ICalendar, window: (i64, i64)) -> (Vec<Occurrence>, bool) {
     (occurrences, truncated)
 }
 
+/// An occurrence with the event component that describes it, for its alarms.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Described {
+    /// The component's index: an override (with RECURRENCE-ID) or the master.
+    pub(crate) component: usize,
+    pub(crate) occurrence: Occurrence,
+    /// Which instance of a series it is: its RECURRENCE-ID (or the start the rule gives it) as
+    /// the series' wall clock in seconds; None for an event that does not repeat.
+    pub(crate) recurrence: Option<i64>,
+}
+
+/// The event occurrences overlapping `window` (as [`read`] bounds and corrects them), by
+/// start, each with its component, and the object as expanded (its components keep their
+/// indexes and alarms). None for an object [`read`] would call unreadable.
+pub(crate) fn described(text: &str, window: (i64, i64)) -> Option<(ICalendar, Vec<Described>)> {
+    if text.len() > MAX_OBJECT_BYTES {
+        return None;
+    }
+    let mut calendar = ICalendar::parse(text).ok()?;
+    let recurring = calendar
+        .components
+        .iter()
+        .filter(|component| component.has_property(&ICalendarProperty::Rrule))
+        .count();
+    if recurring > MAX_RECURRING_EVENTS {
+        return None;
+    }
+    prepare(&mut calendar);
+    let found = described_in(&calendar, window);
+    Some((calendar, found))
+}
+
+fn described_in(calendar: &ICalendar, window: (i64, i64)) -> Vec<Described> {
+    let zones = calendar.build_tz_resolver();
+    let expansion = calendar.expand_dates(Tz::Floating, ITERATION_LIMIT);
+    let loose = (window.0 - DAY, window.1 + DAY);
+    let mut found: Vec<Described> = expansion
+        .events
+        .iter()
+        .filter_map(|event| {
+            let index = usize::try_from(event.comp_id).ok()?;
+            let component = calendar.components.get(index)?;
+            if component.component_type != ICalendarComponentType::VEvent {
+                return None;
+            }
+            let occurrence = occurrence(component, &zones, event)?;
+            let (start, end) = if occurrence.floating { loose } else { window };
+            if !overlaps(&occurrence, start, end) {
+                return None;
+            }
+            let recurrence = match component.property(&ICalendarProperty::RecurrenceId) {
+                Some(entry) => entry
+                    .values
+                    .first()
+                    .and_then(ICalendarValue::as_partial_date_time)
+                    .and_then(PartialDateTime::to_date_time)
+                    .map(|time| time.date_time.and_utc().timestamp()),
+                None if is_recurring(component) => {
+                    Some(event.start.naive_local().and_utc().timestamp())
+                }
+                None => None,
+            };
+            Some(Described {
+                component: index,
+                occurrence,
+                recurrence,
+            })
+        })
+        .take(MAX_OCCURRENCES)
+        .collect();
+    found.sort_by_key(|described| (described.occurrence.start, described.occurrence.end));
+    found
+}
+
 /// Whether the occurrence overlaps `start..end`; one without duration counts at its start.
 pub(crate) fn overlaps(occurrence: &Occurrence, start: i64, end: i64) -> bool {
     occurrence.start < end

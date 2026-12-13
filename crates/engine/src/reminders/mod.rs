@@ -1,0 +1,448 @@
+//! Reminders of calendar events: the alarms of the synced events (see `alarms.rs` for which
+//! count) come due as [`EngineEvent::EventReminders`]; the app shows them as notifications.
+//!
+//! A [`ReminderScheduler`] reads the events with alarms near now from the store, works out
+//! when their alarms are due ("plans", kept per event until its iCalendar changes) and checks
+//! them against the clock: at the next due time, and at least every minute, so a jump of the
+//! wall clock or a sleep of the machine delays an alarm by a minute at most. It reads the
+//! store again after a sync or a local change of the calendars, at least every hour, and
+//! before it shows anything, so a deleted event shows nothing. Floating and all-day times
+//! are placed in the local zone at each check, so a change of the time zone applies at once.
+//!
+//! Each alarm of each occurrence is shown once: the handled ones are remembered on disk (see
+//! `fired.rs`). An alarm is shown up to [`GRACE`] after it was due; one missed while Hermod
+//! was not running (or the machine slept) also later, until its occurrence starts. An alarm
+//! that was already past when its event arrived (an event synced from elsewhere, a new
+//! account) is not, beyond [`GRACE`]: no flood of old reminders. Of several alarms of one
+//! occurrence due at once, only the latest is shown.
+
+mod alarms;
+mod fired;
+
+use crate::connector::Connector;
+use crate::engine::Engine;
+use alarms::{Moment, Planned};
+use chrono::{DateTime, LocalResult, Offset, TimeDelta, TimeZone};
+use fired::{Fired, FiredKey};
+use hermod_core::calendar::EventId;
+use hermod_protocol::{EngineEvent, EventReminder};
+use hermod_store::AgendaRange;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
+use tokio::sync::Notify;
+use tokio::sync::broadcast::error::RecvError;
+
+/// The memory of the handled alarms, in the data directory.
+pub(crate) const FIRED_FILE: &str = "reminders-fired.json";
+
+const DAY: i64 = 86_400;
+
+/// How long after it was due an alarm is still shown.
+pub(crate) const GRACE: i64 = 15 * 60;
+
+/// Alarms due longer ago than this are not looked at: a missed one is shown up to this late.
+const LOOKBACK: i64 = DAY;
+
+/// How far ahead of the time they are made plans reach; they are made anew after a day.
+const AHEAD: i64 = 2 * DAY;
+
+/// The store is read again at least this often (seconds).
+const REFRESH: i64 = 60 * 60;
+
+/// The longest wait between two checks.
+const MAX_WAIT: i64 = 60;
+
+/// How often the memory is saved when only its time moved on (seconds).
+const SAVE_EVERY: i64 = 5 * 60;
+
+/// The time and the local time zone as the reminders read them; tests bring their own.
+pub trait ReminderClock: Send + Sync {
+    /// Now, as UTC seconds.
+    fn now(&self) -> i64;
+    /// The UTC instant of a wall-clock time of the local zone (seconds read as if UTC).
+    fn instant_of_local(&self, local: i64) -> i64;
+    /// The wall-clock time of the local zone (seconds read as if UTC) at a UTC instant.
+    fn local_of_instant(&self, instant: i64) -> i64;
+}
+
+/// The system's clock and time zone, read anew each time (a changed zone applies at once).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemClock;
+
+impl ReminderClock for SystemClock {
+    fn now(&self) -> i64 {
+        crate::calendar::now()
+    }
+
+    fn instant_of_local(&self, local: i64) -> i64 {
+        instant_in(&chrono::Local, local)
+    }
+
+    fn local_of_instant(&self, instant: i64) -> i64 {
+        local_in(&chrono::Local, instant)
+    }
+}
+
+/// The UTC instant of the wall-clock time `local` (seconds read as if UTC) in `zone`: the
+/// earlier of a time that exists twice, and a time that does not exist (the hour skipped when
+/// daylight saving time begins) moved forward by the gap.
+pub fn instant_in<Z: TimeZone>(zone: &Z, local: i64) -> i64 {
+    let Some(wall) = DateTime::from_timestamp(local, 0).map(|time| time.naive_utc()) else {
+        return local;
+    };
+    match zone.from_local_datetime(&wall) {
+        LocalResult::Single(time) | LocalResult::Ambiguous(time, _) => time.timestamp(),
+        // In a gap the offset before it applies.
+        LocalResult::None => {
+            let before = zone.offset_from_utc_datetime(&(wall - TimeDelta::days(1)));
+            local - i64::from(before.fix().local_minus_utc())
+        }
+    }
+}
+
+/// The wall-clock time in `zone` (seconds read as if UTC) at the UTC instant `instant`.
+pub fn local_in<Z: TimeZone>(zone: &Z, instant: i64) -> i64 {
+    DateTime::from_timestamp(instant, 0).map_or(instant, |time| {
+        let offset = zone.offset_from_utc_datetime(&time.naive_utc());
+        instant + i64::from(offset.fix().local_minus_utc())
+    })
+}
+
+/// What the engine keeps for the reminders: where the memory is, and the signal of changed
+/// calendars.
+#[derive(Debug, Default)]
+pub(crate) struct ReminderState {
+    file: Option<PathBuf>,
+    changed: Notify,
+}
+
+impl ReminderState {
+    pub(crate) fn new(file: Option<PathBuf>) -> Self {
+        Self {
+            file,
+            changed: Notify::new(),
+        }
+    }
+
+    /// The events changed here: the scheduler reads them again.
+    pub(crate) fn calendars_changed(&self) {
+        self.changed.notify_one();
+    }
+}
+
+/// The alarms of one event near now.
+struct Plan {
+    /// The hash of the iCalendar the plan was made from.
+    hash: u64,
+    uid: String,
+    /// When it was made (UTC seconds).
+    made: i64,
+    planned: Vec<Planned>,
+}
+
+/// An alarm due now, not handled yet.
+struct Due {
+    key: FiredKey,
+    event: EventId,
+    /// The occurrence's start as a UTC instant.
+    start: i64,
+    occurrence: hermod_store::Occurrence,
+}
+
+/// Finds the due alarms and announces them; see the module documentation.
+pub struct ReminderScheduler<'engine, C: Connector> {
+    engine: &'engine Engine<C>,
+    clock: Arc<dyn ReminderClock>,
+    plans: HashMap<EventId, Plan>,
+    /// When the plans were read from the store; None: not yet, or the calendars changed.
+    refreshed: Option<i64>,
+    fired: Fired,
+    /// When the memory was last saved; None: not yet (the first check saves it).
+    saved: Option<i64>,
+}
+
+impl<C: Connector> Engine<C> {
+    /// Announces due reminders of calendar events until the engine is gone, on the system's
+    /// clock and time zone.
+    pub async fn run_reminders(&self) {
+        self.reminder_scheduler(Arc::new(SystemClock)).run().await;
+    }
+
+    /// A scheduler of reminders on `clock`, with the memory of the reminders shown before.
+    pub fn reminder_scheduler(&self, clock: Arc<dyn ReminderClock>) -> ReminderScheduler<'_, C> {
+        ReminderScheduler {
+            engine: self,
+            clock,
+            plans: HashMap::new(),
+            refreshed: None,
+            fired: Fired::load(self.reminders.file.clone()),
+            saved: None,
+        }
+    }
+
+    /// The user's addresses (of every account), lowercase: who "me" is among the attendees.
+    fn own_calendar_addresses(&self) -> Vec<String> {
+        let mut addresses: Vec<String> = self
+            .account_configs()
+            .iter()
+            .flat_map(Self::own_addresses)
+            .collect();
+        addresses.extend(
+            self.dav_accounts
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .map(|account| account.username.trim().to_ascii_lowercase())
+                .filter(|address| address.contains('@')),
+        );
+        addresses.sort_unstable();
+        addresses.dedup();
+        addresses
+    }
+}
+
+impl<C: Connector> ReminderScheduler<'_, C> {
+    /// Checks until the engine is gone: when the next alarm is due, at least every minute,
+    /// and when the calendars change.
+    pub async fn run(mut self) {
+        let engine = self.engine;
+        let mut events = engine.subscribe();
+        loop {
+            let wait = self.check().await;
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                () = engine.reminders.changed.notified() => self.refreshed = None,
+                received = events.recv() => match received {
+                    Ok(event) if !changes_calendars(&event) => {}
+                    Ok(_) | Err(RecvError::Lagged(_)) => self.refreshed = None,
+                    Err(RecvError::Closed) => return,
+                },
+            }
+        }
+    }
+
+    /// Announces the alarms due now that were not handled before (one
+    /// [`EngineEvent::EventReminders`]) and returns how long to wait for the next check.
+    pub async fn check(&mut self) -> Duration {
+        let now = self.clock.now();
+        let mut fresh = false;
+        if self
+            .refreshed
+            .is_none_or(|refreshed| now - refreshed >= REFRESH || now < refreshed - MAX_WAIT)
+        {
+            fresh = self.refresh(now).await;
+        }
+        let mut due = self.due(now);
+        if !due.is_empty() && !fresh {
+            // Nothing for an event deleted or changed since the plans were made.
+            self.refresh(now).await;
+            due = self.due(now);
+        }
+        self.handle(now, due);
+        self.save(now).await;
+        self.wait(now)
+    }
+
+    /// Reads the events with alarms near `now` and makes the plans of those that changed;
+    /// false if the store could not be read (the old plans stay).
+    async fn refresh(&mut self, now: i64) -> bool {
+        let window = (now - LOOKBACK, now + AHEAD);
+        let reach = (window.0 - alarms::MAX_LEAD, window.1 + alarms::MAX_LEAD);
+        let range = AgendaRange {
+            utc: reach,
+            // Wall-clock times, whatever the zone.
+            local: (reach.0 - DAY, reach.1 + DAY),
+        };
+        let Ok(events) = self
+            .engine
+            .store
+            .read(move |store| store.events_with_alarms(range))
+            .await
+        else {
+            return false;
+        };
+        let mut kept = HashMap::new();
+        let mut stale = Vec::new();
+        for event in events {
+            let hash = hash_of(&event.ical);
+            match self.plans.remove(&event.id) {
+                Some(plan) if plan.hash == hash && now - plan.made < DAY => {
+                    kept.insert(event.id, plan);
+                }
+                _ => stale.push((event, hash)),
+            }
+        }
+        let me = self.engine.own_calendar_addresses();
+        let made = tokio::task::spawn_blocking(move || {
+            stale
+                .into_iter()
+                .map(|(event, hash)| {
+                    let plan = Plan {
+                        hash,
+                        uid: event.uid.unwrap_or_else(|| format!("#{}", event.id.0)),
+                        made: now,
+                        planned: alarms::planned(&event.ical, window, &me),
+                    };
+                    (event.id, plan)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        kept.extend(made);
+        self.plans = kept;
+        self.refreshed = Some(now);
+        true
+    }
+
+    /// A time of a plan as a UTC instant.
+    fn instant(&self, moment: Moment) -> i64 {
+        if moment.floating {
+            self.clock.instant_of_local(moment.seconds)
+        } else {
+            moment.seconds
+        }
+    }
+
+    /// The alarms due by `now` (and since [`LOOKBACK`]) that were not handled.
+    fn due(&self, now: i64) -> Vec<Due> {
+        let mut due = Vec::new();
+        for (event, plan) in &self.plans {
+            for planned in &plan.planned {
+                let at = self.instant(planned.due);
+                if at > now || at <= now - LOOKBACK {
+                    continue;
+                }
+                let key = FiredKey {
+                    uid: plan.uid.clone(),
+                    recurrence: planned.recurrence,
+                    due: at,
+                };
+                if self.fired.contains(&key) {
+                    continue;
+                }
+                let occurrence = &planned.occurrence;
+                due.push(Due {
+                    key,
+                    event: *event,
+                    start: self.instant(Moment {
+                        seconds: occurrence.start,
+                        floating: occurrence.floating,
+                    }),
+                    occurrence: occurrence.clone(),
+                });
+            }
+        }
+        due
+    }
+
+    /// Remembers the due alarms as handled and announces those still worth showing: the latest
+    /// of each occurrence.
+    fn handle(&mut self, now: i64, due: Vec<Due>) {
+        // Missed while Hermod was not running: after the last check (none yet: nothing missed).
+        let checked = self.fired.checked_until().unwrap_or(now);
+        let mut shown: HashMap<(String, Option<i64>), Due> = HashMap::new();
+        for alarm in due {
+            let at = alarm.key.due;
+            self.fired
+                .insert(alarm.key.clone(), (at + GRACE).max(alarm.start));
+            let missed = at > checked && now < alarm.start;
+            if now - at > GRACE && !missed {
+                continue;
+            }
+            let occurrence = (alarm.key.uid.clone(), alarm.key.recurrence);
+            match shown.get(&occurrence) {
+                Some(known) if known.key.due >= at => {}
+                _ => {
+                    shown.insert(occurrence, alarm);
+                }
+            }
+        }
+        self.fired.set_checked_until(now);
+        self.fired.prune(now - LOOKBACK);
+        let mut shown: Vec<Due> = shown.into_values().collect();
+        if shown.is_empty() {
+            return;
+        }
+        shown.sort_by_key(|alarm| (alarm.start, alarm.event.0));
+        let reminders = shown
+            .into_iter()
+            .map(|alarm| self.reminder(now, alarm))
+            .collect();
+        let _ = self
+            .engine
+            .events
+            .send(EngineEvent::EventReminders { reminders });
+    }
+
+    fn reminder(&self, now: i64, alarm: Due) -> EventReminder {
+        let occurrence = alarm.occurrence;
+        let local = |seconds: i64| {
+            if occurrence.floating {
+                seconds
+            } else {
+                self.clock.local_of_instant(seconds)
+            }
+        };
+        EventReminder {
+            event: alarm.event.0,
+            local_start: local(occurrence.start),
+            local_end: local(occurrence.end),
+            summary: occurrence.summary,
+            location: occurrence.location,
+            all_day: occurrence.all_day,
+            starts_in: alarm.start - now,
+            local_now: self.clock.local_of_instant(now),
+        }
+    }
+
+    /// Saves the memory if alarms were handled, or every [`SAVE_EVERY`] for its time.
+    async fn save(&mut self, now: i64) {
+        if !self.fired.changed()
+            && self
+                .saved
+                .is_some_and(|saved| (now - saved).abs() < SAVE_EVERY)
+        {
+            return;
+        }
+        self.saved = Some(now);
+        // A memory that cannot be written stays in memory; the next save tries again.
+        let _ = fired::save(self.fired.contents()).await;
+    }
+
+    /// How long to wait for the next check: until the next alarm is due, a minute at most.
+    fn wait(&self, now: i64) -> Duration {
+        let next = self
+            .plans
+            .values()
+            .flat_map(|plan| plan.planned.iter())
+            .map(|planned| self.instant(planned.due))
+            .filter(|at| *at > now)
+            .min()
+            .map_or(MAX_WAIT, |at| at - now);
+        Duration::from_secs(next.clamp(1, MAX_WAIT).unsigned_abs())
+    }
+}
+
+/// Whether the event may have changed stored events.
+fn changes_calendars(event: &EngineEvent) -> bool {
+    match event {
+        EngineEvent::CalendarSynced { counts, .. } => {
+            counts.changed + counts.removed > 0 || counts.reset
+        }
+        EngineEvent::DavChangesSaved { .. } | EngineEvent::DavConflict { .. } => true,
+        _ => false,
+    }
+}
+
+fn hash_of(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+#[cfg(test)]
+mod tests;

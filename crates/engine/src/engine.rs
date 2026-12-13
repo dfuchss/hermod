@@ -177,6 +177,8 @@ pub struct Engine<C: Connector> {
     pub(crate) downloads: Arc<crate::download::DownloadBook>,
     /// Messages being downloaded by hand ([`Self::download_message`]): one download each.
     pub(crate) downloading: std::sync::Mutex<std::collections::HashSet<MessageId>>,
+    /// The memory of the reminders shown and the signal of changed calendars.
+    pub(crate) reminders: crate::reminders::ReminderState,
 }
 
 impl<C: Connector> Engine<C> {
@@ -215,6 +217,9 @@ impl<C: Connector> Engine<C> {
             ))),
             downloads: Arc::default(),
             downloading: std::sync::Mutex::default(),
+            reminders: crate::reminders::ReminderState::new(Some(
+                data_dir.join(crate::reminders::FIRED_FILE),
+            )),
         })
     }
 

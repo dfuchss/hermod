@@ -130,8 +130,10 @@ impl<C: Connector> Engine<C> {
             .map_err(|_| Error::ActorStopped(account.to_string()))?
     }
 
-    /// Asks the DAV account's actor to replay its waiting changes soon (without waiting).
+    /// Asks the DAV account's actor to replay its waiting changes soon (without waiting), and
+    /// the reminders to read the calendars again.
     pub(crate) async fn nudge_dav(&self, account: &AccountId) {
+        self.reminders.calendars_changed();
         // A paused or stopped actor replays when it starts again.
         let _ = self
             .send_dav_command(account, DavCommand::Replay { reply: None })
