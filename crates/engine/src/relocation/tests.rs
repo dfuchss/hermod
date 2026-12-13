@@ -619,6 +619,7 @@ fn imap_engine(setup: &Setup) -> Engine<FakeConnector> {
         openpgp: crate::config::OpenPgpSettings::default(),
         smime: crate::config::SmimeSettings::default(),
         authentication: crate::config::AuthenticationSettings::default(),
+        invitation_calendar: None,
         smtp: None,
         sender: Some(crate::config::Sender {
             name: None,

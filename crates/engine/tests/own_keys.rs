@@ -118,6 +118,7 @@ fn account() -> AccountConfig {
         openpgp: OpenPgpSettings::default(),
         smime: hermod_engine::SmimeSettings::default(),
         authentication: hermod_engine::AuthenticationSettings::default(),
+        invitation_calendar: None,
     }
 }
 

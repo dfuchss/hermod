@@ -33,6 +33,7 @@ fn account() -> AccountConfig {
             authserv_id: Some("mx.example.org".to_owned()),
             ..hermod_engine::AuthenticationSettings::default()
         },
+        invitation_calendar: None,
         smtp: None,
         sender: None,
     }

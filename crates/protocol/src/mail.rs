@@ -40,6 +40,14 @@ pub struct AccountSummary {
     pub signature_position: crate::SignaturePosition,
 }
 
+/// Which way an account moves in the list of mail accounts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MoveDirection {
+    Up,
+    Down,
+}
+
 /// What happens to the mail on a POP3 server (see the engine's `PopServer`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PopOptions {

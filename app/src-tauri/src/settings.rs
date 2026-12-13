@@ -144,6 +144,40 @@ pub(crate) async fn set_account_security<C: Connector>(
         .map_err(text)
 }
 
+pub(crate) async fn move_account<C: Connector>(
+    engine: &Engine<C>,
+    account: &str,
+    direction: hermod_protocol::MoveDirection,
+) -> CommandResult<()> {
+    let _editing = crate::mail::ACCOUNT_EDIT.lock().await;
+    engine
+        .move_account(&account_id(account)?, direction)
+        .await
+        .map_err(text)
+}
+
+pub(crate) async fn invitation_calendar<C: Connector>(
+    engine: &Engine<C>,
+    account: &str,
+) -> CommandResult<Option<hermod_protocol::AccountCalendar>> {
+    engine
+        .invitation_calendar(&account_id(account)?)
+        .await
+        .map_err(text)
+}
+
+pub(crate) async fn set_invitation_calendar<C: Connector>(
+    engine: &Engine<C>,
+    account: &str,
+    calendar: Option<hermod_protocol::AccountCalendar>,
+) -> CommandResult<()> {
+    let _editing = crate::mail::ACCOUNT_EDIT.lock().await;
+    engine
+        .set_invitation_calendar(&account_id(account)?, calendar)
+        .await
+        .map_err(text)
+}
+
 pub(crate) async fn pinned_keys<C: Connector>(engine: &Engine<C>) -> CommandResult<Vec<PinnedKey>> {
     engine.pinned_keys().await.map_err(text)
 }

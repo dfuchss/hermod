@@ -85,6 +85,12 @@ impl<C: Connector> Engine<C> {
         };
         let stored = self.stored(&found.uid).await?;
         let mut invitation = describe(&found);
+        if stored.is_none() {
+            invitation.target_calendar = self
+                .invitation_calendar_id(&found.account)
+                .await?
+                .map(|calendar| calendar.0);
+        }
         if let Some(stored) = &stored {
             let sequence = imip::sequence(&stored.object);
             invitation.outdated = sequence > invitation.sequence;
@@ -141,7 +147,7 @@ impl<C: Connector> Engine<C> {
                 .then(|| imip::invited_copy(invitation, None, &me.email, response))
                 .map(|copy| copy.ok_or_else(|| refused("you are not among the attendees")))
                 .transpose()?;
-            let calendar = self.target_calendar(calendar).await?;
+            let calendar = self.target_calendar(calendar, &found.account).await?;
             let calendar = self
                 .store
                 .run(move |store| store.calendar(calendar))
@@ -391,9 +397,17 @@ impl<C: Connector> Engine<C> {
         }))
     }
 
-    /// `requested`, else the first calendar of the DAV accounts.
-    async fn target_calendar(&self, requested: Option<CalendarId>) -> Result<CalendarId, Error> {
+    /// `requested`, else the calendar the mail account `account` chose for invitations (if it
+    /// can take the event), else the default or first calendar of the DAV accounts.
+    async fn target_calendar(
+        &self,
+        requested: Option<CalendarId>,
+        account: &AccountId,
+    ) -> Result<CalendarId, Error> {
         if let Some(calendar) = requested {
+            return Ok(calendar);
+        }
+        if let Some(calendar) = self.invitation_calendar_id(account).await? {
             return Ok(calendar);
         }
         crate::dav_collections::preferred_calendar(&self.calendars().await?)
@@ -599,6 +613,7 @@ fn describe(found: &Found) -> Invitation {
         outdated: false,
         unverified: false,
         conflicts: Vec::new(),
+        target_calendar: None,
     }
 }
 

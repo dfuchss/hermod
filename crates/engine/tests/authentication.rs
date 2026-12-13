@@ -37,6 +37,7 @@ fn account(check_dkim: bool, authserv_id: Option<&str>) -> AccountConfig {
             check_dkim,
             authserv_id: authserv_id.map(str::to_owned),
         },
+        invitation_calendar: None,
     }
 }
 

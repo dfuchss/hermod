@@ -48,6 +48,7 @@ fn account() -> AccountConfig {
         openpgp: hermod_engine::OpenPgpSettings::default(),
         smime: hermod_engine::SmimeSettings::default(),
         authentication: hermod_engine::AuthenticationSettings::default(),
+        invitation_calendar: None,
         smtp: env::var("HERMOD_IT_SMTP_HOST").ok().map(|host| SmtpServer {
             host,
             port: required("HERMOD_IT_SMTP_PORT")
