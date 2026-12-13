@@ -166,8 +166,9 @@ pub(crate) fn planned_far(text: &str, window: Window, me: &[String]) -> Vec<Plan
 /// object `text` may come due that is further than [`MAX_LEAD`] from its occurrence; None if
 /// it has none. Such an alarm has an absolute trigger within `window`, or a duration a day
 /// less than [`MAX_LEAD`] or longer, or one that cannot be read. A relative one of an event
-/// that does not repeat is placed by its start (or end) and counts within `window` only; one
-/// of a series, or unreadable, counts as a day off. A quick look at the (unfolded) text, a
+/// that does not repeat (one VEVENT, no RECURRENCE-ID) is placed by its start (or end, if it
+/// has a DTEND) and counts within `window` only; one of a series, or unreadable, counts as a
+/// day off. A quick look at the (unfolded) text, a
 /// day around for times without a zone: generous rather than exact.
 pub(crate) fn far_alarm_nearness(text: &str, window: Window) -> Option<i64> {
     let unfolded = text
@@ -207,6 +208,9 @@ struct Scan {
     /// The first DTSTART and DTEND of an event, read as if UTC.
     start: Option<i64>,
     end: Option<i64>,
+    /// VEVENTs read.
+    events: usize,
+    /// An event repeats or overrides an instance of a series.
     repeats: bool,
 }
 
@@ -216,6 +220,9 @@ impl Scan {
             "BEGIN:VEVENT" | "END:VALARM" => {
                 if self.within == Within::Alarm && self.shown {
                     self.triggers.append(&mut self.pending);
+                }
+                if line == "BEGIN:VEVENT" {
+                    self.events += 1;
                 }
                 self.within = Within::Event;
             }
@@ -239,7 +246,10 @@ impl Scan {
 
     fn event_line(&mut self, line: &str) {
         let value = || rough_time(line.rsplit(':').next().unwrap_or_default());
-        if line.starts_with("RRULE") || line.starts_with("RDATE") {
+        if line.starts_with("RRULE")
+            || line.starts_with("RDATE")
+            || line.starts_with("RECURRENCE-ID")
+        {
             self.repeats = true;
         } else if line.starts_with("DTSTART") && self.start.is_none() {
             self.start = value();
@@ -266,12 +276,12 @@ impl Scan {
             return None;
         }
         let anchor = if line.contains("RELATED=END") {
-            self.end.or(self.start)
+            self.end
         } else {
             self.start
         };
         match anchor {
-            Some(anchor) if !self.repeats => {
+            Some(anchor) if !self.repeats && self.events == 1 => {
                 let sign = if value.starts_with('-') { -1 } else { 1 };
                 near(anchor + sign * seconds, DAY)
             }

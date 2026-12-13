@@ -1306,6 +1306,29 @@ fn far_alarms_of_single_events_are_placed_by_their_start() {
     assert_eq!(near("TRIGGER:-P63D"), Some(27 * 3_600));
     // 40 days before is in February: not now.
     assert_eq!(near("TRIGGER:-P40D"), None);
+    // Without a DTEND, the end is not read.
+    let no_end = meeting(&alarm("TRIGGER;RELATED=END:-P40D")).replace(
+        "DTEND;TZID=Europe/Berlin:20260310T100000\r\n",
+        "DURATION:PT1H\r\n",
+    );
+    assert_eq!(
+        alarms::far_alarm_nearness(&no_end, window("2026-01-05 06:00")),
+        Some(DAY)
+    );
+    // Two instances of a series without the series: their starts differ.
+    let instance = |day: &str| {
+        format!(
+            "BEGIN:VEVENT\r\nUID:meeting\r\nDTSTAMP:20260101T000000Z\r\n\
+             RECURRENCE-ID:202603{day}T080000Z\r\nDTSTART:202603{day}T080000Z\r\n\
+             DTEND:202603{day}T090000Z\r\nSUMMARY:Planning\r\n{}END:VEVENT\r\n",
+            alarm("TRIGGER:-P40D")
+        )
+    };
+    let overrides = object(&format!("{}{}", instance("10"), instance("17")));
+    assert_eq!(
+        alarms::far_alarm_nearness(&overrides, window("2026-01-05 06:00")),
+        Some(DAY)
+    );
     // A series: somewhen.
     let weekly = meeting(&format!("RRULE:FREQ=WEEKLY\r\n{}", alarm("TRIGGER:-P40D")));
     assert_eq!(
