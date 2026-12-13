@@ -22,6 +22,9 @@ export default defineConfig({
     colorScheme: 'light',
     // With the fixtures' fixed `now`: the same days and hours wherever the tests run.
     timezoneId: 'Europe/Berlin',
+    // The regional format of dates (passed to the app as HERMOD_LOCALE): the same text on
+    // every machine, whatever its own region and clock.
+    locale: 'en-GB',
   },
   projects: [
     { name: 'webkit', use: { ...devices['Desktop Safari'], viewport: { width: 1280, height: 800 } } },
