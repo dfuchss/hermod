@@ -593,3 +593,78 @@ async fn my_event_on_nextcloud_is_left_to_its_scheduling_for_my_address() {
     choose(&setup, InvitationsBy::Automatic).await;
     setup.engine.shutdown().await;
 }
+
+/// Whether Nextcloud sent (or tried to send, without a mail server of its own) my answer: it
+/// writes SCHEDULE-STATUS on the ORGANIZER of my copy for the REPLY it delivered.
+fn answered_by_server(copy: &str) -> bool {
+    copy.replace("\r\n ", "")
+        .replace("\n ", "")
+        .lines()
+        .any(|line| line.starts_with("ORGANIZER") && line.contains("SCHEDULE-STATUS="))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn on_nextcloud_the_server_sends_my_answer_to_a_new_invitation() {
+    let dav = dav::nextcloud().await;
+    let people = People {
+        me: "mia",
+        organizer: "ken",
+    };
+    let setup = Setup::new(mail::shared().await, &dav, people);
+    dav.set_email(&mail::address(people.me)).await;
+    setup.sync().await;
+
+    // A new copy sends no reply while it is unanswered (on every sabre/dav server), so the
+    // reply Hermod's answer gets is the only one. Nextcloud 33 and later (sabre/vobject patched
+    // as 4.5.8) reply to a new copy that is answered already; older ones never do.
+    let control = |uid: &str, partstat: &str| {
+        request(people, uid, "Control", "")
+            .replace("METHOD:REQUEST\r\n", "")
+            .replace("PARTSTAT=NEEDS-ACTION;RSVP=TRUE", partstat)
+    };
+    dav.put_event("control-1", &control("control-1", "PARTSTAT=NEEDS-ACTION"))
+        .await;
+    let unanswered = dav.get(&dav.event_path("control-1")).await;
+    assert!(!answered_by_server(&unanswered), "{unanswered}");
+    dav.put_event("control-2", &control("control-2", "PARTSTAT=ACCEPTED"))
+        .await;
+    let answered = dav.get(&dav.event_path("control-2")).await;
+    eprintln!("created with an answer, Nextcloud's copy:\n{answered}");
+    assert!(answered_by_server(&answered), "{answered}");
+
+    // Hermod creates the copy unanswered, then answers it: Nextcloud replies to the change,
+    // and Hermod mails nothing.
+    let message = setup
+        .receive(
+            "Invitation: Roadmap",
+            &request(people, "roadmap-1", "Roadmap", ""),
+        )
+        .await;
+    let calendar = setup.calendar().await;
+    let invitation = setup.engine.invitation(message, 0).await.expect("read");
+    let invitation = invitation.expect("an invitation");
+    assert!(
+        invitation.server_answers.contains(&calendar.0),
+        "{invitation:?}"
+    );
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, Some(calendar), false)
+        .await
+        .expect("accept");
+    setup.sync().await;
+    let items = setup.may().await;
+    let roadmap = items
+        .iter()
+        .find(|item| item.summary.as_deref() == Some("Roadmap"))
+        .expect("Roadmap in the calendar");
+    let copy = setup.stored(EventId(roadmap.event)).await;
+    eprintln!("answered by Nextcloud, its copy:\n{copy}");
+    assert_has(&copy, &["UID:roadmap-1", "PARTSTAT=ACCEPTED"]);
+    assert!(!copy.contains("SCHEDULE-AGENT"), "{copy}");
+    assert!(answered_by_server(&copy), "Nextcloud replied: {copy}");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(setup.told(people.organizer, "Roadmap").await, 0);
+    setup.engine.shutdown().await;
+}
