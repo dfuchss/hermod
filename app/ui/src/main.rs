@@ -40,6 +40,7 @@ mod icon;
 mod identity_picker;
 mod intro;
 mod invitation;
+mod invitation_calendar;
 mod key_setup;
 mod keys;
 mod links;

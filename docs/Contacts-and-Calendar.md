@@ -6,7 +6,7 @@ Contacts and calendars come from a **DAV account**: one login to a CardDAV and C
 - The login is HTTP Basic; for Nextcloud use an app password. The password goes to the system keychain.
 - Address books and calendars sync incrementally (`sync-collection`, or by comparing ETags where the server has no sync tokens).
 - Settings → Accounts lists every address book and calendar of the server with a switch each; all are synced until you switch one off, also those added later. Switched off, its contacts or events are deleted from this computer (Contacts, Calendar, search and the recipient suggestions no longer have them); it stays listed, and switched on again it is synced afresh. A change you made to it that has not reached the server yet keeps it on: Hermod sends such changes first, and if it cannot (offline, or a conflict waits for your choice), it says so and changes nothing.
-- **Default** next to a synced, writable address book or calendar makes it the one new contacts (also a sender you add to contacts) and new events go to, and accepted invitations unless you pick another calendar. There is one of each, across all DAV accounts. If it is switched off, becomes read-only or is gone from the server, Hermod chooses as without a default: the first writable address book or calendar (for invitations too; only if every calendar is read-only, the first).
+- **Default** next to a synced, writable address book or calendar makes it the one new contacts (also a sender you add to contacts) and new events go to, and accepted invitations unless you pick another calendar or the mail account the invitation is in has its own ([Invitations](#invitations)). There is one of each, across all DAV accounts. If it is switched off, becomes read-only or is gone from the server, Hermod chooses as without a default: the first writable address book or calendar (for invitations too; only if every calendar is read-only, the first).
 
 ## Contacts
 
@@ -39,7 +39,7 @@ Events you were invited to can be answered and deleted, but not changed. Events 
 
 ## Invitations
 
-Invitations by mail (iMIP) show a card above the message, with the time, the organizer, conflicts with your own events, and **Accept**, **Maybe** and **Decline**, and the calendar to add it to.
+Invitations by mail (iMIP) show a card above the message, with the time, the organizer, conflicts with your own events, and **Accept**, **Maybe** and **Decline**, and the calendar to add it to. A new event goes to the calendar you pick on the card; without a pick, to the one chosen for the mail account the message is in (Settings → Accounts → Edit → *Calendar for invitations*, offered first on the card), else to the default calendar. The account's calendar counts only while it exists, is synced and can be written; otherwise the default calendar is used. A declined invitation adds nothing to the calendar, as before: only the reply goes to the organizer.
 
 ![An invitation in the reader](screenshots/invitation-light.png)
 

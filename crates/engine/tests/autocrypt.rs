@@ -183,6 +183,7 @@ fn account(autocrypt: AutocryptMode) -> AccountConfig {
             authserv_id: Some(AUTHSERV_ID.to_owned()),
             ..hermod_engine::AuthenticationSettings::default()
         },
+        invitation_calendar: None,
     }
 }
 

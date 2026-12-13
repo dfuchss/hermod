@@ -59,6 +59,7 @@ fn mail_account() -> AccountConfig {
             authserv_id: Some("mx.example.invalid".to_owned()),
             ..hermod_engine::AuthenticationSettings::default()
         },
+        invitation_calendar: None,
     }
 }
 

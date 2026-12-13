@@ -769,6 +769,7 @@ mod tests {
             openpgp: crate::OpenPgpSettings::default(),
             smime: crate::SmimeSettings::default(),
             authentication: crate::AuthenticationSettings::default(),
+            invitation_calendar: None,
         };
         let file = directory.join("accounts.toml");
         crate::Config {

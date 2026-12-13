@@ -79,6 +79,19 @@ seconds = 10
 
 Each account has exactly one of `[account.imap]` and `[account.pop3]`.
 
+**Order.** The mail accounts are listed in the order of their `[[account]]` entries in the file: in the sidebar, the compose window's From list and every other list of accounts. Settings → Accounts moves an account up or down with the *Move up* and *Move down* buttons (keyboard included), which rewrites the file in that order; adding an account puts it last, and editing or removing one keeps the others where they are. A file you wrote keeps its order. When you edit the file by hand, reorder the entries.
+
+### `[account.invitation_calendar]`
+
+Optional. The calendar the answers to the invitations that arrive in this account go to, set in the account's settings (*Calendar for invitations*); without it, they go to the default calendar of Settings → Accounts (`default_calendar` under `[dav.collections]`).
+
+| Key | Type, default | Meaning |
+|---|---|---|
+| `account` | string | The id of the DAV account the calendar belongs to. |
+| `href` | string | The calendar's URL as the server lists it, written like the collections of `[dav.collections]` (path only, no final `/`); another spelling of the same path is read as the same calendar. |
+
+It counts only while the DAV account syncs calendars, the calendar exists, is synced and can be written; otherwise Hermod uses the default calendar and does not fail (the entry stays, and counts again once the calendar is back). The calendar you pick on the invitation itself still wins.
+
 ### `[account.imap]` and `[account.pop3]`
 
 | Key | Type, default | Meaning |
@@ -234,7 +247,7 @@ A change applies from the next sync. A folder you rename in Hermod keeps its ent
 
 ## Export and import
 
-Settings → Accounts → *Export settings…* writes a TOML file of this file's contents without passwords, file paths and `[[rule]]`; *Import settings…* reads one. Security settings (`[account.openpgp]`, `[account.smime]`, `[account.authentication]`) are never imported: an existing account keeps its own, a new one gets the defaults. See [Usage](Usage.md#import-and-export).
+Settings → Accounts → *Export settings…* writes a TOML file of this file's contents without passwords, file paths and `[[rule]]`; *Import settings…* reads one. The calendar for invitations of an account comes along (it is ignored where its DAV account or calendar does not exist). Security settings (`[account.openpgp]`, `[account.smime]`, `[account.authentication]`) are never imported: an existing account keeps its own, a new one gets the defaults. See [Usage](Usage.md#import-and-export).
 
 ## Where the mail data is
 

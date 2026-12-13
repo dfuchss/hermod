@@ -10,6 +10,7 @@ use crate::account_dialog::{
 };
 use crate::discovery::{ForeignHosts, address_domain, changed_hosts_to_confirm, url_host};
 use crate::icon::Icon;
+use crate::invitation_calendar::{InvitationCalendar, InvitationCalendarField};
 use crate::settings::{DialogHeading, FormFooter};
 use crate::state::{NoticeKind, Ui};
 use crate::tauri::call;
@@ -106,6 +107,8 @@ pub(crate) fn EditAccount(
     let foreign =
         Memo::new(move |_| changed_hosts_to_confirm(&old_hosts, &fields.hosts(), &domain));
     let trusted = confirmation(foreign);
+    let invitations = InvitationCalendar::new();
+    let account_name = form.id.clone();
     let needed = Signal::derive(move || {
         original
             .with_value(|old| password_goes_elsewhere(old, &fields.hosts(), &fields.usernames()))
@@ -125,11 +128,13 @@ pub(crate) fn EditAccount(
                 return;
             }
         };
+        let account_name = account_name.clone();
         run_account_change(ui, error, done, async move {
             let arguments = NewAccountArgument { account: &account };
             call::<hermod_protocol::AddedAccount>("update_account", arguments)
                 .await
-                .map(drop)
+                .map(drop)?;
+            invitations.save(&account_name).await
         });
     };
     view! {
@@ -142,6 +147,7 @@ pub(crate) fn EditAccount(
             </Show>
             <IncomingFields fields pop password password_needed=needed />
             <SendingFields fields />
+            <InvitationCalendarField account=form.id.clone() state=invitations />
             <FormFooter error done action="Save" disabled=blocked />
         </form>
     }

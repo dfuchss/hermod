@@ -141,6 +141,7 @@ async fn settings_found_by_autoconfig_log_in_and_sync() {
         openpgp: hermod_engine::OpenPgpSettings::default(),
         smime: hermod_engine::SmimeSettings::default(),
         authentication: hermod_engine::AuthenticationSettings::default(),
+        invitation_calendar: None,
     };
     let data = TempDir::new().expect("data directory");
     let passwords = Passwords::new(PASSWORD);

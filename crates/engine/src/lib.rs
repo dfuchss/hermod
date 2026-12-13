@@ -54,6 +54,7 @@ mod ical;
 mod imip;
 mod import;
 mod incoming;
+mod invitation_calendar;
 mod invitations;
 mod located;
 mod manual;

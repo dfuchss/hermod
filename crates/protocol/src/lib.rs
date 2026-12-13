@@ -23,10 +23,10 @@ pub use authentication::{
     DomainVerification, MessageAuthentication, ServerAuthentication,
 };
 pub use calendar::{
-    AgendaItem, AgendaQuery, Attendee, CalendarSummary, CancelAction, EventDetails, EventDraft,
-    EventReminder, EventStatus, EventTime, Frequency, Invitation, InvitationMethod,
-    InvitationResponse, OccurrenceRef, Participation, Person, Recurrence, Repeat, RepeatEnd,
-    StoredCopy,
+    AccountCalendar, AgendaItem, AgendaQuery, Attendee, CalendarSummary, CancelAction,
+    EventDetails, EventDraft, EventReminder, EventStatus, EventTime, Frequency, Invitation,
+    InvitationMethod, InvitationResponse, OccurrenceRef, Participation, Person, Recurrence, Repeat,
+    RepeatEnd, StoredCopy,
 };
 pub use contacts::{
     AddressBookSummary, ContactCard, ContactDetails, ContactListEntry, LabeledValue, PostalAddress,
@@ -56,7 +56,7 @@ pub use mail::{
     AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, ComposeOpen, ComposeRequest,
     ConnectionState, DisplayMessage, DraftAttachment, DraftOrigin, DraftSaved, DraftSigned,
     DraftSummary, EncryptionChoice, EngineEvent, FailedMail, MailboxSummary, MessageSummary,
-    NewAccount, NewMailItem, OBSCURED_SUBJECT, PopOptions, ReplyKind, SyncCounts,
+    MoveDirection, NewAccount, NewMailItem, OBSCURED_SUBJECT, PopOptions, ReplyKind, SyncCounts,
 };
 pub use own_keys::{
     EXPIRY_WARNING_DAYS, ImportedCertificate, KeyExpiryWarning, NewOwnKey, OwnKey, OwnKeyChoice,

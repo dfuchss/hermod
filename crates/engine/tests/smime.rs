@@ -144,6 +144,7 @@ fn account() -> AccountConfig {
             ..SmimeSettings::default()
         },
         authentication: hermod_engine::AuthenticationSettings::default(),
+        invitation_calendar: None,
     }
 }
 

@@ -862,6 +862,35 @@ pub(crate) async fn set_account_security(
     settings::set_account_security(&state.engine, &account, security).await
 }
 
+/// Moves a mail account one place up or down in the list of accounts.
+#[tauri::command]
+pub(crate) async fn move_account(
+    state: State<'_, AppState>,
+    account: String,
+    direction: hermod_protocol::MoveDirection,
+) -> CommandResult<()> {
+    settings::move_account(&state.engine, &account, direction).await
+}
+
+/// The calendar a mail account's invitations go to (None: the default calendar).
+#[tauri::command]
+pub(crate) async fn invitation_calendar(
+    state: State<'_, AppState>,
+    account: String,
+) -> CommandResult<Option<hermod_protocol::AccountCalendar>> {
+    settings::invitation_calendar(&state.engine, &account).await
+}
+
+/// Chooses the calendar a mail account's invitations go to (None: the default calendar).
+#[tauri::command]
+pub(crate) async fn set_invitation_calendar(
+    state: State<'_, AppState>,
+    account: String,
+    calendar: Option<hermod_protocol::AccountCalendar>,
+) -> CommandResult<()> {
+    settings::set_invitation_calendar(&state.engine, &account, calendar).await
+}
+
 /// Every pinned recipient key.
 #[tauri::command]
 pub(crate) async fn pinned_keys(state: State<'_, AppState>) -> CommandResult<Vec<PinnedKey>> {
