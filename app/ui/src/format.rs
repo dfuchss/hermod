@@ -1,6 +1,7 @@
-//! Display texts of dates, addresses and sizes. Everything except [`local_offset_seconds`],
-//! [`now_seconds`] and [`day`] is pure (natively, the offset is UTC); dates are spelled out in the system's regional format
-//! by [`crate::dates`].
+//! Display texts of dates, addresses and sizes. Addresses and sizes are pure. Dates are
+//! chosen by pure code (which day, which form) and spelled out by [`crate::dates`] in the
+//! regional format set at start; [`now_seconds`], [`local_offset_seconds`] and [`day`] read
+//! the browser (natively, the offset is UTC).
 
 use crate::dates::{self, Style};
 use jiff::tz::{Offset, TimeZone};
