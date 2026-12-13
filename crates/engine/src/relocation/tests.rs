@@ -298,18 +298,18 @@ fn a_copy_with_a_missing_file_fails_the_check() {
     let setup = Setup::new();
     let to = setup.path("moved");
     let listing = list(&setup.data()).unwrap();
-    prepare(&to, &listing, false).unwrap();
+    let lock = prepare(&to, &listing, false).unwrap();
     copy(
         &listing,
         &setup.request(&to, &setup.path("default")),
         &mut no_progress(),
     )
     .unwrap();
-    verify(&listing, &to).unwrap();
+    verify(&listing, &to, &lock).unwrap();
     fs::remove_file(to.join("attic/notes/kept.txt")).unwrap();
-    assert!(verify(&listing, &to).is_err());
+    assert!(verify(&listing, &to, &lock).is_err());
     fs::write(to.join("attic/notes/kept.txt"), "short").unwrap();
-    assert!(verify(&listing, &to).is_err(), "another size");
+    assert!(verify(&listing, &to, &lock).is_err(), "another size");
 }
 
 #[test]
@@ -629,4 +629,46 @@ fn the_pause_waits_for_a_write_under_way() {
     );
     assert_eq!(writer.join().unwrap(), Some("written"));
     assert_eq!(pause.unless_paused(|| "late"), None);
+}
+
+/// While the copy runs, the target is locked: no other Hermod starts a store there.
+#[test]
+fn no_other_hermod_opens_the_target_while_it_is_copied() {
+    let setup = Setup::new();
+    let to = setup.path("moved");
+    let default = setup.path("default");
+    let mut tried = None;
+    let mut open_meanwhile = |_: u64, _: u64| {
+        if tried.is_none() {
+            tried = Some(hermod_store::Store::open(&to).map(drop));
+        }
+        Ok(())
+    };
+    move_data_dir(&setup.request(&to, &default), false, &mut open_meanwhile).unwrap();
+    assert!(
+        matches!(tried, Some(Err(hermod_store::Error::InUse(_)))),
+        "{tried:?}"
+    );
+    // Free once the location file names it.
+    drop(hermod_store::Store::open(&to).unwrap());
+}
+
+/// A half copy another process holds is not cleared.
+#[test]
+fn a_broken_copy_another_process_holds_is_left_alone() {
+    let setup = Setup::new();
+    let to = setup.path("moved");
+    let default = setup.path("default");
+    let mut stop = |_: u64, _: u64| Err(refusal(Path::new("disk"), "unplugged"));
+    assert!(move_data_dir(&setup.request(&to, &default), false, &mut stop).is_err());
+    let before = names(&to).unwrap();
+    let held = hermod_store::DataDirLock::take(&to).unwrap();
+    let refused =
+        move_data_dir(&setup.request(&to, &default), false, &mut no_progress()).unwrap_err();
+    assert!(
+        refused.to_string().contains("another Hermod process"),
+        "{refused}"
+    );
+    assert_eq!(names(&to).unwrap(), before);
+    drop(held);
 }

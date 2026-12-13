@@ -275,6 +275,20 @@ pub struct Store {
     lock: Arc<std::fs::File>,
 }
 
+/// The exclusive lock on a data directory (`hermod.lock`): one process works on it at a time.
+/// Held by every [`Store`] on it; taken alone to keep other processes out of a folder while
+/// it is prepared, then handed to [`Store::open_locked`].
+#[derive(Debug, Clone)]
+pub struct DataDirLock(Arc<std::fs::File>);
+
+impl DataDirLock {
+    /// Takes the lock on `data_dir` (made, for the user alone, if missing). A taken lock is
+    /// tried again for two seconds; then [`Error::InUse`].
+    pub fn take(data_dir: &Path) -> Result<Self, Error> {
+        lock_data_dir(data_dir).map(|lock| Self(Arc::new(lock)))
+    }
+}
+
 /// Takes the exclusive lock on `data_dir` (std's advisory file lock: flock on Unix,
 /// `LockFileEx` on Windows; released by the OS when the process ends, even on a crash).
 fn lock_data_dir(data_dir: &Path) -> Result<std::fs::File, Error> {
@@ -346,7 +360,12 @@ const SUMMARY_COLUMNS: &str = "id, uid, flags, internal_date, size, subject, fro
 impl Store {
     /// Opens the store in `data_dir` (created if missing) and migrates its schema.
     pub fn open(data_dir: &Path) -> Result<Self, Error> {
-        let lock = lock_data_dir(data_dir)?;
+        Self::open_locked(data_dir, DataDirLock::take(data_dir)?)
+    }
+
+    /// Opens the store in `data_dir` as [`Self::open`] does, under `lock`, taken on
+    /// `data_dir` already (taking it again would find it taken).
+    pub fn open_locked(data_dir: &Path, lock: DataDirLock) -> Result<Self, Error> {
         let blobs = BlobStore::open(data_dir.join("blobs"))?;
         blobs.make_private()?;
         private_database(data_dir)?;
@@ -375,7 +394,7 @@ impl Store {
             connection,
             blobs,
             data_dir: data_dir.to_owned(),
-            lock: Arc::new(lock),
+            lock: lock.0,
         })
     }
 

@@ -62,9 +62,12 @@ pub const SPACE_MARGIN: u64 = hermod_store::DOWNLOAD_SPACE_MARGIN;
 /// The mark of a copy that is not finished and checked yet.
 const UNFINISHED: &str = ".hermod-unfinished";
 
+/// The store lock's file (see [`hermod_store::DataDirLock`]).
+const LOCK_FILE: &str = "hermod.lock";
+
 /// Files of a data directory that are not copied: the process lock and SQLite's shared
 /// memory, both made again when the store opens.
-const NOT_COPIED: [&str; 2] = ["hermod.lock", "index.sqlite-shm"];
+const NOT_COPIED: [&str; 2] = [LOCK_FILE, "index.sqlite-shm"];
 
 /// What Hermod itself writes at the top of a data directory: all that a replacing copy
 /// removes from a folder with Hermod data.
@@ -281,8 +284,6 @@ pub fn move_data_dir(
         if !target.existing {
             return Err(refusal(request.to, "the folder holds no Hermod data"));
         }
-        // Another Hermod working there would lose its store under it.
-        ensure_unused(request.to)?;
         let reclaimed = list(request.to)?.bytes();
         check_space(
             request.to,
@@ -291,11 +292,15 @@ pub fn move_data_dir(
         )?;
     }
     let listing = list(request.from)?;
-    prepare(request.to, &listing, replace)?;
+    // Held until the location file names the folder: no other Hermod starts a store there
+    // meanwhile, or works on one being replaced.
+    let lock = prepare(request.to, &listing, replace)?;
     copy(&listing, request, progress)?;
-    verify(&listing, request.to)?;
+    verify(&listing, request.to, &lock)?;
     finish(request.to)?;
-    switch(request, true)
+    let switched = switch(request, true);
+    drop(lock);
+    switched
 }
 
 /// Names `request.to`, which holds Hermod data already, in the location file, after
@@ -307,9 +312,11 @@ pub fn use_existing(request: &MoveRequest<'_>) -> Result<(), Error> {
         return Err(refusal(request.to, "the folder holds no Hermod data"));
     }
     // Two processes on one store would replay the same changes twice.
-    ensure_unused(request.to)?;
-    drop(hermod_store::Store::open(request.to)?);
-    switch(request, false)
+    let lock = ensure_unused(request.to)?;
+    drop(hermod_store::Store::open_locked(request.to, lock.clone())?);
+    let switched = switch(request, false);
+    drop(lock);
+    switched
 }
 
 /// Removes the copy the last move left behind and forgets it; returns where it was. Refused
@@ -339,7 +346,16 @@ pub fn remove_previous(config_file: &Path, running: &Path) -> Result<PathBuf, Er
         if !hermod_store::holds_store(&previous) {
             return Err(refusal(&previous, "the folder holds no Hermod data"));
         }
-        ensure_unused(&previous)?;
+        let lock = ensure_unused(&previous)?;
+        // The lock file last: no Hermod opens the store while it goes.
+        for name in names(&previous)? {
+            if name == LOCK_FILE {
+                continue;
+            }
+            let path = previous.join(&name);
+            remove_path(&path)?;
+        }
+        drop(lock);
         fs::remove_dir_all(&previous).map_err(|error| refusal(&previous, error))?;
     }
     location.previous = None;
@@ -355,20 +371,27 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Fails unless no process holds the store lock of `data_dir`.
-fn ensure_unused(data_dir: &Path) -> Result<(), Error> {
-    let lock = data_dir.join("hermod.lock");
-    let file = match fs::OpenOptions::new().write(true).open(&lock) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(refusal(&lock, error)),
-    };
-    file.try_lock().map_err(|_| {
-        refusal(
+/// Takes the store lock of `data_dir` (made if missing), so no other Hermod process works
+/// there while it is held. Refused if one does; a lock the file system cannot take fails as
+/// that.
+fn ensure_unused(data_dir: &Path) -> Result<hermod_store::DataDirLock, Error> {
+    hermod_store::DataDirLock::take(data_dir).map_err(|error| match error {
+        hermod_store::Error::InUse(_) => refusal(
             data_dir,
             "another Hermod process uses this folder; close it first",
-        )
+        ),
+        other => other.into(),
     })
+}
+
+/// Removes the file or folder `path`.
+fn remove_path(path: &Path) -> Result<(), Error> {
+    let removed = if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    };
+    removed.map_err(|error| refusal(path, error))
 }
 
 /// Names `request.to` in the location file (nothing if it is the platform's data directory).
@@ -438,7 +461,9 @@ fn names(folder: &Path) -> Result<Vec<OsString>, Error> {
 }
 
 fn contents(folder: &Path) -> Result<Contents, Error> {
-    let names = names(folder)?;
+    // A lock file alone is no data (a store's first step, or this move's own lock).
+    let mut names = names(folder)?;
+    names.retain(|name| name != LOCK_FILE);
     Ok(if names.is_empty() {
         Contents::Empty
     } else if names.iter().any(|name| name == UNFINISHED) {
@@ -517,8 +542,14 @@ fn list(root: &Path) -> Result<Listing, Error> {
 /// What a copy that broke off wrote (named in its mark) and, when `replace`d, the Hermod data
 /// there are removed after the mark is on disk; a folder with any other file is refused before
 /// anything is removed.
-fn prepare(to: &Path, listing: &Listing, replace: bool) -> Result<(), Error> {
+fn prepare(
+    to: &Path,
+    listing: &Listing,
+    replace: bool,
+) -> Result<hermod_store::DataDirLock, Error> {
     make_folder(to)?;
+    // Before anything there is looked at or removed.
+    let lock = ensure_unused(to)?;
     let mark = to.join(UNFINISHED);
     let mut ours: BTreeSet<OsString> = HERMOD_NAMES.iter().map(OsString::from).collect();
     ours.extend(listing.top_names());
@@ -531,7 +562,9 @@ fn prepare(to: &Path, listing: &Listing, replace: bool) -> Result<(), Error> {
     }
     let present: Vec<OsString> = names(to)?
         .into_iter()
-        .filter(|name| name != UNFINISHED && !name.to_string_lossy().starts_with(".tmp"))
+        .filter(|name| {
+            name != UNFINISHED && name != LOCK_FILE && !name.to_string_lossy().starts_with(".tmp")
+        })
         .collect();
     if let Some(stranger) = present.iter().find(|name| !ours.contains(*name)) {
         return Err(refusal(
@@ -548,15 +581,10 @@ fn prepare(to: &Path, listing: &Listing, replace: bool) -> Result<(), Error> {
         .collect();
     write_atomically(&mark, manifest.join("\n").as_bytes())?;
     for name in &present {
-        let path = to.join(name);
-        let removed = if path.is_dir() {
-            fs::remove_dir_all(&path)
-        } else {
-            fs::remove_file(&path)
-        };
-        removed.map_err(|error| refusal(&path, error))?;
+        remove_path(&to.join(name))?;
     }
-    sync_folder(to)
+    sync_folder(to)?;
+    Ok(lock)
 }
 
 /// The names an earlier copy's mark says it may have written: plain names in the folder,
@@ -630,7 +658,7 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// The copy has every file with its size and nothing else, and its store opens.
-fn verify(listing: &Listing, to: &Path) -> Result<(), Error> {
+fn verify(listing: &Listing, to: &Path, lock: &hermod_store::DataDirLock) -> Result<(), Error> {
     for (file, size) in &listing.files {
         let path = to.join(file);
         let found = fs::metadata(&path).map_err(|error| refusal(&path, error))?;
@@ -642,7 +670,7 @@ fn verify(listing: &Listing, to: &Path) -> Result<(), Error> {
     if copied.files.len() != listing.files.len() || copied.folders != listing.folders {
         return Err(refusal(to, "the copy has other files than the original"));
     }
-    drop(hermod_store::Store::open(to)?);
+    drop(hermod_store::Store::open_locked(to, lock.clone())?);
     Ok(())
 }
 
