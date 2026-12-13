@@ -1729,7 +1729,10 @@ async fn a_deletion_cut_off_after_the_marked_copy_went_finishes_without_a_confli
     // The marked copy is on the server; the deletion broke off (the replay ends there).
     drop(setup.engine.replay_dav(&cloud()).await);
     let sent = setup.land_and_send().await;
-    assert_eq!(setup.engine.dav_conflicts().await.expect("conflicts"), Vec::new());
+    assert_eq!(
+        setup.engine.dav_conflicts().await.expect("conflicts"),
+        Vec::new()
+    );
     let all: Vec<_> = setup.mail.sent_mail();
     assert_eq!(
         all.iter()
@@ -1738,5 +1741,10 @@ async fn a_deletion_cut_off_after_the_marked_copy_went_finishes_without_a_confli
         1,
         "{sent:?}"
     );
-    assert!(!setup.objects().iter().any(|object| object.contains("Review")));
+    assert!(
+        !setup
+            .objects()
+            .iter()
+            .any(|object| object.contains("Review"))
+    );
 }
