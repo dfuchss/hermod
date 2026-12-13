@@ -72,6 +72,9 @@ pub(crate) struct Window {
 /// be found: occurrences this far around a window are expanded for it.
 pub(crate) const MAX_LEAD: i64 = 31 * DAY;
 
+/// The longest duration [`duration_seconds`] reads (a hundred years).
+const MAX_DURATION: i64 = 36_525 * DAY;
+
 /// The same for the objects [`far_alarm_nearness`] picks: an absolute alarm up to a year before
 /// its event, or a trigger of more than [`MAX_LEAD`].
 pub(crate) const FAR_LEAD: i64 = 366 * DAY;
@@ -263,7 +266,7 @@ impl Scan {
         let value = line.rsplit(':').next().unwrap_or_default().trim();
         let near = |at: i64, slack: i64| {
             let inside = at >= window.from - slack && at < window.to + slack;
-            inside.then_some((at - window.now).abs())
+            inside.then_some(at.abs_diff(window.now).try_into().unwrap_or(i64::MAX))
         };
         if line.contains("VALUE=DATE-TIME") {
             let slack = if value.ends_with('Z') { 0 } else { DAY };
@@ -282,8 +285,12 @@ impl Scan {
         };
         match anchor {
             Some(anchor) if !self.repeats && self.events == 1 => {
-                let sign = if value.starts_with('-') { -1 } else { 1 };
-                near(anchor + sign * seconds, DAY)
+                let due = if value.starts_with('-') {
+                    anchor.checked_sub(seconds)
+                } else {
+                    anchor.checked_add(seconds)
+                };
+                due.map_or(Some(DAY), |due| near(due, DAY))
             }
             _ => Some(DAY),
         }
@@ -301,7 +308,7 @@ fn rough_time(value: &str) -> Option<i64> {
 }
 
 /// The length of a duration value (`-P1W`, `PT15M`, `P1DT2H`) in seconds, without its sign;
-/// None if it cannot be read.
+/// None if it cannot be read or is longer than [`MAX_DURATION`].
 fn duration_seconds(value: &str) -> Option<i64> {
     let value = value.trim();
     let body = value
@@ -334,7 +341,7 @@ fn duration_seconds(value: &str) -> Option<i64> {
         total = total.checked_add(count.checked_mul(unit)?)?;
         parts += 1;
     }
-    (number.is_empty() && parts > 0).then_some(total)
+    (number.is_empty() && parts > 0 && total <= MAX_DURATION).then_some(total)
 }
 
 fn planned_within(text: &str, window: Window, me: &[String], lead: i64) -> Vec<Planned> {

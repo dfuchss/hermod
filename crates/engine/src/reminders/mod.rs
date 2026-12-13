@@ -134,7 +134,8 @@ pub fn instant_in<Z: TimeZone>(zone: &Z, local: i64) -> i64 {
         LocalResult::Single(time) | LocalResult::Ambiguous(time, _) => time.timestamp(),
         // In a gap the offset before it applies.
         LocalResult::None => {
-            let before = zone.offset_from_utc_datetime(&(wall - TimeDelta::days(1)));
+            let day_before = wall.checked_sub_signed(TimeDelta::days(1)).unwrap_or(wall);
+            let before = zone.offset_from_utc_datetime(&day_before);
             local - i64::from(before.fix().local_minus_utc())
         }
     }
@@ -311,7 +312,11 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         let recent = self
             .fired
             .announced()
-            .is_some_and(|at| now >= at && now - at < ANNOUNCE_EVERY);
+            // A time read from the file: no arithmetic that could overflow.
+            .is_some_and(|at| {
+                now.checked_sub(at)
+                    .is_some_and(|ago| (0..ANNOUNCE_EVERY).contains(&ago))
+            });
         if recent {
             // Nothing can be announced yet: no need to look.
             self.save(now).await;
@@ -657,7 +662,11 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             .flat_map(|plan| plan.planned.iter())
             .map(|planned| self.instant(planned.due))
             // Alarms may wait for the next announcement.
-            .chain(self.fired.announced().map(|at| at + ANNOUNCE_EVERY))
+            .chain(
+                self.fired
+                    .announced()
+                    .map(|at| at.saturating_add(ANNOUNCE_EVERY)),
+            )
             .filter(|at| *at > now)
             .min()
             .map_or(MAX_WAIT, |at| at - now);

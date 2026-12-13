@@ -1402,3 +1402,22 @@ async fn an_event_changed_unnoticed_is_read_again_before_it_is_shown() {
     scheduler.check().await;
     assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
 }
+
+#[tokio::test]
+async fn a_trigger_of_an_absurd_length_is_harmless() {
+    let trigger = "TRIGGER:-PT9223372036854775807S";
+    assert_eq!(far_at(trigger, "ACTION:DISPLAY"), Some(DAY));
+    assert_eq!(
+        far_at("TRIGGER:PT9223372036854775807S", "ACTION:DISPLAY"),
+        Some(DAY)
+    );
+    // Nor does it upset the scheduler (and the store's readers) on the way.
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    let text = meeting(&format!("{}{}", alarm(trigger), alarm("TRIGGER:-PT15M")));
+    setup.store("meeting.ics", &text).await;
+    let clock = TestClock::at("2026-03-10 07:45");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
+}
