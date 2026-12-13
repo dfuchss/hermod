@@ -82,7 +82,9 @@ impl<C: Connector> Engine<C> {
 
     /// Chooses the address book or calendar `href` of the DAV account as the one new contacts
     /// or events go to (None: no default, the first writable one is used). It must be synced
-    /// and writable. There is one default of each kind: choosing one clears the others.
+    /// and writable. There is one default of each kind: choosing one clears the others. The
+    /// Local address book is chosen with its account and remote id
+    /// ([`hermod_protocol::LOCAL_ACCOUNT`], [`hermod_protocol::LOCAL_ADDRESS_BOOK`]).
     pub async fn set_default_collection(
         &self,
         account: &AccountId,
@@ -90,6 +92,18 @@ impl<C: Connector> Engine<C> {
         href: Option<&str>,
     ) -> Result<(), Error> {
         let _lifecycle = self.lifecycle.lock().await;
+        if crate::local_contacts::is_local(account) {
+            if kind != DavCollectionKind::AddressBook
+                || href.is_some_and(|href| href != hermod_protocol::LOCAL_ADDRESS_BOOK)
+            {
+                return Err(Error::UnknownCollection {
+                    account: account.to_string(),
+                    kind: kind_name(kind),
+                    href: href.unwrap_or_default().to_owned(),
+                });
+            }
+            return self.choose_local_default(href.is_some()).await;
+        }
         let config = self.dav_account(account)?;
         if let Some(href) = href {
             let listed = self.listed_collection(account, kind, href).await?;
@@ -105,27 +119,42 @@ impl<C: Connector> Engine<C> {
                 )));
             }
         }
-        self.commit_dav_accounts(|accounts| {
-            for known in accounts.iter_mut().filter(|known| known.id == *account) {
-                known.collections.set_default(kind, href);
-            }
-            one_default(accounts, account);
-            Ok(())
-        })
-        .await
+        // A DAV address book as the default: Local no longer is (in the same save).
+        let local = (kind == DavCollectionKind::AddressBook && href.is_some())
+            .then(|| self.mark_local_default(false));
+        let saved = self
+            .commit_dav_accounts(|accounts| {
+                for known in accounts.iter_mut().filter(|known| known.id == *account) {
+                    known.collections.set_default(kind, href);
+                }
+                one_default(accounts, account);
+                Ok(())
+            })
+            .await;
+        if let (Err(_), Some(old)) = (&saved, local) {
+            *self.user_settings() = old;
+        }
+        saved
     }
 
-    /// No DAV account has a default of `kind` any more (new contacts or events go to the
-    /// first writable one), in one save.
+    /// No DAV account has a default of `kind` any more, nor Local (new contacts or events go to
+    /// the first writable one), in one save.
     pub async fn clear_default(&self, kind: DavCollectionKind) -> Result<(), Error> {
         let _lifecycle = self.lifecycle.lock().await;
-        self.commit_dav_accounts(|accounts| {
-            for account in &mut *accounts {
-                account.collections.set_default(kind, None);
-            }
-            Ok(())
-        })
-        .await
+        let local =
+            (kind == DavCollectionKind::AddressBook).then(|| self.mark_local_default(false));
+        let saved = self
+            .commit_dav_accounts(|accounts| {
+                for account in &mut *accounts {
+                    account.collections.set_default(kind, None);
+                }
+                Ok(())
+            })
+            .await;
+        if let (Err(_), Some(old)) = (&saved, local) {
+            *self.user_settings() = old;
+        }
+        saved
     }
 
     /// The collection `href` as the account's server last listed it.

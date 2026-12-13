@@ -79,6 +79,7 @@ impl<C: Connector> Engine<C> {
             appearance: preferences.appearance,
             compose: preferences.compose,
             discovery: preferences.discovery,
+            contacts: preferences.contacts,
             signatures: user.signatures,
             identities,
             rules: self.rules.snapshot(),

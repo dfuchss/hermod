@@ -22,6 +22,8 @@ const COMMANDS: &[&str] = &[
     "apply_reply",
     "suggest_recipients",
     "list_contacts",
+    "local_address_book",
+    "contact_by_address",
     "contact_details",
     "contact_photo",
     "create_contact",

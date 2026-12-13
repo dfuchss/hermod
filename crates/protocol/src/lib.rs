@@ -29,8 +29,8 @@ pub use calendar::{
     StoredCopy,
 };
 pub use contacts::{
-    AddressBookSummary, ContactCard, ContactDetails, ContactListEntry, LabeledValue, PostalAddress,
-    RecipientSuggestion, SuggestionSource,
+    AddressBookSummary, ContactCard, ContactDetails, ContactListEntry, LOCAL_ACCOUNT,
+    LOCAL_ADDRESS_BOOK, LabeledValue, PostalAddress, RecipientSuggestion, SuggestionSource,
 };
 pub use crypto::{
     AutocryptAdvice, AutocryptRecommendation, CertificateChain, CertificateStatus,

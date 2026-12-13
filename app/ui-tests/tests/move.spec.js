@@ -1,6 +1,6 @@
 // Flow: "Move to…" for a contact and for an event. The dialog lists only the other writable
-// address books or calendars of the DAV accounts, by account; the arrow keys go through it and
-// Escape closes it. After the move the item shows in its new place.
+// address books or calendars of the DAV accounts (and Local, on this device), by account; the
+// arrow keys go through it and Escape closes it. After the move the item shows in its new place.
 import { test, expect, shoot } from '../support/fixtures.js';
 import { dialog, waitForInbox } from '../support/ui.js';
 
@@ -23,21 +23,24 @@ test('move: a contact to another address book', async ({ app }) => {
   await move.click();
   const picker = moveDialog(page);
   await expect(picker.getByRole('heading', { name: 'Move Hana Sato' })).toBeVisible();
-  // Only the other writable address book: not its own, not the read-only directory.
+  // Only the other writable address books: not its own, not the read-only directory; Local
+  // (on this device) after the DAV account's.
   const targets = picker.locator('button.move-target');
-  await expect(targets).toHaveCount(1);
-  await expect(targets.first()).toHaveText('Rowing club');
+  await expect(targets).toHaveText(['Rowing club', 'Local']);
+  await expect(picker.getByRole('group', { name: 'On this device' }).getByRole('button')).toHaveText('Local');
   await expect(targets.first()).toBeFocused();
   await expect(targets.first().locator('.label')).toHaveCSS('text-overflow', 'ellipsis');
   await shoot(page, 'move-contact');
   await page.keyboard.press('Escape');
   await expect(picker).toHaveCount(0);
 
-  // With the keyboard: open, go to the end of the list, press Enter.
+  // With the keyboard: open, go to the end of the list and back, press Enter.
   await move.focus();
   await page.keyboard.press('Enter');
   await expect(targets.first()).toBeFocused();
   await page.keyboard.press('End');
+  await expect(targets.last()).toBeFocused();
+  await page.keyboard.press('ArrowUp');
   await page.keyboard.press('Enter');
   await expect(page.getByText('Hana Sato moved to Rowing club')).toBeVisible();
   expect(app.bridge.callsOf('move_contact').at(-1).error).toBeUndefined();
@@ -48,6 +51,27 @@ test('move: a contact to another address book', async ({ app }) => {
   await contacts(page).getByRole('searchbox', { name: 'Search contacts' }).fill('reception');
   await contactList(page).getByRole('button', { name: /Larkspur reception/ }).click();
   await expect(contacts(page).getByRole('button', { name: 'Move to…' })).toBeDisabled();
+});
+
+test('move: a contact to Local and back to the server', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await page.keyboard.press('Meta+3');
+  await contacts(page).getByRole('searchbox', { name: 'Search contacts' }).fill('hana');
+  await contactList(page).getByRole('button', { name: /Hana Sato/ }).click();
+  await contacts(page).getByRole('button', { name: 'Move to…' }).click();
+  await moveDialog(page).getByRole('group', { name: 'On this device' }).getByRole('button', { name: 'Local' }).click();
+  await expect(page.getByText('Hana Sato moved to Local')).toBeVisible();
+  expect(app.bridge.callsOf('move_contact').at(-1).error).toBeUndefined();
+  await expect(contacts(page).locator('.contact-book')).toContainText('Local');
+
+  // Back to a synced address book: shown there at once.
+  await contacts(page).getByRole('button', { name: 'Move to…' }).click();
+  await moveDialog(page).getByRole('button', { name: 'Rowing club' }).click();
+  await expect(page.getByText('Hana Sato moved to Rowing club')).toBeVisible();
+  expect(app.bridge.callsOf('move_contact').at(-1).error).toBeUndefined();
+  await expect(contacts(page).locator('.contact-book')).toContainText('Rowing club');
+  await expect(contactList(page).getByRole('button', { name: /Hana Sato/ })).toHaveCount(1);
 });
 
 test('move: a repeating event to another calendar', async ({ app }) => {

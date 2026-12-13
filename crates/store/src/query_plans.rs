@@ -449,6 +449,7 @@ fn lookups(store: &Store, message: MessageId) {
     store.remote_images_allowed("ada@example.org").unwrap();
     store.remote_image_senders().unwrap();
     store.search_contacts("ada", 10).unwrap();
+    store.contacts_with_email("ada@example.org").unwrap();
     let range = AgendaRange {
         utc: (1_700_000_000, 1_700_086_400),
         local: (1_700_003_600, 1_700_090_000),

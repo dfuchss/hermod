@@ -16,14 +16,21 @@
 //!   asked. Moving the copy on moves the wait along; moving it back to the original's place
 //!   makes it a change of the original again.
 //! - An item the server never had simply moves here, with its waiting save.
+//! - A Local contact (see `local_contacts.rs`) moving to a DAV address book is copied there and
+//!   stays, hidden, until the server has the copy: the copy's save names it
+//!   (`local_original`), and [`release`] deletes it. If the copy never gets there, it shows
+//!   again; moving the copy back to Local before that makes it the Local contact again.
+//! - A contact moving to Local is made there at once (it is safe in the store) and only the
+//!   original's deletion goes through the queue; it waits for nothing.
 
 use crate::agenda::summary_of;
 use crate::dav_queue::{self, Change, Deleted, Item, PENDING, Payload, Readers, Rebuild};
 use crate::error::Error;
 use crate::ical;
+use crate::local_contacts;
 use hermod_core::AccountId;
 use hermod_core::calendar::CalendarId;
-use hermod_core::contacts::AddressBookId;
+use hermod_core::contacts::{AddressBookId, ContactId};
 use hermod_store::{QueuedOperation, Store};
 
 /// A stored item as a move needs it.
@@ -53,7 +60,7 @@ pub(crate) struct Moved {
 }
 
 /// Moves the stored item into the address book or calendar `to` (store id), in one
-/// transaction. `accounts` are the DAV accounts.
+/// transaction. `accounts` are the DAV accounts (and Local's, for contacts).
 pub(crate) fn move_item(
     store: &Store,
     item: Item,
@@ -65,6 +72,9 @@ pub(crate) fn move_item(
         let source = collection(store, item, original.collection)?;
         let target = collection(store, item, to)?;
         check(&source, &target, accounts)?;
+        if local_contacts::is_local(&source.account) {
+            return move_from_local(store, item, &original, &target, accounts);
+        }
         let waiting = waiting_save(store, item)?;
         if waiting
             .as_ref()
@@ -79,10 +89,114 @@ pub(crate) fn move_item(
         }
         remove(store, item)?;
         if original.remote_id.starts_with(PENDING) {
-            let held = waiting.and_then(|(_, payload)| payload.releases);
-            return move_new(store, item, &original, &target, held);
+            let waiting = waiting.map_or_default(|(_, payload)| payload);
+            return move_new(store, item, &original, &target, &waiting);
+        }
+        if local_contacts::is_local(&target.account) {
+            return move_to_local(store, item, &original, &target, &source.account);
         }
         move_stored(store, item, &original, &target, &source.account)
+    })
+}
+
+/// A Local contact moves to a DAV address book: the copy's save there names it, so it is
+/// hidden until the server has the copy and then deleted ([`release`]).
+fn move_from_local(
+    store: &Store,
+    item: Item,
+    original: &Original,
+    target: &Collection,
+    accounts: &[AccountId],
+) -> Result<Moved, Error> {
+    let Item::Contact(contact) = item else {
+        return Err(Error::DavChange(
+            "only contacts are kept in Local".to_owned(),
+        ));
+    };
+    if local_contacts::moving(store, accounts)?.contains(&contact.0) {
+        return Err(Error::DavChange("It is moving already.".to_owned()));
+    }
+    let copy = insert_copy(store, item, target.id, &original.text)?;
+    let save = Payload {
+        local_original: Some(contact.0),
+        ..titled(original)
+    };
+    dav_queue::queue_creation(store, &target.account, copy, &save)?;
+    Ok(Moved {
+        copy,
+        target: target.account.clone(),
+        source: None,
+    })
+}
+
+/// A contact the server has moves to Local: made there at once, and its deletion on the server
+/// waits for nothing.
+fn move_to_local(
+    store: &Store,
+    item: Item,
+    original: &Original,
+    target: &Collection,
+    source: &AccountId,
+) -> Result<Moved, Error> {
+    let copy = Item::Contact(local_contacts::insert(
+        store,
+        AddressBookId(target.id),
+        original.text.clone(),
+    )?);
+    let deletion = Payload {
+        deleted: Some(Deleted {
+            collection: original.collection,
+            id: original.remote_id.clone(),
+            version: original.version.clone(),
+        }),
+        ..titled(original)
+    };
+    dav_queue::queue_deletion(store, source, item, &deletion)?;
+    Ok(Moved {
+        copy,
+        target: target.account.clone(),
+        source: Some(source.clone()),
+    })
+}
+
+/// The copy of a Local contact moves before the server has it: back to Local it becomes that
+/// contact again (changed to the copy's text); elsewhere the new copy's save names it instead.
+fn move_local_copy(
+    store: &Store,
+    item: Item,
+    original: &Original,
+    target: &Collection,
+    local: i64,
+) -> Result<Moved, Error> {
+    if !local_contacts::is_local(&target.account) {
+        let copy = insert_copy(store, item, target.id, &original.text)?;
+        let save = Payload {
+            local_original: Some(local),
+            ..titled(original)
+        };
+        dav_queue::queue_creation(store, &target.account, copy, &save)?;
+        return Ok(Moved {
+            copy,
+            target: target.account.clone(),
+            source: None,
+        });
+    }
+    let home = ContactId(local);
+    let copy = match store.contact(home) {
+        Ok(stored) if stored.address_book.0 == target.id => {
+            local_contacts::replace(store, home, original.text.clone())?;
+            Item::Contact(home)
+        }
+        _ => Item::Contact(local_contacts::insert(
+            store,
+            AddressBookId(target.id),
+            original.text.clone(),
+        )?),
+    };
+    Ok(Moved {
+        copy,
+        target: target.account.clone(),
+        source: None,
     })
 }
 
@@ -146,28 +260,31 @@ fn move_stored(
 }
 
 /// The server does not have the item yet: it moves here. If it is itself the copy of a moved
-/// item (`held`: the original's waiting deletion), that deletion now waits for the new copy, or
-/// is dropped if the item goes back to where the original is.
+/// item (`waiting`, its save, names the original's waiting deletion), that deletion now waits
+/// for the new copy, goes at once if the item moves to Local, or is dropped if the item goes
+/// back to where the original is. The copy of a Local contact: see [`move_local_copy`].
 fn move_new(
     store: &Store,
     item: Item,
     original: &Original,
     target: &Collection,
-    held: Option<i64>,
+    waiting: &Payload,
 ) -> Result<Moved, Error> {
-    let held = match held {
+    if let Some(local) = waiting.local_original {
+        return move_local_copy(store, item, original, target, local);
+    }
+    let held = match waiting.releases {
         Some(id) => store.operation(id)?,
         None => None,
     };
     let Some(held) = held else {
-        let copy = insert_copy(store, item, target.id, &original.text)?;
-        dav_queue::queue_creation(store, &target.account, copy, &titled(original))?;
         return Ok(Moved {
-            copy,
+            copy: place_new(store, item, original, target)?,
             target: target.account.clone(),
             source: None,
         });
     };
+    let to_local = local_contacts::is_local(&target.account);
     let mut deletion = dav_queue::payload(&held)?;
     let Some(deleted) = deletion.deleted.clone() else {
         return Err(Error::DavChange("the deletion names no item".to_owned()));
@@ -175,6 +292,22 @@ fn move_new(
     if deleted.collection == target.id {
         store.remove_operation(held.id)?;
         return move_back(store, item, original, target, deleted);
+    }
+    let source = collection(store, item, deleted.collection)?.account;
+    if to_local {
+        // Safe in the store: the original's deletion need not wait any more.
+        let copy = Item::Contact(local_contacts::insert(
+            store,
+            AddressBookId(target.id),
+            original.text.clone(),
+        )?);
+        deletion.waits_for = None;
+        store.replace_operation(held.id, &held.kind, &dav_queue::json(&deletion)?)?;
+        return Ok(Moved {
+            copy,
+            target: target.account.clone(),
+            source: Some(source),
+        });
     }
     let copy = insert_copy(store, item, target.id, &original.text)?;
     let save = Payload {
@@ -184,12 +317,31 @@ fn move_new(
     let save = dav_queue::queue_creation(store, &target.account, copy, &save)?;
     deletion.waits_for = Some(save);
     store.replace_operation(held.id, &held.kind, &dav_queue::json(&deletion)?)?;
-    let source = collection(store, item, deleted.collection)?.account;
     Ok(Moved {
         copy,
         target: target.account.clone(),
         source: Some(source),
     })
+}
+
+/// A new item in the target: in Local at once, else made here and saved through the target's
+/// queue.
+fn place_new(
+    store: &Store,
+    item: Item,
+    original: &Original,
+    target: &Collection,
+) -> Result<Item, Error> {
+    if local_contacts::is_local(&target.account) {
+        return Ok(Item::Contact(local_contacts::insert(
+            store,
+            AddressBookId(target.id),
+            original.text.clone(),
+        )?));
+    }
+    let copy = insert_copy(store, item, target.id, &original.text)?;
+    dav_queue::queue_creation(store, &target.account, copy, &titled(original))?;
+    Ok(copy)
 }
 
 /// The copy goes back to the original's place before the move reached the server: it becomes
@@ -359,20 +511,30 @@ pub(crate) fn gate(store: &Store, operation: i64, item: Item) -> Result<Gate, Er
 }
 
 /// The queued save `save` is done (or the user deleted its item): if it is the save of a moved
-/// item's copy, the original's deletion may go. Call inside a transaction.
+/// item's copy, the original's deletion may go, and a Local original is deleted. Call inside a
+/// transaction.
 pub(crate) fn release(store: &Store, save: i64) -> Result<(), Error> {
     let Some(queued) = store.operation(save)? else {
         return Ok(());
     };
     let mut payload = dav_queue::payload(&queued)?;
-    let Some(deletion) = payload.releases.take() else {
+    let deletion = payload.releases.take();
+    let local = payload.local_original.take();
+    if deletion.is_none() && local.is_none() {
         return Ok(());
-    };
+    }
     store.replace_operation(queued.id, &queued.kind, &dav_queue::json(&payload)?)?;
-    if let Some(held) = store.operation(deletion)? {
+    if let Some(held) = deletion
+        .map(|id| store.operation(id))
+        .transpose()?
+        .flatten()
+    {
         let mut waiting = dav_queue::payload(&held)?;
         waiting.waits_for = None;
         store.replace_operation(held.id, &held.kind, &dav_queue::json(&waiting)?)?;
+    }
+    if let Some(local) = local {
+        local_contacts::remove_original(store, ContactId(local))?;
     }
     Ok(())
 }

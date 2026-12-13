@@ -138,7 +138,7 @@ Contacts (CardDAV) and calendars (CalDAV) of one server, with one login.
 
 | Key | Type, default | Meaning |
 |---|---|---|
-| `id` | string, required | As for mail accounts; shares their id space. |
+| `id` | string, required | As for mail accounts; shares their id space. `hermod:local` is reserved (the Local address book). |
 | `url` | `https://` URL | The server, the DAV root (e.g. `https://cloud.example.org/remote.php/dav`) or a home set. |
 | `username` | string | Login name (HTTP Basic; for Nextcloud with an app password). |
 | `contacts` | bool, `true` | Sync the address books. |
@@ -151,7 +151,7 @@ Contacts (CardDAV) and calendars (CalDAV) of one server, with one login.
 |---|---|---|
 | `unsynced_address_books` | list of URLs, empty | Address books not synced: Hermod keeps nothing of them. Every other one, also one added on the server later, is synced. |
 | `unsynced_calendars` | list of URLs, empty | Calendars not synced. |
-| `default_address_book` | URL, unset | The address book new contacts go to (also a sender added to contacts). It counts only while it is synced and writable; otherwise, or unset, the first writable one is used. One account at a time has it. |
+| `default_address_book` | URL, unset | The address book new contacts go to (also an address added to contacts from a message). It counts only while it is synced and writable; otherwise, or unset, the first writable one is used, else the Local address book. One account at a time has it, and none while `[contacts] local_default` is set. |
 | `default_calendar` | URL, unset | The calendar new events go to, and accepted invitations unless you pick another. Same rules; unset, new events and invitations go to the first writable calendar. |
 
 ## Identities: `[[identity]]`
@@ -231,6 +231,7 @@ A change applies from the next sync. A folder you rename in Hermod keeps its ent
 | `[appearance] intro_done` | bool, `false` | Help → Intro tour (Skip or Done) | The first-start intro was finished or skipped, so it no longer opens by itself. |
 | `[compose] signature_position` | `"below-quote"`, `"above-quote"`; `"below-quote"` | General → Signature in replies | Where the signature goes in a reply or forward. |
 | `[discovery] provider_database` | bool, `true` | Accounts → Look up settings in Thunderbird's provider database | Ask Mozilla's ISPDB when the domain publishes no settings. Mozilla learns the domain, never the address. |
+| `[contacts] local_default` | bool, `false` | Accounts → On this device → Default | New contacts go to the Local address book. Choosing it clears `default_address_book` of the DAV accounts, choosing one of those clears it. Local is also used when no DAV address book can take new contacts. Omitted from the file while it is `false`. |
 
 ## Export and import
 

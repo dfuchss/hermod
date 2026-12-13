@@ -24,7 +24,10 @@ impl<C: Connector> Engine<C> {
             account.collections.normalise();
             // Ids are unique among mail and DAV accounts (one keyring entry each), also in a
             // hand-edited accounts file.
-            if self.account(&account.id).is_ok() || self.dav_account(&account.id).is_ok() {
+            if crate::local_contacts::is_local(&account.id)
+                || self.account(&account.id).is_ok()
+                || self.dav_account(&account.id).is_ok()
+            {
                 return Err(Error::DuplicateAccount(account.id.to_string()));
             }
             self.store.run_now(|store| register(store, &account))?;
@@ -40,7 +43,10 @@ impl<C: Connector> Engine<C> {
     pub async fn add_dav_account(&self, mut account: DavAccountConfig) -> Result<(), Error> {
         account.url = crate::normalized_url(&account.url);
         let _lifecycle = self.lifecycle.lock().await;
-        if self.account(&account.id).is_ok() || self.dav_account(&account.id).is_ok() {
+        if crate::local_contacts::is_local(&account.id)
+            || self.account(&account.id).is_ok()
+            || self.dav_account(&account.id).is_ok()
+        {
             return Err(Error::DuplicateAccount(account.id.to_string()));
         }
         // Nothing reported for an earlier account of this name applies to this one.
@@ -156,10 +162,12 @@ impl<C: Connector> Engine<C> {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        // Local chosen as the default: no DAV address book is.
+        let local = self.local_chosen();
         let mut summaries = Vec::with_capacity(accounts.len());
         for account in accounts {
             let config = account.clone();
-            let (books, calendars, collections) = self
+            let (books, calendars, mut collections) = self
                 .store
                 .run(move |store| {
                     Ok((
@@ -170,6 +178,13 @@ impl<C: Connector> Engine<C> {
                 })
                 .await?;
             let choices = &account.collections;
+            if local {
+                for collection in &mut collections {
+                    if collection.kind == DavCollectionKind::AddressBook {
+                        collection.default = false;
+                    }
+                }
+            }
             summaries.push(DavAccountSummary {
                 id: account.id.to_string(),
                 url: account.url.clone(),
@@ -178,7 +193,7 @@ impl<C: Connector> Engine<C> {
                 sync_calendars: account.calendars,
                 address_books: books
                     .into_iter()
-                    .map(|book| address_book_summary(book, choices))
+                    .map(|book| address_book_summary(book, choices, local))
                     .collect(),
                 calendars: calendars
                     .into_iter()
@@ -461,18 +476,24 @@ pub(crate) fn discard_switched_off(store: &Store, account: &DavAccountConfig) ->
     })
 }
 
-fn address_book_summary(book: StoredAddressBook, choices: &DavCollections) -> AddressBookSummary {
+fn address_book_summary(
+    book: StoredAddressBook,
+    choices: &DavCollections,
+    local_chosen: bool,
+) -> AddressBookSummary {
     AddressBookSummary {
         id: book.id.0,
-        default: dav_collections::is_default(
-            choices,
-            DavCollectionKind::AddressBook,
-            &book.remote_id,
-            book.read_only,
-        ),
+        default: !local_chosen
+            && dav_collections::is_default(
+                choices,
+                DavCollectionKind::AddressBook,
+                &book.remote_id,
+                book.read_only,
+            ),
         account: book.account.to_string(),
         name: book.display_name.unwrap_or(book.remote_id),
         contact_count: book.contact_count,
         read_only: book.read_only,
+        local: false,
     }
 }

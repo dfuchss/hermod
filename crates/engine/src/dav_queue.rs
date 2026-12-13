@@ -126,6 +126,10 @@ pub(crate) struct Payload {
     /// the copy is on the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) releases: Option<i64>,
+    /// The save of a Local contact's copy: the Local contact (store id), hidden while the copy
+    /// waits and deleted once it is on the server (see `dav_move.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) local_original: Option<i64>,
 }
 
 /// A deleted item: its collection (store id) and the server's id and version.

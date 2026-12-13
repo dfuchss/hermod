@@ -1,9 +1,13 @@
 //! Address books and contacts of contacts accounts, and the search behind recipient
 //! autocomplete. Remote ids, versions and sync tokens are the backend's opaque strings.
+//!
+//! The Local address book is one of them, made by schema step 7 and never removed: account
+//! [`LOCAL_ACCOUNT`], remote id [`LOCAL_ADDRESS_BOOK`] (see `schema_v7.sql`).
 
 use crate::{Error, Store, search};
 use hermod_core::AccountId;
 use hermod_core::contacts::{AddressBookId, ContactId};
+use hermod_protocol::{LOCAL_ACCOUNT, LOCAL_ADDRESS_BOOK};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 
@@ -152,6 +156,37 @@ impl Store {
             .into_iter()
             .find(|book| book.id == id)
             .ok_or(Error::UnknownAddressBook(id))
+    }
+
+    /// The Local address book (Hermod's own, synced nowhere; always there).
+    pub fn local_address_book(&self) -> Result<StoredAddressBook, Error> {
+        let account = AccountId::new(LOCAL_ACCOUNT).map_err(|_| Error::NoLocalAddressBook)?;
+        self.address_books(&account)?
+            .into_iter()
+            .find(|book| book.remote_id == LOCAL_ADDRESS_BOOK)
+            .ok_or(Error::NoLocalAddressBook)
+    }
+
+    /// The contacts that have `email` among their addresses (compared without regard to the
+    /// case of ASCII letters), in every address book.
+    pub fn contacts_with_email(&self, email: &str) -> Result<Vec<ContactId>, Error> {
+        let email = email.trim();
+        // The word index finds the candidates; the address itself must be the same.
+        let Some(fts_query) = search::fts_query(email) else {
+            return Ok(Vec::new());
+        };
+        let mut statement = self.connection.prepare_cached(
+            "SELECT DISTINCT contact_emails.contact_id FROM contact_search
+             JOIN contact_emails ON contact_emails.id = contact_search.rowid
+             WHERE contact_search MATCH ?1 AND lower(contact_emails.email) = lower(?2)
+             ORDER BY contact_emails.contact_id",
+        )?;
+        let found = statement
+            .query_map(params![format!("email : ({fts_query})"), email], |row| {
+                row.get(0).map(ContactId)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(found)
     }
 
     /// Deletes the address books of `account` whose remote ids are not in `kept` (gone on the

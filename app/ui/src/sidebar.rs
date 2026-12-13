@@ -462,19 +462,30 @@ fn PasswordWaiting() -> impl IntoView {
     }
 }
 
-/// Whether calendars or address books exist, so that there is more than mail to switch to.
+/// Whether calendars or contacts exist, so that there is more than mail to switch to.
 fn has_other_screens(ui: Ui) -> bool {
-    ui.calendars().with(|calendars| !calendars.is_empty())
-        || ui.address_books().with(|books| !books.is_empty())
+    ui.calendars().with(|calendars| !calendars.is_empty()) || has_contacts(ui)
 }
 
-/// Switches between mail, calendar and contacts: calendar and contacts once a DAV account
-/// synced calendars or address books, so the switches are there only then.
+/// Whether there is something for the Contacts screen: an address book of a DAV account, a
+/// contact in Local, or the screen is open (Local is always there, but empty it alone keeps the
+/// footer to mail).
+fn has_contacts(ui: Ui) -> bool {
+    ui.screen().get() == Screen::Contacts
+        || ui.address_books().with(|books| {
+            books
+                .iter()
+                .any(|book| !book.local || book.contact_count > 0)
+        })
+}
+
+/// Switches between mail, calendar and contacts: calendar once a DAV account synced calendars,
+/// contacts once there are any (see `has_contacts`), so the switches are there only then.
 #[component]
 fn ScreenSwitch() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let calendar = move || ui.calendars().with(|calendars| !calendars.is_empty());
-    let contacts = move || ui.address_books().with(|books| !books.is_empty());
+    let contacts = move || has_contacts(ui);
     let switch = move |screen: Screen, icon: IconData, label: &'static str, key: &'static str| {
         let active = move || ui.screen().get() == screen;
         let tooltip = format!("{label}  {}", crate::keys::label(key));

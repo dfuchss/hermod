@@ -301,7 +301,10 @@ impl<C: Connector> Engine<C> {
     /// Adds an account while running, and to the accounts file if the engine has one.
     pub async fn add_account(&self, account: AccountConfig) -> Result<(), Error> {
         let _lifecycle = self.lifecycle.lock().await;
-        if self.account(&account.id).is_ok() || self.dav_account(&account.id).is_ok() {
+        if crate::local_contacts::is_local(&account.id)
+            || self.account(&account.id).is_ok()
+            || self.dav_account(&account.id).is_ok()
+        {
             return Err(Error::DuplicateAccount(account.id.to_string()));
         }
         self.store.add_account(&account).await?;

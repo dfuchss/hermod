@@ -51,10 +51,11 @@ impl Setup {
     }
 }
 
+/// The accounts of the store at `data_dir`, without Local's (every store has it).
 fn accounts_in(data_dir: &Path) -> Vec<String> {
     let connection = rusqlite::Connection::open(data_dir.join("index.sqlite")).unwrap();
     let mut statement = connection
-        .prepare("SELECT id FROM accounts ORDER BY id")
+        .prepare("SELECT id FROM accounts WHERE id != 'hermod:local' ORDER BY id")
         .unwrap();
     statement
         .query_map([], |row| row.get(0))
