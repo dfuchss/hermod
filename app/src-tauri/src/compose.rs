@@ -47,8 +47,9 @@ pub(crate) struct ComposeWindows {
     /// Each started page's channel for close requests (from [`compose_start`]): it reaches
     /// that page alone.
     pages: Mutex<HashMap<String, Channel<()>>>,
-    /// Hears whether every window closed, while [`close_all`] waits.
-    closed_all: Mutex<Option<tokio::sync::oneshot::Sender<bool>>>,
+    /// Hears whether every window closed, while [`close_all`] waits; with the number of that
+    /// wait, so a wait that gives up clears only its own.
+    closed_all: Mutex<Option<(u64, tokio::sync::oneshot::Sender<bool>)>>,
 }
 
 #[derive(Debug, Default)]
@@ -222,17 +223,17 @@ impl ComposeWindows {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        if let Some(waiting) = waiting {
+        if let Some((_, waiting)) = waiting {
             let _ = waiting.send(closed);
         }
     }
 }
 
-/// Opens a compose window for `open`, or brings forward the one that has the draft already.
 /// Why no compose window opens while the mail data moves.
 pub(crate) const WHILE_MOVING: &str = "Hermod is moving its mail data and restarts when the \
                                        move is done; write the message after that.";
 
+/// Opens a compose window for `open`, or brings forward the one that has the draft already.
 pub(crate) fn open(app: &AppHandle, open: ComposeOpen) -> CommandResult<()> {
     // A draft written now would wait for the held store and be lost with the restart.
     if app
@@ -477,6 +478,8 @@ const CLOSE_ALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30
 /// all are closed; the app goes on. False if a draft could not be saved (its window stays
 /// open) or a page did not answer in time.
 pub(crate) async fn close_all(app: &AppHandle) -> bool {
+    static WAITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let wait = WAITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let windows = app.state::<ComposeWindows>();
     let (done, closed) = tokio::sync::oneshot::channel();
     {
@@ -488,7 +491,7 @@ pub(crate) async fn close_all(app: &AppHandle) -> bool {
         if waiting.is_some() {
             return false;
         }
-        *waiting = Some(done);
+        *waiting = Some((wait, done));
     }
     let labels = windows.with(Registry::begin_close_all);
     if labels.is_empty() {
@@ -507,12 +510,15 @@ pub(crate) async fn close_all(app: &AppHandle) -> bool {
         Ok(Ok(true))
     );
     if !all_closed {
-        windows.with(Registry::abandon_close_all);
-        windows
+        let mut waiting = windows
             .closed_all
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+            .unwrap_or_else(PoisonError::into_inner);
+        // Answered meanwhile (empty) or still this wait's: no other wait has started.
+        if waiting.as_ref().is_none_or(|(waiting, _)| *waiting == wait) {
+            waiting.take();
+            windows.with(Registry::abandon_close_all);
+        }
     }
     all_closed
 }
