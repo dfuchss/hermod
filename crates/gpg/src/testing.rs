@@ -2,8 +2,10 @@
 //! here, so none can ever show a dialog: its agent gets a pinentry script that answers on the
 //! pipe (a test passphrase, or a refusal) and records what it was asked, roots cannot be marked
 //! trusted (`no-allow-mark-trusted`), no smartcard daemon runs, and every daemon is stopped and
-//! the directory removed on drop. On Windows the pinentry is a shell script it cannot run, so
-//! every request fails at once.
+//! the directory removed on drop. On Windows, which runs no shell script as a pinentry, the
+//! pinentry is a program that answers the same way ([`pinentry`]).
+
+pub mod pinentry;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,12 +13,12 @@ use std::process::Command;
 use tempfile::TempDir;
 
 use crate::discovery::{SystemEnvironment, find_gpg, find_gpgsm};
+use pinentry::{PASSPHRASE_FILE, REQUEST_LOG};
 
-/// What the pinentry script records, one request keyword per line.
-const REQUEST_LOG: &str = "pinentry-requests";
-/// The passphrase the pinentry script answers with; no file, no answer.
-const PASSPHRASE_FILE: &str = "pinentry-passphrase";
+#[cfg(not(windows))]
 const PINENTRY: &str = "pinentry.sh";
+#[cfg(windows)]
+const PINENTRY: &str = "pinentry.exe";
 
 /// A temporary `GnuPG` home (see the module documentation).
 pub struct TestHome {
@@ -78,6 +80,8 @@ impl TestHome {
         };
         home.write_pinentry();
         home.write_agent_configuration(false);
+        #[cfg(windows)]
+        home.launch_agent();
         home
     }
 
@@ -145,6 +149,24 @@ impl TestHome {
             .status();
     }
 
+    /// Starts the agent, so gpg never starts it: on Windows gpg loses its stderr when it does
+    /// (see `ProcessRunner::launch_daemons`), and a test's own gpg calls write their log there.
+    #[cfg(windows)]
+    fn launch_agent(&self) {
+        let _ = Command::new(&self.gpgconf)
+            .arg("--homedir")
+            .arg(self.path())
+            .args(["--launch", "gpg-agent"])
+            .status();
+    }
+
+    #[cfg(windows)]
+    fn write_pinentry(&self) {
+        let program = concat!(env!("OUT_DIR"), "/pinentry.exe");
+        std::fs::copy(program, self.path().join(PINENTRY)).expect("pinentry program");
+    }
+
+    #[cfg(not(windows))]
     fn write_pinentry(&self) {
         let script = format!(
             "#!/bin/sh\n\
