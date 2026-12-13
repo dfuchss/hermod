@@ -239,7 +239,7 @@ impl<C: Connector> Engine<C> {
         park_queue: bool,
     ) -> Result<(), Error> {
         let parked = if park_queue {
-            self.register_and_park(&account).await?
+            self.park_dav_changes(&account, true).await?
         } else {
             Vec::new()
         };
@@ -264,7 +264,7 @@ impl<C: Connector> Engine<C> {
             return Err(error);
         }
         if park_queue {
-            return self.register_and_park(&account).await.map(drop);
+            return self.park_dav_changes(&account, false).await.map(drop);
         }
         self.store
             .try_run(move |store| {
@@ -277,13 +277,20 @@ impl<C: Connector> Engine<C> {
             .await
     }
 
-    /// Registers the account in the store as it is now, then parks its waiting changes for the
-    /// user (all or none, in one transaction); returns which were parked.
-    async fn register_and_park(&self, account: &DavAccountConfig) -> Result<Vec<i64>, Error> {
+    /// Parks the waiting changes of the account for the user (all or none, in one
+    /// transaction), after registering it in the store as it is now if `register`; returns
+    /// which were parked. The store's own steps of `register` keep their transactions.
+    async fn park_dav_changes(
+        &self,
+        account: &DavAccountConfig,
+        register: bool,
+    ) -> Result<Vec<i64>, Error> {
         let account = account.clone();
         self.store
             .try_run(move |store| {
-                crate::dav::register(store, &account)?;
+                if register {
+                    crate::dav::register(store, &account)?;
+                }
                 store.atomically(|store| {
                     crate::dav_queue::park_all(store, &account.id, &account.url)
                 })
