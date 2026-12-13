@@ -189,13 +189,21 @@ fn windows_hour_cycle(pattern: &str) -> Option<HourCycle> {
     }
 }
 
-/// Whether a boolean user default as `defaults read` prints it is set.
+/// The clock of the macOS user defaults `AppleICUForce24HourTime` and
+/// `AppleICUForce12HourTime` (as their text, None if not set). The 24-hour switch, once used,
+/// stays set: on is the 24-hour clock, off the 12-hour one. Neither set follows the locale.
 #[cfg_attr(
     not(any(target_os = "macos", test)),
     expect(dead_code, reason = "macOS only")
 )]
-fn macos_flag(printed: Option<&str>) -> bool {
-    printed.is_some_and(|value| matches!(value.trim(), "1" | "true" | "YES"))
+fn macos_hour_cycle(force_24: Option<&str>, force_12: Option<&str>) -> Option<HourCycle> {
+    let on = |value: &str| matches!(value.trim(), "1" | "true" | "YES");
+    match (force_24, force_12) {
+        (Some(value), _) if on(value) => Some(HourCycle::H23),
+        (Some(_), _) => Some(HourCycle::H12),
+        (None, Some(value)) if on(value) => Some(HourCycle::H12),
+        (None, _) => None,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -204,13 +212,10 @@ mod system {
     use std::process::{Command, Stdio};
 
     pub(super) fn read() -> (Option<String>, Option<HourCycle>) {
-        let hour_cycle = if super::macos_flag(global("AppleICUForce24HourTime").as_deref()) {
-            Some(HourCycle::H23)
-        } else if super::macos_flag(global("AppleICUForce12HourTime").as_deref()) {
-            Some(HourCycle::H12)
-        } else {
-            None
-        };
+        let hour_cycle = super::macos_hour_cycle(
+            global("AppleICUForce24HourTime").as_deref(),
+            global("AppleICUForce12HourTime").as_deref(),
+        );
         (global("AppleLocale"), hour_cycle)
     }
 
@@ -324,9 +329,15 @@ mod tests {
     }
 
     #[test]
-    fn macos_flags_are_on_only_when_set() {
-        assert!(macos_flag(Some("1\n")));
-        assert!(!macos_flag(Some("0")));
-        assert!(!macos_flag(None));
+    fn the_macos_24_hour_switch_counts_on_and_off() {
+        assert_eq!(macos_hour_cycle(Some("1"), None), Some(HourCycle::H23));
+        assert_eq!(
+            macos_hour_cycle(Some("YES\n"), Some("1")),
+            Some(HourCycle::H23)
+        );
+        assert_eq!(macos_hour_cycle(Some("0"), None), Some(HourCycle::H12));
+        assert_eq!(macos_hour_cycle(None, Some("1")), Some(HourCycle::H12));
+        assert_eq!(macos_hour_cycle(None, Some("0")), None);
+        assert_eq!(macos_hour_cycle(None, None), None);
     }
 }
