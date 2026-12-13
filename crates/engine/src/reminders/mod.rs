@@ -5,7 +5,8 @@
 //! when their alarms are due ("plans", kept per event until its iCalendar changes) and checks
 //! them against the clock: at the next due time, and at least every minute, so a jump of the
 //! wall clock or a sleep of the machine delays an alarm by a minute at most. It reads the
-//! store again after a sync or a local change of the calendars, at least every hour, and
+//! store again after a sync or a local change of the calendars, at least every five minutes
+//! (for changes another process made, such as the CLI; the plans of unchanged events stay), and
 //! before it shows anything, so a deleted event shows nothing. Floating and all-day times
 //! are placed in the local zone at each check, so a change of the time zone applies at once.
 //!
@@ -49,8 +50,9 @@ const LOOKBACK: i64 = DAY;
 /// How far ahead of the time they are made plans reach; they are made anew after a day.
 const AHEAD: i64 = 2 * DAY;
 
-/// The store is read again at least this often (seconds).
-const REFRESH: i64 = 60 * 60;
+/// The store is read again at least this often (seconds): changes another process (the CLI)
+/// made reach the reminders this late at most.
+const REFRESH: i64 = 5 * 60;
 
 /// The longest wait between two checks.
 const MAX_WAIT: i64 = 60;

@@ -566,3 +566,19 @@ async fn a_memory_that_could_not_be_saved_is_saved_at_the_next_check() {
     let saved = std::fs::read_to_string(&file).expect("saved");
     assert!(saved.contains("meeting"), "{saved}");
 }
+
+#[tokio::test]
+async fn an_event_another_process_stored_is_read_within_minutes() {
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    let clock = TestClock::at("2026-03-10 07:40");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    // Stored without a word to the scheduler (as the CLI would): due at 07:45.
+    setup
+        .store("meeting.ics", &meeting(&alarm("TRIGGER:-PT15M")))
+        .await;
+    clock.set("2026-03-10 07:45");
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
+}
