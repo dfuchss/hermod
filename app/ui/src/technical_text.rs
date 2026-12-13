@@ -1,4 +1,4 @@
-//! Attributes for inputs that take technical text (addresses, hosts, user names, paths): the
+//! Attributes for inputs that take technical text (addresses, hosts, user names, key fingerprints): the
 //! browser would otherwise capitalise the first letter, "correct" the text and underline it as
 //! misspelt.
 

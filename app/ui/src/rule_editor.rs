@@ -243,7 +243,7 @@ fn TextTestFields(form: RwSignal<RuleForm>, index: usize) -> impl IntoView {
     };
     view! {
         <select aria-label="Test" on:change=set_test>{tests}</select>
-        <input class="value" aria-label="Text" placeholder=placeholder
+        <input {..technical_text()} class="value" aria-label="Text" placeholder=placeholder
             prop:value=move || form.with(|form| form.conditions.get(index).map_or_default(|c| c.value.clone()))
             on:input=move |event| {
                 let value = event_target_value(&event);
