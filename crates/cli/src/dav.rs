@@ -3,7 +3,10 @@
 
 use crate::{CliError, Console, output};
 use clap::{Args, Subcommand};
-use hermod_engine::{AccountId, Config, Connector, DavAccountConfig, Engine, secrets};
+use hermod_engine::{
+    AccountId, Config, Connector, DavAccountConfig, DavAccountSummary, DavCollection, Engine,
+    secrets,
+};
 use std::io::Write;
 
 #[derive(Debug, Subcommand)]
@@ -19,6 +22,27 @@ pub enum DavCommand {
         #[arg(long)]
         account: Option<String>,
     },
+    /// List every address book and calendar the servers listed, synced or not, with its URL
+    Collections {
+        /// Only this DAV account
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// Sync an address book or calendar again (from scratch)
+    Enable(CollectionArgs),
+    /// Stop syncing an address book or calendar and delete what Hermod keeps of it; refused
+    /// while changes to it have not reached the server
+    Disable(CollectionArgs),
+}
+
+/// Which address book or calendar.
+#[derive(Debug, Args)]
+pub struct CollectionArgs {
+    /// Its URL as `dav collections` lists it, or its name
+    collection: String,
+    /// The DAV account (needed if there are several)
+    #[arg(long)]
+    account: Option<String>,
 }
 
 /// The arguments of `dav add`.
@@ -93,6 +117,92 @@ pub(crate) async fn run<C: Connector>(
             let accounts = dav_accounts(config, account)?;
             sync(engine, &accounts, out).await
         }
+        DavCommand::Collections { account } => {
+            let accounts = dav_accounts(config, account)?;
+            let summaries = engine.dav_accounts().await?;
+            let shown: Vec<DavAccountSummary> = summaries
+                .into_iter()
+                .filter(|summary| accounts.iter().any(|id| id.as_str() == summary.id))
+                .collect();
+            output::dav_collections(out, &shown)
+        }
+        DavCommand::Enable(target) => switch(engine, config, target, true, out).await,
+        DavCommand::Disable(target) => switch(engine, config, target, false, out).await,
+    }
+}
+
+/// `dav enable` and `dav disable`.
+async fn switch<C: Connector>(
+    engine: &Engine<C>,
+    config: &Config,
+    target: CollectionArgs,
+    on: bool,
+    out: &mut dyn Write,
+) -> Result<(), CliError> {
+    let (account, collection) = find_collection(engine, config, target).await?;
+    engine
+        .set_collection_sync(&account, collection.kind, &collection.href, on)
+        .await?;
+    if on {
+        // Synced now rather than in the background, which ends with the command.
+        engine.sync_dav(&account).await?;
+        writeln!(out, "Syncing {} again.", output::one_line(&collection.name))?;
+    } else {
+        writeln!(
+            out,
+            "{} is no longer synced; its local copy is deleted.",
+            output::one_line(&collection.name)
+        )?;
+    }
+    engine.shutdown().await;
+    Ok(())
+}
+
+/// The account and the collection `target` names: by URL, else by name (unique).
+async fn find_collection<C: Connector>(
+    engine: &Engine<C>,
+    config: &Config,
+    target: CollectionArgs,
+) -> Result<(AccountId, DavCollection), CliError> {
+    let accounts = dav_accounts(config, target.account.clone())?;
+    if accounts.len() > 1 {
+        return Err(CliError::Usage(
+            "several DAV accounts: choose one with --account".to_owned(),
+        ));
+    }
+    let account = accounts
+        .into_iter()
+        .next()
+        .ok_or_else(|| CliError::Usage("no DAV account".to_owned()))?;
+    let collections = engine
+        .dav_accounts()
+        .await?
+        .into_iter()
+        .find(|summary| summary.id == account.as_str())
+        .map_or_else(Vec::new, |summary| summary.collections);
+    let wanted = target.collection.trim();
+    let by_url: Vec<&DavCollection> = collections
+        .iter()
+        .filter(|collection| collection.href == wanted)
+        .collect();
+    let found = if by_url.is_empty() {
+        collections
+            .iter()
+            .filter(|collection| collection.name.eq_ignore_ascii_case(wanted))
+            .collect()
+    } else {
+        by_url
+    };
+    match found.as_slice() {
+        [one] => Ok((account, (*one).clone())),
+        [] => Err(CliError::Usage(format!(
+            "{account} has no address book or calendar {wanted}; see `dav collections` \
+             (run `dav sync` first to list them)"
+        ))),
+        _ => Err(CliError::Usage(format!(
+            "several address books or calendars are called {wanted}; give its URL from \
+             `dav collections`"
+        ))),
     }
 }
 

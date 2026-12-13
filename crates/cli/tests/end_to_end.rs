@@ -406,6 +406,80 @@ async fn a_dav_account_syncs_and_its_contacts_are_searched_and_suggested() {
     );
 }
 
+/// What `contacts search kirsten` prints.
+async fn coach(setup: &Setup) -> String {
+    setup
+        .run(&["contacts", "search", "kirsten"])
+        .await
+        .expect("search")
+}
+
+#[tokio::test]
+async fn an_address_book_is_switched_off_and_on_by_name_or_url() {
+    use_mock_keyring();
+    let setup = Setup::new();
+    let dav = FakeDavServer::start("ada", "secret").await;
+    let club = dav.add_address_book("club", "Rowing club");
+    dav.put(
+        &club,
+        "coach.vcf",
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:coach\r\nFN:Kirsten Holm\r\n\
+         EMAIL:coach@club.example.invalid\r\nEND:VCARD\r\n",
+    );
+    let url = dav.url();
+    setup
+        .run(&["dav", "add", "cloud", "--url", &url, "--username", "ada"])
+        .await
+        .expect("dav add");
+    setup.run(&["dav", "sync"]).await.expect("sync");
+    let listed = setup
+        .run(&["dav", "collections"])
+        .await
+        .expect("collections");
+    assert!(
+        listed.contains(&format!("[x] address book\tRowing club\t{club}")),
+        "{listed}"
+    );
+    assert!(listed.contains("[x] calendar\tPersonal\t"), "{listed}");
+    assert!(coach(&setup).await.contains("coach@club.example.invalid"));
+
+    let off = setup
+        .run(&["dav", "disable", "rowing club"])
+        .await
+        .expect("disable");
+    assert!(off.contains("Rowing club is no longer synced"), "{off}");
+    assert_eq!(coach(&setup).await.trim(), "");
+    let listed = setup
+        .run(&["dav", "collections"])
+        .await
+        .expect("collections");
+    assert!(
+        listed.contains(&format!(
+            "[ ] address book\tRowing club (not synced)\t{club}"
+        )),
+        "{listed}"
+    );
+    let config = std::fs::read_to_string(setup.directory.path().join("accounts.toml")).unwrap();
+    assert!(
+        config.contains(&format!("unsynced_address_books = [\"{club}\"]")),
+        "{config}"
+    );
+
+    let on = setup
+        .run(&["dav", "enable", &club, "--account", "cloud"])
+        .await
+        .expect("enable");
+    assert!(on.contains("Syncing Rowing club again."), "{on}");
+    assert!(coach(&setup).await.contains("coach@club.example.invalid"));
+
+    let unknown = setup
+        .run(&["dav", "disable", "nowhere"])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(unknown.contains("dav collections"), "{unknown}");
+}
+
 #[tokio::test]
 async fn dav_commands_name_unknown_accounts() {
     let setup = Setup::new();
