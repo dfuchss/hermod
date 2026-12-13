@@ -318,6 +318,11 @@ mod tests {
         let saved = setup.saved();
         assert_eq!(saved.appearance.mail_layout, MailLayout::Stacked);
         assert_eq!(saved.appearance.stacked_list_height, Some(280));
+        // The General settings, saved from an older copy, leave the layout alone.
+        set_general_settings(&setup.engine, general).await.unwrap();
+        let read = general_settings(&setup.engine).await.unwrap();
+        assert_eq!(read.mail_layout, MailLayout::Stacked);
+        assert_eq!(read.stacked_list_height, Some(280));
         set_mail_layout(&setup.engine, MailLayout::Columns, None)
             .await
             .unwrap();
@@ -332,8 +337,6 @@ mod tests {
             mark_read_seconds: 3,
             density: Density::Compact,
             calendar_view: CalendarView::Month,
-            mail_layout: MailLayout::Stacked,
-            stacked_list_height: Some(300),
             signature_position: SignaturePosition::AboveQuote,
             html_by_default: true,
             reminders: false,

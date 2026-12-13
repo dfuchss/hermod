@@ -170,7 +170,9 @@ impl<C: Connector> Engine<C> {
     }
 
     /// Changes the General settings and saves them; the undo window applies to changes made
-    /// from now on.
+    /// from now on. The mail layout and the list height are left alone: only
+    /// [`Self::set_mail_layout`] writes them, so an older copy of the settings never puts back
+    /// an older height.
     pub async fn set_general_settings(&self, general: GeneralSettings) -> Result<(), Error> {
         let show = general.html_by_default.then_some(true);
         self.store
@@ -186,8 +188,6 @@ impl<C: Connector> Engine<C> {
             preferences.reading.mark_read_seconds = general.mark_read_seconds;
             preferences.appearance.density = general.density;
             preferences.appearance.calendar_view = general.calendar_view;
-            preferences.appearance.mail_layout = general.mail_layout;
-            preferences.appearance.stacked_list_height = general.stacked_list_height;
             preferences.appearance.intro_done = general.intro == IntroState::Done;
             preferences.compose.signature_position = general.signature_position;
             preferences.discovery.provider_database = general.provider_database;

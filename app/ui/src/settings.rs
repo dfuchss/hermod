@@ -228,16 +228,22 @@ struct MailLayoutSave {
 }
 
 /// One save at a time: a save asked for while one is on its way waits, and only the latest
-/// of those is sent, so the file never ends with an older value.
+/// of those is sent, so the file never ends with an older value. A failed save puts back what
+/// the file holds, so the screen never shows a layout that is not saved (and the same choice
+/// is tried again when made again).
 #[derive(Default)]
 struct LayoutSaves {
     busy: bool,
     pending: Option<MailLayoutSave>,
+    /// What the file holds, as far as known: the last save that went through, or the values
+    /// read before the first one.
+    saved: Option<MailLayoutSave>,
 }
 
 impl LayoutSaves {
-    /// Takes `wanted` in; true if it is to be sent now.
-    fn ask(&mut self, wanted: MailLayoutSave) -> bool {
+    /// Takes `wanted` in (`before`: the values shown until now); true if it is to be sent now.
+    fn ask(&mut self, wanted: MailLayoutSave, before: MailLayoutSave) -> bool {
+        self.saved.get_or_insert(before);
         if self.busy {
             self.pending = Some(wanted);
             false
@@ -247,11 +253,33 @@ impl LayoutSaves {
         }
     }
 
-    /// A save finished: the one to send next, if any.
-    fn done(&mut self) -> Option<MailLayoutSave> {
+    /// The save of `sent` finished (`ok`: it went through): the one to send next, and the
+    /// values to show again if it failed and nothing newer follows.
+    fn done(
+        &mut self,
+        sent: MailLayoutSave,
+        ok: bool,
+    ) -> (Option<MailLayoutSave>, Option<MailLayoutSave>) {
+        if ok {
+            self.saved = Some(sent);
+        }
         let next = self.pending.take();
         self.busy = next.is_some();
-        next
+        let restore = if ok || next.is_some() {
+            None
+        } else {
+            self.saved
+        };
+        (next, restore)
+    }
+}
+
+impl MailLayoutSave {
+    fn of(general: &GeneralSettings) -> Self {
+        Self {
+            layout: general.mail_layout,
+            list_height: general.stacked_list_height,
+        }
     }
 }
 
@@ -266,18 +294,26 @@ pub(crate) fn save_layout(ui: Ui, settings: Settings, change: impl FnOnce(&mut G
         return;
     }
     settings.general.set(general);
-    let wanted = MailLayoutSave {
-        layout: general.mail_layout,
-        list_height: general.stacked_list_height,
-    };
-    if !LAYOUT_SAVES.with(|saves| saves.borrow_mut().ask(wanted)) {
+    let wanted = MailLayoutSave::of(&general);
+    let first =
+        LAYOUT_SAVES.with(|saves| saves.borrow_mut().ask(wanted, MailLayoutSave::of(&before)));
+    if !first {
         return;
     }
     leptos::task::spawn_local(async move {
         let mut next = Some(wanted);
         while let Some(save) = next {
-            ui.report(call::<()>("set_mail_layout", save).await);
-            next = LAYOUT_SAVES.with(|saves| saves.borrow_mut().done());
+            let ok = ui
+                .report(call::<()>("set_mail_layout", save).await)
+                .is_some();
+            let (following, restore) = LAYOUT_SAVES.with(|saves| saves.borrow_mut().done(save, ok));
+            if let Some(restore) = restore {
+                settings.general.update(|general| {
+                    general.mail_layout = restore.layout;
+                    general.stacked_list_height = restore.list_height;
+                });
+            }
+            next = following;
         }
     });
 }
@@ -1292,14 +1328,32 @@ mod tests {
             list_height: Some(height),
         };
         let mut saves = LayoutSaves::default();
-        assert!(saves.ask(save(300)));
-        assert!(!saves.ask(save(310)));
-        assert!(!saves.ask(save(320)));
-        assert_eq!(saves.done(), Some(save(320)));
-        assert!(!saves.ask(save(330)), "still busy with 320");
-        assert_eq!(saves.done(), Some(save(330)));
-        assert_eq!(saves.done(), None);
-        assert!(saves.ask(save(340)), "idle again");
+        assert!(saves.ask(save(300), save(200)));
+        assert!(!saves.ask(save(310), save(300)));
+        assert!(!saves.ask(save(320), save(310)));
+        assert_eq!(saves.done(save(300), true), (Some(save(320)), None));
+        assert!(!saves.ask(save(330), save(320)), "still busy with 320");
+        assert_eq!(saves.done(save(320), true), (Some(save(330)), None));
+        assert_eq!(saves.done(save(330), true), (None, None));
+        assert!(saves.ask(save(340), save(330)), "idle again");
+    }
+
+    #[test]
+    fn a_failed_layout_save_shows_what_the_file_holds_again() {
+        let save = |height| MailLayoutSave {
+            layout: MailLayout::Stacked,
+            list_height: Some(height),
+        };
+        let mut saves = LayoutSaves::default();
+        assert!(saves.ask(save(300), save(200)));
+        assert_eq!(saves.done(save(300), false), (None, Some(save(200))));
+        // A newer choice waiting is sent rather than the old one put back.
+        assert!(saves.ask(save(300), save(200)));
+        assert!(!saves.ask(save(310), save(300)));
+        assert_eq!(saves.done(save(300), false), (Some(save(310)), None));
+        assert_eq!(saves.done(save(310), true), (None, None));
+        assert!(saves.ask(save(320), save(310)));
+        assert_eq!(saves.done(save(320), false), (None, Some(save(310))));
     }
 
     #[test]
