@@ -2,7 +2,7 @@
 
 The main window has three parts: accounts and folders on the left, the message list above and the reader below it (**List above message**, like Thunderbird's classic view), each message on one line with sender, subject and date. Settings → General → Mail layout can put the list beside the reader instead (**Columns**, two lines per message). Drag the bar between list and reader to change the list's height, or focus it and use the arrow keys; a double click gives back the default height. Hermod remembers the layout and the height. Calendar, Contacts and Settings open in the same window; every message you write gets a [compose window](#writing-mail) of its own.
 
-The sidebar footer shows whether your accounts are up to date, with **Sync now** next to it. Below are the switches between **Mail** (`⌘1`), **Calendar** (`⌘2`) and **Contacts** (`⌘3`), shown once a [DAV account](Contacts-and-Calendar.md) has synced calendars or address books, then **Help** (`?` icon) and **Settings** (gear). Only one of mail, calendar, contacts and settings is shown at a time: choosing a folder, Calendar or Contacts, by click or by key, closes the settings, whose changes are already saved.
+The sidebar footer shows whether your accounts are up to date, with **Sync now** next to it. Below are the switches between **Mail** (`⌘1`), **Calendar** (`⌘2`, shown once a [DAV account](Contacts-and-Calendar.md) has synced calendars) and **Contacts** (`⌘3`, shown once a DAV account has synced address books or the [Local address book](Contacts-and-Calendar.md#the-local-address-book) has a contact; `⌘3` always opens it), then **Help** (`?` icon) and **Settings** (gear). Only one of mail, calendar, contacts and settings is shown at a time: choosing a folder, Calendar or Contacts, by click or by key, closes the settings, whose changes are already saved.
 
 ## First start and help
 
@@ -47,7 +47,7 @@ Each account in the sidebar shows its connection state. When a server is unreach
 - **Links** open in your browser after a dialog showing the full address, with a warning when the link text names a different host. `mailto:` links open a compose window.
 - **Attachments** can be saved (one or all). Documents, pictures, audio, video, calendars and contacts can also be opened with the system's app; anything else (programs, scripts, archives, web pages, attached messages) is only saved, after a warning. Opened and saved files are marked as downloaded (macOS quarantine, the Windows zone identifier), so the system's protections apply; legacy Office files (`.doc`, `.xls`, `.ppt`, `.rtf`) are opened only where that mark exists.
 - The chips below the sender show [signatures, encryption and the domain check](Encryption.md).
-- *Add sender to contacts* next to the sender opens a new contact card.
+- **Addresses** (the sender, To and Cc) open a menu: *Add to contacts…* (a new card with the name and the address, in the default address book or Local), *Edit contact* for an address that belongs to a contact, *New message to…* and *Copy address*. See [Contacts and calendar](Contacts-and-Calendar.md#contacts).
 
 ### Large mail
 

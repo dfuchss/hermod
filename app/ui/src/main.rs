@@ -9,6 +9,7 @@
 mod account_dialog;
 mod account_edit;
 mod actions;
+mod address_menu;
 mod agenda;
 mod api;
 mod authentication;

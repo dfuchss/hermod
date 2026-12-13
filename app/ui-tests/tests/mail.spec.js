@@ -33,8 +33,10 @@ test('read a message: reader, attachments, HTML, add to contacts', async ({ app 
   await as.getByRole('button', { name: 'Text' }).click();
   await expect(frame).toHaveCount(0);
 
-  // Add the sender to the contacts: the contacts view opens a new card with the address.
-  await message.getByRole('button', { name: 'Add sender to contacts' }).click();
+  // Add the sender to the contacts from its menu: the contacts view opens a new card with the
+  // address (more in address-menu.spec.js).
+  await message.getByRole('button', { name: /Tidewater Bikes/ }).click();
+  await page.getByRole('menu').getByRole('menuitem', { name: 'Add to contacts…' }).click();
   const contacts = page.getByRole('region', { name: 'Contacts' });
   await expect(contacts.getByRole('heading', { name: 'New contact' })).toBeVisible();
   await expect(contacts.getByRole('textbox', { name: 'Email' })).toHaveValue('dispatch@tidewater-bikes.example');

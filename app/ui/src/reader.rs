@@ -3,6 +3,7 @@
 //! (written in Hermod) shows formatted the same way, its source a click away.
 
 use crate::actions::{BulkSummary, MessageActions, OpenMessage};
+use crate::address_menu::AddressMenu;
 use crate::api;
 use crate::authentication::DomainStatus;
 use crate::format;
@@ -187,8 +188,15 @@ fn Message(message: DisplayMessage) -> impl IntoView {
         message.sanitized_html.unwrap_or_default(),
         message.remote_images,
     );
-    let add_sender =
-        view! { <crate::contacts::AddSenderButton name=sender.clone() address=address.clone() /> };
+    // The sender's menu (add to contacts, write, copy) goes to the address shown, or to the
+    // only address the sender has.
+    let menu_address = address.clone().or_else(|| {
+        crate::recipients::header_entries(&sender)
+            .into_iter()
+            .find_map(|entry| entry.mailbox)
+            .map(|(_, address)| address)
+    });
+    let sender_name = Some(sender.clone()).filter(|name| Some(name) != menu_address.as_ref());
     let avatar_class = format!("avatar tone-{}", format::avatar_tone(&sender));
     let initials = format::initials(&sender);
     // The user's own Markdown shows formatted at once; HTML mail only as the user chose.
@@ -219,9 +227,17 @@ fn Message(message: DisplayMessage) -> impl IntoView {
                     <div class=avatar_class aria-hidden="true">{initials}</div>
                     <div class="sender-block">
                         <div class="sender-line">
-                            <span class="sender-name ellipsis" title=from.clone()>{sender}</span>
-                            {address.map(|address| view! { <span class="sender-address ellipsis">{address}</span> })}
-                            {add_sender}
+                            {match menu_address {
+                                Some(menu_address) => view! {
+                                    <AddressMenu name=sender_name address=menu_address class="sender-button">
+                                        <span class="sender-name ellipsis" title=from.clone()>{sender}</span>
+                                        {address.map(|address| view! { <span class="sender-address ellipsis">{address}</span> })}
+                                    </AddressMenu>
+                                }.into_any(),
+                                None => view! {
+                                    <span class="sender-name ellipsis" title=from.clone()>{sender}</span>
+                                }.into_any(),
+                            }}
                             <span class="message-date">{date}</span>
                         </div>
                         {idn_sender.map(|ascii| view! { <LookAlikeDomain ascii /> })}
@@ -282,12 +298,30 @@ fn print_action(
     })
 }
 
+/// The To or Cc line: each address opens its menu; what is no address shows as it is.
 fn recipients(label: &'static str, value: Option<String>) -> impl IntoView {
     value.filter(|value| !value.trim().is_empty()).map(|value| {
+        let entries = crate::recipients::header_entries(&value);
+        let count = entries.len();
+        let entries = entries
+            .into_iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let separator = (index + 1 < count).then_some(", ");
+                let shown = match entry.mailbox {
+                    Some((name, address)) => view! {
+                        <AddressMenu name address>{entry.text}</AddressMenu>
+                    }
+                    .into_any(),
+                    None => entry.text.into_any(),
+                };
+                view! { {shown}{separator} }
+            })
+            .collect_view();
         view! {
             <div class="recipients">
                 <span class="recipient-label">{label}":"</span>
-                {value}
+                {entries}
             </div>
         }
     })
@@ -457,7 +491,7 @@ fn TextLink(url: String, mail: bool) -> impl IntoView {
     }
 }
 
-fn compose_to(ui: Ui, address: &str) {
+pub(crate) fn compose_to(ui: Ui, address: &str) {
     ui.compose_new();
     ui.compose.update(|draft| {
         if let Some(draft) = draft {
