@@ -577,6 +577,8 @@ select:disabled { opacity: .55; cursor: default; }
 .message-row.unread .row .sender { font-weight: var(--weight-bold); }
 .message-row.unread .row .subject { color: var(--text); font-weight: var(--weight-medium); }
 .message-row.unread .row .date { color: var(--accent-text); font-weight: var(--weight-medium); }
+/* On the selection's stronger background the tertiary grey of the date is too faint. */
+.message-row.selected .row .date { color: var(--text-secondary); }
 
 /* Quick actions over the date while the pointer is on a row. */
 .row-actions {

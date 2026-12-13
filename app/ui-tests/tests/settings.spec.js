@@ -23,7 +23,7 @@ test('settings: every section, density at once, remote-images list', async ({ ap
   // Density applies at once: the list rows get shorter.
   await nav.getByRole('button', { name: 'General' }).click();
   await settings.getByRole('button', { name: 'Close settings' }).click();
-  const firstRow = messageList(page).getByRole('row').first();
+  const firstRow = row(page, /revised floor plan/);
   const comfortable = (await firstRow.boundingBox()).height;
   await page.keyboard.press('Meta+,');
   await settings.getByRole('button', { name: 'Compact' }).click();
