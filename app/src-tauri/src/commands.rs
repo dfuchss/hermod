@@ -103,21 +103,17 @@ pub(crate) async fn update_dav_account(
     crate::dav::update_dav_account(&state.engine, &state.passwords, account).await
 }
 
-/// Uses the address a DAV account's discovery was redirected to (confirmed by the user) as
-/// its URL, and syncs the account again.
+/// Uses the address a DAV account's discovery was last redirected to (shown to the user, who
+/// confirmed it) as its URL, and syncs the account again. A new host needs the password typed
+/// again: the stored one goes there only with the user's say-so.
 #[tauri::command]
 pub(crate) async fn confirm_dav_redirect(
     app: AppHandle,
     state: State<'_, AppState>,
     account: String,
-    target: String,
+    password: String,
 ) -> CommandResult<()> {
-    let id = account_id(&account)?;
-    state
-        .engine
-        .confirm_dav_redirect(&id, &target)
-        .await
-        .map_err(|error| error.to_string())?;
+    crate::dav::confirm_dav_redirect(&state.engine, &state.passwords, &account, password).await?;
     watch_later(app, account);
     Ok(())
 }

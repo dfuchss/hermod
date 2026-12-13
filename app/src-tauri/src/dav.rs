@@ -73,6 +73,39 @@ pub(crate) async fn update_dav_account<C: Connector>(
     dav_account_added(engine, &account, keyring_error).await
 }
 
+/// What `confirm_dav_redirect` does: the address the account's discovery was redirected to
+/// becomes its URL. Under the same lock as an account edit, with the same rule: a password
+/// goes to another host only if the user typed it again.
+pub(crate) async fn confirm_dav_redirect<C: Connector>(
+    engine: &Engine<C>,
+    passwords: &SessionPasswords,
+    account: &str,
+    password: String,
+) -> CommandResult<()> {
+    let _editing = ACCOUNT_EDIT.lock().await;
+    let id = account_id(account.trim())?;
+    let current = engine
+        .config()
+        .dav
+        .into_iter()
+        .find(|known| known.id == id)
+        .ok_or_else(|| format!("no DAV account {id}"))?;
+    let target = engine
+        .pending_dav_redirect(&id)
+        .ok_or_else(|| "no redirect waits for your confirmation".to_owned())?;
+    if password.is_empty() && url_host(&target) != url_host(&current.url) {
+        return Err(crate::mail::PASSWORD_AGAIN.to_owned());
+    }
+    let (_keyring_error, backup) = keep_new_password(passwords, &id, password);
+    if let Err(error) = engine.confirm_dav_redirect(&id).await {
+        if engine.config().dav_account(&id) == Some(&current) {
+            return Err(restore_password(passwords, &id, backup, error.to_string()));
+        }
+        return Err(error.to_string());
+    }
+    Ok(())
+}
+
 /// The host a URL names, in lower case; None if it names none.
 fn url_host(url: &str) -> Option<String> {
     let parsed = tauri::Url::parse(&hermod_engine::normalized_url(url)).ok()?;
@@ -102,7 +135,7 @@ fn dav_config(new: &NewDavAccount) -> CommandResult<DavAccountConfig> {
         return Err("server address and user name are required".to_owned());
     }
     let url = hermod_engine::normalized_url(&new.url);
-    if !url.starts_with("https://") {
+    if !hermod_engine::is_https(&url) {
         return Err("Hermod syncs contacts and calendars over https:// only".to_owned());
     }
     dav_config_with(new, url, false)
@@ -171,6 +204,29 @@ mod tests {
             EngineSettings::default(),
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_address_nobody_reported_is_not_confirmed_whatever_password_comes_with_it() {
+        crate::passwords::use_mock_keyring();
+        let directory = TempDir::new().unwrap();
+        let engine = engine(&directory);
+        let passwords = SessionPasswords::new(|_| {});
+        add_dav_account(&engine, &passwords, new_account("cloud.example.invalid"))
+            .await
+            .unwrap();
+        for password in ["", "another-password"] {
+            let error = confirm_dav_redirect(&engine, &passwords, "cloud", password.to_owned())
+                .await
+                .unwrap_err();
+            assert_eq!(error, "no redirect waits for your confirmation");
+        }
+        let id = AccountId::new("cloud").unwrap();
+        assert_eq!(
+            secrets::load_password(&id).unwrap().as_deref(),
+            Some("app-password")
+        );
+        assert_eq!(engine.config().dav[0].url, "https://cloud.example.invalid");
     }
 
     #[tokio::test]

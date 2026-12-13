@@ -148,13 +148,30 @@ impl<C: Connector> Engine<C> {
 
     /// Changes the settings of DAV account `account.id` (ids never change), like
     /// [`Self::update_account`]; collections switched off are removed from the store.
-    pub async fn update_dav_account(&self, mut account: DavAccountConfig) -> Result<(), Error> {
+    pub async fn update_dav_account(&self, account: DavAccountConfig) -> Result<(), Error> {
         let _lifecycle = self.lifecycle.lock().await;
+        self.update_dav_account_locked(account, false).await
+    }
+
+    /// [`Self::update_dav_account`] with the lifecycle lock held by the caller. Another server
+    /// or user name drops what is stored for the account, unless `keep_data` (a confirmed
+    /// redirect of discovery: the same account at another address).
+    pub(crate) async fn update_dav_account_locked(
+        &self,
+        mut account: DavAccountConfig,
+        keep_data: bool,
+    ) -> Result<(), Error> {
         account.url = crate::normalized_url(&account.url);
         let id = account.id.clone();
+        // An edit settles whatever redirect waited for the user's confirmation.
+        self.dav_redirects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
         let old = self.dav_account(&id)?;
-        let other_server = (crate::normalized_url(&old.url), &old.username)
-            != (account.url.clone(), &account.username);
+        let other_server = !keep_data
+            && (crate::normalized_url(&old.url), &old.username)
+                != (account.url.clone(), &account.username);
         let watched = self.pause_actor(&id).await;
         let result = self.apply_dav_update(account, old, other_server).await;
         self.resume_actor(&id);

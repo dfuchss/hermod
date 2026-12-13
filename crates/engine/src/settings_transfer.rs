@@ -186,7 +186,7 @@ impl<C: Connector> Engine<C> {
         };
         let refusal = id_problem(&account.id)
             .or_else(|| {
-                (account.insecure_plain_loopback || !account.url.starts_with("https://"))
+                (account.insecure_plain_loopback || !crate::is_https(&account.url))
                     .then(|| INSECURE.to_owned())
             })
             .or_else(|| self.account(&account.id).ok().map(|_| TAKEN.to_owned()));

@@ -61,21 +61,48 @@ impl<C: Connector> Engine<C> {
         Ok(())
     }
 
-    /// Makes `target` the URL of DAV account `id`: the address its discovery was redirected to
-    /// ([`hermod_core::collections::BackendError::Redirected`]), which the user confirmed.
-    /// Only `https://` addresses are taken.
-    pub async fn confirm_dav_redirect(&self, id: &AccountId, target: &str) -> Result<(), Error> {
-        let target = crate::normalized_url(target);
-        if !target.starts_with("https://") {
-            return Err(Error::Backend(
-                hermod_core::collections::BackendError::Configuration(format!(
-                    "{target} is not an https:// address"
-                )),
-            ));
-        }
+    /// The address the discovery of DAV account `id` was redirected to, which the user has not
+    /// decided about yet.
+    pub fn pending_dav_redirect(&self, id: &AccountId) -> Option<String> {
+        self.dav_redirects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
+    }
+
+    /// Makes the address DAV account `id`'s discovery was last redirected to
+    /// ([`hermod_core::collections::BackendError::Redirected`], shown to the user, who
+    /// confirmed it) the account's URL. Only that address is taken, never one the caller
+    /// names, and only over `https://`; refused if none waits. What is stored for the account
+    /// (contacts, events, waiting changes) is kept: the sync discovers the collections again.
+    pub async fn confirm_dav_redirect(&self, id: &AccountId) -> Result<(), Error> {
+        let _lifecycle = self.lifecycle.lock().await;
+        let refused = |reason: String| {
+            Error::Backend(hermod_core::collections::BackendError::Configuration(
+                reason,
+            ))
+        };
+        let target = self
+            .dav_redirects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id)
+            .ok_or_else(|| refused("no redirect waits for your confirmation".to_owned()))?;
         let mut account = self.dav_account(id)?;
-        account.url = target;
-        self.update_dav_account(account).await
+        if !crate::is_https(&target) {
+            return Err(refused(format!("{target} is not an https:// address")));
+        }
+        account.url = crate::normalized_url(&target);
+        let result = self.update_dav_account_locked(account, true).await;
+        if result.is_err() {
+            // Still waiting for the user to try again.
+            self.dav_redirects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id.clone(), target);
+        }
+        result
     }
 
     /// Drops the DAV account from the running list (not from the store or the file).
@@ -264,6 +291,7 @@ impl<C: Connector> Engine<C> {
                 store: self.store.clone(),
                 events: self.events.clone(),
                 settings: self.settings,
+                redirects: Arc::clone(&self.dav_redirects),
             })
         });
         Ok(actor.commands.clone())

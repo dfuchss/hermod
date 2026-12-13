@@ -1009,24 +1009,55 @@ async fn a_redirect_to_another_host_is_reported_for_the_user_to_confirm() {
     assert!(!failed, "a redirect to confirm is no plain failure");
 }
 
+/// Syncs until the discovery is redirected to `https://dav.other.example/remote.php/dav/`.
+async fn redirected(setup: &Setup) {
+    setup.dav.set_dav_tree(false);
+    setup
+        .dav
+        .set_well_known_redirect("https://dav.other.example/remote.php/dav/");
+    setup.engine.sync_dav(&cloud()).await.expect_err("fails");
+    assert_eq!(
+        setup.engine.pending_dav_redirect(&cloud()).as_deref(),
+        Some("https://dav.other.example/remote.php/dav/")
+    );
+}
+
 #[tokio::test]
-async fn a_confirmed_redirect_is_stored_normalised_and_only_over_https() {
+async fn an_address_that_was_never_reported_cannot_be_confirmed() {
     let setup = Setup::new().await;
     let before = setup.engine.config().dav_account(&cloud()).cloned();
-    let plain = setup
+    let error = setup
         .engine
-        .confirm_dav_redirect(&cloud(), "http://dav.other.example/")
+        .confirm_dav_redirect(&cloud())
         .await
         .unwrap_err();
     assert!(
-        matches!(plain, Error::Backend(BackendError::Configuration(_))),
-        "{plain}"
+        matches!(error, Error::Backend(BackendError::Configuration(_))),
+        "{error}"
     );
     assert_eq!(setup.engine.config().dav_account(&cloud()).cloned(), before);
-
+    // A sync that fails for another reason reports no address either.
+    setup.dav.set_unavailable(true);
+    setup.engine.sync_dav(&cloud()).await.expect_err("fails");
+    assert_eq!(setup.engine.pending_dav_redirect(&cloud()), None);
     setup
         .engine
-        .confirm_dav_redirect(&cloud(), " dav.other.example/remote.php/dav ")
+        .confirm_dav_redirect(&cloud())
+        .await
+        .unwrap_err();
+}
+
+#[tokio::test]
+async fn a_confirmed_redirect_becomes_the_url_and_keeps_what_is_stored() {
+    let setup = Setup::new().await;
+    setup.put("ann.vcf", &vcard("ann", "Ann", "ann@example.invalid"));
+    setup.sync().await;
+    assert_eq!(setup.emails("ann").await, vec!["ann@example.invalid"]);
+
+    redirected(&setup).await;
+    setup
+        .engine
+        .confirm_dav_redirect(&cloud())
         .await
         .expect("confirmed");
     let stored = setup
@@ -1035,6 +1066,39 @@ async fn a_confirmed_redirect_is_stored_normalised_and_only_over_https() {
         .dav_account(&cloud())
         .cloned()
         .expect("account");
-    assert_eq!(stored.url, "https://dav.other.example/remote.php/dav");
+    assert_eq!(stored.url, "https://dav.other.example/remote.php/dav/");
     assert_eq!(stored.username, "ada");
+    // The contacts stay (another server would have dropped them), and the address is used
+    // up: it cannot be confirmed a second time.
+    assert_eq!(setup.emails("ann").await, vec!["ann@example.invalid"]);
+    assert_eq!(setup.engine.pending_dav_redirect(&cloud()), None);
+    setup
+        .engine
+        .confirm_dav_redirect(&cloud())
+        .await
+        .unwrap_err();
+}
+
+#[tokio::test]
+async fn an_edit_or_a_good_sync_settles_a_waiting_redirect() {
+    let setup = Setup::new().await;
+    redirected(&setup).await;
+    let account = setup
+        .engine
+        .config()
+        .dav_account(&cloud())
+        .cloned()
+        .expect("account");
+    setup
+        .engine
+        .update_dav_account(account)
+        .await
+        .expect("edit");
+    assert_eq!(setup.engine.pending_dav_redirect(&cloud()), None);
+
+    redirected(&setup).await;
+    setup.dav.set_dav_tree(true);
+    setup.dav.set_well_known_redirect(&setup.dav.dav_url());
+    setup.engine.sync_dav(&cloud()).await.expect("sync");
+    assert_eq!(setup.engine.pending_dav_redirect(&cloud()), None);
 }

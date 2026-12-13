@@ -11,6 +11,7 @@ use crate::dav_replay::{self, Backends};
 use crate::engine::EngineSettings;
 use crate::error::Error;
 use crate::store_handle::StoreHandle;
+use hermod_core::AccountId;
 use hermod_core::collections::BackendError;
 use hermod_protocol::EngineEvent;
 use std::sync::Arc;
@@ -51,12 +52,27 @@ pub(crate) struct DavContext<C: Connector> {
     pub(crate) store: StoreHandle,
     pub(crate) events: broadcast::Sender<EngineEvent>,
     pub(crate) settings: EngineSettings,
+    /// See [`crate::engine::Engine`]'s `dav_redirects`.
+    pub(crate) redirects: Arc<std::sync::Mutex<std::collections::HashMap<AccountId, String>>>,
 }
 
 impl<C: Connector> DavContext<C> {
     pub(crate) fn emit(&self, event: EngineEvent) {
         // No subscriber is fine: nobody is listening.
         let _ = self.events.send(event);
+    }
+
+    /// Remembers (or, with None, forgets) the address the account's discovery was redirected
+    /// to.
+    fn set_redirect(&self, to: Option<&str>) {
+        let mut redirects = self
+            .redirects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match to {
+            Some(to) => redirects.insert(self.account.id.clone(), to.to_owned()),
+            None => redirects.remove(&self.account.id),
+        };
     }
 
     pub(crate) fn account_name(&self) -> String {
@@ -161,6 +177,13 @@ impl<C: Connector> DavActor<C> {
         let mut result = self.replay().await.map(drop);
         if result.is_ok() {
             result = self.sync_collections().await;
+        }
+        match &result {
+            Ok(()) => self.context.set_redirect(None),
+            Err(Error::Backend(BackendError::Redirected { to, .. })) => {
+                self.context.set_redirect(Some(to));
+            }
+            Err(_) => {}
         }
         self.context.emit(match &result {
             Ok(()) => EngineEvent::DavSyncFinished { account },
