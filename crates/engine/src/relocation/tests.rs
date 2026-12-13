@@ -1008,8 +1008,12 @@ fn stale_settings_copies_in_an_old_copy_elsewhere_go_with_it() {
         )
         .unwrap();
         write_settings(&setup.data(), "stale");
-        fs::write(setup.data().join(LOCATION_FILE), "# stale").unwrap();
+        // The accounts file in use is unchanged since that move; the location file copied
+        // then named another folder.
+        fs::write(setup.config(), "# stale").unwrap();
+        stale_location(&setup.data(), &setup.path("elsewhere"));
         fs::write(setup.data().join(".updater.json.tmp"), "{").unwrap();
+        fs::write(setup.data().join(".tmpQ7x9Zk"), "half").unwrap();
         if !with_own_file {
             fs::remove_file(setup.data().join("notes.txt")).unwrap();
         }
@@ -1024,6 +1028,106 @@ fn stale_settings_copies_in_an_old_copy_elsewhere_go_with_it() {
             assert!(!setup.data().exists());
         }
     }
+}
+
+/// Writes a location file into `folder` that names `data_dir`.
+fn stale_location(folder: &Path, data_dir: &Path) {
+    let text = toml::to_string(&StorageLocation {
+        data_dir: Some(data_dir.to_owned()),
+        previous: None,
+    })
+    .unwrap();
+    fs::write(folder.join(LOCATION_FILE), text).unwrap();
+}
+
+/// The old copy's folder also holds the settings of another setup (a portable one started
+/// with `HERMOD_CONFIG` there, whose data is that folder too): an accounts file unlike the
+/// one in use and a location file naming that folder stay, and the folder stays for them.
+#[test]
+fn the_settings_of_another_setup_in_an_old_copy_stay() {
+    let setup = Setup::new();
+    let to = setup.path("moved");
+    move_data_dir(
+        &setup.request(&to, &setup.path("default")),
+        false,
+        &mut no_progress(),
+    )
+    .unwrap();
+    fs::write(setup.config(), "# in use").unwrap();
+    fs::write(setup.data().join("accounts.toml"), "# portable").unwrap();
+    stale_location(&setup.data(), &setup.data());
+    fs::write(setup.data().join("updater.json"), "{}").unwrap();
+    let removed = remove_previous(&setup.config(), &to, &setup.path("default")).unwrap();
+    assert!(removed.data_removed);
+    assert!(removed.kept_for.is_some());
+    let mut left = names(&setup.data()).unwrap();
+    left.sort();
+    assert_eq!(
+        left,
+        [
+            OsString::from("accounts.toml"),
+            OsString::from(LOCATION_FILE)
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(setup.data().join("accounts.toml")).unwrap(),
+        "# portable"
+    );
+    assert_eq!(
+        StorageLocation::load(&setup.data().join("accounts.toml"))
+            .unwrap()
+            .data_dir,
+        Some(setup.data())
+    );
+}
+
+/// A folder of the user's named like a temporary file is no temporary file: it makes a folder
+/// count as taken, and an old copy keeps it (and the folder) and names it.
+#[test]
+fn a_tmp_folder_of_the_users_is_not_taken_for_a_temporary_file() {
+    let setup = Setup::new();
+    let target = setup.path("target");
+    fs::create_dir_all(target.join(".tmp")).unwrap();
+    assert!(inspect_target(&setup.data(), &target).is_err());
+
+    let to = setup.path("moved");
+    move_data_dir(
+        &setup.request(&to, &setup.path("default")),
+        false,
+        &mut no_progress(),
+    )
+    .unwrap();
+    fs::create_dir_all(setup.data().join(".tmp")).unwrap();
+    fs::write(setup.data().join(".tmp/mine.txt"), "mine").unwrap();
+    fs::create_dir_all(setup.data().join(".tmpAbCdEf")).unwrap();
+    let removed = remove_previous(&setup.config(), &to, &setup.path("default")).unwrap();
+    assert!(removed.kept_for.is_some());
+    assert_eq!(
+        fs::read_to_string(setup.data().join(".tmp/mine.txt")).unwrap(),
+        "mine"
+    );
+    assert!(setup.data().join(".tmpAbCdEf").is_dir());
+}
+
+/// A removal that broke off with only the lock file left removes no more mail data.
+#[test]
+fn only_a_lock_file_left_is_no_data_removed() {
+    let setup = Setup::new();
+    let to = setup.path("moved");
+    move_data_dir(
+        &setup.request(&to, &setup.path("default")),
+        false,
+        &mut no_progress(),
+    )
+    .unwrap();
+    for name in names(&setup.data()).unwrap() {
+        remove_path(&setup.data().join(name)).unwrap();
+    }
+    fs::write(setup.data().join(LOCK_FILE), "").unwrap();
+    let removed = remove_previous(&setup.config(), &to, &setup.path("default")).unwrap();
+    assert!(!removed.data_removed);
+    assert_eq!(removed.kept_for, None);
+    assert!(!setup.data().exists());
 }
 
 /// Linux: the updater keeps its state in the platform's data folder, apart from the accounts

@@ -415,7 +415,9 @@ fn remove_copy(
     {
         return Err(refusal(previous, "the folder holds no Hermod data"));
     }
-    let data_removed = present.iter().any(|name| hermod_name(name));
+    let data_removed = present
+        .iter()
+        .any(|name| name != LOCK_FILE && hermod_name(name));
     let lock = ensure_unused(previous)?;
     // The database next to last, so a removal that breaks off (a file another program
     // keeps open, as Windows' indexer or a virus scanner may) leaves a folder that still
@@ -426,7 +428,9 @@ fn remove_copy(
     let mut doomed: Vec<OsString> = present
         .into_iter()
         .filter(|name| {
-            name != LOCK_FILE && (removable(name, config_file) || (!live_settings && stale(name)))
+            name != LOCK_FILE
+                && (removable(name, config_file)
+                    || (!live_settings && stale(previous, name, config_file)))
         })
         .collect();
     doomed.sort_by_key(|name| name == DATABASE);
@@ -447,7 +451,7 @@ fn remove_copy(
     }
     let kept_for = left
         .into_iter()
-        .find(|name| !(live_settings && stale(name)))
+        .find(|name| !(live_settings && (settings_name(name) || temporary(previous, name))))
         .map(|name| name.to_string_lossy().into_owned());
     Ok(RemovedCopy {
         folder: previous.to_owned(),
@@ -463,15 +467,42 @@ fn removable(name: &OsStr, config_file: &Path) -> bool {
     hermod_name(name) && !kept(name, config_file)
 }
 
-/// Whether `name` is a settings file or a temporary file of Hermod's: in a folder that is
-/// neither the accounts file's nor the platform's data folder, a stale copy by an older move.
-fn stale(name: &OsStr) -> bool {
-    settings_name(name) || temporary(name)
+/// Whether `name` in `folder` (neither the accounts file's folder nor the platform's data
+/// folder) is a stale copy of a settings file an older Hermod's move made, or a temporary file
+/// left there. The folder may still hold the settings of another setup (`HERMOD_CONFIG`), so
+/// an accounts file goes only if it is the same as the one in use (`config_file`), and a
+/// location file only if it is the same as the one in use or names another data folder; the
+/// updater's state goes (it is downloaded again).
+fn stale(folder: &Path, name: &OsStr, config_file: &Path) -> bool {
+    let path = folder.join(name);
+    let same_as = |live: &Path| match (fs::read(&path), fs::read(live)) {
+        (Ok(copy), Ok(live)) => copy == live,
+        _ => false,
+    };
+    if name == "accounts.toml" {
+        same_as(config_file)
+    } else if name == LOCATION_FILE {
+        same_as(&StorageLocation::file(config_file))
+            || fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| toml::from_str::<StorageLocation>(&text).ok())
+                .and_then(|location| location.data_dir)
+                .is_some_and(|data_dir| !same_folder(&data_dir, folder))
+    } else {
+        settings_name(name) || temporary(folder, name)
+    }
 }
 
-/// A temporary file of Hermod's atomic writes (a crash may leave one).
-fn temporary(name: &OsStr) -> bool {
-    name.to_string_lossy().starts_with(".tmp")
+/// Whether `name` in `folder` is a temporary file an atomic write that broke off left: a
+/// plain file named as Hermod's (`tempfile`: `.tmp` and six letters or digits) or the
+/// updater's (`.updater.json.tmp`) are.
+fn temporary(folder: &Path, name: &OsStr) -> bool {
+    let name = name.to_string_lossy();
+    let hermods = name.strip_prefix(".tmp").is_some_and(|rest| {
+        rest.len() == 6 && rest.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    });
+    (hermods || name == ".updater.json.tmp")
+        && fs::symlink_metadata(folder.join(name.as_ref())).is_ok_and(|metadata| metadata.is_file())
 }
 
 fn hermod_name(name: &OsStr) -> bool {
@@ -484,17 +515,8 @@ fn kept(name: &OsStr, config_file: &Path) -> bool {
     settings_name(name) || config_file.file_name() == Some(name)
 }
 
-/// One of [`SETTINGS_NAMES`], or the updater's temporary file of one (`.updater.json.tmp`,
-/// left by a save that broke off).
 fn settings_name(name: &OsStr) -> bool {
-    let name = name.to_string_lossy();
-    SETTINGS_NAMES.iter().any(|setting| {
-        name == *setting
-            || name
-                .strip_prefix('.')
-                .and_then(|rest| rest.strip_suffix(".tmp"))
-                == Some(setting)
-    })
+    SETTINGS_NAMES.iter().any(|setting| name == *setting)
 }
 
 /// Whether `a` and `b` are the same folder, links resolved where they exist.
@@ -598,7 +620,7 @@ fn contents(folder: &Path) -> Result<Contents, Error> {
     // A lock file alone is no data (a store's first step, or this move's own lock); the
     // settings files and temporary files are no reason to refuse the platform's folder.
     let mut names = names(folder)?;
-    names.retain(|name| name != LOCK_FILE && !settings_name(name) && !temporary(name));
+    names.retain(|name| name != LOCK_FILE && !settings_name(name) && !temporary(folder, name));
     Ok(if names.is_empty() {
         Contents::Empty
     } else if names.iter().any(|name| name == UNFINISHED) {
@@ -708,7 +730,10 @@ fn prepare(
     let present: Vec<OsString> = names(to)?
         .into_iter()
         .filter(|name| {
-            name != UNFINISHED && name != LOCK_FILE && !kept(name, config_file) && !temporary(name)
+            name != UNFINISHED
+                && name != LOCK_FILE
+                && !kept(name, config_file)
+                && !temporary(to, name)
         })
         .collect();
     if let Some(stranger) = present.iter().find(|name| !ours.contains(*name)) {
