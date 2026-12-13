@@ -75,7 +75,7 @@ fn method_named(name: &str) -> Option<InvitationMethod> {
     }
 }
 
-fn events(calendar: &ICalendar) -> impl Iterator<Item = &ICalendarComponent> {
+pub(crate) fn events(calendar: &ICalendar) -> impl Iterator<Item = &ICalendarComponent> {
     calendar
         .components
         .iter()

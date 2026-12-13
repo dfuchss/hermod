@@ -140,6 +140,11 @@ impl<C: Connector> Engine<C> {
         self.move_event(event, CalendarId(draft.calendar))
             .await
             .map(drop)
+            .map_err(|error| {
+                Error::DavChange(format!(
+                    "Your changes were saved, but the event was not moved: {error}"
+                ))
+            })
     }
 
     /// Moves the event (a repeating one as the whole series) into another calendar, also one
@@ -319,17 +324,17 @@ fn instance(loaded: &Loaded, occurrence: Option<OccurrenceRef>) -> Result<Option
         .transpose()
 }
 
-/// Why the user cannot change the event; None if they can.
+/// Why the user cannot change the event; None if they can. Attendees count in the series and
+/// in every changed occurrence, also without an ORGANIZER (a server could still tell them).
 fn locked(loaded: &Loaded, me: &[String]) -> Option<&'static str> {
     if loaded.calendar.read_only {
         return Some("This calendar is read-only on the server.");
     }
-    let organizer = imip::organizer(&loaded.object)?;
-    if !me.contains(&organizer.email) {
+    if imip::organizer(&loaded.object).is_some_and(|organizer| !me.contains(&organizer.email)) {
         return Some(INVITED);
     }
-    let others = imip::master(&loaded.object)?
-        .properties(&ICalendarProperty::Attendee)
+    let others = imip::events(&loaded.object)
+        .flat_map(|event| event.properties(&ICalendarProperty::Attendee))
         .filter_map(imip::person)
         .any(|attendee| !me.contains(&attendee.email));
     others.then_some(ATTENDEES)
