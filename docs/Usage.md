@@ -187,6 +187,7 @@ Press `?` in the main window, or choose Help → Keyboard shortcuts, for the lis
 | `A` | Calendar |
 | `P` | Contacts |
 | `N` | New event or contact (in Calendar or Contacts) |
+| `L`, `W`, `M`, `T` | In Calendar: list, week and month view, today (`J`/`K` or the arrows move on) |
 | `⌘P` (Ctrl+P) | Print the open message |
 | `⌘,` (Ctrl+,) | Settings |
 | `?` | The shortcut list |
