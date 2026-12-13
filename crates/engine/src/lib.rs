@@ -102,6 +102,8 @@ pub use hermod_core::calendar::{CalendarId, EventId};
 pub use hermod_core::collections::BackendError;
 pub use hermod_core::contacts::{AddressBookId, ContactId};
 pub use hermod_core::{AccountId, MailboxId, MessageId};
+#[cfg(windows)]
+pub use hermod_gpg::CREATE_NO_WINDOW;
 pub use hermod_gpg::{GpgBackend, GpgsmBackend, PassphrasePrompt, RevocationChecks};
 pub use hermod_protocol::{
     AccountStorage, BodyDownload, DownloadOptions, DownloadPolicy, FolderDownload, FreeSpace,

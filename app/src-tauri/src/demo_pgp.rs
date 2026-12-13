@@ -282,7 +282,7 @@ fn stop_agent(gpg: &Path, home: &Path) {
 /// No console window flashes up on Windows when the app runs gpg.
 fn no_window(command: &mut Command) {
     #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(command, hermod_gpg::CREATE_NO_WINDOW);
+    std::os::windows::process::CommandExt::creation_flags(command, hermod_engine::CREATE_NO_WINDOW);
     #[cfg(not(windows))]
     let _ = command;
 }
