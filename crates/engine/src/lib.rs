@@ -59,6 +59,7 @@ mod located;
 mod manual;
 mod news;
 mod operations;
+mod organizer;
 mod outbox;
 mod own_keys;
 mod own_markdown;
@@ -119,8 +120,8 @@ pub use hermod_protocol::{
     CancelAction, ConflictChoice, ConnectionState, ContactCard, ContactDetails, ContactListEntry,
     DavAccountSummary, DavCollection, DavCollectionKind, DavConflict, DavItemKind, DavProblem,
     DisplayMessage, EngineEvent, EventDetails, EventDraft, EventReminder, EventStatus, EventTime,
-    FailedMail, Frequency, Invitation, InvitationMethod, InvitationResponse, ItemCounts,
-    LabeledValue, MailboxSummary, MessageSummary, OccurrenceRef, Participation, Person,
+    FailedMail, Frequency, Invitation, InvitationMethod, InvitationPlan, InvitationResponse,
+    ItemCounts, LabeledValue, MailboxSummary, MessageSummary, OccurrenceRef, Participation, Person,
     PostalAddress, ProtectionScheme, RecipientSuggestion, Recurrence, Repeat, RepeatEnd,
     SchemeChoice, StoredCopy, SuggestionSource, SyncCounts,
 };

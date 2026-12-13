@@ -24,7 +24,7 @@ pub use authentication::{
 };
 pub use calendar::{
     AgendaItem, AgendaQuery, Attendee, CalendarSummary, CancelAction, EventDetails, EventDraft,
-    EventReminder, EventStatus, EventTime, Frequency, Invitation, InvitationMethod,
+    EventReminder, EventStatus, EventTime, Frequency, Invitation, InvitationMethod, InvitationPlan,
     InvitationResponse, OccurrenceRef, Participation, Person, Recurrence, Repeat, RepeatEnd,
     StoredCopy,
 };

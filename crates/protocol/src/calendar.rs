@@ -249,6 +249,32 @@ pub struct EventDraft {
     /// A display alarm this many minutes before the start; None: no alarm (other alarms are
     /// kept).
     pub reminder_minutes: Option<u32>,
+    /// The people invited (ATTENDEE), the same for every event of a series; the user's own
+    /// event with others here gets them invitations by mail. Their answers are kept.
+    #[serde(default)]
+    pub attendees: Vec<Person>,
+}
+
+/// The mail a change of the user's own event with attendees sends once the server has it
+/// (iTIP over iMIP: RFC 5546, RFC 6047), for the user to confirm first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvitationPlan {
+    /// Who the mail comes from (the organizer); None if nothing is sent.
+    pub from: Option<Person>,
+    /// Attendees who get their first invitation.
+    pub invited: Vec<Person>,
+    /// Attendees invited before who get the changed event.
+    pub updated: Vec<Person>,
+    /// Attendees removed (or all of them, when the event is deleted) who get a cancellation.
+    pub cancelled: Vec<Person>,
+}
+
+impl InvitationPlan {
+    /// Whether any mail is sent.
+    #[must_use]
+    pub fn sends(&self) -> bool {
+        !(self.invited.is_empty() && self.updated.is_empty() && self.cancelled.is_empty())
+    }
 }
 
 /// One occurrence of an event, as the agenda lists it (`AgendaItem::start` and `floating`).

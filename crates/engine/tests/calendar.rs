@@ -406,6 +406,7 @@ fn draft(calendar: CalendarId, summary: &str, start: &str, end: &str) -> EventDr
         repeat: None,
         custom_repeat: false,
         reminder_minutes: Some(10),
+        attendees: Vec::new(),
     }
 }
 

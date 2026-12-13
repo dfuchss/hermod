@@ -18,13 +18,15 @@
 
 use crate::error::Error;
 use crate::ical;
+use crate::operations::OutboxEnvelope;
+use crate::organizer::InvitationMail;
 use crate::vcard;
 use hermod_core::AccountId;
 use hermod_core::calendar::{CalendarId, EventId};
 use hermod_core::collections::{BackendError, CollectionBackend, ItemVersion, RemoteItem};
 use hermod_core::contacts::{AddressBookId, ContactId};
 use hermod_protocol::{ConflictChoice, DavConflict, DavItemKind, DavProblem};
-use hermod_store::{NewContact, NewEvent, NewOperation, QueuedOperation, Store};
+use hermod_store::{NewContact, NewEvent, NewOperation, NewOutgoing, QueuedOperation, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -126,6 +128,25 @@ pub(crate) struct Payload {
     /// the copy is on the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) releases: Option<i64>,
+    /// A change of the user's own event with attendees: the mail that tells them (see
+    /// `organizer.rs`), queued in the outbox in one durable step with the change's end once
+    /// the server has exactly this change. A change dropped before (discarded, or the
+    /// server's copy taken instead) takes its mail along: nobody hears of a change that never
+    /// landed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) invitations: Option<Invitations>,
+}
+
+/// The iTIP mail waiting with a change of an event (see [`Payload::invitations`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Invitations {
+    /// A save: the event as its attendees last heard of it (the server's copy before the
+    /// first waiting change); None: they heard nothing of it (a new event). Later saves
+    /// before the replay are compared with it, so they send one mail for all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) base: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) mail: Vec<InvitationMail>,
 }
 
 /// A deleted item: its collection (store id) and the server's id and version.
@@ -258,6 +279,9 @@ pub(crate) struct Deletion<'a> {
     pub(crate) remote_id: &'a str,
     pub(crate) version: &'a str,
     pub(crate) title: &'a str,
+    /// The cancellations of the user's own event with attendees, sent once the server deleted
+    /// it.
+    pub(crate) mail: Vec<InvitationMail>,
 }
 
 /// Removes the item here and queues its deletion on the server (in one transaction): a queued
@@ -285,6 +309,10 @@ pub(crate) fn queue_delete(store: &Store, deletion: &Deletion<'_>) -> Result<(),
                 id: deletion.remote_id.to_owned(),
                 version: deletion.version.to_owned(),
             }),
+            invitations: (!deletion.mail.is_empty()).then(|| Invitations {
+                base: None,
+                mail: deletion.mail.clone(),
+            }),
             ..Payload::default()
         })?;
         enqueue(
@@ -311,6 +339,77 @@ pub(crate) fn is_pending(store: &Store, item: Item) -> Result<bool, Error> {
         || store
             .latest_operation_of(&target, item.delete_kind())?
             .is_some())
+}
+
+/// The invitation mail waiting with the queued save of the item, if any.
+pub(crate) fn waiting_invitations(store: &Store, item: Item) -> Result<Option<Invitations>, Error> {
+    match store.latest_operation_of(&item.target(), item.save_kind())? {
+        Some(queued) => Ok(payload(&queued)?.invitations),
+        None => Ok(None),
+    }
+}
+
+/// Puts `invitations` with the queued save of the item (replacing what waited there). Call
+/// inside the transaction that queued the save.
+pub(crate) fn set_invitations(
+    store: &Store,
+    item: Item,
+    invitations: Invitations,
+) -> Result<(), Error> {
+    let queued = store
+        .latest_operation_of(&item.target(), item.save_kind())?
+        .ok_or_else(|| {
+            Error::DavChange("the change to send the invitations with is gone".to_owned())
+        })?;
+    let mut payload = payload(&queued)?;
+    payload.invitations = Some(invitations);
+    store.replace_operation(queued.id, &queued.kind, &json(&payload)?)?;
+    Ok(())
+}
+
+/// Queues the invitation mail in the outbox (due at once, nothing to undo). Call inside a
+/// durable transaction ([`Store::durably`]): the mail must not get lost once the change it
+/// tells of is done.
+fn queue_mail(store: &Store, mail: &[InvitationMail]) -> Result<(), Error> {
+    for invitation in mail {
+        let blob = store.write_durable_blob(invitation.mail.raw.as_bytes())?;
+        let envelope = serde_json::to_string(&OutboxEnvelope {
+            envelope_from: invitation.mail.envelope_from.clone(),
+            recipients: invitation.mail.recipients.clone(),
+            skip_sent_copy: false,
+            original: None,
+            draft: None,
+        })?;
+        let outgoing = NewOutgoing {
+            batch: store.new_batch()?,
+            blob: &blob,
+            envelope: &envelope,
+            not_before: 0,
+        };
+        store.add_outgoing(&invitation.account, &outgoing)?;
+    }
+    Ok(())
+}
+
+/// Ends a change the replay is done with: a deletion the server made (or that has nothing
+/// left to delete) queues its cancellations in the same durable step.
+pub(crate) fn finish_change(store: &Store, id: i64, change: Change) -> Result<(), Error> {
+    let Some(current) = store.operation(id)? else {
+        return Ok(());
+    };
+    let mail = match change {
+        Change::Delete(_) => payload(&current)?
+            .invitations
+            .map_or_else(Vec::new, |invitations| invitations.mail),
+        Change::Save(_) => Vec::new(),
+    };
+    if mail.is_empty() {
+        return Ok(store.remove_operation(id)?);
+    }
+    store.durably(|store| {
+        store.remove_operation(id)?;
+        queue_mail(store, &mail)
+    })
 }
 
 /// A collection whose items a sync brings up to date.
@@ -907,13 +1006,24 @@ pub(crate) fn finish_save(
     let readers = Readers {
         window: ical::window_around(crate::calendar::now()),
     };
-    store.atomically(|store| {
+    // The invitation mail goes once the server has exactly what it tells of: not if the item
+    // changed meanwhile (its mail then waits with the change still queued) or is gone.
+    let mail = match (store.operation(operation.id)?, stored_text(store, item)) {
+        (Some(current), Some(stored)) if stored == sent.data => payload(&current)?
+            .invitations
+            .map_or_else(Vec::new, |invitations| invitations.mail),
+        _ => Vec::new(),
+    };
+    let finish = |store: &Store| -> Result<(), Error> {
         // A moved item's copy is on the server now: the original may go.
         crate::dav_move::release(store, operation.id)?;
         let Some(stored) = stored_text(store, item) else {
             return follow_deletion(store, operation, item, sent, &saved);
         };
         let unchanged = stored == sent.data;
+        if !mail.is_empty() {
+            queue_mail(store, &mail)?;
+        }
         if holder(store, item, sent.collection_id, &saved.id)?.is_some() {
             return keep_holder(store, operation, item, unchanged);
         }
@@ -941,7 +1051,12 @@ pub(crate) fn finish_save(
             store.replace_operation(queued.id, &queued.kind, &json(&payload)?)?;
         }
         Ok(())
-    })
+    };
+    if mail.is_empty() {
+        store.atomically(finish)
+    } else {
+        store.durably(finish)
+    }
 }
 
 /// Another stored item of the collection that has the remote id; a creation the server had
@@ -1128,6 +1243,7 @@ mod tests {
             remote_id: &sending.remote_id,
             version: &sending.version,
             title: "Eve",
+            mail: Vec::new(),
         };
         queue_delete(&store, &deletion).expect("delete here");
         assert_eq!(queued(&store, &sending.account).expect("queued").len(), 0);
@@ -1172,6 +1288,7 @@ mod tests {
             remote_id: &sending.remote_id,
             version: &sending.version,
             title: "Eve",
+            mail: Vec::new(),
         };
         queue_delete(&store, &deletion).expect("delete here");
         let saved = RemoteItem {

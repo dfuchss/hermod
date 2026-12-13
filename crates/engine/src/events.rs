@@ -4,32 +4,32 @@
 //! series or one occurrence. Changes go through `save_event`/`delete_event` (the op queue);
 //! answers go through the calendar backend (see `invitations.rs`).
 //!
-//! Hermod does not send invitations or updates to attendees yet, so the user's own event with
-//! other attendees is locked: changing it here would leave them with an outdated copy.
+//! The user's own event with attendees (its ORGANIZER is one of the user's addresses) tells
+//! them of every change by mail (see `organizer.rs`): the mail waits with the queued change
+//! and goes to the outbox once the server has the change. Someone else's invitation cannot be
+//! changed here, and nothing is ever sent for it but the user's answer.
 
 use crate::calendar::{Respond, now};
 use crate::connector::Connector;
-use crate::dav_queue::{self, Item};
+use crate::dav_queue::{self, Invitations, Item};
 use crate::engine::Engine;
 use crate::error::Error;
 use crate::event_edit;
 use crate::ical::{self, Instance};
 use crate::imip;
 use crate::invitations::{Answer, ReplyMail, refused};
+use crate::organizer::{self, InvitationMail, Plan, Sender};
 use calcard::icalendar::{ICalendar, ICalendarProperty};
 use hermod_core::AccountId;
 use hermod_core::calendar::{CalendarId, EventId};
-use hermod_protocol::{Attendee, EventDetails, EventDraft, InvitationResponse, OccurrenceRef};
-use hermod_store::{StoredCalendar, StoredEvent};
+use hermod_mime::Mailbox;
+use hermod_protocol::{
+    Attendee, EventDetails, EventDraft, InvitationPlan, InvitationResponse, OccurrenceRef, Person,
+};
+use hermod_store::{Store, StoredCalendar, StoredEvent};
 
 /// Why a change is refused for someone else's event.
 const INVITED: &str = "You were invited to this event; only its organizer can change it.";
-/// Why a change is refused for the user's event with attendees.
-const ATTENDEES: &str = "This event has attendees, and Hermod cannot send them updates yet; \
-     change it in another calendar app so they are told.";
-/// Why a deletion is refused for the user's event with attendees.
-const ATTENDEES_DELETE: &str = "This event has attendees, and Hermod cannot send them a \
-     cancellation yet; delete it in another calendar app so they are told.";
 
 /// Why an event with attendees does not move.
 const NOT_MOVABLE: &str = "This event has attendees. Moving it could tell them it was \
@@ -96,16 +96,17 @@ impl<C: Connector> Engine<C> {
         })
     }
 
-    /// Creates an event from the editor's fields.
+    /// Creates an event from the editor's fields; with attendees, the user organizes it and
+    /// they are invited once the server has it.
     pub async fn create_event(&self, draft: &EventDraft) -> Result<EventId, Error> {
-        let draft = with_weekday(draft);
-        let text = event_edit::new_event(&draft, now()).map_err(Error::InvalidEvent)?;
-        self.save_event(CalendarId(draft.calendar), None, text)
-            .await
+        let change = self.created(draft).await?;
+        self.save_change(change).await
     }
 
     /// Changes the event to the editor's fields: the whole series (`occurrence` None), or one
-    /// occurrence of it. A new calendar moves the event (made anew there, deleted here).
+    /// occurrence of it. A new calendar moves the event (made anew there, deleted here). The
+    /// user's own event with attendees tells them of a significant change once the server has
+    /// it.
     pub async fn update_event(
         &self,
         event: EventId,
@@ -114,29 +115,16 @@ impl<C: Connector> Engine<C> {
     ) -> Result<(), Error> {
         let loaded = self.load_event(event).await?;
         self.check_editable(&loaded)?;
-        let draft = with_weekday(draft);
-        let instance = instance(&loaded, occurrence)?;
-        let text = &loaded.event.ical;
-        let changed = match &instance {
-            Some(instance) if instance.recurrence_id.is_some() => {
-                event_edit::edit_occurrence(text, instance, &draft, now())
-            }
-            _ => event_edit::edit_series(text, &draft, now()),
-        }
-        .map_err(Error::InvalidEvent)?;
+        let (change, one_occurrence) = self.updated(&loaded, occurrence, draft)?;
         if draft.calendar == loaded.calendar.id.0 {
-            return self
-                .save_event(loaded.calendar.id, Some(event), changed)
-                .await
-                .map(drop);
+            return self.save_change(change).await.map(drop);
         }
-        if instance.is_some_and(|instance| instance.recurrence_id.is_some()) {
+        if one_occurrence {
             return Err(Error::InvalidEvent(
                 "one occurrence cannot move to another calendar; move the whole series".to_owned(),
             ));
         }
-        self.save_event(loaded.calendar.id, Some(event), changed)
-            .await?;
+        self.save_change(change).await?;
         self.move_event(event, CalendarId(draft.calendar))
             .await
             .map(drop)
@@ -145,6 +133,218 @@ impl<C: Connector> Engine<C> {
                     "Your changes were saved, but the event was not moved: {error}"
                 ))
             })
+    }
+
+    /// The mail saving the editor's fields (`draft`), deleting one occurrence (`draft` None,
+    /// `occurrence` given) or deleting the event (both None) would send, for the user to
+    /// confirm; nothing is changed.
+    pub async fn invitation_plan(
+        &self,
+        event: Option<EventId>,
+        occurrence: Option<OccurrenceRef>,
+        draft: Option<&EventDraft>,
+    ) -> Result<InvitationPlan, Error> {
+        let change = match (event, draft) {
+            (None, Some(draft)) => self.created(draft).await?,
+            (Some(event), Some(draft)) => {
+                let loaded = self.load_event(event).await?;
+                self.check_editable(&loaded)?;
+                self.updated(&loaded, occurrence, draft)?.0
+            }
+            (Some(event), None) => {
+                let loaded = self.load_event(event).await?;
+                if occurrence.is_none() {
+                    return self.deletion_plan(&loaded).await;
+                }
+                self.check_editable(&loaded)?;
+                without_occurrence(&loaded, occurrence)?
+            }
+            (None, None) => return Ok(InvitationPlan::default()),
+        };
+        let organizing = self.organizing(&change.text);
+        let Some(organizing) = organizing else {
+            return Ok(InvitationPlan::default());
+        };
+        let from = organizing.sender.as_ref().map(Sender::person);
+        let planned = self
+            .store
+            .try_run(move |store| {
+                organizing
+                    .prepare(store, change.event, change.text, false)
+                    .map(|prepared| prepared.plan)
+            })
+            .await?;
+        Ok(InvitationPlan {
+            from: planned.significant.then_some(from).flatten(),
+            invited: planned.invited,
+            updated: planned.updated,
+            cancelled: planned.removed,
+        })
+    }
+
+    /// The cancellations deleting the event would send.
+    async fn deletion_plan(&self, loaded: &Loaded) -> Result<InvitationPlan, Error> {
+        let Some(organizing) = self.organizing(&loaded.event.ical) else {
+            return Ok(InvitationPlan::default());
+        };
+        let from = organizing.sender.as_ref().map(Sender::person);
+        let event = loaded.event.id;
+        let whom = self
+            .store
+            .try_run(move |store| {
+                let stored = store.event(event)?;
+                if stored.remote_id.starts_with(dav_queue::PENDING) {
+                    // The server never had it: nobody heard of it.
+                    return Ok(Vec::new());
+                }
+                Ok(organizing.told(store, &stored)?.1)
+            })
+            .await?;
+        Ok(InvitationPlan {
+            from: (!whom.is_empty()).then_some(from).flatten(),
+            cancelled: whom,
+            ..InvitationPlan::default()
+        })
+    }
+
+    /// A new event as the editor's fields make it: with attendees, organized by the identity
+    /// that sends for its calendar.
+    async fn created(&self, draft: &EventDraft) -> Result<Change, Error> {
+        let draft = with_weekday(draft);
+        let mut text = event_edit::new_event(&draft, now()).map_err(Error::InvalidEvent)?;
+        let calendar = CalendarId(draft.calendar);
+        let me = self.all_own_addresses();
+        if draft
+            .attendees
+            .iter()
+            .any(|person| !me.contains(&person.email.trim().to_ascii_lowercase()))
+        {
+            let stored = self
+                .store
+                .run(move |store| store.calendar(calendar))
+                .await?;
+            let organizer = self.organizer_for(&stored)?.person();
+            text = with_attendees(&text, &draft.attendees, &organizer)?;
+        }
+        Ok(Change {
+            calendar,
+            event: None,
+            text,
+        })
+    }
+
+    /// The stored event as the editor's fields change it (the series, or one occurrence),
+    /// and whether only one occurrence changes. Attendees are those of the series; a change
+    /// of one occurrence keeps them.
+    fn updated(
+        &self,
+        loaded: &Loaded,
+        occurrence: Option<OccurrenceRef>,
+        draft: &EventDraft,
+    ) -> Result<(Change, bool), Error> {
+        let draft = with_weekday(draft);
+        let instance = instance(loaded, occurrence)?;
+        let text = &loaded.event.ical;
+        let one_occurrence = instance
+            .as_ref()
+            .is_some_and(|instance| instance.recurrence_id.is_some());
+        let mut changed = match &instance {
+            Some(instance) if instance.recurrence_id.is_some() => {
+                event_edit::edit_occurrence(text, instance, &draft, now())
+            }
+            _ => event_edit::edit_series(text, &draft, now()),
+        }
+        .map_err(Error::InvalidEvent)?;
+        // The attendees are written only if the user changed them: an untouched list keeps
+        // what other apps wrote (say, an attendee of one changed occurrence).
+        let addresses = |people: &[Person]| {
+            let mut found: Vec<String> = people
+                .iter()
+                .map(|person| person.email.trim().to_ascii_lowercase())
+                .collect();
+            found.sort();
+            found.dedup();
+            found
+        };
+        let listed: Vec<Person> = imip::master(&loaded.object).map_or_else(Vec::new, |master| {
+            master
+                .properties(&ICalendarProperty::Attendee)
+                .filter_map(imip::person)
+                .collect()
+        });
+        if !one_occurrence && addresses(&draft.attendees) != addresses(&listed) {
+            let organizer = match imip::organizer(&loaded.object) {
+                Some(organizer) => organizer,
+                None => self.organizer_for(&loaded.calendar)?.person(),
+            };
+            changed = with_attendees(&changed, &draft.attendees, &organizer)?;
+        }
+        Ok((
+            Change {
+                calendar: loaded.calendar.id,
+                event: Some(loaded.event.id),
+                text: changed,
+            },
+            one_occurrence,
+        ))
+    }
+
+    /// Saves the change; for the user's own event with attendees with the mail that tells
+    /// them (see [`Organizing::prepare`]), and asks the mail account to send it once the
+    /// server has the change.
+    async fn save_change(&self, change: Change) -> Result<EventId, Error> {
+        let organizing = self.organizing(&change.text);
+        self.store_event(change.calendar, change.event, change.text, organizing)
+            .await
+    }
+
+    /// The user's own event per the ORGANIZER of `text`: who "me" is and who sends for it.
+    /// None if someone else (or nobody) organizes it.
+    fn organizing(&self, text: &str) -> Option<Organizing> {
+        let object = ICalendar::parse(text).ok()?;
+        let me = self.all_own_addresses();
+        let organizer =
+            imip::organizer(&object).filter(|organizer| me.contains(&organizer.email))?;
+        Some(Organizing {
+            sender: self.sender_with(&organizer.email),
+            me,
+            now: now(),
+        })
+    }
+
+    /// Who sends a new event's invitations: the mail account whose address is the login of
+    /// the calendar's DAV account, else the first mail account that can send.
+    fn organizer_for(&self, calendar: &StoredCalendar) -> Result<Sender, Error> {
+        let login = self.dav_account(&calendar.account).map_or_else(
+            |_| String::new(),
+            |account| account.username.trim().to_ascii_lowercase(),
+        );
+        let senders: Vec<crate::config::AccountConfig> = self
+            .account_configs()
+            .into_iter()
+            .filter(|account| account.sender.is_some() && account.smtp.is_some())
+            .collect();
+        senders
+            .iter()
+            .find(|account| Self::own_addresses(account).contains(&login))
+            .or_else(|| senders.first())
+            .and_then(sender_of)
+            .ok_or_else(|| {
+                refused("add a mail account that can send mail to invite people to events")
+            })
+    }
+
+    /// The mail account that can send and has `address` (lowercase), as the sender.
+    fn sender_with(&self, address: &str) -> Option<Sender> {
+        self.account_configs()
+            .iter()
+            .filter(|account| account.smtp.is_some())
+            .find(|account| {
+                Self::own_addresses(account)
+                    .iter()
+                    .any(|own| own == address)
+            })
+            .and_then(sender_of)
     }
 
     /// Moves the event (a repeating one as the whole series) into another calendar, also one
@@ -170,7 +370,8 @@ impl<C: Connector> Engine<C> {
         }
     }
 
-    /// Deletes one occurrence of a series (the whole event if it was the last one).
+    /// Deletes one occurrence of a series (the whole event if it was the last one); the
+    /// attendees of the user's own event get the series without it.
     pub async fn delete_event_occurrence(
         &self,
         event: EventId,
@@ -178,17 +379,11 @@ impl<C: Connector> Engine<C> {
     ) -> Result<(), Error> {
         let loaded = self.load_event(event).await?;
         self.check_editable(&loaded)?;
-        let instance = instance(&loaded, Some(occurrence))?
-            .filter(|instance| instance.recurrence_id.is_some())
-            .ok_or_else(|| Error::InvalidEvent("the event does not repeat".to_owned()))?;
-        let changed = event_edit::delete_occurrence(&loaded.event.ical, &instance, now())
-            .map_err(Error::InvalidEvent)?;
-        if !event_edit::has_occurrences(&changed) {
+        let change = without_occurrence(&loaded, Some(occurrence))?;
+        if !event_edit::has_occurrences(&change.text) {
             return self.delete_event(event).await;
         }
-        self.save_event(loaded.calendar.id, Some(event), changed)
-            .await
-            .map(drop)
+        self.save_change(change).await.map(drop)
     }
 
     /// Answers the invitation in the calendar: for the whole series, or (`occurrence`) one
@@ -258,16 +453,17 @@ impl<C: Connector> Engine<C> {
         })
     }
 
-    /// Refuses deleting the user's own event with other attendees: they would not be told.
-    /// An event that cannot be read is no one's invitation and may go.
-    pub(crate) async fn check_deletable(&self, event: EventId) -> Result<(), Error> {
+    /// The user's own event `event`: who sends its cancellations. None if someone else (or
+    /// nobody) organizes it.
+    pub(crate) async fn organizing_event(
+        &self,
+        event: EventId,
+    ) -> Result<Option<Organizing>, Error> {
         let Ok(loaded) = self.load_event(event).await else {
-            return Ok(());
+            // An event that cannot be read is no one's invitation.
+            return Ok(None);
         };
-        if locked(&loaded, &self.all_own_addresses()) == Some(ATTENDEES) {
-            return Err(Error::DavChange(ATTENDEES_DELETE.to_owned()));
-        }
-        Ok(())
+        Ok(self.organizing(&loaded.event.ical))
     }
 
     fn check_editable(&self, loaded: &Loaded) -> Result<(), Error> {
@@ -324,20 +520,200 @@ fn instance(loaded: &Loaded, occurrence: Option<OccurrenceRef>) -> Result<Option
         .transpose()
 }
 
+/// The stored event without one occurrence (an EXDATE on the series).
+fn without_occurrence(loaded: &Loaded, occurrence: Option<OccurrenceRef>) -> Result<Change, Error> {
+    let instance = instance(loaded, occurrence)?
+        .filter(|instance| instance.recurrence_id.is_some())
+        .ok_or_else(|| Error::InvalidEvent("the event does not repeat".to_owned()))?;
+    let text = event_edit::delete_occurrence(&loaded.event.ical, &instance, now())
+        .map_err(Error::InvalidEvent)?;
+    Ok(Change {
+        calendar: loaded.calendar.id,
+        event: Some(loaded.event.id),
+        text,
+    })
+}
+
 /// Why the user cannot change the event; None if they can.
 fn locked(loaded: &Loaded, me: &[String]) -> Option<&'static str> {
     if loaded.calendar.read_only {
         return Some("This calendar is read-only on the server.");
     }
     let organizer = imip::organizer(&loaded.object)?;
-    if !me.contains(&organizer.email) {
-        return Some(INVITED);
+    (!me.contains(&organizer.email)).then_some(INVITED)
+}
+
+/// An event as a change would save it: into `calendar`, replacing `event` (None: new).
+struct Change {
+    calendar: CalendarId,
+    event: Option<EventId>,
+    text: String,
+}
+
+/// The user's own event: who "me" is (lowercase), who sends its mail (None: no mail account
+/// that can send has the organizer's address) and the time the mail is written.
+pub(crate) struct Organizing {
+    me: Vec<String>,
+    sender: Option<Sender>,
+    now: i64,
+}
+
+/// A change of the user's own event made ready to save: its text and the mail that waits with
+/// it.
+pub(crate) struct Prepared {
+    pub(crate) text: String,
+    pub(crate) invitations: Option<Invitations>,
+    pub(crate) plan: Plan,
+}
+
+impl Organizing {
+    /// Readies `text` (the event after the user's change) to replace `event` (None: new):
+    /// if others take part now or did before, it is compared with what they last heard
+    /// (the base waiting with the queued save, else the stored copy), gets its SEQUENCE
+    /// (raised once per significant change) and SCHEDULE-AGENT=CLIENT, and the mail of the
+    /// change is written (with `compose`; else only planned). Runs on the store's writer
+    /// thread, in the transaction that saves it.
+    pub(crate) fn prepare(
+        &self,
+        store: &Store,
+        event: Option<EventId>,
+        text: String,
+        compose: bool,
+    ) -> Result<Prepared, Error> {
+        let waiting = match event {
+            Some(id) => dav_queue::waiting_invitations(store, Item::Event(id))?,
+            None => None,
+        };
+        let base_text = match (&waiting, event) {
+            (Some(waiting), _) => waiting.base.clone(),
+            (None, Some(id)) => Some(store.event(id)?.ical),
+            (None, None) => None,
+        };
+        let base = base_text
+            .as_deref()
+            .and_then(|base| ICalendar::parse(base).ok());
+        let mut new = ICalendar::parse(&text).map_err(|_| {
+            Error::InvalidEvent("the event is no valid iCalendar object".to_owned())
+        })?;
+        let others_now = !organizer::others(&new, &self.me).is_empty();
+        let others_before = base
+            .as_ref()
+            .is_some_and(|base| !organizer::others(base, &self.me).is_empty());
+        if !(others_now || others_before || waiting.is_some()) {
+            return Ok(Prepared {
+                text,
+                invitations: None,
+                plan: Plan::default(),
+            });
+        }
+        let plan = organizer::plan(base.as_ref(), &new, &self.me);
+        organizer::set_sequence(
+            &mut new,
+            organizer::sequence_after(base.as_ref(), plan.significant),
+        );
+        organizer::client_schedules(&mut new);
+        let mail = if compose && plan.significant {
+            organizer::change_mail(self.sender()?, &plan, &new, self.now)?
+        } else {
+            Vec::new()
+        };
+        Ok(Prepared {
+            text: new.to_string(),
+            invitations: Some(Invitations {
+                base: base_text,
+                mail,
+            }),
+            plan,
+        })
     }
-    let others = imip::master(&loaded.object)?
-        .properties(&ICalendarProperty::Attendee)
-        .filter_map(imip::person)
-        .any(|attendee| !me.contains(&attendee.email));
-    others.then_some(ATTENDEES)
+
+    /// The event as its attendees last heard of it and who of them (not the user) are told
+    /// when it is deleted.
+    pub(crate) fn told(
+        &self,
+        store: &Store,
+        stored: &StoredEvent,
+    ) -> Result<(Option<ICalendar>, Vec<Person>), Error> {
+        let base_text = match dav_queue::waiting_invitations(store, Item::Event(stored.id))? {
+            Some(waiting) => waiting.base,
+            None => Some(stored.ical.clone()),
+        };
+        let base = base_text
+            .as_deref()
+            .and_then(|base| ICalendar::parse(base).ok());
+        let whom = base
+            .as_ref()
+            .map_or_else(Vec::new, |base| organizer::others(base, &self.me));
+        Ok((base, whom))
+    }
+
+    /// The cancellations deleting `stored` sends (none for an event the server never had).
+    pub(crate) fn cancellations(
+        &self,
+        store: &Store,
+        stored: &StoredEvent,
+    ) -> Result<Vec<InvitationMail>, Error> {
+        if stored.remote_id.starts_with(dav_queue::PENDING) {
+            return Ok(Vec::new());
+        }
+        let (base, whom) = self.told(store, stored)?;
+        match base {
+            Some(base) if !whom.is_empty() => {
+                organizer::deletion_mail(self.sender()?, &whom, &base, self.now)
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// The mail account that sends the event's mail, if one can.
+    pub(crate) fn sending_account(&self) -> Option<AccountId> {
+        self.sender.as_ref().map(|sender| sender.account.clone())
+    }
+
+    fn sender(&self) -> Result<&Sender, Error> {
+        self.sender.as_ref().ok_or_else(|| {
+            refused(
+                "no mail account that can send has the organizer's address, so the attendees \
+                 could not be told",
+            )
+        })
+    }
+}
+
+/// The account's sender, if it has one.
+fn sender_of(account: &crate::config::AccountConfig) -> Option<Sender> {
+    let sender = account.sender.as_ref()?;
+    Some(Sender {
+        account: account.id.clone(),
+        from: Mailbox {
+            name: sender.name.clone(),
+            email: sender.email.trim().to_owned(),
+        },
+    })
+}
+
+/// `text` with `attendees` in every event, and `organizer` as the ORGANIZER where there is
+/// none (the user organizes an event they invite people to).
+fn with_attendees(text: &str, attendees: &[Person], organizer: &Person) -> Result<String, Error> {
+    let mut object = ICalendar::parse(text)
+        .map_err(|_| Error::InvalidEvent("the event is no valid iCalendar object".to_owned()))?;
+    for person in attendees {
+        let email = person.email.trim();
+        if !email.contains('@')
+            || email
+                .chars()
+                .any(|character| character.is_whitespace() || character == '<' || character == '>')
+        {
+            return Err(Error::InvalidEvent(format!(
+                "“{email}” is no email address"
+            )));
+        }
+    }
+    organizer::set_attendees(&mut object, attendees);
+    if !attendees.is_empty() {
+        organizer::set_organizer(&mut object, organizer);
+    }
+    Ok(object.to_string())
 }
 
 /// Whether others take part in the event, so that deleting it in one calendar could tell

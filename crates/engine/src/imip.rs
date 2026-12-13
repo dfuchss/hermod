@@ -136,7 +136,7 @@ pub(crate) fn time(text: &str) -> Option<EventTime> {
 }
 
 /// The address of an ORGANIZER or ATTENDEE, lowercase; None if it is no email address.
-fn address(entry: &ICalendarEntry) -> Option<String> {
+pub(crate) fn address(entry: &ICalendarEntry) -> Option<String> {
     let address = entry.calendar_address()?.trim();
     address.contains('@').then(|| address.to_ascii_lowercase())
 }

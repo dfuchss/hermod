@@ -74,6 +74,19 @@ pub(crate) fn move_item(
                 "A change of this item waits for your choice. Settle it first.".to_owned(),
             ));
         }
+        if waiting.as_ref().is_some_and(|(_, payload)| {
+            payload
+                .invitations
+                .as_ref()
+                .is_some_and(|invitations| !invitations.mail.is_empty())
+        }) {
+            // The mail would get lost with the change it waits for.
+            return Err(Error::DavChange(
+                "Mail to the attendees waits to go out with a change of this event. Move it \
+                 once the server has that change."
+                    .to_owned(),
+            ));
+        }
         if let Some((operation, _)) = &waiting {
             store.remove_operation(operation.id)?;
         }
@@ -330,7 +343,7 @@ fn insert_copy(store: &Store, kind: Item, collection: i64, text: &str) -> Result
 #[derive(Debug)]
 pub(crate) enum Gate {
     /// Send it (with its payload as stored now).
-    Send(Payload),
+    Send(Box<Payload>),
     /// The copy is not on the server yet.
     Wait,
     /// Nothing to send: it is gone, or the copy was never made and the original stays.
@@ -345,7 +358,7 @@ pub(crate) fn gate(store: &Store, operation: i64, item: Item) -> Result<Gate, Er
         };
         let payload = dav_queue::payload(&queued)?;
         let Some(copy) = payload.waits_for else {
-            return Ok(Gate::Send(payload));
+            return Ok(Gate::Send(Box::new(payload)));
         };
         if store.operation(copy)?.is_some() {
             return Ok(Gate::Wait);
