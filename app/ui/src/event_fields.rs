@@ -1,5 +1,5 @@
 //! The fields of the event editor and the draft they make: start and end (date and time in a
-//! time zone, or whole days), the repetition, the reminder.
+//! time zone, or whole days), the repetition, the reminder, the attendees.
 
 use crate::dates::{self, Style};
 use hermod_protocol::{EventDraft, Frequency, Repeat, RepeatEnd};
@@ -62,6 +62,8 @@ pub(crate) struct DraftForm {
     repeat: StoredValue<RepeatForm>,
     /// `none` or minutes.
     reminder: RwSignal<String>,
+    /// The attendees as an address field holds them (`Name <address>, …`).
+    pub attendees: RwSignal<String>,
 }
 
 /// The repeat rule's fields of [`DraftForm`].
@@ -146,6 +148,7 @@ impl DraftForm {
                     .reminder_minutes
                     .map_or_else(|| "none".to_owned(), |minutes| minutes.to_string()),
             ),
+            attendees: RwSignal::new(crate::recipients::people_text(&draft.attendees)),
         }
     }
 
@@ -186,6 +189,7 @@ impl DraftForm {
             repeat: self.repeat()?,
             custom_repeat: frequency == "custom",
             reminder_minutes: self.reminder.get_untracked().parse().ok(),
+            attendees: crate::recipients::people(&self.attendees.get_untracked()),
         })
     }
 
@@ -545,6 +549,7 @@ mod tests {
             repeat: None,
             custom_repeat: false,
             reminder_minutes: None,
+            attendees: Vec::new(),
         };
         assert_eq!(
             draft_summary(&draft),

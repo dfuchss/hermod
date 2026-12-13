@@ -33,6 +33,7 @@
     "allow-event-details",
     "allow-create-event",
     "allow-update-event",
+    "allow-event-invitation-plan",
     "allow-delete-event",
     "allow-move-event",
     "allow-respond-to-event",

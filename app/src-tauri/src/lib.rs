@@ -136,6 +136,7 @@ pub fn run() {
             dav_edit::event_details,
             dav_edit::create_event,
             dav_edit::update_event,
+            dav_edit::event_invitation_plan,
             dav_edit::delete_event,
             dav_edit::move_event,
             dav_edit::respond_to_event,
