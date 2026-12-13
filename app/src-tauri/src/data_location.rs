@@ -331,7 +331,7 @@ pub(crate) async fn reveal_data_dir(
         .map_err(text)
 }
 
-/// Removes the copy the last move left behind; returns where it was.
+/// Removes the copy the last move left behind; returns what to tell the user.
 #[tauri::command]
 pub(crate) async fn remove_old_data_dir(state: State<'_, AppState>) -> CommandResult<String> {
     if overridden() {
@@ -343,13 +343,30 @@ pub(crate) async fn remove_old_data_dir(state: State<'_, AppState>) -> CommandRe
     }
     let config_file = state.paths.config_file.clone();
     let running = state.paths.data_dir.clone();
+    let default = state.default_data_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        hermod_engine::remove_previous(&config_file, &running)
+        hermod_engine::remove_previous(&config_file, &running, &default)
     })
     .await
     .map_err(text)?
-    .map(|removed| shown(&removed))
+    .map(|removed| removal_notice(&removed))
     .map_err(reason)
+}
+
+/// What the user hears after removing the old copy.
+fn removal_notice(removed: &hermod_engine::RemovedCopy) -> String {
+    let folder = shown(&removed.folder);
+    let done = if removed.data_removed {
+        format!("Removed the old copy in {folder}.")
+    } else {
+        format!("Forgot the old copy in {folder}; no Hermod data was left there.")
+    };
+    match &removed.kept_for {
+        Some(other) => {
+            format!("{done} The folder stays because it holds other files, such as {other}.")
+        }
+        None => done,
+    }
 }
 
 fn next_token() -> u64 {
@@ -406,6 +423,23 @@ mod dialogs {
 #[cfg(test)]
 mod tests {
     use tauri::Manager;
+
+    #[test]
+    fn the_removal_notice_names_what_keeps_the_folder() {
+        let removed = |data_removed, kept_for: Option<&str>| {
+            super::removal_notice(&hermod_engine::RemovedCopy {
+                folder: std::path::PathBuf::from("old"),
+                data_removed,
+                kept_for: kept_for.map(str::to_owned),
+            })
+        };
+        assert_eq!(removed(true, None), "Removed the old copy in old.");
+        assert_eq!(
+            removed(false, Some("taxes.pdf")),
+            "Forgot the old copy in old; no Hermod data was left there. The folder stays \
+             because it holds other files, such as taxes.pdf."
+        );
+    }
 
     /// A second move is refused while one runs, and does not let compose windows open; when
     /// the move ends without restarting, they open again.

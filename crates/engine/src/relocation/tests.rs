@@ -67,6 +67,12 @@ fn accounts_in(data_dir: &Path) -> Vec<String> {
         .unwrap()
 }
 
+/// [`remove_previous`] with a platform data folder elsewhere; returns where the copy was.
+fn remove_old(config_file: &Path, running: &Path) -> Result<PathBuf, Error> {
+    let elsewhere = running.with_file_name("platform-data");
+    remove_previous(config_file, running, &elsewhere).map(|removed| removed.folder)
+}
+
 fn no_progress() -> impl FnMut(u64, u64) -> Result<(), Error> {
     |_, _| Ok(())
 }
@@ -357,23 +363,20 @@ fn the_old_copy_is_removed_only_when_asked_and_never_the_one_in_use() {
     )
     .unwrap();
     // Before the restart, the old copy is still in use.
-    let refused = remove_previous(&setup.config(), &setup.data()).unwrap_err();
+    let refused = remove_old(&setup.config(), &setup.data()).unwrap_err();
     assert!(
         refused.to_string().contains("uses this folder now"),
         "{refused}"
     );
     assert!(setup.data().exists());
-    let removed = remove_previous(&setup.config(), &to).unwrap();
+    let removed = remove_old(&setup.config(), &to).unwrap();
     assert_eq!(removed, setup.data());
     assert!(!setup.data().exists());
     assert_eq!(
         StorageLocation::load(&setup.config()).unwrap().previous,
         None
     );
-    assert!(
-        remove_previous(&setup.config(), &to).is_err(),
-        "nothing left"
-    );
+    assert!(remove_old(&setup.config(), &to).is_err(), "nothing left");
 }
 
 #[test]
@@ -387,14 +390,14 @@ fn an_old_copy_another_process_uses_or_without_data_is_kept() {
     )
     .unwrap();
     let held = hermod_store::Store::open(&setup.data()).unwrap();
-    let refused = remove_previous(&setup.config(), &to).unwrap_err();
+    let refused = remove_old(&setup.config(), &to).unwrap_err();
     assert!(
         refused.to_string().contains("another Hermod process"),
         "{refused}"
     );
     drop(held);
     fs::remove_file(setup.data().join("index.sqlite")).unwrap();
-    let refused = remove_previous(&setup.config(), &to).unwrap_err();
+    let refused = remove_old(&setup.config(), &to).unwrap_err();
     assert!(refused.to_string().contains("no Hermod data"), "{refused}");
     assert!(setup.data().exists());
 }
@@ -419,10 +422,10 @@ fn a_removal_that_a_held_file_stops_can_be_tried_again() {
         .share_mode(0)
         .open(setup.data().join("reminders-fired.json"))
         .unwrap();
-    assert!(remove_previous(&setup.config(), &to).is_err());
+    assert!(remove_old(&setup.config(), &to).is_err());
     assert!(setup.data().join("index.sqlite").exists(), "removed last");
     drop(held);
-    assert_eq!(remove_previous(&setup.config(), &to).unwrap(), setup.data());
+    assert_eq!(remove_old(&setup.config(), &to).unwrap(), setup.data());
     assert!(!setup.data().exists());
 }
 
@@ -442,7 +445,7 @@ fn an_old_copy_with_only_its_lock_file_left_is_removed() {
             remove_path(&setup.data().join(name)).unwrap();
         }
     }
-    assert_eq!(remove_previous(&setup.config(), &to).unwrap(), setup.data());
+    assert_eq!(remove_old(&setup.config(), &to).unwrap(), setup.data());
     assert!(!setup.data().exists());
 }
 
@@ -477,7 +480,7 @@ fn going_back_to_a_stale_old_copy_never_offers_the_newer_data_for_removal() {
     let location = StorageLocation::load(&setup.config()).unwrap();
     assert_eq!(location.data_dir, None);
     assert_eq!(location.previous, None, "B is not an old copy");
-    assert!(remove_previous(&setup.config(), &default).is_err());
+    assert!(remove_old(&setup.config(), &default).is_err());
     assert_eq!(accounts_in(&moved), ["new", "work"]);
 
     // Replacing D instead: D gets B's data, and B is the old copy then.
@@ -492,7 +495,7 @@ fn going_back_to_a_stale_old_copy_never_offers_the_newer_data_for_removal() {
     let location = StorageLocation::load(&setup.config()).unwrap();
     assert_eq!(location.data_dir, None);
     assert_eq!(location.previous.as_deref(), Some(moved.as_path()));
-    remove_previous(&setup.config(), &default).unwrap();
+    remove_old(&setup.config(), &default).unwrap();
     assert!(!moved.exists());
     assert_eq!(accounts_in(&default), ["new", "work"]);
 }
@@ -827,7 +830,7 @@ fn with_settings_and_data_in_one_folder_only_the_mail_data_goes() {
     let setup = Setup::new();
     let (config, moved) = move_away_from_shared_folder(&setup);
     let default = setup.data();
-    assert_eq!(remove_previous(&config, &moved).unwrap(), default);
+    assert_eq!(remove_old(&config, &moved).unwrap(), default);
     assert_settings(&default, "settings");
     let location = StorageLocation::load(&config).unwrap();
     assert_eq!(location.data_dir.as_deref(), Some(moved.as_path()));
@@ -846,7 +849,7 @@ fn with_settings_and_data_in_one_folder_the_data_moves_back() {
     let setup = Setup::new();
     let (config, moved) = move_away_from_shared_folder(&setup);
     let default = setup.data();
-    remove_previous(&config, &moved).unwrap();
+    remove_old(&config, &moved).unwrap();
     // A file Hermod does not know still stops a move there.
     assert!(inspect_target(&moved, &default).is_err());
     fs::remove_file(default.join("notes.txt")).unwrap();
@@ -864,7 +867,7 @@ fn with_settings_and_data_in_one_folder_the_data_moves_back() {
     let location = StorageLocation::load(&config).unwrap();
     assert_eq!(location.data_dir, None);
     assert_eq!(location.previous.as_deref(), Some(moved.as_path()));
-    remove_previous(&config, &default).unwrap();
+    remove_old(&config, &default).unwrap();
     assert!(!moved.exists());
     assert_settings(&default, "settings");
 }
@@ -882,7 +885,7 @@ fn a_broken_off_removal_beside_the_settings_is_finished() {
         }
     }
     fs::write(default.join(LOCK_FILE), "").unwrap();
-    assert_eq!(remove_previous(&config, &moved).unwrap(), default);
+    assert_eq!(remove_old(&config, &moved).unwrap(), default);
     assert!(!default.join(LOCK_FILE).exists());
     assert_settings(&default, "settings");
 }
@@ -966,4 +969,254 @@ fn a_broken_copy_by_an_older_hermod_keeps_the_settings_files() {
     assert!(!target.join("old.bin").exists());
     assert_eq!(accounts_in(&target), ["work"]);
     assert_settings(&target, "target");
+}
+
+/// A save of the updater or of Hermod's settings that broke off leaves a temporary file; the
+/// platform's folder still takes the data.
+#[test]
+fn temporary_settings_files_do_not_stop_a_move_into_the_folder() {
+    let setup = Setup::new();
+    let target = setup.path("platform");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("accounts.toml"), "# settings").unwrap();
+    fs::write(target.join(".updater.json.tmp"), "{").unwrap();
+    fs::write(target.join(".tmpAbC123"), "half").unwrap();
+    let config = target.join("accounts.toml");
+    let request = MoveRequest {
+        from: &setup.data,
+        to: &target,
+        config_file: &config,
+        default_data_dir: &target,
+    };
+    assert!(!inspect_target(&setup.data(), &target).unwrap().existing);
+    move_data_dir(&request, false, &mut no_progress()).unwrap();
+    assert_eq!(accounts_in(&target), ["work"]);
+    assert!(target.join(".updater.json.tmp").exists());
+    assert!(target.join(".tmpAbC123").exists());
+}
+
+/// A move by an older Hermod copied the settings files along. Removing such an old copy,
+/// which is neither the accounts file's folder nor the platform's, removes those stale
+/// copies too, so the folder goes; a file of the user's keeps it and is named.
+#[test]
+fn stale_settings_copies_in_an_old_copy_elsewhere_go_with_it() {
+    for with_own_file in [false, true] {
+        let setup = Setup::new();
+        let to = setup.path("moved");
+        move_data_dir(
+            &setup.request(&to, &setup.path("default")),
+            false,
+            &mut no_progress(),
+        )
+        .unwrap();
+        write_settings(&setup.data(), "stale");
+        // The settings in use are unchanged since that move.
+        fs::write(setup.config(), "# stale").unwrap();
+        fs::copy(
+            StorageLocation::file(&setup.config()),
+            setup.data().join(LOCATION_FILE),
+        )
+        .unwrap();
+        fs::write(setup.data().join(".updater.json.tmp"), "{").unwrap();
+        fs::write(setup.data().join(".tmpQ7x9Zk"), "half").unwrap();
+        if !with_own_file {
+            fs::remove_file(setup.data().join("notes.txt")).unwrap();
+        }
+        let removed = remove_previous(&setup.config(), &to, &setup.path("default")).unwrap();
+        assert!(removed.data_removed);
+        if with_own_file {
+            assert_eq!(removed.kept_for.as_deref(), Some("notes.txt"));
+            let left = names(&setup.data()).unwrap();
+            assert_eq!(left, [OsString::from("notes.txt")]);
+        } else {
+            assert_eq!(removed.kept_for, None);
+            assert!(!setup.data().exists());
+        }
+    }
+}
+
+/// Writes a location file into `folder` that names `data_dir`.
+fn stale_location(folder: &Path, data_dir: &Path) {
+    let text = toml::to_string(&StorageLocation {
+        data_dir: Some(data_dir.to_owned()),
+        previous: None,
+    })
+    .unwrap();
+    fs::write(folder.join(LOCATION_FILE), text).unwrap();
+}
+
+/// The old copy's folder also holds the settings of another setup (a portable one started
+/// with `HERMOD_CONFIG` there, whose data is that folder too): an accounts file unlike the
+/// one in use and a location file naming that folder stay, and the folder stays for them.
+#[test]
+fn the_settings_of_another_setup_in_an_old_copy_stay() {
+    let setup = Setup::new();
+    let to = setup.path("moved");
+    move_data_dir(
+        &setup.request(&to, &setup.path("default")),
+        false,
+        &mut no_progress(),
+    )
+    .unwrap();
+    fs::write(setup.config(), "# in use").unwrap();
+    fs::write(setup.data().join("accounts.toml"), "# portable").unwrap();
+    stale_location(&setup.data(), &setup.data());
+    fs::write(setup.data().join("updater.json"), "{}").unwrap();
+    let removed = remove_previous(&setup.config(), &to, &setup.path("default")).unwrap();
+    assert!(removed.data_removed);
+    assert!(removed.kept_for.is_some());
+    let mut left = names(&setup.data()).unwrap();
+    left.sort();
+    assert_eq!(
+        left,
+        [
+            OsString::from("accounts.toml"),
+            OsString::from(LOCATION_FILE)
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(setup.data().join("accounts.toml")).unwrap(),
+        "# portable"
+    );
+    assert_eq!(
+        StorageLocation::load(&setup.data().join("accounts.toml"))
+            .unwrap()
+            .data_dir,
+        Some(setup.data())
+    );
+}
+
+/// Another setup (`HERMOD_CONFIG` in the old copy's folder) keeps its data elsewhere: its
+/// location file, which names that other folder, stays and keeps the folder.
+#[test]
+fn another_setups_location_file_naming_another_folder_stays() {
+    let setup = Setup::new();
+    let to = setup.path("moved");
+    move_data_dir(
+        &setup.request(&to, &setup.path("default")),
+        false,
+        &mut no_progress(),
+    )
+    .unwrap();
+    stale_location(&setup.data(), &setup.path("elsewhere"));
+    let removed = remove_previous(&setup.config(), &to, &setup.path("default")).unwrap();
+    assert_eq!(removed.kept_for.as_deref(), Some(LOCATION_FILE));
+    assert_eq!(
+        StorageLocation::load(&setup.data().join("accounts.toml"))
+            .unwrap()
+            .data_dir,
+        Some(setup.path("elsewhere"))
+    );
+}
+
+/// A folder of the user's named like a temporary file is no temporary file: it makes a folder
+/// count as taken, and an old copy keeps it (and the folder) and names it.
+#[test]
+fn a_tmp_folder_of_the_users_is_not_taken_for_a_temporary_file() {
+    let setup = Setup::new();
+    let target = setup.path("target");
+    fs::create_dir_all(target.join(".tmp")).unwrap();
+    assert!(inspect_target(&setup.data(), &target).is_err());
+
+    let to = setup.path("moved");
+    move_data_dir(
+        &setup.request(&to, &setup.path("default")),
+        false,
+        &mut no_progress(),
+    )
+    .unwrap();
+    fs::create_dir_all(setup.data().join(".tmp")).unwrap();
+    fs::write(setup.data().join(".tmp/mine.txt"), "mine").unwrap();
+    fs::create_dir_all(setup.data().join(".tmpAbCdEf")).unwrap();
+    let removed = remove_previous(&setup.config(), &to, &setup.path("default")).unwrap();
+    assert!(removed.kept_for.is_some());
+    assert_eq!(
+        fs::read_to_string(setup.data().join(".tmp/mine.txt")).unwrap(),
+        "mine"
+    );
+    assert!(setup.data().join(".tmpAbCdEf").is_dir());
+}
+
+/// A removal that broke off with only the lock file left removes no more mail data.
+#[test]
+fn only_a_lock_file_left_is_no_data_removed() {
+    let setup = Setup::new();
+    let to = setup.path("moved");
+    move_data_dir(
+        &setup.request(&to, &setup.path("default")),
+        false,
+        &mut no_progress(),
+    )
+    .unwrap();
+    for name in names(&setup.data()).unwrap() {
+        remove_path(&setup.data().join(name)).unwrap();
+    }
+    fs::write(setup.data().join(LOCK_FILE), "").unwrap();
+    let removed = remove_previous(&setup.config(), &to, &setup.path("default")).unwrap();
+    assert!(!removed.data_removed);
+    assert_eq!(removed.kept_for, None);
+    assert!(!setup.data().exists());
+}
+
+/// Linux: the updater keeps its state in the platform's data folder, apart from the accounts
+/// file. Removing that folder as the old copy keeps the state; the folder stays, silently.
+#[test]
+fn the_updater_state_in_the_platform_data_folder_stays() {
+    let setup = Setup::new();
+    let default = setup.data();
+    fs::write(default.join("updater.json"), "{}").unwrap();
+    fs::create_dir_all(default.join("updates")).unwrap();
+    fs::write(default.join("updates/x"), "release").unwrap();
+    let to = setup.path("moved");
+    move_data_dir(&setup.request(&to, &default), false, &mut no_progress()).unwrap();
+    assert!(!to.join("updater.json").exists());
+    let removed = remove_previous(&setup.config(), &to, &default).unwrap();
+    assert!(removed.data_removed);
+    assert_eq!(removed.kept_for, None);
+    assert_eq!(
+        fs::read_to_string(default.join("updater.json")).unwrap(),
+        "{}"
+    );
+    assert_eq!(
+        fs::read_to_string(default.join("updates/x")).unwrap(),
+        "release"
+    );
+    assert!(!default.join("index.sqlite").exists());
+}
+
+/// In the accounts file's folder the settings stay silently; another file is named.
+#[test]
+fn the_shared_folder_is_kept_and_another_file_there_named() {
+    let setup = Setup::new();
+    let (config, moved) = move_away_from_shared_folder(&setup);
+    let removed = remove_previous(&config, &moved, &setup.path("elsewhere")).unwrap();
+    assert!(removed.data_removed);
+    assert_eq!(removed.kept_for.as_deref(), Some("notes.txt"));
+    assert_settings(&setup.data(), "settings");
+}
+
+/// An old copy with no Hermod data left, only files of others, is forgotten; the folder and
+/// its files stay, and the result names one of them.
+#[test]
+fn an_old_copy_with_only_files_of_others_is_forgotten_and_kept() {
+    let setup = Setup::new();
+    let to = setup.path("moved");
+    move_data_dir(
+        &setup.request(&to, &setup.path("default")),
+        false,
+        &mut no_progress(),
+    )
+    .unwrap();
+    for name in names(&setup.data()).unwrap() {
+        remove_path(&setup.data().join(name)).unwrap();
+    }
+    fs::write(setup.data().join("taxes.pdf"), "mine").unwrap();
+    let removed = remove_previous(&setup.config(), &to, &setup.path("default")).unwrap();
+    assert!(!removed.data_removed);
+    assert_eq!(removed.kept_for.as_deref(), Some("taxes.pdf"));
+    assert_eq!(names(&setup.data()).unwrap(), [OsString::from("taxes.pdf")]);
+    assert_eq!(
+        StorageLocation::load(&setup.config()).unwrap().previous,
+        None
+    );
 }

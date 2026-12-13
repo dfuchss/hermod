@@ -148,11 +148,10 @@ impl Location {
     fn remove_old(self) {
         self.step.set(Step::Closed);
         leptos::task::spawn_local(async move {
-            if let Some(removed) = self
+            if let Some(text) = self
                 .ui
                 .report(call::<String>("remove_old_data_dir", ()).await)
             {
-                let text = format!("Removed the old copy in {removed}");
                 self.ui.toast(NewToast::new(NoticeKind::Success, text));
             }
             self.load();
