@@ -59,7 +59,7 @@ impl InputPipe {
     }
 
     /// Waits for the first client, which must be the process `reader` names (else
-    /// [`io::ErrorKind::PermissionDenied`], and it gets nothing), writes `input` to it and waits
+    /// [`WrongClient`], and it gets nothing), writes `input` to it and waits
     /// until it has read all of it. Run it alongside the reader: a large input does not fit into
     /// the pipe's buffer.
     pub(crate) async fn serve(
@@ -77,7 +77,7 @@ impl InputPipe {
         if client != expected {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("process {client} opened the input pipe of process {expected}"),
+                WrongClient { client, expected },
             ));
         }
         let mut writer = &stream.0;
@@ -85,6 +85,34 @@ impl InputPipe {
         stream.0.flush().await
     }
 }
+
+/// The pipe was opened by another process than the reader it was made for.
+#[derive(Debug)]
+pub(crate) struct WrongClient {
+    client: u32,
+    expected: u32,
+}
+
+impl WrongClient {
+    /// Whether `error` is this one.
+    pub(crate) fn is(error: &io::Error) -> bool {
+        error
+            .get_ref()
+            .is_some_and(<dyn std::error::Error + Send + Sync>::is::<Self>)
+    }
+}
+
+impl std::fmt::Display for WrongClient {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "process {} opened the input pipe of process {}",
+            self.client, self.expected
+        )
+    }
+}
+
+impl std::error::Error for WrongClient {}
 
 /// Throws away what the reader did not read when dropped (after an error, or when the run
 /// ended first), instead of leaving it to interprocess' background flush.
@@ -160,7 +188,7 @@ mod tests {
             Ok::<_, io::Error>(read)
         });
         let served = pipe.serve(b"secret", other_process).await;
-        assert_eq!(served.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(WrongClient::is(&served.unwrap_err()));
         assert_eq!(reader.await.unwrap().unwrap_or_default(), Vec::<u8>::new());
     }
 }
