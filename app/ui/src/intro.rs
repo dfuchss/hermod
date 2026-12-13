@@ -48,7 +48,7 @@ const TOUR: [(&[&str], &str); 8] = [
     (&["E"], "Archive"),
     (&["R"], "Reply"),
     (&["/"], "Search"),
-    (&["A", "P"], "Calendar and contacts"),
+    (&["Mod+1", "Mod+2", "Mod+3"], "Mail, calendar and contacts"),
     (&["Mod+,"], "Settings"),
     (&["?"], "Every shortcut"),
 ];

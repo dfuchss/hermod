@@ -469,29 +469,27 @@ fn ScreenSwitch() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let calendar = move || ui.calendars().with(|calendars| !calendars.is_empty());
     let contacts = move || ui.address_books().with(|books| !books.is_empty());
-    let switch =
-        move |screen: Screen, icon: IconData, label: &'static str, key: Option<&'static str>| {
-            let active = move || ui.screen().get() == screen;
-            let tooltip = key.map_or_else(|| label.to_owned(), |key| format!("{label}  {key}"));
-            view! {
-                <button
-                    class:active=active
-                    aria-current=move || active().then_some("page")
-                    aria-label=label
-                    data-tooltip=tooltip
-                    data-shortcut=key.map(str::to_ascii_lowercase)
-                    on:click=move |_| ui.show(screen)
-                >
-                    <Icon icon />
-                </button>
-            }
-        };
+    let switch = move |screen: Screen, icon: IconData, label: &'static str, key: &'static str| {
+        let active = move || ui.screen().get() == screen;
+        let tooltip = format!("{label}  {}", crate::keys::label(key));
+        view! {
+            <button
+                class:active=active
+                aria-current=move || active().then_some("page")
+                aria-label=label
+                data-tooltip=tooltip
+                on:click=move |_| ui.show(screen)
+            >
+                <Icon icon />
+            </button>
+        }
+    };
     view! {
         <Show when=move || calendar() || contacts()>
             <div class="screen-switch" role="group" aria-label="Mail, calendar and contacts">
-                {switch(Screen::Mail, icondata::LuMail, "Mail", None)}
-                <Show when=calendar>{switch(Screen::Calendar, icondata::LuCalendarDays, "Calendar", Some("A"))}</Show>
-                <Show when=contacts>{switch(Screen::Contacts, icondata::LuContact, "Contacts", Some("P"))}</Show>
+                {switch(Screen::Mail, icondata::LuMail, "Mail", "Mod+1")}
+                <Show when=calendar>{switch(Screen::Calendar, icondata::LuCalendarDays, "Calendar", "Mod+2")}</Show>
+                <Show when=contacts>{switch(Screen::Contacts, icondata::LuContact, "Contacts", "Mod+3")}</Show>
             </div>
         </Show>
     }

@@ -109,6 +109,7 @@ untrusted throwaway CA. Any other build (e.g. the bundle) runs against them afte
 
 - [ ] Press `?` (or `HERMOD_DEMO_VIEW=shortcuts`). Expected: overlay lists Move around, Act on mail, Write, Everywhere; Esc closes it.
 - [ ] `j`/`k` and arrow keys. Expected: selection moves down/up, reader follows.
+- [ ] With a DAV account synced: `⌘1`, `⌘2`, `⌘3` (Ctrl on Linux and Windows). Expected: Mail, Calendar, Contacts, also from Settings; nothing while a dialog is open; plain `a` and `p` do nothing.
 - [ ] `e` archives, `!` junks (unjunks in Junk), Delete/Backspace deletes, `v` opens move-to-mailbox, `s` flags, `u` toggles read. Expected: each acts on the selected mail and the list advances.
 - [ ] Press Escape with a selection, then `j`. Expected: selection clears; `j` continues from the same row, not from the top.
 - [ ] Turn Caps Lock on, press `r`. Expected: plain reply (not reply-all); `Shift+R` replies all with Caps Lock off.

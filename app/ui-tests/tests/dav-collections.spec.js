@@ -38,7 +38,7 @@ async function closeSettings(page) {
 
 /** Whether the contacts list has the rowing club's coach. */
 async function coachListed(page) {
-  await page.keyboard.press('p');
+  await page.keyboard.press('Meta+3');
   await expect(contacts(page)).toBeVisible();
   await contacts(page).getByRole('searchbox', { name: 'Search contacts' }).fill('Kirsten');
   return contactList(page).getByRole('button', { name: /Kirsten Holm/ });
@@ -112,7 +112,7 @@ test('dav collections: the default calendar and address book are where new thing
   await expect(editor.getByRole('combobox', { name: 'Calendar' }).locator('option:checked')).toHaveText('Work · Cloud');
   await editor.getByRole('button', { name: 'Cancel' }).click();
   await expect(editor).toBeHidden();
-  await page.keyboard.press('p');
+  await page.keyboard.press('Meta+3');
   await contacts(page).getByRole('button', { name: 'New contact' }).click();
   await expect(contacts(page).getByRole('combobox', { name: 'Address book' }).locator('option:checked'))
     .toHaveText('Rowing club');
