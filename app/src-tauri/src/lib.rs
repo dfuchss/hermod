@@ -28,6 +28,7 @@ mod notify;
 mod own_keys;
 mod passwords;
 mod printing;
+mod regional;
 mod remote_images;
 mod rules;
 mod settings;
@@ -268,6 +269,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // exists on macOS only; elsewhere the hidden windows are enough.
     #[cfg(all(feature = "ui-bridge", target_os = "macos"))]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    // Off the main thread, where `app_info` would otherwise wait for `defaults` on macOS.
+    std::thread::spawn(regional::regional_format);
     links::start(app.handle());
     attachments::delete_opened(app.handle());
     window::create_main(app)?;

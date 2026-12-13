@@ -2607,6 +2607,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "winreg",
  "xattr",
 ]
 

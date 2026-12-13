@@ -107,11 +107,32 @@ pub mod event {
     pub const DISCOVERY: &str = "discovery";
 }
 
-/// Name and version of the running app, shown by the UI.
+/// Name and version of the running app, shown by the UI, and the system's regional format the
+/// UI shows dates and times in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppInfo {
     pub name: String,
     pub version: String,
+    #[serde(default)]
+    pub regional: RegionalFormat,
+}
+
+/// The operating system's regional format for dates and times. A web view's own default locale
+/// follows the language of its UI, not the region the user chose for formats.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegionalFormat {
+    /// A BCP 47 language tag such as `en-DE`; None leaves the choice to the web view.
+    pub locale: Option<String>,
+    /// The clock the user forced on the system; None follows the locale.
+    pub hour_cycle: Option<HourCycle>,
+}
+
+/// A 12- or 24-hour clock (`Intl.DateTimeFormat`'s `hourCycle` `h12` or `h23`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HourCycle {
+    H12,
+    H23,
 }
 
 #[cfg(test)]
@@ -123,9 +144,16 @@ mod tests {
         let info = AppInfo {
             name: "Hermod".to_owned(),
             version: "0.1.0".to_owned(),
+            regional: RegionalFormat {
+                locale: Some("en-DE".to_owned()),
+                hour_cycle: Some(HourCycle::H23),
+            },
         };
         let json = serde_json::to_string(&info).unwrap();
-        assert_eq!(json, r#"{"name":"Hermod","version":"0.1.0"}"#);
+        assert_eq!(
+            json,
+            r#"{"name":"Hermod","version":"0.1.0","regional":{"locale":"en-DE","hour_cycle":"h23"}}"#
+        );
         assert_eq!(serde_json::from_str::<AppInfo>(&json).unwrap(), info);
     }
 }
