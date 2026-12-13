@@ -1579,6 +1579,61 @@ button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
 .week-event.tentative, .week-chip.tentative { border-left-style: dashed; }
 .week-event.cancelled, .week-chip.cancelled { opacity: .55; text-decoration: line-through; }
 
+/* Month grid: whole weeks, the month's own days in full colour, the neighbours dimmed */
+.agenda-body.month { display: flex; flex-direction: column; overflow-y: auto; }
+.month-head, .month-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.month-head { flex-shrink: 0; border-bottom: 1px solid var(--line); }
+.month-day-head {
+  padding: var(--space-2) var(--space-2); color: var(--text-tertiary); font-size: var(--text-xs);
+  font-weight: var(--weight-semibold); text-transform: uppercase; letter-spacing: .05em;
+}
+.month-grid { flex: 1; grid-template-rows: repeat(var(--weeks, 5), minmax(96px, 1fr)); }
+.month-day {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0; min-height: 0; overflow: hidden;
+  padding: 3px; border-left: 1px solid var(--line-subtle); border-bottom: 1px solid var(--line-subtle);
+  cursor: copy;
+}
+.month-day:nth-child(7n + 1) { border-left: 0; }
+.month-day.outside { background: color-mix(in srgb, var(--line-subtle), transparent 60%); }
+.month-day.outside button.month-day-number { color: var(--text-tertiary); }
+.month-day.outside .month-chip { opacity: .6; }
+.month-day.today { background-color: color-mix(in srgb, var(--accent-soft), transparent 55%); }
+/* The number and "+N more" are buttons without the button look (these selectors outweigh the
+   global button rules, hover included). */
+.month-day button.month-day-number, .month-day button.month-more {
+  height: auto; border: 0; box-shadow: none; background-color: transparent; justify-content: flex-start;
+}
+.month-day button.month-day-number {
+  align-self: flex-start; min-width: 24px; padding: 0 var(--space-1); border-radius: var(--radius-pill);
+  color: var(--text); font-size: var(--text-sm); justify-content: center;
+}
+.month-day:not(.today) button.month-day-number:hover:not(:disabled) { background-color: var(--line-subtle); }
+.month-day.today button.month-day-number, .month-day.today button.month-day-number:hover:not(:disabled) {
+  color: var(--text-on-accent); background-color: var(--accent);
+}
+.month-chip {
+  display: flex; gap: var(--space-1-5); min-width: 0; padding: 1px 6px; flex-shrink: 0; cursor: pointer;
+  border-radius: var(--radius-sm); border-left: 3px solid var(--calendar-color, var(--steel));
+  background: color-mix(in srgb, var(--calendar-color, var(--steel)), transparent 78%);
+  font-size: var(--text-xs); font-weight: var(--weight-medium); line-height: var(--leading-tight);
+}
+.month-chip-time { flex-shrink: 0; color: var(--text-secondary); }
+.month-chip.tentative { border-left-style: dashed; }
+.month-chip.cancelled { opacity: .55; text-decoration: line-through; }
+.month-day button.month-more {
+  align-self: flex-start; padding: 0 6px; color: var(--text-secondary); font-size: var(--text-xs);
+}
+.month-day button.month-more:hover:not(:disabled) {
+  background-color: transparent; color: var(--accent-text); text-decoration: underline;
+}
+/* Narrow windows: the chips keep their titles, the times go. */
+@media (max-width: 720px) {
+  .month-chip-time { display: none; }
+  .month-grid { grid-template-rows: repeat(var(--weeks, 5), minmax(80px, 1fr)); }
+  .month-day-head { padding: var(--space-1); }
+  .month-chip { padding: 0 3px; gap: 0; }
+}
+
 /* Agenda: events open in the editor, the grid creates them */
 .agenda-item, .week-event { cursor: pointer; }
 .week-column { cursor: copy; }

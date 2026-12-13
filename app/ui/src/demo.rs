@@ -29,7 +29,7 @@ pub(crate) async fn open_view(ui: Ui) {
         }
         "compose-encrypted" | "key-changed" => compose_encrypted(ui).await,
         "outbox" => send_refused(ui).await,
-        "calendar" | "week" => open_calendar(ui, view == "week").await,
+        "calendar" | "week" | "month" => open_calendar(ui, &view).await,
         "invitation" => open_subject(ui, "Invitation: Atlas").await,
         "html" => open_html(ui).await,
         "inbox" | "reader" => {
@@ -225,8 +225,8 @@ async fn compose_reply(ui: Ui) {
     });
 }
 
-/// Opens the agenda once the calendars are synced; with `week`, its week view.
-async fn open_calendar(ui: Ui, week: bool) {
+/// Opens the agenda once the calendars are synced; with `week` or `month`, that view.
+async fn open_calendar(ui: Ui, view: &str) {
     wait_for_messages(ui).await;
     for _ in 0..SYNC_POLLS {
         if ui
@@ -239,9 +239,9 @@ async fn open_calendar(ui: Ui, week: bool) {
         ui.load_calendars().await;
     }
     ui.show(crate::state::Screen::Calendar);
-    if week {
+    if view != "calendar" {
         TimeoutFuture::new(300).await;
-        press("w");
+        press(if view == "month" { "m" } else { "w" });
     }
 }
 

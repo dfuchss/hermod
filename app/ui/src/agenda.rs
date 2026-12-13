@@ -1,25 +1,32 @@
-//! The agenda in place of the message list and the reader: the coming two weeks by day, or a
-//! week as a time grid, in the calendars' colours. A click on an event opens it in the editor,
+//! The agenda in place of the message list and the reader: the coming two weeks by day, a
+//! week as a time grid, or a month as a grid of days, in the calendars' colours. A click on an event opens it in the editor,
 //! a click into the week grid creates one there. Keyboard: `J`/`→` next, `K`/`←` previous,
 //! `T` today, `W` week, `L` list, `N` new event, Enter opens the focused event, Escape back to
-//! the mail (while the agenda is open).
+//! the mail (while the agenda is open). `M` shows a month: a grid of its weeks with each day's
+//! events as chips; a click into a free spot of a day creates an event there, and the day's number
+//! (or "+N more") opens that day in the week view.
 
 use crate::api;
 use crate::calendar_time::{
-    DAY, Placed, by_day, day_label, lanes, local_day, query_for, range_label, safe_color,
-    time_label, week_start,
+    DAY, MonthGrid, Placed, by_day, chip_time, chips_shown, day_items, day_label, lanes, local_day,
+    month_label, month_start, query_for, range_label, safe_color, time_label, week_start,
 };
 use crate::conflicts::ConflictBanner;
 use crate::event_editor::{EventEditor, EventEditorDialog, Target};
 use crate::format;
 use crate::icon::Icon;
 use crate::keys;
+use crate::settings::Settings;
 use crate::state::{Screen, Ui};
-use hermod_protocol::{AgendaItem, EventStatus, OccurrenceRef};
+use hermod_protocol::{AgendaItem, CalendarView, EventStatus, OccurrenceRef};
 use leptos::prelude::*;
 
 /// Days the list shows.
 const LIST_DAYS: i64 = 14;
+/// Events a day of the month grid lists; with more, the last place says how many are left.
+const MONTH_CHIPS: usize = 3;
+/// The hour a click into a free spot of a month day starts an event at.
+const MONTH_CREATE_HOUR: i64 = 9;
 /// Height of an hour in the week grid, in pixels (`--hour-h` in the stylesheet).
 const HOUR_HEIGHT: i64 = 44;
 
@@ -27,6 +34,17 @@ const HOUR_HEIGHT: i64 = 44;
 enum Mode {
     List,
     Week,
+    Month,
+}
+
+impl From<CalendarView> for Mode {
+    fn from(view: CalendarView) -> Self {
+        match view {
+            CalendarView::List => Self::List,
+            CalendarView::Week => Self::Week,
+            CalendarView::Month => Self::Month,
+        }
+    }
 }
 
 fn offset(utc: i64) -> i32 {
@@ -50,13 +68,40 @@ impl View {
         match self.mode.get() {
             Mode::List => (self.anchor.get(), LIST_DAYS),
             Mode::Week => (week_start(self.anchor.get()), 7),
+            Mode::Month => {
+                let grid = MonthGrid::new(self.anchor.get());
+                (grid.first, grid.days())
+            }
         }
+    }
+
+    /// The title: the range, or for a month its name.
+    fn title(self) -> String {
+        match self.mode.get() {
+            Mode::Month => month_label(self.anchor.get()),
+            Mode::List | Mode::Week => {
+                let (first, days) = self.range();
+                range_label(first, days)
+            }
+        }
+    }
+
+    /// Shows `day` in the week view.
+    fn open_day(self, day: i64) {
+        self.anchor.set(day);
+        self.mode.set(Mode::Week);
     }
 
     fn step(self, forward: bool) {
         let days = match self.mode.get_untracked() {
             Mode::List => LIST_DAYS,
             Mode::Week => 7,
+            Mode::Month => {
+                let months = if forward { 1 } else { -1 };
+                self.anchor
+                    .update(|anchor| *anchor = month_start(*anchor, months));
+                return;
+            }
         };
         self.anchor
             .update(|anchor| *anchor += if forward { days } else { -days });
@@ -71,6 +116,7 @@ impl View {
             "t" => self.anchor.set(today()),
             "w" => self.mode.set(Mode::Week),
             "l" => self.mode.set(Mode::List),
+            "m" => self.mode.set(Mode::Month),
             _ => return false,
         }
         true
@@ -109,10 +155,26 @@ fn create_at(ui: Ui, day: i64, minute: Option<i64>) {
 pub(crate) fn Agenda() -> impl IntoView {
     let ui = expect_context::<Ui>();
     provide_context(EventEditor::new());
+    // Opens in the default view of the settings; before they are read, in the default one.
+    let settings = expect_context::<Settings>();
+    let default_mode = move || {
+        Mode::from(
+            settings
+                .general
+                .with_untracked(|general| general.calendar_view),
+        )
+    };
     let view = View {
-        mode: RwSignal::new(Mode::List),
+        mode: RwSignal::new(default_mode()),
         anchor: RwSignal::new(today()),
     };
+    Effect::new(move |applied: Option<bool>| {
+        let loaded = applied == Some(true) || settings.loaded.get();
+        if loaded && applied != Some(true) {
+            view.mode.set(default_mode());
+        }
+        loaded
+    });
     let items = LocalResource::new(move || {
         let (first, days) = view.range();
         ui.calendar_revision().track();
@@ -142,6 +204,7 @@ pub(crate) fn Agenda() -> impl IntoView {
                                 match view.mode.get() {
                                     Mode::List => view! { <AgendaList placed first days /> }.into_any(),
                                     Mode::Week => view! { <WeekGrid placed first /> }.into_any(),
+                                    Mode::Month => view! { <MonthView placed view /> }.into_any(),
                                 }
                             }
                             Err(error) => view! { <p class="reader-error">{error}</p> }.into_any(),
@@ -156,10 +219,7 @@ pub(crate) fn Agenda() -> impl IntoView {
 #[component]
 fn AgendaToolbar(view: View) -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let title = move || {
-        let (first, days) = view.range();
-        range_label(first, days)
-    };
+    let title = move || view.title();
     let mode_button = move |mode: Mode, label: &'static str, key: &'static str| {
         view! {
             <button
@@ -205,6 +265,7 @@ fn AgendaToolbar(view: View) -> impl IntoView {
             <div class="segmented" role="group" aria-label="View">
                 {mode_button(Mode::List, "List", "l")}
                 {mode_button(Mode::Week, "Week", "w")}
+                {mode_button(Mode::Month, "Month", "m")}
             </div>
             <button
                 class="primary"
@@ -442,6 +503,81 @@ fn WeekColumn(placed: Vec<Placed>, day: i64, today: i64) -> impl IntoView {
                     }
                 })
                 .collect_view()}
+        </div>
+    }
+}
+
+/// A month as a grid of weeks: each day lists its events as chips.
+#[component]
+fn MonthView(placed: Vec<Placed>, view: View) -> impl IntoView {
+    let today = today();
+    let grid = MonthGrid::new(view.anchor.get_untracked());
+    let heads = (grid.first..grid.first + 7).map(|day| {
+        let (name, _) = day_label(day, i64::MIN);
+        view! { <div class="month-day-head">{name.chars().take(3).collect::<String>()}</div> }
+    });
+    view! {
+        <div class="agenda-body month">
+            <div class="month-head">{heads.collect_view()}</div>
+            <div class="month-grid" style=format!("--weeks: {}", grid.weeks)>
+                {(grid.first..grid.first + grid.days()).map(|day| {
+                    let items = day_items(&placed, day);
+                    let state = DayState { today: day == today, outside: !grid.in_month(day) };
+                    view! { <MonthDay day items state view /> }
+                }).collect_view()}
+            </div>
+        </div>
+    }
+}
+
+/// How a day of the month grid is marked.
+#[derive(Clone, Copy)]
+struct DayState {
+    today: bool,
+    /// A day of the month before or after.
+    outside: bool,
+}
+
+#[component]
+fn MonthDay(day: i64, items: Vec<Placed>, state: DayState, view: View) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let (shown, hidden) = chips_shown(items.len(), MONTH_CHIPS);
+    let number = crate::calendar_time::format_local(day * DAY, "%-d");
+    let name = crate::calendar_time::format_local(day * DAY, "%A, %-d %B %Y");
+    view! {
+        <div class="month-day" class:today=state.today class:outside=state.outside
+            title="Click to add an event"
+            on:click=move |_| create_at(ui, day, Some(MONTH_CREATE_HOUR * 60))>
+            <button class="month-day-number tabular" aria-label=name
+                on:click=move |event| { event.stop_propagation(); view.open_day(day); }>
+                {number}
+            </button>
+            {items.into_iter().take(shown).map(|placed| view! { <MonthChip placed day /> }).collect_view()}
+            {(hidden > 0).then(|| view! {
+                <button class="month-more"
+                    on:click=move |event| { event.stop_propagation(); view.open_day(day); }>
+                    {format!("+{hidden} more")}
+                </button>
+            })}
+        </div>
+    }
+}
+
+#[component]
+fn MonthChip(placed: Placed, day: i64) -> impl IntoView {
+    let class = format!("month-chip{}", status_class(&placed.item));
+    let time = chip_time(&placed, day);
+    let title = details(&placed, day);
+    let item = placed.item;
+    let style = color_style(&item);
+    let opened = item.clone();
+    let pressed = item.clone();
+    view! {
+        <div class=class style=style title=title tabindex="0" role="button"
+            on:click=move |event| { event.stop_propagation(); open_item(&opened); }
+            on:keydown=move |event| if event.key() == "Enter" { open_item(&pressed) }>
+            {time.map(|time| view! { <span class="month-chip-time tabular">{time}</span> })}
+            <span class="ellipsis">{item.summary.unwrap_or_else(|| "(no title)".to_owned())}</span>
         </div>
     }
 }
