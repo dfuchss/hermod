@@ -342,8 +342,9 @@ pub struct DavAccountConfig {
 
 impl DavAccountConfig {
     /// Whether `other` reaches the same data: the same server (host, in any case and with or
-    /// without its final dot, and port) and the same user. Unreadable URLs are compared as
-    /// written.
+    /// without its final dot, and port) and the same user. URLs are compared as the account
+    /// stores them ([`crate::normalized_url`]: a bare host name is an `https://` address);
+    /// unreadable ones as written.
     ///
     /// The path does not count, on purpose: the root, the DAV root or a home set of one server
     /// find the same collections for the same user, so a path change keeps the stored contacts
@@ -356,7 +357,7 @@ impl DavAccountConfig {
 
 /// The host and port of a URL, or the URL itself if it names none.
 fn server_of(url: &str) -> (String, Option<u16>) {
-    match url::Url::parse(url.trim()) {
+    match url::Url::parse(&crate::normalized_url(url)) {
         Ok(parsed) if parsed.host_str().is_some() => (
             parsed
                 .host_str()
@@ -1221,6 +1222,8 @@ mod tests {
             "https://cloud.example.org/remote.php/dav",
             "https://CLOUD.example.org./",
             "https://cloud.example.org:443/remote.php/dav/calendars/ada/",
+            "cloud.example.org",
+            " HTTPS://Cloud.example.org/dav ",
         ] {
             assert!(cloud.same_server(&account(same, "ada")), "{same}");
         }
@@ -1229,6 +1232,7 @@ mod tests {
             account("https://other.example.org", "ada"),
             account("https://cloud.example.org:8443", "ada"),
             account("http://cloud.example.org", "ada"),
+            account("cloud.example.org:8443", "ada"),
         ] {
             assert!(!cloud.same_server(&other), "{other:?}");
         }
