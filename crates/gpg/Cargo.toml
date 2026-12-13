@@ -14,7 +14,7 @@ percent-encoding.workspace = true
 serde.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["process", "io-util", "time", "macros", "fs"] }
+tokio = { workspace = true, features = ["process", "io-util", "time", "macros", "fs", "sync"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg.workspace = true

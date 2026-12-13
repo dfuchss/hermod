@@ -217,15 +217,10 @@ impl GpgsmBackend {
             PassphrasePrompt::Allow => self.runner.timeout().max(PROMPT_TIMEOUT),
             PassphrasePrompt::Never => self.runner.timeout(),
         };
-        #[cfg(windows)]
-        {
-            self.runner
-                .launch_daemons(self.revocation == RevocationChecks::Online)
-                .await;
-            run_with_input_pipe(&self.runner, all_arguments, stdin, limit).await
-        }
-        #[cfg(not(windows))]
-        self.runner.run_within(all_arguments, stdin, limit).await
+        self.runner
+            .prepare_daemons(prompt, self.revocation == RevocationChecks::Online)
+            .await?;
+        run_gpgsm(&self.runner, all_arguments, stdin, limit).await
     }
 
     /// Runs a verification; with revocation checks on, gpgsm writes an audit log, which tells
@@ -398,13 +393,23 @@ fn encrypted_to(output: &RunOutput) -> Vec<String> {
         .collect()
 }
 
-/// Writes the detached signature to a temporary file for `gpgsm --verify <file> -`.
+/// Runs gpgsm with `input` on stdin.
+#[cfg(not(windows))]
+async fn run_gpgsm(
+    runner: &ProcessRunner,
+    arguments: Vec<OsString>,
+    input: &[u8],
+    limit: std::time::Duration,
+) -> Result<RunOutput, GpgError> {
+    runner.run_within(arguments, input, limit).await
+}
+
 /// Runs gpgsm on Windows with its input through a named pipe ([`crate::input_pipe`]), served
 /// while gpgsm runs: in place of the `-` after `--`, or as the last argument where the input
 /// was implied. A run that ends before it read its input fails as it would without; input that
 /// could not be handed over fails the run.
 #[cfg(windows)]
-async fn run_with_input_pipe(
+async fn run_gpgsm(
     runner: &ProcessRunner,
     mut arguments: Vec<OsString>,
     input: &[u8],
@@ -443,6 +448,7 @@ async fn run_with_input_pipe(
     }
 }
 
+/// Writes the detached signature to a temporary file for `gpgsm --verify <file> -`.
 fn signature_file(signature: &[u8]) -> Result<tempfile::NamedTempFile, GpgError> {
     let mut file =
         tempfile::NamedTempFile::new().map_err(|error| GpgError::Failed(error.to_string()))?;

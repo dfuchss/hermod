@@ -247,6 +247,41 @@ async fn an_unknown_signer_is_reported_as_unknown_key() {
     assert_eq!(verdicts[0].signer_user_ids, Vec::new());
 }
 
+/// With no agent running (as after a login), the first operations that ask for the passphrase
+/// get it from the pinentry and succeed at once, without a retry.
+#[tokio::test]
+async fn the_first_prompts_succeed_while_no_agent_runs() {
+    let Some(home) = TestHome::new() else { return };
+    let bob = home.generate_key(BOB, "a-passphrase");
+    let ciphertext = home.gpg(&[
+        "--trust-model",
+        "always",
+        "--armor",
+        "--encrypt",
+        "--recipient",
+        bob.as_str(),
+    ]);
+    home.directory.set_passphrase(Some("a-passphrase"));
+    home.kill_agent();
+    let backend = home.backend();
+    backend
+        .decrypt(&ciphertext, PassphrasePrompt::Allow)
+        .await
+        .expect("the first decryption");
+    assert_eq!(home.directory.pinentry_requests(), ["GETPIN"]);
+    home.kill_agent();
+    let signature = backend
+        .sign_detached(MESSAGE, &bob, PassphrasePrompt::Allow)
+        .await
+        .expect("the first signature");
+    assert_eq!(home.directory.pinentry_requests(), ["GETPIN", "GETPIN"]);
+    let verdicts = backend
+        .verify_detached(MESSAGE, &signature.signature)
+        .await
+        .expect("verify");
+    assert_eq!(verdicts[0].status, SignatureStatus::Good);
+}
+
 #[tokio::test]
 async fn a_passphrase_protected_key_fails_fast_without_pinentry() {
     let Some(home) = TestHome::new() else { return };

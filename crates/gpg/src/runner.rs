@@ -11,18 +11,24 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use percent_encoding::percent_decode_str;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
+use tokio::sync::OnceCell;
 
 use crate::GpgError;
+use crate::backend::PassphrasePrompt;
 use crate::status::{StatusEvent, parse_status};
 
 /// `CREATE_NO_WINDOW`: no console window flashes up for a GUI app.
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// How long `gpgconf --launch` may take to start a daemon.
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Caps on what one run may produce; above them the child is killed (a compressed message can
 /// expand to gigabytes).
@@ -77,6 +83,8 @@ pub struct ProcessRunner {
     /// Whether the program writes its log to `--log-file` (gpg); gpgsm ignores the option
     /// outside server mode, so its log lines stay on stderr between the status lines.
     log_file: bool,
+    /// Whether the home uses keyboxd, found out once ([`Self::launch_daemons`]).
+    keyboxd: Arc<OnceCell<bool>>,
 }
 
 impl ProcessRunner {
@@ -87,6 +95,7 @@ impl ProcessRunner {
             homedir,
             timeout,
             log_file: true,
+            keyboxd: Arc::default(),
         }
     }
 
@@ -118,6 +127,7 @@ impl ProcessRunner {
     pub fn with_homedir(&self, homedir: &Path) -> Self {
         Self {
             homedir: Some(homedir.to_path_buf()),
+            keyboxd: Arc::default(),
             ..self.clone()
         }
     }
@@ -225,14 +235,28 @@ impl ProcessRunner {
         command
     }
 
-    /// `gpgconf` next to the program, quiet and killed with the caller.
-    fn gpgconf_command(&self) -> Command {
-        let gpgconf = self.program.with_file_name(if cfg!(windows) {
+    /// `gpgconf` of the program's `GnuPG`: next to it (or next to the file a link names), else
+    /// the one on `PATH`.
+    fn gpgconf(&self) -> PathBuf {
+        let name = if cfg!(windows) {
             "gpgconf.exe"
         } else {
             "gpgconf"
-        });
-        let mut command = Command::new(gpgconf);
+        };
+        [
+            Some(self.program.clone()),
+            std::fs::canonicalize(&self.program).ok(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|program| program.with_file_name(name))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| PathBuf::from(name))
+    }
+
+    /// `gpgconf`, quiet and killed with the caller.
+    fn gpgconf_command(&self) -> Command {
+        let mut command = Command::new(self.gpgconf());
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -243,57 +267,98 @@ impl ProcessRunner {
         command
     }
 
-    /// Starts the daemons a run may use before it starts them itself, on Windows: there
-    /// `GnuPG` (2.5) loses its stderr when gpg or gpgsm start gpg-agent, keyboxd or dirmngr.
-    /// The status lines after the start are lost, and what is written to stderr later can land
-    /// in a file opened since (seen: a trustdb overwritten with log text). gpg-agent always,
-    /// keyboxd when the home uses it, dirmngr when the run may go to the `network`. A daemon
-    /// that does not start is left to the run to report.
-    #[cfg(windows)]
-    pub(crate) async fn launch_daemons(&self, network: bool) {
+    /// Starts the daemons a run may use (`gpgconf --launch`) before the program would start
+    /// them itself. On Windows before every run: there `GnuPG` (2.5) loses its stderr when gpg
+    /// or gpgsm start gpg-agent, keyboxd or dirmngr, so the status lines after the start are
+    /// lost and what is written to stderr later can land in a file opened since (seen: a
+    /// trustdb overwritten with log text); a daemon that cannot be launched fails the run. On
+    /// other systems before runs that may ask for a passphrase, so the prompt comes from an
+    /// agent that runs already; there a failed launch leaves the start to gpg as before.
+    pub(crate) async fn prepare_daemons(
+        &self,
+        prompt: PassphrasePrompt,
+        network: bool,
+    ) -> Result<(), GpgError> {
+        if cfg!(windows) {
+            self.launch_daemons(network).await
+        } else {
+            if prompt == PassphrasePrompt::Allow {
+                let _ = self.launch_daemons(network).await;
+            }
+            Ok(())
+        }
+    }
+
+    /// gpg-agent always, keyboxd when the home uses it, dirmngr when the run may go to the
+    /// `network`; at the same time.
+    async fn launch_daemons(&self, network: bool) -> Result<(), GpgError> {
         let dirmngr = async {
             if network {
-                self.launch("dirmngr").await;
+                self.launch("dirmngr").await
+            } else {
+                Ok(())
             }
         };
         let keyboxd = async {
             if self.uses_keyboxd().await {
-                self.launch("keyboxd").await;
+                self.launch("keyboxd").await
+            } else {
+                Ok(())
             }
         };
-        tokio::join!(self.launch("gpg-agent"), dirmngr, keyboxd);
+        let (agent, dirmngr, keyboxd) = tokio::join!(self.launch("gpg-agent"), dirmngr, keyboxd);
+        agent.and(dirmngr).and(keyboxd)
     }
 
     /// `gpgconf --launch <daemon>`: starts it unless it runs.
-    #[cfg(windows)]
-    async fn launch(&self, daemon: &str) {
+    async fn launch(&self, daemon: &str) -> Result<(), GpgError> {
         let mut command = self.gpgconf_command();
         if let Some(homedir) = &self.homedir {
             command.arg("--homedir").arg(homedir);
         }
         command.args(["--launch", daemon]);
-        let _ = tokio::time::timeout(self.timeout, command.output()).await;
+        let failed = |reason: String| {
+            GpgError::Launch(format!(
+                "{} --launch {daemon}: {reason}",
+                self.gpgconf().display()
+            ))
+        };
+        match tokio::time::timeout(LAUNCH_TIMEOUT, command.output()).await {
+            Ok(Ok(output)) if output.status.success() => Ok(()),
+            Ok(Ok(output)) => Err(failed(output.status.to_string())),
+            Ok(Err(error)) => Err(failed(error.to_string())),
+            Err(_) => Err(failed("timed out".to_owned())),
+        }
     }
 
-    /// Whether gpg reads the home's public keys through keyboxd (`use-keyboxd`, which `GnuPG`
-    /// writes into `common.conf` of a new home).
-    #[cfg(windows)]
+    /// Whether gpg reads public keys through keyboxd: `use-keyboxd` in the home's `common.conf`
+    /// (`GnuPG` writes it into a new home) or `gpg.conf`, or in the system-wide `common.conf`.
+    /// Found out once per runner.
     async fn uses_keyboxd(&self) -> bool {
-        let Some(home) = self.home_directory().await else {
-            return false;
-        };
-        for name in ["common.conf", "gpg.conf"] {
-            let Ok(text) = tokio::fs::read_to_string(home.join(name)).await else {
-                continue;
-            };
-            if text
-                .lines()
-                .any(|line| line.split_whitespace().next() == Some("use-keyboxd"))
-            {
-                return true;
-            }
-        }
-        false
+        *self
+            .keyboxd
+            .get_or_init(|| async {
+                let home = self.home_directory().await;
+                let system = self.gpgconf_directory("sysconfdir").await;
+                let files = [
+                    home.as_ref().map(|home| home.join("common.conf")),
+                    home.as_ref().map(|home| home.join("gpg.conf")),
+                    system.map(|system| system.join("common.conf")),
+                ];
+                for file in files.into_iter().flatten() {
+                    let Ok(text) = tokio::fs::read_to_string(file).await else {
+                        continue;
+                    };
+                    if text
+                        .lines()
+                        .any(|line| line.split_whitespace().next() == Some("use-keyboxd"))
+                    {
+                        return true;
+                    }
+                }
+                false
+            })
+            .await
     }
 
     /// The `GnuPG` home in use: the configured one, else what `gpgconf --list-dirs homedir` says.
@@ -301,8 +366,16 @@ impl ProcessRunner {
         if let Some(homedir) = &self.homedir {
             return Some(homedir.clone());
         }
+        self.gpgconf_directory("homedir").await
+    }
+
+    /// A directory `gpgconf --list-dirs <name>` names.
+    async fn gpgconf_directory(&self, name: &str) -> Option<PathBuf> {
         let mut command = self.gpgconf_command();
-        command.args(["--list-dirs", "homedir"]);
+        if let Some(homedir) = &self.homedir {
+            command.arg("--homedir").arg(homedir);
+        }
+        command.args(["--list-dirs", name]);
         let output = tokio::time::timeout(self.timeout, command.output())
             .await
             .ok()?
