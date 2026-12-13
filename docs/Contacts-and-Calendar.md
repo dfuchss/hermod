@@ -5,6 +5,7 @@ Contacts and calendars come from a **DAV account**: one login to a CardDAV and C
 - The URL must be `https://`: the server (Hermod finds the rest through `/.well-known/carddav` and `/.well-known/caldav`), the DAV root (for Nextcloud `https://cloud.example.org/remote.php/dav`) or a home set.
 - The login is HTTP Basic; for Nextcloud use an app password. The password goes to the system keychain.
 - Address books and calendars sync incrementally (`sync-collection`, or by comparing ETags where the server has no sync tokens).
+- Settings → Accounts lists every address book and calendar of the server with a switch each; all are synced until you switch one off, also those added later. Switched off, its contacts or events are deleted from this computer (Contacts, Calendar, search and the recipient suggestions no longer have them); it stays listed, and switched on again it is synced afresh. A change you made to it that has not reached the server yet keeps it on: Hermod sends such changes first, and if it cannot (offline, or a conflict waits for your choice), it says so and changes nothing.
 
 ## Contacts
 

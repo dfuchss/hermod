@@ -3,6 +3,7 @@
 //! (`storage.rs`), security and remote images. Every change is saved at once (forms on their Save button).
 
 use crate::account_edit::{EditAccount, EditDavAccount, run_account_change};
+use crate::dav_collections::DavCollectionLists;
 use crate::dialog::Modal;
 use crate::icon::Icon;
 use crate::key_setup::{KeyBackup, KeySetupDialog, SmimeImport, key_summary};
@@ -421,6 +422,7 @@ fn AccountsSection() -> impl IntoView {
                 </button>
             </span>
         </div>
+        <DavCollectionLists dav />
         <AccountLookup />
         <AccountTaskDialog task dav />
     }
