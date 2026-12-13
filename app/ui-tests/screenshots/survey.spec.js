@@ -241,7 +241,7 @@ test('survey: calendar and contacts', async ({ app }) => {
   await survey(page, 'event-invitation');
   await page.keyboard.press('Escape');
 
-  await page.keyboard.press('p');
+  await page.keyboard.press('Meta+3');
   const contacts = page.getByRole('region', { name: 'Contacts' });
   const list = contacts.getByRole('navigation', { name: 'Contact list' });
   await list.getByRole('button', { name: /Hana Sato/ }).click();

@@ -31,7 +31,7 @@ thread_local! {
     /// The mail layout saves: whether one is on its way, and the latest wanted after it.
     static LAYOUT_SAVES: std::cell::RefCell<LayoutSaves> = std::cell::RefCell::default();
     /// The row height of the last settings seen, for code outside the reactive tree.
-    static ROW: Cell<i32> = const { Cell::new(ROW_HEIGHT) };
+    static ROW: Cell<i32> = const { Cell::new(LINE_ROW_HEIGHT) };
     /// The settings of the main window, for code outside the reactive tree (the demo).
     static CURRENT: Cell<Option<Settings>> = const { Cell::new(None) };
 }
@@ -415,10 +415,10 @@ fn GeneralChoices() -> impl IntoView {
                 {density(Density::Compact, "Compact")}
             </div>
         </SettingRow>
-        <SettingRow label="Mail layout" hint="The message list beside the message or above it.">
+        <SettingRow label="Mail layout" hint="The message list above the message or beside it.">
             <div class="segmented">
-                {layout(MailLayout::Columns, "Columns")}
                 {layout(MailLayout::Stacked, "List above message")}
+                {layout(MailLayout::Columns, "Columns")}
             </div>
         </SettingRow>
         <SettingRow label="Calendar view" hint="What the calendar shows when it opens.">
@@ -1315,10 +1315,10 @@ mod tests {
     #[test]
     fn fingerprints_are_grouped_and_rows_follow_the_density() {
         assert_eq!(group_fingerprint("ABCD1234EF"), "ABCD 1234 EF");
-        assert_eq!(row_height(), ROW_HEIGHT);
-        ROW.with(|row| row.set(COMPACT_ROW_HEIGHT));
-        assert_eq!(row_height(), COMPACT_ROW_HEIGHT);
-        ROW.with(|row| row.set(ROW_HEIGHT));
+        assert_eq!(row_height(), LINE_ROW_HEIGHT);
+        ROW.with(|row| row.set(COMPACT_LINE_ROW_HEIGHT));
+        assert_eq!(row_height(), COMPACT_LINE_ROW_HEIGHT);
+        ROW.with(|row| row.set(LINE_ROW_HEIGHT));
     }
 
     #[test]
@@ -1359,14 +1359,14 @@ mod tests {
     #[test]
     fn rows_are_one_line_above_the_reader() {
         let mut general = GeneralSettings::default();
-        assert_eq!(general.mail_layout, MailLayout::Columns);
-        assert_eq!(row_height_of(&general), ROW_HEIGHT);
-        general.mail_layout = MailLayout::Stacked;
+        assert_eq!(general.mail_layout, MailLayout::Stacked);
         assert_eq!(row_height_of(&general), LINE_ROW_HEIGHT);
-        general.density = Density::Compact;
-        assert_eq!(row_height_of(&general), COMPACT_LINE_ROW_HEIGHT);
         general.mail_layout = MailLayout::Columns;
+        assert_eq!(row_height_of(&general), ROW_HEIGHT);
+        general.density = Density::Compact;
         assert_eq!(row_height_of(&general), COMPACT_ROW_HEIGHT);
+        general.mail_layout = MailLayout::Stacked;
+        assert_eq!(row_height_of(&general), COMPACT_LINE_ROW_HEIGHT);
     }
 
     #[test]
@@ -1378,15 +1378,15 @@ mod tests {
         };
         CURRENT.with(|current| current.set(Some(settings)));
         let height = Memo::new(move |_| row_height());
-        assert_eq!(height.get_untracked(), ROW_HEIGHT);
+        assert_eq!(height.get_untracked(), LINE_ROW_HEIGHT);
         settings
             .general
             .update(|general| general.density = Density::Compact);
-        assert_eq!(height.get_untracked(), COMPACT_ROW_HEIGHT);
+        assert_eq!(height.get_untracked(), COMPACT_LINE_ROW_HEIGHT);
         settings
             .general
-            .update(|general| general.mail_layout = MailLayout::Stacked);
-        assert_eq!(height.get_untracked(), COMPACT_LINE_ROW_HEIGHT);
+            .update(|general| general.mail_layout = MailLayout::Columns);
+        assert_eq!(height.get_untracked(), COMPACT_ROW_HEIGHT);
         CURRENT.with(|current| current.set(None));
     }
 }

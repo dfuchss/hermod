@@ -936,7 +936,7 @@ mod tests {
             appearance: crate::settings::Appearance {
                 density: hermod_protocol::Density::Compact,
                 calendar_view: hermod_protocol::CalendarView::Month,
-                mail_layout: hermod_protocol::MailLayout::Stacked,
+                mail_layout: hermod_protocol::MailLayout::Columns,
                 stacked_list_height: Some(320),
                 intro_done: true,
             },
@@ -995,32 +995,31 @@ mod tests {
         }
     }
 
-    /// The mail screen keeps its columns and the default list height unless the file says
-    /// otherwise; the defaults are not written back, a choice and a dragged height are.
+    /// A file without a layout opens the stacked mail screen with the default list height;
+    /// the layout is always written, so a chosen Columns survives, and a dragged height is
+    /// written too.
     #[test]
-    fn the_mail_layout_defaults_to_columns_and_round_trips() {
+    fn the_mail_layout_defaults_to_stacked_and_round_trips() {
         use hermod_protocol::MailLayout;
         let directory = tempfile::TempDir::new().unwrap();
         let path = directory.path().join("accounts.toml");
         fs::write(&path, "[appearance]\ndensity = \"compact\"\n").unwrap();
         let old = Config::load(&path).unwrap();
-        assert_eq!(old.appearance.mail_layout, MailLayout::Columns);
+        assert_eq!(old.appearance.mail_layout, MailLayout::Stacked);
         assert_eq!(old.appearance.stacked_list_height, None);
         old.save(&path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
-        assert!(
-            !text.contains("mail_layout") && !text.contains("stacked_list_height"),
-            "{text}"
-        );
+        assert!(!text.contains("stacked_list_height"), "{text}");
+        assert!(text.contains("mail_layout = \"stacked\""), "{text}");
         let mut config = Config::default();
-        config.appearance.mail_layout = MailLayout::Stacked;
+        config.appearance.mail_layout = MailLayout::Columns;
         config.appearance.stacked_list_height = Some(288);
         config.save(&path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.contains("mail_layout = \"stacked\""), "{text}");
+        assert!(text.contains("mail_layout = \"columns\""), "{text}");
         assert!(text.contains("stacked_list_height = 288"), "{text}");
         let loaded = Config::load(&path).unwrap();
-        assert_eq!(loaded.appearance.mail_layout, MailLayout::Stacked);
+        assert_eq!(loaded.appearance.mail_layout, MailLayout::Columns);
         assert_eq!(loaded.appearance.stacked_list_height, Some(288));
     }
 

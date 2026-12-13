@@ -211,6 +211,7 @@ pub(crate) fn Agenda() -> impl IntoView {
     view! {
         <section class="agenda" aria-label="Calendar">
             <AgendaToolbar view />
+            <CalendarStrip />
             <ConflictBanner />
             <Transition fallback=|| view! { <div class="agenda-body" /> }>
                 {move || {
@@ -266,24 +267,6 @@ fn AgendaToolbar(view: View) -> impl IntoView {
             </div>
             <h1 class="agenda-title tabular">{title}</h1>
             <span class="spacer" />
-            <ul class="calendar-legend" aria-label="Calendars">
-                {move || {
-                    ui.calendars()
-                        .get()
-                        .into_iter()
-                        .map(|calendar| {
-                            let style = safe_color(calendar.color.as_deref())
-                                .map(|color| format!("--calendar-color: {color}"));
-                            view! {
-                                <li style=style title=calendar.account.clone()>
-                                    <span class="calendar-dot" aria-hidden="true" />
-                                    {calendar.name}
-                                </li>
-                            }
-                        })
-                        .collect_view()
-                }}
-            </ul>
             <div class="segmented" role="group" aria-label="View">
                 {mode_button(Mode::List, "List", "l")}
                 {mode_button(Mode::Week, "Week", "w")}
@@ -300,6 +283,38 @@ fn AgendaToolbar(view: View) -> impl IntoView {
                 "New event"
             </button>
         </header>
+    }
+}
+
+/// The calendars the agenda draws from, under the toolbar: a titled row, one chip with the
+/// calendar's colour dot per calendar (its account as the tooltip). Not there without calendars.
+#[component]
+fn CalendarStrip() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    view! {
+        <Show when=move || ui.calendars().with(|calendars| !calendars.is_empty())>
+            <div class="calendar-strip" role="group" aria-label="Calendars">
+                <span class="calendar-strip-title" aria-hidden="true">"Calendars"</span>
+                <ul>
+                    {move || {
+                        ui.calendars()
+                            .get()
+                            .into_iter()
+                            .map(|calendar| {
+                                let style = safe_color(calendar.color.as_deref())
+                                    .map(|color| format!("--calendar-color: {color}"));
+                                view! {
+                                    <li style=style title=calendar.account.clone()>
+                                        <span class="calendar-dot" aria-hidden="true" />
+                                        <span class="ellipsis">{calendar.name}</span>
+                                    </li>
+                                }
+                            })
+                            .collect_view()
+                    }}
+                </ul>
+            </div>
+        </Show>
     }
 }
 

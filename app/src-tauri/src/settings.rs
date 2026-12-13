@@ -307,23 +307,23 @@ mod tests {
             )
             .await
             .unwrap();
-        set_mail_layout(&setup.engine, MailLayout::Stacked, Some(280))
+        set_mail_layout(&setup.engine, MailLayout::Columns, Some(280))
             .await
             .unwrap();
         let read = general_settings(&setup.engine).await.unwrap();
         assert!(read.html_by_default, "the reader's choice was kept");
         assert_eq!(read.density, Density::Compact);
-        assert_eq!(read.mail_layout, MailLayout::Stacked);
+        assert_eq!(read.mail_layout, MailLayout::Columns);
         assert_eq!(read.stacked_list_height, Some(280));
         let saved = setup.saved();
-        assert_eq!(saved.appearance.mail_layout, MailLayout::Stacked);
+        assert_eq!(saved.appearance.mail_layout, MailLayout::Columns);
         assert_eq!(saved.appearance.stacked_list_height, Some(280));
         // The General settings, saved from an older copy, leave the layout alone.
         set_general_settings(&setup.engine, general).await.unwrap();
         let read = general_settings(&setup.engine).await.unwrap();
-        assert_eq!(read.mail_layout, MailLayout::Stacked);
+        assert_eq!(read.mail_layout, MailLayout::Columns);
         assert_eq!(read.stacked_list_height, Some(280));
-        set_mail_layout(&setup.engine, MailLayout::Columns, None)
+        set_mail_layout(&setup.engine, MailLayout::Stacked, None)
             .await
             .unwrap();
         assert_eq!(setup.saved().appearance.stacked_list_height, None);

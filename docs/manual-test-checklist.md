@@ -71,7 +71,7 @@ untrusted throwaway CA. Any other build (e.g. the bundle) runs against them afte
 
 ## 2. Reading
 
-- [ ] Settings → General → Mail layout → **List above message**. Expected: the list moves above the reader at once, one line per message (sender, subject, date) under From/Subject/Date headers, unread rows bold, marks for attachment, reply and flag. Click, `J`/`K`, the arrow keys, Shift and Cmd/Ctrl selection, drag to a folder and search work as in the columns layout. Light and dark both readable.
+- [ ] Fresh start (no `mail_layout` in the accounts file). Expected: the list is above the reader, one line per message (sender, subject, date) under From/Subject/Date headers, unread rows bold, marks for attachment, reply and flag. Click, `J`/`K`, the arrow keys, Shift and Cmd/Ctrl selection, drag to a folder and search work as in the columns layout. Settings → General → Mail layout shows **List above message** chosen; **Columns** puts the list beside the reader at once, and the file then says `mail_layout = "columns"`. Light and dark both readable.
 - [ ] In that layout, drag the bar between list and reader. Expected: the list follows the pointer; the list stays at least 200 px, the reader at least 200 px. Tab to the bar: it shows a focus ring and the arrow keys move it. A double click resets it. Restart: layout and height are kept. Make the window small: both panes stay usable. **Columns** brings back the three columns.
 - [ ] `reader`: select a message. Expected: header (from, to, date), body as text, unread dot clears.
 - [ ] `html`: open the HTML message. Expected: HTML renders in the sandboxed frame with layout intact, no scripts run.

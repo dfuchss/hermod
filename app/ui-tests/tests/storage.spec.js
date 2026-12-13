@@ -75,7 +75,8 @@ test('download options, free space and search on the server', async ({ app }, te
   await expect(row(page, /revised floor plan/)).toHaveCount(0);
   await page.getByRole('button', { name: 'On the server' }).click();
   await expect(row(page, /revised floor plan/)).toBeVisible();
-  await expect(messageList(page).getByRole('row')).toHaveCount(1);
+  // One message row (the stacked layout's column header row is not one).
+  await expect(messageList(page).getByRole('row').filter({ hasNot: page.getByRole('columnheader') })).toHaveCount(1);
   await shoot(page, 'search-on-server');
 
   // Opened, the body comes back from the server.
@@ -112,8 +113,8 @@ test('the mail data moves to another folder, the old copy stays', async ({ app }
   await expect(confirm.getByRole('heading', { name: 'Mail data moved' })).toBeVisible();
   await expect(confirm.getByText('Hermod uses the new folder from its next start.')).toBeVisible();
   const location = readFileSync(join(demo, 'storage.toml'), 'utf8');
-  expect(location).toMatch(/^data_dir = ".*Hermod data"$/m);
-  expect(location).toMatch(/^previous = ".*hermod-demo[\\/]+data"$/m);
+  expect(location).toMatch(/^data_dir = ["'].*Hermod data["']$/m);
+  expect(location).toMatch(/^previous = ["'].*hermod-demo[\\/]+data["']$/m);
   expect(existsSync(join(demo, 'files', 'Hermod data', 'index.sqlite'))).toBe(true);
   expect(existsSync(join(demo, 'files', 'Hermod data', '.hermod-unfinished'))).toBe(false);
   expect(existsSync(join(demo, 'data', 'index.sqlite'))).toBe(true);

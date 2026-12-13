@@ -56,6 +56,14 @@ pub(crate) fn guarded<'a, R: Runtime, M: Manager<R>>(
     if tauri::is_dev() {
         origins.extend(app.config().build.dev_url.clone());
     }
+    // A demo never shares the webview profile of the real app (Windows: WebView2 serves all apps
+    // of one identifier from one browser process, so the demo's theme would reach the real one).
+    #[cfg(feature = "demo")]
+    let builder = if crate::demo::enabled() {
+        builder.data_directory(std::env::temp_dir().join("hermod-demo-webview"))
+    } else {
+        builder
+    };
     Ok(builder
         .use_https_scheme(use_https_scheme)
         .on_navigation(move |url| {
