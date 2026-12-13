@@ -192,7 +192,8 @@ mod intl {
                 None => {}
             }
         }
-        // The backend passes only plain language tags, which never make the constructor throw.
+        // The backend passes only well-formed BCP 47 tags (language, maybe a script and a
+        // region, maybe `-u-ca-` with a known calendar), which never make the constructor throw.
         let locales: Array = regional
             .locale
             .iter()
