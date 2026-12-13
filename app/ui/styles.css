@@ -1001,9 +1001,16 @@ input[type="checkbox"].switch:disabled { opacity: .55; cursor: default; }
 .mail-app-row .mail-app-steps { margin-top: var(--space-2); font-size: var(--text-sm); }
 .entry.drop-over { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 
-/* Move dialog */
-.move-list { list-style: none; margin: 0; padding: 0; max-height: 52vh; overflow-y: auto; }
+/* Move dialog (messages; contacts and events). A little padding keeps the focus ring of the
+   first and last entry inside the scrolling list. */
+.move-list { list-style: none; margin: 0 -4px; padding: 4px; max-height: 52vh; overflow-y: auto; overscroll-behavior: contain; }
 .move-list .entry { height: 34px; }
+.move-list ul { list-style: none; margin: 0; padding: 0; }
+.move-list .move-group + .move-group { margin-top: var(--space-1); }
+.move-heading { flex: 1; min-width: 0; }
+.move-heading h3 { overflow-wrap: anywhere; }
+.move-swatch { width: 10px; height: 10px; border-radius: var(--radius-pill); flex-shrink: 0; margin: 0 3px; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .12); }
+.move-empty { margin: 0; }
 
 /* ---------------------------------------------------------------- Compose */
 .compose { display: flex; flex-direction: column; }
@@ -1686,6 +1693,8 @@ input.narrow { width: 72px; }
   background: var(--accent); border-color: transparent; color: var(--text-on-accent);
 }
 .event-actions { align-items: center; }
+/* Delete and Move at the start, Cancel and Save at the end, also when the row wraps. */
+.event-actions .actions-start { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); margin-right: auto; }
 .event-actions button.ghost svg { width: 15px; height: 15px; }
 button.ghost.armed { background: var(--danger-soft); color: var(--danger); }
 .event-locked { display: flex; flex-direction: column; gap: var(--space-3); }
@@ -1744,10 +1753,11 @@ img.avatar.contact-photo { object-fit: cover; background: var(--surface-sunken);
 .contact-title { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .contact-title h2 { font-size: var(--text-2xl); font-weight: var(--weight-bold); letter-spacing: -.015em; line-height: var(--leading-tight); overflow-wrap: anywhere; }
 .contact-org { color: var(--text-secondary); font-size: var(--text-base); }
-.contact-book { display: flex; align-items: center; gap: 6px; color: var(--text-tertiary); font-size: var(--text-sm); }
-.contact-book svg { width: 13px; height: 13px; }
+.contact-book { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-tertiary); font-size: var(--text-sm); }
+.contact-book svg { width: 13px; height: 13px; flex-shrink: 0; }
+.contact-book .pending-tag { flex-shrink: 0; }
 .pending-tag { margin-left: var(--space-1); background: var(--warning-soft); color: var(--warning); }
-.contact-actions { display: flex; align-items: center; gap: var(--space-1); align-self: flex-start; }
+.contact-actions { display: flex; align-items: center; gap: var(--space-1); flex-shrink: 0; }
 .contact-fields {
   display: grid; grid-template-columns: var(--label-w) minmax(0, 1fr); gap: var(--space-3) var(--space-4); margin: 0;
   padding: var(--space-4) var(--space-5); border: 1px solid var(--line); border-radius: var(--radius-lg);

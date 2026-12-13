@@ -8,6 +8,7 @@ use crate::dav_api;
 use crate::dialog::Modal;
 use crate::event_fields::{DraftForm, ReminderField, RepeatFields, TimeFields};
 use crate::icon::Icon;
+use crate::move_dialog::{MoveDialog, MoveRequest, calendar_destinations};
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{EventDetails, EventDraft, InvitationResponse, OccurrenceRef, Participation};
 use leptos::prelude::*;
@@ -203,8 +204,12 @@ fn EventForm(
             <label>"Notes" <textarea rows="3" bind:value=form.description /></label>
             {move || error.get().map(|error| view! { <p class="form-error" role="alert"><Icon icon=icondata::LuCircleAlert />{error}</p> })}
             <div class="dialog-actions event-actions">
-                {event.map(|event| view! { <DeleteButton event occurrence=scoped_occurrence(scope) /> })}
-                <span class="spacer" />
+                {event.map(|event| view! {
+                    <div class="actions-start">
+                        <DeleteButton event occurrence=scoped_occurrence(scope) />
+                        <MoveButton event calendar=draft.calendar title=draft.summary.clone() recurring=scope.is_some() />
+                    </div>
+                })}
                 <button type="button" on:click=move |_| editor.close()>"Cancel"</button>
                 <button type="submit" class="primary" disabled=move || saving.get()>"Save"</button>
             </div>
@@ -269,6 +274,62 @@ fn DeleteButton(event: i64, occurrence: Option<OccurrenceRef>) -> impl IntoView 
     }
 }
 
+/// "Move to…": the event (a repeating one as the whole series) into another writable
+/// calendar; nothing if there is none.
+#[component]
+fn MoveButton(event: i64, calendar: i64, title: String, recurring: bool) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let editor = expect_context::<EventEditor>();
+    let request = RwSignal::new(None::<MoveRequest>);
+    let destinations = Memo::new(move |_| {
+        ui.calendars()
+            .with(|calendars| calendar_destinations(calendars, calendar))
+    });
+    let open = move |_| {
+        let heading = if title.trim().is_empty() {
+            "Move event".to_owned()
+        } else {
+            format!("Move “{}”", title.trim())
+        };
+        let hint = if recurring {
+            "Choose the calendar it moves to. All its events move."
+        } else {
+            "Choose the calendar it moves to."
+        };
+        request.set(Some(MoveRequest {
+            title: heading,
+            hint: hint.to_owned(),
+            destinations: destinations.get_untracked(),
+        }));
+    };
+    let pick = Callback::new(move |target: i64| {
+        let place = ui.calendars().with_untracked(|calendars| {
+            calendars
+                .iter()
+                .find(|candidate| candidate.id == target)
+                .map_or_default(|candidate| candidate.name.clone())
+        });
+        leptos::task::spawn_local(async move {
+            if ui
+                .report(dav_api::move_event(event, target).await)
+                .is_some()
+            {
+                ui.notify(NoticeKind::Success, format!("Event moved to {place}"));
+                editor.close();
+                ui.load_calendars().await;
+            }
+        });
+    });
+    view! {
+        {move || (!destinations.with(Vec::is_empty)).then(|| view! {
+            <button type="button" class="ghost" on:click=open.clone()>
+                <Icon icon=icondata::LuFolderInput />"Move to…"
+            </button>
+        })}
+        <MoveDialog request on_pick=pick />
+    }
+}
+
 fn participation_text(participation: Participation) -> &'static str {
     match participation {
         Participation::NeedsAction => "You have not answered yet.",
@@ -309,9 +370,10 @@ fn LockedEvent(
             {organizer.map(|organizer| view! { <p class="event-line"><Icon icon=icondata::LuUser />"Organized by " {organizer}</p> })}
             <div class="banner"><Icon icon=icondata::LuLock /><div class="banner-text"><p>{reason}</p></div></div>
             {invited.map(|participation| view! { <AnswerButtons event=details.event participation scope /> })}
-            <div class="dialog-actions">
-                {invited.is_some().then(|| view! { <DeleteButton event=details.event occurrence=scoped_occurrence(scope) /> })}
-                <span class="spacer" />
+            <div class="dialog-actions event-actions">
+                {invited.is_some().then(|| view! {
+                    <div class="actions-start"><DeleteButton event=details.event occurrence=scoped_occurrence(scope) /></div>
+                })}
                 <button type="button" class="primary" autofocus on:click=move |_| editor.close()>"Close"</button>
             </div>
         </div>

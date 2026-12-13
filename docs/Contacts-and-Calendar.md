@@ -16,6 +16,16 @@ Contacts (`P`) lists the people of every address book, with a prefix search. A c
 - Read-only address books (for example a company directory) show a banner, and their cards cannot be edited.
 - In the compose window, recipients complete from the address books and from the addresses in stored mail.
 
+## Moving
+
+**Move to…** moves a contact to another address book, or an event to another calendar, also to one of another DAV account. It is next to Edit on the contact's card, and next to Delete in the event editor. It lists the synced, writable address books or calendars by account.
+
+- The item shows in its new place at once. On the servers, Hermod first makes the copy in the target and deletes the original only once the target has it. Offline, or if the target is down, the original stays on its server until then. A failure in between can leave both copies, never neither.
+- The item keeps its UID, and changes waiting to be saved go along.
+- A repeating event moves as the whole series. Events with attendees and invitations do not move: deleting them from one calendar could tell the others that the event was cancelled or declined.
+- Nothing moves out of a read-only address book or calendar.
+- If the target refuses the copy (for example because it has an item with the same UID), a banner says so. **Take theirs** keeps the original where it was. If the original was changed on the server meanwhile, a banner asks before it is deleted.
+
 ## Calendar
 
 Calendar (`A`) opens in the week view by default (a change from the list of earlier versions) and shows a week grid (`W`), the agenda of the next 14 days as a list (`L`) or a month (`M`). In the week, click an empty slot to create an event there; in the month, click a free spot of a day to create one at 09:00; `N` creates one as well. The month lists each day's events as chips, and "+N more" or the day's number opens that day in the week view. `J` and `K` (or the arrows) go to the next or previous period, `T` to today. Settings → General → Calendar view chooses the view the calendar opens in: Week by default, or List or Month.

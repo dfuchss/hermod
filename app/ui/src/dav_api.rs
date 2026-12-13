@@ -92,6 +92,18 @@ pub(crate) async fn delete_contact(id: i64) -> Result<(), String> {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MoveContactArguments {
+    id: i64,
+    address_book: i64,
+}
+
+/// Moves the contact into another address book; returns its new id.
+pub(crate) async fn move_contact(id: i64, address_book: i64) -> Result<i64, String> {
+    call("move_contact", MoveContactArguments { id, address_book }).await
+}
+
+#[derive(Serialize)]
 struct EventArguments {
     event: i64,
     occurrence: Option<OccurrenceRef>,
@@ -140,6 +152,18 @@ pub(crate) async fn delete_event(
     occurrence: Option<OccurrenceRef>,
 ) -> Result<(), String> {
     call("delete_event", EventArguments { event, occurrence }).await
+}
+
+#[derive(Serialize)]
+struct MoveEventArguments {
+    event: i64,
+    calendar: i64,
+}
+
+/// Moves the event (a repeating one as the whole series) into another calendar; returns its
+/// new id.
+pub(crate) async fn move_event(event: i64, calendar: i64) -> Result<i64, String> {
+    call("move_event", MoveEventArguments { event, calendar }).await
 }
 
 #[derive(Serialize)]

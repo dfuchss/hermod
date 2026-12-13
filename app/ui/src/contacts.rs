@@ -12,6 +12,7 @@ use crate::dialog::Modal;
 use crate::format;
 use crate::icon::Icon;
 use crate::keys;
+use crate::move_dialog::{MoveDialog, MoveRequest, book_destinations};
 use crate::state::{NoticeKind, Screen, Ui};
 use crate::technical_text::technical_text;
 use hermod_protocol::{ContactCard, ContactDetails, ContactListEntry, LabeledValue};
@@ -24,6 +25,9 @@ pub(crate) struct ContactsView {
     selected: RwSignal<Option<i64>>,
     pub(crate) editing: RwSignal<Option<Editing>>,
     deleting: RwSignal<Option<ContactDetails>>,
+    /// "Move to…": what the dialog asks, and the contact (id, name) it is about.
+    moving: RwSignal<Option<MoveRequest>>,
+    moved: RwSignal<Option<(i64, String)>>,
     /// The ids in the list's order, for `J` and `K`.
     order: RwSignal<Vec<i64>>,
 }
@@ -35,6 +39,8 @@ impl ContactsView {
             selected: RwSignal::new(None),
             editing: RwSignal::new(None),
             deleting: RwSignal::new(None),
+            moving: RwSignal::new(None),
+            moved: RwSignal::new(None),
             order: RwSignal::new(Vec::new()),
         }
     }
@@ -166,6 +172,7 @@ pub(crate) fn Contacts() -> impl IntoView {
                 </div>
             </div>
             <ConfirmDeleteContact />
+            <MoveDialog request=view.moving on_pick=Callback::new(move |book| move_contact(ui, view, book)) />
         </section>
     }
 }
@@ -412,7 +419,9 @@ fn avatar(name: &str, photo: Option<String>) -> AnyView {
 
 #[component]
 fn ContactSheet(details: ContactDetails) -> impl IntoView {
+    let ui = expect_context::<Ui>();
     let view = expect_context::<ContactsView>();
+    let (details_id, details_book) = (details.id, details.address_book);
     let card = details.card.clone();
     let name = sheet_name(&card);
     let locked = details.read_only;
@@ -430,6 +439,21 @@ fn ContactSheet(details: ContactDetails) -> impl IntoView {
         let details = details.clone();
         move |_| view.deleting.set(Some(details.clone()))
     };
+    let destinations = Memo::new(move |_| {
+        ui.address_books()
+            .with(|books| book_destinations(books, details_book))
+    });
+    let open_move = {
+        let name = name.clone();
+        move |_| {
+            view.moved.set(Some((details_id, name.clone())));
+            view.moving.set(Some(MoveRequest {
+                title: format!("Move {name}"),
+                hint: "Choose the address book it moves to.".to_owned(),
+                destinations: destinations.get_untracked(),
+            }));
+        }
+    };
     view! {
         <article class="contact-sheet">
             <header class="contact-head">
@@ -439,14 +463,20 @@ fn ContactSheet(details: ContactDetails) -> impl IntoView {
                     {(!card.organization.is_empty()).then(|| view! { <p class="contact-org">{card.organization.clone()}</p> })}
                     <p class="contact-book">
                         <Icon icon=icondata::LuBookUser />
-                        {details.address_book_name.clone()}
+                        <span class="contact-book-name ellipsis" data-tooltip=crate::move_dialog::long_name_hint(&details.address_book_name)>{details.address_book_name.clone()}</span>
                         {details.pending.then(|| view! { <span class="agenda-tag pending-tag">"Waiting to be saved"</span> })}
                     </p>
                 </div>
                 <div class="contact-actions">
-                    <button data-shortcut="edit-contact" title="Edit (E)" disabled=locked on:click=edit>
+                    <button data-shortcut="edit-contact" data-tooltip=format!("Edit contact  {}", keys::label("E")) disabled=locked on:click=edit>
                         <Icon icon=icondata::LuPencil />"Edit"
                     </button>
+                    {move || (!destinations.with(Vec::is_empty)).then(|| view! {
+                        <button class="icon-button" aria-label="Move to…" data-tooltip="Move to another address book"
+                            disabled=locked on:click=open_move.clone()>
+                            <Icon icon=icondata::LuFolderInput />
+                        </button>
+                    })}
                     <button class="icon-button danger" aria-label="Delete contact" data-tooltip=format!("Delete contact  {}", keys::label("Backspace"))
                         data-shortcut="delete-contact" disabled=locked on:click=delete>
                         <Icon icon=icondata::LuTrash2 />
@@ -558,6 +588,27 @@ fn birthday_text(birthday: &str) -> String {
         || birthday.to_owned(),
         |local| dates::format(style, local.timestamp().as_second()),
     )
+}
+
+/// Moves the contact chosen for "Move to…" into `book`, then shows it there.
+fn move_contact(ui: Ui, view: ContactsView, book: i64) {
+    let Some((id, name)) = view.moved.get_untracked() else {
+        return;
+    };
+    view.moved.set(None);
+    let place = ui.address_books().with_untracked(|books| {
+        books
+            .iter()
+            .find(|candidate| candidate.id == book)
+            .map_or_default(|candidate| candidate.name.clone())
+    });
+    leptos::task::spawn_local(async move {
+        if let Some(moved) = ui.report(dav_api::move_contact(id, book).await) {
+            ui.notify(NoticeKind::Success, format!("{name} moved to {place}"));
+            ui.load_calendars().await;
+            view.select(moved);
+        }
+    });
 }
 
 #[component]

@@ -43,6 +43,7 @@ mod keys;
 mod links;
 mod mail_app;
 mod message_list;
+mod move_dialog;
 mod outbox;
 mod password_dialog;
 mod printing;

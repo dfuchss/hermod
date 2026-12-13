@@ -174,6 +174,9 @@ untrusted throwaway CA. Any other build (e.g. the bundle) runs against them afte
 - [ ] Search contacts by partial name/email. Expected: matches by full-text; odd characters do not break it.
 - [ ] **[DOCKER]** Add or edit a contact of `dev-cloud` (when the UI offers it). Expected: change appears on the server (Nextcloud web UI http://127.0.0.1:10080, or `curl -u alice:Fictional-Cloud-Pass-34 http://127.0.0.1:10080/remote.php/dav/addressbooks/users/alice/contacts/<uid>.vcf`).
 
+- [ ] Contacts → pick a contact → **Move to…** (folder icon next to Edit). Expected: a dialog lists the other writable address books by account (not the read-only directory, not the contact's own); arrow keys, Home, End and Enter work, Escape closes; long names end in "…" with the full name as a hint; the contact then shows in the chosen address book. A read-only contact has the button disabled.
+- [ ] **[DOCKER]** Move a contact from `dev-cloud` to `dev-radicale` (two DAV accounts), first with `dev-radicale` stopped. Expected: the contact shows in the target at once; the original stays on Nextcloud until Radicale has the copy, then it is deleted there; the vCard keeps its UID.
+
 ## 9. Calendar
 
 - [ ] `calendar`: the calendar opens in the week view (the default). Expected: the current week as a time grid. `list`: agenda list. Expected: upcoming events grouped by day.
@@ -186,6 +189,9 @@ untrusted throwaway CA. Any other build (e.g. the bundle) runs against them afte
 - [ ] Click Decline, then change to Accept. Expected: status updates each time.
 - [ ] Open a cancellation mail. Expected: event removed or marked cancelled in the agenda.
 - [ ] **[DOCKER]** Accept "Invitation: Design review" (and the recurring "Weekly sync") from Bob in `dev-alice`. Expected: `dev-bob` receives the REPLY; the event is created on Nextcloud (`curl -s -u alice:Fictional-Cloud-Pass-34 -X PROPFIND -H 'Depth: 1' http://127.0.0.1:10080/remote.php/dav/calendars/alice/personal/`). "Cancelled: Team lunch" removes or marks cancelled the team lunch in alice's calendar.
+
+- [ ] Open an own event without attendees → **Move to…**. Expected: the other writable calendars by account; a repeating event says all its events move; after the move the event shows in the chosen calendar's colour. Invitations and events with attendees offer no move (they open locked).
+- [ ] **[DOCKER]** Move a repeating event from `dev-cloud` Personal to Work, and to `dev-radicale`. Expected: the whole series (with its exceptions) is in the target with the same UID; the original is gone from the source only after the copy is there.
 
 ## 10. Notifications
 
