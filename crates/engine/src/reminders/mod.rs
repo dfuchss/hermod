@@ -299,6 +299,10 @@ impl<C: Connector> ReminderScheduler<'_, C> {
     /// Announces the alarms due now that were not shown before (one
     /// [`EngineEvent::EventReminders`]) and returns how long to wait for the next check.
     pub async fn check(&mut self) -> Duration {
+        // While the data directory moves, nothing is shown or written; Hermod restarts after.
+        if self.engine.is_relocating() {
+            return Duration::from_secs(MAX_WAIT.unsigned_abs());
+        }
         if !self.fired.loaded() {
             self.fired = Fired::load(self.engine.reminders.file.clone()).await;
         }

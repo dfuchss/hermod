@@ -15,6 +15,7 @@ use hermod_core::{AccountId, MailboxId};
 use hermod_protocol::{AccountStorage, FreeSpace, FreeSpaceRequest};
 use hermod_store::{BodyCriteria, DroppableBody, Store};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 
 /// Mail of this many bytes or fewer keeps its body: a stand-in is about 1 KB plus the header.
 const SMALLEST_DROPPED: u64 = 8 * 1024;
@@ -24,6 +25,24 @@ const DROPS_PER_TASK: usize = 200;
 const DAY: i64 = 86_400;
 
 impl<C: Connector> Engine<C> {
+    /// Starts moving the data directory: from now on no account actor starts (syncs, sending
+    /// and replays refuse with [`Error::Relocating`]), reminders are not checked and the rules
+    /// memory is not written. Call it before [`Self::shutdown`]; a move that fails calls
+    /// [`Self::end_relocation`].
+    pub fn begin_relocation(&self) {
+        self.relocating.store(true, Ordering::SeqCst);
+    }
+
+    /// Ends a move that failed: actors may start again.
+    pub fn end_relocation(&self) {
+        self.relocating.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether the data directory is being moved.
+    pub fn is_relocating(&self) -> bool {
+        self.relocating.load(Ordering::SeqCst)
+    }
+
     /// Runs `task` with the data directory while nothing is written to it, for moving it
     /// (see [`crate::move_data_dir`]): the store's writer is held until `task` returns, so
     /// every change waits. Stop the actors first ([`Self::shutdown`]); a task that never

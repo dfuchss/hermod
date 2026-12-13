@@ -48,11 +48,13 @@ pub(crate) struct RuleBook {
 
 impl RuleBook {
     /// `applied`: the memory's file; None keeps it in memory.
-    pub(crate) fn new(applied: Option<PathBuf>) -> Self {
+    /// Rules remembering what they handled in `applied`; nothing is written while `paused`
+    /// (the data directory is being moved).
+    pub(crate) fn new(applied: Option<PathBuf>, paused: Arc<AtomicBool>) -> Self {
         Self {
             rules: RwLock::default(),
             unsaved: AtomicBool::new(false),
-            applied: Mutex::new(applied::Applied::new(applied)),
+            applied: Mutex::new(applied::Applied::new(applied).pausing(paused)),
             undoable: Mutex::default(),
         }
     }

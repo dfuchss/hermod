@@ -8,6 +8,8 @@ use crate::error::Error;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Entries kept; the oldest go first (mail that old has long been sorted).
 const LIMIT: usize = 50_000;
@@ -24,6 +26,8 @@ pub(crate) struct Applied {
     /// None: kept in memory only (an engine without a data directory of its own).
     path: Option<PathBuf>,
     loaded: bool,
+    /// Set while the data directory is being moved: the memory stays in memory.
+    paused: Arc<AtomicBool>,
     order: VecDeque<String>,
     known: HashSet<String>,
 }
@@ -38,6 +42,12 @@ impl Applied {
             path,
             ..Self::default()
         }
+    }
+
+    /// Writes nothing while `paused` is set.
+    pub(crate) fn pausing(mut self, paused: Arc<AtomicBool>) -> Self {
+        self.paused = paused;
+        self
     }
 
     /// Reads the file once; a missing or unreadable file is an empty memory (the worst then
@@ -132,6 +142,9 @@ impl Applied {
         let Some(path) = &self.path else {
             return Ok(());
         };
+        if self.paused.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let file = File {
             applied: self.order.iter().cloned().collect(),
         };
@@ -142,6 +155,21 @@ impl Applied {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// While the data directory moves, the memory is not written (the copy would differ).
+    #[test]
+    fn nothing_is_written_while_paused() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("rules-applied.json");
+        let paused = Arc::new(AtomicBool::new(true));
+        let mut applied = Applied::new(Some(path.clone())).pausing(Arc::clone(&paused));
+        applied.insert("r1", "aa");
+        applied.save().unwrap();
+        assert!(!path.exists());
+        paused.store(false, Ordering::SeqCst);
+        applied.save().unwrap();
+        assert!(path.exists());
+    }
 
     #[test]
     fn entries_survive_a_restart_and_deleted_rules_are_forgotten() {

@@ -182,6 +182,9 @@ pub struct Engine<C: Connector> {
     pub(crate) downloading: std::sync::Mutex<std::collections::HashSet<MessageId>>,
     /// The memory of the reminders shown and the signal of changed calendars.
     pub(crate) reminders: crate::reminders::ReminderState,
+    /// The data directory is being moved ([`Self::begin_relocation`]): no actor starts, no
+    /// reminder is checked and the rules memory is not written.
+    pub(crate) relocating: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl<C: Connector> Engine<C> {
@@ -193,6 +196,7 @@ impl<C: Connector> Engine<C> {
         settings: EngineSettings,
     ) -> Result<Self, Error> {
         let store = StoreHandle::open(data_dir, &accounts)?;
+        let relocating = Arc::new(std::sync::atomic::AtomicBool::new(false));
         Ok(Self {
             accounts: RwLock::new(accounts),
             dav_accounts: RwLock::new(Vec::new()),
@@ -216,14 +220,16 @@ impl<C: Connector> Engine<C> {
             held_drafts: std::sync::Mutex::default(),
             remote_cache: crate::remote_images::ImageCache::default(),
             user: RwLock::new(crate::settings::UserSettings::new(settings.undo_window)),
-            rules: Arc::new(crate::rules::RuleBook::new(Some(
-                data_dir.join(crate::rules::APPLIED_FILE),
-            ))),
+            rules: Arc::new(crate::rules::RuleBook::new(
+                Some(data_dir.join(crate::rules::APPLIED_FILE)),
+                Arc::clone(&relocating),
+            )),
             downloads: Arc::default(),
             downloading: std::sync::Mutex::default(),
             reminders: crate::reminders::ReminderState::new(Some(
                 data_dir.join(crate::reminders::FIRED_FILE),
             )),
+            relocating,
         })
     }
 
@@ -1074,6 +1080,9 @@ impl<C: Connector> Engine<C> {
     /// The command channel of the account's actor, starting the actor first if needed.
     async fn actor_commands(&self, account: &AccountId) -> Result<mpsc::Sender<Command>, Error> {
         let mut actors = self.actors.lock().await;
+        if self.is_relocating() {
+            return Err(Error::Relocating);
+        }
         if self.is_paused(account) {
             return Err(Error::ActorStopped(account.to_string()));
         }
