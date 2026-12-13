@@ -11,19 +11,41 @@ pub(crate) fn registrable(name: &str) -> Option<String> {
     psl::domain_str(&name).map(str::to_owned)
 }
 
+/// Whether `name` is an IP address (an IPv6 one possibly in brackets), which has no domain.
+fn is_ip(name: &str) -> bool {
+    let name = name.trim_start_matches('[').trim_end_matches(']');
+    name.parse::<std::net::IpAddr>().is_ok()
+}
+
+/// The registrable domain of `name` if its public suffix is on the list: a name under an
+/// unknown suffix (the list's `*` rule gives every last label one, `1.10` for `192.168.1.10`)
+/// has no registrable domain to share with another.
+fn listed_registrable(name: &str) -> Option<String> {
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    psl::suffix(name.as_bytes())
+        .filter(psl::Suffix::is_known)
+        .and_then(|_| psl::domain_str(&name))
+        .map(str::to_owned)
+}
+
 /// Whether `host` lies within `domain`: the same name, a name below it, or a name of the same
-/// registrable domain. A public suffix (`co.uk`) contains nothing.
+/// registrable domain (of a listed public suffix). A public suffix (`co.uk`) contains nothing,
+/// and an IP address is within nothing.
 pub(crate) fn within(host: &str, domain: &str) -> bool {
+    if is_ip(host) || is_ip(domain) {
+        return false;
+    }
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     let domain = domain.trim_end_matches('.').to_ascii_lowercase();
-    let Some(own) = registrable(&domain) else {
+    if registrable(&domain).is_none() {
         return false;
-    };
+    }
     host == domain
         || host
             .strip_suffix(domain.as_str())
             .is_some_and(|below| below.ends_with('.'))
-        || registrable(&host).is_some_and(|other| other == own)
+        || listed_registrable(&host)
+            .is_some_and(|other| listed_registrable(&domain).is_some_and(|own| other == own))
 }
 
 /// The hosts outside every `trusted` domain, each once, in order.
@@ -128,5 +150,34 @@ mod tests {
             foreign_hosts(["bob.github.io"], &trusted(&["alice.github.io"])),
             ["bob.github.io"]
         );
+    }
+
+    #[test]
+    fn an_ip_address_is_within_nothing() {
+        assert!(!within("192.168.1.10", "192.168.1.20"));
+        assert!(!within("192.168.1.10", "192.168.1.10"));
+        assert!(!within("10.0.0.1", "example.com"));
+        assert!(!within("example.com", "10.0.0.1"));
+        assert!(!within("[::1]", "[::1]"));
+        assert!(!within("::2", "::1"));
+        assert_eq!(
+            foreign_hosts(["192.168.1.10"], &trusted(&["1.10"])),
+            ["192.168.1.10"]
+        );
+    }
+
+    #[test]
+    fn a_name_under_an_unknown_suffix_trusts_only_itself_and_what_is_below() {
+        assert!(within("a.example.invalid", "example.invalid"));
+        assert!(within("example.invalid", "example.invalid"));
+        // Not a sibling: the list does not know the suffix, so nothing says who owns it.
+        assert!(!within("a.example.invalid", "b.example.invalid"));
+        assert!(!within("host.zzzz", "other.zzzz"));
+    }
+
+    #[test]
+    fn users_of_a_shared_suffix_do_not_trust_each_other() {
+        assert!(!within("bar.github.io", "foo.github.io"));
+        assert!(within("api.foo.github.io", "foo.github.io"));
     }
 }
