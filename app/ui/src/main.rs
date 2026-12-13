@@ -76,8 +76,11 @@ use crate::password_dialog::PasswordDialog;
 use crate::reader::Reader;
 use crate::sidebar::Sidebar;
 use crate::state::{NoticeKind, Screen, Ui};
+use gloo_timers::future::TimeoutFuture;
 use hermod_protocol::{DiscoveryProgress, EngineEvent, event};
 use leptos::prelude::*;
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// Listens for the backend events, then loads the accounts and the pending password requests
 /// (events sent before the listeners were registered are missed).
@@ -292,27 +295,56 @@ fn App() -> impl IntoView {
     }
 }
 
+/// How long a window waits for the regional format before it renders with the defaults.
+const REGIONAL_WAIT_MS: u32 = 2_000;
+
+/// Mounts the window's app, the compose window's or the main one, unless it is mounted already.
+fn mount_once(mounted: &Cell<bool>) {
+    if mounted.replace(true) {
+        return;
+    }
+    if compose::is_compose_window() {
+        mount_to_body(compose::ComposeApp);
+    } else {
+        mount_to_body(App);
+    }
+}
+
 fn main() {
     // A panic ends the wasm instance with "unreachable"; say why in the console.
     std::panic::set_hook(Box::new(|panic| {
         web_sys::console::error_1(&format!("Hermod UI panicked: {panic}").into());
     }));
     // Every window is its own instance of this module: each one asks for the system's regional
-    // format before its first render, so no date is ever written in the web view's own locale.
-    wasm_bindgen_futures::spawn_local(async {
-        if tauri::available() {
-            match api::app_info().await {
-                Ok(info) => dates::set_regional(&info.regional),
-                Err(error) => web_sys::console::error_1(
-                    &format!("Hermod UI: no regional format, dates use the defaults: {error}")
-                        .into(),
-                ),
-            }
+    // format before its first render, so no date is written in the web view's own locale. A
+    // backend that does not answer in time gets the window with the defaults instead.
+    let mounted = Rc::new(Cell::new(false));
+    if !tauri::available() {
+        mount_once(&mounted);
+        return;
+    }
+    let waiting = Rc::clone(&mounted);
+    wasm_bindgen_futures::spawn_local(async move {
+        TimeoutFuture::new(REGIONAL_WAIT_MS).await;
+        if !waiting.get() {
+            web_sys::console::error_1(
+                &"Hermod UI: no regional format in time, dates use the defaults".into(),
+            );
+            mount_once(&waiting);
         }
-        if compose::is_compose_window() {
-            mount_to_body(compose::ComposeApp);
-        } else {
-            mount_to_body(App);
+    });
+    wasm_bindgen_futures::spawn_local(async move {
+        let info = api::app_info().await;
+        // Too late: the dates shown keep one format.
+        if mounted.get() {
+            return;
         }
+        match info {
+            Ok(info) => dates::set_regional(&info.regional),
+            Err(error) => web_sys::console::error_1(
+                &format!("Hermod UI: no regional format, dates use the defaults: {error}").into(),
+            ),
+        }
+        mount_once(&mounted);
     });
 }
