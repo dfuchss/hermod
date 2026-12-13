@@ -283,8 +283,9 @@ async fn find_collection<C: Connector>(
     match found.as_slice() {
         [(account, collection)] => Ok((account.clone(), collection.clone())),
         [] => Err(CliError::Usage(format!(
-            "no address book or calendar {wanted}; see `dav collections` (run `dav sync` \
-             first to list them)"
+            "no address book or calendar {}; see `dav collections` (run `dav sync` \
+             first to list them)",
+            output::one_line(wanted)
         ))),
         several => Err(CliError::Usage(ambiguous(wanted, several))),
     }
@@ -298,13 +299,14 @@ fn ambiguous(wanted: &str, several: &[&(AccountId, DavCollection)]) -> String {
             format!(
                 "  {account}\t{}\t{}",
                 output::kind_name(collection.kind),
-                collection.href
+                output::one_line(&collection.href)
             )
         })
         .collect();
     format!(
-        "several address books or calendars are called {wanted}; give the URL (or --account \
+        "several address books or calendars are called {}; give the URL (or --account \
          or --kind) of one of:\n{}",
+        output::one_line(wanted),
         candidates.join("\n")
     )
 }
