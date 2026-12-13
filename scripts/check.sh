@@ -63,15 +63,21 @@ done
 # without debug assertions itself, which a release profile with debug-assertions = true
 # would get past; here: no other package turns it on, and neither it nor the demo accounts
 # (feature `demo`) are among hermod's default features. Inverted on hermod, as the plain tree
-# omits repeated feature nodes.
-step "ui-bridge and demo stay out of the app"
+# omits repeated feature nodes. Likewise `update-testing` (a folder to update from, read from
+# the environment) of the app and of the UI.
+step "ui-bridge, demo and update-testing stay out of the app"
 if git ls-files '*Cargo.toml' | grep -vx 'app/src-tauri/Cargo.toml' | xargs grep -n 'ui-bridge'; then
     echo "a package turns on hermod/ui-bridge" >&2
     exit 1
 fi
 tree=$(cargo tree --offline --target all -e features -i hermod -p hermod)
-if grep -E 'hermod feature "(demo|ui-bridge)"' <<<"$tree"; then
-    echo "hermod's default features turn on demo or ui-bridge (see above)" >&2
+if grep -E 'hermod feature "(demo|ui-bridge|update-testing)"' <<<"$tree"; then
+    echo "hermod's default features turn on demo, ui-bridge or update-testing (see above)" >&2
+    exit 1
+fi
+tree=$(cargo tree --offline --target all -e features -i hermod-ui -p hermod-ui)
+if grep -F 'hermod-ui feature "update-testing"' <<<"$tree"; then
+    echo "hermod-ui's default features turn on update-testing (see above)" >&2
     exit 1
 fi
 

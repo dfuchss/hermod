@@ -8,6 +8,11 @@ repository.workspace = true
 authors.workspace = true
 description.workspace = true
 
+[features]
+# The updates section talks to the updater in a debug build too (`trunk serve --features
+# update-testing`, with the app's feature of the same name); see docs/Releasing.md.
+update-testing = []
+
 [dependencies]
 bytesize = "2"
 gloo-timers = { version = "0.4", features = ["futures"] }

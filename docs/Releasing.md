@@ -6,7 +6,7 @@ Hermod has no releases yet, and the repository has no release workflow (CI is di
 
 A release build asks `https://api.github.com/repos/dfuchss/hermod/releases/latest` shortly after the start and every six hours (*Check automatically* in About Hermod switches that off), or when *Check now* is clicked there. Drafts and pre-releases are never offered. A newer release's file for the running machine is downloaded, checked against the release's `SHA256SUMS` and staged next to the installation; *Quit and update* (on macOS *Restart and update*) quits Hermod as the app menu's Quit does (compose windows save their drafts first), and the app itself, started again as `hermod --hermod-apply-update`, swaps the installations after the exit. Releases are unsigned: the checksums guard against broken or swapped downloads, not against a compromised release.
 
-The About dialog shows the state; a dot on the Help button in the sidebar footer tells that an update is available. A failed check (no network, no release) shows only there, as the status line, never as a toast. Debug builds, and with them the demo and the UI tests, have no updater at all: the backend leaves the plugin out and the UI shows the library's offline status, so they never ask GitHub.
+The About dialog shows the state; a dot on the Help button in the sidebar footer tells that an update is available. A failed check (no network, no release) shows only there, as the status line, never as a toast. Debug builds, and with them the demo and the UI tests, have no updater at all: the backend leaves the plugin out and the UI shows the library's offline status, so they never ask GitHub. Only the non-default feature `update-testing` (below) changes that; `scripts/check.sh` makes sure no default turns it on.
 
 **The repository must be public.** The updater asks GitHub without a token, which cannot see a private repository: while `dfuchss/hermod` is private, every check ends with the status "Update failed: GitHub: http status: 404" in About Hermod, and nothing is ever offered. A public repository without a release answers 404 too.
 
@@ -36,4 +36,9 @@ Release steps, once that exists: set the version in the workspace `Cargo.toml`, 
 
 ## Trying an update by hand
 
-`HERMOD_DEV_RELEASE_DIR` names a folder to update from instead of GitHub (release builds; debug builds have no updater). It holds what a release holds, plus the `release.json` of GitHub's `releases/latest` answer (`tag_name`, `html_url`, `assets` with `name`, `browser_download_url` and `size`); every download URL is served from the file named like its last path segment. Install an older release build in `/Applications`, put a newer one in the folder and start the old one with the variable set.
+Builds with the cargo feature `update-testing` read `HERMOD_DEV_RELEASE_DIR`, a folder to update from instead of GitHub, and have the updater in debug builds too. Shipped builds never have the feature: releases are unsigned and the folder brings its own `SHA256SUMS`, so whoever could set the variable for Hermod (a launch agent, a `.desktop` file, a shell profile) could make it install anything.
+
+The folder holds what a release holds, plus the `release.json` of GitHub's `releases/latest` answer (`tag_name`, `html_url`, `assets` with `name`, `browser_download_url` and `size`); every download URL is served from the file named like its last path segment. Give the older build a lower version than the one in the folder, then either
+
+- a debug build, which then updates itself: `cargo build -p hermod --features update-testing`, the UI with `(cd app/ui && trunk serve --features update-testing)` (so its updates section talks to the backend), and `HERMOD_DEV_RELEASE_DIR=<folder> target/debug/hermod`; or
+- a bundle: `(cd app/src-tauri && cargo tauri build --bundles app --features update-testing)`, installed in `/Applications`, started as `HERMOD_DEV_RELEASE_DIR=<folder> /Applications/Hermod.app/Contents/MacOS/hermod`.

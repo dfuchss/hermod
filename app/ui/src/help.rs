@@ -63,9 +63,10 @@ impl Help {
 }
 
 /// Provides the updater's status. Debug builds (development, the demo, the UI tests) have no
-/// updater in the backend: they show its offline status, so no page asks for it.
+/// updater in the backend: they show its offline status, so no page asks for it. The feature
+/// `update-testing` (with the app's) connects them, to try an update by hand.
 fn provide_update_status() {
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) && !cfg!(feature = "update-testing") {
         tauri_self_update_leptos::provide_offline_update_status();
     } else {
         tauri_self_update_leptos::provide_update_status();
