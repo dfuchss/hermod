@@ -83,7 +83,8 @@ test('settings: edit a mail server and a DAV account, both saved to the accounts
   expect(text).toMatch(/host = "mail\.larkspur\.example"\s+port = 143\s+security = "starttls"/);
   expect(text).toContain('username = "robin.submit@larkspur.example"');
   expect(text).not.toContain('demo password');
-  expect(statSync(file).mode & 0o777).toBe(0o600);
+  // Unix permissions: Windows files carry none.
+  if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600);
 
   // Opened again, the form shows what was saved.
   await accountRow('Work').getByRole('button', { name: 'Edit' }).click();
@@ -163,7 +164,8 @@ test('settings: signatures are added, renamed, deleted and chosen per identity',
   expect(text).not.toContain('Studio');
   expect(text).toContain('new_mail_signature = "s3"');
   expect(text).toContain('reply_signature = "s2"');
-  expect(statSync(file).mode & 0o777).toBe(0o600);
+  // Unix permissions: Windows files carry none.
+  if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600);
 
   // New mail from Work starts with Club, as plain text.
   await settings.getByRole('button', { name: 'Close settings' }).click();
@@ -200,7 +202,8 @@ test('settings: an account\'s keys and authserv-id are saved, a bad fingerprint 
   expect(text).toContain('authserv_id = "mx.larkspur.example"');
   expect(text).toContain('encrypt_by_default = true');
   expect(text).not.toContain('signing_key');
-  expect(existsSync(file) && statSync(file).mode & 0o777).toBe(0o600);
+  if (process.platform === 'win32') expect(existsSync(file)).toBe(true);
+  else expect(existsSync(file) && statSync(file).mode & 0o777).toBe(0o600);
 });
 
 test('settings: the own OpenPGP key is picked from the keyring and set up again', async ({ app }) => {
