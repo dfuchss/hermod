@@ -8,8 +8,6 @@ use crate::error::Error;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Entries kept; the oldest go first (mail that old has long been sorted).
 const LIMIT: usize = 50_000;
@@ -27,7 +25,7 @@ pub(crate) struct Applied {
     path: Option<PathBuf>,
     loaded: bool,
     /// Set while the data directory is being moved: the memory stays in memory.
-    paused: Arc<AtomicBool>,
+    paused: crate::relocation::Pause,
     order: VecDeque<String>,
     known: HashSet<String>,
 }
@@ -45,7 +43,7 @@ impl Applied {
     }
 
     /// Writes nothing while `paused` is set.
-    pub(crate) fn pausing(mut self, paused: Arc<AtomicBool>) -> Self {
+    pub(crate) fn pausing(mut self, paused: crate::relocation::Pause) -> Self {
         self.paused = paused;
         self
     }
@@ -142,13 +140,13 @@ impl Applied {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        if self.paused.load(Ordering::SeqCst) {
-            return Ok(());
-        }
         let file = File {
             applied: self.order.iter().cloned().collect(),
         };
-        crate::config::write_atomically(path, &serde_json::to_vec(&file)?)
+        let bytes = serde_json::to_vec(&file)?;
+        self.paused
+            .unless_paused(|| crate::config::write_atomically(path, &bytes))
+            .unwrap_or(Ok(()))
     }
 }
 
@@ -161,12 +159,13 @@ mod tests {
     fn nothing_is_written_while_paused() {
         let directory = tempfile::TempDir::new().unwrap();
         let path = directory.path().join("rules-applied.json");
-        let paused = Arc::new(AtomicBool::new(true));
-        let mut applied = Applied::new(Some(path.clone())).pausing(Arc::clone(&paused));
+        let paused = crate::relocation::Pause::default();
+        paused.set(true);
+        let mut applied = Applied::new(Some(path.clone())).pausing(paused.clone());
         applied.insert("r1", "aa");
         applied.save().unwrap();
         assert!(!path.exists());
-        paused.store(false, Ordering::SeqCst);
+        paused.set(false);
         applied.save().unwrap();
         assert!(path.exists());
     }

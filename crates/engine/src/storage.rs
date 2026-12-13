@@ -15,7 +15,6 @@ use hermod_core::{AccountId, MailboxId};
 use hermod_protocol::{AccountStorage, FreeSpace, FreeSpaceRequest};
 use hermod_store::{BodyCriteria, DroppableBody, Store};
 use std::path::Path;
-use std::sync::atomic::Ordering;
 
 /// Mail of this many bytes or fewer keeps its body: a stand-in is about 1 KB plus the header.
 const SMALLEST_DROPPED: u64 = 8 * 1024;
@@ -30,17 +29,18 @@ impl<C: Connector> Engine<C> {
     /// memory is not written. Call it before [`Self::shutdown`]; a move that fails calls
     /// [`Self::end_relocation`].
     pub fn begin_relocation(&self) {
-        self.relocating.store(true, Ordering::SeqCst);
+        // Waits for a rules or reminders write under way.
+        self.relocating.set(true);
     }
 
     /// Ends a move that failed: actors may start again.
     pub fn end_relocation(&self) {
-        self.relocating.store(false, Ordering::SeqCst);
+        self.relocating.set(false);
     }
 
     /// Whether the data directory is being moved.
     pub fn is_relocating(&self) -> bool {
-        self.relocating.load(Ordering::SeqCst)
+        self.relocating.is_set()
     }
 
     /// Runs `task` with the data directory while nothing is written to it, for moving it

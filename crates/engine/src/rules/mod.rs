@@ -50,7 +50,7 @@ impl RuleBook {
     /// `applied`: the memory's file; None keeps it in memory.
     /// Rules remembering what they handled in `applied`; nothing is written while `paused`
     /// (the data directory is being moved).
-    pub(crate) fn new(applied: Option<PathBuf>, paused: Arc<AtomicBool>) -> Self {
+    pub(crate) fn new(applied: Option<PathBuf>, paused: crate::relocation::Pause) -> Self {
         Self {
             rules: RwLock::default(),
             unsaved: AtomicBool::new(false),

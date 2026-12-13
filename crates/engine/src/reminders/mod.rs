@@ -663,7 +663,10 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         }
         // A memory that cannot be written stays in memory and changed: the next check tries
         // again.
-        if fired::save(self.fired.contents()).await.is_ok() {
+        if fired::save(self.fired.contents(), self.engine.relocating.clone())
+            .await
+            .is_ok()
+        {
             self.fired.saved();
             self.saved = Some(now);
         } else {

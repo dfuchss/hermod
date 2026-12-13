@@ -553,3 +553,80 @@ async fn while_relocating_no_account_starts() {
     assert!(engine.watch(&work).await.is_ok());
     engine.shutdown().await;
 }
+
+/// Another Hermod (the CLI on that folder) keeps its store: replacing or using it is refused
+/// and nothing there is removed.
+#[test]
+fn a_hermod_folder_another_process_uses_is_neither_replaced_nor_taken() {
+    let setup = Setup::new();
+    let busy = setup.path("busy");
+    // Closed once, so its header is on disk; then held as the other process would.
+    drop(hermod_store::Store::open(&busy).unwrap());
+    let held = hermod_store::Store::open(&busy).unwrap();
+    let default = setup.path("default");
+    let request = setup.request(&busy, &default);
+    let replaced = move_data_dir(&request, true, &mut no_progress()).unwrap_err();
+    assert!(
+        replaced.to_string().contains("another Hermod process"),
+        "{replaced}"
+    );
+    let taken = use_existing(&request).unwrap_err();
+    assert!(
+        taken.to_string().contains("another Hermod process"),
+        "{taken}"
+    );
+    assert!(busy.join("index.sqlite").exists());
+    assert!(!busy.join(UNFINISHED).exists());
+    assert!(!StorageLocation::file(&setup.config()).exists());
+    drop(held);
+}
+
+#[test]
+fn a_mark_names_only_plain_names_in_its_folder() {
+    let setup = Setup::new();
+    let mark = setup.path("mark");
+    fs::write(
+        &mark,
+        "blobs\n..\n.\n../outside\nsub/dir\nC:\\\\x\n\nindex.sqlite\n",
+    )
+    .unwrap();
+    assert_eq!(marked(&mark).unwrap(), ["blobs", "index.sqlite"]);
+}
+
+#[test]
+fn a_hermod_folder_tells_when_its_data_last_changed() {
+    let setup = Setup::new();
+    let synced = setup.path("synced");
+    drop(hermod_store::Store::open(&synced).unwrap());
+    let target = inspect_target(&setup.data(), &synced).unwrap();
+    assert!(target.target_modified.is_some());
+    assert!(target.current_modified.is_some());
+    let empty = inspect_target(&setup.data(), &setup.path("empty")).unwrap();
+    assert_eq!(empty.target_modified, None);
+}
+
+/// Setting the pause waits for a write under way, and no write runs while it is set.
+#[test]
+fn the_pause_waits_for_a_write_under_way() {
+    let pause = Pause::default();
+    let (started, wait_started) = std::sync::mpsc::channel();
+    let writer = {
+        let pause = pause.clone();
+        std::thread::spawn(move || {
+            pause.unless_paused(|| {
+                started.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                "written"
+            })
+        })
+    };
+    wait_started.recv().unwrap();
+    let before = std::time::Instant::now();
+    pause.set(true);
+    assert!(
+        before.elapsed() >= std::time::Duration::from_millis(100),
+        "waited"
+    );
+    assert_eq!(writer.join().unwrap(), Some("written"));
+    assert_eq!(pause.unless_paused(|| "late"), None);
+}

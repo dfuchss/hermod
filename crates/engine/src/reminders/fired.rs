@@ -185,14 +185,22 @@ impl Fired {
     }
 }
 
-/// Writes `contents` atomically to its file.
-pub(crate) async fn save(contents: Option<(PathBuf, Vec<u8>)>) -> Result<(), Error> {
+/// Writes `contents` atomically to its file, unless the data directory moves (`paused`; the
+/// pause is checked as the write starts and waits for it).
+pub(crate) async fn save(
+    contents: Option<(PathBuf, Vec<u8>)>,
+    paused: crate::relocation::Pause,
+) -> Result<(), Error> {
     let Some((path, bytes)) = contents else {
         return Ok(());
     };
-    tokio::task::spawn_blocking(move || crate::config::write_atomically(&path, &bytes))
-        .await
-        .map_err(|error| Error::StoreTask(error.to_string()))?
+    tokio::task::spawn_blocking(move || {
+        paused
+            .unless_paused(|| crate::config::write_atomically(&path, &bytes))
+            .unwrap_or(Ok(()))
+    })
+    .await
+    .map_err(|error| Error::StoreTask(error.to_string()))?
 }
 
 #[cfg(test)]
@@ -219,7 +227,9 @@ mod tests {
         fired.set_checked_until(300, BTreeMap::from([(7, 280)]));
         fired.set_announced(250);
         assert!(fired.changed());
-        save(fired.contents()).await.unwrap();
+        save(fired.contents(), crate::relocation::Pause::default())
+            .await
+            .unwrap();
         fired.saved();
         assert!(!fired.changed());
 

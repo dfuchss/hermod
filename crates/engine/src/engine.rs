@@ -184,7 +184,7 @@ pub struct Engine<C: Connector> {
     pub(crate) reminders: crate::reminders::ReminderState,
     /// The data directory is being moved ([`Self::begin_relocation`]): no actor starts, no
     /// reminder is checked and the rules memory is not written.
-    pub(crate) relocating: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) relocating: crate::relocation::Pause,
 }
 
 impl<C: Connector> Engine<C> {
@@ -196,7 +196,7 @@ impl<C: Connector> Engine<C> {
         settings: EngineSettings,
     ) -> Result<Self, Error> {
         let store = StoreHandle::open(data_dir, &accounts)?;
-        let relocating = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let relocating = crate::relocation::Pause::default();
         Ok(Self {
             accounts: RwLock::new(accounts),
             dav_accounts: RwLock::new(Vec::new()),
@@ -222,7 +222,7 @@ impl<C: Connector> Engine<C> {
             user: RwLock::new(crate::settings::UserSettings::new(settings.undo_window)),
             rules: Arc::new(crate::rules::RuleBook::new(
                 Some(data_dir.join(crate::rules::APPLIED_FILE)),
-                Arc::clone(&relocating),
+                relocating.clone(),
             )),
             downloads: Arc::default(),
             downloading: std::sync::Mutex::default(),

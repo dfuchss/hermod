@@ -29,6 +29,29 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError, RwLock};
+
+/// Set while the data directory moves. Writers outside the store's writer (the rules and
+/// reminders memories) write under its read lock and only while it is not set; setting it
+/// takes the write lock, so it waits for a write under way and none starts after it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Pause(Arc<RwLock<bool>>);
+
+impl Pause {
+    pub(crate) fn set(&self, paused: bool) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = paused;
+    }
+
+    pub(crate) fn is_set(&self) -> bool {
+        *self.0.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `write` unless paused; None if paused.
+    pub(crate) fn unless_paused<Output>(&self, write: impl FnOnce() -> Output) -> Option<Output> {
+        let paused = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        (!*paused).then(write)
+    }
+}
 
 /// The location file, next to the accounts file.
 pub const LOCATION_FILE: &str = "storage.toml";
@@ -45,10 +68,11 @@ const NOT_COPIED: [&str; 2] = ["hermod.lock", "index.sqlite-shm"];
 
 /// What Hermod itself writes at the top of a data directory: all that a replacing copy
 /// removes from a folder with Hermod data.
-const HERMOD_NAMES: [&str; 7] = [
+const HERMOD_NAMES: [&str; 8] = [
     "index.sqlite",
     "index.sqlite-wal",
     "index.sqlite-shm",
+    "index.sqlite-journal",
     "hermod.lock",
     "blobs",
     crate::rules::APPLIED_FILE,
@@ -145,6 +169,10 @@ pub struct MoveTarget {
     pub required: u64,
     /// The free space where the folder is, in bytes.
     pub free: u64,
+    /// When the Hermod data in the folder last changed (Unix seconds), if it holds some.
+    pub target_modified: Option<i64>,
+    /// When the data in use last changed (Unix seconds).
+    pub current_modified: Option<i64>,
 }
 
 /// One move: from the data directory in use to `to`.
@@ -203,7 +231,19 @@ pub fn inspect_target(current: &Path, target: &Path) -> Result<MoveTarget, Error
         existing,
         required,
         free,
+        target_modified: existing.then(|| store_modified(target)).flatten(),
+        current_modified: store_modified(current),
     })
+}
+
+/// When the store in `data_dir` last changed: the later of its database and WAL files.
+fn store_modified(data_dir: &Path) -> Option<i64> {
+    ["index.sqlite", "index.sqlite-wal"]
+        .iter()
+        .filter_map(|name| fs::metadata(data_dir.join(name)).ok()?.modified().ok())
+        .max()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|since| i64::try_from(since.as_secs()).ok())
 }
 
 /// Fails unless `free` bytes hold `required` and the margin.
@@ -241,6 +281,8 @@ pub fn move_data_dir(
         if !target.existing {
             return Err(refusal(request.to, "the folder holds no Hermod data"));
         }
+        // Another Hermod working there would lose its store under it.
+        ensure_unused(request.to)?;
         let reclaimed = list(request.to)?.bytes();
         check_space(
             request.to,
@@ -264,6 +306,8 @@ pub fn use_existing(request: &MoveRequest<'_>) -> Result<(), Error> {
     if !target.existing {
         return Err(refusal(request.to, "the folder holds no Hermod data"));
     }
+    // Two processes on one store would replay the same changes twice.
+    ensure_unused(request.to)?;
     drop(hermod_store::Store::open(request.to)?);
     switch(request, false)
 }
@@ -515,14 +559,19 @@ fn prepare(to: &Path, listing: &Listing, replace: bool) -> Result<(), Error> {
     sync_folder(to)
 }
 
-/// The names an earlier copy's mark says it may have written.
+/// The names an earlier copy's mark says it may have written: plain names in the folder,
+/// never a path or `..` (a mark changed by hand cannot reach outside it).
 fn marked(mark: &Path) -> Result<Vec<OsString>, Error> {
     let text = fs::read_to_string(mark).map_err(|error| refusal(mark, error))?;
     Ok(text
         .lines()
-        .filter(|line| !line.is_empty())
+        .filter(|line| plain_name(line))
         .map(OsString::from)
         .collect())
+}
+
+fn plain_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
 }
 
 /// Makes `to` for the user alone; its missing parents get the usual permissions. The new
