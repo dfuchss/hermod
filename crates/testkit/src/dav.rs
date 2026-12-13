@@ -353,6 +353,14 @@ impl DavServer {
         self.occ(&format!("maintenance:mode {switch}"), &[]).await;
     }
 
+    /// Nextcloud only: sets the user's email address, which Nextcloud's scheduling takes as
+    /// the user's calendar address (the ORGANIZER it schedules for).
+    pub async fn set_email(&self, email: &str) {
+        assert_eq!(self.flavor, Flavor::Nextcloud, "only Nextcloud has occ");
+        self.occ(&format!("user:setting {USER} settings email {email}"), &[])
+            .await;
+    }
+
     async fn occ(&self, command: &str, env: &[(&str, &str)]) -> String {
         let script = format!("php /var/www/html/occ {command}");
         self.container
