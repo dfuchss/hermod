@@ -105,6 +105,7 @@ impl Setup {
             contacts: false,
             calendars: true,
             insecure_plain_loopback: false,
+            collections: hermod_engine::DavCollections::default(),
         };
         let engine = Engine::open(
             directory.path(),
@@ -645,6 +646,7 @@ fn open_with(
         contacts,
         calendars,
         insecure_plain_loopback: false,
+        collections: hermod_engine::DavCollections::default(),
     }])
     .expect("DAV accounts")
 }

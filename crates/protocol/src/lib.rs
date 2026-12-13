@@ -38,8 +38,9 @@ pub use crypto::{
     SchemeChoice, SenderCrypto, SignatureLevel, SignatureSummary,
 };
 pub use dav::{
-    AddedDavAccount, ConflictChoice, DavAccountSummary, DavConflict, DavItemKind, DavProblem,
-    ItemCounts, NewDavAccount,
+    AddedDavAccount, ConflictChoice, DavAccountSummary, DavCollection, DavCollectionDefault,
+    DavCollectionKind, DavCollectionSync, DavConflict, DavItemKind, DavProblem, ItemCounts,
+    NewDavAccount,
 };
 pub use discovery::{
     Attempt, Discovery, DiscoveryProgress, DiscoveryStep, FoundDav, FoundServer, FoundSettings,

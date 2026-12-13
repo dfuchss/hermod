@@ -789,6 +789,7 @@ async fn a_new_dav_account_names_a_foreign_server() {
         contacts: true,
         calendars: true,
         insecure_plain_loopback: false,
+        collections: hermod_engine::DavCollections::default(),
     };
     let config = hermod_engine::Config {
         dav: vec![

@@ -47,11 +47,12 @@ fn steps(blobs: Option<PathBuf>) -> Vec<M<'static>> {
         )
         .foreign_key_check(),
         M::up(include_str!("schema_v5.sql")).foreign_key_check(),
+        M::up(include_str!("schema_v6.sql")).foreign_key_check(),
     ]
 }
 
 /// The schema version this code builds: the number of [`steps`].
-pub(crate) const LATEST_VERSION: usize = 5;
+pub(crate) const LATEST_VERSION: usize = 6;
 
 /// `PRAGMA application_id` of every Hermod store ('Hrmd'), set by step 1.
 pub(crate) const APPLICATION_ID: i32 = 0x4872_6d64;
@@ -343,6 +344,61 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let dump = built(LATEST_VERSION).unwrap();
         std::fs::write(path, format!("{FROZEN_HEADER}{dump}")).unwrap();
+    }
+
+    /// Step 6 lists the address books and calendars stored before it: they were all synced.
+    #[test]
+    fn step_six_lists_the_collections_stored_before() {
+        let mut store = rusqlite::Connection::open_in_memory().unwrap();
+        super::migrations().to_version(&mut store, 5).unwrap();
+        store
+            .execute_batch(
+                "INSERT INTO accounts (id) VALUES ('cloud');
+                 INSERT INTO address_books (account_id, remote_id, display_name, read_only)
+                     VALUES ('cloud', '/books/work/', 'Work', 1);
+                 INSERT INTO calendars (account_id, remote_id, display_name, color)
+                     VALUES ('cloud', '/calendars/home/', 'Home', '#00ff00');",
+            )
+            .unwrap();
+        super::migrations().to_latest(&mut store).unwrap();
+        let mut listed = store
+            .prepare(
+                "SELECT kind, remote_id, display_name, color, read_only FROM dav_collections
+                 ORDER BY kind",
+            )
+            .unwrap();
+        let rows: Vec<(String, String, String, Option<String>, bool)> = listed
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "address-book".to_owned(),
+                    "/books/work/".to_owned(),
+                    "Work".to_owned(),
+                    None,
+                    true
+                ),
+                (
+                    "calendar".to_owned(),
+                    "/calendars/home/".to_owned(),
+                    "Home".to_owned(),
+                    Some("#00ff00".to_owned()),
+                    false
+                ),
+            ]
+        );
     }
 
     /// SQLite 3.55 refuses FTS5's `secure-delete` on a `contentless_delete` table (3.54, the

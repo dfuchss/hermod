@@ -396,10 +396,8 @@ impl<C: Connector> Engine<C> {
         if let Some(calendar) = requested {
             return Ok(calendar);
         }
-        self.calendars()
-            .await?
-            .first()
-            .map(|calendar| CalendarId(calendar.id))
+        crate::dav_collections::preferred_calendar(&self.calendars().await?)
+            .map(CalendarId)
             .ok_or_else(|| {
                 refused(
                     "there is no calendar to put the event in; add a DAV account with calendars",

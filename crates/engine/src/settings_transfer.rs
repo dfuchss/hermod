@@ -15,6 +15,7 @@
 //! account's: its user name's, if that is an address) are listed, and the app does not choose
 //! such an account for the user.
 
+use crate::accounts::Choices;
 use crate::config::{AccountConfig, Config, ConnectionSecurity, DavAccountConfig, Incoming};
 use crate::connector::Connector;
 use crate::engine::Engine;
@@ -106,7 +107,10 @@ impl<C: Connector> Engine<C> {
             let change = self.dav_change(account);
             let result = match change.change {
                 SettingsChange::Create => self.add_dav_account(account.clone()).await,
-                SettingsChange::Update => self.update_dav_account(account.clone()).await,
+                SettingsChange::Update => {
+                    self.update_dav_account_choosing(account.clone(), Choices::Take)
+                        .await
+                }
                 SettingsChange::Unchanged => continue,
                 SettingsChange::Refused => Err(refused(&change)),
             };
@@ -189,12 +193,14 @@ impl<C: Connector> Engine<C> {
             return refuse(change, reason);
         }
         if let Ok(existing) = self.dav_account(&account.id) {
-            if url_host(&existing.url) != url_host(&account.url)
-                || existing.username != account.username
-            {
+            if !existing.same_server(account) {
                 return refuse(change, ELSEWHERE.to_owned());
             }
-            change.change = if existing == *account {
+            // The file's choices as they would be kept: another spelling of the same hrefs
+            // changes nothing.
+            let mut imported = account.clone();
+            imported.collections.normalise();
+            change.change = if existing == imported {
                 SettingsChange::Unchanged
             } else {
                 SettingsChange::Update

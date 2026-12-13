@@ -44,14 +44,11 @@ impl EventEditor {
         }
     }
 
-    /// Opens the editor for a new event in the first writable calendar.
+    /// Opens the editor for a new event in the default calendar, else the first writable one.
     pub(crate) fn create(self, ui: Ui, start: &str, end: &str) {
-        let calendar = ui.calendars().with_untracked(|calendars| {
-            calendars
-                .iter()
-                .find(|calendar| !calendar.read_only)
-                .map(|calendar| calendar.id)
-        });
+        let calendar = ui
+            .calendars()
+            .with_untracked(|calendars| crate::dav_collections::new_event_calendar(calendars));
         let Some(calendar) = calendar else {
             ui.notify(
                 NoticeKind::Info,

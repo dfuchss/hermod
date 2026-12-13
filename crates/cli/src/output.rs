@@ -5,8 +5,8 @@
 //! output). [`one_line`] and [`multi_line`] replace them.
 
 use hermod_engine::{
-    Config, DavAccountSummary, DisplayMessage, EngineEvent, Incoming, MessageSummary,
-    RecipientSuggestion, SuggestionSource,
+    Config, DavAccountSummary, DavCollectionKind, DisplayMessage, EngineEvent, Incoming,
+    MessageSummary, RecipientSuggestion, SuggestionSource,
 };
 use std::io::{self, Write};
 
@@ -63,6 +63,50 @@ pub(crate) fn dav_accounts(
                 calendar.id,
                 one_line(&calendar.name),
                 calendar.event_count
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// `address book` or `calendar`.
+pub(crate) fn kind_name(kind: DavCollectionKind) -> &'static str {
+    match kind {
+        DavCollectionKind::AddressBook => "address book",
+        DavCollectionKind::Calendar => "calendar",
+    }
+}
+
+/// Every address book and calendar of the DAV accounts: synced or not, with its URL.
+pub(crate) fn dav_collections(
+    out: &mut dyn Write,
+    accounts: &[DavAccountSummary],
+) -> Result<(), crate::CliError> {
+    for account in accounts {
+        writeln!(out, "{}", account.id)?;
+        for collection in &account.collections {
+            let kind = kind_name(collection.kind);
+            let mut marks = Vec::new();
+            if !collection.synced {
+                marks.push("not synced");
+            }
+            if collection.read_only {
+                marks.push("read-only");
+            }
+            if collection.default {
+                marks.push("default");
+            }
+            let marks = if marks.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", marks.join(", "))
+            };
+            writeln!(
+                out,
+                "  [{}] {kind}\t{}{marks}\t{}",
+                if collection.synced { 'x' } else { ' ' },
+                one_line(&collection.name),
+                one_line(&collection.href)
             )?;
         }
     }

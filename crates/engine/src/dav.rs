@@ -1,15 +1,18 @@
 //! The engine façade for DAV accounts: adding, listing, syncing and watching them.
 
 use crate::agenda::calendar_summary;
-use crate::config::DavAccountConfig;
+use crate::config::{DavAccountConfig, DavCollections};
 use crate::connector::Connector;
 use crate::dav_actor::{self, DavCommand, DavContext};
+use crate::dav_collections;
 use crate::dav_queue;
 use crate::engine::Engine;
 use crate::error::Error;
 use hermod_core::AccountId;
-use hermod_protocol::{AddressBookSummary, ConflictChoice, DavAccountSummary, DavConflict};
-use hermod_store::{Store, StoredAddressBook};
+use hermod_protocol::{
+    AddressBookSummary, ConflictChoice, DavAccountSummary, DavCollectionKind, DavConflict,
+};
+use hermod_store::{CollectionKind, Store, StoredAddressBook};
 use std::sync::{Arc, PoisonError};
 use tokio::sync::{mpsc, oneshot};
 
@@ -17,7 +20,8 @@ impl<C: Connector> Engine<C> {
     /// Adds the DAV accounts of the accounts file; call once after [`Engine::open`]. The
     /// address books or calendars of an account whose switch is off are removed from the store.
     pub fn with_dav_accounts(self, accounts: Vec<DavAccountConfig>) -> Result<Self, Error> {
-        for account in accounts {
+        for mut account in accounts {
+            account.collections.normalise();
             // Ids are unique among mail and DAV accounts (one keyring entry each), also in a
             // hand-edited accounts file.
             if self.account(&account.id).is_ok() || self.dav_account(&account.id).is_ok() {
@@ -42,22 +46,17 @@ impl<C: Connector> Engine<C> {
         self.store
             .run(move |store| register(store, &registered))
             .await?;
-        let id = account.id.clone();
-        {
-            let mut accounts = self
-                .dav_accounts
-                .write()
-                .unwrap_or_else(PoisonError::into_inner);
+        // One default of a kind: an account added with one (imported settings) takes it over.
+        self.commit_dav_accounts(|accounts| {
             if accounts.iter().any(|known| known.id == account.id) {
                 return Err(Error::DuplicateAccount(account.id.to_string()));
             }
+            let id = account.id.clone();
             accounts.push(account);
-        }
-        if let Err(error) = self.save_config().await {
-            self.forget_dav_account(&id);
-            return Err(error);
-        }
-        Ok(())
+            crate::dav_collections::one_default(accounts, &id);
+            Ok(())
+        })
+        .await
     }
 
     /// Drops the DAV account from the running list (not from the store or the file).
@@ -79,20 +78,34 @@ impl<C: Connector> Engine<C> {
             .clone();
         let mut summaries = Vec::with_capacity(accounts.len());
         for account in accounts {
-            let id = account.id.clone();
-            let (books, calendars) = self
+            let config = account.clone();
+            let (books, calendars, collections) = self
                 .store
-                .run(move |store| Ok((store.address_books(&id)?, store.calendars(&id)?)))
+                .run(move |store| {
+                    Ok((
+                        store.address_books(&config.id)?,
+                        store.calendars(&config.id)?,
+                        dav_collections::collections(store, &config)?,
+                    ))
+                })
                 .await?;
+            let choices = &account.collections;
             summaries.push(DavAccountSummary {
                 id: account.id.to_string(),
                 url: account.url.clone(),
                 username: account.username.clone(),
                 sync_contacts: account.contacts,
                 sync_calendars: account.calendars,
-                address_books: books.into_iter().map(address_book_summary).collect(),
-                calendars: calendars.into_iter().map(calendar_summary).collect(),
+                address_books: books
+                    .into_iter()
+                    .map(|book| address_book_summary(book, choices))
+                    .collect(),
+                calendars: calendars
+                    .into_iter()
+                    .map(|calendar| calendar_summary(calendar, choices))
+                    .collect(),
                 insecure_local_test: account.insecure_plain_loopback,
+                collections,
             });
         }
         Ok(summaries)
@@ -261,16 +274,24 @@ pub(crate) fn register(
     store.upsert_account(&account.id)?;
     if !account.contacts {
         store.remove_address_books_except(&account.id, &[])?;
+        store.set_listed_collections(&account.id, CollectionKind::AddressBook, &[])?;
     }
     if !account.calendars {
         store.remove_calendars_except(&account.id, &[])?;
+        store.set_listed_collections(&account.id, CollectionKind::Calendar, &[])?;
     }
     Ok(())
 }
 
-fn address_book_summary(book: StoredAddressBook) -> AddressBookSummary {
+fn address_book_summary(book: StoredAddressBook, choices: &DavCollections) -> AddressBookSummary {
     AddressBookSummary {
         id: book.id.0,
+        default: dav_collections::is_default(
+            choices,
+            DavCollectionKind::AddressBook,
+            &book.remote_id,
+            book.read_only,
+        ),
         name: book.display_name.unwrap_or(book.remote_id),
         contact_count: book.contact_count,
         read_only: book.read_only,

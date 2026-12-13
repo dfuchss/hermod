@@ -2,7 +2,7 @@
 //! accounts; updating or removing an account stops its actor, and removing one also deletes its
 //! stored data, its blobs and its keyring entry.
 
-use crate::config::{AccountConfig, Config, DavAccountConfig, Preferences};
+use crate::config::{AccountConfig, Config, DavAccountConfig, DavCollections, Preferences};
 use crate::connector::Connector;
 use crate::engine::{Engine, EngineSettings};
 use crate::error::Error;
@@ -96,6 +96,42 @@ impl<C: Connector> Engine<C> {
             .map_err(|error| Error::StoreTask(error.to_string()))?
     }
 
+    /// Changes the DAV accounts with `change` and saves the accounts file with the result: the
+    /// running accounts change only once the file is written, and no other save comes between
+    /// (the saving lock is held throughout). Call it under the lifecycle lock, which every
+    /// change of the DAV accounts holds.
+    pub(crate) async fn commit_dav_accounts(
+        &self,
+        change: impl FnOnce(&mut Vec<DavAccountConfig>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let _saving = match &self.config_file {
+            Some(file) => Some(file.saving.lock().await),
+            None => None,
+        };
+        let mut accounts = self
+            .dav_accounts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        change(&mut accounts)?;
+        for account in &mut accounts {
+            account.collections.normalise();
+        }
+        if let Some(file) = &self.config_file {
+            let mut config = self.config();
+            config.dav.clone_from(&accounts);
+            let path = file.path.clone();
+            tokio::task::spawn_blocking(move || config.save(&path))
+                .await
+                .map_err(|error| Error::StoreTask(error.to_string()))??;
+        }
+        *self
+            .dav_accounts
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = accounts;
+        Ok(())
+    }
+
     /// Changes the settings of mail account `account.id` (ids never change): its actor stops
     /// and starts again with them (watching again if it watched). If an IMAP account now points
     /// at another server or user, what the old one had (mailboxes, messages, queued changes) is
@@ -147,14 +183,34 @@ impl<C: Connector> Engine<C> {
     }
 
     /// Changes the settings of DAV account `account.id` (ids never change), like
-    /// [`Self::update_account`]; collections switched off are removed from the store.
+    /// [`Self::update_account`]; collections switched off are removed from the store. The
+    /// choice of address books and calendars stays as it is (`account.collections` is not
+    /// used): it is changed by [`Self::set_collection_sync`] and
+    /// [`Self::set_default_collection`] only. On another server or as another user
+    /// ([`DavAccountConfig::same_server`]), it starts empty, with the store.
     pub async fn update_dav_account(&self, account: DavAccountConfig) -> Result<(), Error> {
+        self.update_dav_account_choosing(account, Choices::Keep)
+            .await
+    }
+
+    /// [`Self::update_dav_account`], taking the choice of collections from `account` when
+    /// `choices` says so (settings imported from another computer).
+    pub(crate) async fn update_dav_account_choosing(
+        &self,
+        mut account: DavAccountConfig,
+        choices: Choices,
+    ) -> Result<(), Error> {
         let _lifecycle = self.lifecycle.lock().await;
         let id = account.id.clone();
         let old = self.dav_account(&id)?;
-        let other_server = (&old.url, &old.username) != (&account.url, &account.username);
+        let other_server = !old.same_server(&account);
+        match (choices, other_server) {
+            (Choices::Take, _) => {}
+            (Choices::Keep, true) => account.collections = DavCollections::default(),
+            (Choices::Keep, false) => account.collections.clone_from(&old.collections),
+        }
         let watched = self.pause_actor(&id).await;
-        let result = self.apply_dav_update(account, old, other_server).await;
+        let result = self.apply_dav_update(account, other_server).await;
         self.resume_actor(&id);
         if watched {
             self.watch_dav(&id).await?;
@@ -166,23 +222,17 @@ impl<C: Connector> Engine<C> {
     async fn apply_dav_update(
         &self,
         account: DavAccountConfig,
-        old: DavAccountConfig,
         other_server: bool,
     ) -> Result<(), Error> {
-        let replace = |account: DavAccountConfig| {
-            let mut accounts = self
-                .dav_accounts
-                .write()
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some(slot) = accounts.iter_mut().find(|known| known.id == account.id) {
-                *slot = account;
+        let updated = account.clone();
+        self.commit_dav_accounts(|accounts| {
+            if let Some(slot) = accounts.iter_mut().find(|known| known.id == updated.id) {
+                *slot = updated;
             }
-        };
-        replace(account.clone());
-        if let Err(error) = self.save_config().await {
-            replace(old);
-            return Err(error);
-        }
+            crate::dav_collections::one_default(accounts, &account.id);
+            Ok(())
+        })
+        .await?;
         self.store
             .try_run(move |store| {
                 if other_server {
@@ -299,6 +349,15 @@ impl<C: Connector> Engine<C> {
     fn paused_accounts(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<AccountId>> {
         self.paused.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Whose choice of collections a DAV account update uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Choices {
+    /// The running account's (the form has none).
+    Keep,
+    /// The given account's (imported settings).
+    Take,
 }
 
 /// Whose mail the account's server copy is: the server and the user.

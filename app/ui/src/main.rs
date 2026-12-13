@@ -21,6 +21,7 @@ mod contact_photos;
 mod contacts;
 mod dates;
 mod dav_api;
+mod dav_collections;
 mod dav_dialog;
 mod demo;
 mod dialog;

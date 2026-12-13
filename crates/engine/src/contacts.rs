@@ -12,8 +12,8 @@ use crate::vcard;
 use hermod_core::AccountId;
 use hermod_core::collections::{CollectionBackend, RemoteItem};
 use hermod_core::contacts::{AddressBookId, ContactsBackend, RemoteAddressBook};
-use hermod_protocol::{EngineEvent, ItemCounts};
-use hermod_store::{ContactChanges, NewContact, Store};
+use hermod_protocol::{DavCollectionKind, EngineEvent, ItemCounts};
+use hermod_store::{CollectionKind, ContactChanges, ListedCollection, NewContact, Store};
 
 /// A contacts backend and the address books it found.
 pub(crate) struct DiscoveredBooks<Backend> {
@@ -41,26 +41,7 @@ pub(crate) async fn sync_address_books<C: Connector>(
     context: &DavContext<C>,
 ) -> Result<(), Error> {
     let discovered = discovered(slot, context).await?;
-    let account = context.account.id.clone();
-    let listed: Vec<String> = discovered
-        .books
-        .iter()
-        .map(|book| book.id.clone())
-        .collect();
-    let books = discovered.books.clone();
-    context
-        .store
-        .try_run(move |store| {
-            let (waiting, _) = dav_queue::collections_with_changes(store, &account)?;
-            let mut kept = listed;
-            for book in store.address_books(&account)? {
-                if waiting.contains(&book.id) {
-                    kept.push(book.remote_id);
-                }
-            }
-            Ok(store.remove_address_books_except(&account, &kept)?)
-        })
-        .await?;
+    let books = switched_on_books(&discovered.books, context).await?;
     let mut failures = Failures::default();
     for book in books {
         let name = book.display_name.clone().unwrap_or_else(|| book.id.clone());
@@ -80,6 +61,51 @@ pub(crate) async fn sync_address_books<C: Connector>(
         }
     }
     failures.into_result()
+}
+
+/// Records the address books the server listed, synced or not, and removes the stored ones it
+/// no longer lists or the user switched off (unless changes to them wait: see
+/// `dav_queue.rs`); returns those to sync.
+async fn switched_on_books<C: Connector>(
+    listed: &[RemoteAddressBook],
+    context: &DavContext<C>,
+) -> Result<Vec<RemoteAddressBook>, Error> {
+    let account = context.account.id.clone();
+    let listing: Vec<ListedCollection> = listed
+        .iter()
+        .map(|book| ListedCollection {
+            remote_id: book.id.clone(),
+            display_name: book.display_name.clone(),
+            color: None,
+            read_only: book.read_only,
+        })
+        .collect();
+    let books: Vec<RemoteAddressBook> = listed
+        .iter()
+        .filter(|book| {
+            context
+                .account
+                .collections
+                .syncs(DavCollectionKind::AddressBook, &book.id)
+        })
+        .cloned()
+        .collect();
+    let synced: Vec<String> = books.iter().map(|book| book.id.clone()).collect();
+    context
+        .store
+        .try_run(move |store| {
+            store.set_listed_collections(&account, CollectionKind::AddressBook, &listing)?;
+            let (waiting, _) = dav_queue::collections_with_changes(store, &account)?;
+            let mut kept = synced;
+            for book in store.address_books(&account)? {
+                if waiting.contains(&book.id) {
+                    kept.push(book.remote_id);
+                }
+            }
+            Ok(store.remove_address_books_except(&account, &kept)?)
+        })
+        .await?;
+    Ok(books)
 }
 
 /// Stores the listed address book and brings it up to date.

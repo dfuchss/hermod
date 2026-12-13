@@ -76,6 +76,7 @@ impl Setup {
             contacts: true,
             calendars: false,
             insecure_plain_loopback: false,
+            collections: hermod_engine::DavCollections::default(),
         };
         let engine = Engine::open(
             directory.path(),
@@ -414,6 +415,7 @@ async fn a_change_whose_contact_is_gone_here_can_still_be_settled() {
         contacts: false,
         calendars: false,
         insecure_plain_loopback: false,
+        collections: hermod_engine::DavCollections::default(),
     };
     setup
         .engine
@@ -958,6 +960,7 @@ async fn contacts_account_ids_must_be_unique_in_the_accounts_file() {
         contacts: true,
         calendars: true,
         insecure_plain_loopback: false,
+        collections: hermod_engine::DavCollections::default(),
     };
     let opened = Engine::open(
         directory.path(),

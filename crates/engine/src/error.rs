@@ -180,6 +180,27 @@ pub enum Error {
     /// Some address books or calendars failed to sync; the others were synced.
     #[error("{names} could not be synced: {first}")]
     CollectionsFailed { names: String, first: String },
+    /// An address book or calendar is not switched off: changes made here have not reached
+    /// the server yet, and switching it off would delete them.
+    #[error(
+        "{name} has changes that have not reached the server yet. Hermod switches it off once \
+         they are sent: sync the account when the server can be reached, or settle the \
+         changes waiting in {settled_in}, then try again."
+    )]
+    CollectionHasChanges {
+        name: String,
+        settled_in: &'static str,
+    },
+    /// No address book or calendar of the account has that URL.
+    #[error("{account} has no {kind} at {href}")]
+    UnknownCollection {
+        account: String,
+        kind: &'static str,
+        href: String,
+    },
+    /// The address book or calendar cannot be the default, and why.
+    #[error("{0}")]
+    NoDefault(String),
     /// A search request the engine cannot run (a cursor from elsewhere, an unknown scope).
     #[error("invalid search: {0}")]
     InvalidSearch(String),

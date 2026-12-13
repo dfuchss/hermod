@@ -14,6 +14,9 @@ pub struct CalendarSummary {
     pub event_count: u64,
     /// The server lets the user read but not change it.
     pub read_only: bool,
+    /// New events go here (the default the user chose; it is synced and writable).
+    #[serde(default)]
+    pub default: bool,
 }
 
 /// The time range of an agenda: `start..end` as UTC seconds, and the same range as wall-clock

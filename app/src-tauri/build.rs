@@ -10,6 +10,8 @@ const COMMANDS: &[&str] = &[
     "add_account",
     "list_dav_accounts",
     "add_dav_account",
+    "set_dav_collection_sync",
+    "set_default_dav_collection",
     "discover_settings",
     "cancel_discovery",
     "list_calendars",
