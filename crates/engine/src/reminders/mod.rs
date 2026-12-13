@@ -506,6 +506,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
                 let key = FiredKey {
                     uid: plan.uid.clone(),
                     recurrence: planned.recurrence,
+                    start,
                     due: at,
                 };
                 if !self.fired.contains(&key) {
@@ -775,7 +776,7 @@ fn range_around(window: Window, lead: i64) -> AgendaRange {
 fn in_turn(due: Vec<Due>) -> (Vec<Vec<Due>>, Vec<Vec<Due>>) {
     let mut occurrences: HashMap<(String, Option<i64>, i64), Vec<Due>> = HashMap::new();
     for alarm in due {
-        let occurrence = (alarm.key.uid.clone(), alarm.key.recurrence, alarm.start);
+        let occurrence = (alarm.key.uid.clone(), alarm.key.recurrence, alarm.key.start);
         occurrences.entry(occurrence).or_default().push(alarm);
     }
     let mut occurrences: Vec<Vec<Due>> = occurrences.into_values().collect();

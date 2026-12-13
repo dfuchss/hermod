@@ -904,6 +904,7 @@ async fn a_plan_cut_short_is_made_anew_once_its_times_have_passed() {
     assert!(scheduler.fired.contains(&FiredKey {
         uid: "meeting".to_owned(),
         recurrence: None,
+        start: utc("2026-03-10 08:00"),
         due: utc("2026-03-10 05:00"),
     }));
 }
