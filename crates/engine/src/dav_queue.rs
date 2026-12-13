@@ -446,7 +446,7 @@ pub(crate) async fn push_save<B: CollectionBackend>(
     };
     match result {
         Ok(saved) => Ok(Pushed::Saved(saved)),
-        Err(BackendError::Conflict) if creating => match already_created(backend, sending).await {
+        Err(BackendError::Conflict) if creating => match already_created(backend, sending).await? {
             Some(saved) => Ok(Pushed::Saved(saved)),
             None => Ok(Pushed::Problem(Problem::Refused {
                 reason: "the server has another item with the same UID".to_owned(),
@@ -469,16 +469,21 @@ pub(crate) async fn push_save<B: CollectionBackend>(
 async fn already_created<B: CollectionBackend>(
     backend: &mut B,
     sending: &Sending,
-) -> Option<RemoteItem> {
-    let id = backend.created_id(&sending.collection, &sending.name)?;
-    // Not readable: counts as not created, so the user sees the refusal.
-    let found = backend
+) -> Result<Option<RemoteItem>, Error> {
+    let Some(id) = backend.created_id(&sending.collection, &sending.name) else {
+        return Ok(None);
+    };
+    match backend
         .fetch(&sending.collection, std::slice::from_ref(&id))
         .await
-        .ok()?;
-    found
-        .into_iter()
-        .find(|item| item.id == id && same_text(&item.data, &sending.data))
+    {
+        Ok(found) => Ok(found
+            .into_iter()
+            .find(|item| item.id == id && same_text(&item.data, &sending.data))),
+        // Offline or the like ends the replay: the change is tried again later. A definite
+        // answer (no such item, refused) counts as not created, so the user sees the refusal.
+        Err(error) => settle(error).map(|_| None),
+    }
 }
 
 /// Whether two texts are the same but for line endings and trailing white space.
