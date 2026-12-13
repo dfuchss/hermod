@@ -261,11 +261,17 @@ impl ProcessRunner {
     /// ([`crate::is_posix_runtime_build`]): with none found, the path next to the program,
     /// which then fails to run.
     fn gpgconf(&self) -> PathBuf {
+        self.tool("gpgconf")
+    }
+
+    /// The `GnuPG` tool `program` (`gpgconf`, `gpg-connect-agent`), found as [`Self::gpgconf`].
+    fn tool(&self, program: &str) -> PathBuf {
         let name = if cfg!(windows) {
-            "gpgconf.exe"
+            format!("{program}.exe")
         } else {
-            "gpgconf"
+            program.to_owned()
         };
+        let name = name.as_str();
         let beside = [
             Some(self.program.clone()),
             std::fs::canonicalize(&self.program).ok(),
@@ -289,7 +295,12 @@ impl ProcessRunner {
 
     /// `gpgconf`, quiet and killed with the caller.
     fn gpgconf_command(&self) -> Command {
-        let mut command = Command::new(self.gpgconf());
+        self.tool_command("gpgconf")
+    }
+
+    /// The `GnuPG` tool `program`, quiet and killed with the caller.
+    fn tool_command(&self, program: &str) -> Command {
+        let mut command = Command::new(self.tool(program));
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -306,10 +317,10 @@ impl ProcessRunner {
     /// On Windows before every run: there `GnuPG` (2.5) loses its stderr when gpg or gpgsm
     /// start gpg-agent, keyboxd or dirmngr, so the status lines after the start are lost and
     /// what is written to stderr later can land in a file opened since (seen: a trustdb
-    /// overwritten with log text). gpg-agent, which nearly every run uses, must start, or the
-    /// run fails; keyboxd (when the home uses it) and dirmngr (when the run may go to the
-    /// `network`) are started as well as they can be, and a slow or failing start of theirs is
-    /// left to the run.
+    /// overwritten with log text). So gpg-agent, keyboxd when the home uses it and dirmngr when
+    /// the run may go to the `network` must run before it, or it fails: a launch that failed
+    /// or took too long is let pass only when the daemon answers anyway (it may have been slow
+    /// to come up).
     ///
     /// Elsewhere only gpg-agent, before runs that may ask for a passphrase, so the prompt comes
     /// from an agent that runs already; a failed launch leaves the start to gpg as before.
@@ -321,16 +332,58 @@ impl ProcessRunner {
     ) -> Result<(), GpgError> {
         let dirmngr = async {
             if network {
-                let _ = self.launch("dirmngr").await;
+                self.ensure_running("dirmngr").await
+            } else {
+                Ok(())
             }
         };
         let keyboxd = async {
             if self.uses_keyboxd().await {
-                let _ = self.launch("keyboxd").await;
+                self.ensure_running("keyboxd").await
+            } else {
+                Ok(())
             }
         };
-        let (agent, (), ()) = tokio::join!(self.launch("gpg-agent"), dirmngr, keyboxd);
-        agent
+        let (agent, dirmngr, keyboxd) =
+            tokio::join!(self.ensure_running("gpg-agent"), dirmngr, keyboxd);
+        agent.and(dirmngr).and(keyboxd)
+    }
+
+    /// Launches `daemon`; when that fails, it is still fine if the daemon answers.
+    #[cfg(windows)]
+    async fn ensure_running(&self, daemon: &str) -> Result<(), GpgError> {
+        match self.launch(daemon).await {
+            Err(error) if !self.answers(daemon).await => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether `daemon` runs for the home and answers `GETINFO version` (through
+    /// `gpg-connect-agent --no-autostart`, which never starts it, and exits with 0 either way).
+    #[cfg(windows)]
+    async fn answers(&self, daemon: &str) -> bool {
+        let mut command = self.tool_command("gpg-connect-agent");
+        if let Some(homedir) = &self.homedir {
+            command.arg("--homedir").arg(homedir);
+        }
+        command.arg("--no-autostart");
+        match daemon {
+            "dirmngr" => {
+                command.arg("--dirmngr");
+            }
+            "keyboxd" => {
+                command.arg("--keyboxd");
+            }
+            _ => {}
+        }
+        command.args(["GETINFO version", "/bye"]);
+        match tokio::time::timeout(LAUNCH_TIMEOUT, command.output()).await {
+            Ok(Ok(output)) => output
+                .stdout
+                .split(|&byte| byte == b'\n')
+                .any(|line| line.starts_with(b"OK")),
+            _ => false,
+        }
     }
 
     /// Starts gpg-agent (`gpgconf --launch`) before a run that may ask for a passphrase, so the
@@ -465,4 +518,26 @@ async fn read_log(log_file: &Path) -> String {
     let mut content = Vec::new();
     let _ = file.take(MAX_LOG_BYTES).read_to_end(&mut content).await;
     String::from_utf8_lossy(&content).into_owned()
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::discovery::{SystemEnvironment, find_gpg};
+    use crate::testing::TestHome;
+
+    #[tokio::test]
+    async fn a_daemon_answers_only_while_it_runs() {
+        let Some(gpg) = find_gpg(None, &SystemEnvironment) else {
+            return;
+        };
+        let home = TestHome::new("hr");
+        let runner = ProcessRunner::new(gpg, Some(home.path().to_path_buf()), LAUNCH_TIMEOUT);
+        home.kill_daemons();
+        for daemon in ["gpg-agent", "dirmngr"] {
+            assert!(!runner.answers(daemon).await, "{daemon} answers unstarted");
+            runner.ensure_running(daemon).await.unwrap();
+            assert!(runner.answers(daemon).await, "{daemon} does not answer");
+        }
+    }
 }
