@@ -293,3 +293,24 @@ fn write_current_fixture() {
     // Closing checkpointed the WAL into the main file.
     std::fs::copy(data_dir.path().join("index.sqlite"), target).unwrap();
 }
+
+/// A closed store is told by its header alone; another app's database, a text file and an
+/// empty directory are not stores.
+#[test]
+fn a_store_is_told_by_its_header() {
+    let store_dir = TempDir::new().expect("temp dir");
+    drop(Store::open(store_dir.path()).unwrap());
+    assert!(hermod_store::holds_store(store_dir.path()));
+
+    let foreign = TempDir::new().expect("temp dir");
+    let index = rusqlite::Connection::open(foreign.path().join("index.sqlite")).unwrap();
+    index.pragma_update(None, "application_id", 7).unwrap();
+    index.execute("CREATE TABLE notes (text TEXT)", []).unwrap();
+    drop(index);
+    assert!(!hermod_store::holds_store(foreign.path()));
+
+    let text = TempDir::new().expect("temp dir");
+    std::fs::write(text.path().join("index.sqlite"), "notes").unwrap();
+    assert!(!hermod_store::holds_store(text.path()));
+    assert!(!hermod_store::holds_store(TempDir::new().unwrap().path()));
+}

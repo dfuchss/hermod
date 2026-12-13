@@ -297,6 +297,26 @@ fn lock_data_dir(data_dir: &Path) -> Result<std::fs::File, Error> {
     Err(Error::InUse(data_dir.to_owned()))
 }
 
+/// Whether `data_dir` holds a Hermod store: an `index.sqlite` whose header carries Hermod's
+/// `application_id`. Reads only the file's first 100 bytes, so it neither locks nor changes
+/// anything; [`Store::open`] is the full check. A store whose `application_id` is still only
+/// in its WAL (a new one never closed) does not count.
+pub fn holds_store(data_dir: &Path) -> bool {
+    use std::io::Read;
+    let mut header = [0_u8; 100];
+    let read = std::fs::File::open(data_dir.join("index.sqlite"))
+        .and_then(|mut file| file.read_exact(&mut header));
+    read.is_ok()
+        && header.starts_with(b"SQLite format 3\0")
+        && header[68..72] == migrations::APPLICATION_ID.to_be_bytes()
+}
+
+/// Makes the directory `path` (and missing parents) for the user alone, as the data
+/// directory is made (`0700` on Unix), and tightens it if it was there.
+pub fn private_dir(path: &Path) -> std::io::Result<()> {
+    private::dir(path)
+}
+
 /// Makes the database file private before SQLite opens it, and tightens its WAL and shared
 /// memory files (SQLite gives new ones the database file's permissions).
 fn private_database(data_dir: &Path) -> Result<(), Error> {
@@ -357,6 +377,11 @@ impl Store {
             data_dir: data_dir.to_owned(),
             lock: Arc::new(lock),
         })
+    }
+
+    /// The data directory of the store.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
     }
 
     /// A read-only connection to the same store, for queries that must not wait behind the
