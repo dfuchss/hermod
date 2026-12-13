@@ -776,6 +776,7 @@ mod tests {
             },
             appearance: crate::settings::Appearance {
                 density: hermod_protocol::Density::Compact,
+                calendar_view: hermod_protocol::CalendarView::Month,
                 intro_done: true,
             },
             compose: crate::settings::ComposeSettings {
@@ -808,6 +809,28 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "the accounts file is the user's alone");
+        }
+    }
+
+    /// The calendar opens in the week view unless the file says otherwise; the default is not
+    /// written back, a choice is.
+    #[test]
+    fn the_calendar_view_defaults_to_the_week_and_round_trips() {
+        use hermod_protocol::CalendarView;
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("accounts.toml");
+        fs::write(&path, "[appearance]\ndensity = \"compact\"\n").unwrap();
+        let old = Config::load(&path).unwrap();
+        assert_eq!(old.appearance.calendar_view, CalendarView::Week);
+        old.save(&path).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("calendar_view"));
+        for view in [CalendarView::List, CalendarView::Month] {
+            let mut config = Config::default();
+            config.appearance.calendar_view = view;
+            config.save(&path).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains("calendar_view"), "{text}");
+            assert_eq!(Config::load(&path).unwrap().appearance.calendar_view, view);
         }
     }
 

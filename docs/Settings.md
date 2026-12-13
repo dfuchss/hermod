@@ -213,6 +213,7 @@ A change applies from the next sync. A folder you rename in Hermod keeps its ent
 | `[undo] seconds` | integer, `10` | General → Undo window | How long moves, deletes and sent mail wait before they reach the server; `0` sends at once and leaves nothing to undo. |
 | `[reading] mark_read_seconds` | integer, `0` | General → Mark as read | Seconds an opened message stays unread; `0` marks it read when opened. |
 | `[appearance] density` | `"comfortable"`, `"compact"`; `"comfortable"` | General → Density | Row height of the message list. |
+| `[appearance] calendar_view` | `"list"`, `"week"`, `"month"`; `"week"` | General → Calendar view | The view the calendar opens in; switching views in the calendar does not change it. Omitted from the file while it is `"week"`. |
 | `[appearance] intro_done` | bool, `false` | Help → Intro tour (Skip or Done) | The first-start intro was finished or skipped, so it no longer opens by itself. |
 | `[compose] signature_position` | `"below-quote"`, `"above-quote"`; `"below-quote"` | General → Signature in replies | Where the signature goes in a reply or forward. |
 | `[discovery] provider_database` | bool, `true` | Accounts → Look up settings in Thunderbird's provider database | Ask Mozilla's ISPDB when the domain publishes no settings. Mozilla learns the domain, never the address. |
