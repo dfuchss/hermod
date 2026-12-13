@@ -7,7 +7,7 @@ Hermod has no server of its own and no telemetry. It talks to your mail, DAV and
 | What | Where |
 |---|---|
 | Accounts and preferences | `accounts.toml` in the platform's config directory, see [Settings](Settings.md) |
-| Mail, drafts, outbox, contacts, calendars | the data directory: `~/Library/Application Support/org.fuchss.hermod` (macOS), `~/.local/share/org.fuchss.hermod` (Linux), `%APPDATA%\org.fuchss.hermod` (Windows) |
+| Mail, drafts, outbox, contacts, calendars | the data directory: `~/Library/Application Support/org.fuchss.hermod` (macOS), `~/.local/share/org.fuchss.hermod` (Linux), `%APPDATA%\org.fuchss.hermod` (Windows), or a folder chosen in Settings → Storage ([how](Settings.md#where-the-mail-data-is)) |
 | Passwords | the system keychain, service `org.fuchss.hermod`, one entry per account id |
 | Keys and certificates | your GnuPG home (`~/.gnupg` or `$GNUPGHOME`); Hermod never copies them, and never sees a passphrase (GnuPG's pinentry asks) |
 

@@ -9,6 +9,7 @@ mod attachments;
 mod badge;
 mod commands;
 mod compose;
+mod data_location;
 mod dav;
 mod dav_edit;
 #[cfg(feature = "demo")]
@@ -184,6 +185,12 @@ pub fn run() {
             storage::free_space_preview,
             storage::free_space,
             storage::search_on_server,
+            data_location::data_location,
+            data_location::choose_data_dir,
+            data_location::move_data_dir,
+            data_location::data_dir_move_progress,
+            data_location::reveal_data_dir,
+            data_location::remove_old_data_dir,
             commands::sync_now,
             commands::password_requests,
             commands::connection_states,
@@ -465,6 +472,7 @@ mod tests {
         handler.extend(names(source, "rules::", ','));
         handler.extend(names(source, "transfer::", ','));
         handler.extend(names(source, "storage::", ','));
+        handler.extend(names(source, "data_location::", ','));
         let manifest = names(include_str!("../build.rs"), "\"", '"');
         assert!(handler.len() > 10);
         assert_eq!(handler, manifest);

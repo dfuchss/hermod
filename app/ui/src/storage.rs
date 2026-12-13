@@ -1,6 +1,7 @@
 //! The Storage section of the settings: what each IMAP account downloads (for the account and
 //! per folder), what the mail takes on this computer, and Free space, which drops the bodies
-//! of old or large mail the server keeps (after showing what it would free).
+//! of old or large mail the server keeps (after showing what it would free); and the folder
+//! of the mail data (`data_location`).
 
 use crate::api;
 use crate::dialog::Modal;
@@ -187,6 +188,7 @@ pub(crate) fn StorageSection() -> impl IntoView {
             <FolderList downloads />
         </Show>
         <StorageUse account />
+        <crate::data_location::DataLocationSection />
     }
 }
 

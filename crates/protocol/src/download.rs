@@ -245,3 +245,49 @@ mod tests {
         );
     }
 }
+
+/// Where the mail data (index, messages, reminders) lives, shown in Settings > Storage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataLocation {
+    /// The folder in use.
+    pub path: String,
+    /// The platform's folder, used unless another is chosen.
+    pub default_path: String,
+    /// `HERMOD_DATA_DIR` names the folder: it wins over a chosen one, so moving is off.
+    pub overridden: bool,
+    /// The folder Hermod uses from its next start, if that is another one (a move whose
+    /// restart has not happened).
+    pub next: Option<String>,
+    /// The copy the last move left behind, until it is removed.
+    pub previous: Option<String>,
+    /// The words of the action that shows the folder ("Show in Finder").
+    pub reveal_label: String,
+}
+
+/// A folder chosen to move the mail data to, checked; the move names it by `token`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataDirTarget {
+    pub token: u64,
+    pub path: String,
+    /// It holds Hermod data already: it can be used as it is instead of the data in use.
+    pub existing: bool,
+    /// What a copy of the mail data takes.
+    pub required_bytes: u64,
+    /// The free space there.
+    pub free_bytes: u64,
+}
+
+/// How far a move of the mail data has got.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataDirMoveProgress {
+    pub copied_bytes: u64,
+    pub total_bytes: u64,
+}
+
+/// A move of the mail data that is done: Hermod restarts on the new folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataDirMoved {
+    pub path: String,
+    /// False only in the demo, which does not restart.
+    pub restarting: bool,
+}

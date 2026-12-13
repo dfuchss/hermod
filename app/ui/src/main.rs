@@ -19,6 +19,7 @@ mod conflicts;
 mod contact_editor;
 mod contact_photos;
 mod contacts;
+mod data_location;
 mod dates;
 mod dav_api;
 mod dav_collections;

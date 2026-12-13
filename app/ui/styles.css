@@ -917,6 +917,9 @@ input[type="checkbox"].switch:disabled { opacity: .55; cursor: default; }
 .storage-table td { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 @media (max-width: 1100px) { .storage-table th, .storage-table td { padding: 0 var(--space-3); } }
 .free-space-actions { align-items: center; }
+/* Settings > Storage > Location: long paths wrap anywhere rather than widen the page. */
+.data-path { font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.data-location .setting-control { flex-shrink: 1; flex-wrap: wrap; justify-content: flex-end; }
 .folder-downloads .setting-row { min-height: calc(var(--control-h) + 2 * var(--space-2)); padding-block: var(--space-2); }
 .folder-downloads .setting-row.unsynced .setting-label { color: var(--text-tertiary); }
 /* A folder the download options leave out: greyed, with a cloud (fetched when opened). */
