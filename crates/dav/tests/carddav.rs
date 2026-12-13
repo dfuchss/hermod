@@ -180,11 +180,13 @@ async fn a_forward_auth_redirect_is_asked_again_with_the_login_whoever_the_targe
         |_: &str, _: &str| true,
     ] {
         let server = FakeDavServer::start("ada", "secret").await;
-        // Anonymous requests go to the sign-on host (never contacted: the login makes the
-        // server answer itself); the account stays on its own host.
-        server.set_forward_auth("https://auth.example.org/login");
+        // Anonymous requests go to a sign-on server (another port of this computer), which
+        // must get nothing: the login makes the first server answer itself.
+        let sign_on = FakeDavServer::start("sso", "sso").await;
+        server.set_forward_auth(&sign_on.url());
         let mut backend = backend(&server.url()).trusting_redirects(trust);
         assert_eq!(backend.address_books().await.expect("books").len(), 1);
+        assert_eq!(sign_on.requests(), Vec::<String>::new());
         let well_known: Vec<(String, bool)> = gets(&server)
             .into_iter()
             .filter(|(request, _)| request.contains("well-known"))
@@ -205,6 +207,19 @@ async fn a_forward_auth_redirect_is_asked_again_with_the_login_whoever_the_targe
             server.requests()
         );
     }
+}
+
+#[tokio::test]
+async fn another_port_of_the_same_host_is_asked_again_with_the_login_and_never_followed() {
+    // The second server is the same host on another port: the login goes to it never.
+    let server = FakeDavServer::start("ada", "secret").await;
+    let other_port = FakeDavServer::start("ada", "secret").await;
+    server.set_well_known_redirect(&other_port.dav_url());
+    server.set_dav_tree(false);
+    let mut backend = backend(&server.url()).trusting_redirects(|_, _| true);
+    let error = backend.address_books().await.expect_err("not followed");
+    assert!(matches!(error, BackendError::Configuration(_)), "{error:?}");
+    assert_eq!(other_port.requests(), Vec::<String>::new());
 }
 
 #[tokio::test]

@@ -180,4 +180,35 @@ mod tests {
         assert!(!within("bar.github.io", "foo.github.io"));
         assert!(within("api.foo.github.io", "foo.github.io"));
     }
+
+    #[test]
+    fn mail_servers_under_an_unknown_suffix_or_by_address_need_confirmation() {
+        // What mail discovery asks: the servers found for an address of `mail.example.invalid`.
+        let domains = trusted(&["mail.example.invalid"]);
+        // Below the address's own domain: fine, whatever the suffix.
+        assert_eq!(
+            foreign_hosts(["imap.mail.example.invalid"], &domains),
+            Vec::<String>::new()
+        );
+        // A sibling name proves nothing when the suffix is not on the list (the wildcard rule
+        // would make every `.invalid` name one registrable domain).
+        assert_eq!(
+            foreign_hosts(["imap.other.invalid"], &domains),
+            ["imap.other.invalid"]
+        );
+        assert_eq!(
+            foreign_hosts(["imap.example.invalid"], &domains),
+            ["imap.example.invalid"]
+        );
+        // A server named by its address is never inside a domain.
+        assert_eq!(
+            foreign_hosts(["10.0.0.5"], &trusted(&["0.5"])),
+            ["10.0.0.5"]
+        );
+        // A listed suffix still lets siblings of the provider through.
+        assert_eq!(
+            foreign_hosts(["imap.example.com"], &trusted(&["smtp.example.com"])),
+            Vec::<String>::new()
+        );
+    }
 }

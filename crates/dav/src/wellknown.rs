@@ -26,6 +26,20 @@ pub(crate) fn same_host(first: &Uri, second: &Uri) -> bool {
     )
 }
 
+/// The port `uri` is reached on: the one it names, else its scheme's.
+fn port_of(uri: &Uri) -> Option<u16> {
+    uri.port_u16().or(match uri.scheme_str() {
+        Some("https") => Some(443),
+        Some("http") => Some(80),
+        _ => None,
+    })
+}
+
+/// Whether both URLs name the same server: the same host (see [`same_host`]) on the same port.
+pub(crate) fn same_server(first: &Uri, second: &Uri) -> bool {
+    same_host(first, second) && port_of(first) == port_of(second)
+}
+
 /// The URL the redirect answer to `current` leads to, if it may be followed for an account
 /// at `base`; nothing is sent to a URL this refuses.
 pub(crate) fn next(
@@ -113,10 +127,11 @@ pub(crate) fn vet(base: &Uri, target: &Uri, trust: Trust) -> Result<Uri, Backend
             "the server redirected to a URL with a user name in it".to_owned(),
         ));
     }
-    if same_host(base, target) {
-        if target.scheme_str() == Some("http") && base.scheme_str() == Some("https") {
-            return upgraded(base, target);
-        }
+    let same = same_host(base, target);
+    if same && target.scheme_str() == Some("http") && base.scheme_str() == Some("https") {
+        return upgraded(base, target);
+    }
+    if same_server(base, target) {
         return checked_url(&target.to_string(), Transport::PlainLoopback);
     }
     let from = bare(base.host().unwrap_or_default());
@@ -127,7 +142,9 @@ pub(crate) fn vet(base: &Uri, target: &Uri, trust: Trust) -> Result<Uri, Backend
              are only synced over TLS"
         )));
     }
-    if trust(from, to) {
+    // Another port of the same host is another service: for the user to confirm, whatever
+    // `trust` says of the host.
+    if !same && trust(from, to) {
         return Ok(target.clone());
     }
     Err(BackendError::Redirected {
@@ -238,10 +255,25 @@ mod tests {
     #[test]
     fn a_redirect_to_https_on_the_same_host_is_followed_as_it_is() {
         let base = uri("https://cloud.example.org");
-        let target = uri("https://cloud.example.org:8443/dav/");
-        assert_eq!(vet_all(&base, &target).expect("https"), target);
         let dotted = uri("https://cloud.example.org./dav/");
         assert_eq!(vet_all(&base, &dotted).expect("dotted"), dotted);
+    }
+
+    #[test]
+    fn another_port_of_the_same_host_is_for_the_user_to_confirm_even_if_trusted() {
+        let base = uri("https://cloud.example.org");
+        let target = uri("https://cloud.example.org:8443/dav/");
+        let reported = BackendError::Redirected {
+            from: "cloud.example.org".to_owned(),
+            to: "https://cloud.example.org:8443/dav/".to_owned(),
+        };
+        assert_eq!(vet_all(&base, &target), Err(reported.clone()));
+        assert_eq!(vet(&base, &target, |_, _| true), Err(reported));
+        // The default port written out is the same server.
+        let explicit = uri("https://cloud.example.org:443/dav/");
+        assert_eq!(vet_all(&base, &explicit).expect("same"), explicit);
+        assert!(same_server(&uri("https://h"), &uri("https://h:443/x")));
+        assert!(!same_server(&uri("https://h"), &uri("https://h:8443/x")));
     }
 
     #[test]

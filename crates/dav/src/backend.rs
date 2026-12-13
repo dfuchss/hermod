@@ -298,7 +298,7 @@ impl<K: Kind> DavBackend<K> {
         let mut login = false;
         loop {
             let head = self.get_once(uri, !login).await?;
-            let may_log_in = !login && wellknown::same_host(base, uri);
+            let may_log_in = !login && wellknown::same_server(base, uri);
             if head.status == StatusCode::UNAUTHORIZED && may_log_in {
                 login = true;
                 continue;
@@ -311,7 +311,7 @@ impl<K: Kind> DavBackend<K> {
             // proxy does to an anonymous request: asked again with the login first.
             let leaves = next
                 .as_ref()
-                .map_or(true, |next| !wellknown::same_host(base, next));
+                .map_or(true, |next| !wellknown::same_server(base, next));
             if leaves && may_log_in {
                 login = true;
                 continue;
