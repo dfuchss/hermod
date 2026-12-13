@@ -120,13 +120,8 @@ impl Fired {
         self.changed = true;
     }
 
-    /// Until when (UTC seconds) the alarms were looked at; None before the first time.
-    #[cfg(test)]
-    pub(crate) fn checked_until(&self) -> Option<i64> {
-        self.checked_until
-    }
-
-    /// Until when the alarms of the calendar `calendar` (its id) were looked at.
+    /// Until when (UTC seconds) the alarms of the calendar `calendar` (its id) were looked at;
+    /// None before the first time.
     pub(crate) fn checked_until_in(&self, calendar: i64) -> Option<i64> {
         self.held_back
             .get(&calendar)
@@ -218,7 +213,7 @@ mod tests {
         let directory = tempfile::TempDir::new().unwrap();
         let path = directory.path().join("reminders-fired.json");
         let mut fired = Fired::load(Some(path.clone())).await;
-        assert_eq!(fired.checked_until(), None);
+        assert_eq!(fired.checked_until_in(0), None);
         fired.insert(key("single", 100), 1_000);
         fired.insert(key("series", 200), 5_000);
         fired.set_checked_until(300, BTreeMap::from([(7, 280)]));
@@ -232,7 +227,7 @@ mod tests {
         assert!(again.contains(&key("single", 100)));
         assert!(again.contains(&key("series", 200)));
         assert!(!again.contains(&key("series", 100)));
-        assert_eq!(again.checked_until(), Some(300));
+        assert_eq!(again.checked_until_in(0), Some(300));
         assert_eq!(again.checked_until_in(7), Some(280));
         assert_eq!(again.checked_until_in(8), Some(300));
         assert_eq!(again.announced(), Some(250));
@@ -265,6 +260,6 @@ mod tests {
         std::fs::write(&path, "not json").unwrap();
         let fired = Fired::load(Some(path)).await;
         assert!(!fired.contains(&key("single", 100)));
-        assert_eq!(fired.checked_until(), None);
+        assert_eq!(fired.checked_until_in(0), None);
     }
 }

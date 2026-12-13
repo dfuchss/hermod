@@ -9,8 +9,9 @@
 //! minutes (for changes another process made, such as the CLI; the plans of unchanged events
 //! stay); before it shows anything it reads those events again, so a deleted event shows
 //! nothing. (Plans a calendar's budget cut short are made anew from their text after five
-//! minutes, not sooner: in a flood that is the work of a reading every five minutes.) Floating and all-day times
-//! are placed in the local zone at each check, so a change of the time zone applies at once.
+//! minutes, not sooner: in a flood that is the work of a reading every five minutes.)
+//! Floating and all-day times are placed in the local zone at each check, so a change of the
+//! time zone applies at once.
 //!
 //! The store is searched by occurrence: an alarm is found when its occurrence is within
 //! [`alarms::MAX_LEAD`] of now. Alarms further from their occurrences (an absolute trigger, or
@@ -601,7 +602,6 @@ impl<C: Connector> ReminderScheduler<'_, C> {
                 };
                 (calendar, checked)
             })
-            .filter(|(_, checked)| *checked < now)
             .collect()
     }
 
