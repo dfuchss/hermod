@@ -251,11 +251,11 @@ fn signature_result(output: &DkimOutput<'_>, from_domain: &str) -> DkimSignature
     let domain = output
         .signature()
         .map_or_else(String::new, |signature| signature.d.to_ascii_lowercase());
+    let now = u64::try_from(crate::sync::unix_now()).unwrap_or_default();
     let expired_on = output
         .signature()
         .filter(|_| expired)
-        .and_then(|signature| i64::try_from(signature.x).ok())
-        .filter(|expiry| *expiry > 0);
+        .and_then(|signature| expiry_date(signature.x, signature.t, now));
     DkimSignatureResult {
         aligned: aligned(&domain, from_domain),
         domain,
@@ -264,6 +264,16 @@ fn signature_result(output: &DkimOutput<'_>, from_domain: &str) -> DkimSignature
         expired,
         expired_on,
     }
+}
+
+/// The date an expired signature with expiry `x` and signing time `t` (`0`: absent) expired,
+/// if it makes sense at `now`: mail-auth also calls a signature expired whose `x` is not after
+/// its `t`, so a forged one may carry any `x`. Only an `x` in the past (and after `t`) is a
+/// date to show.
+fn expiry_date(x: u64, t: u64, now: u64) -> Option<i64> {
+    (x > 0 && x < now && (t == 0 || x > t))
+        .then(|| i64::try_from(x).ok())
+        .flatten()
 }
 
 /// Marks the expired signatures of a result stored before [`DkimSignatureResult::expired`]
@@ -802,6 +812,26 @@ mod tests {
         assert_eq!(signed(&["From", "Subject"]), 0);
         assert_eq!(signed(&["From", "autocrypt", "Autocrypt-Gossip"]), 1);
         assert_eq!(signed(&["Autocrypt", "From", "AUTOCRYPT"]), 2);
+    }
+
+    /// Only a past expiry after the signing time is a date: a forged signature may carry any.
+    #[test]
+    fn only_a_past_expiry_after_the_signing_time_is_shown() {
+        let now = 1_800_000_000;
+        assert_eq!(
+            expiry_date(1_600_000_000, 1_500_000_000, now),
+            Some(1_600_000_000)
+        );
+        assert_eq!(expiry_date(1_600_000_000, 0, now), Some(1_600_000_000));
+        // In the future (reported as expired because `x <= t`).
+        assert_eq!(expiry_date(1_900_000_000, 1_900_000_000, now), None);
+        // `x` not after `t`.
+        assert_eq!(expiry_date(1_500_000_000, 1_600_000_000, now), None);
+        assert_eq!(expiry_date(1_500_000_000, 1_500_000_000, now), None);
+        // Beyond any calendar, or beyond an i64.
+        assert_eq!(expiry_date(u64::MAX, u64::MAX, now), None);
+        assert_eq!(expiry_date(u64::MAX, 0, u64::MAX), None);
+        assert_eq!(expiry_date(0, 0, now), None);
     }
 
     /// Results stored before the expiry was kept: only a neutral "signature expired" is

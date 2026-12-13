@@ -278,10 +278,12 @@ const EXPIRED_DMARC_NOTE: &str = " · No signature could be checked because it h
 /// verified (anyone can add one with a past expiry).
 fn signature_note(signature: &DkimSignatureResult) -> Option<String> {
     if signature.expired {
-        let expired = signature.expired_on.map_or_else(
-            || "Expired".to_owned(),
-            |expired_on| format!("Expired on {}", format::day(expired_on)),
-        );
+        // A date beyond the calendar spells out as nothing: then without it.
+        let expired = signature
+            .expired_on
+            .map(format::day)
+            .filter(|day| !day.is_empty())
+            .map_or_else(|| "Expired".to_owned(), |day| format!("Expired on {day}"));
         return Some(format!(
             " · {expired}; Hermod checks signatures against today's date, so it could not \
              verify this one. Older mail often shows this."
@@ -451,6 +453,10 @@ mod tests {
         assert!(note.contains("2020"), "{note}");
         assert!(note.contains("could not verify this one"), "{note}");
         assert!(!note.to_lowercase().contains("valid"), "{note}");
+        // A date no calendar can spell is left out.
+        expired.expired_on = Some(i64::MAX);
+        let note = signature_note(&expired).expect("note");
+        assert!(note.starts_with(" · Expired; Hermod checks"), "{note}");
         // Stored before the date was kept.
         expired.expired_on = None;
         let note = signature_note(&expired).expect("note");
