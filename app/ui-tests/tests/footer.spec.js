@@ -37,6 +37,36 @@ test('the footer: sync, switches, help and settings', async ({ app }) => {
   await expect(settings(page).getByRole('button', { name: 'Add account' })).toBeVisible();
 });
 
+test('with mail only the footer is one row: sync state at the left, icons at the right', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  const bar = footer(page);
+  // Remove the contacts and calendars account: no switches are left.
+  await page.keyboard.press('Meta+,');
+  await settings(page).getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Accounts' }).click();
+  await settings(page).getByRole('button', { name: 'Remove', exact: true }).last().click();
+  await dialog(page).getByRole('button', { name: 'Remove account' }).click();
+  await expect(bar.getByRole('button', { name: 'Calendar', exact: true })).toHaveCount(0);
+  await expect(bar.getByRole('group', { name: 'Mail, calendar and contacts' })).toHaveCount(0);
+  await settings(page).getByRole('button', { name: 'Close settings' }).click();
+  await waitForInbox(page);
+  await expect(bar).toHaveClass(/mail-only/);
+  const status = await bar.getByRole('status').boundingBox();
+  const centres = [];
+  for (const name of ['Sync now', 'Help', 'Settings']) {
+    const box = await bar.getByRole('button', { name, exact: true }).boundingBox();
+    expect(box.x, name).toBeGreaterThanOrEqual(status.x + status.width - 1);
+    centres.push(box.y + box.height / 2);
+  }
+  // One row: the status and the three icons share a middle line.
+  for (const centre of [...centres, status.y + status.height / 2]) expect(Math.abs(centre - centres[0])).toBeLessThanOrEqual(1);
+  const gear = await bar.getByRole('button', { name: 'Settings', exact: true }).boundingBox();
+  const side = await sidebar(page).boundingBox();
+  expect(side.x + side.width - (gear.x + gear.width)).toBeLessThanOrEqual(16);
+  await page.mouse.move(1, 1);
+  await shoot(page, 'footer-mail-only', bar);
+});
+
 test('with Settings open, a folder, Calendar or Contacts closes them', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);

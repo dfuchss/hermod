@@ -460,6 +460,10 @@ select:disabled { opacity: .55; cursor: default; }
 }
 .footer-row { display: flex; align-items: center; gap: var(--space-0-5); min-width: 0; }
 .footer-row .help-button { margin-left: auto; }
+/* Mail only, no switches: one row, the sync state at the left and the icons at the right. */
+.sidebar-footer.mail-only { flex-direction: row; align-items: center; gap: var(--space-0-5); }
+.sidebar-footer.mail-only .footer-row { display: contents; }
+.sidebar-footer.mail-only .footer-row .help-button { margin-left: 0; }
 .sidebar-footer .icon-button { width: var(--control-h-sm); height: var(--control-h-sm); border-radius: var(--radius-md); }
 .sidebar-footer .icon-button svg { width: var(--icon-md); height: var(--icon-md); }
 .sidebar-footer .icon-button.active { color: var(--accent-text); background: var(--accent-soft); }

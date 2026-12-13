@@ -408,7 +408,7 @@ fn SidebarFooter() -> impl IntoView {
         });
     };
     view! {
-        <footer class="sidebar-footer">
+        <footer class="sidebar-footer" class:mail-only=move || !has_other_screens(ui)>
             <div class="footer-row">
                 <SyncStatus />
                 <PasswordWaiting />
@@ -462,6 +462,12 @@ fn PasswordWaiting() -> impl IntoView {
     }
 }
 
+/// Whether calendars or address books exist, so that there is more than mail to switch to.
+fn has_other_screens(ui: Ui) -> bool {
+    ui.calendars().with(|calendars| !calendars.is_empty())
+        || ui.address_books().with(|books| !books.is_empty())
+}
+
 /// Switches between mail, calendar and contacts: calendar and contacts once a DAV account
 /// synced calendars or address books, so the switches are there only then.
 #[component]
@@ -485,7 +491,7 @@ fn ScreenSwitch() -> impl IntoView {
         }
     };
     view! {
-        <Show when=move || calendar() || contacts()>
+        <Show when=move || has_other_screens(ui)>
             <div class="screen-switch" role="group" aria-label="Mail, calendar and contacts">
                 {switch(Screen::Mail, icondata::LuMail, "Mail", "Mod+1")}
                 <Show when=calendar>{switch(Screen::Calendar, icondata::LuCalendarDays, "Calendar", "Mod+2")}</Show>
