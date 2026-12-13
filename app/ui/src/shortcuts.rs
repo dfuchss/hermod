@@ -17,7 +17,7 @@ pub(crate) enum Command {
     Focus(&'static str),
     /// Opens the shortcut overlay.
     Help,
-    /// Handled elsewhere (the message list); listed for the overlay.
+    /// Handled elsewhere (the message list, the calendar); listed for the overlay.
     List,
 }
 
@@ -34,11 +34,41 @@ pub(crate) struct Shortcut {
 }
 
 /// The overlay's sections.
-pub(crate) const SECTIONS: [(&str, &[Shortcut]); 4] = [
+pub(crate) const SECTIONS: [(&str, &[Shortcut]); 5] = [
     ("Move around", &NAVIGATION),
+    ("Calendar", &CALENDAR),
     ("Act on mail", &TRIAGE),
     ("Write", &WRITING),
     ("Everywhere", &GENERAL),
+];
+
+/// The calendar's keys, handled by the calendar itself (`J` and `K` are the list's keys
+/// elsewhere; the calendar takes them while it is open).
+const CALENDAR: [Shortcut; 4] = [
+    Shortcut {
+        keys: &[],
+        shown: &["J", "K", "←", "→"],
+        description: "Next, previous week or month",
+        command: Command::List,
+    },
+    Shortcut {
+        keys: &["t"],
+        shown: &["T"],
+        description: "Today",
+        command: Command::List,
+    },
+    Shortcut {
+        keys: &["l", "w", "m"],
+        shown: &["L", "W", "M"],
+        description: "List, week or month view",
+        command: Command::List,
+    },
+    Shortcut {
+        keys: &["Enter"],
+        shown: &["↵"],
+        description: "Open the focused event",
+        command: Command::List,
+    },
 ];
 
 const NAVIGATION: [Shortcut; 5] = [
@@ -359,6 +389,13 @@ mod tests {
                     assert!(seen.insert(*key), "{key} is listed twice");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_calendar_keys_are_the_calendars_own() {
+        for key in ["t", "w", "l", "m", "Enter"] {
+            assert_eq!(command(key), None, "{key} is handled by the calendar");
         }
     }
 

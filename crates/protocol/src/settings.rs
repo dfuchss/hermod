@@ -22,6 +22,24 @@ pub enum SignaturePosition {
     AboveQuote,
 }
 
+/// The view the calendar opens in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CalendarView {
+    List,
+    #[default]
+    Week,
+    Month,
+}
+
+impl CalendarView {
+    /// Whether this is the default view (the accounts file then omits it).
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// The first-start intro: due until it was finished or skipped once.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -44,6 +62,9 @@ pub struct GeneralSettings {
     pub mark_read_seconds: u32,
     pub density: Density,
     pub signature_position: SignaturePosition,
+    /// The view the calendar opens in.
+    #[serde(default)]
+    pub calendar_view: CalendarView,
     /// Adding an account may look up the domain (never the address) in Thunderbird's
     /// provider database at Mozilla.
     #[serde(default = "provider_database_by_default")]
@@ -66,6 +87,7 @@ impl Default for GeneralSettings {
             mark_read_seconds: 0,
             density: Density::default(),
             signature_position: SignaturePosition::default(),
+            calendar_view: CalendarView::default(),
             provider_database: provider_database_by_default(),
             intro: IntroState::Due,
         }

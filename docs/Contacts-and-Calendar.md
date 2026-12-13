@@ -16,7 +16,7 @@ Contacts (`P`) lists the people of every address book, with a prefix search. A c
 
 ## Calendar
 
-Calendar (`A`) shows the agenda of the next 14 days as a list or a week grid. In the week, click an empty slot to create an event there; `N` creates one as well.
+Calendar (`A`) opens in the week view by default (a change from the list of earlier versions) and shows a week grid (`W`), the agenda of the next 14 days as a list (`L`) or a month (`M`). In the week, click an empty slot to create an event there; in the month, click a free spot of a day to create one at 09:00; `N` creates one as well. The month lists each day's events as chips, and "+N more" or the day's number opens that day in the week view. `J` and `K` (or the arrows) go to the next or previous period, `T` to today. Settings → General → Calendar view chooses the view the calendar opens in: Week by default, or List or Month.
 
 The event editor has title, time (in a time zone, floating, or all day), location, notes, a reminder and repetition (daily, weekly on chosen days, monthly, yearly; with an end date or a count). Rules Hermod cannot edit are shown as custom and kept. For a repeating event you choose whether a change applies to **this event** or **all events**.
 

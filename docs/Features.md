@@ -24,7 +24,7 @@
   - HTML mail is sanitised and shown without scripts in a sandbox; mail opens as text unless you choose HTML, and the choice is remembered per sender.
   - Remote images are blocked; load them once, or always for a sender whose domain is verified.
   - Links open only after you confirmed the full address; attachments open with a warning, marked as downloaded.
-- **Contacts and calendars** over CardDAV and CalDAV (for example Nextcloud or Radicale): contacts and events can be created and edited offline, recipients complete from the address books, the agenda shows a list or a week, and invitations in mail (iMIP) can be accepted, declined or answered tentatively.
+- **Contacts and calendars** over CardDAV and CalDAV (for example Nextcloud or Radicale): contacts and events can be created and edited offline, recipients complete from the address books, the calendar shows a week (the default), a month or a list, and invitations in mail (iMIP) can be accepted, declined or answered tentatively.
 - **Encryption and signatures** through your own GnuPG:
   - OpenPGP (PGP/MIME) and S/MIME (through `gpgsm`): sign, encrypt, verify and decrypt.
   - [Own key setup](Encryption.md#your-own-key): when you add an account, create an OpenPGP key, import one or use one you have; back it up; import a `.p12` certificate for S/MIME.

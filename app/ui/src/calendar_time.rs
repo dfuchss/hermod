@@ -4,8 +4,9 @@
 //! 1970-01-01 in that clock.
 
 use hermod_protocol::{AgendaItem, AgendaQuery, EventTime};
-use jiff::Timestamp;
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
+use jiff::{Span, Timestamp};
 
 pub(crate) const DAY: i64 = 86_400;
 
@@ -50,6 +51,77 @@ pub(crate) fn week_start(day: i64) -> i64 {
     day - (day + 3).rem_euclid(7)
 }
 
+/// The calendar date of a day number.
+fn civil(day: i64) -> Date {
+    Timestamp::from_second(day * DAY).map_or_else(
+        |_| Date::constant(1970, 1, 1),
+        |time| time.to_zoned_datetime(TimeZone::UTC).date(),
+    )
+}
+
+/// The day number of a calendar date.
+fn day_number(date: Date) -> i64 {
+    date.to_zoned_datetime(TimeZone::UTC)
+        .map_or(0, |zoned| zoned.timestamp().as_second().div_euclid(DAY))
+}
+
+/// The first day of the month `months` away from the month of `day` (negative: earlier).
+pub(crate) fn month_start(day: i64, months: i32) -> i64 {
+    let first = civil(day).first_of_month();
+    day_number(
+        first
+            .checked_add(Span::new().months(months))
+            .unwrap_or(first),
+    )
+}
+
+/// What a month grid shows: whole weeks from `first` on, covering every day of the month of
+/// the anchor day, and the month's own days.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MonthGrid {
+    /// The first day shown: the week start on or before the month's first day.
+    pub first: i64,
+    /// 4 to 6 (a February starting on the week's first day has 4).
+    pub weeks: i64,
+    /// The month's first day and the day after its last.
+    pub month: (i64, i64),
+}
+
+impl MonthGrid {
+    pub(crate) fn new(anchor: i64) -> Self {
+        let start = month_start(anchor, 0);
+        let end = month_start(anchor, 1);
+        let first = week_start(start);
+        let last = week_start(end - 1) + 7;
+        Self {
+            first,
+            weeks: (last - first) / 7,
+            month: (start, end),
+        }
+    }
+
+    /// The number of days shown.
+    pub(crate) fn days(self) -> i64 {
+        self.weeks * 7
+    }
+
+    /// Whether `day` is one of the month's own (not a neighbouring month's).
+    pub(crate) fn in_month(self, day: i64) -> bool {
+        (self.month.0..self.month.1).contains(&day)
+    }
+}
+
+/// How many of `count` events a month cell lists when it has room for `room`, and how many
+/// it leaves for "+N more": with more than fit, the last place says how many are left.
+pub(crate) fn chips_shown(count: usize, room: usize) -> (usize, usize) {
+    if count <= room {
+        (count, 0)
+    } else {
+        let shown = room.saturating_sub(1);
+        (shown, count - shown)
+    }
+}
+
 /// An agenda item in local seconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Placed {
@@ -75,6 +147,12 @@ impl Placed {
             && (self.end > day_start || (self.end == self.start && self.start >= day_start))
     }
 
+    /// Whether it covers the whole local `day`: it starts at or before the day's midnight and
+    /// ends at or after the next one.
+    pub(crate) fn covers(&self, day: i64) -> bool {
+        self.start <= day * DAY && self.end >= (day + 1) * DAY
+    }
+
     /// Minutes since the day's midnight where it starts and ends on `day` (clipped to it).
     pub(crate) fn minutes_on(&self, day: i64) -> (i64, i64) {
         let day_start = day * DAY;
@@ -93,6 +171,13 @@ pub(crate) fn by_day(items: &[Placed], first_day: i64, days: i64) -> Vec<(i64, V
             (!on_day.is_empty()).then_some((day, on_day))
         })
         .collect()
+}
+
+/// The items on `day` in the order a month cell lists them: all-day ones first, then by start.
+pub(crate) fn day_items(items: &[Placed], day: i64) -> Vec<Placed> {
+    let mut on_day: Vec<Placed> = items.iter().filter(|item| item.on(day)).cloned().collect();
+    on_day.sort_by_key(|item| (chip_time(item, day).is_some(), item.start));
+    on_day
 }
 
 /// Lanes for the timed items of one day, so overlapping ones sit side by side: the lane of each
@@ -140,9 +225,9 @@ pub(crate) fn day_label(day: i64, today: i64) -> (String, String) {
 }
 
 /// The time of an item on `day`: `All day`, `09:00 – 10:00`, or for one continuing from or into
-/// another day `until 10:00`, `from 22:00`, `all day` (in between).
+/// another day `until 10:00`, `from 22:00`; `All day` too for one covering the whole day.
 pub(crate) fn time_label(placed: &Placed, day: i64) -> String {
-    if placed.item.all_day {
+    if placed.item.all_day || placed.covers(day) {
         return "All day".to_owned();
     }
     let (day_start, day_end) = (day * DAY, (day + 1) * DAY);
@@ -154,8 +239,8 @@ pub(crate) fn time_label(placed: &Placed, day: i64) -> String {
         (true, true) if placed.start == placed.end => start,
         (true, true) => format!("{start} – {end}"),
         (true, false) => format!("from {start}"),
-        (false, true) => format!("until {end}"),
-        (false, false) => "All day".to_owned(),
+        // Not starting on the day yet ending after it is `covers`, returned above.
+        (false, _) => format!("until {end}"),
     }
 }
 
@@ -171,6 +256,17 @@ pub(crate) fn range_label(first_day: i64, days: i64) -> String {
         (false, false) => format_local(first, "%-d %B %Y"),
     };
     format!("{start} – {}", format_local(last, "%-d %B %Y"))
+}
+
+/// The title of a month grid, e.g. `March 2027`.
+pub(crate) fn month_label(anchor: i64) -> String {
+    format_local(month_start(anchor, 0) * DAY, "%B %Y")
+}
+
+/// The time of an item as a month chip shows it: nothing for all-day events, else the start.
+pub(crate) fn chip_time(placed: &Placed, day: i64) -> Option<String> {
+    let all_day = placed.item.all_day || placed.covers(day);
+    (!all_day).then(|| format_local(placed.start.max(day * DAY), "%H:%M"))
 }
 
 /// When an invitation's event takes place, in the viewer's time: `Wed, 10 March 2027, 10:00 –
@@ -311,6 +407,158 @@ mod tests {
         );
         assert_eq!(range_label(WEDNESDAY - 2, 7), "8 – 14 March 2027");
         assert_eq!(range_label(WEDNESDAY + 19, 7), "29 March – 4 April 2027");
+    }
+
+    /// Days since 1970-01-01 of a date.
+    fn day(year: i16, month: i8, date: i8) -> i64 {
+        day_number(Date::constant(year, month, date))
+    }
+
+    #[test]
+    fn a_month_grid_has_whole_weeks_from_monday() {
+        // March 2027 starts on a Monday and ends on a Wednesday: five weeks.
+        let march = MonthGrid::new(day(2027, 3, 17));
+        assert_eq!(march.first, day(2027, 3, 1));
+        assert_eq!(march.weeks, 5);
+        assert_eq!(march.month, (day(2027, 3, 1), day(2027, 4, 1)));
+        assert!(march.in_month(day(2027, 3, 31)) && !march.in_month(day(2027, 4, 1)));
+        // May 2027 starts on a Saturday and ends on a Monday: six weeks, from 26 April.
+        let may = MonthGrid::new(day(2027, 5, 31));
+        assert_eq!((may.first, may.weeks), (day(2027, 4, 26), 6));
+        assert_eq!(may.days(), 42);
+        // February 2027 starts on a Monday and has 28 days: four weeks.
+        let february = MonthGrid::new(day(2027, 2, 1));
+        assert_eq!((february.first, february.weeks), (day(2027, 2, 1), 4));
+        // Every grid starts on a Monday and holds the whole month.
+        for month in 1..=12 {
+            let grid = MonthGrid::new(day(2028, month, 15));
+            assert_eq!(grid.first, week_start(grid.first));
+            assert!((4..=6).contains(&grid.weeks), "{month}");
+            assert!(grid.first <= grid.month.0 && grid.month.1 <= grid.first + grid.days());
+        }
+    }
+
+    #[test]
+    fn months_step_over_the_year_and_over_short_months() {
+        assert_eq!(month_start(day(2027, 12, 31), 1), day(2028, 1, 1));
+        assert_eq!(month_start(day(2027, 1, 31), -1), day(2026, 12, 1));
+        assert_eq!(month_start(day(2027, 1, 31), 1), day(2027, 2, 1));
+        assert_eq!(month_start(day(2027, 3, 1), -12), day(2026, 3, 1));
+        // A grid across the year: January 2027 starts on a Friday, in the week of 28 December.
+        let january = MonthGrid::new(day(2027, 1, 20));
+        assert_eq!(january.first, day(2026, 12, 28));
+        assert_eq!(month_label(day(2027, 1, 20)), "January 2027");
+        assert_eq!(month_label(january.first), "December 2026");
+    }
+
+    #[test]
+    fn a_month_query_covers_the_grid_across_a_daylight_saving_change() {
+        // Berlin: UTC+1 until 2027-03-28 01:00 UTC, then UTC+2.
+        let change = day(2027, 3, 28) * DAY + 3_600;
+        let berlin = |utc: i64| if utc < change { 3_600 } else { 7_200 };
+        let grid = MonthGrid::new(day(2027, 3, 10));
+        let query = query_for(grid.first, grid.days(), berlin);
+        assert_eq!(query.local_end - query.local_start, 35 * DAY);
+        assert_eq!(query.local_start, day(2027, 3, 1) * DAY);
+        assert_eq!(query.start, query.local_start - 3_600);
+        assert_eq!(query.end, query.local_end - 7_200);
+        // The week of the change still has seven days; an event on the changing day is on it
+        // once.
+        let late = Placed::new(
+            item(change + 3_600 * 12, change + 3_600 * 13, false, false),
+            berlin,
+        );
+        let days: Vec<i64> = by_day(&[late], grid.first, grid.days())
+            .into_iter()
+            .map(|(day, _)| day)
+            .collect();
+        assert_eq!(days, vec![day(2027, 3, 28)]);
+    }
+
+    #[test]
+    fn an_event_ending_at_midnight_covers_the_days_in_between() {
+        // Wednesday 20:00 to Friday 00:00: Thursday is all of it, Friday none.
+        let trip = Placed::new(
+            item(
+                WEDNESDAY * DAY + 20 * 3_600,
+                (WEDNESDAY + 2) * DAY,
+                true,
+                false,
+            ),
+            east,
+        );
+        assert!(trip.covers(WEDNESDAY + 1) && !trip.covers(WEDNESDAY));
+        assert_eq!(chip_time(&trip, WEDNESDAY + 1), None);
+        assert_eq!(time_label(&trip, WEDNESDAY + 1), "All day");
+        assert_eq!(time_label(&trip, WEDNESDAY), "from 20:00");
+        assert!(!trip.on(WEDNESDAY + 2));
+    }
+
+    #[test]
+    fn a_day_lists_all_day_events_first() {
+        let timed = Placed::new(
+            item(
+                WEDNESDAY * DAY + 9 * 3_600,
+                WEDNESDAY * DAY + 10 * 3_600,
+                true,
+                false,
+            ),
+            east,
+        );
+        let holiday = Placed::new(
+            item(WEDNESDAY * DAY, (WEDNESDAY + 1) * DAY, true, true),
+            east,
+        );
+        let other_day = Placed::new(
+            item(
+                (WEDNESDAY + 1) * DAY,
+                (WEDNESDAY + 1) * DAY + 3_600,
+                true,
+                false,
+            ),
+            east,
+        );
+        let listed = day_items(&[timed.clone(), other_day, holiday.clone()], WEDNESDAY);
+        assert_eq!(listed, vec![holiday, timed]);
+    }
+
+    #[test]
+    fn a_crowded_day_leaves_a_place_for_the_rest() {
+        assert_eq!(chips_shown(0, 3), (0, 0));
+        assert_eq!(chips_shown(3, 3), (3, 0));
+        assert_eq!(chips_shown(4, 3), (2, 2));
+        assert_eq!(chips_shown(9, 3), (2, 7));
+    }
+
+    #[test]
+    fn chips_show_the_start_but_not_for_all_day_events() {
+        let timed = Placed::new(
+            item(
+                WEDNESDAY * DAY + 9 * 3_600,
+                WEDNESDAY * DAY + 10 * 3_600,
+                true,
+                false,
+            ),
+            east,
+        );
+        assert_eq!(chip_time(&timed, WEDNESDAY).as_deref(), Some("09:00"));
+        let holiday = Placed::new(
+            item(WEDNESDAY * DAY, (WEDNESDAY + 1) * DAY, true, true),
+            east,
+        );
+        assert_eq!(chip_time(&holiday, WEDNESDAY), None);
+        let trip = Placed::new(
+            item(
+                WEDNESDAY * DAY + 20 * 3_600,
+                (WEDNESDAY + 2) * DAY + 9 * 3_600,
+                true,
+                false,
+            ),
+            east,
+        );
+        assert_eq!(chip_time(&trip, WEDNESDAY).as_deref(), Some("20:00"));
+        assert_eq!(chip_time(&trip, WEDNESDAY + 1), None, "all day in between");
+        assert_eq!(chip_time(&trip, WEDNESDAY + 2).as_deref(), Some("00:00"));
     }
 
     #[test]

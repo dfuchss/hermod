@@ -11,9 +11,9 @@ use crate::state::{NoticeKind, Ui};
 use crate::tauri::call;
 use crate::technical_text::technical_text;
 use hermod_protocol::{
-    AccountSecurity, AccountSummary, AutocryptChoice, DavAccountSummary, Density, GeneralSettings,
-    Identity, NewAccount, NewDavAccount, OwnKey, OwnKeys, PinnedKey, ProtectionScheme,
-    RevocationChoice, Signature, SignaturePosition,
+    AccountSecurity, AccountSummary, AutocryptChoice, CalendarView, DavAccountSummary, Density,
+    GeneralSettings, Identity, NewAccount, NewDavAccount, OwnKey, OwnKeys, PinnedKey,
+    ProtectionScheme, RevocationChoice, Signature, SignaturePosition,
 };
 use leptos::prelude::*;
 use serde::Serialize;
@@ -260,7 +260,7 @@ fn with_current<T: Copy + Ord>(offered: &[T], current: T) -> Vec<T> {
     choices
 }
 
-/// Density and signature position: two-way choices.
+/// Density, calendar view and signature position: choices of a few.
 #[component]
 fn GeneralChoices() -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -278,11 +278,24 @@ fn GeneralChoices() -> impl IntoView {
                 on:click=move |_| save_general(ui, settings, |g| g.signature_position = position)>{label}</button>
         }
     };
+    let calendar_view = move |choice: CalendarView, label: &'static str| {
+        view! {
+            <button type="button" aria-pressed=move || general.with(|g| g.calendar_view == choice).to_string()
+                on:click=move |_| save_general(ui, settings, |g| g.calendar_view = choice)>{label}</button>
+        }
+    };
     view! {
         <SettingRow label="Density" hint="How many messages the list shows at once.">
             <div class="segmented">
                 {density(Density::Comfortable, "Comfortable")}
                 {density(Density::Compact, "Compact")}
+            </div>
+        </SettingRow>
+        <SettingRow label="Calendar view" hint="What the calendar shows when it opens.">
+            <div class="segmented">
+                {calendar_view(CalendarView::List, "List")}
+                {calendar_view(CalendarView::Week, "Week")}
+                {calendar_view(CalendarView::Month, "Month")}
             </div>
         </SettingRow>
         <SettingRow label="Signature in replies" hint="Where the signature goes in a reply or forward.">

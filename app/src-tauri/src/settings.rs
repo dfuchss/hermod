@@ -155,7 +155,7 @@ mod tests {
     use crate::passwords::SessionPasswords;
     use hermod_engine::fake::{FakeConnector, FakeServer, PLAIN};
     use hermod_engine::{Config, EngineSettings};
-    use hermod_protocol::{AutocryptChoice, Density, SignaturePosition};
+    use hermod_protocol::{AutocryptChoice, CalendarView, Density, SignaturePosition};
     use tempfile::TempDir;
 
     struct Setup {
@@ -284,6 +284,7 @@ mod tests {
             undo_seconds: 0,
             mark_read_seconds: 3,
             density: Density::Compact,
+            calendar_view: CalendarView::Month,
             signature_position: SignaturePosition::AboveQuote,
             html_by_default: true,
             ..GeneralSettings::default()
