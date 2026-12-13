@@ -189,7 +189,7 @@ mod tests {
             list_style(NOON - 86_400 * 400, NOON, 0),
             Some(Style::SHORT_DATE)
         );
-        // Spelled out by the stand-in of `Intl` (en-GB) natively.
+        // Spelled out natively by the stand-in of `Intl`, close to en-GB.
         assert_eq!(list_date(NOON - 3600, NOON, HOUR), "12:00");
         assert_eq!(list_date(NOON - 86_400 * 3, NOON, 0), "5 Dec");
         assert_eq!(list_date(NOON - 86_400 * 400, NOON, 0), "03/11/2025");

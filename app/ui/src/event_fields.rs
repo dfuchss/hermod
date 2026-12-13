@@ -550,5 +550,16 @@ mod tests {
             draft_summary(&draft),
             "Tue 3 March 2026, 18:00–19:30 (Europe/Berlin)"
         );
+        // The times are parsed and formatted, not copied from the fields.
+        let with_seconds = EventDraft {
+            start: "2026-03-03T09:05:00".to_owned(),
+            end: "2026-03-04T10:00:30".to_owned(),
+            time_zone: None,
+            ..draft
+        };
+        assert_eq!(
+            draft_summary(&with_seconds),
+            "Tue 3 March 2026, 09:05 – Wed 4 March 2026, 10:00"
+        );
     }
 }

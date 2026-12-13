@@ -4,7 +4,8 @@
 //! or time to show is decided by pure code and the formatter only spells it out (in UTC).
 //!
 //! The formatters are made once per [`Style`] and kept. Native builds (the unit tests) have no
-//! `Intl`: there a stand-in spells every style the way `en-GB` does.
+//! `Intl`: there a stand-in spells every style close to `en-GB` (not exactly: `Intl`'s own
+//! output varies with the ICU version), enough to test which parts are shown.
 
 use hermod_protocol::RegionalFormat;
 
@@ -232,7 +233,7 @@ mod intl {
     }
 }
 
-/// What native builds show instead: `en-GB`, as `Intl` writes it.
+/// What native builds show instead: close to `en-GB`, from `strftime` patterns.
 #[cfg(not(target_arch = "wasm32"))]
 mod stand_in {
     use super::{Style, Width};
@@ -279,7 +280,8 @@ mod stand_in {
         )
     }
 
-    /// The shared month and year are written once: `8 – 14 March 2027`.
+    /// The shared month and year are written once: `8–14 March 2027`, `24 November – 8
+    /// December 2026`.
     pub(super) fn range(style: Style, first: i64, last: i64) -> String {
         let same = |pattern: &str| {
             let part = |local| {
@@ -294,15 +296,17 @@ mod stand_in {
             };
             part(first) == part(last)
         };
-        let start = match (same("%Y-%m"), same("%Y")) {
-            (true, _) => Style::DAY,
-            (false, true) => Style {
-                year: false,
-                ..style
-            },
-            (false, false) => style,
-        };
-        format!("{} – {}", format(start, first), format(style, last))
+        match (same("%Y-%m"), same("%Y")) {
+            (true, _) => format!("{}–{}", format(Style::DAY, first), format(style, last)),
+            (false, true) => {
+                let start = Style {
+                    year: false,
+                    ..style
+                };
+                format!("{} – {}", format(start, first), format(style, last))
+            }
+            (false, false) => format!("{} – {}", format(style, first), format(style, last)),
+        }
     }
 }
 
@@ -339,7 +343,7 @@ mod tests {
     fn ranges_write_what_they_share_once() {
         let range_from =
             |days: i64| range(Style::LONG_DATE, AFTERNOON, AFTERNOON + days * DAY_SECONDS);
-        assert_eq!(range_from(6), "8 – 14 December 2026");
+        assert_eq!(range_from(6), "8–14 December 2026");
         assert_eq!(range_from(30), "8 December 2026 – 7 January 2027");
         assert_eq!(
             range(Style::LONG_DATE, AFTERNOON - 14 * DAY_SECONDS, AFTERNOON),

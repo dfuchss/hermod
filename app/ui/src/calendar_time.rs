@@ -160,7 +160,7 @@ pub(crate) fn time_label(placed: &Placed, day: i64) -> String {
     }
 }
 
-/// The title of a range of days, e.g. `9 – 15 March 2027` or `30 March – 5 April 2027`.
+/// The title of a range of days, e.g. `9–15 March 2027` or `30 March – 5 April 2027`.
 pub(crate) fn range_label(first_day: i64, days: i64) -> String {
     dates::range(
         Style::LONG_DATE,
@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(day_label(WEDNESDAY, WEDNESDAY).0, "Today");
         assert_eq!(day_label(WEDNESDAY + 2, WEDNESDAY).0, "Friday");
         assert_eq!(day_label(WEDNESDAY, 0).1, "10 March 2027");
-        assert_eq!(range_label(WEDNESDAY - 2, 7), "8 – 14 March 2027");
+        assert_eq!(range_label(WEDNESDAY - 2, 7), "8–14 March 2027");
         assert_eq!(range_label(WEDNESDAY + 19, 7), "29 March – 4 April 2027");
     }
 
