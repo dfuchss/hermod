@@ -1593,6 +1593,7 @@ button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
   padding: 3px; border-left: 1px solid var(--line-subtle); border-bottom: 1px solid var(--line-subtle);
   cursor: copy;
 }
+.month-week { display: contents; }
 .month-day:nth-child(7n + 1) { border-left: 0; }
 .month-day.outside { background: color-mix(in srgb, var(--line-subtle), transparent 60%); }
 .month-day.outside button.month-day-number { color: var(--text-tertiary); }

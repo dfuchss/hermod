@@ -60,9 +60,47 @@ fn today() -> i64 {
 struct View {
     mode: RwSignal<Mode>,
     anchor: RwSignal<i64>,
+    /// The user chose a view during this visit: the settings no longer decide it.
+    touched: RwSignal<bool>,
+}
+
+/// The view the settings name.
+fn default_mode(settings: Settings) -> Mode {
+    Mode::from(
+        settings
+            .general
+            .with_untracked(|general| general.calendar_view),
+    )
 }
 
 impl View {
+    /// Opens in the settings' default view, today.
+    fn new(settings: Settings) -> Self {
+        Self {
+            mode: RwSignal::new(default_mode(settings)),
+            anchor: RwSignal::new(today()),
+            touched: RwSignal::new(false),
+        }
+    }
+
+    /// Takes the default view once the preferences are read from the backend (before, they
+    /// are the defaults), unless the user picked a view meanwhile.
+    fn apply_default_view(self, settings: Settings) {
+        Effect::new(move |applied: Option<bool>| {
+            let loaded = applied == Some(true) || settings.loaded.get();
+            if loaded && applied != Some(true) && !self.touched.get_untracked() {
+                self.mode.set(default_mode(settings));
+            }
+            loaded
+        });
+    }
+
+    /// The user's choice of a view.
+    fn choose(self, mode: Mode) {
+        self.touched.set(true);
+        self.mode.set(mode);
+    }
+
     /// The first day shown and the number of days.
     fn range(self) -> (i64, i64) {
         match self.mode.get() {
@@ -89,7 +127,7 @@ impl View {
     /// Shows `day` in the week view.
     fn open_day(self, day: i64) {
         self.anchor.set(day);
-        self.mode.set(Mode::Week);
+        self.choose(Mode::Week);
     }
 
     fn step(self, forward: bool) {
@@ -114,9 +152,9 @@ impl View {
             "j" | "ArrowRight" => self.step(true),
             "k" | "ArrowLeft" => self.step(false),
             "t" => self.anchor.set(today()),
-            "w" => self.mode.set(Mode::Week),
-            "l" => self.mode.set(Mode::List),
-            "m" => self.mode.set(Mode::Month),
+            "w" => self.choose(Mode::Week),
+            "l" => self.choose(Mode::List),
+            "m" => self.choose(Mode::Month),
             _ => return false,
         }
         true
@@ -155,26 +193,9 @@ fn create_at(ui: Ui, day: i64, minute: Option<i64>) {
 pub(crate) fn Agenda() -> impl IntoView {
     let ui = expect_context::<Ui>();
     provide_context(EventEditor::new());
-    // Opens in the default view of the settings; before they are read, in the default one.
     let settings = expect_context::<Settings>();
-    let default_mode = move || {
-        Mode::from(
-            settings
-                .general
-                .with_untracked(|general| general.calendar_view),
-        )
-    };
-    let view = View {
-        mode: RwSignal::new(default_mode()),
-        anchor: RwSignal::new(today()),
-    };
-    Effect::new(move |applied: Option<bool>| {
-        let loaded = applied == Some(true) || settings.loaded.get();
-        if loaded && applied != Some(true) {
-            view.mode.set(default_mode());
-        }
-        loaded
-    });
+    let view = View::new(settings);
+    view.apply_default_view(settings);
     let items = LocalResource::new(move || {
         let (first, days) = view.range();
         ui.calendar_revision().track();
@@ -225,7 +246,7 @@ fn AgendaToolbar(view: View) -> impl IntoView {
             <button
                 aria-pressed=move || (view.mode.get() == mode).to_string()
                 title=format!("{label} ({})", key.to_uppercase())
-                on:click=move |_| view.mode.set(mode)
+                on:click=move |_| view.choose(mode)
             >
                 {label}
             </button>
@@ -514,18 +535,41 @@ fn MonthView(placed: Vec<Placed>, view: View) -> impl IntoView {
     let grid = MonthGrid::new(view.anchor.get_untracked());
     let heads = (grid.first..grid.first + 7).map(|day| {
         let (name, _) = day_label(day, i64::MIN);
-        view! { <div class="month-day-head">{name.chars().take(3).collect::<String>()}</div> }
+        view! {
+            <div class="month-day-head" role="columnheader" aria-label=name.clone()>
+                {name.chars().take(3).collect::<String>()}
+            </div>
+        }
     });
     view! {
-        <div class="agenda-body month">
-            <div class="month-head">{heads.collect_view()}</div>
-            <div class="month-grid" style=format!("--weeks: {}", grid.weeks)>
-                {(grid.first..grid.first + grid.days()).map(|day| {
-                    let items = day_items(&placed, day);
-                    let state = DayState { today: day == today, outside: !grid.in_month(day) };
-                    view! { <MonthDay day items state view /> }
+        <div class="agenda-body month" role="grid" aria-label="Month">
+            <div class="month-head" role="row">{heads.collect_view()}</div>
+            <div class="month-grid" role="rowgroup" style=format!("--weeks: {}", grid.weeks)>
+                {(0..grid.weeks).map(|week| {
+                    let first = grid.first + week * 7;
+                    view! { <MonthWeek placed=placed.clone() first grid today view /> }
                 }).collect_view()}
             </div>
+        </div>
+    }
+}
+
+/// A week of the month grid: a row of seven days.
+#[component]
+fn MonthWeek(
+    placed: Vec<Placed>,
+    first: i64,
+    grid: MonthGrid,
+    today: i64,
+    view: View,
+) -> impl IntoView {
+    view! {
+        <div class="month-week" role="row">
+            {(first..first + 7).map(|day| {
+                let items = day_items(&placed, day);
+                let state = DayState { today: day == today, outside: !grid.in_month(day) };
+                view! { <MonthDay day items state view /> }
+            }).collect_view()}
         </div>
     }
 }
@@ -544,8 +588,10 @@ fn MonthDay(day: i64, items: Vec<Placed>, state: DayState, view: View) -> impl I
     let (shown, hidden) = chips_shown(items.len(), MONTH_CHIPS);
     let number = crate::calendar_time::format_local(day * DAY, "%-d");
     let name = crate::calendar_time::format_local(day * DAY, "%A, %-d %B %Y");
+    let more = format!("+{hidden} more, {name}");
     view! {
-        <div class="month-day" class:today=state.today class:outside=state.outside
+        <div class="month-day" role="gridcell" class:today=state.today class:outside=state.outside
+            aria-current=state.today.then_some("date")
             title="Click to add an event"
             on:click=move |_| create_at(ui, day, Some(MONTH_CREATE_HOUR * 60))>
             <button class="month-day-number tabular" aria-label=name
@@ -554,7 +600,7 @@ fn MonthDay(day: i64, items: Vec<Placed>, state: DayState, view: View) -> impl I
             </button>
             {items.into_iter().take(shown).map(|placed| view! { <MonthChip placed day /> }).collect_view()}
             {(hidden > 0).then(|| view! {
-                <button class="month-more"
+                <button class="month-more" aria-label=more
                     on:click=move |event| { event.stop_propagation(); view.open_day(day); }>
                     {format!("+{hidden} more")}
                 </button>
@@ -575,7 +621,13 @@ fn MonthChip(placed: Placed, day: i64) -> impl IntoView {
     view! {
         <div class=class style=style title=title tabindex="0" role="button"
             on:click=move |event| { event.stop_propagation(); open_item(&opened); }
-            on:keydown=move |event| if event.key() == "Enter" { open_item(&pressed) }>
+            on:keydown=move |event| {
+                // Enter or Space, as on a button (Space must not scroll the grid).
+                if event.key() == "Enter" || event.key() == " " {
+                    event.prevent_default();
+                    open_item(&pressed);
+                }
+            }>
             {time.map(|time| view! { <span class="month-chip-time tabular">{time}</span> })}
             <span class="ellipsis">{item.summary.unwrap_or_else(|| "(no title)".to_owned())}</span>
         </div>
