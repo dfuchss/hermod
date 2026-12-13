@@ -25,7 +25,8 @@
 //! announced per [`ANNOUNCE_EVERY`], of at most [`MAX_SHOWN`] (those of the user's own
 //! calendars first), so even a calendar made to flood shows a notification a minute. What
 //! does not fit is not remembered: it is still due at the next check (and after a restart,
-//! by the rules above), and the last check's time stays before it.
+//! by the rules above), and for those of the user's own calendars the last check's time
+//! stays before it.
 
 mod alarms;
 mod fired;
@@ -215,9 +216,10 @@ pub struct ReminderScheduler<'engine, C: Connector> {
     far_changed: bool,
     /// Alarms were due that the last check could not announce.
     waiting: bool,
-    /// The last reading of the store succeeded and planned every alarm near now (none cut
-    /// short): only then do the checks count as having looked at everything.
-    complete: bool,
+    /// The last reading of the store succeeded: only then do the checks count as having looked
+    /// at the alarms. (Alarms a calendar's budget cut off count as looked at: those to come
+    /// cannot have been missed, and the past ones are its own flood's loss.)
+    read: bool,
     /// When reminders were last announced.
     announced: Option<i64>,
 }
@@ -243,7 +245,7 @@ impl<C: Connector> Engine<C> {
             far_found: None,
             far_changed: false,
             waiting: false,
-            complete: false,
+            read: false,
             announced: None,
         }
     }
@@ -333,7 +335,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             to: now + AHEAD,
         };
         let Some((events, read_only)) = self.events(window).await else {
-            self.complete = false;
+            self.read = false;
             return false;
         };
         let calendars: HashMap<EventId, CalendarId> = events
@@ -368,7 +370,8 @@ impl<C: Connector> ReminderScheduler<'_, C> {
                 plan.own = !read_only.contains(calendar);
             }
         }
-        self.complete = !limit(&mut kept, now);
+        limit(&mut kept, now);
+        self.read = true;
         self.plans = kept;
         self.refreshed = Some(now);
         true
@@ -522,10 +525,15 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         let shown = if recent { 0 } else { MAX_SHOWN };
         let left: Vec<Vec<Due>> = occurrences.split_off(shown.min(occurrences.len()));
         self.waiting = !left.is_empty();
-        let first_left = left.iter().flatten().map(|alarm| alarm.key.due).min();
+        // Only the user's own calendars hold the time back: another one could flood for ever.
+        let first_left = left
+            .iter()
+            .flatten()
+            .filter(|alarm| alarm.own)
+            .map(|alarm| alarm.key.due)
+            .min();
         let checked = first_left.map_or(now, |first| now.min(first - 1));
-        // Alarms not planned may have been missed: the time stays where it was.
-        if self.complete {
+        if self.read {
             let checked = self
                 .fired
                 .checked_until()
@@ -733,8 +741,8 @@ fn in_turn_by_calendar(mut occurrences: Vec<Vec<Due>>) -> Vec<Vec<Due>> {
 
 /// Cuts the plans of each calendar down to [`MAX_PLANNED_PER_CALENDAR`] due times: a time to
 /// each of its events in turn, its nearest to `now` first, from the event whose nearest time
-/// is nearest. True if any plan was cut short.
-fn limit(plans: &mut HashMap<EventId, Plan>, now: i64) -> bool {
+/// is nearest.
+fn limit(plans: &mut HashMap<EventId, Plan>, now: i64) {
     for plan in plans.values_mut() {
         alarms::nearest_first(&mut plan.planned, now);
     }
@@ -754,16 +762,13 @@ fn limit(plans: &mut HashMap<EventId, Plan>, now: i64) -> bool {
         let mut budget = MAX_PLANNED_PER_CALENDAR;
         share_out(group, &mut budget, &mut shares);
     }
-    let mut truncated = false;
     for (id, plan) in plans.iter_mut() {
         let share = shares.get(id).copied().unwrap_or_default();
         if share < plan.planned.len() {
             plan.planned.truncate(share);
             plan.truncated = true;
-            truncated = true;
         }
     }
-    truncated
 }
 
 /// Gives the events of `group` (with how many times each has) one time each in turn until

@@ -777,7 +777,7 @@ fn each_calendar_plans_a_bounded_number_of_times_shared_out_among_its_events() {
         (EventId(3), plan(100, 1)),
         (EventId(4), plan(100, 2)),
     ]);
-    assert!(limit(&mut plans, utc("2026-03-10 06:00")));
+    limit(&mut plans, utc("2026-03-10 06:00"));
     let kept = |id: i64| plans[&EventId(id)].planned.len();
     // The other calendar keeps all; within the crowded one each event has its turn.
     assert_eq!(kept(4), 100);
@@ -998,32 +998,48 @@ async fn a_reminder_waiting_for_the_next_announcement_comes_after_a_restart() {
 }
 
 #[tokio::test]
-async fn the_time_of_the_last_check_stays_while_alarms_are_not_all_planned() {
+async fn a_flood_in_a_read_only_calendar_does_not_hold_the_time_of_the_last_check() {
     let setup = Setup::new();
-    setup
-        .store("meeting.ics", &meeting(&alarm("TRIGGER:-PT15M")))
-        .await;
-    let clock = TestClock::at("2026-03-10 05:00");
-    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
-    scheduler.check().await;
-    assert_eq!(
-        scheduler.fired.checked_until(),
-        Some(utc("2026-03-10 05:00"))
-    );
-    // More alarms than one reading plans: those cut off may be missed.
-    for index in 0..65 {
+    let mut events = setup.engine().subscribe();
+    // More times than a calendar plans, and more due at 05:01 than one announcement shows.
+    for index in 0..17 {
         let crowded = crowded(1).replace("UID:meeting", &format!("UID:spam{index}"));
         setup
             .store_in("shared", true, &format!("spam{index}.ics"), &crowded)
             .await;
     }
-    clock.set("2026-03-10 05:01");
-    scheduler.changed();
-    scheduler.check().await;
+    for index in 0..70 {
+        let flood = meeting(&alarm("TRIGGER:-PT2H59M"))
+            .replace("UID:meeting", &format!("UID:flood{index}"))
+            .replace("Planning", "Flood");
+        setup
+            .store_in("shared", true, &format!("flood{index}.ics"), &flood)
+            .await;
+    }
+    let clock = TestClock::at("2026-03-10 05:00");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    for time in ["05:00", "05:01", "05:02", "06:00", "07:00"] {
+        clock.set(&format!("2026-03-10 {time}"));
+        scheduler.check().await;
+    }
+    announced(&mut events);
     assert_eq!(
         scheduler.fired.checked_until(),
-        Some(utc("2026-03-10 05:00"))
+        Some(utc("2026-03-10 07:00"))
     );
+    // Synced now: an event of the user's at 10:00, reminded at 06:00 while Hermod ran.
+    let synced = meeting(&alarm("TRIGGER:-PT4H"))
+        .replace("UID:meeting", "UID:synced")
+        .replace("Planning", "Synced")
+        .replace("20260310T090000", "20260310T110000")
+        .replace("20260310T100000", "20260310T120000");
+    setup
+        .store_in("personal", false, "synced.ics", &synced)
+        .await;
+    clock.set("2026-03-10 08:00");
+    scheduler.changed();
+    scheduler.check().await;
+    assert!(!summaries(&announced(&mut events)).contains(&"Synced"));
 }
 
 #[test]
