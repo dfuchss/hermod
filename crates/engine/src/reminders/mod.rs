@@ -32,7 +32,7 @@ use crate::engine::Engine;
 use alarms::{Moment, Planned, Window};
 use chrono::{DateTime, LocalResult, Offset, TimeDelta, TimeZone};
 use fired::{Fired, FiredKey};
-use hermod_core::calendar::EventId;
+use hermod_core::calendar::{CalendarId, EventId};
 use hermod_protocol::{EngineEvent, EventReminder};
 use hermod_store::{AgendaRange, StoredEvent};
 use std::collections::{HashMap, HashSet};
@@ -64,8 +64,9 @@ const REFRESH: i64 = 5 * 60;
 /// The longest wait between two checks.
 const MAX_WAIT: i64 = 60;
 
-/// The plans of one reading of the store hold at most this many due times (the events with
-/// the lowest ids first).
+/// The plans of one reading of the store hold at most this many due times: shared out among
+/// the events of the user's own calendars first, then among those of read-only ones; to each
+/// event in turn its next time nearest to now.
 const MAX_PLANNED_IN_ALL: usize = 4_096;
 
 /// Seconds between two announcements at least.
@@ -164,6 +165,10 @@ struct Plan {
     made: i64,
     /// Made for alarms far from their occurrences ([`alarms::planned_far`]).
     far: bool,
+    /// Of a calendar the user can change, not a read-only (subscribed or shared) one.
+    own: bool,
+    /// Cut short by [`MAX_PLANNED_IN_ALL`]: made anew at the next reading.
+    truncated: bool,
     planned: Vec<Planned>,
 }
 
@@ -304,9 +309,13 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             now,
             to: now + AHEAD,
         };
-        let Some(events) = self.events(window).await else {
+        let Some((events, read_only)) = self.events(window).await else {
             return false;
         };
+        let own: HashMap<EventId, bool> = events
+            .iter()
+            .map(|event| (event.id, !read_only.contains(&event.calendar)))
+            .collect();
         let mut kept = HashMap::new();
         let mut stale = Vec::new();
         for event in events {
@@ -314,6 +323,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             match self.plans.remove(&event.id) {
                 Some(plan)
                     if plan.hash == hash
+                        && !plan.truncated
                         && plan.far == self.far.contains(&event.id)
                         && !self.outdated(&plan, now) =>
                 {
@@ -328,7 +338,10 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             .await
             .unwrap_or_default();
         kept.extend(made);
-        limit(&mut kept);
+        for (id, plan) in &mut kept {
+            plan.own = own.get(id).copied().unwrap_or_default();
+        }
+        limit(&mut kept, now);
         self.plans = kept;
         self.refreshed = Some(now);
         true
@@ -347,9 +360,9 @@ impl<C: Connector> ReminderScheduler<'_, C> {
                     .all(|planned| self.instant(planned.due) <= now)
     }
 
-    /// The events with alarms near `window` and the [`Self::far`] ones, by id; None if the
-    /// store could not be read.
-    async fn events(&self, window: Window) -> Option<Vec<StoredEvent>> {
+    /// The events with alarms near `window` and the [`Self::far`] ones, by id, and which of
+    /// their calendars are read-only; None if the store could not be read.
+    async fn events(&self, window: Window) -> Option<(Vec<StoredEvent>, HashSet<CalendarId>)> {
         let range = range_around(window, alarms::MAX_LEAD);
         let far: Vec<EventId> = self.far.iter().copied().collect();
         let mut events = self
@@ -359,12 +372,18 @@ impl<C: Connector> ReminderScheduler<'_, C> {
                 let mut events = store.events_with_alarms(range)?;
                 // A deleted one is gone.
                 events.extend(far.into_iter().filter_map(|id| store.event(id).ok()));
-                Ok(events)
+                let calendars: HashSet<CalendarId> =
+                    events.iter().map(|event| event.calendar).collect();
+                let read_only = calendars
+                    .into_iter()
+                    .filter(|id| store.calendar(*id).is_ok_and(|calendar| calendar.read_only))
+                    .collect();
+                Ok((events, read_only))
             })
             .await
             .ok()?;
-        events.sort_by_key(|event| event.id.0);
-        events.dedup_by_key(|event| event.id);
+        events.0.sort_by_key(|event| event.id.0);
+        events.0.dedup_by_key(|event| event.id);
         Some(events)
     }
 
@@ -582,6 +601,8 @@ fn make_plans(
                 uid: event.uid.unwrap_or_else(|| format!("#{}", event.id.0)),
                 made: window.now,
                 far: is_far,
+                own: false,
+                truncated: false,
                 planned,
             };
             (event.id, plan)
@@ -610,16 +631,49 @@ fn range_around(window: Window, lead: i64) -> AgendaRange {
     }
 }
 
-/// Cuts the plans down to [`MAX_PLANNED_IN_ALL`] due times, keeping those of the lowest event ids.
-fn limit(plans: &mut HashMap<EventId, Plan>) {
-    let mut ids: Vec<EventId> = plans.keys().copied().collect();
-    ids.sort_unstable_by_key(|id| id.0);
+/// Cuts the plans down to [`MAX_PLANNED_IN_ALL`] due times: those of the user's own
+/// calendars first, then those of read-only ones; within each, a time to each event in turn,
+/// its nearest to `now` first, from the event whose nearest time is nearest.
+fn limit(plans: &mut HashMap<EventId, Plan>, now: i64) {
+    for plan in plans.values_mut() {
+        alarms::nearest_first(&mut plan.planned, now);
+    }
     let mut budget = MAX_PLANNED_IN_ALL;
-    for id in ids {
-        if let Some(plan) = plans.get_mut(&id) {
-            plan.planned.truncate(budget);
-            budget -= plan.planned.len();
+    let mut shares: HashMap<EventId, usize> = HashMap::new();
+    for own in [true, false] {
+        let mut group: Vec<(EventId, usize)> = plans
+            .iter()
+            .filter(|(_, plan)| plan.own == own)
+            .map(|(id, plan)| (*id, plan.planned.len()))
+            .collect();
+        group.sort_by_key(|(id, _)| {
+            let nearest = plans[id].planned.first();
+            (nearest.map(|planned| alarms::nearness(planned, now)), id.0)
+        });
+        share_out(&group, &mut budget, &mut shares);
+    }
+    for (id, plan) in plans.iter_mut() {
+        let share = shares.get(id).copied().unwrap_or_default();
+        if share < plan.planned.len() {
+            plan.planned.truncate(share);
+            plan.truncated = true;
         }
+    }
+}
+
+/// Gives the events of `group` (with how many times each has) one time each in turn until
+/// `budget` is spent, adding to `shares`.
+fn share_out(group: &[(EventId, usize)], budget: &mut usize, shares: &mut HashMap<EventId, usize>) {
+    let mut round = 0;
+    while *budget > 0 && group.iter().any(|(_, count)| *count > round) {
+        for (id, _) in group.iter().filter(|(_, count)| *count > round) {
+            if *budget == 0 {
+                break;
+            }
+            *shares.entry(*id).or_default() += 1;
+            *budget -= 1;
+        }
+        round += 1;
     }
 }
 

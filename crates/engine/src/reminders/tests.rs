@@ -390,6 +390,32 @@ impl Setup {
             .expect("stored")
     }
 
+    /// Stores `text` in the calendar `name` of the account, read-only on the server or not.
+    async fn store_in(&self, name: &str, read_only: bool, remote_id: &str, text: &str) {
+        let account = AccountId::new("cloud").expect("account id");
+        let window = (utc("2026-01-01 00:00"), utc("2027-01-01 00:00"));
+        let read = ical::read(text, window);
+        let event = NewEvent {
+            remote_id: remote_id.to_owned(),
+            version: "1".to_owned(),
+            ical: text.to_owned(),
+            uid: read.uid,
+            window,
+            occurrences: read.occurrences,
+        };
+        let name = name.to_owned();
+        self.engine()
+            .store
+            .run(move |store| {
+                store.upsert_account(&account)?;
+                let calendar = store.upsert_calendar(&account, &name, None, None)?;
+                store.set_calendar_read_only(calendar, read_only)?;
+                store.insert_event(calendar, &event)
+            })
+            .await
+            .expect("stored");
+    }
+
     async fn remove(&self, event: EventId) {
         self.engine()
             .store
@@ -728,29 +754,37 @@ async fn reminders_are_announced_at_most_once_a_minute() {
 }
 
 #[test]
-fn one_reading_plans_a_bounded_number_of_reminders() {
-    let planned = |count: usize| {
-        let entry = planned(
-            &meeting(&alarm("TRIGGER:-PT15M")),
-            window("2026-03-10 06:00"),
-            &[],
-        )
-        .remove(0);
-        Plan {
-            hash: 0,
-            uid: "x".to_owned(),
-            made: 0,
-            far: false,
-            planned: vec![entry; count],
-        }
+fn one_reading_shares_its_plans_out_fairly_and_the_users_calendars_first() {
+    let entry = planned(
+        &meeting(&alarm("TRIGGER:-PT15M")),
+        window("2026-03-10 06:00"),
+        &[],
+    )
+    .remove(0);
+    let plan = |count: usize, own: bool| Plan {
+        hash: 0,
+        uid: "x".to_owned(),
+        made: 0,
+        far: false,
+        own,
+        truncated: false,
+        planned: vec![entry.clone(); count],
     };
     let mut plans = HashMap::from([
-        (EventId(2), planned(200)),
-        (EventId(1), planned(MAX_PLANNED_IN_ALL - 100)),
+        (EventId(1), plan(MAX_PLANNED_IN_ALL, false)),
+        (EventId(2), plan(MAX_PLANNED_IN_ALL, false)),
+        (EventId(3), plan(100, false)),
+        (EventId(4), plan(MAX_PLANNED_IN_ALL - 10, true)),
     ]);
-    limit(&mut plans);
-    assert_eq!(plans[&EventId(1)].planned.len(), MAX_PLANNED_IN_ALL - 100);
-    assert_eq!(plans[&EventId(2)].planned.len(), 100);
+    limit(&mut plans, utc("2026-03-10 06:00"));
+    let kept = |id: i64| plans[&EventId(id)].planned.len();
+    // The user's calendar first; the 10 left go round the others, the lowest id no better.
+    assert_eq!(kept(4), MAX_PLANNED_IN_ALL - 10);
+    assert!(!plans[&EventId(4)].truncated);
+    assert_eq!([kept(1), kept(2), kept(3)].iter().sum::<usize>(), 10);
+    assert!((3..=4).contains(&kept(1)) && (3..=4).contains(&kept(2)));
+    assert!((3..=4).contains(&kept(3)));
+    assert!(plans[&EventId(1)].truncated && plans[&EventId(3)].truncated);
 }
 
 #[tokio::test]
@@ -877,4 +911,25 @@ async fn a_plan_is_made_anew_when_the_event_turns_out_to_have_far_alarms() {
     scheduler.changed();
     scheduler.check().await;
     assert!(scheduler.plans[&event].far);
+}
+
+#[tokio::test]
+async fn a_shared_calendar_full_of_alarms_leaves_the_users_own_reminders() {
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    // 65 events of 64 planned times each fill the plans of one reading, before the user's.
+    for index in 0..65 {
+        let crowded = crowded(1).replace("UID:meeting", &format!("UID:spam{index}"));
+        setup
+            .store_in("shared", true, &format!("spam{index}.ics"), &crowded)
+            .await;
+    }
+    let own = meeting(&alarm("TRIGGER:-PT15M"))
+        .replace("UID:meeting", "UID:own")
+        .replace("Planning", "Own");
+    setup.store_in("personal", false, "own.ics", &own).await;
+    let clock = TestClock::at("2026-03-10 07:45");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Own"]);
 }

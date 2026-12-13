@@ -257,15 +257,26 @@ fn planned_within(text: &str, window: Window, me: &[String], lead: i64) -> Vec<P
             );
         }
     }
-    // The coming times first, then the past ones from the latest.
-    let coming = window.now - super::GRACE;
-    planned.sort_by_key(|planned| {
-        let at = planned.due.rough();
-        if at >= coming { (0, at) } else { (1, -at) }
-    });
+    nearest_first(&mut planned, window.now);
     planned.truncate(MAX_PLANNED);
     planned.sort_by_key(|planned| planned.due.rough());
     planned
+}
+
+/// Orders due times by how near they are to `now`: the coming ones (from [`super::GRACE`]
+/// ago) first, then the past ones from the latest.
+pub(crate) fn nearest_first(planned: &mut [Planned], now: i64) {
+    planned.sort_by_key(|planned| nearness(planned, now));
+}
+
+/// The key of [`nearest_first`].
+pub(crate) fn nearness(planned: &Planned, now: i64) -> (bool, i64) {
+    let at = planned.due.rough();
+    if at >= now - super::GRACE {
+        (false, at)
+    } else {
+        (true, -at)
+    }
 }
 
 fn within(due: Moment, window: Window) -> bool {
