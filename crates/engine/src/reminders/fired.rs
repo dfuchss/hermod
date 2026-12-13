@@ -14,13 +14,17 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 /// One alarm of one occurrence: the event's UID, the instance of a series (RECURRENCE-ID as
-/// wall-clock seconds; None for a single event) and when it was due (UTC seconds; a moved
-/// event or alarm is due at another time and is shown again).
+/// wall-clock seconds; None for a single event), when the occurrence starts and when the alarm
+/// was due (UTC seconds; a moved event or alarm is due at another time and is shown again).
+/// The start tells apart events of feeds that reuse a UID.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct FiredKey {
     pub(crate) uid: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recurrence: Option<i64>,
+    /// 0 in a file written before the start was kept.
+    #[serde(default)]
+    pub(crate) start: i64,
     pub(crate) due: i64,
 }
 
@@ -116,13 +120,8 @@ impl Fired {
         self.changed = true;
     }
 
-    /// Until when (UTC seconds) the alarms were looked at; None before the first time.
-    #[cfg(test)]
-    pub(crate) fn checked_until(&self) -> Option<i64> {
-        self.checked_until
-    }
-
-    /// Until when the alarms of the calendar `calendar` (its id) were looked at.
+    /// Until when (UTC seconds) the alarms of the calendar `calendar` (its id) were looked at;
+    /// None before the first time.
     pub(crate) fn checked_until_in(&self, calendar: i64) -> Option<i64> {
         self.held_back
             .get(&calendar)
@@ -204,6 +203,7 @@ mod tests {
         FiredKey {
             uid: uid.to_owned(),
             recurrence: (uid == "series").then_some(7),
+            start: due + 900,
             due,
         }
     }
@@ -213,7 +213,7 @@ mod tests {
         let directory = tempfile::TempDir::new().unwrap();
         let path = directory.path().join("reminders-fired.json");
         let mut fired = Fired::load(Some(path.clone())).await;
-        assert_eq!(fired.checked_until(), None);
+        assert_eq!(fired.checked_until_in(0), None);
         fired.insert(key("single", 100), 1_000);
         fired.insert(key("series", 200), 5_000);
         fired.set_checked_until(300, BTreeMap::from([(7, 280)]));
@@ -227,7 +227,7 @@ mod tests {
         assert!(again.contains(&key("single", 100)));
         assert!(again.contains(&key("series", 200)));
         assert!(!again.contains(&key("series", 100)));
-        assert_eq!(again.checked_until(), Some(300));
+        assert_eq!(again.checked_until_in(0), Some(300));
         assert_eq!(again.checked_until_in(7), Some(280));
         assert_eq!(again.checked_until_in(8), Some(300));
         assert_eq!(again.announced(), Some(250));
@@ -238,12 +238,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_without_the_starts_still_loads() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("reminders-fired.json");
+        std::fs::write(
+            &path,
+            r#"{"checked_until":300,"fired":[{"uid":"single","due":100,"expires":1000}]}"#,
+        )
+        .unwrap();
+        let fired = Fired::load(Some(path)).await;
+        assert!(fired.contains(&FiredKey {
+            start: 0,
+            ..key("single", 100)
+        }));
+    }
+
+    #[tokio::test]
     async fn a_broken_file_is_an_empty_memory() {
         let directory = tempfile::TempDir::new().unwrap();
         let path = directory.path().join("reminders-fired.json");
         std::fs::write(&path, "not json").unwrap();
         let fired = Fired::load(Some(path)).await;
         assert!(!fired.contains(&key("single", 100)));
-        assert_eq!(fired.checked_until(), None);
+        assert_eq!(fired.checked_until_in(0), None);
     }
 }

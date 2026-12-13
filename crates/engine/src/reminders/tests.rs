@@ -696,8 +696,9 @@ async fn a_clock_that_jumps_ahead_and_back_loses_no_reminder() {
     clock.set("2026-03-10 07:20");
     scheduler.check().await;
     assert_eq!(announced(&mut events), Vec::<EventReminder>::new());
+    let calendar = scheduler.plans.values().next().expect("a plan").calendar.0;
     assert_eq!(
-        scheduler.fired.checked_until(),
+        scheduler.fired.checked_until_in(calendar),
         Some(utc("2026-03-10 07:20"))
     );
     clock.set("2026-03-10 07:30");
@@ -904,6 +905,7 @@ async fn a_plan_cut_short_is_made_anew_once_its_times_have_passed() {
     assert!(scheduler.fired.contains(&FiredKey {
         uid: "meeting".to_owned(),
         recurrence: None,
+        start: utc("2026-03-10 08:00"),
         due: utc("2026-03-10 05:00"),
     }));
 }
@@ -1054,8 +1056,9 @@ async fn a_flood_in_a_read_only_calendar_does_not_hold_the_time_of_the_last_chec
         scheduler.check().await;
     }
     announced(&mut events);
+    let calendar = scheduler.plans.values().next().expect("a plan").calendar.0;
     assert_eq!(
-        scheduler.fired.checked_until(),
+        scheduler.fired.checked_until_in(calendar),
         Some(utc("2026-03-10 07:00"))
     );
     // Synced now: an event of the user's at 10:00, reminded at 06:00 while Hermod ran.
@@ -1306,6 +1309,29 @@ fn far_alarms_of_single_events_are_placed_by_their_start() {
     assert_eq!(near("TRIGGER:-P63D"), Some(27 * 3_600));
     // 40 days before is in February: not now.
     assert_eq!(near("TRIGGER:-P40D"), None);
+    // Without a DTEND, the end is not read.
+    let no_end = meeting(&alarm("TRIGGER;RELATED=END:-P40D")).replace(
+        "DTEND;TZID=Europe/Berlin:20260310T100000\r\n",
+        "DURATION:PT1H\r\n",
+    );
+    assert_eq!(
+        alarms::far_alarm_nearness(&no_end, window("2026-01-05 06:00")),
+        Some(DAY)
+    );
+    // Two instances of a series without the series: their starts differ.
+    let instance = |day: &str| {
+        format!(
+            "BEGIN:VEVENT\r\nUID:meeting\r\nDTSTAMP:20260101T000000Z\r\n\
+             RECURRENCE-ID:202603{day}T080000Z\r\nDTSTART:202603{day}T080000Z\r\n\
+             DTEND:202603{day}T090000Z\r\nSUMMARY:Planning\r\n{}END:VEVENT\r\n",
+            alarm("TRIGGER:-P40D")
+        )
+    };
+    let overrides = object(&format!("{}{}", instance("10"), instance("17")));
+    assert_eq!(
+        alarms::far_alarm_nearness(&overrides, window("2026-01-05 06:00")),
+        Some(DAY)
+    );
     // A series: somewhen.
     let weekly = meeting(&format!("RRULE:FREQ=WEEKLY\r\n{}", alarm("TRIGGER:-P40D")));
     assert_eq!(
@@ -1376,6 +1402,25 @@ async fn an_event_changed_unnoticed_is_read_again_before_it_is_shown() {
     scheduler.check().await;
     assert_eq!(announced(&mut events), Vec::<EventReminder>::new());
     clock.set("2026-03-10 07:55");
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
+}
+
+#[tokio::test]
+async fn a_trigger_of_an_absurd_length_is_harmless() {
+    let trigger = "TRIGGER:-PT9223372036854775807S";
+    assert_eq!(far_at(trigger, "ACTION:DISPLAY"), Some(DAY));
+    assert_eq!(
+        far_at("TRIGGER:PT9223372036854775807S", "ACTION:DISPLAY"),
+        Some(DAY)
+    );
+    // Nor does it upset the scheduler (and the store's readers) on the way.
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    let text = meeting(&format!("{}{}", alarm(trigger), alarm("TRIGGER:-PT15M")));
+    setup.store("meeting.ics", &text).await;
+    let clock = TestClock::at("2026-03-10 07:45");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
     scheduler.check().await;
     assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
 }

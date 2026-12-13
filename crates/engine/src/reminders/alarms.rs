@@ -72,6 +72,9 @@ pub(crate) struct Window {
 /// be found: occurrences this far around a window are expanded for it.
 pub(crate) const MAX_LEAD: i64 = 31 * DAY;
 
+/// The longest duration [`duration_seconds`] reads (a hundred years).
+const MAX_DURATION: i64 = 36_525 * DAY;
+
 /// The same for the objects [`far_alarm_nearness`] picks: an absolute alarm up to a year before
 /// its event, or a trigger of more than [`MAX_LEAD`].
 pub(crate) const FAR_LEAD: i64 = 366 * DAY;
@@ -166,8 +169,9 @@ pub(crate) fn planned_far(text: &str, window: Window, me: &[String]) -> Vec<Plan
 /// object `text` may come due that is further than [`MAX_LEAD`] from its occurrence; None if
 /// it has none. Such an alarm has an absolute trigger within `window`, or a duration a day
 /// less than [`MAX_LEAD`] or longer, or one that cannot be read. A relative one of an event
-/// that does not repeat is placed by its start (or end) and counts within `window` only; one
-/// of a series, or unreadable, counts as a day off. A quick look at the (unfolded) text, a
+/// that does not repeat (one VEVENT, no RECURRENCE-ID) is placed by its start (or end, if it
+/// has a DTEND) and counts within `window` only; one of a series, or unreadable, counts as a
+/// day off. A quick look at the (unfolded) text, a
 /// day around for times without a zone: generous rather than exact.
 pub(crate) fn far_alarm_nearness(text: &str, window: Window) -> Option<i64> {
     let unfolded = text
@@ -207,6 +211,9 @@ struct Scan {
     /// The first DTSTART and DTEND of an event, read as if UTC.
     start: Option<i64>,
     end: Option<i64>,
+    /// VEVENTs read.
+    events: usize,
+    /// An event repeats or overrides an instance of a series.
     repeats: bool,
 }
 
@@ -216,6 +223,9 @@ impl Scan {
             "BEGIN:VEVENT" | "END:VALARM" => {
                 if self.within == Within::Alarm && self.shown {
                     self.triggers.append(&mut self.pending);
+                }
+                if line == "BEGIN:VEVENT" {
+                    self.events += 1;
                 }
                 self.within = Within::Event;
             }
@@ -239,7 +249,10 @@ impl Scan {
 
     fn event_line(&mut self, line: &str) {
         let value = || rough_time(line.rsplit(':').next().unwrap_or_default());
-        if line.starts_with("RRULE") || line.starts_with("RDATE") {
+        if line.starts_with("RRULE")
+            || line.starts_with("RDATE")
+            || line.starts_with("RECURRENCE-ID")
+        {
             self.repeats = true;
         } else if line.starts_with("DTSTART") && self.start.is_none() {
             self.start = value();
@@ -253,7 +266,7 @@ impl Scan {
         let value = line.rsplit(':').next().unwrap_or_default().trim();
         let near = |at: i64, slack: i64| {
             let inside = at >= window.from - slack && at < window.to + slack;
-            inside.then_some((at - window.now).abs())
+            inside.then_some(at.abs_diff(window.now).try_into().unwrap_or(i64::MAX))
         };
         if line.contains("VALUE=DATE-TIME") {
             let slack = if value.ends_with('Z') { 0 } else { DAY };
@@ -266,14 +279,18 @@ impl Scan {
             return None;
         }
         let anchor = if line.contains("RELATED=END") {
-            self.end.or(self.start)
+            self.end
         } else {
             self.start
         };
         match anchor {
-            Some(anchor) if !self.repeats => {
-                let sign = if value.starts_with('-') { -1 } else { 1 };
-                near(anchor + sign * seconds, DAY)
+            Some(anchor) if !self.repeats && self.events == 1 => {
+                let due = if value.starts_with('-') {
+                    anchor.checked_sub(seconds)
+                } else {
+                    anchor.checked_add(seconds)
+                };
+                due.map_or(Some(DAY), |due| near(due, DAY))
             }
             _ => Some(DAY),
         }
@@ -291,7 +308,7 @@ fn rough_time(value: &str) -> Option<i64> {
 }
 
 /// The length of a duration value (`-P1W`, `PT15M`, `P1DT2H`) in seconds, without its sign;
-/// None if it cannot be read.
+/// None if it cannot be read or is longer than [`MAX_DURATION`].
 fn duration_seconds(value: &str) -> Option<i64> {
     let value = value.trim();
     let body = value
@@ -324,7 +341,7 @@ fn duration_seconds(value: &str) -> Option<i64> {
         total = total.checked_add(count.checked_mul(unit)?)?;
         parts += 1;
     }
-    (number.is_empty() && parts > 0).then_some(total)
+    (number.is_empty() && parts > 0 && total <= MAX_DURATION).then_some(total)
 }
 
 fn planned_within(text: &str, window: Window, me: &[String], lead: i64) -> Vec<Planned> {

@@ -9,8 +9,9 @@
 //! minutes (for changes another process made, such as the CLI; the plans of unchanged events
 //! stay); before it shows anything it reads those events again, so a deleted event shows
 //! nothing. (Plans a calendar's budget cut short are made anew from their text after five
-//! minutes, not sooner: in a flood that is the work of a reading every five minutes.) Floating and all-day times
-//! are placed in the local zone at each check, so a change of the time zone applies at once.
+//! minutes, not sooner: in a flood that is the work of a reading every five minutes.)
+//! Floating and all-day times are placed in the local zone at each check, so a change of the
+//! time zone applies at once.
 //!
 //! The store is searched by occurrence: an alarm is found when its occurrence is within
 //! [`alarms::MAX_LEAD`] of now. Alarms further from their occurrences (an absolute trigger, or
@@ -134,7 +135,8 @@ pub fn instant_in<Z: TimeZone>(zone: &Z, local: i64) -> i64 {
         LocalResult::Single(time) | LocalResult::Ambiguous(time, _) => time.timestamp(),
         // In a gap the offset before it applies.
         LocalResult::None => {
-            let before = zone.offset_from_utc_datetime(&(wall - TimeDelta::days(1)));
+            let day_before = wall.checked_sub_signed(TimeDelta::days(1)).unwrap_or(wall);
+            let before = zone.offset_from_utc_datetime(&day_before);
             local - i64::from(before.fix().local_minus_utc())
         }
     }
@@ -311,7 +313,11 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         let recent = self
             .fired
             .announced()
-            .is_some_and(|at| now >= at && now - at < ANNOUNCE_EVERY);
+            // A time read from the file: no arithmetic that could overflow.
+            .is_some_and(|at| {
+                now.checked_sub(at)
+                    .is_some_and(|ago| (0..ANNOUNCE_EVERY).contains(&ago))
+            });
         if recent {
             // Nothing can be announced yet: no need to look.
             self.save(now).await;
@@ -319,10 +325,21 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         }
         let (mut shown, mut left) = in_turn(self.due(now));
         if !shown.is_empty() && !fresh {
-            // Nothing for an event deleted or changed since the plans were made.
-            let ids = shown.iter().flatten().map(|alarm| alarm.event).collect();
-            if self.reread(ids, now).await {
+            // Nothing for an event deleted or changed since the plans were made: the event of
+            // each alarm to show is read again, and only those are shown now.
+            let ids: HashSet<EventId> = shown
+                .iter()
+                .filter_map(|alarms| alarms.last().map(|alarm| alarm.event))
+                .collect();
+            if self.reread(ids.clone(), now).await {
                 (shown, left) = in_turn(self.due(now));
+                let (read, unread): (Vec<_>, Vec<_>) = shown.into_iter().partition(|alarms| {
+                    alarms
+                        .last()
+                        .is_some_and(|alarm| ids.contains(&alarm.event))
+                });
+                shown = read;
+                left.extend(unread);
             }
         }
         self.handle(now, shown, &left);
@@ -490,6 +507,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
                 let key = FiredKey {
                     uid: plan.uid.clone(),
                     recurrence: planned.recurrence,
+                    start,
                     due: at,
                 };
                 if !self.fired.contains(&key) {
@@ -518,8 +536,8 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         self.announce(now, shown);
     }
 
-    /// Reads the events `ids` again and plans those that changed anew (without the budget of
-    /// their calendar: they are few); true if any changed or is gone.
+    /// Reads the events `ids` again and plans those that changed anew (within the budgets of
+    /// their calendars); true if any changed or is gone.
     async fn reread(&mut self, ids: HashSet<EventId>, now: i64) -> bool {
         let ids: Vec<EventId> = ids.into_iter().collect();
         let Ok(events) = self
@@ -561,6 +579,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             .await
             .unwrap_or_default();
         self.plans.extend(made);
+        limit(&mut self.plans, now);
         true
     }
 
@@ -583,7 +602,6 @@ impl<C: Connector> ReminderScheduler<'_, C> {
                 };
                 (calendar, checked)
             })
-            .filter(|(_, checked)| *checked < now)
             .collect()
     }
 
@@ -657,7 +675,11 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             .flat_map(|plan| plan.planned.iter())
             .map(|planned| self.instant(planned.due))
             // Alarms may wait for the next announcement.
-            .chain(self.fired.announced().map(|at| at + ANNOUNCE_EVERY))
+            .chain(
+                self.fired
+                    .announced()
+                    .map(|at| at.saturating_add(ANNOUNCE_EVERY)),
+            )
             .filter(|at| *at > now)
             .min()
             .map_or(MAX_WAIT, |at| at - now);
@@ -754,7 +776,7 @@ fn range_around(window: Window, lead: i64) -> AgendaRange {
 fn in_turn(due: Vec<Due>) -> (Vec<Vec<Due>>, Vec<Vec<Due>>) {
     let mut occurrences: HashMap<(String, Option<i64>, i64), Vec<Due>> = HashMap::new();
     for alarm in due {
-        let occurrence = (alarm.key.uid.clone(), alarm.key.recurrence, alarm.start);
+        let occurrence = (alarm.key.uid.clone(), alarm.key.recurrence, alarm.key.start);
         occurrences.entry(occurrence).or_default().push(alarm);
     }
     let mut occurrences: Vec<Vec<Due>> = occurrences.into_values().collect();
