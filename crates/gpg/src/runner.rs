@@ -30,9 +30,15 @@ use crate::status::{StatusEvent, parse_status};
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// How long a running daemon may take to answer ([`ProcessRunner::answers`]).
+/// How long a running gpg-agent or keyboxd may take to answer ([`ProcessRunner::answers`]):
+/// long enough for a slow cold start.
 #[cfg(windows)]
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// How long a running dirmngr may take to answer: short, since only revocation checks need it
+/// and a verification goes on without them.
+#[cfg(windows)]
+const DIRMNGR_ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How long `gpgconf --launch` may take to start a daemon: on Windows, where it must start,
 /// long enough for a slow first start; elsewhere, where gpg could still start it, short.
@@ -381,7 +387,12 @@ impl ProcessRunner {
             _ => {}
         }
         command.args(["GETINFO version", "/bye"]);
-        match tokio::time::timeout(ANSWER_TIMEOUT, command.output()).await {
+        let limit = if daemon == "dirmngr" {
+            DIRMNGR_ANSWER_TIMEOUT
+        } else {
+            ANSWER_TIMEOUT
+        };
+        match tokio::time::timeout(limit, command.output()).await {
             Ok(Ok(output)) => output
                 .stdout
                 .split(|&byte| byte == b'\n')
