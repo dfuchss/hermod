@@ -54,6 +54,63 @@ async fn discovery_from_the_server_root_follows_the_well_known_redirect() {
 }
 
 #[tokio::test]
+async fn a_redirect_to_plain_http_on_another_host_is_refused_and_never_requested() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    server.set_well_known_redirect("http://cloud.example.invalid/remote.php/dav/");
+    let mut backend = backend(&server.url());
+    let error = backend.address_books().await.expect_err("refused");
+    assert!(matches!(error, BackendError::Configuration(_)), "{error:?}");
+    // The only request that left is the well-known one (the principal lookups before it).
+    assert!(
+        server
+            .requests()
+            .iter()
+            .all(|request| !request.contains("/remote.php/dav")),
+        "{:?}",
+        server.requests()
+    );
+}
+
+#[tokio::test]
+async fn a_redirect_to_loopback_http_still_works() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    server.set_well_known_redirect(&server.dav_url());
+    let mut backend = backend(&server.url());
+    assert_eq!(backend.address_books().await.expect("books").len(), 1);
+}
+
+#[tokio::test]
+async fn nextcloud_s_dav_root_is_tried_when_the_well_known_path_is_missing() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    server.set_well_known_missing();
+    let mut backend = backend(&server.url());
+    assert_eq!(backend.address_books().await.expect("books").len(), 1);
+}
+
+#[tokio::test]
+async fn a_bare_host_name_is_an_https_address() {
+    let tls = |url: &str| CardDavBackend::new(url, &credentials("secret"), Transport::Tls);
+    assert!(tls("cloud.example.org").is_ok());
+    assert!(tls(" cloud.example.org:8443 ").is_ok());
+    assert!(tls("https://cloud.example.org").is_ok());
+}
+
+#[tokio::test]
+async fn an_explicit_http_address_is_refused_for_other_computers() {
+    for transport in [Transport::Tls, Transport::PlainLoopback] {
+        let result = CardDavBackend::new(
+            "http://cloud.example.org",
+            &credentials("secret"),
+            transport,
+        );
+        assert!(
+            matches!(result, Err(BackendError::Configuration(_))),
+            "{transport:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_wrong_password_is_reported_as_such() {
     let server = FakeDavServer::start("ada", "secret").await;
     let mut backend = CardDavBackend::new(

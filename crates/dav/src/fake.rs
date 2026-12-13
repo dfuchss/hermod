@@ -26,6 +26,18 @@ use tokio::net::TcpListener;
 
 const DAV_ROOT: &str = "/remote.php/dav/";
 const TOKEN_PREFIX: &str = "http://hermod.invalid/sync/";
+/// What `/.well-known/caldav` and `/.well-known/carddav` answer.
+#[derive(Clone)]
+enum WellKnown {
+    /// A redirect to the DAV root, by path.
+    Root,
+    /// A redirect to this location (e.g. an `http://` URL, as behind a reverse proxy that
+    /// does not know it is behind TLS).
+    To(String),
+    /// 404, as when a proxy does not pass the path on.
+    Missing,
+}
+
 /// The key of [`DavState::refused`] that refuses every request.
 const EVERYTHING: &str = "*";
 
@@ -43,6 +55,7 @@ struct DavState {
     /// Refuse an invalid sync token with a bare 403, without the `valid-sync-token` body.
     bare_token_refusal: bool,
     etag_on_put: bool,
+    well_known: WellKnown,
     /// The vCard version multigets hand out unless they ask for 4.0 (sabre/dav, Nextcloud:
     /// 3.0); None: as stored.
     vcard_version: Option<&'static str>,
@@ -157,6 +170,7 @@ impl FakeDavServer {
                 sync_collection: true,
                 bare_token_refusal: false,
                 etag_on_put: true,
+                well_known: WellKnown::Root,
                 vcard_version: None,
                 revision: 0,
                 oldest_valid: 0,
@@ -329,6 +343,17 @@ impl FakeDavServer {
         self.state().vcard_version = converts.then_some("3.0");
     }
 
+    /// From now on the well-known paths redirect to `location` (an absolute URL, say with
+    /// `http://` for another scheme or host) instead of the DAV root.
+    pub fn set_well_known_redirect(&self, location: &str) {
+        self.state().well_known = WellKnown::To(location.to_owned());
+    }
+
+    /// From now on the well-known paths answer 404.
+    pub fn set_well_known_missing(&self) {
+        self.state().well_known = WellKnown::Missing;
+    }
+
     /// Makes the collection read-only for the user (or writable again).
     pub fn set_read_only(&self, href: &str, read_only: bool) {
         if let Some(collection) = self.state().collections.get_mut(href) {
@@ -417,7 +442,11 @@ impl FakeDavServer {
             return status(*refused);
         }
         if call.path == "/.well-known/carddav" || call.path == "/.well-known/caldav" {
-            return redirect(DAV_ROOT);
+            return match &state.well_known {
+                WellKnown::Root => redirect(DAV_ROOT),
+                WellKnown::To(location) => redirect(location),
+                WellKnown::Missing => status(StatusCode::NOT_FOUND),
+            };
         }
         if !authorized(&state, authorization.as_deref()) {
             return unauthorized();
