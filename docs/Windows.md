@@ -25,3 +25,5 @@ Install [Gpg4win](https://gpg4win.org/) or GnuPG 2.4 or newer. Hermod finds `gpg
 Passphrases are asked by gpg-agent's own pinentry, the one Gpg4win installs; Hermod never supplies or replaces it. Before each gpg or gpgsm run Hermod starts gpg-agent (and keyboxd or dirmngr when they are used) with `gpgconf --launch`: GnuPG on Windows loses a run's status output when gpg starts a daemon itself.
 
 gpgsm reads its standard input as text on Windows, so Hermod hands it a message through a named pipe only you and the system can open (no file on disk).
+
+Building from a clone made before `.gitattributes` kept the test fixtures byte for byte? Delete `crates/*/tests/fixtures` and `crates/mime/tests/corpus` and run `git checkout -- crates` (or clone afresh): with CRLF line ends the frozen schema dumps and the signed test mail no longer match.
