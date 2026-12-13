@@ -31,6 +31,10 @@ const ATTENDEES: &str = "This event has attendees, and Hermod cannot send them u
 const ATTENDEES_DELETE: &str = "This event has attendees, and Hermod cannot send them a \
      cancellation yet; delete it in another calendar app so they are told.";
 
+/// Why an event with attendees does not move.
+const NOT_MOVABLE: &str = "This event has attendees. Moving it could tell them it was \
+     cancelled, so move it in another calendar app.";
+
 /// A stored event with its calendar and parsed object.
 struct Loaded {
     event: StoredEvent,
@@ -131,9 +135,39 @@ impl<C: Connector> Engine<C> {
                 "one occurrence cannot move to another calendar; move the whole series".to_owned(),
             ));
         }
-        self.save_event(CalendarId(draft.calendar), None, changed)
+        self.save_event(loaded.calendar.id, Some(event), changed)
             .await?;
-        self.delete_event(event).await
+        self.move_event(event, CalendarId(draft.calendar))
+            .await
+            .map(drop)
+            .map_err(|error| {
+                Error::DavChange(format!(
+                    "Your changes were saved, but the event was not moved: {error}"
+                ))
+            })
+    }
+
+    /// Moves the event (a repeating one as the whole series) into another calendar, also one
+    /// of another DAV account: here at once; on the servers it is made in the target first, and
+    /// only then deleted from the source (see `dav_move.rs`). Events with attendees stay, as
+    /// the server could tell the attendees it was cancelled. Returns the event's new id.
+    pub async fn move_event(&self, event: EventId, calendar: CalendarId) -> Result<EventId, Error> {
+        let loaded = self.load_event(event).await?;
+        if !loaded.calendar.read_only && shared(&loaded, &self.all_own_addresses()) {
+            return Err(Error::DavChange(NOT_MOVABLE.to_owned()));
+        }
+        let accounts = self.dav_account_ids();
+        let moved = self
+            .store
+            .try_run(move |store| {
+                crate::dav_move::move_item(store, Item::Event(event), calendar.0, &accounts)
+            })
+            .await?;
+        self.nudge_after_move(&moved).await;
+        match moved.copy {
+            Item::Event(id) => Ok(id),
+            Item::Contact(_) => Err(Error::InvalidEvent("the move made no event".to_owned())),
+        }
     }
 
     /// Deletes one occurrence of a series (the whole event if it was the last one).
@@ -304,6 +338,17 @@ fn locked(loaded: &Loaded, me: &[String]) -> Option<&'static str> {
         .filter_map(imip::person)
         .any(|attendee| !me.contains(&attendee.email));
     others.then_some(ATTENDEES)
+}
+
+/// Whether others take part in the event, so that deleting it in one calendar could tell
+/// them it was cancelled: an organizer that is not the user, or an attendee in the series or
+/// in any changed occurrence, with or without an organizer.
+fn shared(loaded: &Loaded, me: &[String]) -> bool {
+    imip::organizer(&loaded.object).is_some_and(|organizer| !me.contains(&organizer.email))
+        || imip::events(&loaded.object)
+            .flat_map(|event| event.properties(&ICalendarProperty::Attendee))
+            .filter_map(imip::person)
+            .any(|attendee| !me.contains(&attendee.email))
 }
 
 /// The user's copy with the answer and the reply: for the series, or for one occurrence.

@@ -7,6 +7,7 @@
 use crate::dav_api;
 use crate::dialog::Modal;
 use crate::event_fields::{DraftForm, ReminderField, RepeatFields, TimeFields};
+use crate::event_move::{MoveButton, MoveTarget};
 use crate::icon::Icon;
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{EventDetails, EventDraft, InvitationResponse, OccurrenceRef, Participation};
@@ -26,7 +27,7 @@ pub(crate) enum Target {
 
 /// Whether a change is about one occurrence or the whole series.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scope {
+pub(crate) enum Scope {
     Occurrence,
     Series,
 }
@@ -71,7 +72,7 @@ impl EventEditor {
         })));
     }
 
-    fn close(self) {
+    pub(crate) fn close(self) {
         self.target.set(None);
     }
 }
@@ -135,7 +136,9 @@ fn ScopeChoice(scope: RwSignal<Scope>) -> impl IntoView {
 }
 
 /// The occurrence a change or answer is about, given the scope.
-fn scoped_occurrence(scope: Option<(RwSignal<Scope>, OccurrenceRef)>) -> Option<OccurrenceRef> {
+pub(crate) fn scoped_occurrence(
+    scope: Option<(RwSignal<Scope>, OccurrenceRef)>,
+) -> Option<OccurrenceRef> {
     scope.and_then(|(scope, occurrence)| {
         (scope.get_untracked() == Scope::Occurrence).then_some(occurrence)
     })
@@ -150,12 +153,17 @@ fn EventForm(
     let ui = expect_context::<Ui>();
     let editor = expect_context::<EventEditor>();
     let form = DraftForm::new(&draft);
+    // The fields as opened, read like a change would be: "Move to…" saves changes first.
+    let pristine = form.draft().ok();
     let error = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
     let event = details.as_ref().map(|details| details.event);
     let series = scope.is_none_or(|(scope, _)| scope.get_untracked() == Scope::Series);
     let save = move |submit: leptos::ev::SubmitEvent| {
         submit.prevent_default();
+        if saving.get_untracked() {
+            return;
+        }
         let draft = match form.draft() {
             Ok(draft) => draft,
             Err(problem) => return error.set(Some(problem)),
@@ -203,8 +211,12 @@ fn EventForm(
             <label>"Notes" <textarea rows="3" bind:value=form.description /></label>
             {move || error.get().map(|error| view! { <p class="form-error" role="alert"><Icon icon=icondata::LuCircleAlert />{error}</p> })}
             <div class="dialog-actions event-actions">
-                {event.map(|event| view! { <DeleteButton event occurrence=scoped_occurrence(scope) /> })}
-                <span class="spacer" />
+                {event.map(|event| view! {
+                    <div class="actions-start">
+                        <DeleteButton event occurrence=scoped_occurrence(scope) />
+                        <MoveButton target=MoveTarget { event, calendar: draft.calendar, title: draft.summary.clone(), pristine: pristine.clone() } form scope busy=saving />
+                    </div>
+                })}
                 <button type="button" on:click=move |_| editor.close()>"Cancel"</button>
                 <button type="submit" class="primary" disabled=move || saving.get()>"Save"</button>
             </div>
@@ -309,9 +321,10 @@ fn LockedEvent(
             {organizer.map(|organizer| view! { <p class="event-line"><Icon icon=icondata::LuUser />"Organized by " {organizer}</p> })}
             <div class="banner"><Icon icon=icondata::LuLock /><div class="banner-text"><p>{reason}</p></div></div>
             {invited.map(|participation| view! { <AnswerButtons event=details.event participation scope /> })}
-            <div class="dialog-actions">
-                {invited.is_some().then(|| view! { <DeleteButton event=details.event occurrence=scoped_occurrence(scope) /> })}
-                <span class="spacer" />
+            <div class="dialog-actions event-actions">
+                {invited.is_some().then(|| view! {
+                    <div class="actions-start"><DeleteButton event=details.event occurrence=scoped_occurrence(scope) /></div>
+                })}
                 <button type="button" class="primary" autofocus on:click=move |_| editor.close()>"Close"</button>
             </div>
         </div>

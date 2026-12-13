@@ -135,6 +135,13 @@ pub trait CollectionBackend: Send {
         data: &str,
     ) -> impl Future<Output = Result<RemoteItem, BackendError>> + Send;
 
+    /// The id [`Self::create`] gives an item named `name` in the collection, if the backend
+    /// knows it beforehand; None if not.
+    fn created_id(&self, collection: &str, name: &str) -> Option<String> {
+        let _ = (collection, name);
+        None
+    }
+
     /// Replaces the item if it is still at `item.version`, else fails with
     /// [`BackendError::Conflict`]. Returns the item as the server keeps it.
     fn update(

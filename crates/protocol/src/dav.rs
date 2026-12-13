@@ -70,6 +70,10 @@ pub struct DavCollectionDefault {
     pub href: Option<String>,
 }
 
+/// Part of the error that refuses switching off contacts or calendars of a DAV account while
+/// changes of theirs wait for the server: the settings then offer to discard them.
+pub const WAITING_CHANGES: &str = "has changes that have not reached the server yet";
+
 /// The add-DAV-account form of the UI. `Debug` leaves the password out.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewDavAccount {

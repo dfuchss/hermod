@@ -301,6 +301,7 @@ mod tests {
     fn new_contacts_go_to_the_default_else_the_first_writable_book() {
         let book = |id: i64, read_only: bool, default: bool| AddressBookSummary {
             id,
+            account: "Cloud".to_owned(),
             name: format!("book {id}"),
             contact_count: 0,
             read_only,

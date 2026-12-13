@@ -97,13 +97,16 @@ pub(crate) async fn add_dav_account(
     Ok(added)
 }
 
-/// Changes the settings of a DAV account (its id stays).
+/// Changes the settings of a DAV account (its id stays). With `discard_waiting`, changes
+/// still waiting for the server of the contacts or events it switches off are discarded.
 #[tauri::command]
 pub(crate) async fn update_dav_account(
     state: State<'_, AppState>,
     account: NewDavAccount,
+    discard_waiting: Option<bool>,
 ) -> CommandResult<AddedDavAccount> {
-    crate::dav::update_dav_account(&state.engine, &state.passwords, account).await
+    let discard = discard_waiting.unwrap_or(false);
+    crate::dav::update_dav_account_as(&state.engine, &state.passwords, account, discard).await
 }
 
 /// Switches the sync of an address book or calendar on or off. Off, its contacts or events

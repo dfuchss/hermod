@@ -384,7 +384,7 @@ async fn an_edit_in_an_address_book_deleted_on_the_server_waits_for_the_users_ch
 }
 
 #[tokio::test]
-async fn a_change_whose_contact_is_gone_here_can_still_be_settled() {
+async fn contacts_are_switched_off_only_once_a_waiting_change_is_settled() {
     let setup = Setup::new().await;
     let href = setup.put("ann.vcf", &vcard("ann", "Ann", "ann@work.example.invalid"));
     setup.sync().await;
@@ -407,7 +407,7 @@ async fn a_change_whose_contact_is_gone_here_can_still_be_settled() {
         .expect("saved here");
     setup.replay().await;
     let conflict = setup.single_conflict().await;
-    // Contacts switched off: the address books and their contacts go here.
+    // Contacts switched off: refused while the change waits, the contact stays.
     let account = DavAccountConfig {
         id: cloud(),
         url: setup.dav.url(),
@@ -417,17 +417,24 @@ async fn a_change_whose_contact_is_gone_here_can_still_be_settled() {
         insecure_plain_loopback: false,
         collections: hermod_engine::DavCollections::default(),
     };
+    let refused = setup.engine.update_dav_account(account.clone()).await;
+    assert!(
+        matches!(refused, Err(Error::CollectionHasChanges { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(setup.contact_named("Ann").await, ann);
+    setup
+        .engine
+        .resolve_dav_conflict(conflict.id, ConflictChoice::TakeTheirs)
+        .await
+        .expect("settled");
+    assert_eq!(setup.conflicts().await, Vec::new());
     setup
         .engine
         .update_dav_account(account)
         .await
         .expect("switched off");
-    setup
-        .engine
-        .resolve_dav_conflict(conflict.id, ConflictChoice::KeepMine)
-        .await
-        .expect("settled");
-    assert_eq!(setup.conflicts().await, Vec::new());
+    assert_eq!(setup.engine.contact_list().await.expect("list").len(), 0);
 }
 
 #[tokio::test]

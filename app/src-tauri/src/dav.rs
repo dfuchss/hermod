@@ -28,14 +28,26 @@ pub(crate) async fn add_dav_account<C: Connector>(
     dav_account_added(engine, &account, keyring_error).await
 }
 
-/// Changes the settings of the DAV account `new.id` (an empty password keeps the stored one,
-/// unless the server or user changes: the password must be typed again before it goes there).
-/// An unchanged URL stays as the accounts file has it (a local test server's `http://` with
-/// it); a new one must be `https://`.
+/// [`update_dav_account_as`] without discarding.
+#[cfg(test)]
 pub(crate) async fn update_dav_account<C: Connector>(
     engine: &Engine<C>,
     passwords: &SessionPasswords,
     new: NewDavAccount,
+) -> CommandResult<AddedDavAccount> {
+    update_dav_account_as(engine, passwords, new, false).await
+}
+
+/// Changes the settings of the DAV account `new.id` (an empty password keeps the stored one,
+/// unless the server or user changes: the password must be typed again before it goes there).
+/// An unchanged URL stays as the accounts file has it (a local test server's `http://` with
+/// it); a new one must be `https://`. With `discard`, changes still waiting for the server of
+/// the contacts or events it switches off are discarded instead of refusing the edit.
+pub(crate) async fn update_dav_account_as<C: Connector>(
+    engine: &Engine<C>,
+    passwords: &SessionPasswords,
+    new: NewDavAccount,
+    discard: bool,
 ) -> CommandResult<AddedDavAccount> {
     let _editing = ACCOUNT_EDIT.lock().await;
     let id = account_id(new.id.trim())?;
@@ -59,7 +71,12 @@ pub(crate) async fn update_dav_account<C: Connector>(
         return Err(crate::mail::PASSWORD_AGAIN.to_owned());
     }
     let (keyring_error, backup) = keep_new_password(passwords, &account.id, new.password);
-    if let Err(error) = engine.update_dav_account(account.clone()).await {
+    let updated = if discard {
+        engine.update_dav_account_discarding(account.clone()).await
+    } else {
+        engine.update_dav_account(account.clone()).await
+    };
+    if let Err(error) = updated {
         // An error after the new settings took effect (the store, watching) leaves them on.
         if engine.config().dav_account(&account.id) == Some(&current) {
             return Err(restore_password(

@@ -33,6 +33,7 @@ mod crypto;
 mod dav;
 mod dav_actor;
 mod dav_collections;
+mod dav_move;
 mod dav_queue;
 mod dav_replay;
 mod discovery;

@@ -605,6 +605,16 @@ pub(crate) fn is_member(collection: &str, href: &str) -> bool {
     !name.is_empty() && !name.contains('/') && !dots.chars().all(|character| character == '.')
 }
 
+/// The href of a new item named `name` (e.g. its UID) in the collection.
+fn item_href<K: Kind>(collection: &str, name: &str) -> String {
+    let separator = if collection.ends_with('/') { "" } else { "/" };
+    let (extension, fallback) = K::PROTOCOL.item_name();
+    format!(
+        "{collection}{separator}{}.{extension}",
+        resource_name(name, fallback)
+    )
+}
+
 /// A name usable in an href: only unreserved characters, so the server reports the item
 /// under exactly this href again; `fallback` if none is left.
 fn resource_name(name: &str, fallback: &str) -> String {
@@ -730,15 +740,14 @@ impl<K: Kind> CollectionBackend for DavBackend<K> {
         name: &str,
         data: &str,
     ) -> Result<RemoteItem, BackendError> {
-        let separator = if collection.ends_with('/') { "" } else { "/" };
-        let (extension, fallback) = K::PROTOCOL.item_name();
-        let href = format!(
-            "{collection}{separator}{}.{extension}",
-            resource_name(name, fallback)
-        );
+        let href = item_href::<K>(collection, name);
         let request = PutResource::new(&href).create(data, K::PROTOCOL.content_type());
         let etag = self.put(request).await?;
         self.saved(collection, &href, etag, data).await
+    }
+
+    fn created_id(&self, collection: &str, name: &str) -> Option<String> {
+        Some(item_href::<K>(collection, name))
     }
 
     async fn update(

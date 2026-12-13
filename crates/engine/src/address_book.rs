@@ -152,6 +152,28 @@ impl<C: Connector> Engine<C> {
         Ok(())
     }
 
+    /// Moves the contact into another address book, also one of another DAV account: here at
+    /// once; on the servers it is made in the target first, and only then deleted from the
+    /// source (see `dav_move.rs`). Returns the contact's new id.
+    pub async fn move_contact(
+        &self,
+        contact: ContactId,
+        book: AddressBookId,
+    ) -> Result<ContactId, Error> {
+        let accounts = self.dav_account_ids();
+        let moved = self
+            .store
+            .try_run(move |store| {
+                crate::dav_move::move_item(store, Item::Contact(contact), book.0, &accounts)
+            })
+            .await?;
+        self.nudge_after_move(&moved).await;
+        match moved.copy {
+            Item::Contact(id) => Ok(id),
+            Item::Event(_) => Err(Error::InvalidContact("the move made no contact".to_owned())),
+        }
+    }
+
     /// The contacts of every address book of the DAV accounts, by address book and name.
     pub async fn contact_list(&self) -> Result<Vec<ContactListEntry>, Error> {
         let accounts = self.dav_account_ids();

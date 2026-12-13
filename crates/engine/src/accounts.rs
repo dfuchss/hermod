@@ -18,6 +18,9 @@ pub(crate) struct ConfigFile {
     saving: tokio::sync::Mutex<()>,
 }
 
+/// How long switching off contacts or calendars waits for the replay of their changes.
+const SWITCH_OFF_REPLAY: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl<C: Connector> Engine<C> {
     /// Opens the store in `data_dir` with the accounts (mail and DAV) of the accounts file
     /// `config_file`, which the engine then keeps: adding, updating and removing accounts saves
@@ -188,9 +191,43 @@ impl<C: Connector> Engine<C> {
     /// used): it is changed by [`Self::set_collection_sync`] and
     /// [`Self::set_default_collection`] only. On another server or as another user
     /// ([`DavAccountConfig::same_server`]), it starts empty, with the store.
+    ///
+    /// Switching off contacts or calendars first replays the account's waiting changes; if
+    /// changes of theirs still wait, it fails with [`Error::CollectionHasChanges`] and nothing
+    /// changes.
     pub async fn update_dav_account(&self, account: DavAccountConfig) -> Result<(), Error> {
+        self.replay_before_switching_off(&account).await;
         let _lifecycle = self.lifecycle.lock().await;
         self.update_dav_account_locked(account, DavEdit::Form).await
+    }
+
+    /// [`Self::update_dav_account`] that discards the changes still waiting for the server of
+    /// the contacts or events whose sync it switches off, parked ones too (see
+    /// `dav::discard_switched_off`), instead of refusing.
+    pub async fn update_dav_account_discarding(
+        &self,
+        account: DavAccountConfig,
+    ) -> Result<(), Error> {
+        self.replay_before_switching_off(&account).await;
+        let _lifecycle = self.lifecycle.lock().await;
+        self.update_dav_account_locked(account, DavEdit::Discard)
+            .await
+    }
+
+    /// Sends the account's waiting changes if the edit switches off its contacts or calendars
+    /// on the same server, so that only what cannot be sent now holds the switch back.
+    async fn replay_before_switching_off(&self, account: &DavAccountConfig) {
+        let Ok(old) = self.dav_account(&account.id) else {
+            return;
+        };
+        let mut new = account.clone();
+        new.url = crate::normalized_url(&new.url);
+        let off = (old.contacts && !new.contacts) || (old.calendars && !new.calendars);
+        if off && old.same_server(&new) {
+            // Offline, refused or slow (the replay goes on in the actor): the check after it
+            // tells, without the settings waiting for a network timeout.
+            let _ = tokio::time::timeout(SWITCH_OFF_REPLAY, self.replay_dav(&account.id)).await;
+        }
     }
 
     /// [`Self::update_dav_account`] with the lifecycle lock held by the caller (the lock is not
@@ -207,17 +244,19 @@ impl<C: Connector> Engine<C> {
         let same_server = old.same_server(&account);
         match how {
             DavEdit::Import => {}
-            DavEdit::Form if !same_server => account.collections = DavCollections::default(),
-            DavEdit::Form | DavEdit::Redirect => account.collections.clone_from(&old.collections),
+            DavEdit::Form | DavEdit::Discard if !same_server => {
+                account.collections = DavCollections::default();
+            }
+            DavEdit::Form | DavEdit::Discard | DavEdit::Redirect => {
+                account.collections.clone_from(&old.collections);
+            }
         }
         let other_server = how != DavEdit::Redirect && !same_server;
         let watched = self.pause_actor(&id).await;
         // After the actor stopped, so a sync that was running cannot report a redirect for the
         // old settings behind it. An edit settles whatever redirect waited for confirmation.
         self.forget_dav_redirect(&id);
-        let result = self
-            .apply_dav_update(account, other_server, how == DavEdit::Redirect)
-            .await;
+        let result = self.apply_dav_update(account, other_server, how).await;
         self.resume_actor(&id);
         if watched {
             self.watch_dav(&id).await?;
@@ -227,17 +266,25 @@ impl<C: Connector> Engine<C> {
 
     /// The part of [`Self::update_dav_account`] that runs while no actor of the account does.
     ///
-    /// With `park_queue` (a confirmed redirect) the waiting changes are parked in one
+    /// With [`DavEdit::Redirect`] (a confirmed redirect) the waiting changes are parked in one
     /// transaction before the new settings are taken, so none is ever replayed to the new
     /// address. If that store step fails, the settings stay as they were. If saving them fails,
     /// the changes parked by this call wait again, as before the move. Once the settings are
-    /// saved, changes queued meanwhile are parked too.
+    /// saved, changes queued meanwhile are parked too. With [`DavEdit::Discard`] the waiting
+    /// changes of what is switched off go once the settings are saved.
     async fn apply_dav_update(
         &self,
         account: DavAccountConfig,
         other_server: bool,
-        park_queue: bool,
+        how: DavEdit,
     ) -> Result<(), Error> {
+        let (park_queue, discard) = (how == DavEdit::Redirect, how == DavEdit::Discard);
+        if !other_server && !discard {
+            let checked = account.clone();
+            self.store
+                .try_run(move |store| crate::dav::check_switched_off(store, &checked))
+                .await?;
+        }
         let parked = if park_queue {
             self.park_dav_changes(&account, true).await?
         } else {
@@ -270,6 +317,8 @@ impl<C: Connector> Engine<C> {
             .try_run(move |store| {
                 if other_server {
                     store.remove_account(&account.id)?;
+                } else if discard {
+                    crate::dav::discard_switched_off(store, &account)?;
                 }
                 crate::dav::register(store, &account)?;
                 Ok::<_, Error>(())
@@ -401,7 +450,9 @@ impl<C: Connector> Engine<C> {
         self.paused_accounts().contains(id)
     }
 
-    fn paused_accounts(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<AccountId>> {
+    pub(crate) fn paused_accounts(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashSet<AccountId>> {
         self.paused.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -414,6 +465,9 @@ pub(crate) enum DavEdit {
     /// The settings form, which has no choice of collections: the running account's stays on
     /// the same server and starts empty on another, where the stored data is dropped.
     Form,
+    /// The settings form, discarding the waiting changes of the contacts or events it
+    /// switches off instead of refusing.
+    Discard,
     /// Settings imported from another computer: the file's choices; the stored data is
     /// dropped on another server.
     Import,
