@@ -29,8 +29,8 @@ pub enum SignatureStatus {
     Error,
 }
 
-/// One signature as gpg reported it.
-/// What became of the check of a signer's certificate for revocation (S/MIME).
+/// What became of the check of a signer's certificate for revocation (S/MIME); only a good
+/// signature by a certificate with a valid chain can have been checked.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RevocationCheck {
@@ -44,6 +44,7 @@ pub enum RevocationCheck {
     Unavailable(String),
 }
 
+/// One signature as gpg reported it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignatureVerdict {
     pub status: SignatureStatus,
