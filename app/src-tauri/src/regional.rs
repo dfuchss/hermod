@@ -4,7 +4,7 @@
 //! while the user expects `en-DE` (day before month, 24-hour clock).
 //!
 //! - macOS: the `AppleLocale` user default (`en_DE`), and `AppleICUForce24HourTime` or
-//!   `AppleICUForce12HourTime` for the clock, read with `defaults read -g`.
+//!   `AppleICUForce12HourTime` for the clock, read in-process from `NSUserDefaults`.
 //! - Windows: `LocaleName` and `sShortTime` of `HKCU\Control Panel\International`.
 //! - Linux and others: `LC_ALL`, `LC_TIME` or `LANG`; the clock follows the locale.
 //!
@@ -209,28 +209,22 @@ fn macos_hour_cycle(force_24: Option<&str>, force_12: Option<&str>) -> Option<Ho
 #[cfg(target_os = "macos")]
 mod system {
     use hermod_protocol::HourCycle;
-    use std::process::{Command, Stdio};
+    use objc2_foundation::{NSString, NSUserDefaults};
 
+    /// Read in-process: the global domain is in the app's search list of user defaults. A
+    /// boolean comes back as `1` or `0`; a value that is not set as None.
     pub(super) fn read() -> (Option<String>, Option<HourCycle>) {
+        let defaults = NSUserDefaults::standardUserDefaults();
+        let value = |key: &str| {
+            defaults
+                .stringForKey(&NSString::from_str(key))
+                .map(|value| value.to_string())
+        };
         let hour_cycle = super::macos_hour_cycle(
-            global("AppleICUForce24HourTime").as_deref(),
-            global("AppleICUForce12HourTime").as_deref(),
+            value("AppleICUForce24HourTime").as_deref(),
+            value("AppleICUForce12HourTime").as_deref(),
         );
-        (global("AppleLocale"), hour_cycle)
-    }
-
-    /// A value of the global user defaults domain; None if it is not set.
-    fn global(key: &str) -> Option<String> {
-        let output = Command::new("/usr/bin/defaults")
-            .args(["read", "-g", key])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        (value("AppleLocale"), hour_cycle)
     }
 }
 
