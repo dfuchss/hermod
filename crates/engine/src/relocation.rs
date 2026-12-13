@@ -339,8 +339,8 @@ pub fn use_existing(request: &MoveRequest<'_>) -> Result<(), Error> {
 /// Hermod's mail data goes ([`HERMOD_NAMES`]); the settings files, the updater's state and
 /// any other file stay, and the folder itself goes only if nothing else is left in it.
 /// Refused for the data directory in use (`running`) or one around or inside it, one the
-/// location file names, one another process uses, and a folder that holds no Hermod data
-/// (one with only the lock file left, by a removal that broke off, is finished).
+/// location file names, one another process uses, and a folder with Hermod's names but no
+/// store (one with only the lock file of them left, by a removal that broke off, is finished).
 pub fn remove_previous(config_file: &Path, running: &Path) -> Result<PathBuf, Error> {
     let mut location = StorageLocation::load(config_file)?;
     let Some(previous) = location.previous.clone() else {
@@ -363,12 +363,12 @@ pub fn remove_previous(config_file: &Path, running: &Path) -> Result<PathBuf, Er
             ));
         }
         let present = names(&previous)?;
-        // Only its lock file (and what is not Hermod's to remove) left: a removal that broke
-        // off just before the end.
+        // Without a store, Hermod's names may be another program's (its own `index.sqlite`).
+        // Only the lock file of them left: a removal that broke off just before the end.
         if !hermod_store::holds_store(&previous)
             && present
                 .iter()
-                .any(|name| name != LOCK_FILE && !kept(name, config_file))
+                .any(|name| name != LOCK_FILE && removable(name, config_file))
         {
             return Err(refusal(&previous, "the folder holds no Hermod data"));
         }
