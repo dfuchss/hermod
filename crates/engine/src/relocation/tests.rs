@@ -6,7 +6,7 @@ use hermod_core::AccountId;
 use tempfile::TempDir;
 
 /// A temp folder with an accounts file's place, a data directory with a store (one account),
-/// a reminders file and a nested folder, and room for targets.
+/// a reminders file and a blob in its shard folder, and room for targets.
 struct Setup {
     root: TempDir,
     data: PathBuf,
@@ -23,8 +23,8 @@ impl Setup {
             .unwrap();
         drop(store);
         fs::write(data.join("reminders-fired.json"), "{}").unwrap();
-        fs::create_dir_all(data.join("attic/notes")).unwrap();
-        fs::write(data.join("attic/notes/kept.txt"), "x".repeat(5000)).unwrap();
+        fs::create_dir_all(data.join("blobs/ab")).unwrap();
+        fs::write(data.join(BLOB), "x".repeat(5000)).unwrap();
         let config = root.path().join("config/accounts.toml");
         Self { root, data, config }
     }
@@ -50,6 +50,9 @@ impl Setup {
         }
     }
 }
+
+/// A blob in its shard folder, relative to the data directory.
+const BLOB: &str = "blobs/ab/cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
 
 fn accounts_in(data_dir: &Path) -> Vec<String> {
     let connection = rusqlite::Connection::open(data_dir.join("index.sqlite")).unwrap();
@@ -222,7 +225,7 @@ fn a_move_copies_checks_and_then_switches_keeping_the_old_copy() {
     move_data_dir(&setup.request(&to, &default), false, &mut no_progress()).unwrap();
     assert_eq!(accounts_in(&to), ["work"]);
     assert_eq!(
-        fs::read_to_string(to.join("attic/notes/kept.txt")).unwrap(),
+        fs::read_to_string(to.join(BLOB)).unwrap(),
         "x".repeat(5000)
     );
     assert!(!to.join(UNFINISHED).exists());
@@ -298,7 +301,7 @@ fn a_copy_with_a_missing_file_fails_the_check() {
     let setup = Setup::new();
     let to = setup.path("moved");
     let listing = list(&setup.data()).unwrap();
-    let lock = prepare(&to, &listing, false).unwrap();
+    let lock = prepare(&to, &listing, false, &setup.config()).unwrap();
     copy(
         &listing,
         &setup.request(&to, &setup.path("default")),
@@ -306,9 +309,9 @@ fn a_copy_with_a_missing_file_fails_the_check() {
     )
     .unwrap();
     verify(&listing, &to, &lock).unwrap();
-    fs::remove_file(to.join("attic/notes/kept.txt")).unwrap();
+    fs::remove_file(to.join(BLOB)).unwrap();
     assert!(verify(&listing, &to, &lock).is_err());
-    fs::write(to.join("attic/notes/kept.txt"), "short").unwrap();
+    fs::write(to.join(BLOB), "short").unwrap();
     assert!(verify(&listing, &to, &lock).is_err(), "another size");
 }
 
@@ -751,4 +754,215 @@ fn a_broken_copy_another_process_holds_is_left_alone() {
     );
     assert_eq!(names(&to).unwrap(), before);
     drop(held);
+}
+
+/// Writes the settings files that share the platform's folder with the data on Windows and
+/// macOS (the accounts file, the updater's state) and a file Hermod does not know.
+fn write_settings(folder: &Path, tag: &str) {
+    fs::write(folder.join("accounts.toml"), format!("# {tag}")).unwrap();
+    fs::write(folder.join("updater.json"), format!("{{\"{tag}\":1}}")).unwrap();
+    fs::create_dir_all(folder.join("updates")).unwrap();
+    fs::write(folder.join("updates/x"), tag).unwrap();
+    fs::write(folder.join("notes.txt"), tag).unwrap();
+}
+
+fn assert_settings(folder: &Path, tag: &str) {
+    assert_eq!(
+        fs::read_to_string(folder.join("accounts.toml")).unwrap(),
+        format!("# {tag}")
+    );
+    assert_eq!(
+        fs::read_to_string(folder.join("updater.json")).unwrap(),
+        format!("{{\"{tag}\":1}}")
+    );
+    assert_eq!(fs::read_to_string(folder.join("updates/x")).unwrap(), tag);
+    assert_eq!(fs::read_to_string(folder.join("notes.txt")).unwrap(), tag);
+}
+
+#[test]
+fn hermod_data_and_settings_files_never_overlap() {
+    for name in SETTINGS_NAMES {
+        assert!(!HERMOD_NAMES.contains(&name), "{name}");
+    }
+    for name in NOT_COPIED {
+        assert!(HERMOD_NAMES.contains(&name), "{name}");
+    }
+}
+
+/// Windows and macOS: the accounts file, the location file and the updater's state live in
+/// the platform's data folder. A move away takes only the mail data; removing the old copy
+/// deletes only that and keeps the folder; moving back keeps the settings too.
+#[test]
+fn with_settings_and_data_in_one_folder_only_the_mail_data_moves_and_goes() {
+    let setup = Setup::new();
+    let default = setup.data();
+    let config = default.join("accounts.toml");
+    write_settings(&default, "settings");
+    let moved = setup.path("moved");
+    let away = MoveRequest {
+        from: &default,
+        to: &moved,
+        config_file: &config,
+        default_data_dir: &default,
+    };
+    move_data_dir(&away, false, &mut no_progress()).unwrap();
+    assert_eq!(accounts_in(&moved), ["work"]);
+    assert!(moved.join(BLOB).is_file());
+    assert!(moved.join("reminders-fired.json").is_file());
+    for name in [
+        "accounts.toml",
+        LOCATION_FILE,
+        "updater.json",
+        "updates",
+        "notes.txt",
+    ] {
+        assert!(!moved.join(name).exists(), "{name} copied");
+    }
+    assert!(default.join(LOCATION_FILE).is_file());
+
+    assert_eq!(remove_previous(&config, &moved).unwrap(), default);
+    assert_settings(&default, "settings");
+    let location = StorageLocation::load(&config).unwrap();
+    assert_eq!(location.data_dir.as_deref(), Some(moved.as_path()));
+    assert_eq!(location.previous, None);
+    for name in [
+        "index.sqlite",
+        "index.sqlite-wal",
+        "index.sqlite-shm",
+        LOCK_FILE,
+        "blobs",
+        "reminders-fired.json",
+    ] {
+        assert!(!default.join(name).exists(), "{name} kept");
+    }
+
+    // Back to the default folder, which holds only the settings now; a file Hermod does not
+    // know still stops a move there.
+    assert!(inspect_target(&moved, &default).is_err());
+    fs::remove_file(default.join("notes.txt")).unwrap();
+    let back = MoveRequest {
+        from: &moved,
+        to: &default,
+        config_file: &config,
+        default_data_dir: &default,
+    };
+    assert!(!inspect_target(&moved, &default).unwrap().existing);
+    move_data_dir(&back, false, &mut no_progress()).unwrap();
+    fs::write(default.join("notes.txt"), "settings").unwrap();
+    assert_eq!(accounts_in(&default), ["work"]);
+    assert_settings(&default, "settings");
+    let location = StorageLocation::load(&config).unwrap();
+    assert_eq!(location.data_dir, None);
+    assert_eq!(location.previous.as_deref(), Some(moved.as_path()));
+    remove_previous(&config, &default).unwrap();
+    assert!(!moved.exists(), "the moved folder had only mail data");
+    assert_settings(&default, "settings");
+}
+
+/// A removal that broke off in the shared folder (only the lock file and the settings left)
+/// is finished on the next try, and the settings stay.
+#[test]
+fn a_broken_off_removal_beside_the_settings_is_finished() {
+    let setup = Setup::new();
+    let default = setup.data();
+    let config = default.join("accounts.toml");
+    write_settings(&default, "settings");
+    let moved = setup.path("moved");
+    let away = MoveRequest {
+        from: &default,
+        to: &moved,
+        config_file: &config,
+        default_data_dir: &default,
+    };
+    move_data_dir(&away, false, &mut no_progress()).unwrap();
+    for name in HERMOD_NAMES {
+        if name != LOCK_FILE && default.join(name).exists() {
+            remove_path(&default.join(name)).unwrap();
+        }
+    }
+    fs::write(default.join(LOCK_FILE), "").unwrap();
+    assert_eq!(remove_previous(&config, &moved).unwrap(), default);
+    assert!(!default.join(LOCK_FILE).exists());
+    assert_settings(&default, "settings");
+}
+
+/// The accounts file by another name (`HERMOD_CONFIG`) is never removed either.
+#[test]
+fn the_accounts_file_in_use_is_kept_whatever_its_name() {
+    let setup = Setup::new();
+    let config = setup.data().join("reminders-fired.json");
+    assert!(!removable(OsStr::new("reminders-fired.json"), &config));
+    assert!(!removable(OsStr::new(LOCATION_FILE), &config));
+    assert!(removable(OsStr::new("blobs"), &config));
+}
+
+/// Replacing Hermod data in a folder that holds settings files (the platform's folder on
+/// Windows and macOS) replaces only the mail data.
+#[test]
+fn replacing_keeps_the_settings_files_in_the_target() {
+    let setup = Setup::new();
+    write_settings(&setup.data(), "source");
+    let target = setup.path("target");
+    let store = hermod_store::Store::open(&target).unwrap();
+    store
+        .upsert_account(&AccountId::new("stale").unwrap())
+        .unwrap();
+    drop(store);
+    write_settings(&target, "target");
+    let config = target.join("accounts.toml");
+    StorageLocation {
+        data_dir: Some(setup.data()),
+        previous: None,
+    }
+    .save(&config)
+    .unwrap();
+    let request = MoveRequest {
+        from: &setup.data,
+        to: &target,
+        config_file: &config,
+        default_data_dir: &target,
+    };
+    let refused = move_data_dir(&request, true, &mut no_progress()).unwrap_err();
+    assert!(refused.to_string().contains("notes.txt"), "{refused}");
+    assert_eq!(accounts_in(&target), ["stale"], "nothing replaced");
+    // A file Hermod does not know stops it: away while replacing, back for the check below.
+    fs::remove_file(target.join("notes.txt")).unwrap();
+    move_data_dir(&request, true, &mut no_progress()).unwrap();
+    fs::write(target.join("notes.txt"), "target").unwrap();
+    assert_eq!(accounts_in(&target), ["work"]);
+    assert_settings(&target, "target");
+    let location = StorageLocation::load(&config).unwrap();
+    assert_eq!(location.data_dir, None);
+    assert_eq!(location.previous, Some(setup.data()));
+}
+
+/// A mark an older Hermod wrote may name the settings files it copied; clearing that half
+/// copy keeps them.
+#[test]
+fn a_broken_copy_by_an_older_hermod_keeps_the_settings_files() {
+    let setup = Setup::new();
+    let target = setup.path("target");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(
+        target.join(UNFINISHED),
+        "accounts.toml\nstorage.toml\nupdater.json\nupdates\nindex.sqlite\nold.bin",
+    )
+    .unwrap();
+    fs::write(target.join("old.bin"), "half").unwrap();
+    write_settings(&target, "target");
+    let config = target.join("accounts.toml");
+    let request = MoveRequest {
+        from: &setup.data,
+        to: &target,
+        config_file: &config,
+        default_data_dir: &target,
+    };
+    let refused = move_data_dir(&request, false, &mut no_progress()).unwrap_err();
+    assert!(refused.to_string().contains("notes.txt"), "{refused}");
+    fs::remove_file(target.join("notes.txt")).unwrap();
+    move_data_dir(&request, false, &mut no_progress()).unwrap();
+    fs::write(target.join("notes.txt"), "target").unwrap();
+    assert!(!target.join("old.bin").exists());
+    assert_eq!(accounts_in(&target), ["work"]);
+    assert_settings(&target, "target");
 }

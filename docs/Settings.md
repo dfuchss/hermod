@@ -242,14 +242,16 @@ Settings → Storage → Location shows the [data directory](Privacy-and-Securit
 
 *Move…* asks for a folder and moves the mail data there:
 
-1. Choose an empty folder, or one that holds Hermod data already. Hermod refuses a folder inside the current one (or around it), a folder with other files, one it cannot write to, and one with too little free space.
+1. Choose an empty folder, or one that holds Hermod data already. Hermod refuses a folder inside the current one (or around it), a folder with other files (Hermod's settings files do not count), one it cannot write to, and one with too little free space.
 2. Hermod shows the folder, the space the data needs and the free space, and asks.
-3. Open compose windows save their drafts and close; if a draft cannot be saved, the move stops. Then Hermod stops syncing, sending and reminders and copies everything. It checks the copy: the same files with the same sizes, and the store opens. Then it names the new folder and restarts on it.
+3. Open compose windows save their drafts and close; if a draft cannot be saved, the move stops. Then Hermod stops syncing, sending and reminders and copies its mail data. It checks the copy: the same files with the same sizes, and the store opens. Then it names the new folder and restarts on it.
 4. The old copy stays where it is. *Remove old copy* deletes it, after asking. It is never removed by itself.
+
+Hermod moves and deletes only its mail data: the store (`index.sqlite` and its `-wal`, `-shm` and `-journal` files), the `blobs` folder, `reminders-fired.json`, `rules-applied.json` and the lock file `hermod.lock`. Everything else in the folder stays where it is and is not copied: `accounts.toml`, `storage.toml`, the updater's `updater.json` and `updates` folder, and any file Hermod does not know. On Windows and macOS the platform keeps settings and data in one folder (`%APPDATA%\org.fuchss.hermod`, `~/Library/Application Support/org.fuchss.hermod`), so after a move away from it those files are still there, and *Remove old copy* keeps them. The folder itself is removed only if nothing else is left in it.
 
 A folder that holds Hermod data already (for example on a synced drive, or the old copy of an earlier move) may be older than the data in use. Hermod offers two choices:
 
-- *Replace it* copies the current data there. Only Hermod's own files in that folder are deleted; if it holds other files, Hermod refuses and names one. The data deleted there may be newer than yours. The dialog shows when each last changed and warns when the folder's is newer. *Cancel* is the default button.
+- *Replace it* copies the current data there. Only Hermod's mail data in that folder is deleted, never its settings files; if it holds other files, Hermod refuses and names one. The data deleted there may be newer than yours. The dialog shows when each last changed and warns when the folder's is newer. *Cancel* is the default button.
 - Hermod refuses both while another Hermod process uses that folder, such as `hermod-cli --data-dir`.
 - *Use it as is* restarts Hermod on that data and copies nothing. The data Hermod used before stays where it is and is not shown any more, including mail that exists only there (local folders, drafts, unsent mail). It is not offered as an old copy to remove, because it may be the newer one.
 
