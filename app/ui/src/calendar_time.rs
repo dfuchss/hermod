@@ -225,7 +225,7 @@ pub(crate) fn day_label(day: i64, today: i64) -> (String, String) {
 }
 
 /// The time of an item on `day`: `All day`, `09:00 – 10:00`, or for one continuing from or into
-/// another day `until 10:00`, `from 22:00`, `all day` (in between).
+/// another day `until 10:00`, `from 22:00`; `All day` too for one covering the whole day.
 pub(crate) fn time_label(placed: &Placed, day: i64) -> String {
     if placed.item.all_day || placed.covers(day) {
         return "All day".to_owned();
@@ -239,8 +239,8 @@ pub(crate) fn time_label(placed: &Placed, day: i64) -> String {
         (true, true) if placed.start == placed.end => start,
         (true, true) => format!("{start} – {end}"),
         (true, false) => format!("from {start}"),
-        (false, true) => format!("until {end}"),
-        (false, false) => "All day".to_owned(),
+        // Not starting on the day yet ending after it is `covers`, returned above.
+        (false, _) => format!("until {end}"),
     }
 }
 
