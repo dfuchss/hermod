@@ -81,7 +81,7 @@ impl GpgsmBackend {
     /// Finds gpgsm (configured path first, see [`find_gpgsm`]) and uses the user's `GnuPG`
     /// home, or `homedir` if given. Refuses `GnuPG` older than 2.4.
     pub fn discover(configured: Option<&Path>, homedir: Option<PathBuf>) -> Result<Self, GpgError> {
-        crate::gpg::refuse_posix_runtime_build(configured)?;
+        crate::gpg::refuse_unusable_program(configured)?;
         let program = find_gpgsm(configured, &SystemEnvironment).ok_or(GpgError::GpgsmNotFound)?;
         crate::version::require_supported_version(&program)?;
         Ok(Self::new(ProcessRunner::new(

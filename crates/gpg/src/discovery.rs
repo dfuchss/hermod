@@ -110,12 +110,18 @@ fn is_executable_file(path: &Path) -> bool {
 /// Whether `path` is one of the launchers Chocolatey puts into its `bin` directory (next to
 /// `choco.exe` one level up). They start the program as a child process, which gets past the
 /// checks of who reads gpgsm's input, and the program itself is installed (and found) elsewhere.
-#[cfg(not(unix))]
-fn is_chocolatey_shim(path: &Path) -> bool {
-    path.parent()
-        .filter(|directory| directory.file_name().is_some_and(|name| name == "bin"))
-        .and_then(Path::parent)
-        .is_some_and(|root| root.join("choco.exe").is_file())
+/// Never on other systems.
+pub fn is_chocolatey_shim(path: &Path) -> bool {
+    cfg!(windows)
+        && path
+            .parent()
+            .filter(|directory| {
+                directory
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("bin"))
+            })
+            .and_then(Path::parent)
+            .is_some_and(|root| root.join("choco.exe").is_file())
 }
 
 /// The program a Scoop shim at `path` starts: the `path = "…"` of the `.shim` file beside it,
@@ -469,6 +475,13 @@ mod tests {
         assert!(SystemEnvironment.is_executable_file(&shim));
         std::fs::write(directory.path().join("choco.exe"), b"").unwrap();
         assert!(!SystemEnvironment.is_executable_file(&shim));
+        // Whatever the case of `bin`, and configured, it is an error rather than passed over.
+        let upper = directory.path().join("BIN").join("gpg.exe");
+        assert!(is_chocolatey_shim(&upper));
+        assert_eq!(
+            crate::GpgBackend::discover(Some(&shim), None).err(),
+            Some(crate::GpgError::ChocolateyShim(shim.clone()))
+        );
     }
 
     #[test]

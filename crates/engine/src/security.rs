@@ -286,6 +286,7 @@ pub(crate) fn failed_check(scheme: ProtectionScheme, error: &GpgError) -> Signat
         GpgError::NotFound
         | GpgError::GpgsmNotFound
         | GpgError::PosixRuntimeBuild(_)
+        | GpgError::ChocolateyShim(_)
         | GpgError::TooOld { .. }
         | GpgError::Launch(_)
         | GpgError::TimedOut => SignatureLevel::Warning,

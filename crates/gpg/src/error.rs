@@ -47,6 +47,12 @@ pub enum GpgError {
         .0.display()
     )]
     PosixRuntimeBuild(std::path::PathBuf),
+    /// A configured Chocolatey launcher ([`crate::is_chocolatey_shim`]).
+    #[error(
+        "{} is a Chocolatey launcher, which starts GnuPG as another process; choose the program itself, in the bin directory of GnuPG (Gpg4win)",
+        .0.display()
+    )]
+    ChocolateyShim(std::path::PathBuf),
     #[error("GnuPG {required} or newer is required, found {found}")]
     TooOld {
         required: &'static str,
