@@ -67,6 +67,8 @@ pub enum RevocationChecks {
 pub struct GpgsmBackend {
     runner: ProcessRunner,
     revocation: RevocationChecks,
+    /// dirmngr was made sure of for this backend's runs ([`Self::for_verification`]).
+    dirmngr_ensured: bool,
 }
 
 impl GpgsmBackend {
@@ -75,6 +77,7 @@ impl GpgsmBackend {
         Self {
             runner: runner.without_log_file(),
             revocation: RevocationChecks::Offline,
+            dirmngr_ensured: false,
         }
     }
 
@@ -97,6 +100,7 @@ impl GpgsmBackend {
         Self {
             runner: self.runner.clone(),
             revocation: checks,
+            dirmngr_ensured: false,
         }
     }
 
@@ -222,23 +226,32 @@ impl GpgsmBackend {
             PassphrasePrompt::Never => self.runner.timeout(),
         };
         self.runner
-            .prepare_daemons(prompt, self.revocation == RevocationChecks::Online)
+            .prepare_daemons(
+                prompt,
+                self.revocation == RevocationChecks::Online && !self.dirmngr_ensured,
+            )
             .await?;
         run_gpgsm(&self.runner, all_arguments, stdin, limit).await
     }
 
-    /// The backend a verification runs with. On Windows dirmngr must run before gpgsm when it
-    /// checks online (see `ProcessRunner::prepare_daemons`), else the run fails; a verification,
-    /// whose verdicts say whether revocation was checked, checks offline instead when dirmngr
-    /// can neither be started nor answers. Elsewhere gpgsm starts dirmngr itself.
+    /// The backend a verification runs with.
+    /// On Windows dirmngr must run before gpgsm when it checks online (see
+    /// `ProcessRunner::prepare_daemons`), else the run fails; a verification, whose verdicts
+    /// say what became of the revocation check, checks offline instead when dirmngr can neither
+    /// be started nor answers. dirmngr is made sure of once, here, for all its runs. Elsewhere
+    /// gpgsm starts dirmngr itself.
     #[cfg(windows)]
     async fn for_verification(&self) -> Self {
-        if self.revocation == RevocationChecks::Online
-            && self.runner.ensure_running("dirmngr").await.is_err()
-        {
-            return self.with_revocation_checks(RevocationChecks::Offline);
+        if self.revocation != RevocationChecks::Online {
+            return self.clone();
         }
-        self.clone()
+        match self.runner.ensure_dirmngr().await {
+            Ok(()) => Self {
+                dirmngr_ensured: true,
+                ..self.clone()
+            },
+            Err(_) => self.with_revocation_checks(RevocationChecks::Offline),
+        }
     }
 
     /// See the Windows version: here the backend itself.

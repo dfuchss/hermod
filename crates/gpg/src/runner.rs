@@ -35,6 +35,10 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(windows)]
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// How long a dirmngr that could not be started is not tried again.
+#[cfg(windows)]
+const DIRMNGR_RETRY: Duration = Duration::from_secs(60);
+
 /// How long a running dirmngr may take to answer: short, since only revocation checks need it
 /// and a verification goes on without them.
 #[cfg(windows)]
@@ -100,6 +104,9 @@ pub struct ProcessRunner {
     /// Whether the home uses keyboxd, found out once ([`Self::prepare_daemons`]).
     #[cfg(windows)]
     keyboxd: Arc<OnceCell<bool>>,
+    /// When and why dirmngr could last not be started ([`Self::ensure_dirmngr`]).
+    #[cfg(windows)]
+    dirmngr_failure: Arc<std::sync::Mutex<Option<(std::time::Instant, String)>>>,
 }
 
 impl ProcessRunner {
@@ -112,6 +119,8 @@ impl ProcessRunner {
             log_file: true,
             #[cfg(windows)]
             keyboxd: Arc::default(),
+            #[cfg(windows)]
+            dirmngr_failure: Arc::default(),
         }
     }
 
@@ -145,6 +154,8 @@ impl ProcessRunner {
             homedir: Some(homedir.to_path_buf()),
             #[cfg(windows)]
             keyboxd: Arc::default(),
+            #[cfg(windows)]
+            dirmngr_failure: Arc::default(),
             ..self.clone()
         }
     }
@@ -342,7 +353,7 @@ impl ProcessRunner {
     ) -> Result<(), GpgError> {
         let dirmngr = async {
             if network {
-                self.ensure_running("dirmngr").await
+                self.ensure_dirmngr().await
             } else {
                 Ok(())
             }
@@ -357,6 +368,30 @@ impl ProcessRunner {
         let (agent, dirmngr, keyboxd) =
             tokio::join!(self.ensure_running("gpg-agent"), dirmngr, keyboxd);
         agent.and(dirmngr).and(keyboxd)
+    }
+
+    /// [`Self::ensure_running`] for dirmngr. A failure is remembered for a minute (per home):
+    /// until then runs that need dirmngr fail at once, and verifications go on without it,
+    /// instead of each waiting for another launch.
+    #[cfg(windows)]
+    pub(crate) async fn ensure_dirmngr(&self) -> Result<(), GpgError> {
+        let remembered = || {
+            self.dirmngr_failure
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        if let Some((when, reason)) = remembered().as_ref()
+            && when.elapsed() < DIRMNGR_RETRY
+        {
+            return Err(GpgError::Launch(reason.clone()));
+        }
+        let result = self.ensure_running("dirmngr").await;
+        *remembered() = match &result {
+            Err(GpgError::Launch(reason)) => Some((std::time::Instant::now(), reason.clone())),
+            Err(error) => Some((std::time::Instant::now(), error.to_string())),
+            Ok(()) => None,
+        };
+        result
     }
 
     /// Launches `daemon`; when that fails, it is still fine if the daemon answers.

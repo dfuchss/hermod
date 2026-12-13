@@ -437,6 +437,13 @@ async fn an_online_verification_without_dirmngr_says_unchecked() {
         .expect("verify");
     assert_eq!(verdicts[0].status, SignatureStatus::Good);
     assert!(!verdicts[0].revocation_checked);
+    // The failure is remembered for a while: the next verification does not try again.
+    std::fs::write(home.path().join("dirmngr.conf"), "").expect("dirmngr.conf");
+    let verdicts = online
+        .verify_detached(&fixture("crl-alice.txt"), &fixture("crl-alice.p7s"))
+        .await
+        .expect("verify");
+    assert!(!verdicts[0].revocation_checked);
 }
 
 #[tokio::test]
