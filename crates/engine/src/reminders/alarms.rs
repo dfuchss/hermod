@@ -9,7 +9,8 @@
 //!   first occurrence that has not ended by then.
 //! - The weeks and days of a relative trigger are nominal (RFC 5545, 3.3.6): `-P1D` is the
 //!   same wall-clock time the day before, also across a change of daylight saving time, in
-//!   the zone of the event's start (the local zone for floating and all-day times). Its hours,
+//!   the zone of the event's start, or of its end for `RELATED=END` (the local zone for
+//!   floating and all-day times). Its hours,
 //!   minutes and seconds are exact: they are added to the instant, so 45 minutes before a
 //!   start just after the hour daylight saving time skips are 45 real minutes.
 //! - REPEAT and DURATION add repetitions (at most [`MAX_REPEAT`], at least
@@ -183,7 +184,7 @@ fn planned_within(text: &str, window: Window, me: &[String], lead: i64) -> Vec<P
     let Some((calendar, described)) = ical::described(text, reach) else {
         return Vec::new();
     };
-    let mut alarms_of: HashMap<usize, (Option<Tz>, Vec<Alarm>)> = HashMap::new();
+    let mut alarms_of: HashMap<usize, (Zones, Vec<Alarm>)> = HashMap::new();
     let mut absolute_taken = HashSet::new();
     let mut planned = Vec::new();
     for found in &described {
@@ -191,7 +192,7 @@ fn planned_within(text: &str, window: Window, me: &[String], lead: i64) -> Vec<P
             continue;
         }
         let (zone, alarms) = alarms_of.entry(found.component).or_insert_with(|| {
-            let zone = ical::start_zone(&calendar, found.component);
+            let zone = ical::start_and_end_zones(&calendar, found.component);
             if counts(&calendar, found.component, me) {
                 (zone, alarms(&calendar, found.component))
             } else {
@@ -237,12 +238,15 @@ fn is_cancelled(occurrence: &Occurrence) -> bool {
     occurrence.status.as_deref() == Some("CANCELLED")
 }
 
-/// The due times of `alarm` for `occurrence` (whose start is in `zone`, if it names one): the
+/// The zones of an event's start and end, where they name one.
+type Zones = (Option<Tz>, Option<Tz>);
+
+/// The due times of `alarm` for `occurrence` (whose start and end are in `zones`): the
 /// trigger and its repetitions, without those acknowledged already.
-fn dues(alarm: &Alarm, occurrence: &Occurrence, zone: Option<Tz>) -> Vec<Moment> {
+fn dues(alarm: &Alarm, occurrence: &Occurrence, zones: Zones) -> Vec<Moment> {
     let first = match alarm.trigger {
-        Trigger::Start(offset) => relative(occurrence.start, occurrence.floating, offset, zone),
-        Trigger::End(offset) => relative(occurrence.end, occurrence.floating, offset, zone),
+        Trigger::Start(offset) => relative(occurrence.start, occurrence.floating, offset, zones.0),
+        Trigger::End(offset) => relative(occurrence.end, occurrence.floating, offset, zones.1),
         Trigger::At(at) => at,
     };
     (0..=alarm.repeat)

@@ -458,14 +458,21 @@ fn occurrence(
     })
 }
 
-/// The zone of the DTSTART of the component at `index`, if its TZID names one.
-pub(crate) fn start_zone(calendar: &ICalendar, index: usize) -> Option<Tz> {
+/// The zones of the DTSTART and the end of the component at `index`, where a TZID names one;
+/// the end's is DTEND's, or the start's without a DTEND.
+pub(crate) fn start_and_end_zones(calendar: &ICalendar, index: usize) -> (Option<Tz>, Option<Tz>) {
     let zones = calendar.build_tz_resolver();
-    calendar
-        .components
-        .get(index)?
-        .property(&ICalendarProperty::Dtstart)
-        .and_then(|entry| entry_zone(entry, &zones))
+    let Some(component) = calendar.components.get(index) else {
+        return (None, None);
+    };
+    let zone = |property| {
+        component
+            .property(&property)
+            .map(|entry| entry_zone(entry, &zones))
+    };
+    let start = zone(ICalendarProperty::Dtstart).flatten();
+    let end = zone(ICalendarProperty::Dtend).unwrap_or(start);
+    (start, end)
 }
 
 /// The zone of a date-time property's TZID, if it names one.

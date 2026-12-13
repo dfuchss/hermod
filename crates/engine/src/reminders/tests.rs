@@ -829,3 +829,20 @@ async fn a_plan_cut_short_is_made_anew_once_its_times_have_passed() {
         due: utc("2026-03-10 05:00"),
     }));
 }
+
+#[test]
+fn the_days_of_an_end_trigger_are_wall_clock_days_in_the_zone_of_the_end() {
+    // A flight from New York (EDT since 8 March) to Berlin, landing 09:00 CEST on 29 March
+    // (07:00 UTC); a day before is 09:00 CET, 08:00 UTC, by Berlin's clock (in New York, 24
+    // hours before would be 07:00 UTC).
+    let text = meeting(&alarm("TRIGGER;RELATED=END:-P1D"))
+        .replace(
+            "DTSTART;TZID=Europe/Berlin:20260310T090000",
+            "DTSTART;TZID=America/New_York:20260328T190000",
+        )
+        .replace("20260310T100000", "20260329T090000");
+    assert_eq!(
+        dues(&planned(&text, window("2026-03-28 06:00"), &[])),
+        [utc("2026-03-28 08:00")]
+    );
+}
