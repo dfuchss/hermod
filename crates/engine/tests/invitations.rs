@@ -1654,3 +1654,61 @@ async fn an_invitation_hermod_answered_stays_hermods_to_answer() {
     assert_eq!(sent.len(), 2, "the server would send no reply: {sent:?}");
     assert!(sent[1].raw.contains("Subject: Declined: Planning"));
 }
+
+#[tokio::test]
+async fn deleting_an_event_the_server_scheduled_marks_it_first_so_only_hermod_cancels() {
+    let setup = Setup::new().await;
+    setup.schedules_for(&["ada@example.invalid"]).await;
+    let draft = setup
+        .new_draft("Review", vec![invitee("Bob", "bob@example.invalid")])
+        .await;
+    let event = setup.engine.create_event(&draft).await.expect("create");
+    assert_eq!(setup.land_and_send().await, Vec::new());
+    let name = setup.name_of(event).await;
+    assert!(!setup.server_copy(event).await.contains("SCHEDULE-AGENT"));
+
+    setup.choose(InvitationsBy::Hermod).await;
+    let before = setup.dav.requests().len();
+    setup.engine.delete_event(event).await.expect("delete");
+    let sent = setup.land_and_send().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(calendar_of(&sent[0]).0, "CANCEL");
+    // The server got the marked copy before the deletion, so it sends no CANCEL of its own.
+    let requests: Vec<String> = setup.dav.requests()[before..]
+        .iter()
+        .filter(|request| request.contains(&name))
+        .cloned()
+        .collect();
+    let put = requests
+        .iter()
+        .position(|request| request.starts_with("PUT "));
+    let delete = requests
+        .iter()
+        .position(|request| request.starts_with("DELETE "));
+    assert!(
+        matches!((put, delete), (Some(put), Some(delete)) if put < delete),
+        "{requests:?}"
+    );
+}
+
+#[tokio::test]
+async fn deleting_on_a_server_known_not_to_schedule_needs_no_mark() {
+    let setup = Setup::new().await;
+    setup.sync().await;
+    setup.choose(InvitationsBy::Server).await;
+    let draft = setup
+        .new_draft("Review", vec![invitee("Bob", "bob@example.invalid")])
+        .await;
+    let event = setup.engine.create_event(&draft).await.expect("create");
+    setup.land_and_send().await;
+    setup.choose(InvitationsBy::Automatic).await;
+    let name = setup.name_of(event).await;
+    let before = setup.dav.requests().len();
+    setup.engine.delete_event(event).await.expect("delete");
+    assert_eq!(setup.land_and_send().await.len(), 1);
+    assert!(
+        !setup.dav.requests()[before..]
+            .iter()
+            .any(|request| request.starts_with("PUT ") && request.contains(&name))
+    );
+}

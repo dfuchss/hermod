@@ -166,6 +166,11 @@ pub(crate) struct Deleted {
     pub(crate) collection: i64,
     pub(crate) id: String,
     pub(crate) version: String,
+    /// A copy put over the item before it is deleted: the user's own event marked
+    /// SCHEDULE-AGENT=CLIENT, so that a scheduling server sends no cancellation of its own
+    /// besides Hermod's (servers decide that from the deleted copy, RFC 6638, 3.2.1.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) marked: Option<String>,
 }
 
 /// Why a change waits for the user.
@@ -293,6 +298,8 @@ pub(crate) struct Deletion<'a> {
     /// The cancellations of the user's own event with attendees, sent once the server deleted
     /// it.
     pub(crate) mail: Vec<InvitationMail>,
+    /// See [`Deleted::marked`].
+    pub(crate) marked: Option<String>,
 }
 
 /// Removes the item here and queues its deletion on the server (in one transaction): a queued
@@ -319,6 +326,7 @@ pub(crate) fn queue_delete(store: &Store, deletion: &Deletion<'_>) -> Result<(),
                 collection: deletion.collection,
                 id: deletion.remote_id.to_owned(),
                 version: deletion.version.to_owned(),
+                marked: deletion.marked.clone(),
             }),
             invitations: (!deletion.mail.is_empty()).then(|| Invitations {
                 base: None,
@@ -707,10 +715,23 @@ pub(crate) async fn push_delete<B: CollectionBackend>(
     collection: &str,
     deleted: &Deleted,
 ) -> Result<Pushed, Error> {
-    let item = ItemVersion {
+    let mut item = ItemVersion {
         id: deleted.id.clone(),
         version: deleted.version.clone(),
     };
+    if let Some(marked) = &deleted.marked {
+        match backend.update(collection, &item, marked).await {
+            Ok(saved) => item.version = saved.version,
+            Err(BackendError::NotFound) => return Ok(Pushed::Deleted),
+            Err(BackendError::Conflict) => {
+                return match their_copy(backend, collection, &deleted.id).await? {
+                    None => Ok(Pushed::Deleted),
+                    theirs => Ok(Pushed::Problem(Problem::Conflict { theirs })),
+                };
+            }
+            Err(error) => return settle(error),
+        }
+    }
     match backend.delete(collection, &item).await {
         Ok(()) | Err(BackendError::NotFound) => Ok(Pushed::Deleted),
         Err(BackendError::Conflict) => match their_copy(backend, collection, &deleted.id).await? {
@@ -1310,6 +1331,7 @@ fn follow_deletion(
             collection: sent.collection_id,
             id: saved.id.clone(),
             version: saved.version.clone(),
+            marked: None,
         }),
         ..Payload::default()
     })?;
@@ -1441,6 +1463,7 @@ mod tests {
             version: &sending.version,
             title: "Eve",
             mail: Vec::new(),
+            marked: None,
         };
         queue_delete(&store, &deletion).expect("delete here");
         assert_eq!(queued(&store, &sending.account).expect("queued").len(), 0);
@@ -1460,6 +1483,7 @@ mod tests {
                 collection: sending.collection_id,
                 id: "/books/main/eve.vcf".to_owned(),
                 version: "\"1\"".to_owned(),
+                marked: None,
             })
         );
     }
@@ -1486,6 +1510,7 @@ mod tests {
             version: &sending.version,
             title: "Eve",
             mail: Vec::new(),
+            marked: None,
         };
         queue_delete(&store, &deletion).expect("delete here");
         let saved = RemoteItem {

@@ -275,6 +275,10 @@ pub struct InvitationPlan {
     /// there), so Hermod mails them.
     #[serde(default)]
     pub organizer_unknown: bool,
+    /// The calendar is on Google, which sends them itself as the calendar's owner (whoever
+    /// `from` would be) and cannot leave them to Hermod.
+    #[serde(default)]
+    pub as_calendar_owner: bool,
 }
 
 impl InvitationPlan {

@@ -128,9 +128,9 @@ impl<C: Connector> Engine<C> {
                 let stored = store.event(event)?;
                 let calendar = writable_calendar(store, stored.calendar, &accounts)?;
                 let title = summary_of(&stored.ical);
-                let mail = match &organizing {
+                let (mail, marked) = match &organizing {
                     Some(organizing) => organizing.cancellations(store, &stored)?,
-                    None => Vec::new(),
+                    None => (Vec::new(), None),
                 };
                 let deletion = Deletion {
                     account: &calendar.account,
@@ -140,6 +140,7 @@ impl<C: Connector> Engine<C> {
                     version: &stored.version,
                     title: &title,
                     mail,
+                    marked,
                 };
                 dav_queue::queue_delete(store, &deletion)?;
                 Ok(calendar.account)

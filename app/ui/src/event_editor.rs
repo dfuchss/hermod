@@ -337,7 +337,9 @@ fn send_details(plan: &InvitationPlan, notes: bool) -> String {
     } else {
         "The mail goes out once the server has the change."
     };
-    let unknown = if plan.organizer_unknown {
+    let unknown = if plan.as_calendar_owner {
+        " Google sends them as the calendar's owner."
+    } else if plan.organizer_unknown {
         " Your calendar server does not send for this address, so Hermod does."
     } else {
         ""

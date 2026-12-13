@@ -161,6 +161,7 @@ fn move_to_local(
             collection: original.collection,
             id: original.remote_id.clone(),
             version: original.version.clone(),
+            marked: None,
         }),
         moved_to_local: true,
         ..titled(original)
@@ -256,6 +257,7 @@ fn move_stored(
             collection: original.collection,
             id: original.remote_id.clone(),
             version: original.version.clone(),
+            marked: None,
         }),
         waits_for: Some(save),
         ..titled(original)

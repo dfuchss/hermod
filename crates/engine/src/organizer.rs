@@ -370,6 +370,21 @@ pub(crate) fn without_client_agent(text: &str) -> String {
     )
 }
 
+/// Drops what is not for the attendees: other clients' private (X-) and unknown properties,
+/// COMMENT and ATTACH (which may point at files only the user can reach).
+fn without_private_properties(calendar: &mut ICalendar) {
+    for component in &mut calendar.components {
+        component.entries.retain(|entry| {
+            !matches!(
+                entry.name,
+                ICalendarProperty::Other(_)
+                    | ICalendarProperty::Comment
+                    | ICalendarProperty::Attach
+            )
+        });
+    }
+}
+
 /// Drops the CalDAV scheduling parameters (RFC 6638), which are for the server, not for mail.
 fn without_scheduling_parameters(calendar: &mut ICalendar) {
     for component in &mut calendar.components {
@@ -406,6 +421,7 @@ fn set_method(calendar: &mut ICalendar, method: ICalendarMethod) {
 pub(crate) fn request(calendar: &ICalendar) -> String {
     let mut request = imip::without_alarms(calendar);
     without_scheduling_parameters(&mut request);
+    without_private_properties(&mut request);
     set_method(&mut request, ICalendarMethod::Request);
     request.to_string()
 }
@@ -438,6 +454,7 @@ pub(crate) fn cancel(
         .collect();
     cancel.remove_component_ids(&dropped);
     without_scheduling_parameters(&mut cancel);
+    without_private_properties(&mut cancel);
     set_method(&mut cancel, ICalendarMethod::Cancel);
     let told: Vec<String> = whom.iter().map(|person| person.email.clone()).collect();
     let event = events_mut(&mut cancel).next()?;
@@ -817,6 +834,27 @@ mod tests {
         server_schedules(&mut event);
         assert!(!client_scheduled(&event));
         assert!(!event.to_string().contains("SCHEDULE-AGENT"));
+    }
+
+    #[test]
+    fn the_mail_carries_no_private_properties_comments_or_attachments() {
+        let private = EVENT.replace(
+            "LOCATION",
+            "X-APPLE-TRAVEL-ADVISORY-BEHAVIOR:AUTOMATIC\r\nX-MOZ-GENERATION:3\r\n\
+             COMMENT:only for me\r\nATTACH:file:///home/ada/notes.pdf\r\nLOCATION",
+        );
+        let event = ICalendar::parse(&private).expect("event");
+        assert!(event.to_string().contains("X-MOZ-GENERATION"));
+        for text in [
+            request(&event),
+            cancel(&event, &[], true, 1, 0).expect("cancel"),
+        ] {
+            let text = unfolded(&text);
+            for dropped in ["X-APPLE", "X-MOZ", "COMMENT", "ATTACH"] {
+                assert!(!text.contains(dropped), "{dropped}: {text}");
+            }
+            assert!(text.contains("LOCATION"), "{text}");
+        }
     }
 
     #[test]

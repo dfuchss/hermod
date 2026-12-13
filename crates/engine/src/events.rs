@@ -21,7 +21,7 @@ use crate::invitations::{Answer, ReplyMail, refused};
 use crate::organizer::{self, InvitationMail, Plan, Sender};
 use calcard::icalendar::{ICalendar, ICalendarProperty};
 use hermod_core::AccountId;
-use hermod_core::calendar::{CalendarId, EventId};
+use hermod_core::calendar::{CalendarId, EventId, Scheduling};
 use hermod_mime::Mailbox;
 use hermod_protocol::{
     Attendee, EventDetails, EventDraft, InvitationPlan, InvitationResponse, InvitationsBy,
@@ -184,6 +184,7 @@ impl<C: Connector> Engine<C> {
                 organizing.prepare(store, (change.calendar, change.event), change.text, false)
             })
             .await?;
+        let organizer_unknown = prepared.organizer_unknown();
         let planned = prepared.plan;
         Ok(InvitationPlan {
             from: (planned.significant && !prepared.server)
@@ -193,7 +194,8 @@ impl<C: Connector> Engine<C> {
             updated: planned.updated,
             cancelled: planned.removed,
             by_server: prepared.server,
-            organizer_unknown: prepared.organizer_unknown && planned.significant,
+            organizer_unknown: planned.significant && organizer_unknown,
+            as_calendar_owner: prepared.mode.google,
         })
     }
 
@@ -330,7 +332,10 @@ impl<C: Connector> Engine<C> {
         self.config()
             .dav
             .iter()
-            .map(|account| (account.id.clone(), account.invitations_by))
+            .map(|account| {
+                let google = hermod_dav::is_google_url(&account.url);
+                (account.id.clone(), account.invitations_by, google)
+            })
             .collect()
     }
 
@@ -629,9 +634,17 @@ pub(crate) struct Prepared {
     pub(crate) plan: Plan,
     /// The calendar's server tells the attendees itself (RFC 6638), so no mail waits.
     pub(crate) server: bool,
+    /// Who tells the attendees for the calendar's account.
+    pub(crate) mode: Mode,
+}
+
+impl Prepared {
     /// The server schedules, but not for this event's organizer (not one of the user's
     /// calendar addresses there), so Hermod mails.
-    pub(crate) organizer_unknown: bool,
+    fn organizer_unknown(&self) -> bool {
+        self.mode.server
+            && ICalendar::parse(&self.text).is_ok_and(|event| !organized_for(&self.mode, &event))
+    }
 }
 
 impl Organizing {
@@ -658,7 +671,6 @@ impl Organizing {
             Error::InvalidEvent("the event is no valid iCalendar object".to_owned())
         })?;
         let server = server_tells(&scheduling, &new, base.as_ref());
-        let organizer_unknown = scheduling.server && !organized_for(&scheduling, &new);
         let others_now = !organizer::others(&new, &self.me).is_empty();
         let others_before = base
             .as_ref()
@@ -669,7 +681,7 @@ impl Organizing {
                 invitations: None,
                 plan: Plan::default(),
                 server,
-                organizer_unknown,
+                mode: scheduling,
             });
         }
         let plan = organizer::plan(base.as_ref(), &new, &self.me);
@@ -690,7 +702,7 @@ impl Organizing {
                 }),
                 plan,
                 server,
-                organizer_unknown,
+                mode: scheduling,
             });
         }
         organizer::client_schedules(&mut new);
@@ -708,7 +720,7 @@ impl Organizing {
             }),
             plan,
             server,
-            organizer_unknown,
+            mode: scheduling,
         })
     }
 
@@ -752,19 +764,20 @@ impl Organizing {
         &self,
         store: &Store,
         stored: &StoredEvent,
-    ) -> Result<Vec<InvitationMail>, Error> {
+    ) -> Result<(Vec<InvitationMail>, Option<String>), Error> {
         if stored.remote_id.starts_with(dav_queue::PENDING) {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
         let (base, whom) = self.told(store, stored)?;
         if !self.mails_cancellation(store, stored, base.as_ref())? {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
         match base {
             Some(base) if !whom.is_empty() => {
-                organizer::deletion_mail(self.sender()?, &whom, &base, self.now)
+                let mail = organizer::deletion_mail(self.sender()?, &whom, &base, self.now)?;
+                Ok((mail, marked_copy(store, stored.calendar, &base)?))
             }
-            _ => Ok(Vec::new()),
+            _ => Ok((Vec::new(), None)),
         }
     }
 
@@ -816,8 +829,32 @@ fn heard(
     Ok((waiting, base))
 }
 
+/// The copy to put over the user's own event before deleting it when Hermod mails the
+/// cancellations: `base` (the server's copy) marked SCHEDULE-AGENT=CLIENT, unless it already
+/// is or the server is known not to schedule. A scheduling server decides from the deleted
+/// copy whether to cancel by itself (RFC 6638, 3.2.1.3): an unmarked one (made on another
+/// device, or scheduled by the server before Hermod took over) would get its cancellation
+/// besides Hermod's.
+fn marked_copy(
+    store: &Store,
+    calendar: CalendarId,
+    base: &ICalendar,
+) -> Result<Option<String>, Error> {
+    if organizer::client_scheduled(base) {
+        return Ok(None);
+    }
+    let account = store.calendar(calendar)?.account;
+    let might_schedule = store.scheduling(&account)?.is_none_or(|found| found.server);
+    Ok(might_schedule.then(|| {
+        let mut marked = base.clone();
+        organizer::client_schedules(&mut marked);
+        marked.to_string()
+    }))
+}
+
 /// Who sends the invitations and answers for each DAV account, as the user chose.
-pub(crate) type Choices = Vec<(AccountId, InvitationsBy)>;
+/// (with whether the account is on Google, which always sends them itself).
+pub(crate) type Choices = Vec<(AccountId, InvitationsBy, bool)>;
 
 /// Who tells the attendees for a DAV account: the server (`server`), for an ORGANIZER among
 /// `addresses` (None: any, as the user chose the server), or Hermod.
@@ -825,6 +862,8 @@ pub(crate) type Choices = Vec<(AccountId, InvitationsBy)>;
 pub(crate) struct Mode {
     server: bool,
     addresses: Option<Vec<String>>,
+    /// Google: it sends as the calendar's owner and ignores SCHEDULE-AGENT=CLIENT.
+    google: bool,
 }
 
 /// Who tells the attendees for the DAV account of `calendar`: as the user chose, or by
@@ -832,27 +871,49 @@ pub(crate) struct Mode {
 pub(crate) fn scheduling_of(
     store: &Store,
     calendar: CalendarId,
-    choices: &[(AccountId, InvitationsBy)],
+    choices: &[(AccountId, InvitationsBy, bool)],
 ) -> Result<Mode, Error> {
     let account = store.calendar(calendar)?.account;
-    let choice = choices
+    let (choice, google) = choices
         .iter()
-        .find(|(id, _)| *id == account)
-        .map_or(InvitationsBy::Automatic, |(_, choice)| *choice);
-    Ok(match choice {
+        .find(|(id, _, _)| *id == account)
+        .map_or((InvitationsBy::Automatic, false), |(_, choice, google)| {
+            (*choice, *google)
+        });
+    let found = match choice {
+        InvitationsBy::Automatic if !google => store.scheduling(&account)?,
+        _ => None,
+    };
+    Ok(mode_for(choice, google, found))
+}
+
+/// Who tells the attendees: as the user chose (`choice`), by default as discovery `found` out
+/// about the server. Google always does, for any organizer (as the calendar's owner), and
+/// ignores SCHEDULE-AGENT=CLIENT: whatever was chosen or found, Hermod never mails there.
+fn mode_for(choice: InvitationsBy, google: bool, found: Option<Scheduling>) -> Mode {
+    if google {
+        return Mode {
+            server: true,
+            addresses: None,
+            google: true,
+        };
+    }
+    match choice {
         InvitationsBy::Hermod => Mode::default(),
         InvitationsBy::Server => Mode {
             server: true,
             addresses: None,
+            google: false,
         },
         InvitationsBy::Automatic => {
-            let found = store.scheduling(&account)?.unwrap_or_default();
+            let found = found.unwrap_or_default();
             Mode {
                 server: found.server,
                 addresses: Some(found.addresses),
+                google: false,
             }
         }
-    })
+    }
 }
 
 /// Whether the server sends the user's (`me`) answer to an invitation, so that Hermod mails
@@ -865,7 +926,7 @@ pub(crate) fn replies_by_server(mode: &Mode, me: &str, stored: Option<&ICalendar
             .addresses
             .as_ref()
             .is_none_or(|addresses| addresses.contains(&me.to_ascii_lowercase()))
-        && !stored.is_some_and(organizer::client_scheduled)
+        && (mode.google || !stored.is_some_and(organizer::client_scheduled))
 }
 
 /// Whether the server tells the attendees of `event` (the user's own, as it will be) itself,
@@ -877,7 +938,7 @@ pub(crate) fn replies_by_server(mode: &Mode, me: &str, stored: Option<&ICalendar
 fn server_tells(scheduling: &Mode, event: &ICalendar, base: Option<&ICalendar>) -> bool {
     scheduling.server
         && organized_for(scheduling, event)
-        && !base.is_some_and(organizer::client_scheduled)
+        && (scheduling.google || !base.is_some_and(organizer::client_scheduled))
 }
 
 /// Whether the ORGANIZER of `event` is one of the user's calendar addresses on the server
@@ -978,4 +1039,91 @@ fn with_weekday(draft: &EventDraft) -> EventDraft {
         repeat.weekdays.push(day);
     }
     draft
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{InvitationsBy, Mode, Scheduling, mode_for, replies_by_server, server_tells};
+    use calcard::icalendar::ICalendar;
+
+    /// My event organized by `organizer`, marked SCHEDULE-AGENT=CLIENT with `client`.
+    fn event(organizer: &str, client: bool) -> ICalendar {
+        let agent = if client { ";SCHEDULE-AGENT=CLIENT" } else { "" };
+        let text = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\nBEGIN:VEVENT\r\nUID:u\r\n\
+             DTSTAMP:20260101T000000Z\r\nDTSTART:20260101T100000Z\r\n\
+             ORGANIZER{agent}:mailto:{organizer}\r\n\
+             ATTENDEE{agent}:mailto:bob@example.invalid\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        ICalendar::parse(&text).expect("event")
+    }
+
+    fn found(addresses: &[&str]) -> Scheduling {
+        Scheduling {
+            server: true,
+            addresses: addresses
+                .iter()
+                .map(|address| (*address).to_owned())
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn google_sends_whatever_was_chosen() {
+        for choice in [
+            InvitationsBy::Automatic,
+            InvitationsBy::Hermod,
+            InvitationsBy::Server,
+        ] {
+            let mode = mode_for(choice, true, None);
+            assert!(mode.server && mode.google, "{choice:?}: {mode:?}");
+        }
+    }
+
+    #[test]
+    fn on_google_an_organizer_it_does_not_list_is_no_reason_to_mail() {
+        // Not even an empty address set (not found out yet) is trusted.
+        let mode = mode_for(InvitationsBy::Automatic, true, Some(found(&[])));
+        let mine = event("someone@example.invalid", false);
+        assert!(server_tells(&mode, &mine, None));
+        assert!(replies_by_server(&mode, "ada@example.invalid", None));
+    }
+
+    #[test]
+    fn google_ignores_the_client_mark_so_hermod_never_mails_there() {
+        let mode = mode_for(InvitationsBy::Hermod, true, None);
+        let marked = event("ada@example.invalid", true);
+        assert!(server_tells(&mode, &marked, Some(&marked)));
+        assert!(replies_by_server(
+            &mode,
+            "ada@example.invalid",
+            Some(&marked)
+        ));
+    }
+
+    #[test]
+    fn elsewhere_a_marked_event_and_an_unknown_organizer_stay_with_hermod() {
+        let mode = mode_for(
+            InvitationsBy::Automatic,
+            false,
+            Some(found(&["ada@example.invalid"])),
+        );
+        let marked = event("ada@example.invalid", true);
+        assert!(!server_tells(&mode, &marked, Some(&marked)));
+        assert!(!server_tells(
+            &mode,
+            &event("other@example.invalid", false),
+            None
+        ));
+        assert!(server_tells(
+            &mode,
+            &event("ada@example.invalid", false),
+            None
+        ));
+        assert!(!server_tells(
+            &Mode::default(),
+            &event("ada@example.invalid", false),
+            None
+        ));
+    }
 }
