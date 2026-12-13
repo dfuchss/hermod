@@ -1,7 +1,8 @@
 //! Files and directories of the store are the user's alone: on Unix directories are made
 //! `0700` and files `0600`, and existing ones are tightened when the store opens (a store from
 //! before this rule, or one copied with other permissions). Elsewhere the user's profile
-//! folder already keeps them private.
+//! folder already keeps them private. A file system without Unix permissions (FAT, exFAT)
+//! refuses modes; there the mount options decide, and Hermod goes on.
 
 use std::io;
 use std::path::Path;
@@ -57,7 +58,19 @@ fn tighten(path: &Path, directory: bool) -> io::Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = if directory { DIRECTORY_MODE } else { FILE_MODE };
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        match std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)) {
+            // A file system without Unix permissions (FAT, exFAT, some network shares)
+            // refuses the change; its mount options decide who can read it.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
+                ) && path.exists() =>
+            {
+                Ok(())
+            }
+            other => other,
+        }
     }
     #[cfg(not(unix))]
     {
