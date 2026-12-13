@@ -211,7 +211,7 @@ pub(crate) fn Agenda() -> impl IntoView {
     view! {
         <section class="agenda" aria-label="Calendar">
             <AgendaToolbar view />
-            <CalendarBar />
+            <CalendarStrip />
             <ConflictBanner />
             <Transition fallback=|| view! { <div class="agenda-body" /> }>
                 {move || {
@@ -289,12 +289,12 @@ fn AgendaToolbar(view: View) -> impl IntoView {
 /// The calendars the agenda draws from, under the toolbar: a titled row, one chip with the
 /// calendar's colour dot per calendar (its account as the tooltip). Not there without calendars.
 #[component]
-fn CalendarBar() -> impl IntoView {
+fn CalendarStrip() -> impl IntoView {
     let ui = expect_context::<Ui>();
     view! {
         <Show when=move || ui.calendars().with(|calendars| !calendars.is_empty())>
-            <div class="calendar-bar" role="group" aria-label="Calendars">
-                <span class="calendar-bar-title" aria-hidden="true">"Calendars"</span>
+            <div class="calendar-strip" role="group" aria-label="Calendars">
+                <span class="calendar-strip-title" aria-hidden="true">"Calendars"</span>
                 <ul>
                     {move || {
                         ui.calendars()
