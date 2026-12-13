@@ -10,7 +10,9 @@ use crate::storage::size_text;
 use crate::tauri::call;
 use crate::toasts::NewToast;
 use gloo_timers::future::TimeoutFuture;
-use hermod_protocol::{DataDirMoveProgress, DataDirMoved, DataDirTarget, DataLocation};
+use hermod_protocol::{
+    DataDirMoveMode, DataDirMoveProgress, DataDirMoved, DataDirTarget, DataLocation,
+};
 use leptos::prelude::*;
 use serde::Serialize;
 use std::cell::Cell;
@@ -39,10 +41,9 @@ struct ChooseArgument {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct MoveArguments {
     token: u64,
-    use_existing: bool,
+    mode: DataDirMoveMode,
 }
 
 /// The location, the dialog and their actions.
@@ -106,10 +107,10 @@ impl Location {
         });
     }
 
-    fn start_move(self, target: &DataDirTarget) {
+    fn start_move(self, target: &DataDirTarget, mode: DataDirMoveMode) {
         let arguments = MoveArguments {
             token: target.token,
-            use_existing: target.existing,
+            mode,
         };
         self.step.set(Step::Moving(DataDirMoveProgress::default()));
         let done = Rc::new(Cell::new(false));
@@ -296,20 +297,23 @@ fn confirm_view(location: Location, target: DataDirTarget, back: bool) -> impl I
         <p class="dialog-text">"Hermod stops syncing, copies the data, checks the copy and restarts on it. The current copy stays where it is until you remove it."</p>
         <div class="dialog-actions">
             <button type="button" on:click=move |_| location.step.set(Step::Closed)>"Cancel"</button>
-            <button type="button" class="primary" autofocus on:click=move |_| location.start_move(&target)>"Move"</button>
+            <button type="button" class="primary" autofocus on:click=move |_| location.start_move(&target, DataDirMoveMode::Copy)>"Move"</button>
         </div>
     }
 }
 
 fn existing_view(location: Location, target: DataDirTarget) -> impl IntoView {
     let path = target.path.clone();
+    let replaced = target.clone();
     view! {
-        {header("Use the Hermod data in this folder?", path, true)}
-        <p class="dialog-text">"This folder holds Hermod data already, for example from an earlier move. Hermod restarts on it as it is and copies nothing."</p>
-        <p class="dialog-text">"The data Hermod uses now is then not used. It stays where it is, but mail that exists only there (local folders, drafts, unsent mail) is not shown."</p>
+        {header("This folder holds Hermod data already", path, true)}
+        <p class="dialog-text">"For example from an earlier move. It may be older than the data Hermod uses now."</p>
+        <p class="dialog-text"><strong>"Replace it with a fresh copy"</strong>" copies the current data there; Hermod's old files in the folder are deleted, nothing else."</p>
+        <p class="dialog-text"><strong>"Use it as is"</strong>" restarts Hermod on that data and copies nothing. The data Hermod uses now stays where it is but is no longer shown, including mail that exists only there (local folders, drafts, unsent mail)."</p>
         <div class="dialog-actions">
             <button type="button" autofocus on:click=move |_| location.step.set(Step::Closed)>"Cancel"</button>
-            <button type="button" class="danger-button" on:click=move |_| location.start_move(&target)>"Use it as is"</button>
+            <button type="button" class="danger-button" on:click=move |_| location.start_move(&target, DataDirMoveMode::UseExisting)>"Use it as is"</button>
+            <button type="button" class="primary" on:click=move |_| location.start_move(&replaced, DataDirMoveMode::Replace)>"Replace it with a fresh copy"</button>
         </div>
     }
 }

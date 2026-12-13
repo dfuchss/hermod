@@ -12,7 +12,9 @@
 use crate::mail::CommandResult;
 use crate::state::AppState;
 use hermod_engine::{MoveRequest, StorageLocation};
-use hermod_protocol::{DataDirMoveProgress, DataDirMoved, DataDirTarget, DataLocation};
+use hermod_protocol::{
+    DataDirMoveMode, DataDirMoveProgress, DataDirMoved, DataDirTarget, DataLocation,
+};
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -137,16 +139,24 @@ pub(crate) async fn choose_data_dir(
     }))
 }
 
-/// Moves the mail data to the folder chosen under `token` (or, `use_existing`, uses the Hermod
-/// data there as it is) and restarts the app on it. On failure, nothing changed: the accounts
-/// start again on the folder in use.
+/// Moves the mail data to the folder chosen under `token` as `mode` says and restarts the
+/// app on it. The compose windows save their drafts and close first; then no account starts
+/// any more (`begin_relocation`) and the running ones stop. On failure nothing changed: the
+/// accounts start again on the folder in use.
 #[tauri::command]
 pub(crate) async fn move_data_dir(
     app: AppHandle,
     state: State<'_, AppState>,
     token: u64,
-    use_existing: bool,
+    mode: DataDirMoveMode,
 ) -> CommandResult<DataDirMoved> {
+    if !crate::compose::close_all(&app).await {
+        return Err(
+            "A draft could not be saved, so its window stayed open. Save or close it, then \
+             move the data again."
+                .to_owned(),
+        );
+    }
     let target = CHOSEN
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -155,12 +165,13 @@ pub(crate) async fn move_data_dir(
         .map(|(_, path)| path)
         .ok_or("Choose the folder again.")?;
     *PROGRESS.lock().unwrap_or_else(PoisonError::into_inner) = DataDirMoveProgress::default();
+    state.engine.begin_relocation();
     state.engine.shutdown().await;
     let (answer, answered) = tokio::sync::oneshot::channel();
     let handle = app.clone();
     let started = std::thread::Builder::new()
         .name("hermod-data-move".to_owned())
-        .spawn(move || relocate(&handle, &target, use_existing, answer));
+        .spawn(move || relocate(&handle, &target, mode, answer));
     let result = match started {
         Ok(_) => answered
             .await
@@ -168,6 +179,7 @@ pub(crate) async fn move_data_dir(
         Err(error) => Err(text(error)),
     };
     if result.is_err() {
+        state.engine.end_relocation();
         crate::commands::watch_all(&app);
     }
     result
@@ -178,7 +190,7 @@ pub(crate) async fn move_data_dir(
 fn relocate(
     app: &AppHandle,
     target: &Path,
-    use_existing: bool,
+    mode: DataDirMoveMode,
     answer: tokio::sync::oneshot::Sender<CommandResult<DataDirMoved>>,
 ) {
     let state = app.state::<AppState>();
@@ -192,17 +204,21 @@ fn relocate(
     let frozen = state
         .engine
         .while_frozen(|_| -> Result<Infallible, String> {
-            let moved = if use_existing {
-                hermod_engine::use_existing(&request)
-            } else {
-                hermod_engine::move_data_dir(&request, &mut |copied, total| {
-                    *PROGRESS.lock().unwrap_or_else(PoisonError::into_inner) =
-                        DataDirMoveProgress {
-                            copied_bytes: copied,
-                            total_bytes: total,
-                        };
-                    Ok(())
-                })
+            let mut progress = |copied: u64, total: u64| -> Result<(), hermod_engine::Error> {
+                *PROGRESS.lock().unwrap_or_else(PoisonError::into_inner) = DataDirMoveProgress {
+                    copied_bytes: copied,
+                    total_bytes: total,
+                };
+                Ok(())
+            };
+            let moved = match mode {
+                DataDirMoveMode::UseExisting => hermod_engine::use_existing(&request),
+                DataDirMoveMode::Copy => {
+                    hermod_engine::move_data_dir(&request, false, &mut progress)
+                }
+                DataDirMoveMode::Replace => {
+                    hermod_engine::move_data_dir(&request, true, &mut progress)
+                }
             };
             moved.map_err(reason)?;
             if let Some(answer) = answer.take() {
@@ -257,6 +273,13 @@ pub(crate) async fn reveal_data_dir(
 /// Removes the copy the last move left behind; returns where it was.
 #[tauri::command]
 pub(crate) async fn remove_old_data_dir(state: State<'_, AppState>) -> CommandResult<String> {
+    if overridden() {
+        return Err(
+            "HERMOD_DATA_DIR names the mail data folder; unset it to remove the old copy in \
+             Hermod."
+                .to_owned(),
+        );
+    }
     let config_file = state.paths.config_file.clone();
     let running = state.paths.data_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {

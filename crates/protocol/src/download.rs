@@ -277,6 +277,19 @@ pub struct DataDirTarget {
     pub free_bytes: u64,
 }
 
+/// What a move does with the chosen folder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DataDirMoveMode {
+    /// Copies the data into the empty folder.
+    #[default]
+    Copy,
+    /// Replaces the Hermod data in the folder by a fresh copy (only Hermod's files go).
+    Replace,
+    /// Uses the Hermod data in the folder as it is; the data in use is left where it is.
+    UseExisting,
+}
+
 /// How far a move of the mail data has got.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DataDirMoveProgress {

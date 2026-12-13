@@ -7,18 +7,25 @@
 //! (see [`crate::Paths::resolve`]).
 //!
 //! A move never loses mail. The caller stops the engine and holds its store
-//! ([`crate::Engine::while_frozen`]). [`move_data_dir`] then marks the target as unfinished,
-//! copies every file (each synced to disk), checks the copy (the same files with the same
-//! sizes, and the store opens, which checks its `application_id` and schema), removes the
-//! mark, and only then names the new place in the location file, written atomically. A crash
-//! before that leaves the location file naming the old, untouched copy; after it, the new and
-//! complete one. A half copy keeps its mark, so it is never taken for Hermod data, and the next
-//! move into that folder starts over. The old copy stays until the user removes it
-//! ([`remove_previous`]).
+//! ([`crate::Engine::begin_relocation`], [`crate::Engine::while_frozen`]). [`move_data_dir`]
+//! then writes a mark into the target that names everything the copy may write there, copies
+//! every file (each synced to disk), checks the copy (the same files with the same sizes, and
+//! the store opens, which checks its `application_id` and schema), removes the mark, and only
+//! then names the new place in the location file, written atomically. A crash before that
+//! leaves the location file naming the old, untouched copy; after it, the new and complete
+//! one. A half copy keeps its mark, so it is never taken for Hermod data, and the next move
+//! into that folder removes what the mark names and starts over; any other file there stops
+//! it. The old copy stays until the user removes it ([`remove_previous`]).
+//!
+//! A folder that holds Hermod data already is used as it is ([`use_existing`]), or replaced by
+//! a fresh copy when the user confirms that (only Hermod's own files are removed there). Using
+//! one as it is never offers the data left behind for removal: it may be the newer one.
 
 use crate::config::write_atomically;
 use crate::error::Error;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -36,6 +43,18 @@ const UNFINISHED: &str = ".hermod-unfinished";
 /// memory, both made again when the store opens.
 const NOT_COPIED: [&str; 2] = ["hermod.lock", "index.sqlite-shm"];
 
+/// What Hermod itself writes at the top of a data directory: all that a replacing copy
+/// removes from a folder with Hermod data.
+const HERMOD_NAMES: [&str; 7] = [
+    "index.sqlite",
+    "index.sqlite-wal",
+    "index.sqlite-shm",
+    "hermod.lock",
+    "blobs",
+    crate::rules::APPLIED_FILE,
+    crate::reminders::FIRED_FILE,
+];
+
 /// Files the system leaves in folders it shows; a folder with only these counts as empty.
 const SYSTEM_FILES: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
 
@@ -43,8 +62,8 @@ const SYSTEM_FILES: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
 const HEADER: &str = "# Where Hermod keeps its mail data, as chosen in Settings > Storage.\n";
 
 /// What the location file says.
+/// Keys it does not know (written by a newer Hermod) are ignored.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct StorageLocation {
     /// The data directory chosen in Settings; None: the platform's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,7 +138,8 @@ impl StorageLocation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MoveTarget {
     pub path: PathBuf,
-    /// It holds Hermod data already: it can be used as it is, but not copied into.
+    /// It holds Hermod data already: it can be used as it is, or replaced by a copy once the
+    /// user confirmed that.
     pub existing: bool,
     /// What a copy of the current data takes, in bytes.
     pub required: u64,
@@ -175,15 +195,8 @@ pub fn inspect_target(current: &Path, target: &Path) -> Result<MoveTarget, Error
         .map_err(|error| refusal(target, format!("Hermod cannot write there ({error})")))?;
     let required = list(current)?.bytes();
     let free = fs4::available_space(&place).map_err(|error| refusal(&place, error))?;
-    if !existing && free < required.saturating_add(SPACE_MARGIN) {
-        return Err(refusal(
-            target,
-            format!(
-                "not enough free space: the mail data needs {} MB, {} MB are free there",
-                required.saturating_add(SPACE_MARGIN).div_ceil(1_000_000),
-                free / 1_000_000
-            ),
-        ));
+    if !existing {
+        check_space(target, required, free)?;
     }
     Ok(MoveTarget {
         path: target.to_owned(),
@@ -193,38 +206,66 @@ pub fn inspect_target(current: &Path, target: &Path) -> Result<MoveTarget, Error
     })
 }
 
-/// Copies the data into `request.to` (an empty folder, or one with a copy that broke off),
-/// checks the copy and then names it in the location file. The caller holds the store
-/// ([`crate::Engine::while_frozen`]). `progress` hears the bytes copied and in all after each
-/// file; an error from it stops the copy (the location file is left as it was).
+/// Fails unless `free` bytes hold `required` and the margin.
+fn check_space(target: &Path, required: u64, free: u64) -> Result<(), Error> {
+    let needed = required.saturating_add(SPACE_MARGIN);
+    if free < needed {
+        return Err(refusal(
+            target,
+            format!(
+                "not enough free space: the mail data needs {} MB, {} MB are free there",
+                needed.div_ceil(1_000_000),
+                free / 1_000_000
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Copies the data into `request.to`, checks the copy and then names it in the location
+/// file. The folder is empty, holds a copy that broke off, or (`replace`, after the user
+/// confirmed it) holds Hermod data that the copy replaces; only Hermod's own files are ever
+/// removed there. The caller holds the store ([`crate::Engine::while_frozen`]). `progress`
+/// hears the bytes copied and in all after each file; an error from it stops the copy (the
+/// location file is left as it was).
 pub fn move_data_dir(
     request: &MoveRequest<'_>,
+    replace: bool,
     progress: &mut dyn FnMut(u64, u64) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    inspect_target(request.from, request.to).and_then(|target| {
-        if target.existing {
-            Err(refusal(request.to, "the folder holds Hermod data already"))
-        } else {
-            Ok(())
+    let target = inspect_target(request.from, request.to)?;
+    if target.existing && !replace {
+        return Err(refusal(request.to, "the folder holds Hermod data already"));
+    }
+    if replace {
+        if !target.existing {
+            return Err(refusal(request.to, "the folder holds no Hermod data"));
         }
-    })?;
+        let reclaimed = list(request.to)?.bytes();
+        check_space(
+            request.to,
+            target.required,
+            target.free.saturating_add(reclaimed),
+        )?;
+    }
     let listing = list(request.from)?;
-    prepare(request.to)?;
+    prepare(request.to, &listing, replace)?;
     copy(&listing, request, progress)?;
     verify(&listing, request.to)?;
     finish(request.to)?;
-    switch(request)
+    switch(request, true)
 }
 
 /// Names `request.to`, which holds Hermod data already, in the location file, after
-/// checking that its store opens; the data in use is left as it is.
+/// checking that its store opens. The data in use is left as it is and is not offered for
+/// removal: it may well be newer than the folder taken.
 pub fn use_existing(request: &MoveRequest<'_>) -> Result<(), Error> {
     let target = inspect_target(request.from, request.to)?;
     if !target.existing {
         return Err(refusal(request.to, "the folder holds no Hermod data"));
     }
     drop(hermod_store::Store::open(request.to)?);
-    switch(request)
+    switch(request, false)
 }
 
 /// Removes the copy the last move left behind and forgets it; returns where it was. Refused
@@ -241,7 +282,11 @@ pub fn remove_previous(config_file: &Path, running: &Path) -> Result<PathBuf, Er
     if previous.exists() {
         check_apart(running, &previous, &previous)
             .map_err(|_| refusal(&previous, "Hermod uses this folder now"))?;
-        if location.data_dir.as_deref() == Some(previous.as_path()) {
+        if location
+            .data_dir
+            .as_deref()
+            .is_some_and(|next| same_folder(next, &previous))
+        {
             return Err(refusal(
                 &previous,
                 "Hermod uses this folder after its restart",
@@ -256,6 +301,14 @@ pub fn remove_previous(config_file: &Path, running: &Path) -> Result<PathBuf, Er
     location.previous = None;
     location.save(config_file)?;
     Ok(previous)
+}
+
+/// Whether `a` and `b` are the same folder, links resolved where they exist.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 /// Fails unless no process holds the store lock of `data_dir`.
@@ -274,12 +327,22 @@ fn ensure_unused(data_dir: &Path) -> Result<(), Error> {
     })
 }
 
-/// Names `request.to` in the location file (nothing if it is the platform's data directory)
-/// and the data in use as the old copy.
-fn switch(request: &MoveRequest<'_>) -> Result<(), Error> {
+/// Names `request.to` in the location file (nothing if it is the platform's data directory).
+/// After a copy (`copied`), the data in use is the old copy; otherwise the old copy stays
+/// as it was, unless it is the folder taken now.
+fn switch(request: &MoveRequest<'_>, copied: bool) -> Result<(), Error> {
     let mut location = StorageLocation::load(request.config_file)?;
-    location.data_dir = (request.to != request.default_data_dir).then(|| request.to.to_owned());
-    location.previous = Some(request.from.to_owned());
+    location.data_dir =
+        (!same_folder(request.to, request.default_data_dir)).then(|| request.to.to_owned());
+    if copied {
+        location.previous = Some(request.from.to_owned());
+    } else if location
+        .previous
+        .as_deref()
+        .is_some_and(|previous| same_folder(previous, request.to))
+    {
+        location.previous = None;
+    }
     location.save(request.config_file)
 }
 
@@ -313,10 +376,11 @@ fn check_apart(current: &Path, target: &Path, place: &Path) -> Result<(), Error>
     }
 }
 
-fn contents(folder: &Path) -> Result<Contents, Error> {
+/// The names in `folder`, without system files; none if it is not there.
+fn names(folder: &Path) -> Result<Vec<OsString>, Error> {
     let entries = match fs::read_dir(folder) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Contents::Empty),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(refusal(folder, error)),
     };
     let mut names = Vec::new();
@@ -326,6 +390,11 @@ fn contents(folder: &Path) -> Result<Contents, Error> {
             names.push(name);
         }
     }
+    Ok(names)
+}
+
+fn contents(folder: &Path) -> Result<Contents, Error> {
+    let names = names(folder)?;
     Ok(if names.is_empty() {
         Contents::Empty
     } else if names.iter().any(|name| name == UNFINISHED) {
@@ -349,9 +418,19 @@ impl Listing {
     fn bytes(&self) -> u64 {
         self.files.iter().map(|(_, size)| size).sum()
     }
+
+    /// The names at the top of the data directory.
+    fn top_names(&self) -> BTreeSet<OsString> {
+        self.folders
+            .iter()
+            .chain(self.files.iter().map(|(file, _)| file))
+            .filter_map(|path| path.components().next())
+            .map(|first| first.as_os_str().to_owned())
+            .collect()
+    }
 }
 
-fn skipped(name: &std::ffi::OsStr) -> bool {
+fn skipped(name: &OsStr) -> bool {
     let name = name.to_string_lossy();
     NOT_COPIED.contains(&name.as_ref())
         || SYSTEM_FILES.contains(&name.as_ref())
@@ -390,25 +469,77 @@ fn list(root: &Path) -> Result<Listing, Error> {
     Ok(listing)
 }
 
-/// Makes `to` (private) and marks it unfinished; a copy that broke off there is cleared.
-fn prepare(to: &Path) -> Result<(), Error> {
-    hermod_store::private_dir(to).map_err(|error| refusal(to, error))?;
-    if contents(to)? == Contents::Unfinished {
-        for entry in fs::read_dir(to).map_err(|error| refusal(to, error))? {
-            let path = entry.map_err(|error| refusal(to, error))?.path();
-            let removed = if path.is_dir() {
-                fs::remove_dir_all(&path)
-            } else {
-                fs::remove_file(&path)
-            };
-            removed.map_err(|error| refusal(&path, error))?;
-        }
-    }
+/// Makes `to` and marks it unfinished, the mark naming everything the copy may write there.
+/// What a copy that broke off wrote (named in its mark) and, when `replace`d, the Hermod data
+/// there are removed after the mark is on disk; a folder with any other file is refused before
+/// anything is removed.
+fn prepare(to: &Path, listing: &Listing, replace: bool) -> Result<(), Error> {
+    make_folder(to)?;
     let mark = to.join(UNFINISHED);
-    fs::File::create(&mark)
-        .and_then(|file| file.sync_all())
-        .map_err(|error| refusal(&mark, error))?;
+    let mut ours: BTreeSet<OsString> = HERMOD_NAMES.iter().map(OsString::from).collect();
+    ours.extend(listing.top_names());
+    match contents(to)? {
+        Contents::Empty => {}
+        Contents::Unfinished => ours.extend(marked(&mark)?),
+        Contents::Store if replace => {}
+        Contents::Store => return Err(refusal(to, "the folder holds Hermod data already")),
+        Contents::Other => return Err(refusal(to, "the folder is not empty")),
+    }
+    let present: Vec<OsString> = names(to)?
+        .into_iter()
+        .filter(|name| name != UNFINISHED && !name.to_string_lossy().starts_with(".tmp"))
+        .collect();
+    if let Some(stranger) = present.iter().find(|name| !ours.contains(*name)) {
+        return Err(refusal(
+            to,
+            format!(
+                "the folder holds {}, which Hermod did not write; move it away first",
+                stranger.to_string_lossy()
+            ),
+        ));
+    }
+    let manifest: Vec<String> = ours
+        .iter()
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    write_atomically(&mark, manifest.join("\n").as_bytes())?;
+    for name in &present {
+        let path = to.join(name);
+        let removed = if path.is_dir() {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        };
+        removed.map_err(|error| refusal(&path, error))?;
+    }
     sync_folder(to)
+}
+
+/// The names an earlier copy's mark says it may have written.
+fn marked(mark: &Path) -> Result<Vec<OsString>, Error> {
+    let text = fs::read_to_string(mark).map_err(|error| refusal(mark, error))?;
+    Ok(text
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(OsString::from)
+        .collect())
+}
+
+/// Makes `to` for the user alone; its missing parents get the usual permissions. The new
+/// folders' entries are synced to disk.
+fn make_folder(to: &Path) -> Result<(), Error> {
+    let existing = existing_ancestor(to)?;
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(|error| refusal(parent, error))?;
+    }
+    hermod_store::private_dir(to).map_err(|error| refusal(to, error))?;
+    for made in to.ancestors().skip(1) {
+        if !made.starts_with(&existing) {
+            break;
+        }
+        sync_folder(made)?;
+    }
+    Ok(())
 }
 
 fn copy(
@@ -424,9 +555,7 @@ fn copy(
     let mut copied = 0_u64;
     for (file, size) in &listing.files {
         let target = request.to.join(file);
-        fs::copy(request.from.join(file), &target)
-            .and_then(|_| fs::File::open(&target)?.sync_all())
-            .map_err(|error| refusal(&target, error))?;
+        copy_file(&request.from.join(file), &target).map_err(|error| refusal(&target, error))?;
         copied = copied.saturating_add(*size);
         progress(copied, total)?;
     }
@@ -435,6 +564,20 @@ fn copy(
         sync_folder(&request.to.join(folder))?;
     }
     sync_folder(request.to)
+}
+
+/// Copies one file into a new one for the user alone and syncs it to disk. The new file is
+/// opened for writing, which Windows needs to flush it, and gets its mode when it is made, so
+/// file systems without modes (FAT) take it too.
+fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
+    let mut source = fs::File::open(from)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut target = options.open(to)?;
+    io::copy(&mut source, &mut target)?;
+    target.sync_all()
 }
 
 /// The copy has every file with its size and nothing else, and its store opens.

@@ -242,14 +242,19 @@ Settings → Storage → Location shows the [data directory](Privacy-and-Securit
 
 1. Choose an empty folder, or one that holds Hermod data already. Hermod refuses a folder inside the current one (or around it), a folder with other files, one it cannot write to, and one with too little free space.
 2. Hermod shows the folder, the space the data needs and the free space, and asks.
-3. Hermod stops syncing and copies everything. It checks the copy: the same files with the same sizes, and the store opens. Then it names the new folder and restarts on it.
+3. Open compose windows save their drafts and close; if a draft cannot be saved, the move stops. Then Hermod stops syncing, sending and reminders and copies everything. It checks the copy: the same files with the same sizes, and the store opens. Then it names the new folder and restarts on it.
 4. The old copy stays where it is. *Remove old copy* deletes it, after asking. It is never removed by itself.
 
-A folder that holds Hermod data already (for example on a synced drive) can be used as it is. Nothing is copied then, and the data Hermod used before is not shown any more: mail that exists only there (local folders, drafts, unsent mail) stays in the old folder.
+A folder that holds Hermod data already (for example on a synced drive, or the old copy of an earlier move) may be older than the data in use. Hermod offers two choices:
+
+- *Replace it with a fresh copy* copies the current data there. Only Hermod's own files in that folder are deleted; if it holds other files, Hermod refuses and names one.
+- *Use it as is* restarts Hermod on that data and copies nothing. The data Hermod used before stays where it is and is not shown any more, including mail that exists only there (local folders, drafts, unsent mail). It is not offered as an old copy to remove, because it may be the newer one.
 
 *Reset to default location* moves the data back to the platform's folder the same way.
 
-If Hermod or the computer stops during a move, Hermod starts on the old folder: the new folder is only named once the copy is complete and checked. A half copy is marked as unfinished and never used; the next move into that folder starts over.
+If Hermod or the computer stops during a move, Hermod starts on the old folder: the new folder is only named once the copy is complete and checked. A half copy is marked as unfinished and never used; the next move into that folder removes what the half copy wrote and starts over. Files added there since are kept, and the move refuses until they are gone.
+
+The new folder is readable by you only on macOS and Linux (`0700`). File systems without Unix permissions (FAT, exFAT, some network shares) cannot do that; there the drive's mount options decide who can read the data. On Windows, a folder outside your user profile keeps the permissions of the drive or the folder above it, which may let other users of the computer read your mail; choose a folder only you can open.
 
 The chosen folder is named in `storage.toml` next to `accounts.toml`. It is not part of the accounts file, so a settings export does not carry it. Which folder is used:
 

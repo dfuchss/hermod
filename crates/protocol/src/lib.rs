@@ -48,9 +48,9 @@ pub use discovery::{
     MailProtocol, SettingsSource, SignIn, StepOutcome,
 };
 pub use download::{
-    AccountStorage, BodyDownload, DataDirMoveProgress, DataDirMoved, DataDirTarget, DataLocation,
-    DownloadOptions, DownloadPolicy, FolderDownload, FreeSpace, FreeSpaceRequest,
-    ServerSearchRequest, ServerSearchResult,
+    AccountStorage, BodyDownload, DataDirMoveMode, DataDirMoveProgress, DataDirMoved,
+    DataDirTarget, DataLocation, DownloadOptions, DownloadPolicy, FolderDownload, FreeSpace,
+    FreeSpaceRequest, ServerSearchRequest, ServerSearchResult,
 };
 pub use mail::{
     AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, ComposeOpen, ComposeRequest,

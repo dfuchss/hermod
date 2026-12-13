@@ -53,7 +53,9 @@ impl Setup {
 
 fn accounts_in(data_dir: &Path) -> Vec<String> {
     let connection = rusqlite::Connection::open(data_dir.join("index.sqlite")).unwrap();
-    let mut statement = connection.prepare("SELECT id FROM accounts").unwrap();
+    let mut statement = connection
+        .prepare("SELECT id FROM accounts ORDER BY id")
+        .unwrap();
     statement
         .query_map([], |row| row.get(0))
         .unwrap()
@@ -140,14 +142,23 @@ fn the_location_file_is_replaced_whole_and_removed_when_default() {
 }
 
 #[test]
-fn a_location_file_with_a_relative_path_or_an_unknown_key_is_refused() {
+fn a_location_file_with_a_relative_path_is_refused_and_unknown_keys_are_ignored() {
     let setup = Setup::new();
     let config = setup.config();
     fs::create_dir_all(setup.path("config")).unwrap();
-    for text in ["data_dir = \"Hermod\"\n", "folder = \"/tmp/x\"\n"] {
-        fs::write(StorageLocation::file(&config), text).unwrap();
-        assert!(StorageLocation::load(&config).is_err(), "{text}");
-    }
+    fs::write(StorageLocation::file(&config), "data_dir = \"Hermod\"\n").unwrap();
+    assert!(StorageLocation::load(&config).is_err());
+    // Written by a newer Hermod: this one still starts.
+    let absolute = setup.data();
+    let text = format!(
+        "data_dir = {:?}\nfolder_color = \"blue\"\n",
+        absolute.display().to_string()
+    );
+    fs::write(StorageLocation::file(&config), text).unwrap();
+    assert_eq!(
+        StorageLocation::load(&config).unwrap().data_dir,
+        Some(absolute)
+    );
 }
 
 #[test]
@@ -208,7 +219,7 @@ fn a_move_copies_checks_and_then_switches_keeping_the_old_copy() {
     let setup = Setup::new();
     let to = setup.path("moved/Hermod");
     let default = setup.path("default");
-    move_data_dir(&setup.request(&to, &default), &mut no_progress()).unwrap();
+    move_data_dir(&setup.request(&to, &default), false, &mut no_progress()).unwrap();
     assert_eq!(accounts_in(&to), ["work"]);
     assert_eq!(
         fs::read_to_string(to.join("attic/notes/kept.txt")).unwrap(),
@@ -245,7 +256,7 @@ fn a_move_runs_while_the_engine_holds_its_store() {
     let moved = engine
         .while_frozen(|data_dir| {
             assert_eq!(data_dir, setup.data());
-            move_data_dir(&request, &mut no_progress())
+            move_data_dir(&request, false, &mut no_progress())
         })
         .unwrap();
     moved.unwrap();
@@ -266,7 +277,7 @@ fn a_move_that_breaks_off_leaves_the_old_location_and_starts_over_next_time() {
             Ok(())
         }
     };
-    let broken = move_data_dir(&setup.request(&to, &default), &mut interrupt);
+    let broken = move_data_dir(&setup.request(&to, &default), false, &mut interrupt);
     assert!(broken.is_err());
     assert!(!StorageLocation::file(&setup.config()).exists());
     assert_eq!(
@@ -277,7 +288,7 @@ fn a_move_that_breaks_off_leaves_the_old_location_and_starts_over_next_time() {
     assert!(to.join(UNFINISHED).exists());
     let again = inspect_target(&setup.data(), &to).unwrap();
     assert!(!again.existing, "a half copy is no Hermod data");
-    move_data_dir(&setup.request(&to, &default), &mut no_progress()).unwrap();
+    move_data_dir(&setup.request(&to, &default), false, &mut no_progress()).unwrap();
     assert_eq!(accounts_in(&to), ["work"]);
     assert!(!to.join(UNFINISHED).exists());
 }
@@ -287,7 +298,7 @@ fn a_copy_with_a_missing_file_fails_the_check() {
     let setup = Setup::new();
     let to = setup.path("moved");
     let listing = list(&setup.data()).unwrap();
-    prepare(&to).unwrap();
+    prepare(&to, &listing, false).unwrap();
     copy(
         &listing,
         &setup.request(&to, &setup.path("default")),
@@ -310,7 +321,7 @@ fn a_folder_with_hermod_data_is_used_as_it_is_not_copied_into() {
     let target = inspect_target(&setup.data(), &synced).unwrap();
     assert!(target.existing);
     let request = setup.request(&synced, &default);
-    assert!(move_data_dir(&request, &mut no_progress()).is_err());
+    assert!(move_data_dir(&request, false, &mut no_progress()).is_err());
     use_existing(&request).unwrap();
     assert_eq!(accounts_in(&synced), Vec::<String>::new(), "left as it was");
     let location = StorageLocation::load(&setup.config()).unwrap();
@@ -323,7 +334,12 @@ fn a_folder_with_hermod_data_is_used_as_it_is_not_copied_into() {
 fn moving_to_the_default_folder_forgets_the_choice() {
     let setup = Setup::new();
     let default = setup.path("default");
-    move_data_dir(&setup.request(&default, &default), &mut no_progress()).unwrap();
+    move_data_dir(
+        &setup.request(&default, &default),
+        false,
+        &mut no_progress(),
+    )
+    .unwrap();
     let location = StorageLocation::load(&setup.config()).unwrap();
     assert_eq!(location.data_dir, None);
     assert_eq!(location.previous, Some(setup.data()));
@@ -335,6 +351,7 @@ fn the_old_copy_is_removed_only_when_asked_and_never_the_one_in_use() {
     let to = setup.path("moved");
     move_data_dir(
         &setup.request(&to, &setup.path("default")),
+        false,
         &mut no_progress(),
     )
     .unwrap();
@@ -364,6 +381,7 @@ fn an_old_copy_another_process_uses_or_without_data_is_kept() {
     let to = setup.path("moved");
     move_data_dir(
         &setup.request(&to, &setup.path("default")),
+        false,
         &mut no_progress(),
     )
     .unwrap();
@@ -378,4 +396,160 @@ fn an_old_copy_another_process_uses_or_without_data_is_kept() {
     let refused = remove_previous(&setup.config(), &to).unwrap_err();
     assert!(refused.to_string().contains("no Hermod data"), "{refused}");
     assert!(setup.data().exists());
+}
+
+/// Moved D → B, worked in B, then back to D where the stale old copy is: using D as it is
+/// must never offer B (the newer data) for removal; replacing D copies B there instead.
+#[test]
+fn going_back_to_a_stale_old_copy_never_offers_the_newer_data_for_removal() {
+    let setup = Setup::new();
+    let default = setup.data();
+    let moved = setup.path("moved");
+    let to_b = MoveRequest {
+        from: &default,
+        to: &moved,
+        config_file: &setup.config,
+        default_data_dir: &default,
+    };
+    move_data_dir(&to_b, false, &mut no_progress()).unwrap();
+    // After the restart: new mail in B only.
+    let store = hermod_store::Store::open(&moved).unwrap();
+    store
+        .upsert_account(&AccountId::new("new").unwrap())
+        .unwrap();
+    drop(store);
+    let back = MoveRequest {
+        from: &moved,
+        to: &default,
+        config_file: &setup.config,
+        default_data_dir: &default,
+    };
+    assert!(inspect_target(&moved, &default).unwrap().existing);
+    use_existing(&back).unwrap();
+    let location = StorageLocation::load(&setup.config()).unwrap();
+    assert_eq!(location.data_dir, None);
+    assert_eq!(location.previous, None, "B is not an old copy");
+    assert!(remove_previous(&setup.config(), &default).is_err());
+    assert_eq!(accounts_in(&moved), ["new", "work"]);
+
+    // Replacing D instead: D gets B's data, and B is the old copy then.
+    StorageLocation {
+        data_dir: Some(moved.clone()),
+        previous: Some(default.clone()),
+    }
+    .save(&setup.config())
+    .unwrap();
+    move_data_dir(&back, true, &mut no_progress()).unwrap();
+    assert_eq!(accounts_in(&default), ["new", "work"]);
+    let location = StorageLocation::load(&setup.config()).unwrap();
+    assert_eq!(location.data_dir, None);
+    assert_eq!(location.previous.as_deref(), Some(moved.as_path()));
+    remove_previous(&setup.config(), &default).unwrap();
+    assert!(!moved.exists());
+    assert_eq!(accounts_in(&default), ["new", "work"]);
+}
+
+#[test]
+fn replacing_keeps_files_hermod_did_not_write() {
+    let setup = Setup::new();
+    let synced = setup.path("synced");
+    drop(hermod_store::Store::open(&synced).unwrap());
+    fs::write(synced.join("taxes.pdf"), "mine").unwrap();
+    let default = setup.path("default");
+    let request = setup.request(&synced, &default);
+    let refused = move_data_dir(&request, true, &mut no_progress()).unwrap_err();
+    assert!(refused.to_string().contains("taxes.pdf"), "{refused}");
+    assert_eq!(
+        fs::read_to_string(synced.join("taxes.pdf")).unwrap(),
+        "mine"
+    );
+    assert!(synced.join("index.sqlite").exists(), "nothing removed");
+    assert!(!synced.join(UNFINISHED).exists());
+}
+
+#[test]
+fn a_broken_copy_is_cleared_but_files_added_since_are_kept() {
+    let setup = Setup::new();
+    let to = setup.path("moved");
+    let default = setup.path("default");
+    let mut stop = |_: u64, _: u64| Err(refusal(Path::new("disk"), "unplugged"));
+    assert!(move_data_dir(&setup.request(&to, &default), false, &mut stop).is_err());
+    fs::write(to.join("notes.txt"), "mine").unwrap();
+    let refused =
+        move_data_dir(&setup.request(&to, &default), false, &mut no_progress()).unwrap_err();
+    assert!(refused.to_string().contains("notes.txt"), "{refused}");
+    assert!(to.join("notes.txt").exists());
+    fs::remove_file(to.join("notes.txt")).unwrap();
+    move_data_dir(&setup.request(&to, &default), false, &mut no_progress()).unwrap();
+    assert_eq!(accounts_in(&to), ["work"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_data_folder_is_private_not_the_folders_made_above_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let setup = Setup::new();
+    let to = setup.path("new/place/Hermod");
+    move_data_dir(
+        &setup.request(&to, &setup.path("default")),
+        false,
+        &mut no_progress(),
+    )
+    .unwrap();
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    fs::create_dir(setup.path("plain")).unwrap();
+    assert_eq!(mode(&setup.path("new/place")), mode(&setup.path("plain")));
+    assert_eq!(mode(&to), 0o700);
+}
+
+#[test]
+fn a_panic_on_the_held_store_does_not_wedge_it() {
+    let setup = Setup::new();
+    let engine = Engine::open(
+        &setup.data(),
+        Vec::new(),
+        FakeConnector(FakeServer::new(PLAIN)),
+        EngineSettings::default(),
+    )
+    .unwrap();
+    let panicked = engine.while_frozen(|_| -> () { panic!("broken move") });
+    assert!(panicked.is_err());
+    assert_eq!(
+        engine.while_frozen(|_| 7).unwrap(),
+        7,
+        "the store still works"
+    );
+}
+
+#[tokio::test]
+async fn while_relocating_no_account_starts() {
+    let setup = Setup::new();
+    let account = crate::config::AccountConfig {
+        id: AccountId::new("work").unwrap(),
+        incoming: crate::config::Incoming::Imap(crate::config::ImapServer {
+            host: "imap.example.org".to_owned(),
+            port: 993,
+            security: crate::config::ConnectionSecurity::Tls,
+            username: "me".to_owned(),
+        }),
+        openpgp: crate::config::OpenPgpSettings::default(),
+        smime: crate::config::SmimeSettings::default(),
+        authentication: crate::config::AuthenticationSettings::default(),
+        smtp: None,
+        sender: None,
+    };
+    let engine = Engine::open(
+        &setup.data(),
+        vec![account],
+        FakeConnector(FakeServer::new(PLAIN)),
+        EngineSettings::default(),
+    )
+    .unwrap();
+    let work = AccountId::new("work").unwrap();
+    engine.begin_relocation();
+    assert!(engine.is_relocating());
+    assert!(matches!(engine.watch(&work).await, Err(Error::Relocating)));
+    engine.end_relocation();
+    assert!(engine.watch(&work).await.is_ok());
+    engine.shutdown().await;
 }
