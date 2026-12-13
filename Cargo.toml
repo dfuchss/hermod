@@ -93,6 +93,12 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # used by url and mail-auth).
 idna = "1"
 winreg = "0.56"
+# Windows named pipes with a security descriptor from SDDL, without unsafe code of our own
+# (kotauskas' crate; tokio's pipes take security attributes only through a raw pointer). It
+# hands gpgsm its input on Windows. getrandom names the pipe; widestring spells the SDDL.
+interprocess = { version = "2.4", features = ["tokio"] }
+getrandom = "0.3"
+widestring = "1"
 rusqlite_migration = "2.9"
 encodify = "1"
 mail-parser = "1.0"

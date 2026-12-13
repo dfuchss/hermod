@@ -2,15 +2,14 @@
 //! `tests/fixtures/smime`, each in a throwaway `GNUPGHOME` (never the user's keybox) from
 //! [`hermod_gpg::testing`], whose pinentry answers with the fixtures' passphrase and never
 //! shows anything. Skipped without gpgsm.
-#![cfg(unix)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use hermod_gpg::{
     CryptoBackend, EncryptRequest, Fingerprint, GpgError, GpgsmBackend, PassphrasePrompt,
-    RecipientRequest, Resolution, RevocationChecks, SignatureStatus, SystemEnvironment, TrustLevel,
-    find_gpgsm, testing::TestHome,
+    RecipientRequest, Resolution, RevocationCheck, RevocationChecks, SignatureStatus,
+    SystemEnvironment, TrustLevel, find_gpgsm, testing::TestHome,
 };
 
 const OWNER: &str = "owner@example.invalid";
@@ -70,6 +69,38 @@ impl Home {
     }
 }
 
+/// Input larger than any pipe buffer, with CRLF line ends and Ctrl-Z bytes (which Windows'
+/// text mode would change or stop at), is signed and verified as it is, byte for byte.
+#[tokio::test]
+async fn a_large_binary_input_is_signed_and_verified_unchanged() {
+    let Some(home) = Home::new().await else {
+        return;
+    };
+    let owner = home.import_owner().await;
+    let backend = home.backend();
+    let message: Vec<u8> = b"Content-Type: application/octet-stream\r\n\r\n"
+        .iter()
+        .copied()
+        .chain((0..6 * 1024 * 1024_usize).map(|index| [b'\r', b'\n', 0x1a, b'x'][index % 4]))
+        .collect();
+    let signature = backend
+        .sign_detached(&message, &owner, PassphrasePrompt::Allow)
+        .await
+        .expect("sign");
+    let verdicts = backend
+        .verify_detached(&message, &signature.signature)
+        .await
+        .expect("verify");
+    assert_eq!(verdicts[0].status, SignatureStatus::Good);
+    let mut changed = message.clone();
+    changed.retain(|&byte| byte != b'\r');
+    let verdicts = backend
+        .verify_detached(&changed, &signature.signature)
+        .await
+        .expect("verify");
+    assert_ne!(verdicts[0].status, SignatureStatus::Good);
+}
+
 #[tokio::test]
 async fn signs_and_verifies_with_a_trusted_chain() {
     let Some(home) = Home::new().await else {
@@ -97,7 +128,7 @@ async fn signs_and_verifies_with_a_trusted_chain() {
     let verdict = &verdicts[0];
     assert_eq!(verdict.status, SignatureStatus::Good);
     assert_eq!(verdict.trust, Some(TrustLevel::Fully));
-    assert!(!verdict.revocation_checked);
+    assert_eq!(verdict.revocation, RevocationCheck::Off);
     assert_eq!(verdict.primary_fingerprint.as_deref(), Some(owner.as_str()));
     assert_eq!(verdict.signer_user_ids[0].email, OWNER);
     assert!(verdict.signer_user_ids[0].validity.is_verified());
@@ -315,6 +346,7 @@ impl Home {
     }
 
     fn load_crl(&self, name: &str) {
+        self.directory.launch("dirmngr");
         let status = Command::new(&self.gpgsm)
             .arg("--homedir")
             .arg(self.path())
@@ -366,7 +398,7 @@ async fn online_checks_say_checked_only_after_a_crl_check() {
     let good = verify("crl-alice.txt").await;
     assert_eq!(good.status, SignatureStatus::Good);
     assert_eq!(good.trust, Some(TrustLevel::Fully));
-    assert!(good.revocation_checked);
+    assert_eq!(good.revocation, RevocationCheck::Checked);
 
     // Alice's other certificate names no CRL: gpgsm skips the check without saying so.
     let (content, verdicts) = online
@@ -375,13 +407,50 @@ async fn online_checks_say_checked_only_after_a_crl_check() {
         .expect("opaque");
     assert!(String::from_utf8_lossy(&content).contains("opaque-signed"));
     assert_eq!(verdicts[0].trust, Some(TrustLevel::Fully));
-    assert!(!verdicts[0].revocation_checked);
+    assert_eq!(verdicts[0].revocation, RevocationCheck::Off);
 
     home.load_crl("crl-revoked.der");
     let revoked = verify("crl-alice.txt").await;
     assert_ne!(revoked.trust, Some(TrustLevel::Fully));
     assert_eq!(revoked.trust_error, Some(94));
-    assert!(!revoked.revocation_checked);
+    assert_eq!(revoked.revocation, RevocationCheck::Off);
+}
+
+/// On Windows dirmngr must run before gpgsm (gpgsm loses its stderr when it starts one): a
+/// verification that finds none checks offline and says so, it does not fail or claim a check.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_online_verification_without_dirmngr_says_unchecked() {
+    let Some(home) = Home::new().await else {
+        return;
+    };
+    let home = home.with_crl_ca().await;
+    home.directory.kill_daemons();
+    let configuration = home.path().join("dirmngr.conf");
+    let working = std::fs::read(&configuration).expect("dirmngr.conf");
+    // An option dirmngr does not know keeps it from starting.
+    std::fs::write(&configuration, "no-such-option\n").expect("dirmngr.conf");
+    let online = home
+        .backend()
+        .with_revocation_checks(RevocationChecks::Online);
+    let verdicts = online
+        .verify_detached(&fixture("crl-alice.txt"), &fixture("crl-alice.p7s"))
+        .await
+        .expect("verify");
+    assert_eq!(verdicts[0].status, SignatureStatus::Good);
+    assert!(
+        matches!(verdicts[0].revocation, RevocationCheck::Unavailable(_)),
+        "{:?}",
+        verdicts[0].revocation
+    );
+    // A dirmngr that failed at once is not remembered: once it works, it is used.
+    std::fs::write(&configuration, working).expect("dirmngr.conf");
+    home.load_crl("crl-good.der");
+    let verdicts = online
+        .verify_detached(&fixture("crl-alice.txt"), &fixture("crl-alice.p7s"))
+        .await
+        .expect("verify");
+    assert_eq!(verdicts[0].revocation, RevocationCheck::Checked);
 }
 
 #[tokio::test]
@@ -397,7 +466,7 @@ async fn offline_checks_never_start_dirmngr() {
         .await
         .expect("verify");
     assert_eq!(verdicts[0].trust, Some(TrustLevel::Fully));
-    assert!(!verdicts[0].revocation_checked);
+    assert_eq!(verdicts[0].revocation, RevocationCheck::Off);
     let alice = Fingerprint::parse(&verdicts[0].primary_fingerprint.clone().expect("signer"))
         .expect("fingerprint");
     let request = EncryptRequest {
@@ -559,21 +628,18 @@ async fn gpgsm_gcm_encryption_is_not_usable_yet() {
         return;
     };
     let owner = home.import_owner().await;
+    // A file, not stdin: gpgsm on Windows reads stdin as text.
+    let message = home.path().join("message.txt");
+    std::fs::write(&message, MESSAGE).expect("message file");
     let output = Command::new(&home.gpgsm)
         .arg("--homedir")
         .arg(home.path())
         .args(["--batch", "--no-tty", "--pinentry-mode", "error"])
         .args(["--cipher-algo", "AES256-GCM", "--recipient", owner.as_str()])
         .args(["--encrypt", "--output", "-"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
+        .arg(&message)
         .stderr(std::process::Stdio::null())
-        .spawn()
-        .and_then(|mut child| {
-            use std::io::Write as _;
-            child.stdin.take().expect("stdin").write_all(MESSAGE)?;
-            child.wait_with_output()
-        })
+        .output()
         .expect("gpgsm encrypts");
     if !output.status.success() {
         // gpgsm before 2.5.20 (2.4.9 on Fedora 45) has no GCM encryption at all.

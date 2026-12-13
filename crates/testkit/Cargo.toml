@@ -26,6 +26,7 @@ it = [
     "hermod-engine/test-dns",
     "hermod-engine/test-roots",
     "dep:hermod-gpg",
+    "hermod-gpg/test-pinentry",
     "dep:jiff",
     "dep:tempfile",
     "dep:tokio",
@@ -40,6 +41,7 @@ dev = [
     "dep:hermod-core",
     "dep:hermod-engine",
     "dep:hermod-gpg",
+    "hermod-gpg/test-pinentry",
     "dep:hermod-imap",
     "dep:hermod-smtp",
     "dep:jiff",
@@ -72,7 +74,7 @@ tokio-rustls = { workspace = true, optional = true }
 hermod-core.workspace = true
 hermod-dav.workspace = true
 hermod-engine = { workspace = true, features = ["fake"] }
-hermod-gpg.workspace = true
+hermod-gpg = { workspace = true, features = ["test-pinentry"] }
 hermod-mime.workspace = true
 hermod-protocol.workspace = true
 rusqlite.workspace = true

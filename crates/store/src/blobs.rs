@@ -124,7 +124,7 @@ impl BlobStore {
         let hash = blake3::hash(bytes).to_hex().to_string();
         let (shard_dir, path) = self.locate(&hash)?;
         if self.read(&hash).is_ok() {
-            fs::File::open(&path)
+            open_for_sync(&path)
                 .and_then(|file| file.sync_all())
                 .map_err(io_error(&path))?;
         } else {
@@ -272,6 +272,10 @@ impl BlobStore {
 
 /// Makes a rename in `directory` durable. Windows has no directory handles to sync; NTFS
 /// journals the rename itself.
+#[cfg_attr(
+    not(unix),
+    expect(clippy::unnecessary_wraps, reason = "fails only on Unix")
+)]
 fn sync_directory(directory: &Path) -> Result<(), Error> {
     #[cfg(unix)]
     fs::File::open(directory)
@@ -280,6 +284,16 @@ fn sync_directory(directory: &Path) -> Result<(), Error> {
     #[cfg(not(unix))]
     let _ = directory;
     Ok(())
+}
+
+/// Opens an existing file to sync it. Unix syncs through any descriptor; Windows flushes a
+/// file only through a handle that may write to it (`FlushFileBuffers`), else access denied.
+fn open_for_sync(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(not(unix))]
+    options.write(true);
+    options.open(path)
 }
 
 fn io_error(path: &Path) -> impl FnOnce(io::Error) -> Error {

@@ -24,11 +24,18 @@ pub(crate) fn require_supported_version(program: &Path) -> Result<(), GpgError> 
 /// What `program --version` prints (at most [`MAX_VERSION_BYTES`]); the program is killed if it
 /// takes longer than `limit`.
 fn version_output(program: &Path, limit: Duration) -> Result<String, GpgError> {
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        &mut command,
+        crate::runner::CREATE_NO_WINDOW,
+    );
+    let mut child = command
         .spawn()
         .map_err(|error| GpgError::Launch(format!("{}: {error}", program.display())))?;
     let stdout = child

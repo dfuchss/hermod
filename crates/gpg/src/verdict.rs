@@ -29,6 +29,21 @@ pub enum SignatureStatus {
     Error,
 }
 
+/// What became of the check of a signer's certificate for revocation (S/MIME); only a good
+/// signature by a certificate with a valid chain can have been checked.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RevocationCheck {
+    /// gpgsm checked the certificate (CRL or OCSP) and found it valid.
+    Checked,
+    /// Not checked: the checks are off (the default), no CRL covers the certificate, or the
+    /// signature is `OpenPGP`.
+    #[default]
+    Off,
+    /// The checks are on but could not be made; the cause in a few words, for people.
+    Unavailable(String),
+}
+
 /// One signature as gpg reported it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignatureVerdict {
@@ -53,10 +68,9 @@ pub struct SignatureVerdict {
     /// The issuer of the signer's certificate (S/MIME).
     #[serde(default)]
     pub issuer: Option<String>,
-    /// gpgsm checked the certificate for revocation (CRL) and found it valid; always false
-    /// for `OpenPGP` and with revocation checks off.
+    /// What became of the check of the certificate for revocation (S/MIME).
     #[serde(default)]
-    pub revocation_checked: bool,
+    pub revocation: RevocationCheck,
     /// Signature creation time, seconds since the epoch.
     pub created: Option<i64>,
     /// The `ERRSIG` return code, for [`SignatureStatus::Error`] and [`SignatureStatus::UnknownKey`].
@@ -75,7 +89,7 @@ impl SignatureVerdict {
             trust: None,
             trust_error: None,
             issuer: None,
-            revocation_checked: false,
+            revocation: RevocationCheck::Off,
             created: None,
             error_code: None,
         }

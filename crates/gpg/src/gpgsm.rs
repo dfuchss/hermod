@@ -25,7 +25,7 @@ use crate::keys::{
 use crate::resolution::{RecipientRequest, RecipientResolution, resolve};
 use crate::runner::{ProcessRunner, RunOutput};
 use crate::status::{StatusEvent, TrustLevel};
-use crate::verdict::{SignatureStatus, SignatureVerdict, signature_verdicts};
+use crate::verdict::{RevocationCheck, SignatureStatus, SignatureVerdict, signature_verdicts};
 
 /// Log texts gpgsm (through gpg-agent) uses when a passphrase was needed but not given.
 const PASSPHRASE_TEXTS: [&str; 4] = [
@@ -67,6 +67,8 @@ pub enum RevocationChecks {
 pub struct GpgsmBackend {
     runner: ProcessRunner,
     revocation: RevocationChecks,
+    /// dirmngr was made sure of for this backend's runs ([`Self::for_verification`]).
+    dirmngr_ensured: bool,
 }
 
 impl GpgsmBackend {
@@ -75,12 +77,14 @@ impl GpgsmBackend {
         Self {
             runner: runner.without_log_file(),
             revocation: RevocationChecks::Offline,
+            dirmngr_ensured: false,
         }
     }
 
     /// Finds gpgsm (configured path first, see [`find_gpgsm`]) and uses the user's `GnuPG`
     /// home, or `homedir` if given. Refuses `GnuPG` older than 2.4.
     pub fn discover(configured: Option<&Path>, homedir: Option<PathBuf>) -> Result<Self, GpgError> {
+        crate::gpg::refuse_unusable_program(configured)?;
         let program = find_gpgsm(configured, &SystemEnvironment).ok_or(GpgError::GpgsmNotFound)?;
         crate::version::require_supported_version(&program)?;
         Ok(Self::new(ProcessRunner::new(
@@ -96,6 +100,7 @@ impl GpgsmBackend {
         Self {
             runner: self.runner.clone(),
             revocation: checks,
+            dirmngr_ensured: false,
         }
     }
 
@@ -141,12 +146,14 @@ impl GpgsmBackend {
         data: &[u8],
     ) -> Result<(Vec<u8>, Vec<SignatureVerdict>), GpgError> {
         let verify = arguments(&["--verify", "--output", "-", "--", "-"]);
-        let (output, revocation_checked) = self.run_verify(verify, data).await?;
+        let (backend, unavailable) = self.for_verification().await;
+        let (output, revocation_checked) = backend.run_verify(verify, data).await?;
         let verdicts = signature_verdicts(&output.status);
         if verdicts.is_empty() {
             return Err(failure(&output, GpgError::NoSignature));
         }
-        let verdicts = self.with_certificates(verdicts, revocation_checked).await?;
+        let revocation = revocation_check(revocation_checked, unavailable);
+        let verdicts = backend.with_certificates(verdicts, &revocation).await?;
         Ok((output.stdout, verdicts))
     }
 
@@ -217,7 +224,45 @@ impl GpgsmBackend {
             PassphrasePrompt::Allow => self.runner.timeout().max(PROMPT_TIMEOUT),
             PassphrasePrompt::Never => self.runner.timeout(),
         };
-        self.runner.run_within(all_arguments, stdin, limit).await
+        self.runner
+            .prepare_daemons(
+                prompt,
+                self.revocation == RevocationChecks::Online && !self.dirmngr_ensured,
+            )
+            .await?;
+        run_gpgsm(&self.runner, all_arguments, stdin, limit).await
+    }
+
+    /// The backend a verification runs with, and why it cannot check revocation as it should.
+    /// On Windows dirmngr must run before gpgsm when it checks online (see
+    /// `ProcessRunner::prepare_daemons`), else the run fails; a verification, whose verdicts
+    /// say what became of the revocation check, checks offline instead when dirmngr can neither
+    /// be started nor answers. dirmngr is made sure of once, here, for all its runs. Elsewhere
+    /// gpgsm starts dirmngr itself.
+    #[cfg(windows)]
+    async fn for_verification(&self) -> (Self, Option<String>) {
+        if self.revocation != RevocationChecks::Online {
+            return (self.clone(), None);
+        }
+        match self.runner.ensure_dirmngr().await {
+            Ok(()) => (
+                Self {
+                    dirmngr_ensured: true,
+                    ..self.clone()
+                },
+                None,
+            ),
+            Err(cause) => (
+                self.with_revocation_checks(RevocationChecks::Offline),
+                Some(cause),
+            ),
+        }
+    }
+
+    /// See the Windows version: here the backend itself.
+    #[cfg(not(windows))]
+    fn for_verification(&self) -> std::future::Ready<(Self, Option<String>)> {
+        std::future::ready((self.clone(), None))
     }
 
     /// Runs a verification; with revocation checks on, gpgsm writes an audit log, which tells
@@ -254,7 +299,7 @@ impl GpgsmBackend {
     async fn with_certificates(
         &self,
         mut verdicts: Vec<SignatureVerdict>,
-        revocation_checked: bool,
+        revocation: &RevocationCheck,
     ) -> Result<Vec<SignatureVerdict>, GpgError> {
         for verdict in &mut verdicts {
             let fingerprint = verdict
@@ -269,8 +314,7 @@ impl GpgsmBackend {
             if let Some(certificate) = certificates.into_iter().next() {
                 apply_certificate(verdict, certificate, chain_valid);
             }
-            verdict.revocation_checked =
-                revocation_checked && chain_valid && verdict.status == SignatureStatus::Good;
+            verdict.revocation = verdict_revocation(revocation, chain_valid, verdict.status);
         }
         Ok(verdicts)
     }
@@ -350,6 +394,31 @@ fn apply_certificate(verdict: &mut SignatureVerdict, certificate: Key, chain_val
     verdict.primary_fingerprint = Some(certificate.fingerprint);
 }
 
+/// What became of the revocation check for one signature of a verification whose checks went
+/// as `revocation` says: only a good signature with a valid chain is checked at all, so any
+/// other is `Off` (a bad or revoked signature never reads "could not be checked").
+fn verdict_revocation(
+    revocation: &RevocationCheck,
+    chain_valid: bool,
+    status: SignatureStatus,
+) -> RevocationCheck {
+    if chain_valid && status == SignatureStatus::Good {
+        revocation.clone()
+    } else {
+        RevocationCheck::Off
+    }
+}
+
+/// What became of a verification's revocation checks: they could not be made (`unavailable`
+/// says why), or the audit log says whether they were.
+fn revocation_check(checked: bool, unavailable: Option<String>) -> RevocationCheck {
+    match unavailable {
+        Some(reason) => RevocationCheck::Unavailable(reason),
+        None if checked => RevocationCheck::Checked,
+        None => RevocationCheck::Off,
+    }
+}
+
 /// Whether gpgsm's audit log says that every signer's chain passed a CRL or OCSP check. The
 /// log quotes certificate names unescaped, so a hostile name can add lines, but never remove
 /// gpgsm's own: every summary line must say `Good`.
@@ -388,6 +457,86 @@ fn encrypted_to(output: &RunOutput) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// Runs gpgsm with `input` on stdin.
+#[cfg(not(windows))]
+async fn run_gpgsm(
+    runner: &ProcessRunner,
+    arguments: Vec<OsString>,
+    input: &[u8],
+    limit: std::time::Duration,
+) -> Result<RunOutput, GpgError> {
+    runner.run_within(arguments, input, limit).await
+}
+
+/// How long a begun hand-over of gpgsm's input may still take once gpgsm ended.
+#[cfg(windows)]
+const HAND_OVER_SETTLE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Runs gpgsm on Windows with its input through a named pipe ([`crate::input_pipe`]), served
+/// while gpgsm runs: in place of the `-` after `--`, or as the last argument where the input
+/// was implied. A run that stops before it read its input keeps its own error; one that
+/// succeeds without having read all of it, or whose pipe another process opened, fails.
+#[cfg(windows)]
+async fn run_gpgsm(
+    runner: &ProcessRunner,
+    mut arguments: Vec<OsString>,
+    input: &[u8],
+    limit: std::time::Duration,
+) -> Result<RunOutput, GpgError> {
+    if input.is_empty() {
+        return runner.run_within(arguments, input, limit).await;
+    }
+    let pipe = crate::input_pipe::InputPipe::create()
+        .map_err(|error| GpgError::Launch(format!("input pipe: {error}")))?;
+    let path = pipe.path().to_owned();
+    let separator = arguments.iter().position(|argument| argument == "--");
+    let named = arguments
+        .iter()
+        .rposition(|argument| argument == "-")
+        .filter(|&index| separator.is_some_and(|separator| index > separator));
+    match named {
+        Some(index) => arguments[index] = path,
+        None => arguments.push(path),
+    }
+    let (spawned, reader) = tokio::sync::oneshot::channel();
+    let accepted = std::sync::atomic::AtomicBool::new(false);
+    let serve = pipe.serve(input, reader, &accepted);
+    let run = runner.run_watched(arguments, &[], limit, Some(spawned));
+    tokio::pin!(serve, run);
+    let mut served = None;
+    let output = loop {
+        tokio::select! {
+            output = &mut run => break output?,
+            result = &mut serve, if served.is_none() => served = Some(result),
+        }
+    };
+    // The run can end before the hand-over is seen to: gpgsm can only have read anything once
+    // the pipe was accepted (nothing is written before), so a hand-over that never began is not
+    // waited for; one that began gets the time to see its last write and flush through.
+    if served.is_none() && accepted.load(std::sync::atomic::Ordering::Relaxed) {
+        served = tokio::time::timeout(HAND_OVER_SETTLE, &mut serve)
+            .await
+            .ok();
+    }
+    // gpgsm gets to the end of its input only once all of it was read (the pipe closes after
+    // that), so a run that succeeded without it read something else, or nothing.
+    match served {
+        Some(Ok(())) => Ok(output),
+        Some(Err(error)) if crate::input_pipe::WrongClient::is(&error) => {
+            Err(GpgError::Failed(format!(
+                "another program opened gpgsm's input ({error}); if {} is a launcher that \
+                 starts gpgsm in turn, configure the real gpgsm.exe instead",
+                runner.program().display()
+            )))
+        }
+        _ if output.succeeded() => Err(GpgError::Failed(
+            "gpgsm finished without reading all of its input".to_owned(),
+        )),
+        // gpgsm stopped early (a missing passphrase, a bad key): its own error tells why.
+        _ => Ok(output),
+    }
 }
 
 /// Writes the detached signature to a temporary file for `gpgsm --verify <file> -`.
@@ -517,12 +666,14 @@ impl CryptoBackend for GpgsmBackend {
             signature_file.path().as_os_str().to_owned(),
             OsString::from("-"),
         ]);
-        let (output, revocation_checked) = self.run_verify(verify, data).await?;
+        let (backend, unavailable) = self.for_verification().await;
+        let (output, revocation_checked) = backend.run_verify(verify, data).await?;
         let verdicts = signature_verdicts(&output.status);
         if verdicts.is_empty() {
             return Err(failure(&output, GpgError::NoSignature));
         }
-        self.with_certificates(verdicts, revocation_checked).await
+        let revocation = revocation_check(revocation_checked, unavailable);
+        backend.with_certificates(verdicts, &revocation).await
     }
 
     /// One certificate per address among those whose chain gpgsm validates; certificates of
@@ -730,6 +881,29 @@ mod tests {
         // A certificate name cannot vouch for a check gpgsm did not make.
         let injected = format!("{}{}", line("n/a"), line("Good"));
         assert!(!revocation_checked(&injected));
+    }
+
+    #[test]
+    fn only_a_good_signature_with_a_valid_chain_carries_the_revocation_check() {
+        let unavailable = RevocationCheck::Unavailable("dirmngr did not start".to_owned());
+        assert_eq!(
+            verdict_revocation(&unavailable, true, SignatureStatus::Good),
+            unavailable
+        );
+        for (chain_valid, status) in [
+            (true, SignatureStatus::Bad),
+            (true, SignatureStatus::RevokedKey),
+            (false, SignatureStatus::Good),
+        ] {
+            assert_eq!(
+                verdict_revocation(&unavailable, chain_valid, status),
+                RevocationCheck::Off
+            );
+            assert_eq!(
+                verdict_revocation(&RevocationCheck::Checked, chain_valid, status),
+                RevocationCheck::Off
+            );
+        }
     }
 
     #[test]

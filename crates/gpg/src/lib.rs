@@ -12,6 +12,8 @@ mod error;
 mod evaluation;
 mod gpg;
 mod gpgsm;
+#[cfg(windows)]
+mod input_pipe;
 mod keys;
 mod own_keys;
 mod resolution;
@@ -27,6 +29,7 @@ pub use backend::{
 };
 pub use discovery::{
     DiscoveryEnvironment, Platform, SystemEnvironment, candidate_paths, find_gpg, find_gpgsm,
+    is_chocolatey_shim, is_posix_runtime_build,
 };
 pub use error::{GpgError, InvalidKey};
 pub use gpg::{DEFAULT_TIMEOUT, GpgBackend, PROMPT_TIMEOUT};
@@ -42,6 +45,8 @@ pub use own_keys::{
 pub use resolution::{
     RecipientKey, RecipientRequest, RecipientResolution, Resolution, resolve, usable_keys,
 };
+#[cfg(windows)]
+pub use runner::CREATE_NO_WINDOW;
 pub use runner::{ProcessRunner, RunOutput};
 pub use status::{StatusEvent, TrustLevel, parse_status, parse_status_line};
-pub use verdict::{SignatureStatus, SignatureVerdict, signature_verdicts};
+pub use verdict::{RevocationCheck, SignatureStatus, SignatureVerdict, signature_verdicts};

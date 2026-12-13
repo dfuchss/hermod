@@ -36,6 +36,18 @@ for package in hermod hermod-cli; do
     fi
 done
 
+# The test pinentry of hermod-gpg's test homes (feature `test-pinentry`, built on Windows by
+# crates/gpg/build.rs) is for tests: the app and the CLI never build it. Their tests turn it on
+# as a dev-dependency, so only what they are built from counts here.
+step "test-pinentry stays out of the app and the CLI"
+for package in hermod hermod-cli; do
+    tree=$(cargo tree --offline --target all -e features,normal,build -i hermod-gpg -p "$package")
+    if grep -F 'test-pinentry' <<<"$tree"; then
+        echo "$package builds hermod-gpg with the test-only feature test-pinentry (see above)" >&2
+        exit 1
+    fi
+done
+
 # And the testkit (Docker servers, the network gate that cuts connections) entirely.
 step "hermod-testkit stays out of the app and the CLI"
 for package in hermod hermod-cli; do

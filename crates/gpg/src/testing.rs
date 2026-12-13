@@ -2,8 +2,10 @@
 //! here, so none can ever show a dialog: its agent gets a pinentry script that answers on the
 //! pipe (a test passphrase, or a refusal) and records what it was asked, roots cannot be marked
 //! trusted (`no-allow-mark-trusted`), no smartcard daemon runs, and every daemon is stopped and
-//! the directory removed on drop. On Windows the pinentry is a shell script it cannot run, so
-//! every request fails at once.
+//! the directory removed on drop. On Windows, which runs no shell script as a pinentry, the
+//! pinentry is a program that answers the same way ([`pinentry`]).
+
+pub mod pinentry;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,12 +13,12 @@ use std::process::Command;
 use tempfile::TempDir;
 
 use crate::discovery::{SystemEnvironment, find_gpg, find_gpgsm};
+use pinentry::{PASSPHRASE_FILE, REQUEST_LOG};
 
-/// What the pinentry script records, one request keyword per line.
-const REQUEST_LOG: &str = "pinentry-requests";
-/// The passphrase the pinentry script answers with; no file, no answer.
-const PASSPHRASE_FILE: &str = "pinentry-passphrase";
+#[cfg(not(windows))]
 const PINENTRY: &str = "pinentry.sh";
+#[cfg(windows)]
+const PINENTRY: &str = "pinentry.exe";
 
 /// A temporary `GnuPG` home (see the module documentation).
 pub struct TestHome {
@@ -78,6 +80,8 @@ impl TestHome {
         };
         home.write_pinentry();
         home.write_agent_configuration(false);
+        #[cfg(windows)]
+        home.launch("gpg-agent");
         home
     }
 
@@ -145,6 +149,31 @@ impl TestHome {
             .status();
     }
 
+    /// Starts the home's `daemon` (`gpg-agent`, `dirmngr`) for a test that runs gpg or gpgsm
+    /// itself, so they never start it: on Windows they lose their stderr when they do (see
+    /// `ProcessRunner::prepare_daemons`). The agent of a new home is started on Windows.
+    pub fn launch(&self, daemon: &str) {
+        let _ = Command::new(&self.gpgconf)
+            .arg("--homedir")
+            .arg(self.path())
+            .args(["--launch", daemon])
+            .status();
+    }
+
+    #[cfg(all(windows, feature = "test-pinentry"))]
+    fn write_pinentry(&self) {
+        let program = concat!(env!("OUT_DIR"), "/pinentry.exe");
+        std::fs::copy(program, self.path().join(PINENTRY))
+            .expect("the test pinentry (see the build warnings of hermod-gpg)");
+    }
+
+    #[cfg(all(windows, not(feature = "test-pinentry")))]
+    fn write_pinentry(&self) {
+        let _ = self;
+        panic!("test homes on Windows need hermod-gpg's feature test-pinentry");
+    }
+
+    #[cfg(not(windows))]
     fn write_pinentry(&self) {
         let script = format!(
             "#!/bin/sh\n\
