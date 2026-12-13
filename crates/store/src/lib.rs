@@ -275,6 +275,20 @@ pub struct Store {
     lock: Arc<std::fs::File>,
 }
 
+/// The exclusive lock on a data directory (`hermod.lock`): one process works on it at a time.
+/// Held by every [`Store`] on it; taken alone to keep other processes out of a folder while
+/// it is prepared, then handed to [`Store::open_locked`].
+#[derive(Debug, Clone)]
+pub struct DataDirLock(Arc<std::fs::File>);
+
+impl DataDirLock {
+    /// Takes the lock on `data_dir` (made, for the user alone, if missing). A taken lock is
+    /// tried again for two seconds; then [`Error::InUse`].
+    pub fn take(data_dir: &Path) -> Result<Self, Error> {
+        lock_data_dir(data_dir).map(|lock| Self(Arc::new(lock)))
+    }
+}
+
 /// Takes the exclusive lock on `data_dir` (std's advisory file lock: flock on Unix,
 /// `LockFileEx` on Windows; released by the OS when the process ends, even on a crash).
 fn lock_data_dir(data_dir: &Path) -> Result<std::fs::File, Error> {
@@ -295,6 +309,26 @@ fn lock_data_dir(data_dir: &Path) -> Result<std::fs::File, Error> {
         }
     }
     Err(Error::InUse(data_dir.to_owned()))
+}
+
+/// Whether `data_dir` holds a Hermod store: an `index.sqlite` whose header carries Hermod's
+/// `application_id`. Reads only the file's first 100 bytes, so it neither locks nor changes
+/// anything; [`Store::open`] is the full check. A store whose `application_id` is still only
+/// in its WAL (a new one never closed) does not count.
+pub fn holds_store(data_dir: &Path) -> bool {
+    use std::io::Read;
+    let mut header = [0_u8; 100];
+    let read = std::fs::File::open(data_dir.join("index.sqlite"))
+        .and_then(|mut file| file.read_exact(&mut header));
+    read.is_ok()
+        && header.starts_with(b"SQLite format 3\0")
+        && header[68..72] == migrations::APPLICATION_ID.to_be_bytes()
+}
+
+/// Makes the directory `path` (and missing parents) for the user alone, as the data
+/// directory is made (`0700` on Unix), and tightens it if it was there.
+pub fn private_dir(path: &Path) -> std::io::Result<()> {
+    private::dir(path)
 }
 
 /// Makes the database file private before SQLite opens it, and tightens its WAL and shared
@@ -326,7 +360,12 @@ const SUMMARY_COLUMNS: &str = "id, uid, flags, internal_date, size, subject, fro
 impl Store {
     /// Opens the store in `data_dir` (created if missing) and migrates its schema.
     pub fn open(data_dir: &Path) -> Result<Self, Error> {
-        let lock = lock_data_dir(data_dir)?;
+        Self::open_locked(data_dir, DataDirLock::take(data_dir)?)
+    }
+
+    /// Opens the store in `data_dir` as [`Self::open`] does, under `lock`, taken on
+    /// `data_dir` already (taking it again would find it taken).
+    pub fn open_locked(data_dir: &Path, lock: DataDirLock) -> Result<Self, Error> {
         let blobs = BlobStore::open(data_dir.join("blobs"))?;
         blobs.make_private()?;
         private_database(data_dir)?;
@@ -355,8 +394,13 @@ impl Store {
             connection,
             blobs,
             data_dir: data_dir.to_owned(),
-            lock: Arc::new(lock),
+            lock: lock.0,
         })
+    }
+
+    /// The data directory of the store.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
     }
 
     /// A read-only connection to the same store, for queries that must not wait behind the

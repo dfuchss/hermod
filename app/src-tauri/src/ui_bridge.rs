@@ -42,6 +42,7 @@ const REFUSED: &[&str] = &[
     "import_own_key",
     "export_own_key",
     "import_smime_certificate",
+    "reveal_data_dir",
 ];
 
 /// One request line.

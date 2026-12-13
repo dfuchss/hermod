@@ -37,6 +37,7 @@ Outgoing mail sits in a durable **outbox** (queued, sending, sent, failed); mail
 - Raw RFC 822 messages as blobs named by their BLAKE3 hash, written durably; SQLite is the source of truth for flags and sync state.
 - One writer and three read-only connections, so reads (lists, search, opening a message) are not blocked by a sync.
 - FTS5 over subject, sender, recipients and body; search terms are always quoted, so no query can inject FTS5 syntax.
+- The data directory is the platform's, `HERMOD_DATA_DIR`, or one chosen in Settings → Storage and named in `storage.toml` next to the accounts file (`crates/engine/src/relocation.rs`). A move holds the store, copies and checks it, then names the new folder atomically and restarts the app; the old copy stays until the user removes it.
 - Contacts and events are stored as their raw vCard/iCalendar plus extracted fields; recurring events are expanded into an occurrences table for about a year back and two years ahead.
 
 **Schema freeze.** The store schema was frozen at version 1 on 2026-12-11. From then on, every change is a new, append-only migration step; `schema_v1.sql` and committed steps are never edited. On opening, the store checks its SQLite `application_id`, refuses a newer schema or a foreign database, and compares its schema with what the migrations build; a mismatch stops Hermod rather than risking local mail. A data directory created before the freeze is refused and must be recreated once (mail on the server is synced again; local-only mail, drafts and outbox are lost).

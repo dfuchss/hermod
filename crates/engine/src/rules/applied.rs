@@ -24,6 +24,8 @@ pub(crate) struct Applied {
     /// None: kept in memory only (an engine without a data directory of its own).
     path: Option<PathBuf>,
     loaded: bool,
+    /// Set while the data directory is being moved: the memory stays in memory.
+    paused: crate::relocation::Pause,
     order: VecDeque<String>,
     known: HashSet<String>,
 }
@@ -38,6 +40,12 @@ impl Applied {
             path,
             ..Self::default()
         }
+    }
+
+    /// Writes nothing while `paused` is set.
+    pub(crate) fn pausing(mut self, paused: crate::relocation::Pause) -> Self {
+        self.paused = paused;
+        self
     }
 
     /// Reads the file once; a missing or unreadable file is an empty memory (the worst then
@@ -135,13 +143,32 @@ impl Applied {
         let file = File {
             applied: self.order.iter().cloned().collect(),
         };
-        crate::config::write_atomically(path, &serde_json::to_vec(&file)?)
+        let bytes = serde_json::to_vec(&file)?;
+        self.paused
+            .unless_paused(|| crate::config::write_atomically(path, &bytes))
+            .unwrap_or(Ok(()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// While the data directory moves, the memory is not written (the copy would differ).
+    #[test]
+    fn nothing_is_written_while_paused() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("rules-applied.json");
+        let paused = crate::relocation::Pause::default();
+        paused.set(true);
+        let mut applied = Applied::new(Some(path.clone())).pausing(paused.clone());
+        applied.insert("r1", "aa");
+        applied.save().unwrap();
+        assert!(!path.exists());
+        paused.set(false);
+        applied.save().unwrap();
+        assert!(path.exists());
+    }
 
     #[test]
     fn entries_survive_a_restart_and_deleted_rules_are_forgotten() {

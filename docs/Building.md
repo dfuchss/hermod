@@ -48,7 +48,7 @@ cargo run -p hermod-cli -- sync
 cargo run -p hermod-cli -- search invoice
 ```
 
-It uses the same accounts file, data directory, keychain and GnuPG home as the app; `--config`, `--data-dir` and `--gnupg-home` (or `HERMOD_CONFIG`, `HERMOD_DATA_DIR` and `HERMOD_GNUPG_HOME`) choose others. Quit the app first: one data directory is used by one process at a time.
+It uses the same accounts file, data directory, keychain and GnuPG home as the app; `--config`, `--data-dir` and `--gnupg-home` (or `HERMOD_CONFIG`, `HERMOD_DATA_DIR` and `HERMOD_GNUPG_HOME`) choose others. For the data directory, `--data-dir` (or `HERMOD_DATA_DIR`) comes first, then a folder chosen in the app's Settings → Storage (named in `storage.toml` next to the accounts file), then the platform's folder; see [Settings](Settings.md#where-the-mail-data-is). Quit the app first: one data directory is used by one process at a time.
 
 ## Demo mode
 

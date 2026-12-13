@@ -29,6 +29,7 @@ use hermod_protocol::{
     event,
 };
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WindowEvent};
@@ -44,9 +45,16 @@ const MAX_WINDOWS: usize = 20;
 #[derive(Default)]
 pub(crate) struct ComposeWindows {
     registry: Mutex<Registry>,
+    /// Set while the mail data moves: no compose window opens. Apart from the engine's pause,
+    /// which comes later: the open windows still save their drafts (and queue their upload)
+    /// while they close.
+    blocked: AtomicBool,
     /// Each started page's channel for close requests (from [`compose_start`]): it reaches
     /// that page alone.
     pages: Mutex<HashMap<String, Channel<()>>>,
+    /// Hears whether every window closed, while [`close_all`] waits; with the number of that
+    /// wait, so a wait that gives up clears only its own.
+    closed_all: Mutex<Option<(u64, tokio::sync::oneshot::Sender<bool>)>>,
 }
 
 #[derive(Debug, Default)]
@@ -61,6 +69,8 @@ struct Registry {
     editing_failed: HashMap<String, i64>,
     /// The app quits once every compose window saved and closed.
     quitting: bool,
+    /// Every compose window is to save and close, the app goes on ([`close_all`]).
+    closing_all: bool,
 }
 
 /// Where a draft is to be written.
@@ -143,10 +153,38 @@ impl Registry {
         Some(labels)
     }
 
-    /// A page could not save its draft: it stays open, and so does the app.
-    fn keep_open(&mut self, label: &str) {
+    /// A page could not save its draft: it stays open, and so does the app. Returns whether
+    /// that ends a [`close_all`] that waited.
+    fn keep_open(&mut self, label: &str) -> bool {
         self.closing.remove(label);
         self.quitting = false;
+        std::mem::take(&mut self.closing_all)
+    }
+
+    /// Every window is to save and close: the windows to ask, none if none is open.
+    fn begin_close_all(&mut self) -> Vec<String> {
+        let labels: Vec<String> = self.opening.keys().cloned().collect();
+        self.closing.extend(labels.iter().cloned());
+        self.closing_all = !labels.is_empty();
+        labels
+    }
+
+    /// A [`close_all`] gave up waiting: the windows it asked go back to closing through their
+    /// page (the next close asks it to save again, never closes unsaved).
+    fn abandon_close_all(&mut self) {
+        for label in self.opening.keys() {
+            self.closing.remove(label);
+        }
+        self.closing_all = false;
+    }
+
+    /// Whether a [`close_all`] that waited is done: the last window is gone.
+    fn close_all_done(&mut self) -> bool {
+        let done = self.closing_all && self.opening.is_empty();
+        if done {
+            self.closing_all = false;
+        }
+        done
     }
 
     /// Whether the app exits now: it quits and the last compose window is gone.
@@ -182,10 +220,47 @@ impl ComposeWindows {
         self.with_pages(|pages| pages.get(label).cloned())
             .is_some_and(|page| page.send(()).is_ok())
     }
+
+    /// Tells a waiting [`close_all`] whether every window closed.
+    fn finish_close_all(&self, closed: bool) {
+        let waiting = self
+            .closed_all
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some((_, waiting)) = waiting {
+            let _ = waiting.send(closed);
+        }
+    }
+}
+
+/// Why no compose window opens while the mail data moves.
+pub(crate) const WHILE_MOVING: &str = "Hermod is moving its mail data and restarts when the \
+                                       move is done; write the message after that.";
+
+/// Keeps new compose windows from opening (`blocked`) while the mail data moves, or lets them
+/// open again after a move that failed.
+pub(crate) fn block<R: tauri::Runtime>(app: &AppHandle<R>, blocked: bool) {
+    app.state::<ComposeWindows>()
+        .blocked
+        .store(blocked, Ordering::SeqCst);
+}
+
+/// Whether no compose window opens now: the mail data moves.
+pub(crate) fn blocked<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<ComposeWindows>()
+        .is_some_and(|windows| windows.blocked.load(Ordering::SeqCst))
+        || app
+            .try_state::<AppState>()
+            .is_some_and(|state| state.engine.is_relocating())
 }
 
 /// Opens a compose window for `open`, or brings forward the one that has the draft already.
 pub(crate) fn open(app: &AppHandle, open: ComposeOpen) -> CommandResult<()> {
+    // A draft written now would wait for the held store and be lost with the restart.
+    if blocked(app) {
+        return Err(WHILE_MOVING.to_owned());
+    }
     let windows = app.state::<ComposeWindows>();
     match windows.with(|registry| registry.place(open)) {
         Placement::Open(label) => {
@@ -232,6 +307,9 @@ fn build(app: &AppHandle, label: &str) -> Result<(), Box<dyn std::error::Error>>
             if edited_failed {
                 // Unless it was sent, the refused mail shows in the main window again.
                 let _ = handle.emit_to(MAIN_WINDOW, event::FAILED_MAIL_CHANGED, ());
+            }
+            if windows.with(Registry::close_all_done) {
+                windows.finish_close_all(true);
             }
             if handle
                 .state::<ComposeWindows>()
@@ -385,7 +463,9 @@ pub(crate) fn close_compose(
     if close {
         window.destroy().map_err(|error| error.to_string())
     } else {
-        windows.with(|registry| registry.keep_open(window.label()));
+        if windows.with(|registry| registry.keep_open(window.label())) {
+            windows.finish_close_all(false);
+        }
         Ok(())
     }
 }
@@ -408,6 +488,58 @@ pub(crate) fn quit(app: &AppHandle) {
             }
         }
     }
+}
+
+/// How long [`close_all`] waits for the pages to save their drafts.
+const CLOSE_ALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Asks every compose window to save its draft and close, as quitting does, and waits until
+/// all are closed; the app goes on. False if a draft could not be saved (its window stays
+/// open) or a page did not answer in time.
+pub(crate) async fn close_all(app: &AppHandle) -> bool {
+    static WAITS: AtomicU64 = AtomicU64::new(0);
+    let wait = WAITS.fetch_add(1, Ordering::Relaxed);
+    let windows = app.state::<ComposeWindows>();
+    let (done, closed) = tokio::sync::oneshot::channel();
+    {
+        let mut waiting = windows
+            .closed_all
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // One at a time: a second would take the first one's answer.
+        if waiting.is_some() {
+            return false;
+        }
+        *waiting = Some((wait, done));
+    }
+    let labels = windows.with(Registry::begin_close_all);
+    if labels.is_empty() {
+        windows.finish_close_all(true);
+    }
+    for label in labels {
+        if !windows.ask_page_to_close(&label)
+            && let Some(window) = app.get_webview_window(&label)
+        {
+            // Not started: nothing to save.
+            let _ = window.destroy();
+        }
+    }
+    let all_closed = matches!(
+        tokio::time::timeout(CLOSE_ALL_TIMEOUT, closed).await,
+        Ok(Ok(true))
+    );
+    if !all_closed {
+        let mut waiting = windows
+            .closed_all
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Answered meanwhile (empty) or still this wait's: no other wait has started.
+        if waiting.as_ref().is_none_or(|(waiting, _)| *waiting == wait) {
+            waiting.take();
+            windows.with(Registry::abandon_close_all);
+        }
+    }
+    all_closed
 }
 
 /// Now, Unix seconds.
@@ -638,6 +770,41 @@ mod tests {
         assert_eq!(registry.begin_quit(), None, "quitting again exits");
     }
 
+    /// Closing every window for a move waits for the last one; a draft that cannot be saved
+    /// ends the wait without quitting.
+    #[test]
+    fn closing_all_waits_for_every_window_and_stops_at_a_kept_one() {
+        let mut registry = Registry::default();
+        assert_eq!(registry.begin_close_all(), Vec::<String>::new());
+        assert!(!registry.close_all_done(), "nothing waited for");
+        registry.place(new_message());
+        registry.place(new_message());
+        assert_eq!(registry.begin_close_all().len(), 2);
+        let _ = registry.remove("compose-1");
+        assert!(!registry.close_all_done());
+        let _ = registry.remove("compose-2");
+        assert!(registry.close_all_done());
+        assert!(!registry.quit_done(), "the app goes on");
+        registry.place(new_message());
+        assert_eq!(registry.begin_close_all().len(), 1);
+        assert!(registry.keep_open("compose-3"), "ends the wait");
+        assert!(!registry.close_all_done());
+    }
+
+    /// After a close-all that timed out, the next close asks the page again (a second close
+    /// would close without saving).
+    #[test]
+    fn a_close_all_that_gave_up_leaves_closing_to_the_page() {
+        let mut registry = Registry::default();
+        registry.place(new_message());
+        assert_eq!(registry.begin_close_all(), ["compose-1"]);
+        assert!(!registry.close_via_page("compose-1"), "asked already");
+        registry.abandon_close_all();
+        assert!(registry.close_via_page("compose-1"), "asks the page again");
+        let _ = registry.remove("compose-1");
+        assert!(!registry.close_all_done());
+    }
+
     /// The first close asks the page to save; a second one closes even if the page hangs.
     #[test]
     fn closing_goes_through_the_page_once() {
@@ -659,5 +826,19 @@ mod tests {
 
         let _ = registry.remove("compose-1");
         assert!(registry.close_via_page("compose-1"));
+    }
+
+    /// While the data moves no compose window opens; after a failed move they open again.
+    #[test]
+    fn compose_is_blocked_only_while_the_data_moves() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(ComposeWindows::default());
+        assert!(!blocked(app.handle()));
+        block(app.handle(), true);
+        assert!(blocked(app.handle()));
+        block(app.handle(), false);
+        assert!(!blocked(app.handle()));
     }
 }

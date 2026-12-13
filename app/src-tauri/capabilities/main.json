@@ -134,6 +134,12 @@
     "allow-storage-usage",
     "allow-free-space-preview",
     "allow-free-space",
+    "allow-data-location",
+    "allow-choose-data-dir",
+    "allow-move-data-dir",
+    "allow-data-dir-move-progress",
+    "allow-reveal-data-dir",
+    "allow-remove-old-data-dir",
     "allow-search-on-server"
   ]
 }

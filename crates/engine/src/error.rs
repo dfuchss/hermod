@@ -210,6 +210,9 @@ pub enum Error {
     /// Settings the engine cannot take, and why.
     #[error("{0}")]
     InvalidSettings(String),
+    /// The data directory is being moved: nothing starts until Hermod restarts on it.
+    #[error("Hermod is moving its mail data; it restarts when the move is done")]
+    Relocating,
 }
 
 impl Error {

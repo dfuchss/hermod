@@ -18,6 +18,9 @@ tempfile.workspace = true
 fs4.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 # The query-plan tests record the statements a workload runs.
 rusqlite = { workspace = true, features = ["trace"] }

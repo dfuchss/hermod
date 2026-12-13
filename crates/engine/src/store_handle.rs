@@ -87,6 +87,26 @@ impl StoreHandle {
         Ok(task(&mut guard)?)
     }
 
+    /// Runs `task` on the calling thread with the data directory while the writer is held,
+    /// after copying the WAL into the database where readers allow: nothing is written to
+    /// the store meanwhile (readers never write). A panic in `task` is an error, caught while
+    /// the writer is still held, so it does not poison the writer for every later change.
+    /// Blocks; never on the async runtime.
+    pub(crate) fn frozen<Output>(
+        &self,
+        task: impl FnOnce(&Path) -> Output,
+    ) -> Result<Output, Error> {
+        let guard = self
+            .writer
+            .lock()
+            .map_err(|_| Error::StoreTask("an earlier store task panicked".to_owned()))?;
+        // A reader that holds the WAL keeps it; it is copied with the database then.
+        let _ = guard.scrub_wal();
+        let data_dir = guard.data_dir().to_owned();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task(&data_dir)))
+            .map_err(|_| Error::StoreTask("the task on the held store panicked".to_owned()))
+    }
+
     pub(crate) async fn run<Output: Send + 'static>(
         &self,
         task: impl FnOnce(&mut Store) -> Result<Output, hermod_store::Error> + Send + 'static,

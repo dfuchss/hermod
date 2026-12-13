@@ -136,6 +136,12 @@ const COMMANDS: &[&str] = &[
     "free_space_preview",
     "free_space",
     "search_on_server",
+    "data_location",
+    "choose_data_dir",
+    "move_data_dir",
+    "data_dir_move_progress",
+    "reveal_data_dir",
+    "remove_old_data_dir",
 ];
 
 fn main() {

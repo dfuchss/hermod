@@ -213,6 +213,15 @@ untrusted throwaway CA. Any other build (e.g. the bundle) runs against them afte
 - [ ] Edit an account (host, password). Expected: saved, reconnect uses the new values.
 - [ ] Remove an account. Expected: confirmation; its mail disappears from the UI; keychain entry removed.
 - [ ] Settings changed, restart the app. Expected: persisted.
+- [ ] **[DOCKER]** Settings → Storage → Location: *Show in Finder* opens the data folder. *Move…* into a new, empty folder on another drive (a USB stick or a disk image). Expected: the dialog names the folder, the space needed and the free space; *Move* shows progress, then Hermod restarts; Location shows the new folder, all mail, drafts and local folders are there, and *Old copy* names the old folder. `hermod-cli list INBOX` (app quit) lists the same mail.
+- [ ] Move again into a folder with other files, into a subfolder of the data folder, and onto a full disk image. Expected: each refused with the reason; nothing changes.
+- [ ] During a large move, force-quit Hermod (Activity Monitor). Expected: Hermod starts on the old folder with all mail; the target holds `.hermod-unfinished`; moving into it again works.
+- [ ] *Remove old copy*. Expected: asks first, then the old folder is gone. *Reset to default location* moves the data back.
+- [ ] Move to B, receive mail, then *Reset to default location* while the old copy is still in the default folder. Expected: *Replace it* and *Use it as is* are offered, *Cancel* is the default, and both last-changed times are shown. *Use it as is*: no *Old copy* row afterwards (B is not offered for removal). *Replace*: the default folder has the new mail, and B is the old copy.
+- [ ] With a compose window open (a draft typed), *Move…*. Expected: the draft is saved and the window closes before the copy starts.
+- [ ] Run `hermod-cli --data-dir B sync` while choosing B (a Hermod folder) in *Move…*. Expected: *Replace it* and *Use it as is* are refused; B is unchanged.
+- [ ] During a move, open a `mailto:` link. Expected: a message says Hermod is moving its data; no compose window opens.
+- [ ] Eject the drive with the data folder, start Hermod. Expected: refused with "is its drive connected?"; it starts again once the drive is back (or after deleting `storage.toml`).
 
 ## 12. Quit
 

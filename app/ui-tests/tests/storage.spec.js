@@ -2,7 +2,8 @@
 // out (saved to the accounts file); Free space drops the body of the large attachment mail
 // after showing what it frees; the local search no longer finds its text, the search on the
 // server does, and opening it fetches the body again. Receipts is greyed and synced on demand.
-import { readFileSync } from 'node:fs';
+// Moving the mail data: the demo answers the folder dialog with a new folder of its own.
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect, shoot } from '../support/fixtures.js';
 import { outputDir } from '../support/paths.js';
@@ -81,4 +82,49 @@ test('download options, free space and search on the server', async ({ app }, te
   await openMessage(page, /revised floor plan/);
   await expect(reader(page)).toContainText('fire escape widths');
   await expect(reader(page)).toContainText('Atlas-floor-plan-rev4.pdf');
+});
+
+test('the mail data moves to another folder, the old copy stays', async ({ app }, testInfo) => {
+  const page = app.main;
+  const demo = join(outputDir, 'run', testInfo.testId, 'hermod-demo');
+  await waitForInbox(page);
+  await page.keyboard.press('Meta+,');
+  const settings = page.getByRole('region', { name: 'Settings' });
+  await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Storage' }).click();
+  await expect(settings.getByText(/hermod-demo[\\/]data$/)).toBeVisible();
+  await expect(settings.getByRole('button', { name: 'Reset to default location' })).toHaveCount(0);
+  await expect(settings.getByRole('button', { name: 'Show in', exact: false })).toBeVisible();
+
+  // The chosen folder, what the copy needs and the free space, before anything happens.
+  await settings.getByRole('button', { name: 'Move…' }).click();
+  const confirm = dialog(page);
+  await expect(confirm.getByRole('heading', { name: 'Move mail data here?' })).toBeVisible();
+  await expect(confirm.getByText(/Hermod data$/)).toBeVisible();
+  await expect(confirm.getByText(/^Needs about [\d.]+ \S+; [\d.]+ \S+ are free there\.$/)).toBeVisible();
+  await shoot(page, 'settings-move-data');
+  await confirm.getByRole('button', { name: 'Cancel' }).click();
+  await expect(confirm).toBeHidden();
+  expect(existsSync(join(demo, 'storage.toml'))).toBe(false);
+
+  // Moved: copied and checked, then named in the location file; the old copy is kept.
+  await settings.getByRole('button', { name: 'Move…' }).click();
+  await confirm.getByRole('button', { name: 'Move', exact: true }).click();
+  await expect(confirm.getByRole('heading', { name: 'Mail data moved' })).toBeVisible();
+  await expect(confirm.getByText('Hermod uses the new folder from its next start.')).toBeVisible();
+  const location = readFileSync(join(demo, 'storage.toml'), 'utf8');
+  expect(location).toMatch(/^data_dir = ".*Hermod data"$/m);
+  expect(location).toMatch(/^previous = ".*hermod-demo[\\/]+data"$/m);
+  expect(existsSync(join(demo, 'files', 'Hermod data', 'index.sqlite'))).toBe(true);
+  expect(existsSync(join(demo, 'files', 'Hermod data', '.hermod-unfinished'))).toBe(false);
+  expect(existsSync(join(demo, 'data', 'index.sqlite'))).toBe(true);
+  await confirm.getByRole('button', { name: 'OK' }).click();
+  await expect(settings.getByText(/^Hermod uses .*Hermod data from its next start\.$/)).toBeVisible();
+  await expect(settings.getByRole('button', { name: 'Move…' })).toBeDisabled();
+
+  // The old copy is still the one in use until the restart: removing it is refused.
+  await settings.getByRole('button', { name: 'Remove old copy' }).click();
+  await expect(confirm.getByRole('heading', { name: 'Remove the old copy?' })).toBeVisible();
+  await confirm.getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(toast(page, /uses this folder now/)).toBeVisible();
+  expect(existsSync(join(demo, 'data', 'index.sqlite'))).toBe(true);
 });

@@ -8,7 +8,7 @@ Everything Hermod keeps about accounts and preferences is in one TOML file, `acc
 | Linux | `~/.config/org.fuchss.hermod/accounts.toml` (or under `$XDG_CONFIG_HOME`) |
 | Windows | `%APPDATA%\org.fuchss.hermod\accounts.toml` |
 
-The environment variable `HERMOD_CONFIG` names another file, `HERMOD_DATA_DIR` another [data directory](Privacy-and-Security.md#where-your-data-lives); the command-line client has flags of the same names.
+The environment variable `HERMOD_CONFIG` names another file, `HERMOD_DATA_DIR` another [data directory](Privacy-and-Security.md#where-your-data-lives); the command-line client has flags of the same names. A data directory chosen in Settings → Storage is named in `storage.toml`, see [Where the mail data is](#where-the-mail-data-is).
 
 Dates and times follow the system's regional format, not a setting of Hermod's: on macOS the region and the 24-hour time switch (also when the system language differs from the region, e.g. English with the region Germany), on Windows the regional format and its short time, on Linux `LC_ALL`, `LC_TIME` or `LANG`. Hermod reads them at start. `HERMOD_LOCALE` (a language tag such as `en-GB`) replaces them; the UI tests set it. Mail you send keeps the standard date format in its headers and in the "On …, … wrote:" line of replies.
 
@@ -235,6 +235,37 @@ A change applies from the next sync. A folder you rename in Hermod keeps its ent
 ## Export and import
 
 Settings → Accounts → *Export settings…* writes a TOML file of this file's contents without passwords, file paths and `[[rule]]`; *Import settings…* reads one. Security settings (`[account.openpgp]`, `[account.smime]`, `[account.authentication]`) are never imported: an existing account keeps its own, a new one gets the defaults. See [Usage](Usage.md#import-and-export).
+
+## Where the mail data is
+
+Settings → Storage → Location shows the [data directory](Privacy-and-Security.md#where-your-data-lives) in use, with a button to show it in Finder (Explorer, the file manager).
+
+*Move…* asks for a folder and moves the mail data there:
+
+1. Choose an empty folder, or one that holds Hermod data already. Hermod refuses a folder inside the current one (or around it), a folder with other files, one it cannot write to, and one with too little free space.
+2. Hermod shows the folder, the space the data needs and the free space, and asks.
+3. Open compose windows save their drafts and close; if a draft cannot be saved, the move stops. Then Hermod stops syncing, sending and reminders and copies everything. It checks the copy: the same files with the same sizes, and the store opens. Then it names the new folder and restarts on it.
+4. The old copy stays where it is. *Remove old copy* deletes it, after asking. It is never removed by itself.
+
+A folder that holds Hermod data already (for example on a synced drive, or the old copy of an earlier move) may be older than the data in use. Hermod offers two choices:
+
+- *Replace it* copies the current data there. Only Hermod's own files in that folder are deleted; if it holds other files, Hermod refuses and names one. The data deleted there may be newer than yours. The dialog shows when each last changed and warns when the folder's is newer. *Cancel* is the default button.
+- Hermod refuses both while another Hermod process uses that folder, such as `hermod-cli --data-dir`.
+- *Use it as is* restarts Hermod on that data and copies nothing. The data Hermod used before stays where it is and is not shown any more, including mail that exists only there (local folders, drafts, unsent mail). It is not offered as an old copy to remove, because it may be the newer one.
+
+*Reset to default location* moves the data back to the platform's folder the same way.
+
+If Hermod or the computer stops during a move, Hermod starts on the old folder: the new folder is only named once the copy is complete and checked. A half copy is marked as unfinished and never used; the next move into that folder removes what the half copy wrote and starts over. Files added there since are kept, and the move refuses until they are gone.
+
+The new folder is readable by you only on macOS and Linux (`0700`). File systems without Unix permissions (FAT, exFAT, some network shares) cannot do that; there the drive's mount options decide who can read the data. On Windows, a folder outside your user profile keeps the permissions of the drive or the folder above it, which may let other users of the computer read your mail; choose a folder only you can open.
+
+The chosen folder is named in `storage.toml` next to `accounts.toml`. It is not part of the accounts file, so a settings export does not carry it. Which folder is used:
+
+1. `HERMOD_DATA_DIR` (or the command-line client's `--data-dir`), if set. *Move…* is off then.
+2. The folder in `storage.toml`.
+3. The platform's folder.
+
+`hermod-cli` reads `storage.toml` too, so it uses the same folder as the app. If the folder in `storage.toml` is missing (a drive that is not connected), Hermod and `hermod-cli` refuse to start instead of starting empty. Connect the drive, or delete `storage.toml` to use the platform's folder.
 
 ## Stored elsewhere
 

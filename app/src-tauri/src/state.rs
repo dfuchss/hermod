@@ -26,11 +26,16 @@ pub(crate) struct AppState {
     pub passwords: Arc<SessionPasswords>,
     /// The add-account dialog's search for server settings.
     pub discoveries: Discoveries,
+    /// The accounts file and the data directory in use.
+    pub paths: Paths,
+    /// The data directory used unless another is chosen (the demo's own in the demo).
+    pub default_data_dir: std::path::PathBuf,
 }
 
 impl AppState {
     /// Opens the engine on the platform directories (shared with `hermod-cli`; `HERMOD_CONFIG`
-    /// and `HERMOD_DATA_DIR` override them) with the platform keyring. Without a keyring,
+    /// and `HERMOD_DATA_DIR` override them, and a data folder chosen in Settings > Storage
+    /// replaces the platform's) with the platform keyring. Without a keyring,
     /// passwords are asked for in the UI.
     #[cfg(not(feature = "demo"))]
     pub(crate) fn open(app: &AppHandle) -> Result<Self, hermod_engine::Error> {
@@ -89,6 +94,10 @@ impl AppState {
         passwords: Arc<SessionPasswords>,
         crypto: Backends,
     ) -> Result<Self, hermod_engine::Error> {
+        #[cfg(not(feature = "demo"))]
+        let default_data_dir = Paths::platform()?.data_dir;
+        #[cfg(feature = "demo")]
+        let default_data_dir = paths.data_dir.clone();
         let preferences = config.preferences();
         let settings = EngineSettings {
             undo_window: preferences.undo.window(),
@@ -101,7 +110,7 @@ impl AppState {
             .with_identities(config.identities)
             .with_signatures(config.signatures)
             .with_rules(config.rules)
-            .keeping_config_file(paths.config_file, preferences);
+            .keeping_config_file(paths.config_file.clone(), preferences);
         if let Some(backend) = crypto.openpgp {
             engine = engine.with_crypto(backend);
         }
@@ -117,6 +126,8 @@ impl AppState {
             engine,
             passwords,
             discoveries: Discoveries::default(),
+            paths,
+            default_data_dir,
         })
     }
 }

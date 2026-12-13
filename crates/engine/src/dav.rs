@@ -360,6 +360,9 @@ impl<C: Connector> Engine<C> {
     /// The command channel of the DAV account's actor, starting it first if needed.
     async fn dav_commands(&self, account: &AccountId) -> Result<mpsc::Sender<DavCommand>, Error> {
         let mut actors = self.dav_actors.lock().await;
+        if self.is_relocating() {
+            return Err(Error::Relocating);
+        }
         if self.is_paused(account) {
             return Err(Error::ActorStopped(account.to_string()));
         }

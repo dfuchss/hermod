@@ -299,6 +299,10 @@ impl<C: Connector> ReminderScheduler<'_, C> {
     /// Announces the alarms due now that were not shown before (one
     /// [`EngineEvent::EventReminders`]) and returns how long to wait for the next check.
     pub async fn check(&mut self) -> Duration {
+        // While the data directory moves, nothing is shown or written; Hermod restarts after.
+        if self.engine.is_relocating() {
+            return Duration::from_secs(MAX_WAIT.unsigned_abs());
+        }
         if !self.fired.loaded() {
             self.fired = Fired::load(self.engine.reminders.file.clone()).await;
         }
@@ -658,12 +662,15 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             return;
         }
         // A memory that cannot be written stays in memory and changed: the next check tries
-        // again.
-        if fired::save(self.fired.contents()).await.is_ok() {
-            self.fired.saved();
-            self.saved = Some(now);
-        } else {
-            self.saved = None;
+        // again. One the data move held back is written once the move ends (it restarts the
+        // app on success).
+        match fired::save(self.fired.contents(), self.engine.relocating.clone()).await {
+            Ok(true) => {
+                self.fired.saved();
+                self.saved = Some(now);
+            }
+            Ok(false) => {}
+            Err(_) => self.saved = None,
         }
     }
 
