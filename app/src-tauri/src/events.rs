@@ -39,6 +39,9 @@ pub(crate) async fn forward_engine_events(
     loop {
         match events.recv().await {
             Ok(engine_event) => {
+                if let EngineEvent::DavRedirected { account, .. } = &engine_event {
+                    crate::dav::redirect_reported(account);
+                }
                 let _ = app.emit_to(MAIN_WINDOW, event::ENGINE, engine_event);
             }
             // Events were dropped: the UI cannot know what changed and reloads what it shows.

@@ -73,12 +73,53 @@ pub(crate) async fn update_dav_account<C: Connector>(
     dav_account_added(engine, &account, keyring_error).await
 }
 
+/// Accounts whose question about a redirect is open now: one window per account.
+static ASKING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// Accounts and the address the user declined: not offered again, whoever asks, until the
+/// engine reports a redirect of the account anew ([`redirect_reported`]).
+static DECLINED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// The engine reported a redirect of `account` (again): a declined address may be asked about.
+pub(crate) fn redirect_reported(account: &str) {
+    DECLINED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|(declined, _)| declined != account);
+}
+
+/// Marks the question about `account` open for as long as it lives.
+struct Asking(String);
+
+impl Asking {
+    fn enter(account: &str) -> CommandResult<Self> {
+        let mut open = ASKING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if open.iter().any(|asking| asking == account) {
+            return Err("The question about this address is open already.".to_owned());
+        }
+        open.push(account.to_owned());
+        Ok(Self(account.to_owned()))
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        ASKING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|asking| *asking != self.0);
+    }
+}
+
 /// What `confirm_dav_redirect` does: the address the account's discovery was redirected to,
-/// `expected` being the one the user was shown, becomes its URL. Under the same lock as an
-/// account edit, with the same rule: a password goes to another server only if the user typed
-/// it again. The consent does not come from the page (a script there could give it): `ask`
-/// shows the question, naming the address as the backend knows it, in a window of its own, and
-/// says whether the user agreed.
+/// `expected` being the one the user was shown, becomes its URL. With the same rule as an
+/// account edit: a password goes to another server only if the user typed it again. The
+/// consent does not come from the page (a script there could give it): `ask` shows the
+/// question, naming the address as the backend knows it, in a window of its own, and says
+/// whether the user agreed; one such window is open per account at a time, and a declined
+/// address is not offered again until the engine reports it anew. The edit lock is not held
+/// while the question is open (the engine checks again that the address still waits).
 pub(crate) async fn confirm_dav_redirect<C: Connector, Ask, Answer>(
     engine: &Engine<C>,
     passwords: &SessionPasswords,
@@ -90,31 +131,26 @@ where
     Ask: FnOnce(String) -> Answer,
     Answer: std::future::Future<Output = bool>,
 {
-    let _editing = ACCOUNT_EDIT.lock().await;
     let id = account_id(account.trim())?;
+    let (target, question) = {
+        let _editing = ACCOUNT_EDIT.lock().await;
+        redirect_question(engine, &id, expected, &password)?
+    };
+    let _asking = Asking::enter(account)?;
+    if !ask(question).await {
+        DECLINED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((account.to_owned(), hermod_engine::normalized_url(&target)));
+        return Err("The address was not changed.".to_owned());
+    }
+    let _editing = ACCOUNT_EDIT.lock().await;
     let current = engine
         .config()
         .dav
         .into_iter()
         .find(|known| known.id == id)
         .ok_or_else(|| format!("no DAV account {id}"))?;
-    let target = engine
-        .pending_dav_redirect(&id)
-        .ok_or_else(|| "no redirect waits for your confirmation".to_owned())?;
-    if hermod_engine::normalized_url(expected) != hermod_engine::normalized_url(&target) {
-        return Err("the address changed, check again".to_owned());
-    }
-    if password.is_empty() && url_host(&target) != url_host(&current.url) {
-        return Err(crate::mail::PASSWORD_AGAIN.to_owned());
-    }
-    let origin = origin_of(&target);
-    let question = format!(
-        "Use {origin}?\n\nThe server of {id} sends its contacts and calendars to {origin}. \
-         Your user name and password will be sent there.\n\nContinue only if you expect this."
-    );
-    if !ask(question).await {
-        return Err("The address was not changed.".to_owned());
-    }
     let (_keyring_error, backup) = keep_new_password(passwords, &id, password);
     if let Err(error) = engine.confirm_dav_redirect(&id, expected).await {
         if engine.config().dav_account(&id) == Some(&current) {
@@ -125,18 +161,59 @@ where
     Ok(())
 }
 
-/// The scheme, host (in punycode, so a look-alike shows) and non-default port of `url`.
-fn origin_of(url: &str) -> String {
-    tauri::Url::parse(&hermod_engine::normalized_url(url)).map_or_else(
-        |_| url.to_owned(),
-        |parsed| {
-            let host = parsed.host_str().unwrap_or_default();
-            match parsed.port() {
-                Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
-                None => format!("{}://{host}", parsed.scheme()),
-            }
-        },
-    )
+/// The checks before the question and the question: the address that waits, as the backend
+/// knows it.
+fn redirect_question<C: Connector>(
+    engine: &Engine<C>,
+    id: &hermod_engine::AccountId,
+    expected: &str,
+    password: &str,
+) -> CommandResult<(String, String)> {
+    let current = engine
+        .config()
+        .dav
+        .into_iter()
+        .find(|known| known.id == *id)
+        .ok_or_else(|| format!("no DAV account {id}"))?;
+    let target = engine
+        .pending_dav_redirect(id)
+        .ok_or_else(|| "no redirect waits for your confirmation".to_owned())?;
+    let normal = hermod_engine::normalized_url(&target);
+    if hermod_engine::normalized_url(expected) != normal {
+        return Err("the address changed, check again".to_owned());
+    }
+    if DECLINED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|(account, declined)| *account == id.to_string() && *declined == normal)
+    {
+        return Err(
+            "You declined this address; it is offered again when the server sends you there anew."
+                .to_owned(),
+        );
+    }
+    if password.is_empty() && url_host(&target) != url_host(&current.url) {
+        return Err(crate::mail::PASSWORD_AGAIN.to_owned());
+    }
+    // An address that cannot be shown is not agreed to.
+    let origin = origin_of(&target).ok_or_else(|| "The address cannot be shown.".to_owned())?;
+    let question = format!(
+        "Use {origin}?\n\nThe server of {id} sends its contacts and calendars to {origin}. \
+         Your user name and password will be sent there.\n\nContinue only if you expect this."
+    );
+    Ok((target, question))
+}
+
+/// The scheme, host (in punycode, so a look-alike shows) and non-default port of `url`; None
+/// if it does not parse or names no host.
+fn origin_of(url: &str) -> Option<String> {
+    let parsed = tauri::Url::parse(&hermod_engine::normalized_url(url)).ok()?;
+    let host = parsed.host_str().filter(|host| !host.is_empty())?;
+    Some(match parsed.port() {
+        Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+        None => format!("{}://{host}", parsed.scheme()),
+    })
 }
 
 /// The server a URL names: its host, in lower case, and its port (the scheme's if it names
@@ -324,8 +401,32 @@ mod tests {
             "typed".to_owned(),
             |question| {
                 *asked.lock().unwrap() = question;
+                // The edit lock is free while the question is open.
+                assert!(ACCOUNT_EDIT.try_lock().is_ok());
                 async { false }
             },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, "The address was not changed.");
+        // A declined address is not offered again until the engine reports it anew.
+        let error = confirm_dav_redirect(
+            &engine,
+            &passwords,
+            ("moved-b", MOVED),
+            "typed".to_owned(),
+            |_| async { panic!("asked again") },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("You declined"), "{error}");
+        redirect_reported("moved-b");
+        let error = confirm_dav_redirect(
+            &engine,
+            &passwords,
+            ("moved-b", MOVED),
+            "typed".to_owned(),
+            |_| async { false },
         )
         .await
         .unwrap_err();
@@ -338,6 +439,21 @@ mod tests {
             secrets::load_password(&id).unwrap().as_deref(),
             Some("app-password")
         );
+    }
+
+    #[test]
+    fn one_question_is_open_per_account_and_an_unshowable_address_is_not_asked() {
+        let first = Asking::enter("asked").unwrap();
+        assert!(Asking::enter("asked").is_err());
+        assert!(Asking::enter("another").is_ok());
+        drop(first);
+        assert!(Asking::enter("asked").is_ok());
+        assert_eq!(
+            origin_of("https://dav.other.example:8443/x"),
+            Some("https://dav.other.example:8443".to_owned())
+        );
+        assert_eq!(origin_of("https://exa mple/"), None);
+        assert_eq!(origin_of("https://"), None);
     }
 
     #[tokio::test]
