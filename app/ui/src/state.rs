@@ -781,6 +781,10 @@ impl Ui {
                 self.toast(crate::toasts::conflict_notice(&account, &title));
                 true
             }
+            EngineEvent::DavRedirected { account, from, to } => {
+                self.toast(crate::toasts::redirect_notice(&account, &from, &to));
+                false
+            }
             _ => true,
         };
         if changed {
@@ -819,6 +823,7 @@ impl Ui {
             event @ (EngineEvent::CalendarSynced { .. }
             | EngineEvent::ContactsSynced { .. }
             | EngineEvent::DavChangesSaved { .. }
+            | EngineEvent::DavRedirected { .. }
             | EngineEvent::DavConflict { .. }) => {
                 self.dav_event(event);
                 None

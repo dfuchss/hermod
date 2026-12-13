@@ -26,14 +26,19 @@ pub(crate) enum ToastAction {
     Reconnect,
     /// Asks for the account's password again.
     EnterPassword(String),
+    /// Uses the address a DAV account's discovery was redirected to as the account's URL.
+    UseAddress { account: String, target: String },
 }
 
 impl ToastAction {
-    fn label(&self) -> &'static str {
+    fn label(&self) -> String {
         match self {
-            Self::Undo { .. } | Self::UndoSend { .. } | Self::UndoFlag { .. } => "Undo",
-            Self::Reconnect => "Reconnect",
-            Self::EnterPassword(_) => "Enter password",
+            Self::Undo { .. } | Self::UndoSend { .. } | Self::UndoFlag { .. } => "Undo".to_owned(),
+            Self::Reconnect => "Reconnect".to_owned(),
+            Self::EnterPassword(_) => "Enter password".to_owned(),
+            Self::UseAddress { target, .. } => {
+                format!("Use {}", crate::discovery::url_host(target))
+            }
         }
     }
 }
@@ -155,6 +160,23 @@ pub(crate) fn conflict_notice(account: &str, title: &str) -> NewToast {
     }
 }
 
+/// The error toast about a DAV account whose discovery leads to another host: it names the
+/// host and offers to use that address (the confirmation the mail account form asks for as
+/// "I trust ...").
+pub(crate) fn redirect_notice(account: &str, from: &str, to: &str) -> NewToast {
+    NewToast {
+        group: Some(ErrorKind::Other),
+        ..NewToast::new(
+            NoticeKind::Error,
+            format!("{account}: {}", crate::status::redirect_text(from, to)),
+        )
+        .with_action(ToastAction::UseAddress {
+            account: account.to_owned(),
+            target: to.to_owned(),
+        })
+    }
+}
+
 /// The stack, bottom right; each toast has its action and a close button.
 #[component]
 pub(crate) fn Toasts() -> impl IntoView {
@@ -255,6 +277,35 @@ mod tests {
     #[test]
     fn the_offline_button_says_it_reconnects() {
         assert_eq!(ToastAction::Reconnect.label(), "Reconnect");
+    }
+
+    #[test]
+    fn a_redirect_to_another_host_offers_to_use_its_address() {
+        let toast = redirect_notice(
+            "cloud",
+            "cloud.example.org",
+            "https://dav.other.example/dav/",
+        );
+        assert_eq!(toast.kind, NoticeKind::Error);
+        assert!(
+            toast.text.starts_with("cloud: cloud.example.org sends"),
+            "{}",
+            toast.text
+        );
+        assert!(
+            toast.text.contains("https://dav.other.example/dav/"),
+            "{}",
+            toast.text
+        );
+        let action = toast.action.expect("action");
+        assert_eq!(action.label(), "Use dav.other.example");
+        assert_eq!(
+            action,
+            ToastAction::UseAddress {
+                account: "cloud".to_owned(),
+                target: "https://dav.other.example/dav/".to_owned(),
+            }
+        );
     }
 
     #[test]

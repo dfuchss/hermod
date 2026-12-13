@@ -407,6 +407,14 @@ pub(crate) fn run_toast_action(ui: Ui, action: ToastAction) {
             ui.report(api::sync_now().await);
         }),
         ToastAction::EnterPassword(account) => ui.request_password(account),
+        ToastAction::UseAddress { account, target } => leptos::task::spawn_local(async move {
+            if ui
+                .report(crate::dav_api::confirm_dav_redirect(&account, &target).await)
+                .is_some()
+            {
+                ui.notify(NoticeKind::Info, format!("{account} now uses {target}"));
+            }
+        }),
     }
 }
 

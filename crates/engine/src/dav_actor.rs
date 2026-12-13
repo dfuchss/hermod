@@ -164,6 +164,13 @@ impl<C: Connector> DavActor<C> {
         }
         self.context.emit(match &result {
             Ok(()) => EngineEvent::DavSyncFinished { account },
+            Err(Error::Backend(BackendError::Redirected { from, to })) => {
+                EngineEvent::DavRedirected {
+                    account,
+                    from: from.clone(),
+                    to: to.clone(),
+                }
+            }
             Err(error) => EngineEvent::DavSyncFailed {
                 account,
                 error: error.to_string(),

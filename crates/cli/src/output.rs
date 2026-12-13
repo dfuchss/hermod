@@ -222,6 +222,7 @@ pub(crate) fn event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> 
         | EngineEvent::CalendarSynced { .. }
         | EngineEvent::DavSyncFinished { .. }
         | EngineEvent::DavSyncFailed { .. }
+        | EngineEvent::DavRedirected { .. }
         | EngineEvent::CollectionSyncFailed { .. }
         | EngineEvent::DavChangesSaved { .. }
         | EngineEvent::DavConflict { .. } => dav_event(out, event),
@@ -274,6 +275,11 @@ fn dav_event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> {
                 counts.skipped
             )
         }
+        EngineEvent::DavRedirected { account, from, to } => writeln!(
+            out,
+            "{account}: {from} sends contacts and calendars to {}; to use it, run `dav` with that address",
+            one_line(to)
+        ),
         EngineEvent::DavSyncFailed { account, error } => {
             writeln!(out, "{account}: sync failed: {}", one_line(error))
         }

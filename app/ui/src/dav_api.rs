@@ -12,6 +12,21 @@ pub(crate) async fn list_dav_accounts() -> Result<Vec<DavAccountSummary>, String
 }
 
 #[derive(Serialize)]
+struct ConfirmRedirectArguments<'a> {
+    account: &'a str,
+    target: &'a str,
+}
+
+/// Uses `target`, the address the account's discovery was redirected to, as its URL.
+pub(crate) async fn confirm_dav_redirect(account: &str, target: &str) -> Result<(), String> {
+    call(
+        "confirm_dav_redirect",
+        ConfirmRedirectArguments { account, target },
+    )
+    .await
+}
+
+#[derive(Serialize)]
 struct ListContactsArguments<'a> {
     query: Option<&'a str>,
 }

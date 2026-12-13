@@ -104,6 +104,7 @@ pub fn run() {
             discovery::discover_settings,
             discovery::cancel_discovery,
             commands::update_dav_account,
+            commands::confirm_dav_redirect,
             commands::list_calendars,
             commands::agenda,
             commands::get_invitation,

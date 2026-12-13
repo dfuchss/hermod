@@ -533,6 +533,14 @@ pub enum EngineEvent {
         account: String,
         error: String,
     },
+    /// The discovery of a DAV account leads to another host (`to`, a URL), which the user has
+    /// to confirm before the login goes there ([`Engine::confirm_dav_redirect`]); `from` is the
+    /// host entered. The sync did not run.
+    DavRedirected {
+        account: String,
+        from: String,
+        to: String,
+    },
     /// Waiting changes to contacts or events of a DAV account reached the server.
     DavChangesSaved {
         account: String,

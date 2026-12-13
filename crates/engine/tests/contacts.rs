@@ -976,3 +976,65 @@ async fn contacts_account_ids_must_be_unique_in_the_accounts_file() {
         opened.err()
     );
 }
+
+#[tokio::test]
+async fn a_redirect_to_another_host_is_reported_for_the_user_to_confirm() {
+    let setup = Setup::new().await;
+    setup.dav.set_dav_tree(false);
+    setup
+        .dav
+        .set_well_known_redirect("https://dav.other.example/remote.php/dav/");
+    let mut events = setup.engine.subscribe();
+    let error = setup.engine.sync_dav(&cloud()).await.unwrap_err();
+    assert!(
+        matches!(&error, Error::Backend(BackendError::Redirected { to, .. })
+            if to == "https://dav.other.example/remote.php/dav/"),
+        "{error}"
+    );
+    let mut redirected = None;
+    let mut failed = false;
+    while let Ok(event) = events.try_recv() {
+        match event {
+            EngineEvent::DavRedirected { account, from, to } => {
+                redirected = Some((account, from, to));
+            }
+            EngineEvent::DavSyncFailed { .. } => failed = true,
+            _ => {}
+        }
+    }
+    let (account, from, to) = redirected.expect("the redirect is reported");
+    assert_eq!(account, "cloud");
+    assert_eq!(from, "127.0.0.1");
+    assert_eq!(to, "https://dav.other.example/remote.php/dav/");
+    assert!(!failed, "a redirect to confirm is no plain failure");
+}
+
+#[tokio::test]
+async fn a_confirmed_redirect_is_stored_normalised_and_only_over_https() {
+    let setup = Setup::new().await;
+    let before = setup.engine.config().dav_account(&cloud()).cloned();
+    let plain = setup
+        .engine
+        .confirm_dav_redirect(&cloud(), "http://dav.other.example/")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(plain, Error::Backend(BackendError::Configuration(_))),
+        "{plain}"
+    );
+    assert_eq!(setup.engine.config().dav_account(&cloud()).cloned(), before);
+
+    setup
+        .engine
+        .confirm_dav_redirect(&cloud(), " dav.other.example/remote.php/dav ")
+        .await
+        .expect("confirmed");
+    let stored = setup
+        .engine
+        .config()
+        .dav_account(&cloud())
+        .cloned()
+        .expect("account");
+    assert_eq!(stored.url, "https://dav.other.example/remote.php/dav");
+    assert_eq!(stored.username, "ada");
+}

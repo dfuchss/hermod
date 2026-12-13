@@ -212,10 +212,14 @@ pub(crate) fn dav_backend<K: Kind>(
         username: account.username.clone(),
         password,
     };
-    // A redirect to another host of the same registrable domain (icloud.com to
-    // p12-caldav.icloud.com) is followed; any other one is for the user to confirm.
-    Ok(DavBackend::new(&account.url, &credentials, transport)?
-        .trusting_redirects(|from, to| crate::discovery::trust::within(to, from)))
+    Ok(DavBackend::new(&account.url, &credentials, transport)?.trusting_redirects(trusts_redirect))
+}
+
+/// Whether discovery may follow a redirect from the host the user entered to `to`: another
+/// host of the same registrable domain (icloud.com to p12-caldav.icloud.com) is followed;
+/// any other one is for the user to confirm.
+fn trusts_redirect(from: &str, to: &str) -> bool {
+    crate::discovery::trust::within(to, from)
 }
 
 /// A contacts or calendar backend that reports a refused password to the password source (so
@@ -452,5 +456,27 @@ impl Connector for TlsConnector {
             })
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod dav_redirect_tests {
+    use super::trusts_redirect;
+
+    #[test]
+    fn redirects_within_the_registrable_domain_are_followed() {
+        assert!(trusts_redirect("icloud.com", "p12-caldav.icloud.com"));
+        assert!(trusts_redirect("fastmail.com", "carddav.fastmail.com"));
+        assert!(trusts_redirect("cloud.example.org", "dav.example.org"));
+        assert!(trusts_redirect("cloud.example.co.uk", "dav.example.co.uk"));
+    }
+
+    #[test]
+    fn other_hosts_are_left_to_the_user() {
+        assert!(!trusts_redirect("cloud.example.org", "dav.other.example"));
+        assert!(!trusts_redirect("example.org", "example.org.evil.net"));
+        assert!(!trusts_redirect("example.org", "notexample.org"));
+        // A public suffix is no domain.
+        assert!(!trusts_redirect("co.uk", "evil.co.uk"));
     }
 }

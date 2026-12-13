@@ -103,6 +103,25 @@ pub(crate) async fn update_dav_account(
     crate::dav::update_dav_account(&state.engine, &state.passwords, account).await
 }
 
+/// Uses the address a DAV account's discovery was redirected to (confirmed by the user) as
+/// its URL, and syncs the account again.
+#[tauri::command]
+pub(crate) async fn confirm_dav_redirect(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account: String,
+    target: String,
+) -> CommandResult<()> {
+    let id = account_id(&account)?;
+    state
+        .engine
+        .confirm_dav_redirect(&id, &target)
+        .await
+        .map_err(|error| error.to_string())?;
+    watch_later(app, account);
+    Ok(())
+}
+
 /// The synced calendars of every DAV account.
 #[tauri::command]
 pub(crate) async fn list_calendars(

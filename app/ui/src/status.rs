@@ -90,6 +90,12 @@ pub(crate) fn apply(status: &mut SyncStatus, event: &EngineEvent) {
         | EngineEvent::DavSyncFailed { account, error } => {
             status.insert(account.clone(), AccountStatus::Failed(error.clone()));
         }
+        EngineEvent::DavRedirected { account, from, to } => {
+            status.insert(
+                account.clone(),
+                AccountStatus::Failed(redirect_text(from, to)),
+            );
+        }
         EngineEvent::IdleFailed { account, error } => {
             status.insert(
                 account.clone(),
@@ -137,6 +143,11 @@ fn describe_tally(changes: Tally) -> String {
     }
 }
 
+/// What the user is told when an account's discovery leads to another host.
+pub(crate) fn redirect_text(from: &str, to: &str) -> String {
+    format!("{from} sends contacts and calendars to {to}; use that address only if you trust it")
+}
+
 /// One text per account, e.g. `work: synced (3 new)`.
 pub(crate) fn describe(account: &str, status: &AccountStatus) -> String {
     match status {
@@ -175,6 +186,36 @@ mod tests {
             .iter()
             .map(|(account, status)| describe(account, status))
             .collect()
+    }
+
+    #[test]
+    fn a_redirect_to_another_host_fails_the_account_with_its_target_named() {
+        let mut status = SyncStatus::new();
+        apply(
+            &mut status,
+            &EngineEvent::DavRedirected {
+                account: "cloud".to_owned(),
+                from: "cloud.example.org".to_owned(),
+                to: "https://dav.other.example/dav/".to_owned(),
+            },
+        );
+        assert!(matches!(
+            status.get("cloud"),
+            Some(AccountStatus::Failed(_))
+        ));
+        let [line] = &text(&status)[..] else {
+            panic!("one account");
+        };
+        assert!(line.starts_with("cloud: cloud.example.org sends"), "{line}");
+        assert!(line.contains("https://dav.other.example/dav/"), "{line}");
+        // A later successful sync clears it.
+        apply(
+            &mut status,
+            &EngineEvent::DavSyncFinished {
+                account: "cloud".to_owned(),
+            },
+        );
+        assert_eq!(text(&status), ["cloud: synced (no changes)"]);
     }
 
     #[test]
