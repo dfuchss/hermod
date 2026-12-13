@@ -81,7 +81,7 @@ impl TestHome {
         home.write_pinentry();
         home.write_agent_configuration(false);
         #[cfg(windows)]
-        home.launch_agent();
+        home.launch("gpg-agent");
         home
     }
 
@@ -149,14 +149,14 @@ impl TestHome {
             .status();
     }
 
-    /// Starts the agent, so gpg never starts it: on Windows gpg loses its stderr when it does
-    /// (see `ProcessRunner::launch_daemons`), and a test's own gpg calls write their log there.
-    #[cfg(windows)]
-    fn launch_agent(&self) {
+    /// Starts the home's `daemon` (`gpg-agent`, `dirmngr`) for a test that runs gpg or gpgsm
+    /// itself, so they never start it: on Windows they lose their stderr when they do (see
+    /// `ProcessRunner::prepare_daemons`). The agent of a new home is started on Windows.
+    pub fn launch(&self, daemon: &str) {
         let _ = Command::new(&self.gpgconf)
             .arg("--homedir")
             .arg(self.path())
-            .args(["--launch", "gpg-agent"])
+            .args(["--launch", daemon])
             .status();
     }
 

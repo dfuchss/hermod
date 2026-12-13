@@ -346,6 +346,7 @@ impl Home {
     }
 
     fn load_crl(&self, name: &str) {
+        self.directory.launch("dirmngr");
         let status = Command::new(&self.gpgsm)
             .arg("--homedir")
             .arg(self.path())
@@ -590,21 +591,18 @@ async fn gpgsm_gcm_encryption_is_not_usable_yet() {
         return;
     };
     let owner = home.import_owner().await;
+    // A file, not stdin: gpgsm on Windows reads stdin as text.
+    let message = home.path().join("message.txt");
+    std::fs::write(&message, MESSAGE).expect("message file");
     let output = Command::new(&home.gpgsm)
         .arg("--homedir")
         .arg(home.path())
         .args(["--batch", "--no-tty", "--pinentry-mode", "error"])
         .args(["--cipher-algo", "AES256-GCM", "--recipient", owner.as_str()])
         .args(["--encrypt", "--output", "-"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
+        .arg(&message)
         .stderr(std::process::Stdio::null())
-        .spawn()
-        .and_then(|mut child| {
-            use std::io::Write as _;
-            child.stdin.take().expect("stdin").write_all(MESSAGE)?;
-            child.wait_with_output()
-        })
+        .output()
         .expect("gpgsm encrypts");
     if !output.status.success() {
         // gpgsm before 2.5.20 (2.4.9 on Fedora 45) has no GCM encryption at all.
