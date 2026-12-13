@@ -14,15 +14,25 @@ pub(crate) async fn list_dav_accounts() -> Result<Vec<DavAccountSummary>, String
 #[derive(Serialize)]
 struct ConfirmRedirectArguments<'a> {
     account: &'a str,
+    target: &'a str,
     password: &'a str,
 }
 
-/// Uses the address the account's discovery was last redirected to as its URL; the backend
-/// knows the address, and the password has to be typed for a new host.
-pub(crate) async fn confirm_dav_redirect(account: &str, password: &str) -> Result<(), String> {
+/// Uses the address the account's discovery was redirected to, `target`, as its URL: the
+/// backend refuses it if the redirect is another one by now, asks the user in a window of its
+/// own, and wants the password typed again for a new server.
+pub(crate) async fn confirm_dav_redirect(
+    account: &str,
+    target: &str,
+    password: &str,
+) -> Result<(), String> {
     call(
         "confirm_dav_redirect",
-        ConfirmRedirectArguments { account, password },
+        ConfirmRedirectArguments {
+            account,
+            target,
+            password,
+        },
     )
     .await
 }

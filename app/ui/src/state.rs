@@ -243,6 +243,19 @@ impl Ui {
         self.account_prompts.get_value().redirect_request
     }
 
+    /// An open question about `account` is asked again about `to` if that is another address
+    /// than the one it names (the dialog shows what the user would agree to).
+    pub(crate) fn refresh_redirect_request(self, account: &str, to: &str) {
+        self.redirect_request().update(|asked| {
+            if let Some((waiting, target)) = asked
+                && waiting == account
+                && target != to
+            {
+                to.clone_into(target);
+            }
+        });
+    }
+
     /// Asks whether DAV account `account` should use `target`, where its discovery leads.
     pub(crate) fn request_redirect(self, account: String, target: String) {
         self.redirect_request().set(Some((account, target)));
@@ -798,6 +811,7 @@ impl Ui {
             EngineEvent::DavRedirected { account, from, to } => {
                 self.toasts()
                     .update(|stack| stack.dismiss_redirect(&account));
+                self.refresh_redirect_request(&account, &to);
                 self.toast(crate::toasts::redirect_notice(&account, &from, &to));
                 false
             }
@@ -995,6 +1009,28 @@ mod tests {
         };
         assert_eq!(state("work"), Some(ConnectionState::Offline));
         assert_eq!(state("home"), Some(ConnectionState::Online));
+    }
+
+    #[test]
+    fn an_open_redirect_question_follows_a_newer_address_of_its_account() {
+        let owner = Owner::new();
+        owner.set();
+        let ui = Ui::new();
+        ui.request_redirect("cloud".to_owned(), "https://a.example/".to_owned());
+        ui.refresh_redirect_request("work", "https://b.example/");
+        assert_eq!(
+            ui.redirect_request().get_untracked(),
+            Some(("cloud".to_owned(), "https://a.example/".to_owned()))
+        );
+        ui.refresh_redirect_request("cloud", "https://b.example/");
+        assert_eq!(
+            ui.redirect_request().get_untracked(),
+            Some(("cloud".to_owned(), "https://b.example/".to_owned()))
+        );
+        // No question open: nothing opens by itself.
+        ui.redirect_request().set(None);
+        ui.refresh_redirect_request("cloud", "https://c.example/");
+        assert_eq!(ui.redirect_request().get_untracked(), None);
     }
 
     #[test]

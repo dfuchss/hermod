@@ -32,14 +32,14 @@ fn RedirectForm(account: String, target: String) -> impl IntoView {
     );
     let button = format!("Use {origin}");
     let submit = {
-        let account = account.clone();
+        let (account, target) = (account.clone(), target.clone());
         move |event: leptos::ev::SubmitEvent| {
             event.prevent_default();
-            let account = account.clone();
+            let (account, target) = (account.clone(), target.clone());
             let typed = password.get_untracked();
             leptos::task::spawn_local(async move {
                 if ui
-                    .report(dav_api::confirm_dav_redirect(&account, &typed).await)
+                    .report(dav_api::confirm_dav_redirect(&account, &target, &typed).await)
                     .is_some()
                 {
                     ui.toasts().update(|stack| stack.dismiss_redirect(&account));
