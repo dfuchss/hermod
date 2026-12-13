@@ -106,8 +106,12 @@ mod tests {
         drop(first);
         // Tokio closes the handle on its next turn.
         let closed = async {
-            while std::fs::File::open(&path).is_ok() {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            loop {
+                match std::fs::File::open(&path) {
+                    Ok(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                    Err(error) => panic!("{error}"),
+                }
             }
         };
         tokio::time::timeout(std::time::Duration::from_secs(5), closed)
