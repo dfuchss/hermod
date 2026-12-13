@@ -96,6 +96,13 @@ export class Bridge {
         ...displayEnv(),
         HOME: home,
         TMPDIR: `${dir}/`,
+        // Windows spells the temp directory TEMP/TMP (the demo's files and the tests' reads).
+        TEMP: dir,
+        TMP: dir,
+        // Windows: WebView2 keeps its profile per app identifier, and one browser process serves
+        // every app with the same one, so a test run would share (and, with the demo's theme
+        // switch, change) the owner's real Hermod. Its own folder keeps it apart.
+        WEBVIEW2_USER_DATA_FOLDER: join(home, 'webview2'),
         GNUPGHOME: join(home, 'gnupg'),
         HERMOD_DEMO: '1',
         HERMOD_DEMO_VIEW: view,
