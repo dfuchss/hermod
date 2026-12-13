@@ -153,7 +153,7 @@ impl<C: Connector> Engine<C> {
     /// the server could tell the attendees it was cancelled. Returns the event's new id.
     pub async fn move_event(&self, event: EventId, calendar: CalendarId) -> Result<EventId, Error> {
         let loaded = self.load_event(event).await?;
-        if !loaded.calendar.read_only && locked(&loaded, &self.all_own_addresses()).is_some() {
+        if !loaded.calendar.read_only && shared(&loaded, &self.all_own_addresses()) {
             return Err(Error::DavChange(NOT_MOVABLE.to_owned()));
         }
         let accounts = self.dav_account_ids();
@@ -324,20 +324,31 @@ fn instance(loaded: &Loaded, occurrence: Option<OccurrenceRef>) -> Result<Option
         .transpose()
 }
 
-/// Why the user cannot change the event; None if they can. Attendees count in the series and
-/// in every changed occurrence, also without an ORGANIZER (a server could still tell them).
+/// Why the user cannot change the event; None if they can.
 fn locked(loaded: &Loaded, me: &[String]) -> Option<&'static str> {
     if loaded.calendar.read_only {
         return Some("This calendar is read-only on the server.");
     }
-    if imip::organizer(&loaded.object).is_some_and(|organizer| !me.contains(&organizer.email)) {
+    let organizer = imip::organizer(&loaded.object)?;
+    if !me.contains(&organizer.email) {
         return Some(INVITED);
     }
-    let others = imip::events(&loaded.object)
-        .flat_map(|event| event.properties(&ICalendarProperty::Attendee))
+    let others = imip::master(&loaded.object)?
+        .properties(&ICalendarProperty::Attendee)
         .filter_map(imip::person)
         .any(|attendee| !me.contains(&attendee.email));
     others.then_some(ATTENDEES)
+}
+
+/// Whether others take part in the event, so that deleting it in one calendar could tell
+/// them it was cancelled: an organizer that is not the user, or an attendee in the series or
+/// in any changed occurrence, with or without an organizer.
+fn shared(loaded: &Loaded, me: &[String]) -> bool {
+    imip::organizer(&loaded.object).is_some_and(|organizer| !me.contains(&organizer.email))
+        || imip::events(&loaded.object)
+            .flat_map(|event| event.properties(&ICalendarProperty::Attendee))
+            .filter_map(imip::person)
+            .any(|attendee| !me.contains(&attendee.email))
 }
 
 /// The user's copy with the answer and the reply: for the series, or for one occurrence.
