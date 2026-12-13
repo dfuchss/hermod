@@ -18,6 +18,9 @@ pub(crate) struct ConfigFile {
     saving: tokio::sync::Mutex<()>,
 }
 
+/// How long switching off contacts or calendars waits for the replay of their changes.
+const SWITCH_OFF_REPLAY: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl<C: Connector> Engine<C> {
     /// Opens the store in `data_dir` with the accounts (mail and DAV) of the accounts file
     /// `config_file`, which the engine then keeps: adding, updating and removing accounts saves
@@ -221,8 +224,9 @@ impl<C: Connector> Engine<C> {
         new.url = crate::normalized_url(&new.url);
         let off = (old.contacts && !new.contacts) || (old.calendars && !new.calendars);
         if off && old.same_server(&new) {
-            // Offline or refused: the check after it tells.
-            let _ = self.replay_dav(&account.id).await;
+            // Offline, refused or slow (the replay goes on in the actor): the check after it
+            // tells, without the settings waiting for a network timeout.
+            let _ = tokio::time::timeout(SWITCH_OFF_REPLAY, self.replay_dav(&account.id)).await;
         }
     }
 
