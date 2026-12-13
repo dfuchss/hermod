@@ -46,7 +46,11 @@ test('the list goes above the reader and back', async ({ app }) => {
   // Every cell has its header: the marks and the quick actions have hidden ones.
   await expect(messageList(page).getByRole('columnheader'))
     .toHaveText(['From', 'Subject', 'Status', 'Date', 'Actions']);
-  await expect(row(page, /revised floor plan/).getByRole('gridcell')).toHaveCount(5);
+  const headers = await messageList(page).getByRole('columnheader').count();
+  await expect(row(page, /revised floor plan/).getByRole('gridcell')).toHaveCount(headers);
+  // Away from the row too, where the quick actions are not shown.
+  await page.mouse.move(0, 0);
+  await expect(row(page, /site meeting moved/).getByRole('gridcell')).toHaveCount(headers);
   await shoot(page, 'layout-stacked');
 
   await chooseLayout(page, 'Columns');
