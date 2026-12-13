@@ -103,6 +103,10 @@ const HOT: &[(&str, &str)] = &[
     ("FROM occurrences JOIN events", "occurrences_by_end"),
     ("FROM events WHERE window_end < ?1", "events_by_window_end"),
     (
+        "FROM occurrences WHERE (floating = 0 AND end >= ?1",
+        "occurrences_by_end",
+    ),
+    (
         "WHERE NOT EXISTS (SELECT 1 FROM messages WHERE blob_hash = hash)",
         "messages_by_blob",
     ),
@@ -640,6 +644,12 @@ fn calendars(store: &mut Store) {
     store.event(event).unwrap();
     store.event_versions(calendar).unwrap();
     store.events_expanded_before(1_900_000_000).unwrap();
+    store
+        .events_with_alarms(AgendaRange {
+            utc: (1_699_000_000, 1_701_000_000),
+            local: (1_699_000_000, 1_701_000_000),
+        })
+        .unwrap();
     store
         .replace_occurrences(event, (1_600_000_000, 1_900_000_000), &[occurrence])
         .unwrap();

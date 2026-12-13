@@ -269,6 +269,27 @@ impl Store {
         Ok(events)
     }
 
+    /// The events with an alarm (a VALARM in their iCalendar) and an occurrence overlapping
+    /// `range` (floating occurrences by their wall-clock time in `range.local`), by id: those
+    /// whose reminders may come due around now.
+    pub fn events_with_alarms(&self, range: AgendaRange) -> Result<Vec<StoredEvent>, Error> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {EVENT_COLUMNS} FROM events
+             WHERE id IN (SELECT event_id FROM occurrences
+                     WHERE (floating = 0 AND end >= ?1 AND start < ?2)
+                        OR (floating = 1 AND end >= ?3 AND start < ?4))
+                 AND ical LIKE '%BEGIN:VALARM%'
+             ORDER BY id"
+        ))?;
+        let events = statement
+            .query_map(
+                params![range.utc.0, range.utc.1, range.local.0, range.local.1],
+                stored_event,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(events)
+    }
+
     /// Replaces the occurrences of a stored event with those of a new `window`.
     pub fn replace_occurrences(
         &mut self,
