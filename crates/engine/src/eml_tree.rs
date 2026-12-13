@@ -1,4 +1,4 @@
-//! Importing a tree of `.eml` files (as MailStore Home exports a mailbox) into the local folders
+//! Importing a tree of `.eml` files (as `MailStore` Home exports a mailbox) into the local folders
 //! of a POP3 account, and exporting a folder with the folders inside it as such a tree.
 //!
 //! Import: every directory becomes a local folder of the account, nested as the directories
@@ -134,25 +134,7 @@ impl<C: Connector> Engine<C> {
                 root.display()
             )));
         }
-        let id = account.clone();
-        let (names, parent_name) = self
-            .store
-            .try_run(move |store| {
-                let names: HashMap<String, MailboxId> = store
-                    .mailboxes(&id)?
-                    .into_iter()
-                    .map(|mailbox| (mailbox.name, mailbox.id))
-                    .collect();
-                let parent_name = match parent {
-                    None => None,
-                    Some(parent) => match store.mailbox(parent)? {
-                        Some((owner, name)) if owner == id => Some(name),
-                        _ => return Err(Error::Folder("this folder no longer exists".to_owned())),
-                    },
-                };
-                Ok((names, parent_name))
-            })
-            .await?;
+        let (names, parent_name) = self.tree_target(account, parent).await?;
         let (sender, mut receiver) = mpsc::channel(CHANNEL);
         let cancel = Arc::clone(&control.cancel);
         let reading = tokio::task::spawn_blocking(move || read_tree(&root, &sender, &cancel));
@@ -183,32 +165,36 @@ impl<C: Connector> Engine<C> {
         Ok(tree.run.report)
     }
 
+    /// The account's folders by name, and the name of the folder `parent` of the account.
+    async fn tree_target(
+        &self,
+        account: &AccountId,
+        parent: Option<MailboxId>,
+    ) -> Result<(HashMap<String, MailboxId>, Option<String>), Error> {
+        let id = account.clone();
+        self.store
+            .try_run(move |store| {
+                let names: HashMap<String, MailboxId> = store
+                    .mailboxes(&id)?
+                    .into_iter()
+                    .map(|mailbox| (mailbox.name, mailbox.id))
+                    .collect();
+                let parent_name = match parent {
+                    None => None,
+                    Some(parent) => match store.mailbox(parent)? {
+                        Some((owner, name)) if owner == id => Some(name),
+                        _ => return Err(Error::Folder("this folder no longer exists".to_owned())),
+                    },
+                };
+                Ok((names, parent_name))
+            })
+            .await
+    }
+
     async fn import_tree_item(&self, tree: &mut TreeImport, item: Item) -> Result<(), Error> {
         match item {
             Item::Total(total) => tree.run.progress.total = total,
-            Item::Folder { parent, name } => {
-                let parent_name = match parent {
-                    Some(parent) => tree.folders.get(parent).map(|(_, name)| name.clone()),
-                    None => tree.parent_name.clone(),
-                };
-                let full = local_folder_name(parent_name.as_deref(), &name);
-                let mailbox = match tree.names.get(&full) {
-                    Some(mailbox) => *mailbox,
-                    None => {
-                        let (account, name) = (tree.account.clone(), full.clone());
-                        let created = self
-                            .store
-                            .run(move |store| {
-                                store.create_mailbox(&account, &name, Some(LOCAL_DELIMITER))
-                            })
-                            .await?;
-                        tree.names.insert(full.clone(), created);
-                        tree.run.report.folders += 1;
-                        created
-                    }
-                };
-                tree.folders.push((mailbox, full));
-            }
+            Item::Folder { parent, name } => self.tree_folder(tree, parent, &name).await?,
             Item::Mail {
                 folder,
                 file,
@@ -222,27 +208,8 @@ impl<C: Connector> Engine<C> {
                         "the import lost track of its folders".to_owned(),
                     ));
                 };
-                let key = mail.known_as.first().cloned().unwrap_or_default();
-                if !tree.seen.insert(key) {
-                    let subject = mail.message.subject();
-                    let reason = "this import has the same mail already";
-                    tree.run.issue(issue_at(
-                        (file.as_str(), 0),
-                        subject,
-                        ImportIssueKind::Duplicate,
-                        reason,
-                    ));
-                    return Ok(());
-                }
-                tree.pending_bytes += mail.size;
-                tree.pending.push(Pending {
-                    mailbox: *mailbox,
-                    file,
-                    mail,
-                });
-                if tree.pending.len() >= BATCH_MESSAGES || tree.pending_bytes >= BATCH_BYTES {
-                    self.store_pending(tree).await?;
-                }
+                let mailbox = *mailbox;
+                self.tree_mail(tree, mailbox, file, mail).await?;
             }
             Item::Issue {
                 file,
@@ -256,6 +223,66 @@ impl<C: Connector> Engine<C> {
                 }
                 tree.run.issue(issue_at((file.as_str(), 0), None, kind, reason));
             }
+        }
+        Ok(())
+    }
+
+    /// Finds or creates the folder of a directory (`parent`: the number of the one it is in).
+    async fn tree_folder(
+        &self,
+        tree: &mut TreeImport,
+        parent: Option<usize>,
+        name: &str,
+    ) -> Result<(), Error> {
+        let parent_name = match parent {
+            Some(parent) => tree.folders.get(parent).map(|(_, name)| name.clone()),
+            None => tree.parent_name.clone(),
+        };
+        let full = local_folder_name(parent_name.as_deref(), name);
+        let mailbox = if let Some(mailbox) = tree.names.get(&full) {
+            *mailbox
+        } else {
+            let (account, name) = (tree.account.clone(), full.clone());
+            let created = self
+                .store
+                .run(move |store| store.create_mailbox(&account, &name, Some(LOCAL_DELIMITER)))
+                .await?;
+            tree.names.insert(full.clone(), created);
+            tree.run.report.folders += 1;
+            created
+        };
+        tree.folders.push((mailbox, full));
+        Ok(())
+    }
+
+    /// Queues a mail for its batch unless this import had it; stores a full batch.
+    async fn tree_mail(
+        &self,
+        tree: &mut TreeImport,
+        mailbox: MailboxId,
+        file: String,
+        mail: Box<Prepared>,
+    ) -> Result<(), Error> {
+        let key = mail.known_as.first().cloned().unwrap_or_default();
+        if !tree.seen.insert(key) {
+            let subject = mail.message.subject();
+            let reason = "this import has the same mail already";
+            tree.run.issue(issue_at(
+                (file.as_str(), 0),
+                subject,
+                ImportIssueKind::Duplicate,
+                reason,
+            ));
+            return Ok(());
+        }
+        tree.pending_bytes += mail.size;
+        tree.pending.push(Pending {
+            mailbox,
+            file,
+            mail,
+        });
+        if tree.pending.len() >= BATCH_MESSAGES || tree.pending_bytes >= BATCH_BYTES {
+            self.store_pending(tree).await?;
         }
         Ok(())
     }
@@ -317,7 +344,7 @@ impl<C: Connector> Engine<C> {
             account: account.to_string(),
             mailbox: format!("#{}", mailbox.0),
         })?;
-        let mut progress = TransferProgress {
+        let progress = TransferProgress {
             total: tree.iter().map(|(folder, _)| folder.message_count).sum(),
             ..TransferProgress::default()
         };
@@ -330,45 +357,28 @@ impl<C: Connector> Engine<C> {
         })
         .await?;
         let mut places = Places::default();
-        let mut skipped = crate::export::Skipped::default();
-        let mut told = Instant::now();
+        let mut export = TreeExport {
+            control,
+            progress,
+            skipped: crate::export::Skipped::default(),
+            told: Instant::now(),
+        };
         for (folder, path) in &tree {
             let place = places.directory(staging.path(), path)?;
-            let mut number = 0_u32;
-            let mut after = None;
-            loop {
-                let id = folder.id;
-                let page = self
-                    .store
-                    .read(move |store| store.messages_to_export(id, after, PAGE))
-                    .await?;
-                let Some(last) = page.last() else { break };
-                after = Some(last.id);
-                for message in page {
-                    if control.cancelled() {
-                        return Ok(ExportReport {
-                            messages: progress.messages,
-                            cancelled: true,
-                            ..ExportReport::default()
-                        });
-                    }
-                    progress.done += 1;
-                    let Some(raw) = self.stored_whole(message.id).await? else {
-                        skipped.add(message.subject);
-                        continue;
-                    };
-                    number += 1;
-                    let file = place.join(format!("{number:06}.eml"));
-                    let date = message.internal_date;
-                    blocking(move || write_eml(&file, &raw, date)).await?;
-                    progress.messages += 1;
-                    if told.elapsed() >= PROGRESS_INTERVAL {
-                        control.report(progress);
-                        told = Instant::now();
-                    }
-                }
+            if !self.export_tree_folder(&mut export, folder.id, &place).await? {
+                return Ok(ExportReport {
+                    messages: export.progress.messages,
+                    cancelled: true,
+                    ..ExportReport::default()
+                });
             }
         }
+        let TreeExport {
+            control,
+            progress,
+            skipped,
+            ..
+        } = export;
         let root_name = tree
             .first()
             .and_then(|(_, path)| path.first())
@@ -391,6 +401,46 @@ impl<C: Connector> Engine<C> {
         })
     }
 
+    /// Writes the messages of one folder into `place`; false if the export was cancelled.
+    async fn export_tree_folder(
+        &self,
+        export: &mut TreeExport,
+        mailbox: MailboxId,
+        place: &Path,
+    ) -> Result<bool, Error> {
+        let mut number = 0_u32;
+        let mut after = None;
+        loop {
+            let page = self
+                .store
+                .read(move |store| store.messages_to_export(mailbox, after, PAGE))
+                .await?;
+            let Some(last) = page.last() else {
+                return Ok(true);
+            };
+            after = Some(last.id);
+            for message in page {
+                if export.control.cancelled() {
+                    return Ok(false);
+                }
+                export.progress.done += 1;
+                let Some(raw) = self.stored_whole(message.id).await? else {
+                    export.skipped.add(message.subject);
+                    continue;
+                };
+                number += 1;
+                let file = place.join(format!("{number:06}.eml"));
+                let date = message.internal_date;
+                blocking(move || write_eml(&file, &raw, date)).await?;
+                export.progress.messages += 1;
+                if export.told.elapsed() >= PROGRESS_INTERVAL {
+                    export.control.report(export.progress);
+                    export.told = Instant::now();
+                }
+            }
+        }
+    }
+
     async fn mailbox_owner(&self, mailbox: MailboxId) -> Result<AccountId, Error> {
         self.store
             .read(move |store| store.mailbox(mailbox))
@@ -401,6 +451,14 @@ impl<C: Connector> Engine<C> {
                 mailbox: format!("#{}", mailbox.0),
             })
     }
+}
+
+/// The state of one tree export.
+struct TreeExport {
+    control: TransferControl,
+    progress: TransferProgress,
+    skipped: crate::export::Skipped,
+    told: Instant,
 }
 
 /// The state of one tree import.
@@ -445,8 +503,7 @@ fn read_tree(root: &Path, sender: &mpsc::Sender<Item>, cancel: &AtomicBool) {
             Err(error) => {
                 let file = error
                     .path()
-                    .map(|path| relative(root, path))
-                    .unwrap_or_default();
+                    .map_or_default(|path| relative(root, path));
                 Item::Issue {
                     file,
                     kind: ImportIssueKind::Failed,
@@ -569,8 +626,7 @@ fn relative(root: &Path, path: &Path) -> String {
         .collect();
     if parts.is_empty() {
         root.file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .map_or_default(|name| name.to_string_lossy().into_owned())
     } else {
         parts.join("/")
     }
@@ -712,13 +768,13 @@ fn free_path(directory: &Path, name: &str) -> PathBuf {
 
 /// A new directory readable by the user only.
 fn private_dir(path: &Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+        std::fs::DirBuilder::new().mode(0o700).create(path)
     }
-    builder.create(path)
+    #[cfg(not(unix))]
+    std::fs::create_dir(path)
 }
 
 /// Writes a new file of `raw` (mode 0600), dated `date` (Unix seconds).
