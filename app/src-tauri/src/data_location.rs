@@ -142,9 +142,9 @@ pub(crate) async fn choose_data_dir(
 }
 
 /// Moves the mail data to the folder chosen under `token` as `mode` says and restarts the
-/// app on it. The compose windows save their drafts and close first; then no account starts
-/// any more (`begin_relocation`) and the running ones stop. On failure nothing changed: the
-/// accounts start again on the folder in use.
+/// app on it. From the start no account and no compose window opens (`begin_relocation`);
+/// the compose windows save their drafts and close, then the running accounts stop. On
+/// failure nothing changed: the move ends and the accounts start again on the folder in use.
 #[tauri::command]
 pub(crate) async fn move_data_dir(
     app: AppHandle,
@@ -161,13 +161,30 @@ pub(crate) async fn move_data_dir(
     {
         return Err("Choose the folder again.".to_owned());
     }
+    state.engine.begin_relocation();
     if !crate::compose::close_all(&app).await {
+        state.engine.end_relocation();
         return Err(
             "A draft could not be saved, so its window stayed open. Save or close it, then \
              move the data again."
                 .to_owned(),
         );
     }
+    state.engine.shutdown().await;
+    let result = copy_and_restart(&app, token, mode).await;
+    if result.is_err() {
+        state.engine.end_relocation();
+        crate::commands::watch_all(&app);
+    }
+    result
+}
+
+/// The move itself, once the accounts stopped: on a thread of its own, as it holds the store.
+async fn copy_and_restart(
+    app: &AppHandle,
+    token: u64,
+    mode: DataDirMoveMode,
+) -> CommandResult<DataDirMoved> {
     let target = CHOSEN
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -176,24 +193,17 @@ pub(crate) async fn move_data_dir(
         .map(|(_, path)| path)
         .ok_or("Choose the folder again.")?;
     *PROGRESS.lock().unwrap_or_else(PoisonError::into_inner) = DataDirMoveProgress::default();
-    state.engine.begin_relocation();
-    state.engine.shutdown().await;
     let (answer, answered) = tokio::sync::oneshot::channel();
     let handle = app.clone();
     let started = std::thread::Builder::new()
         .name("hermod-data-move".to_owned())
         .spawn(move || relocate(&handle, &target, mode, answer));
-    let result = match started {
+    match started {
         Ok(_) => answered
             .await
             .unwrap_or_else(|_| Err("The move stopped unexpectedly.".to_owned())),
         Err(error) => Err(text(error)),
-    };
-    if result.is_err() {
-        state.engine.end_relocation();
-        crate::commands::watch_all(&app);
     }
-    result
 }
 
 /// Copies (or switches to) `target` while holding the store; answers, and on success keeps
