@@ -104,7 +104,7 @@ const NAVIGATION: [Shortcut; 5] = [
     },
 ];
 
-const TRIAGE: [Shortcut; 7] = [
+const TRIAGE: [Shortcut; 9] = [
     Shortcut {
         keys: &["e"],
         shown: &["E"],
@@ -145,6 +145,18 @@ const TRIAGE: [Shortcut; 7] = [
         keys: &[],
         shown: &["Mod+P"],
         description: "Print the open message",
+        command: Command::List,
+    },
+    Shortcut {
+        keys: &[],
+        shown: &["Mod+O"],
+        description: "Open the message in a new window (or double-click it)",
+        command: Command::List,
+    },
+    Shortcut {
+        keys: &[],
+        shown: &["Shift+F10"],
+        description: "The actions of the focused message (or right-click it)",
         command: Command::List,
     },
 ];
@@ -254,6 +266,12 @@ fn is_print_key(key: &str, command: bool, alt: bool) -> bool {
     key.eq_ignore_ascii_case("p") && command && !alt
 }
 
+/// Whether a key press is ⌘O (Ctrl+O on Windows and Linux): open the message in a window of
+/// its own.
+fn is_open_key(key: &str, command: bool, alt: bool) -> bool {
+    key.eq_ignore_ascii_case("o") && command && !alt
+}
+
 /// The screen ⌘1, ⌘2 or ⌘3 (Ctrl elsewhere) switches to. The digit is read from
 /// `KeyboardEvent.code`, the key's place, because on layouts like French AZERTY the digit row
 /// types symbols without Shift. Shift and Alt make it another shortcut.
@@ -317,6 +335,13 @@ pub(crate) fn handle(ui: Ui) {
             event.prevent_default();
             if !keys::dialog_open() {
                 keys::click_shortcut("print");
+            }
+            return;
+        }
+        if is_open_key(&event.key(), held, event.alt_key()) {
+            event.prevent_default();
+            if !keys::dialog_open() {
+                keys::click_shortcut("open-window");
             }
             return;
         }
@@ -424,6 +449,15 @@ mod tests {
         assert!(!is_print_key("p", true, true));
         assert_eq!(command("p"), None, "a plain p does nothing");
         assert_eq!(command("a"), None, "a plain a does nothing");
+    }
+
+    #[test]
+    fn command_o_opens_a_message_window() {
+        assert!(is_open_key("o", true, false));
+        assert!(is_open_key("O", true, false), "with Shift or Caps Lock");
+        assert!(!is_open_key("o", false, false), "a plain o is typing");
+        assert!(!is_open_key("o", true, true));
+        assert_eq!(command("o"), None, "a plain o does nothing");
     }
 
     #[test]

@@ -54,6 +54,27 @@ pub(crate) async fn call_with_channel<R: DeserializeOwned>(
 /// sends through it to this page alone (an event reaches every page that listens to any
 /// target). The handler is leaked on purpose, like [`listen`]'s.
 pub(crate) fn channel(handler: impl Fn() + 'static) -> Result<JsValue, String> {
+    new_channel(Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
+        handler();
+    }))
+}
+
+/// [`channel`] for messages that carry a value: `handler` gets each one, a message that does
+/// not deserialize is logged.
+pub(crate) fn channel_of<T: DeserializeOwned + 'static>(
+    handler: impl Fn(T) + 'static,
+) -> Result<JsValue, String> {
+    new_channel(Closure::<dyn FnMut(JsValue)>::new(
+        move |message: JsValue| match serde_wasm_bindgen::from_value(message) {
+            Ok(value) => handler(value),
+            Err(error) => {
+                web_sys::console::error_1(&format!("bad channel message: {error}").into());
+            }
+        },
+    ))
+}
+
+fn new_channel(closure: Closure<dyn FnMut(JsValue)>) -> Result<JsValue, String> {
     let describe = |error: JsValue| format!("no Tauri channel: {error:?}");
     let page: JsValue = web_sys::window()
         .ok_or_else(|| "no Tauri channel: no window".to_owned())?
@@ -65,7 +86,6 @@ pub(crate) fn channel(handler: impl Fn() + 'static) -> Result<JsValue, String> {
         .map_err(describe)?
         .dyn_into()
         .map_err(describe)?;
-    let closure = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| handler());
     let callback: Function = closure.as_ref().unchecked_ref::<Function>().clone();
     closure.forget();
     Reflect::construct(&class, &Array::of1(&callback)).map_err(describe)

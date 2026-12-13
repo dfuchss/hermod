@@ -47,6 +47,16 @@ pub struct SendOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ActionId(pub i64);
 
+/// Where a message is listed and its flags ([`Engine::message_place`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessagePlace {
+    pub account: AccountId,
+    /// The mailbox it is listed in (where a pending move puts it).
+    pub mailbox: MailboxId,
+    /// IMAP flags such as `\\Seen`.
+    pub flags: Vec<String>,
+}
+
 /// Mail taken back from the outbox ([`Engine::undo_send`]).
 pub enum UndoneSend {
     /// Its fields: of unencrypted mail as it was sent (signed or not); of mail encrypted
@@ -596,6 +606,24 @@ impl<C: Connector> Engine<C> {
     }
 
     /// The state of `message`, located where a pending move lists it.
+    /// Where `message` is listed now and its flags; None once it is gone: deleted (also by a
+    /// queued delete) or moved away by a sync. A pending move lists it in its target.
+    pub async fn message_place(&self, message: MessageId) -> Result<Option<MessagePlace>, Error> {
+        self.store
+            .read(move |store| {
+                let Some((mailbox, flags)) = store.listed_place(message)? else {
+                    return Ok(None);
+                };
+                let account = store.message_location(message)?.account;
+                Ok(Some(MessagePlace {
+                    account,
+                    mailbox,
+                    flags: flags.iter().map(str::to_owned).collect(),
+                }))
+            })
+            .await
+    }
+
     async fn listed_state(&self, message: MessageId) -> Result<MessageState, Error> {
         self.store
             .read(move |store| {
@@ -722,6 +750,21 @@ impl<C: Connector> Engine<C> {
             move |store, message, batch| operations::change_flag(store, message, &flag, set, batch),
         )
         .await
+    }
+
+    /// Marks every message listed in `mailbox` read, also those no list has loaded: as
+    /// [`Self::set_flags`] does, at once here and on the server with one STORE per mailbox,
+    /// queued while offline (POP3 mail is local and only changed here). Returns how many
+    /// were unread.
+    pub async fn mark_mailbox_read(&self, mailbox: MailboxId) -> Result<usize, Error> {
+        let unread = self
+            .store
+            .read(move |store| store.unread_message_ids(mailbox))
+            .await?;
+        if !unread.is_empty() {
+            self.set_flags(&unread, "\\Seen", true).await?;
+        }
+        Ok(unread.len())
     }
 
     /// Moves the message to another mailbox of its account: it is listed in the target at

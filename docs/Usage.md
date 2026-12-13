@@ -1,6 +1,6 @@
 # Usage
 
-The main window has three parts: accounts and folders on the left, the message list above and the reader below it (**List above message**, like Thunderbird's classic view), each message on one line with sender, subject and date. Settings → General → Mail layout can put the list beside the reader instead (**Columns**, two lines per message). Drag the bar between list and reader to change the list's height, or focus it and use the arrow keys; a double click gives back the default height. Hermod remembers the layout and the height. Calendar, Contacts and Settings open in the same window; every message you write gets a [compose window](#writing-mail) of its own.
+The main window has three parts: accounts and folders on the left, the message list above and the reader below it (**List above message**, like Thunderbird's classic view), each message on one line with sender, subject and date. Settings → General → Mail layout can put the list beside the reader instead (**Columns**, two lines per message). Drag the bar between list and reader to change the list's height, or focus it and use the arrow keys; a double click gives back the default height. Hermod remembers the layout and the height. Calendar, Contacts and Settings open in the same window; every message you write gets a [compose window](#writing-mail) of its own, and a message can be read in a [window of its own](#message-windows).
 
 The sidebar footer shows whether your accounts are up to date, with **Sync now** next to it. Below are the switches between **Mail** (`⌘1`), **Calendar** (`⌘2`, shown once a [DAV account](Contacts-and-Calendar.md) has synced calendars) and **Contacts** (`⌘3`, shown once a DAV account has synced address books or the [Local address book](Contacts-and-Calendar.md#the-local-address-book) has a contact; `⌘3` always opens it), then **Help** (`?` icon) and **Settings** (gear). Only one of mail, calendar, contacts and settings is shown at a time: choosing a folder, Calendar or Contacts, by click or by key, closes the settings, whose changes are already saved.
 
@@ -49,6 +49,12 @@ Each account in the sidebar shows its connection state. When a server is unreach
 - The chips below the sender show [signatures, encryption and the domain check](Encryption.md).
 - **Addresses** (the sender, To and Cc) open a menu: *Add to contacts…* (a new card with the name and the address, in the default address book or Local), *Edit contact* for an address that belongs to a contact, *New message to…* and *Copy address*. See [Contacts and calendar](Contacts-and-Calendar.md#contacts).
 
+### Message windows
+
+Double-click a message in the list (in either layout), press `⌘O` (Ctrl+O on Linux and Windows) or use **Open in new window** in the reader toolbar to read it in a window of its own. The window shows the same reader as the pane, with signatures, the domain check, attachments, invitations and remote images under the same rules, and the same actions: reply, reply all, forward, mark as read or unread, flag, archive, junk, move, delete, save and print. The window title is the subject.
+
+Each message opens in one window only: opening it again brings its window to the front. Moving or deleting the message in its window closes the window, and the main window confirms the action with **Undo**. If the message is moved or deleted elsewhere (in the main window, or by another client on the server), its window says that it is gone; if the move or delete is undone, the window shows the message again. A double-click on a draft (a message in Drafts, for example in a search) opens it in a compose window instead.
+
 ### Large mail
 
 Hermod never downloads a message above 64 MiB (IMAP) or 256 MiB (POP3) by itself. Providers typically cap mail at 20 to 50 MB, so this rarely matters.
@@ -66,13 +72,15 @@ Hermod never downloads a message above 64 MiB (IMAP) or 256 MiB (POP3) by itself
 
 Archive (`E`), Junk (`!`; in Junk it means *not junk*), Delete (`⌫`), Move (`V`), Flag (`S`) and Read/Unread (`U`) work on the selected messages; `⇧J`/`⇧K` extend the selection and `⌘A` selects all. Messages can also be dragged onto a folder. After an action the next message is selected.
 
+Right-click a message, or press `⇧F10` or the context-menu key on the focused one, for its menu: **Open in new window**, **Reply**, **Reply all**, **Forward**, **Mark as read** or **unread**, **Flag**, **Move to…**, **Archive** (when the account has an Archive folder and the mail is not in it) and **Delete**. On a message that is part of a selection of several, the menu acts on all of them (answering and opening a window then need a single message); on any other message it selects that one. The arrow keys move through the menu, `Enter` chooses, `Esc`, a click elsewhere or scrolling closes it.
+
 Moves, deletes and sent mail wait for the undo window (10 seconds by default, Settings → General) before they reach the server; the toast offers **Undo** until then. A value of 0 sends changes at once.
 
 Archive and Junk use the server's special-use folders.
 
 ## Folders
 
-Right-click a folder, or press `⇧F10` or the context-menu key on it, to create a subfolder, rename it or delete it. INBOX and special-use folders cannot be renamed or deleted. Deleting a folder moves its mail to Trash first. Folder changes work offline and are replayed in order; POP3 folders are local.
+Right-click a folder, or press `⇧F10` or the context-menu key on it, to create a subfolder, rename it or delete it. **Mark all as read** there marks every message of the folder read, also those the list has not shown yet; the unread count goes at once, and the change reaches the server like any other (queued while offline, one command for the folder). It is greyed out while the folder has no unread mail. INBOX and special-use folders cannot be renamed or deleted. Deleting a folder moves its mail to Trash first. Folder changes work offline and are replayed in order; POP3 folders are local.
 
 ## Search
 
@@ -192,6 +200,8 @@ Press `?` in the main window, or choose Help → Keyboard shortcuts, for the lis
 | `N` | New event or contact (in Calendar or Contacts) |
 | `L`, `W`, `M`, `T` | In Calendar: list, week and month view, today (`J`/`K` or the arrows move on) |
 | `⌘P` (Ctrl+P) | Print the open message |
+| `⌘O` (Ctrl+O) | Open the message in a window of its own (or double-click it) |
+| `⇧F10`, context-menu key | The menu of the focused message or folder |
 | `⌘,` (Ctrl+,) | Settings |
 | `?` | The shortcut list |
 

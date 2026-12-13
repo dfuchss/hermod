@@ -25,6 +25,7 @@ mod events;
 mod links;
 mod mail;
 mod mailto;
+mod message_window;
 mod notify;
 mod own_keys;
 mod passwords;
@@ -77,7 +78,7 @@ pub fn run() {
     }
     with_menu(with_plugins(tauri::Builder::default()))
         .setup(setup)
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(message_window::guarded(tauri::generate_handler![
             commands::app_info,
             commands::list_accounts,
             commands::add_account,
@@ -156,6 +157,7 @@ pub fn run() {
             commands::decrypt_message,
             commands::search,
             commands::set_flags,
+            commands::mark_mailbox_read,
             commands::move_messages,
             commands::delete_messages,
             commands::delete_plan,
@@ -220,7 +222,11 @@ pub fn run() {
             compose::list_drafts,
             compose::compose_title,
             compose::close_compose,
-        ])
+            message_window::open_message_window,
+            message_window::message_window_start,
+            message_window::message_window_title,
+            message_window::close_message_window,
+        ]))
         .build(tauri::generate_context!())
         .unwrap_or_else(|error| panic!("error while building Hermod: {error}"))
         .run(|app, event| {
@@ -314,6 +320,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let reminder_events = state.engine.subscribe();
     app.manage(state);
     app.manage(compose::ComposeWindows::default());
+    app.manage(message_window::MessageWindows::default());
     tauri::async_runtime::spawn(events::forward_engine_events(
         app.handle().clone(),
         engine_events,
@@ -425,6 +432,55 @@ mod tests {
         "send_compose",
     ];
 
+    /// Commands only a message window calls.
+    const MESSAGE_ONLY: &[&str] = &[
+        "close_message_window",
+        "message_window_start",
+        "message_window_title",
+    ];
+
+    /// Every command a message window calls; its capability grants these and nothing else.
+    const MESSAGE: &[&str] = &[
+        "allow_remote_images",
+        "app_info",
+        "apply_cancellation",
+        "apply_reply",
+        "archive_messages",
+        "cancel_transfer",
+        "check_message_authentication",
+        "close_message_window",
+        "decrypt_message",
+        "delete_messages",
+        "delete_plan",
+        "demo_view",
+        "download_message",
+        "general_settings",
+        "get_invitation",
+        "get_message",
+        "html_preference",
+        "junk_messages",
+        "list_accounts",
+        "list_calendars",
+        "list_dav_accounts",
+        "list_mailboxes",
+        "load_remote_images",
+        "message_window_start",
+        "message_window_title",
+        "move_messages",
+        "open_attachment",
+        "open_compose",
+        "open_url",
+        "print_message",
+        "reply_draft",
+        "respond_to_invitation",
+        "save_all_attachments",
+        "save_attachment",
+        "save_message_eml",
+        "set_flags",
+        "set_html_preference",
+        "transfer_progress",
+    ];
+
     /// Every command a compose window calls; its capability grants these and nothing else.
     const COMPOSE: &[&str] = &[
         "app_info",
@@ -482,6 +538,7 @@ mod tests {
         let source = include_str!("lib.rs");
         let mut handler = names(source, "commands::", ',');
         handler.extend(names(source, "compose::", ','));
+        handler.extend(names(source, "message_window::", ','));
         handler.extend(names(source, "remote_images::", ','));
         handler.extend(names(source, "dav_edit::", ','));
         handler.extend(names(source, "discovery::", ','));
@@ -495,13 +552,20 @@ mod tests {
         assert_eq!(handler, manifest);
         let (main, _) = granted(include_str!("../capabilities/main.json"));
         let (compose, _) = granted(include_str!("../capabilities/compose.json"));
+        let (message, _) = granted(include_str!("../capabilities/message.json"));
         for command in &handler {
             assert!(
-                main.contains(command) || compose.contains(command),
+                main.contains(command) || compose.contains(command) || message.contains(command),
                 "{command} granted to no window"
             );
         }
-        assert!(main.is_subset(&handler) && compose.is_subset(&handler));
+        assert!(
+            main.is_subset(&handler) && compose.is_subset(&handler) && message.is_subset(&handler)
+        );
+        assert!(
+            main.is_disjoint(&set(MESSAGE_ONLY)),
+            "main window is no message window"
+        );
         let compose_only = set(COMPOSE_ONLY);
         assert!(main.is_disjoint(&compose_only), "main window may compose");
     }
@@ -575,5 +639,30 @@ mod tests {
         let main: serde_json::Value =
             serde_json::from_str(include_str!("../capabilities/main.json")).expect("JSON");
         assert_eq!(main["windows"], serde_json::json!(["main"]));
+    }
+
+    /// A message window gets exactly what reading and acting on its message needs: no list
+    /// of a mailbox's mail, no search, no settings, no event permission (changes come through
+    /// a channel) and no plugin permission; it opens no other message window.
+    #[test]
+    fn the_message_capability_grants_only_what_reading_one_message_needs() {
+        let capability = include_str!("../capabilities/message.json");
+        let (commands, others) = granted(capability);
+        assert_eq!(commands, set(MESSAGE));
+        assert_eq!(others, BTreeSet::new());
+        for command in [
+            "list_messages",
+            "search",
+            "open_message_window",
+            "set_general_settings",
+        ] {
+            assert!(!commands.contains(command), "{command}");
+        }
+        let json: serde_json::Value = serde_json::from_str(capability).expect("JSON");
+        assert_eq!(json["windows"], serde_json::json!(["message-*"]));
+        assert_eq!(
+            format!("{}*", super::message_window::LABEL_PREFIX),
+            "message-*"
+        );
     }
 }

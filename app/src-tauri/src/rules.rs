@@ -52,6 +52,7 @@ pub(crate) async fn run_rules(
 ) -> CommandResult<RuleRun> {
     let result = run(&state.engine, folder).await;
     crate::badge::refresh_later(&app);
+    crate::message_window::refresh_later(&app);
     result
 }
 

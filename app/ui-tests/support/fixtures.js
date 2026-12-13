@@ -1,5 +1,5 @@
 // The `app` fixture: a fresh demo backend per test and the UI in the browser, with pages for
-// the main window and every compose window the app opens.
+// the main window and every compose and message window the app opens.
 import { test as base, expect } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -180,6 +180,12 @@ export const test = base.extend({
       /** The page of the compose window the app opened (the newest, or `label`). */
       async compose(label) {
         const found = await bridge.waitForWindow(label ?? /^compose-/);
+        if (!composes.has(found)) composes.set(found, await openWindow(context, bridge, found, origin));
+        return composes.get(found);
+      },
+      /** The page of the message window the app opened (the first, or `label`). */
+      async message(label) {
+        const found = await bridge.waitForWindow(label ?? /^message-/);
         if (!composes.has(found)) composes.set(found, await openWindow(context, bridge, found, origin));
         return composes.get(found);
       },

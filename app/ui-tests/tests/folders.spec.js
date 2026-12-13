@@ -154,3 +154,25 @@ test.describe('paging', () => {
     }).toPass({ timeout: 30_000 });
   });
 });
+
+test('Mark all as read: every message of the folder, its count at once', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  const inbox = mailbox(page, 'Work', /^Inbox/);
+  await expect(inbox.locator('.pill')).toBeVisible();
+  await expect(messageList(page).locator('.message-row.unread').first()).toBeVisible();
+  await inbox.click({ button: 'right' });
+  await folderMenu(page).getByRole('menuitem', { name: 'Mark all as read' }).click();
+  await expect(folderMenu(page)).toBeHidden();
+  await expect(inbox.locator('.pill')).toHaveCount(0);
+  await expect(messageList(page).locator('.message-row.unread')).toHaveCount(0);
+  await expect(page.getByText(/^Marked( \d+ messages)? as read$/)).toBeVisible();
+  expect(app.bridge.callsOf('mark_mailbox_read')).toHaveLength(1);
+  // Read again after a reload of the counts, and nothing left to mark.
+  await mailbox(page, 'Work', 'Receipts').click();
+  await inbox.click();
+  await expect(row(page, /revised floor plan/)).not.toHaveClass(/unread/);
+  await inbox.click({ button: 'right' });
+  await expect(folderMenu(page).getByRole('menuitem', { name: 'Mark all as read' })).toBeDisabled();
+  await page.keyboard.press('Escape');
+});
