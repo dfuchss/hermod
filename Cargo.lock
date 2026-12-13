@@ -6844,8 +6844,8 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-self-update"
-version = "0.1.1"
-source = "git+https://github.com/dfuchss/tauri-self-update?tag=v0.1.1#55bfa8d1c3c88f124e9160af8ab625fa4b0566a8"
+version = "0.1.2"
+source = "git+https://github.com/dfuchss/tauri-self-update?tag=v0.1.2#796d33244b2d1ec3261898733c24c95072690763"
 dependencies = [
  "tauri",
  "tauri-plugin",
@@ -6923,8 +6923,8 @@ dependencies = [
 
 [[package]]
 name = "tauri-self-update"
-version = "0.1.1"
-source = "git+https://github.com/dfuchss/tauri-self-update?tag=v0.1.1#55bfa8d1c3c88f124e9160af8ab625fa4b0566a8"
+version = "0.1.2"
+source = "git+https://github.com/dfuchss/tauri-self-update?tag=v0.1.2#796d33244b2d1ec3261898733c24c95072690763"
 dependencies = [
  "plist",
  "serde",
@@ -6937,8 +6937,8 @@ dependencies = [
 
 [[package]]
 name = "tauri-self-update-leptos"
-version = "0.1.1"
-source = "git+https://github.com/dfuchss/tauri-self-update?tag=v0.1.1#55bfa8d1c3c88f124e9160af8ab625fa4b0566a8"
+version = "0.1.2"
+source = "git+https://github.com/dfuchss/tauri-self-update?tag=v0.1.2#796d33244b2d1ec3261898733c24c95072690763"
 dependencies = [
  "js-sys",
  "leptos",
@@ -6952,8 +6952,8 @@ dependencies = [
 
 [[package]]
 name = "tauri-self-update-protocol"
-version = "0.1.1"
-source = "git+https://github.com/dfuchss/tauri-self-update?tag=v0.1.1#55bfa8d1c3c88f124e9160af8ab625fa4b0566a8"
+version = "0.1.2"
+source = "git+https://github.com/dfuchss/tauri-self-update?tag=v0.1.2#796d33244b2d1ec3261898733c24c95072690763"
 dependencies = [
  "serde",
 ]
