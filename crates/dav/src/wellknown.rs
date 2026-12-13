@@ -104,6 +104,15 @@ fn join(current: &str, relative: &str) -> String {
 /// `base`, the redirect's path, over `https`. An account at a loopback `http` URL (tests)
 /// may be redirected to loopback `http`.
 pub(crate) fn vet(base: &Uri, target: &Uri, trust: Trust) -> Result<Uri, BackendError> {
+    // `https://dav.other.example@evil.example/`: shown as one host, goes to another.
+    if target
+        .authority()
+        .is_some_and(|authority| authority.as_str().contains('@'))
+    {
+        return Err(BackendError::Server(
+            "the server redirected to a URL with a user name in it".to_owned(),
+        ));
+    }
     if same_host(base, target) {
         if target.scheme_str() == Some("http") && base.scheme_str() == Some("https") {
             return upgraded(base, target);
@@ -241,6 +250,19 @@ mod tests {
         let target = uri("http://127.0.0.1:8080/remote.php/dav/");
         assert_eq!(vet_all(&base, &target).expect("loopback"), target);
         assert!(vet_all(&base, &uri("http://cloud.example.org/dav/")).is_err());
+    }
+
+    #[test]
+    fn a_redirect_with_user_info_is_refused() {
+        let base = uri("https://cloud.example.org");
+        for target in [
+            "https://dav.other.example@evil.example/dav/",
+            "https://cloud.example.org@evil.example/",
+            "https://ada:secret@cloud.example.org/dav/",
+        ] {
+            let error = vet(&base, &uri(target), |_, _| true).expect_err(target);
+            assert!(matches!(error, BackendError::Server(_)), "{error:?}");
+        }
     }
 
     #[test]

@@ -21,4 +21,4 @@ pub mod fake;
 mod wellknown;
 
 pub use backend::{CalDav, CalDavBackend, CardDav, CardDavBackend, DavBackend, Kind, Protocol};
-pub use client::{Credentials, Transport, normalized_url};
+pub use client::{Credentials, Transport, is_https, normalized_url};

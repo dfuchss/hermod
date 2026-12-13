@@ -72,6 +72,8 @@ struct DavState {
     well_known: WellKnown,
     /// The well-known paths answer 401 to requests without a login.
     well_known_login: WellKnownLogin,
+    /// Where a forward-auth proxy sends well-known requests that come without a login.
+    forward_auth: Option<String>,
     /// Whether each request in `requests` carried an `Authorization` header.
     logins: Vec<bool>,
     tree: Tree,
@@ -191,6 +193,7 @@ impl FakeDavServer {
                 etag_on_put: true,
                 well_known: WellKnown::Root,
                 well_known_login: WellKnownLogin::Ignored,
+                forward_auth: None,
                 logins: Vec::new(),
                 tree: Tree::Served,
                 vcard_version: None,
@@ -380,6 +383,12 @@ impl FakeDavServer {
         };
     }
 
+    /// From now on well-known requests without a login are sent to `location` (a sign-on
+    /// host), as a forward-auth proxy does; with the login they are answered as usual.
+    pub fn set_forward_auth(&self, location: &str) {
+        self.state().forward_auth = Some(location.to_owned());
+    }
+
     /// The requests so far (as [`Self::requests`]) with whether each carried a login.
     pub fn requests_with_login(&self) -> Vec<(String, bool)> {
         let state = self.state();
@@ -491,6 +500,11 @@ impl FakeDavServer {
             return status(*refused);
         }
         if call.path == "/.well-known/carddav" || call.path == "/.well-known/caldav" {
+            if let Some(location) = &state.forward_auth
+                && !authorized(&state, authorization.as_deref())
+            {
+                return redirect(location);
+            }
             if state.well_known_login == WellKnownLogin::Required
                 && !authorized(&state, authorization.as_deref())
             {

@@ -83,11 +83,20 @@ pub(crate) fn has_scheme(text: &str) -> bool {
 #[must_use]
 pub fn normalized_url(input: &str) -> String {
     let input = input.trim();
-    if has_scheme(input) {
-        input.to_owned()
-    } else {
-        format!("https://{input}")
+    match input.split_once("://") {
+        Some((scheme, rest)) if has_scheme(input) => {
+            format!("{}://{rest}", scheme.to_ascii_lowercase())
+        }
+        _ => format!("https://{input}"),
     }
+}
+
+/// Whether `url`, once normalised, is an `https` URL (by its parsed scheme).
+#[must_use]
+pub fn is_https(url: &str) -> bool {
+    normalized_url(url)
+        .parse::<Uri>()
+        .is_ok_and(|uri| uri.scheme_str() == Some("https"))
 }
 
 /// Checks that `url` (a bare host name counts as `https://`) may be used with `transport`:
@@ -254,6 +263,16 @@ mod tests {
     }
 
     #[test]
+    fn https_is_judged_by_the_parsed_scheme() {
+        assert!(is_https("cloud.example.org"));
+        assert!(is_https("HTTPS://cloud.example.org"));
+        assert!(!is_https("http://cloud.example.org"));
+        assert!(!is_https("HTTP://cloud.example.org"));
+        assert!(!is_https("ftp://cloud.example.org"));
+        assert!(!is_https("not a url"));
+    }
+
+    #[test]
     fn the_normaliser_adds_https_only_without_a_scheme() {
         for (input, normal) in [
             ("cloud.example.org", "https://cloud.example.org"),
@@ -266,6 +285,7 @@ mod tests {
                 "https://cloud.example.org/?r=https://x",
             ),
             ("https://cloud.example.org", "https://cloud.example.org"),
+            ("HTTPS://Cloud.Example.org/X", "https://Cloud.Example.org/X"),
             ("http://localhost:8080/", "http://localhost:8080/"),
             ("localhost:8080", "https://localhost:8080"),
         ] {

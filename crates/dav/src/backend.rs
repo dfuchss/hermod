@@ -191,6 +191,7 @@ impl<K: Kind> DavBackend<K> {
     /// one, the URL itself. A redirect that was refused is reported only if nothing else
     /// finds the principal.
     pub(crate) async fn home_sets(&mut self) -> Result<Vec<Uri>, BackendError> {
+        let entered = self.client.base_url().clone();
         let mut principal = self.principal().await?;
         let mut refusal = None;
         if principal.is_none() {
@@ -201,7 +202,7 @@ impl<K: Kind> DavBackend<K> {
             }
         }
         if principal.is_none() {
-            principal = self.nextcloud_principal().await;
+            principal = self.nextcloud_principal(&entered).await;
         }
         if let Some(error) = refusal.filter(|_| principal.is_none()) {
             return Err(error);
@@ -305,11 +306,20 @@ impl<K: Kind> DavBackend<K> {
             if !head.status.is_redirection() {
                 return Ok(Hop::End(Self::well_known_end(depth, uri, head.status)?));
             }
-            match wellknown::next(base, uri, head.headers.get(LOCATION), self.trust) {
-                Ok(next) => return Ok(Hop::Next(next)),
-                Err(_) if may_log_in => login = true,
-                Err(error) => return Ok(Hop::Refused(error)),
+            let next = wellknown::next(base, uri, head.headers.get(LOCATION), self.trust);
+            // Leaving the entered host for another (trusted or not) is what a forward-auth
+            // proxy does to an anonymous request: asked again with the login first.
+            let leaves = next
+                .as_ref()
+                .map_or(true, |next| !wellknown::same_host(base, next));
+            if leaves && may_log_in {
+                login = true;
+                continue;
             }
+            return Ok(match next {
+                Ok(next) => Hop::Next(next),
+                Err(error) => Hop::Refused(error),
+            });
         }
     }
 
@@ -356,9 +366,10 @@ impl<K: Kind> DavBackend<K> {
     /// it on). Best effort: whatever goes wrong (a login refused in another realm, a proxy's
     /// 502) leaves things as they were, the base URL used as the home set. The base URL moves
     /// only to a root that names a principal.
-    async fn nextcloud_principal(&mut self) -> Option<Uri> {
+    async fn nextcloud_principal(&mut self, entered: &Uri) -> Option<Uri> {
         let current = self.client.base_url().clone();
-        for candidate in nextcloud_roots(&current) {
+        // Under the URL the user entered, not where a redirect (to a sign-on host, say) led.
+        for candidate in nextcloud_roots(entered) {
             self.client.base_url = candidate;
             if let Ok(Some(principal)) = self.principal().await {
                 return Some(principal);

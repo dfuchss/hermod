@@ -174,6 +174,50 @@ async fn a_redirect_without_a_location_or_in_a_circle_ends_in_the_fallback_or_an
 }
 
 #[tokio::test]
+async fn a_forward_auth_redirect_is_asked_again_with_the_login_whoever_the_target_is() {
+    for trust in [
+        (|_: &str, _: &str| false) as fn(&str, &str) -> bool,
+        |_: &str, _: &str| true,
+    ] {
+        let server = FakeDavServer::start("ada", "secret").await;
+        // Anonymous requests go to the sign-on host (never contacted: the login makes the
+        // server answer itself); the account stays on its own host.
+        server.set_forward_auth("https://auth.example.org/login");
+        let mut backend = backend(&server.url()).trusting_redirects(trust);
+        assert_eq!(backend.address_books().await.expect("books").len(), 1);
+        let well_known: Vec<(String, bool)> = gets(&server)
+            .into_iter()
+            .filter(|(request, _)| request.contains("well-known"))
+            .collect();
+        assert_eq!(
+            well_known,
+            [
+                ("GET /.well-known/carddav".to_owned(), false),
+                ("GET /.well-known/carddav".to_owned(), true),
+            ]
+        );
+        assert!(
+            server
+                .requests()
+                .iter()
+                .any(|request| request.starts_with("PROPFIND /remote.php/dav")),
+            "{:?}",
+            server.requests()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_redirect_with_a_user_name_in_it_is_refused() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    server.set_dav_tree(false);
+    server.set_well_known_redirect("https://dav.other.example@evil.example/dav/");
+    let mut backend = backend(&server.url()).trusting_redirects(|_, _| true);
+    let error = backend.address_books().await.expect_err("refused");
+    assert!(error.to_string().contains("user name"), "{error}");
+}
+
+#[tokio::test]
 async fn a_redirect_to_loopback_http_still_works() {
     let server = FakeDavServer::start("ada", "secret").await;
     server.set_well_known_redirect(&server.dav_url());
