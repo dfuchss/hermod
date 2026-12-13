@@ -33,9 +33,23 @@ Contacts (`⌘3`, Ctrl+3) lists the people of every address book, with a prefix 
 
 Calendar (`⌘2`, Ctrl+2) opens in the week view by default (a change from the list of earlier versions) and shows a week grid (`W`), the agenda of the next 14 days as a list (`L`) or a month (`M`). In the week, click an empty slot to create an event there; in the month, click a free spot of a day to create one at 09:00; `N` creates one as well. The month lists each day's events as chips, and "+N more" or the day's number opens that day in the week view. `J` and `K` (or the arrows) go to the next or previous period, `T` to today. Settings → General → Calendar view chooses the view the calendar opens in: Week by default, or List or Month.
 
-The event editor has title, time (in a time zone, floating, or all day), location, notes, a reminder and repetition (daily, weekly on chosen days, monthly, yearly; with an end date or a count). Rules Hermod cannot edit are shown as custom and kept. For a repeating event you choose whether a change applies to **this event** or **all events**.
+The event editor has title, time (in a time zone, floating, or all day), location, notes, a reminder, repetition (daily, weekly on chosen days, monthly, yearly; with an end date or a count) and attendees. Rules Hermod cannot edit are shown as custom and kept. For a repeating event you choose whether a change applies to **this event** or **all events**.
 
-Events you were invited to can be answered and deleted, but not changed. Events you organize that have other attendees cannot be changed or deleted yet, because Hermod cannot send updates or cancellations to attendees.
+Events you were invited to can be answered and deleted, but not changed.
+
+## Inviting people
+
+Type names or addresses into **Attendees** in the event editor; they complete from your address books and the addresses in your mail, like recipients in the compose window. Attendees belong to the whole series, so the field shows when you change **all events**.
+
+- **Save** first asks *Send invitations to N people?* (and, if you removed someone, cancellations to them) and lists who gets what. **Back** returns to the editor without saving.
+- You are the organizer, with the address of the mail account whose address is the login of the calendar's DAV account, else of your first mail account that can send. An event is yours if its organizer is one of your addresses; Hermod never sends invitations, updates or cancellations for an event someone else organizes.
+- The invitation is a mail with a readable text and the event as `text/calendar` (iMIP, `METHOD:REQUEST`), sent like an answer to an invitation: through the outbox, unsigned and unencrypted. Your reminders are not in it.
+- A change of the time, the repetition, the title, the place, the notes or the attendees sends the whole event (the series with its changed occurrences, also a deleted occurrence) to every attendee and raises its `SEQUENCE`; people you just added get *Invitation*, the others *Updated invitation*. A change of only your reminder sends nothing and keeps `SEQUENCE`, so answers to the last invitation still count.
+- Removed attendees get a cancellation (`METHOD:CANCEL`). Deleting the event sends one to everyone (**Delete** says how many before the second click).
+- The mail waits with the change and goes to the outbox only once the calendar server has saved it. Offline, the change and its mail wait together; several changes before that send one mail. If the server does not take the change (it was changed there meanwhile) and you choose **Take theirs**, or you discard the waiting changes, nobody is told of a change that never happened. Once in the outbox, mail is sent like any other: a refused message shows in the outbox to retry.
+- The stored event marks the organizer and every attendee with `SCHEDULE-AGENT=CLIENT`, so a server that schedules by itself (CalDAV scheduling, as in Nextcloud) sends no second invitation; Radicale never sends any. An event another app made with server scheduling and then deleted in Hermod may still get a cancellation from the server as well.
+- Answers come back as replies in your inbox; applying one (see below) updates that attendee's answer, which the editor lists under **Answers**.
+- Events with attendees do not move to another calendar (see Moving).
 
 ## Invitations
 
