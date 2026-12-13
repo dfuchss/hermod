@@ -446,9 +446,12 @@ pub(crate) async fn push_save<B: CollectionBackend>(
     };
     match result {
         Ok(saved) => Ok(Pushed::Saved(saved)),
-        Err(BackendError::Conflict) if creating => Ok(Pushed::Problem(Problem::Refused {
-            reason: "the server has another item with the same UID".to_owned(),
-        })),
+        Err(BackendError::Conflict) if creating => match already_created(backend, sending).await? {
+            Some(saved) => Ok(Pushed::Saved(saved)),
+            None => Ok(Pushed::Problem(Problem::Refused {
+                reason: "the server has another item with the same UID".to_owned(),
+            })),
+        },
         Err(BackendError::Conflict) => {
             let theirs = their_copy(backend, &sending.collection, &sending.remote_id).await?;
             Ok(Pushed::Problem(Problem::Conflict { theirs }))
@@ -458,6 +461,29 @@ pub(crate) async fn push_save<B: CollectionBackend>(
         }
         Err(error) => settle(error),
     }
+}
+
+/// A creation the server refused as existing already: if the item there is exactly what was
+/// sent, an earlier try reached the server and only its answer was lost (a crash, a timeout),
+/// so the creation is done. Anything else is another item with the same UID.
+async fn already_created<B: CollectionBackend>(
+    backend: &mut B,
+    sending: &Sending,
+) -> Result<Option<RemoteItem>, Error> {
+    let Some(id) = backend.created_id(&sending.collection, &sending.name) else {
+        return Ok(None);
+    };
+    let found = backend
+        .fetch(&sending.collection, std::slice::from_ref(&id))
+        .await?
+        .into_iter()
+        .find(|item| item.id == id);
+    Ok(found.filter(|item| same_text(&item.data, &sending.data)))
+}
+
+/// Whether two texts are the same but for line endings and trailing white space.
+fn same_text(left: &str, right: &str) -> bool {
+    left.replace("\r\n", "\n").trim_end() == right.replace("\r\n", "\n").trim_end()
 }
 
 /// Sends a deletion; gone already counts as done.
@@ -510,15 +536,21 @@ fn settle(error: BackendError) -> Result<Pushed, Error> {
     }
 }
 
-/// Parks the change for the user with `problem`.
+/// Parks the change for the user with `problem`, keeping its payload as stored now (the
+/// replay's copy may be older: a moved item's deletion released meanwhile, a deletion that
+/// follows a save made meanwhile); nothing if the change is gone. Read and written on the
+/// store's one writer thread, so nothing changes it in between.
 pub(crate) fn park(
     store: &Store,
     operation: &QueuedOperation,
     problem: Problem,
 ) -> Result<(), Error> {
-    let mut payload = payload(operation)?;
+    let Some(current) = store.operation(operation.id)? else {
+        return Ok(());
+    };
+    let mut payload = payload(&current)?;
     payload.problem = Some(problem);
-    store.replace_operation(operation.id, &operation.kind, &json(&payload)?)?;
+    store.replace_operation(current.id, &current.kind, &json(&payload)?)?;
     Ok(())
 }
 
