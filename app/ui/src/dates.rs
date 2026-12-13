@@ -205,24 +205,35 @@ mod intl {
             .iter()
             .map(|locale| JsValue::from_str(locale))
             .collect();
-        let made = DateTimeFormat::new(&locales, &options);
-        if style.time && on_24_hour_clock(&made) {
-            // WebKit writes a numeric hour as `9:30` even where the 24-hour clock shows `09:30`.
+        if style.time && pads_hours(&locales, regional.hour_cycle) {
+            // WebKit writes a numeric hour as `9:30` even where the locale's own clock shows
+            // `09:30`; locales that write `9:30` themselves (ja, fi, …) keep the numeric hour.
             options.set_hour(NumericFormat::TwoDigit);
-            return DateTimeFormat::new(&locales, &options);
         }
-        made
+        DateTimeFormat::new(&locales, &options)
     }
 
-    /// Whether `formatter` counts hours from 0 to 23 (or 1 to 24).
-    fn on_24_hour_clock(formatter: &DateTimeFormat) -> bool {
-        js_sys::Reflect::get(
-            &formatter.resolved_options(),
-            &JsValue::from_str("hourCycle"),
-        )
-        .ok()
-        .and_then(|cycle| cycle.as_string())
-        .is_some_and(|cycle| cycle == "h23" || cycle == "h24")
+    /// Whether the locale's own short time, with the user's clock, writes 9 o'clock as `09`.
+    fn pads_hours(locales: &Array, hour_cycle: Option<HourCycle>) -> bool {
+        let options = DateTimeFormatOptions::new();
+        options.set_time_zone("UTC");
+        options.set_time_style(js_sys::Intl::DateTimeStyle::Short);
+        match hour_cycle {
+            Some(HourCycle::H12) => options.set_hour_cycle(js_sys::Intl::HourCycle::H12),
+            Some(HourCycle::H23) => options.set_hour_cycle(js_sys::Intl::HourCycle::H23),
+            None => {}
+        }
+        let nine = date(9 * 3_600);
+        let text: String = DateTimeFormat::new(locales, &options)
+            .format()
+            .call1(&JsValue::UNDEFINED, &nine)
+            .ok()
+            .and_then(|text| text.as_string())
+            .unwrap_or_default();
+        text.chars()
+            .filter(char::is_ascii_digit)
+            .take(2)
+            .eq("09".chars())
     }
 
     fn options(style: Style) -> DateTimeFormatOptions {
