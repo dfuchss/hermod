@@ -70,22 +70,12 @@ impl Default for Prefill {
     }
 }
 
-/// An account name from the address's domain: `example.org` becomes "Example".
-fn account_name(address: &str) -> String {
-    let domain = address.rsplit_once('@').map_or("", |(_, domain)| domain);
-    let label = domain.split('.').next().unwrap_or_default();
-    let mut characters = label.chars();
-    characters.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(characters).collect()
-    })
-}
-
 impl Prefill {
-    /// For typing everything in: just the address (as sender and user name).
+    /// For typing everything in: just the address (as account name, sender and user name).
     pub(crate) fn manual(address: &str) -> Self {
         let address = address.trim();
         Self {
-            id: account_name(address),
+            id: address.to_owned(),
             username: address.to_owned(),
             email: address.to_owned(),
             ..Self::default()
@@ -98,9 +88,6 @@ impl Prefill {
         let Some(settings) = &discovery.settings else {
             return prefill;
         };
-        if let Some(provider) = settings.provider.as_deref().filter(|name| name.len() <= 24) {
-            provider.clone_into(&mut prefill.id);
-        }
         if let Some(incoming) = &settings.incoming {
             prefill.host.clone_from(&incoming.host);
             prefill.port = incoming.port;
@@ -681,7 +668,7 @@ mod tests {
     #[test]
     fn found_settings_fill_the_form() {
         let prefill = Prefill::found(&found(Some(settings())));
-        assert_eq!(prefill.id, "Example");
+        assert_eq!(prefill.id, "ada@example.org");
         assert_eq!(
             (prefill.host.as_str(), prefill.port, prefill.pop3),
             ("pop.example.org", 995, true)
@@ -700,7 +687,7 @@ mod tests {
             (prefill.port, prefill.smtp_port, prefill.smtp_starttls),
             (993, 587, true)
         );
-        assert_eq!(Prefill::manual(" bob@über.example ").id, "Über");
+        assert_eq!(Prefill::manual(" bob@über.example ").id, "bob@über.example");
     }
 
     #[test]

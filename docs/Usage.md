@@ -22,6 +22,8 @@ Without an account Hermod shows a welcome page and the intro; later, accounts ar
 2. Check the settings. Servers outside your address's domain are listed, and you must confirm that you trust them before the account is saved: a forged autoconfig file must not get your password quietly. Providers that only offer OAuth2 (for example Gmail without an app password) cannot be added yet.
 3. Enter the password. It goes to the system keychain, never into a file.
 
+The account is named after your address by default; you can change the name in the form. Names are unique: a second account for the same address (say IMAP and POP3) needs a different name.
+
 **Enter settings manually** skips the search. Connections always use TLS: implicit TLS (IMAP 993, POP3 995, SMTP 465) or STARTTLS (IMAP 143, POP3 110, SMTP 587); plain connections are not offered. An account without an SMTP server can read but not send.
 
 If the autoconfig file also names a CardDAV or CalDAV server, the DAV form opens prefilled after the mail account is saved.
