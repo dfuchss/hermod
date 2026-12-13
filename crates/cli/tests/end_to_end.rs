@@ -316,6 +316,43 @@ async fn pop3_account_downloads_into_its_local_inbox() {
     assert_eq!(setup.server.pop().uidls().len(), 1, "left on the server");
 }
 
+#[test]
+fn dav_default_clear_takes_a_kind_only() {
+    for refused in [
+        &["dav", "default", "--clear"][..],
+        &[
+            "dav",
+            "default",
+            "Rowing club",
+            "--clear",
+            "--kind",
+            "calendar",
+        ],
+        &[
+            "dav",
+            "default",
+            "--clear",
+            "--kind",
+            "calendar",
+            "--account",
+            "cloud",
+        ],
+        &["dav", "default"],
+    ] {
+        let line = [&["hermod-cli"][..], refused].concat();
+        assert!(Cli::try_parse_from(line).is_err(), "{refused:?}");
+    }
+    let line = [
+        "hermod-cli",
+        "dav",
+        "default",
+        "--clear",
+        "--kind",
+        "address-book",
+    ];
+    assert!(Cli::try_parse_from(line).is_ok());
+}
+
 #[tokio::test]
 async fn pop3_options_need_pop3() {
     let parsed = Cli::try_parse_from([
@@ -528,12 +565,104 @@ async fn the_default_address_book_is_chosen_and_cleared() {
         .to_string();
     assert!(refused.contains("not synced"), "{refused}");
     let cleared = setup
-        .run(&["dav", "default", "Rowing club", "--clear"])
+        .run(&["dav", "default", "--clear", "--kind", "address-book"])
         .await
         .expect("clear");
     assert!(cleared.contains("No default address book"), "{cleared}");
     let config = std::fs::read_to_string(setup.directory.path().join("accounts.toml")).unwrap();
     assert!(!config.contains("default_address_book"), "{config}");
+}
+
+/// [`with_club`], with a calendar called "Rowing club" too and a second account `other` on
+/// the same server.
+async fn with_two_accounts(setup: &Setup) -> (FakeDavServer, String) {
+    let (dav, club) = with_club(setup).await;
+    dav.add_calendar("rowing", "Rowing club", None, &["VEVENT"]);
+    let url = dav.url();
+    setup
+        .run(&["dav", "add", "other", "--url", &url, "--username", "ada"])
+        .await
+        .expect("dav add");
+    setup.run(&["dav", "sync"]).await.expect("sync");
+    (dav, club)
+}
+
+#[tokio::test]
+async fn a_collection_is_found_on_any_account_unless_several_have_it() {
+    let setup = Setup::new();
+    let (_dav, club) = with_two_accounts(&setup).await;
+
+    // Both accounts list the same address book, and there is a calendar of that name.
+    let error = setup
+        .run(&["dav", "default", "Rowing club"])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("several"), "{error}");
+    assert!(
+        error.contains(&format!("cloud\taddress book\t{club}")),
+        "{error}"
+    );
+    assert!(
+        error.contains(&format!("other\taddress book\t{club}")),
+        "{error}"
+    );
+    assert!(error.contains("other\tcalendar\t"), "{error}");
+    // Its URL (any spelling) is still on both accounts.
+    let error = setup
+        .run(&["dav", "default", club.trim_end_matches('/')])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("several"), "{error}");
+}
+
+#[tokio::test]
+async fn account_and_kind_pick_one_and_clear_clears_every_account() {
+    let setup = Setup::new();
+    let (_dav, _club) = with_two_accounts(&setup).await;
+    let chosen = setup
+        .run(&[
+            "dav",
+            "default",
+            "rowing CLUB",
+            "--account",
+            "other",
+            "--kind",
+            "address-book",
+        ])
+        .await
+        .expect("default");
+    assert!(
+        chosen.contains("New contacts go to Rowing club."),
+        "{chosen}"
+    );
+    let calendar = setup
+        .run(&[
+            "dav",
+            "default",
+            "Rowing club",
+            "--account",
+            "cloud",
+            "--kind",
+            "calendar",
+        ])
+        .await
+        .expect("default");
+    assert!(
+        calendar.contains("New events go to Rowing club."),
+        "{calendar}"
+    );
+
+    // --clear takes a kind only and clears it on every account.
+    let config = || std::fs::read_to_string(setup.directory.path().join("accounts.toml")).unwrap();
+    assert!(config().contains("default_address_book"), "{}", config());
+    setup
+        .run(&["dav", "default", "--clear", "--kind", "address-book"])
+        .await
+        .expect("clear");
+    assert!(!config().contains("default_address_book"), "{}", config());
+    assert!(config().contains("default_calendar"), "{}", config());
 }
 
 #[tokio::test]

@@ -10,7 +10,7 @@ mod smime;
 
 pub use calendar::{Answer, CalendarCommand, Cancellation};
 pub use contacts::ContactsCommand;
-pub use dav::{CollectionArgs, DavCommand, NewDavAccount};
+pub use dav::{CollectionArgs, CollectionKindArg, DavCommand, NewDavAccount};
 pub use passwords::KeyringOrPrompt;
 pub use smime::SmimeCommand;
 
