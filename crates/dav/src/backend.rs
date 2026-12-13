@@ -6,11 +6,14 @@
 //! opaque strings.
 
 use crate::client::{Credentials, DavHttpClient, Transport, checked_url, http_client};
-use crate::error::{from_context_path, from_principal, from_status, from_webdav};
+use crate::error::{from_principal, from_request, from_status, from_webdav};
+use crate::wellknown;
 use hermod_core::collections::{
     BackendError, ChangeSet, Changes, CollectionBackend, ItemVersion, RemoteItem,
 };
-use http::{StatusCode, Uri};
+use http::header::LOCATION;
+use http::uri::PathAndQuery;
+use http::{Method, Request, StatusCode, Uri};
 use libdav::caldav::{FindCalendarHomeSet, GetCalendarResources};
 use libdav::carddav::{FindAddressBookHomeSet, GetAddressBookResources};
 use libdav::dav::{
@@ -28,6 +31,8 @@ use std::time::Duration;
 
 /// How long one request may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// Nextcloud's DAV root, tried when the well-known lookup leads nowhere.
+const NEXTCLOUD_ROOT: &str = "/remote.php/dav/";
 /// Items fetched per multiget report.
 const FETCH_BATCH: usize = 100;
 /// What the user may do with a resource (RFC 3744, 5.4).
@@ -137,6 +142,9 @@ impl<K: Kind> DavBackend<K> {
         if principal.is_none() && self.follow_well_known().await? {
             principal = self.principal().await?;
         }
+        if principal.is_none() {
+            principal = self.nextcloud_principal().await?;
+        }
         let homes = match principal {
             Some(principal) => self.home_sets_of(principal.path()).await?,
             None => Vec::new(),
@@ -181,22 +189,90 @@ impl<K: Kind> DavBackend<K> {
     /// which becomes the base URL.
     async fn follow_well_known(&mut self) -> Result<bool, BackendError> {
         let base = self.client.base_url().clone();
-        let Some(host) = base.host() else {
-            return Ok(false);
-        };
-        let port = base.port_u16().unwrap_or(self.service.default_port());
-        let found = timed(self.client.find_context_path(self.service, host, port))
-            .await?
-            .map_err(from_context_path)?;
-        match found {
+        match self.well_known(&base).await? {
             Some(context) if context != base => {
-                // A redirect to plain HTTP must stay on this computer, as the URL had to.
-                checked_url(&context.to_string(), Transport::PlainLoopback)?;
                 self.client.base_url = context;
                 Ok(true)
             }
             _ => Ok(false),
         }
+    }
+
+    /// The URL the well-known path redirects to. Redirects are followed here rather than by
+    /// `libdav`, so that no request, and no login, goes to a URL [`wellknown::vet`] refuses
+    /// (the hyper client follows none itself).
+    async fn well_known(&self, base: &Uri) -> Result<Option<Uri>, BackendError> {
+        let Some(host) = base.host() else {
+            return Ok(None);
+        };
+        let port = base.port_u16().unwrap_or(self.service.default_port());
+        let mut uri = Uri::builder()
+            .scheme(self.service.scheme())
+            .authority(format!("{host}:{port}"))
+            .path_and_query(self.service.well_known_path())
+            .build()
+            .map_err(|error| BackendError::Configuration(format!("invalid URL: {error}")))?;
+        for hop in 0..wellknown::MAX_REDIRECTS {
+            let request = Request::builder()
+                .method(Method::GET)
+                .uri(&uri)
+                .body(String::new())
+                .map_err(|error| BackendError::Configuration(format!("invalid URL: {error}")))?;
+            let (head, _) = timed(self.client.request_raw(request))
+                .await?
+                .map_err(from_request)?;
+            if !head.status.is_redirection() {
+                return Self::well_known_end(hop, &uri, head.status);
+            }
+            let location = head
+                .headers
+                .get(LOCATION)
+                .ok_or_else(|| BackendError::Server("a redirect without a location".to_owned()))?;
+            uri = wellknown::vet(base, &wellknown::resolve(&uri, location.as_bytes())?)?;
+        }
+        Err(BackendError::Server(
+            "service discovery failed: too many redirects".to_owned(),
+        ))
+    }
+
+    /// The outcome of a well-known answer that is no redirect: the URL reached after at least
+    /// one redirect is usable whatever it answers to a GET; no redirect means no well-known.
+    fn well_known_end(
+        hop: usize,
+        uri: &Uri,
+        status: StatusCode,
+    ) -> Result<Option<Uri>, BackendError> {
+        if hop > 0 {
+            Ok(Some(uri.clone()))
+        } else if status == StatusCode::UNAUTHORIZED {
+            Err(from_status(status))
+        } else if status.is_success() || status.is_client_error() {
+            Ok(None)
+        } else {
+            Err(from_status(status))
+        }
+    }
+
+    /// The principal at Nextcloud's DAV root on the same server, for a server whose
+    /// well-known redirect is missing or lost (a reverse proxy that does not pass it on):
+    /// one more request to a host the login already goes to. The base URL moves there only
+    /// if it names a principal.
+    async fn nextcloud_principal(&mut self) -> Result<Option<Uri>, BackendError> {
+        let current = self.client.base_url().clone();
+        if current.path().trim_end_matches('/') == NEXTCLOUD_ROOT.trim_end_matches('/') {
+            return Ok(None);
+        }
+        let mut parts = current.clone().into_parts();
+        parts.path_and_query = Some(PathAndQuery::from_static(NEXTCLOUD_ROOT));
+        let Ok(candidate) = Uri::from_parts(parts) else {
+            return Ok(None);
+        };
+        self.client.base_url = candidate;
+        let principal = self.principal().await;
+        if !matches!(principal, Ok(Some(_))) {
+            self.client.base_url = current;
+        }
+        principal
     }
 
     /// The collections in `home` the server lets the user read but not change, by href

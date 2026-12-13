@@ -4,9 +4,7 @@ use crate::client::MAX_RESPONSE_BYTES;
 use hermod_core::collections::BackendError;
 use http::StatusCode;
 use http_body_util::LengthLimitError;
-use libdav::dav::{
-    FindCurrentUserPrincipalError, RequestError, ResolveContextPathError, WebDavError,
-};
+use libdav::dav::{FindCurrentUserPrincipalError, RequestError, WebDavError};
 use std::error::Error;
 use tokio_rustls::rustls;
 
@@ -39,17 +37,7 @@ pub(crate) fn from_principal<E: Error + 'static>(
     }
 }
 
-pub(crate) fn from_context_path<E: Error + 'static>(
-    error: ResolveContextPathError<E>,
-) -> BackendError {
-    match error {
-        ResolveContextPathError::Request(request) => from_request(request),
-        ResolveContextPathError::BadStatusCode(status) => from_status(status),
-        other => BackendError::Server(format!("service discovery failed: {other}")),
-    }
-}
-
-fn from_request<E: Error + 'static>(error: RequestError<E>) -> BackendError {
+pub(crate) fn from_request<E: Error + 'static>(error: RequestError<E>) -> BackendError {
     match error {
         RequestError::Client(error) => from_client(&error),
         // Not transient: the same answer would come again.

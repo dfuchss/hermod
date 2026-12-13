@@ -315,7 +315,8 @@ impl AccountConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DavAccountConfig {
     pub id: AccountId,
-    /// `https://` only: the server (discovered through `/.well-known/carddav` and
+    /// `https://` only (a bare host name, `cloud.example.org`, is taken as `https://` plus it;
+    /// an `http://` address is refused): the server (discovered through `/.well-known/carddav` and
     /// `/.well-known/caldav`), the DAV root (e.g. `https://cloud.example.org/remote.php/dav`)
     /// or a home set.
     pub url: String,

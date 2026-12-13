@@ -59,11 +59,17 @@ impl fmt::Debug for Credentials {
 /// The client `libdav` sends its requests with.
 pub(crate) type DavHttpClient = BasicAuth<BodyLimit<Client<HttpsConnector<HttpConnector>, String>>>;
 
-/// Checks that `url` may be used with `transport`: HTTPS, or plain HTTP to this machine only
+/// Checks that `url` (a bare host name counts as `https://`) may be used with `transport`: HTTPS, or plain HTTP to this machine only
 /// with [`Transport::PlainLoopback`].
 pub(crate) fn checked_url(url: &str, transport: Transport) -> Result<Uri, BackendError> {
+    let url = url.trim();
+    // A bare host name (`cloud.example.org`) is an https address.
+    let url = if url.contains("://") {
+        url.to_owned()
+    } else {
+        format!("https://{url}")
+    };
     let uri: Uri = url
-        .trim()
         .parse()
         .map_err(|_| BackendError::Configuration(format!("{url:?} is not a valid URL")))?;
     let host = uri
