@@ -205,7 +205,24 @@ mod intl {
             .iter()
             .map(|locale| JsValue::from_str(locale))
             .collect();
-        DateTimeFormat::new(&locales, &options)
+        let made = DateTimeFormat::new(&locales, &options);
+        if style.time && on_24_hour_clock(&made) {
+            // WebKit writes a numeric hour as `9:30` even where the 24-hour clock shows `09:30`.
+            options.set_hour(NumericFormat::TwoDigit);
+            return DateTimeFormat::new(&locales, &options);
+        }
+        made
+    }
+
+    /// Whether `formatter` counts hours from 0 to 23 (or 1 to 24).
+    fn on_24_hour_clock(formatter: &DateTimeFormat) -> bool {
+        js_sys::Reflect::get(
+            &formatter.resolved_options(),
+            &JsValue::from_str("hourCycle"),
+        )
+        .ok()
+        .and_then(|cycle| cycle.as_string())
+        .is_some_and(|cycle| cycle == "h23" || cycle == "h24")
     }
 
     fn options(style: Style) -> DateTimeFormatOptions {

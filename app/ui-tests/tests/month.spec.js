@@ -37,7 +37,7 @@ test('month: the grid, chips, today, dimmed neighbours', async ({ app }) => {
   await expect(calendar(page).locator('[role=row]')).toHaveCount(6);
   await expect(calendar(page).locator('[role=cell]')).toHaveCount(35);
   await expect(calendar(page).locator('.month-day-head')).toHaveText(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
-  await expect(days(page).first().getByRole('button', { name: 'Mon 1 March 2027' })).toBeVisible();
+  await expect(days(page).first().getByRole('button', { name: 'Mon, 1 March 2027' })).toBeVisible();
   await expect(calendar(page).locator('.month-day.outside')).toHaveCount(4);
   await expect(days(page).first()).not.toHaveClass(/outside/);
   await expect(days(page).last()).toHaveClass(/outside/);
@@ -47,7 +47,7 @@ test('month: the grid, chips, today, dimmed neighbours', async ({ app }) => {
   await expect(today).toHaveCount(1);
   await expect(today).toHaveAttribute('aria-current', 'date');
   await expect(calendar(page).locator('.month-day[aria-current]')).toHaveCount(1);
-  await expect(today.getByRole('button', { name: 'Wed 10 March 2027' })).toBeVisible();
+  await expect(today.getByRole('button', { name: 'Wed, 10 March 2027' })).toBeVisible();
   const standup = today.locator('.month-chip').filter({ hasText: 'Team stand-up' });
   await expect(standup.locator('.month-chip-time')).toHaveText('09:30');
   await expect(standup).toHaveAttribute('style', /--calendar-color: #e9a23b/i);
@@ -69,7 +69,7 @@ test('month: a crowded day, day numbers and events lead to the week and the edit
   // Thursday 11 March has four events: two chips, and the rest behind "+2 more".
   const thursday = days(page).nth(10);
   await expect(thursday.locator('.month-chip')).toHaveCount(2);
-  await expect(thursday.getByRole('button', { name: '+2 more, Thu 11 March 2027' })).toBeVisible();
+  await expect(thursday.getByRole('button', { name: '+2 more, Thu, 11 March 2027' })).toBeVisible();
   await thursday.getByRole('button', { name: '+2 more' }).click();
   await expect(views(page).getByRole('button', { name: 'Week' })).toHaveAttribute('aria-pressed', 'true');
   await expect(title(page, '8 – 14 March 2027')).toBeVisible();
@@ -78,7 +78,7 @@ test('month: a crowded day, day numbers and events lead to the week and the edit
 
   // The day's number does the same.
   await page.keyboard.press('m');
-  await days(page).nth(14).getByRole('button', { name: 'Mon 15 March 2027' }).click();
+  await days(page).nth(14).getByRole('button', { name: 'Mon, 15 March 2027' }).click();
   await expect(title(page, '15 – 21 March 2027')).toBeVisible();
   await expect(calendar(page).locator('.week-column')).toHaveCount(7);
 
