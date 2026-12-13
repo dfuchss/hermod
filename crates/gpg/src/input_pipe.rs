@@ -101,6 +101,9 @@ mod tests {
     use super::*;
     use std::io::Read;
 
+    /// The pipe exists, but no instance is free.
+    const ERROR_PIPE_BUSY: i32 = 231;
+
     #[tokio::test]
     async fn a_reader_gets_large_binary_input_whole() {
         let input: Vec<u8> = (0..8 * 1024 * 1024_u32)
@@ -127,14 +130,17 @@ mod tests {
         assert_ne!(first.path(), second.path());
         let path = first.path().to_owned();
         drop(first);
-        // Tokio closes the handle on its next turn.
+        // Tokio closes the handle on its next turn. Until then the open succeeds, or fails with
+        // ERROR_PIPE_BUSY while the waiting instance is taken.
         let closed = async {
             loop {
                 match std::fs::File::open(&path) {
-                    Ok(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
                     Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                    Ok(_) => {}
+                    Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) => {}
                     Err(error) => panic!("{error}"),
                 }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         };
         tokio::time::timeout(std::time::Duration::from_secs(5), closed)
