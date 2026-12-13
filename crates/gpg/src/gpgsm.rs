@@ -218,6 +218,8 @@ impl GpgsmBackend {
             PassphrasePrompt::Never => self.runner.timeout(),
         };
         #[cfg(windows)]
+        let (_input, stdin) = (input_file(&mut all_arguments, stdin)?, &[]);
+        #[cfg(windows)]
         self.runner
             .launch_daemons(self.revocation == RevocationChecks::Online)
             .await;
@@ -395,6 +397,33 @@ fn encrypted_to(output: &RunOutput) -> Vec<String> {
 }
 
 /// Writes the detached signature to a temporary file for `gpgsm --verify <file> -`.
+/// Hands gpgsm its input as a file on Windows, where gpgsm reads stdin as text: CRLF would
+/// become LF and a Ctrl-Z byte would end the input, so signatures would cover other bytes and
+/// binary input (PKCS#12, DER) would break. The file (private to the user, removed when the
+/// returned guard drops) takes the place of the `-` after `--`, or is the last argument where
+/// the input was implied. Nothing to read, no file.
+#[cfg(windows)]
+fn input_file(
+    arguments: &mut Vec<OsString>,
+    input: &[u8],
+) -> Result<Option<tempfile::NamedTempFile>, GpgError> {
+    if input.is_empty() {
+        return Ok(None);
+    }
+    let file = signature_file(input)?;
+    let path = file.path().as_os_str().to_owned();
+    let separator = arguments.iter().position(|argument| argument == "--");
+    let named = arguments
+        .iter()
+        .rposition(|argument| argument == "-")
+        .filter(|&index| separator.is_some_and(|separator| index > separator));
+    match named {
+        Some(index) => arguments[index] = path,
+        None => arguments.push(path),
+    }
+    Ok(Some(file))
+}
+
 fn signature_file(signature: &[u8]) -> Result<tempfile::NamedTempFile, GpgError> {
     let mut file =
         tempfile::NamedTempFile::new().map_err(|error| GpgError::Failed(error.to_string()))?;
