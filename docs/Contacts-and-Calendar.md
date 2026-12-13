@@ -22,9 +22,12 @@ Contacts (`P`) lists the people of every address book, with a prefix search. A c
 
 - The item shows in its new place at once. On the servers, Hermod first makes the copy in the target and deletes the original only once the target has it. Offline, or if the target is down, the original stays on its server until then. A failure in between can leave both copies, never neither.
 - The item keeps its UID, and changes waiting to be saved go along.
-- A repeating event moves as the whole series. Events with attendees and invitations do not move: deleting them from one calendar could tell the others that the event was cancelled or declined.
+- A repeating event moves as the whole series. Events with attendees (in the series or in one changed event, with or without an organizer) and invitations do not move: deleting them from one calendar could tell the others that the event was cancelled or declined.
 - Nothing moves out of a read-only address book or calendar.
 - If the target refuses the copy (for example because it has an item with the same UID), a banner says so. **Take theirs** keeps the original where it was. If the original was changed on the server meanwhile, a banner asks before it is deleted.
+- In the event editor, changes not saved yet go along: for the whole series they are saved and moved in one step; for one event of a series, Hermod asks whether to save them first or to move without them.
+- Contacts and calendars cannot be switched off for an account while a move out of it waits for the server.
+- Known limits: a contact group (a card that lists members, `X-ADDRESSBOOKSERVER-MEMBER`) still names its members by their old place, and a photo stored as a link keeps pointing to the source server.
 
 ## Calendar
 
