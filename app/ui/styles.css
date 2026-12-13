@@ -911,8 +911,8 @@ select:disabled { opacity: .55; cursor: default; }
   right: calc(var(--space-2) + var(--space-4) + var(--col-date-w) + var(--space-4));
 }
 .app.stacked .row-actions .icon-button { width: var(--control-h-xs); height: var(--control-h-xs); }
-.app.stacked .message-row:hover .marks { visibility: hidden; }
-@media (hover: none) { .app.stacked .message-row:hover .marks { visibility: visible; } }
+.app.stacked .message-row:hover .marks { opacity: 0; }
+@media (hover: none) { .app.stacked .message-row:hover .marks { opacity: 1; } }
 .list-columns {
   flex-shrink: 0; overflow: hidden; scrollbar-gutter: stable;
   border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
