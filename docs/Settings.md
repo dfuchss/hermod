@@ -210,6 +210,7 @@ A change applies from the next sync. A folder you rename in Hermod keeps its ent
 | Table and key | Type, default | Settings | Meaning |
 |---|---|---|---|
 | `[notifications] enabled` | bool, `true` | General → Notifications | Desktop notifications for new mail in an INBOX. |
+| `[notifications] reminders` | bool, `true` | General → Event reminders | Desktop notifications for the reminders (alarms) of calendar events. |
 | `[undo] seconds` | integer, `10` | General → Undo window | How long moves, deletes and sent mail wait before they reach the server; `0` sends at once and leaves nothing to undo. |
 | `[reading] mark_read_seconds` | integer, `0` | General → Mark as read | Seconds an opened message stays unread; `0` marks it read when opened. |
 | `[appearance] density` | `"comfortable"`, `"compact"`; `"comfortable"` | General → Density | Row height of the message list. |
