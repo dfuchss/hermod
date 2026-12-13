@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The main window: the app's own commands, listening to backend events and the updater's status and commands (self-update:default, release builds). The other plugins are used from Rust only and get no permission. Compose windows have their own file (compose.json).",
+  "description": "The main window: the app's own commands, listening to backend events and the updater's status and commands (self-update:default, release builds and builds with update-testing). The other plugins are used from Rust only and get no permission. Compose windows have their own file (compose.json).",
   "windows": [
     "main"
   ],
