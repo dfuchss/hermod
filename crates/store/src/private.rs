@@ -48,17 +48,32 @@ pub(crate) fn tighten_file(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Whether `error` from changing the mode of `path` means its file system has no Unix modes
-/// (FAT, exFAT, some network shares; their mount options decide who can read it): refused
-/// although the path is the user's own. Refused for a path of another user is not that.
+/// What a refused mode change of `path` means.
 #[cfg(unix)]
-fn without_modes(path: &Path, error: &io::Error) -> bool {
+#[derive(Debug, PartialEq, Eq)]
+enum Refused {
+    /// The file system has no Unix modes (FAT, exFAT, some network shares; their mount
+    /// options decide who can read it): refused although the path is the user's own.
+    WithoutModes,
+    /// The path belongs to another user.
+    OtherUser,
+    /// Something else, or the owner cannot be read: the error stands as it is.
+    Other,
+}
+
+#[cfg(unix)]
+fn refused(path: &Path, error: &io::Error) -> Refused {
     use std::os::unix::fs::MetadataExt;
     match error.kind() {
-        io::ErrorKind::Unsupported => true,
-        io::ErrorKind::PermissionDenied => std::fs::metadata(path)
-            .is_ok_and(|metadata| metadata.uid() == rustix::process::getuid().as_raw()),
-        _ => false,
+        io::ErrorKind::Unsupported => Refused::WithoutModes,
+        io::ErrorKind::PermissionDenied => match std::fs::metadata(path) {
+            Ok(metadata) if metadata.uid() == rustix::process::getuid().as_raw() => {
+                Refused::WithoutModes
+            }
+            Ok(_) => Refused::OtherUser,
+            Err(_) => Refused::Other,
+        },
+        _ => Refused::Other,
     }
 }
 
@@ -73,15 +88,18 @@ fn tighten(path: &Path, directory: bool) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let mode = if directory { DIRECTORY_MODE } else { FILE_MODE };
         match std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)) {
-            Err(error) if without_modes(path, &error) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Err(io::Error::new(
-                error.kind(),
-                format!(
-                    "{} belongs to another user, so Hermod cannot make it private to you",
-                    path.display()
-                ),
-            )),
-            other => other,
+            Err(error) => match refused(path, &error) {
+                Refused::WithoutModes => Ok(()),
+                Refused::OtherUser => Err(io::Error::new(
+                    error.kind(),
+                    format!(
+                        "{} belongs to another user, so Hermod cannot make it private to you",
+                        path.display()
+                    ),
+                )),
+                Refused::Other => Err(error),
+            },
+            Ok(()) => Ok(()),
         }
     }
     #[cfg(not(unix))]
@@ -95,16 +113,25 @@ fn tighten(path: &Path, directory: bool) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    /// A refused mode change counts as "no modes here" only for the user's own path.
+    /// A refused mode change counts as "no modes here" only for the user's own path; a path
+    /// whose owner cannot be read keeps its error.
     #[test]
     fn only_an_own_path_is_taken_for_a_file_system_without_modes() {
         let directory = tempfile::TempDir::new().unwrap();
         let denied = io::Error::from(io::ErrorKind::PermissionDenied);
-        assert!(without_modes(directory.path(), &denied));
-        assert!(!without_modes(&directory.path().join("missing"), &denied));
+        assert_eq!(refused(directory.path(), &denied), Refused::WithoutModes);
+        let missing = directory.path().join("missing");
+        assert_eq!(refused(&missing, &denied), Refused::Other);
         let unsupported = io::Error::from(io::ErrorKind::Unsupported);
-        assert!(without_modes(directory.path(), &unsupported));
+        assert_eq!(
+            refused(directory.path(), &unsupported),
+            Refused::WithoutModes
+        );
         let other = io::Error::from(io::ErrorKind::NotFound);
-        assert!(!without_modes(directory.path(), &other));
+        assert_eq!(refused(directory.path(), &other), Refused::Other);
+        // The root folder is root's; only a test run as root owns it.
+        if !rustix::process::getuid().is_root() {
+            assert_eq!(refused(Path::new("/"), &denied), Refused::OtherUser);
+        }
     }
 }
