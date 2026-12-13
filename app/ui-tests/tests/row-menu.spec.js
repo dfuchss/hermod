@@ -14,7 +14,7 @@ test('right-click a row: its actions, on that row', async ({ app }) => {
   // The row is selected: what the menu does is what the reader shows.
   await expect(row(page, /site meeting moved/)).toHaveAttribute('aria-selected', 'true');
   await expect(menu(page).getByRole('menuitem')).toHaveText([
-    /Open in new window/, /^Reply/, /Reply all/, /Forward/, /Mark as (read|unread)/, /^Flag/, /Move to…/, /Archive/, /Delete/,
+    /Open in new window/, /^\s*Reply(?! all)/, /Reply all/, /Forward/, /Mark as (read|unread)/, /^\s*Flag/, /Move to…/, /Archive/, /Delete/,
   ]);
   await expect(item(page, /Open in new window/)).toBeFocused();
   await shoot(page, 'row-menu');
@@ -74,7 +74,7 @@ test('the keyboard opens and works the menu; outside clicks and scrolling close 
   await page.keyboard.press('Shift+F10');
   await expect(item(page, /Open in new window/)).toBeFocused();
   await page.keyboard.press('ArrowDown');
-  await expect(item(page, /^Reply$/)).toBeFocused();
+  await expect(item(page, /^Reply(?! all)/)).toBeFocused();
   await page.keyboard.press('ArrowUp');
   await page.keyboard.press('ArrowUp');
   await expect(item(page, /Delete/)).toBeFocused();
@@ -108,8 +108,8 @@ test('Archive is offered only where the mail can go to Archive', async ({ app })
   const page = app.main;
   await waitForInbox(page);
   await mailbox(page, 'Work', 'Archive').click();
-  const first = messageList(page).getByRole('row').first();
-  await first.click({ button: 'right' });
+  // A message row (the first row of the stacked layout is its column header row).
+  await row(page, /Summer party photos/).click({ button: 'right' });
   await expect(item(page, /Archive/)).toBeDisabled();
   await expect(item(page, /Archive/)).toHaveAttribute('title', 'Already in Archive');
 });
