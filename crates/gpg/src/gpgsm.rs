@@ -405,10 +405,14 @@ async fn run_gpgsm(
     runner.run_within(arguments, input, limit).await
 }
 
+/// How long a begun hand-over of gpgsm's input may still take once gpgsm ended.
+#[cfg(windows)]
+const HAND_OVER_SETTLE: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Runs gpgsm on Windows with its input through a named pipe ([`crate::input_pipe`]), served
 /// while gpgsm runs: in place of the `-` after `--`, or as the last argument where the input
-/// was implied. A run that ends before it read its input fails as it would without; input that
-/// could not be handed over fails the run.
+/// was implied. A run that stops before it read its input keeps its own error; one that
+/// succeeds without having read all of it, or whose pipe another process opened, fails.
 #[cfg(windows)]
 async fn run_gpgsm(
     runner: &ProcessRunner,
@@ -432,7 +436,8 @@ async fn run_gpgsm(
         None => arguments.push(path),
     }
     let (spawned, reader) = tokio::sync::oneshot::channel();
-    let serve = pipe.serve(input, reader);
+    let accepted = std::sync::atomic::AtomicBool::new(false);
+    let serve = pipe.serve(input, reader, &accepted);
     let run = runner.run_watched(arguments, &[], limit, Some(spawned));
     tokio::pin!(serve, run);
     let mut served = None;
@@ -442,10 +447,11 @@ async fn run_gpgsm(
             result = &mut serve, if served.is_none() => served = Some(result),
         }
     };
-    // Both can end at once, and the run may be picked first: with gpgsm gone, a hand-over to it
-    // ends at once; one that never began (gpgsm opened nothing) is not waited for.
-    if served.is_none() {
-        served = tokio::time::timeout(std::time::Duration::from_secs(1), &mut serve)
+    // The run can end before the hand-over is seen to: gpgsm can only have read anything once
+    // the pipe was accepted (nothing is written before), so a hand-over that never began is not
+    // waited for; one that began gets the time to see its last write and flush through.
+    if served.is_none() && accepted.load(std::sync::atomic::Ordering::Relaxed) {
+        served = tokio::time::timeout(HAND_OVER_SETTLE, &mut serve)
             .await
             .ok();
     }

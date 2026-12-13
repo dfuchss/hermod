@@ -12,10 +12,12 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::num::NonZeroU8;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use interprocess::os::windows::named_pipe::tokio::{PipeListener, PipeStream};
 use interprocess::os::windows::named_pipe::{PipeListenerOptions, PipeMode, pipe_mode};
 use interprocess::os::windows::security_descriptor::SecurityDescriptor;
+
 use tokio::io::AsyncWriteExt;
 use widestring::U16CString;
 
@@ -61,14 +63,16 @@ impl InputPipe {
     /// Waits for the first client, which must be the process `reader` names (else
     /// [`WrongClient`], and it gets nothing), writes `input` to it and waits
     /// until it has read all of it. Run it alongside the reader: a large input does not fit into
-    /// the pipe's buffer.
+    /// the pipe's buffer. Sets `accepted` once a client connected.
     pub(crate) async fn serve(
         self,
         input: &[u8],
         reader: tokio::sync::oneshot::Receiver<u32>,
+        accepted: &AtomicBool,
     ) -> io::Result<()> {
         let Self { listener, .. } = self;
         let stream = Discarding(listener.accept().await?);
+        accepted.store(true, Ordering::Relaxed);
         drop(listener);
         let expected = reader
             .await
@@ -147,7 +151,9 @@ mod tests {
                 .and_then(|mut file| file.read_to_end(&mut read))
                 .map(|_| read)
         });
-        pipe.serve(&input, this_process).await.unwrap();
+        pipe.serve(&input, this_process, &AtomicBool::new(false))
+            .await
+            .unwrap();
         assert!(reader.await.unwrap().unwrap() == input);
     }
 
@@ -187,7 +193,9 @@ mod tests {
             std::fs::File::open(path).and_then(|mut file| file.read_to_end(&mut read))?;
             Ok::<_, io::Error>(read)
         });
-        let served = pipe.serve(b"secret", other_process).await;
+        let accepted = AtomicBool::new(false);
+        let served = pipe.serve(b"secret", other_process, &accepted).await;
+        assert!(accepted.load(Ordering::Relaxed));
         assert!(WrongClient::is(&served.unwrap_err()));
         assert_eq!(reader.await.unwrap().unwrap_or_default(), Vec::<u8>::new());
     }
