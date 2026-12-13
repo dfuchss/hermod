@@ -215,8 +215,6 @@ pub struct ReminderScheduler<'engine, C: Connector> {
     /// at the alarms. (Alarms a calendar's budget cut off count as looked at: those to come
     /// cannot have been missed, and the past ones are its own flood's loss.)
     read: bool,
-    /// When reminders were last announced.
-    announced: Option<i64>,
 }
 
 impl<C: Connector> Engine<C> {
@@ -240,7 +238,6 @@ impl<C: Connector> Engine<C> {
             far_found: None,
             far_changed: false,
             read: false,
-            announced: None,
         }
     }
 
@@ -306,7 +303,8 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             fresh = self.refresh(now).await;
         }
         let recent = self
-            .announced
+            .fired
+            .announced()
             .is_some_and(|at| now >= at && now - at < ANNOUNCE_EVERY);
         if recent {
             // Nothing can be announced yet: no need to look.
@@ -553,7 +551,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
                 reminders.push(self.reminder(now, latest));
             }
         }
-        self.announced = Some(now);
+        self.fired.set_announced(now);
         let _ = self
             .engine
             .events
@@ -608,7 +606,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             .flat_map(|plan| plan.planned.iter())
             .map(|planned| self.instant(planned.due))
             // Alarms may wait for the next announcement.
-            .chain(self.announced.map(|at| at + ANNOUNCE_EVERY))
+            .chain(self.fired.announced().map(|at| at + ANNOUNCE_EVERY))
             .filter(|at| *at > now)
             .min()
             .map_or(MAX_WAIT, |at| at - now);

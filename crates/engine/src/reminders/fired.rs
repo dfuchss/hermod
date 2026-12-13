@@ -1,5 +1,7 @@
-//! Which alarms were shown, so none is shown twice, also across restarts, and until when the alarms were looked at, so those missed while Hermod was
-//! not running can be told from those that were already past when they were synced.
+//! Which alarms were shown, so none is shown twice, also across restarts; until when the
+//! alarms were looked at, so those missed while Hermod was not running can be told from those
+//! that were already past when they were synced; and when reminders were last announced, so a
+//! restart does not undo their rate limit.
 //!
 //! Like the rules' memory (`rules/applied.rs`), this is a JSON file in the data directory,
 //! written atomically, rather than a table of the store: it is small and pruned (an entry
@@ -34,6 +36,8 @@ struct Entry {
 struct File {
     #[serde(default)]
     checked_until: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    announced: Option<i64>,
     #[serde(default)]
     fired: Vec<Entry>,
 }
@@ -43,6 +47,7 @@ pub(crate) struct Fired {
     /// None: kept in memory only.
     path: Option<PathBuf>,
     checked_until: Option<i64>,
+    announced: Option<i64>,
     /// Each shown alarm with when it expires.
     entries: HashMap<FiredKey, i64>,
     changed: bool,
@@ -84,6 +89,7 @@ impl Fired {
         Self {
             path,
             checked_until: file.checked_until,
+            announced: file.announced,
             entries: file
                 .fired
                 .into_iter()
@@ -110,6 +116,16 @@ impl Fired {
 
     pub(crate) fn set_checked_until(&mut self, now: i64) {
         self.checked_until = Some(now);
+    }
+
+    /// When reminders were last announced (UTC seconds); None: never.
+    pub(crate) fn announced(&self) -> Option<i64> {
+        self.announced
+    }
+
+    pub(crate) fn set_announced(&mut self, now: i64) {
+        self.announced = Some(now);
+        self.changed = true;
     }
 
     /// Forgets the alarms that expired before `before`.
@@ -143,6 +159,7 @@ impl Fired {
         fired.sort_by_key(|entry| (entry.key.due, entry.expires));
         let file = File {
             checked_until: self.checked_until,
+            announced: self.announced,
             fired,
         };
         Some((path, serde_json::to_vec(&file).ok()?))
@@ -180,6 +197,7 @@ mod tests {
         fired.insert(key("single", 100), 1_000);
         fired.insert(key("series", 200), 5_000);
         fired.set_checked_until(300);
+        fired.set_announced(250);
         assert!(fired.changed());
         save(fired.contents()).await.unwrap();
         fired.saved();
@@ -190,6 +208,7 @@ mod tests {
         assert!(again.contains(&key("series", 200)));
         assert!(!again.contains(&key("series", 100)));
         assert_eq!(again.checked_until(), Some(300));
+        assert_eq!(again.announced(), Some(250));
         again.prune(2_000);
         assert!(again.changed());
         assert!(!again.contains(&key("single", 100)));

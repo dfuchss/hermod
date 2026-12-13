@@ -1171,3 +1171,30 @@ async fn plans_cut_short_are_kept_for_a_while_in_a_flood() {
         assert_eq!(scheduler.plans[id].made, utc("2026-03-10 05:05"));
     }
 }
+
+#[tokio::test]
+async fn a_restart_keeps_the_pace_of_announcements() {
+    let mut setup = Setup::new();
+    setup
+        .store("first.ics", &meeting(&alarm("TRIGGER:-PT15M")))
+        .await;
+    let second = meeting(&alarm("TRIGGER:-PT14M30S"))
+        .replace("UID:meeting", "UID:second")
+        .replace("Planning", "Second");
+    setup.store("second.ics", &second).await;
+    let mut events = setup.engine().subscribe();
+    let clock = TestClock::at("2026-03-10 07:45");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
+    drop(scheduler);
+    setup.restart();
+    let mut events = setup.engine().subscribe();
+    clock.now.fetch_add(30, Ordering::SeqCst);
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    assert_eq!(scheduler.check().await, Duration::from_secs(30));
+    assert_eq!(announced(&mut events), Vec::<EventReminder>::new());
+    clock.set("2026-03-10 07:46");
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Second"]);
+}
