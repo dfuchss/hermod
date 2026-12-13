@@ -170,10 +170,10 @@ test('own Markdown shows formatted, its source a click away; a forged sender sta
   await mailbox(page, 'Work', /^Inbox/).click();
   const list = messageList(page);
   await expect(async () => {
+    // The rows scroll inside the grid (its column headers, when shown, stay above them).
     await list.evaluate((grid) => {
-      const scroller = grid.closest('[class*=list]') ?? grid.parentElement;
+      const scroller = grid.querySelector('.message-list') ?? grid;
       scroller.scrollTop = scroller.scrollHeight;
-      grid.scrollTop = grid.scrollHeight;
     });
     await expect(row(page, /Note to self: parking permit/)).toBeVisible({ timeout: 1000 });
   }).toPass({ timeout: 30_000 });

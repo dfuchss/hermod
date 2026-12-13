@@ -128,9 +128,8 @@ test.describe('paging', () => {
     await expect(row(page, /entry 450(?!\d)/)).toBeVisible({ timeout: 30_000 });
     await expect(async () => {
       await list.evaluate((grid) => {
-        const scroller = grid.closest('[class*=list]') ?? grid.parentElement;
+        const scroller = grid.querySelector('.message-list') ?? grid;
         scroller.scrollTop = scroller.scrollHeight;
-        grid.scrollTop = grid.scrollHeight;
       });
       await expect(row(page, /entry 1(?!\d)/)).toBeVisible({ timeout: 1000 });
     }).toPass({ timeout: 30_000 });
@@ -146,9 +145,8 @@ test.describe('paging', () => {
     await expect(row(page, /site log, entry/).first()).toBeVisible();
     await expect(async () => {
       await list.evaluate((grid) => {
-        const scroller = grid.closest('[class*=list]') ?? grid.parentElement;
+        const scroller = grid.querySelector('.message-list') ?? grid;
         scroller.scrollTop = scroller.scrollHeight;
-        grid.scrollTop = grid.scrollHeight;
       });
       // Scrolled to the end of the first page of hits, the next one is asked for.
       expect(app.bridge.callsOf('search').filter((call) => call.args.request?.after ?? call.args.after).length)
