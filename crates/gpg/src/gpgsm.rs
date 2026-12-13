@@ -314,14 +314,7 @@ impl GpgsmBackend {
             if let Some(certificate) = certificates.into_iter().next() {
                 apply_certificate(verdict, certificate, chain_valid);
             }
-            verdict.revocation = match revocation {
-                RevocationCheck::Checked
-                    if !(chain_valid && verdict.status == SignatureStatus::Good) =>
-                {
-                    RevocationCheck::Off
-                }
-                revocation => revocation.clone(),
-            };
+            verdict.revocation = verdict_revocation(revocation, chain_valid, verdict.status);
         }
         Ok(verdicts)
     }
@@ -399,6 +392,21 @@ fn apply_certificate(verdict: &mut SignatureVerdict, certificate: Key, chain_val
         .collect();
     verdict.issuer = certificate.issuer;
     verdict.primary_fingerprint = Some(certificate.fingerprint);
+}
+
+/// What became of the revocation check for one signature of a verification whose checks went
+/// as `revocation` says: only a good signature with a valid chain is checked at all, so any
+/// other is `Off` (a bad or revoked signature never reads "could not be checked").
+fn verdict_revocation(
+    revocation: &RevocationCheck,
+    chain_valid: bool,
+    status: SignatureStatus,
+) -> RevocationCheck {
+    if chain_valid && status == SignatureStatus::Good {
+        revocation.clone()
+    } else {
+        RevocationCheck::Off
+    }
 }
 
 /// What became of a verification's revocation checks: they could not be made (`unavailable`
@@ -873,6 +881,29 @@ mod tests {
         // A certificate name cannot vouch for a check gpgsm did not make.
         let injected = format!("{}{}", line("n/a"), line("Good"));
         assert!(!revocation_checked(&injected));
+    }
+
+    #[test]
+    fn only_a_good_signature_with_a_valid_chain_carries_the_revocation_check() {
+        let unavailable = RevocationCheck::Unavailable("dirmngr did not start".to_owned());
+        assert_eq!(
+            verdict_revocation(&unavailable, true, SignatureStatus::Good),
+            unavailable
+        );
+        for (chain_valid, status) in [
+            (true, SignatureStatus::Bad),
+            (true, SignatureStatus::RevokedKey),
+            (false, SignatureStatus::Good),
+        ] {
+            assert_eq!(
+                verdict_revocation(&unavailable, chain_valid, status),
+                RevocationCheck::Off
+            );
+            assert_eq!(
+                verdict_revocation(&RevocationCheck::Checked, chain_valid, status),
+                RevocationCheck::Off
+            );
+        }
     }
 
     #[test]
