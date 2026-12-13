@@ -442,13 +442,17 @@ async fn run_gpgsm(
             result = &mut serve, if served.is_none() => served = Some(result),
         }
     };
+    // gpgsm gets to the end of its input only once all of it was read (the pipe closes after
+    // that), so a run that succeeded without it read something else, or nothing.
     match served {
+        Some(Ok(())) => Ok(output),
         Some(Err(error)) if error.kind() == std::io::ErrorKind::PermissionDenied => Err(
             GpgError::Failed(format!("another program opened gpgsm's input: {error}")),
         ),
-        Some(Err(error)) => Err(GpgError::Failed(format!(
-            "gpgsm could not read its input: {error}"
-        ))),
+        _ if output.succeeded() => Err(GpgError::Failed(
+            "gpgsm finished without reading all of its input".to_owned(),
+        )),
+        // gpgsm stopped early (a missing passphrase, a bad key): its own error tells why.
         _ => Ok(output),
     }
 }
