@@ -55,9 +55,20 @@ pub struct CertificateStatus {
     pub chain: CertificateChain,
     /// The certificate's issuer (distinguished name).
     pub issuer: Option<String>,
-    /// The certificate was checked for revocation (CRL); false with revocation checks off,
-    /// which is the default.
-    pub revocation_checked: bool,
+    /// What became of the check for revocation.
+    pub revocation: RevocationStatus,
+}
+
+/// What became of the check of a signer's S/MIME certificate for revocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RevocationStatus {
+    /// Checked against the CA's revocation list, and not revoked.
+    Checked,
+    /// Not checked: the checks are off (the default), or no CRL covers the certificate.
+    Off,
+    /// The checks are on but could not be made (dirmngr unavailable); `reason` says why.
+    Unavailable { reason: String },
 }
 
 /// How far a signature can be trusted; the reader colours it green, yellow or red.

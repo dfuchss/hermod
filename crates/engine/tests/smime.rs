@@ -17,7 +17,7 @@ use hermod_imap::SpecialUse;
 use hermod_mime::{Draft, Mailbox};
 use hermod_protocol::{
     CertificateChain, DisplayMessage, EncryptionSummary, RecipientKeyState, RemoteImageLoad,
-    SignatureLevel,
+    RevocationStatus, SignatureLevel,
 };
 use tempfile::TempDir;
 
@@ -319,7 +319,7 @@ async fn a_signed_message_verifies_and_tampering_breaks_it() {
     assert_eq!(signature.sender.as_deref(), Some(OWNER));
     let certificate = signature.certificate.expect("certificate status");
     assert_eq!(certificate.chain, CertificateChain::Trusted);
-    assert!(!certificate.revocation_checked);
+    assert_eq!(certificate.revocation, RevocationStatus::Off);
     assert!(
         certificate
             .issuer

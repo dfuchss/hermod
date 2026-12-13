@@ -9,7 +9,7 @@ use crate::reader::Decryption;
 use crate::state::Ui;
 use hermod_protocol::{
     CertificateChain, CertificateStatus, EncryptionSummary, FromMismatch, HeaderProtectionSummary,
-    MessageSecurity, ProtectionScheme, SignatureLevel, SignatureSummary,
+    MessageSecurity, ProtectionScheme, RevocationStatus, SignatureLevel, SignatureSummary,
 };
 use leptos::prelude::*;
 
@@ -324,17 +324,26 @@ fn CertificateFacts(certificate: CertificateStatus) -> impl IntoView {
         CertificateChain::Revoked => ("fact-bad", "Revoked"),
         CertificateChain::Unchecked => ("fact-warning", "Not checked"),
     };
-    let revocation = if certificate.revocation_checked {
-        "Checked against the CA's revocation list"
-    } else {
-        "Not checked (off unless turned on in the account's S/MIME settings, or no CRL to check)"
+    let (revocation_class, revocation, revocation_detail) = match certificate.revocation {
+        RevocationStatus::Checked => ("", "Checked against the CA's revocation list", None),
+        RevocationStatus::Off => (
+            "",
+            "Not checked (off unless turned on in the account's S/MIME settings, or no CRL to \
+             check)",
+            None,
+        ),
+        RevocationStatus::Unavailable { reason } => (
+            "fact-warning",
+            "Could not be checked (dirmngr unavailable)",
+            Some(reason),
+        ),
     };
     view! {
         {certificate.issuer.map(|issuer| view! { <dt>"Issuer"</dt><dd>{issuer}</dd> })}
         <dt>"Chain"</dt>
         <dd class=chain_class>{chain}</dd>
         <dt>"Revocation"</dt>
-        <dd>{revocation}</dd>
+        <dd class=revocation_class title=revocation_detail>{revocation}</dd>
     }
 }
 

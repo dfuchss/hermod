@@ -6,9 +6,12 @@
 //! trusted root) is for the (single) `From` address. Anything less is yellow; a broken
 //! signature, a revoked key or certificate or a failed check is red.
 
-use hermod_gpg::{GpgError, SignatureStatus, SignatureVerdict, TrustLevel, UserId};
+use hermod_gpg::{
+    GpgError, RevocationCheck, SignatureStatus, SignatureVerdict, TrustLevel, UserId,
+};
 use hermod_protocol::{
-    CertificateChain, CertificateStatus, ProtectionScheme, SignatureLevel, SignatureSummary,
+    CertificateChain, CertificateStatus, ProtectionScheme, RevocationStatus, SignatureLevel,
+    SignatureSummary,
 };
 
 /// gpg-error codes of a failed certificate chain (`TRUST_*` lines of gpgsm).
@@ -89,6 +92,7 @@ fn smime_summary(
     let sender = sender_user_id.and(senders.first()).cloned();
     let chain = chain_of(verdict);
     let (level, reason) = smime_level(verdict, chain, sender_user_id, covers_whole_message);
+    let (level, reason) = capped_for_revocation(verdict, level, reason);
     SignatureSummary {
         scheme: ProtectionScheme::Smime,
         level,
@@ -106,7 +110,7 @@ fn smime_summary(
         certificate: Some(CertificateStatus {
             chain,
             issuer: verdict.issuer.clone(),
-            revocation_checked: verdict.revocation_checked,
+            revocation: revocation_status(&verdict.revocation),
         }),
         valid: holds(verdict, level),
     }
@@ -119,6 +123,36 @@ fn holds(verdict: &SignatureVerdict, level: SignatureLevel) -> bool {
             verdict.status,
             SignatureStatus::Good | SignatureStatus::ExpiredKey | SignatureStatus::ExpiredSignature
         )
+}
+
+/// A signature that would be verified is only a warning when its certificate should have been
+/// checked for revocation but could not be: it may have been revoked.
+fn capped_for_revocation(
+    verdict: &SignatureVerdict,
+    level: SignatureLevel,
+    reason: String,
+) -> (SignatureLevel, String) {
+    if level == SignatureLevel::Verified
+        && matches!(verdict.revocation, RevocationCheck::Unavailable(_))
+    {
+        return (
+            SignatureLevel::Warning,
+            "Good signature, but the certificate could not be checked for revocation (dirmngr \
+             unavailable)."
+                .to_owned(),
+        );
+    }
+    (level, reason)
+}
+
+fn revocation_status(check: &RevocationCheck) -> RevocationStatus {
+    match check {
+        RevocationCheck::Checked => RevocationStatus::Checked,
+        RevocationCheck::Off => RevocationStatus::Off,
+        RevocationCheck::Unavailable(reason) => RevocationStatus::Unavailable {
+            reason: reason.clone(),
+        },
+    }
 }
 
 /// Where the signer's certificate chain stands, from gpgsm's verdict.
@@ -341,7 +375,7 @@ mod tests {
             trust: None,
             trust_error: None,
             issuer: None,
-            revocation_checked: false,
+            revocation: RevocationCheck::Off,
             created: Some(1),
             error_code: None,
         }
@@ -468,6 +502,27 @@ mod tests {
             summary.reason
         );
         assert!(!summary.reason.contains("  "), "{}", summary.reason);
+    }
+
+    #[test]
+    fn a_trusted_certificate_that_could_not_be_checked_for_revocation_is_yellow() {
+        let mut good = verdict(SignatureStatus::Good, "ann@example.org", Validity::Full);
+        good.trust = Some(TrustLevel::Fully);
+        let senders = ["ann@example.org".to_owned()];
+        let summary = signature_summary(ProtectionScheme::Smime, &[good.clone()], &senders, true);
+        assert_eq!(summary.level, SignatureLevel::Verified);
+        good.revocation = RevocationCheck::Unavailable("dirmngr failed".to_owned());
+        let summary = signature_summary(ProtectionScheme::Smime, &[good], &senders, true);
+        assert_eq!(summary.level, SignatureLevel::Warning);
+        assert!(summary.reason.contains("revocation"), "{}", summary.reason);
+        assert_eq!(
+            summary
+                .certificate
+                .map(|certificate| certificate.revocation),
+            Some(RevocationStatus::Unavailable {
+                reason: "dirmngr failed".to_owned()
+            })
+        );
     }
 
     #[test]

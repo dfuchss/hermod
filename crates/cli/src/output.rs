@@ -336,7 +336,7 @@ pub(crate) fn security(
     out: &mut dyn Write,
     security: &hermod_protocol::MessageSecurity,
 ) -> Result<(), crate::CliError> {
-    use hermod_protocol::{CertificateChain, EncryptionSummary};
+    use hermod_protocol::{CertificateChain, EncryptionSummary, RevocationStatus};
     if security.signature.is_none() && security.encryption == EncryptionSummary::None {
         writeln!(out, "[not signed, not encrypted]")?;
     }
@@ -359,12 +359,15 @@ pub(crate) fn security(
         if let Some(issuer) = &certificate.issuer {
             writeln!(out, "issuer: {}", one_line(issuer))?;
         }
-        let revocation = if certificate.revocation_checked {
-            "checked"
-        } else {
-            "not checked (offline)"
-        };
-        writeln!(out, "revocation: {revocation}")?;
+        match &certificate.revocation {
+            RevocationStatus::Checked => writeln!(out, "revocation: checked")?,
+            RevocationStatus::Off => writeln!(out, "revocation: not checked (offline)")?,
+            RevocationStatus::Unavailable { reason } => writeln!(
+                out,
+                "revocation: could not be checked (dirmngr unavailable: {})",
+                one_line(reason)
+            )?,
+        }
     }
     Ok(())
 }

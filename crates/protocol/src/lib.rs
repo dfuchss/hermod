@@ -34,8 +34,8 @@ pub use contacts::{
 pub use crypto::{
     AutocryptAdvice, AutocryptRecommendation, CertificateChain, CertificateStatus,
     EncryptionSummary, FoundKey, FromMismatch, HeaderProtectionSummary, KeySource, MessageSecurity,
-    ProtectionScheme, RecipientKey, RecipientKeyState, RecipientKeyStatus, SchemeChoice,
-    SenderCrypto, SignatureLevel, SignatureSummary,
+    ProtectionScheme, RecipientKey, RecipientKeyState, RecipientKeyStatus, RevocationStatus,
+    SchemeChoice, SenderCrypto, SignatureLevel, SignatureSummary,
 };
 pub use dav::{
     AddedDavAccount, ConflictChoice, DavAccountSummary, DavConflict, DavItemKind, DavProblem,

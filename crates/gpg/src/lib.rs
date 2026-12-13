@@ -49,4 +49,4 @@ pub use resolution::{
 pub use runner::CREATE_NO_WINDOW;
 pub use runner::{ProcessRunner, RunOutput};
 pub use status::{StatusEvent, TrustLevel, parse_status, parse_status_line};
-pub use verdict::{SignatureStatus, SignatureVerdict, signature_verdicts};
+pub use verdict::{RevocationCheck, SignatureStatus, SignatureVerdict, signature_verdicts};

@@ -25,7 +25,7 @@ use crate::keys::{
 use crate::resolution::{RecipientRequest, RecipientResolution, resolve};
 use crate::runner::{ProcessRunner, RunOutput};
 use crate::status::{StatusEvent, TrustLevel};
-use crate::verdict::{SignatureStatus, SignatureVerdict, signature_verdicts};
+use crate::verdict::{RevocationCheck, SignatureStatus, SignatureVerdict, signature_verdicts};
 
 /// Log texts gpgsm (through gpg-agent) uses when a passphrase was needed but not given.
 const PASSPHRASE_TEXTS: [&str; 4] = [
@@ -146,15 +146,14 @@ impl GpgsmBackend {
         data: &[u8],
     ) -> Result<(Vec<u8>, Vec<SignatureVerdict>), GpgError> {
         let verify = arguments(&["--verify", "--output", "-", "--", "-"]);
-        let backend = self.for_verification().await;
+        let (backend, unavailable) = self.for_verification().await;
         let (output, revocation_checked) = backend.run_verify(verify, data).await?;
         let verdicts = signature_verdicts(&output.status);
         if verdicts.is_empty() {
             return Err(failure(&output, GpgError::NoSignature));
         }
-        let verdicts = backend
-            .with_certificates(verdicts, revocation_checked)
-            .await?;
+        let revocation = revocation_check(revocation_checked, unavailable);
+        let verdicts = backend.with_certificates(verdicts, &revocation).await?;
         Ok((output.stdout, verdicts))
     }
 
@@ -234,30 +233,36 @@ impl GpgsmBackend {
         run_gpgsm(&self.runner, all_arguments, stdin, limit).await
     }
 
-    /// The backend a verification runs with.
+    /// The backend a verification runs with, and why it cannot check revocation as it should.
     /// On Windows dirmngr must run before gpgsm when it checks online (see
     /// `ProcessRunner::prepare_daemons`), else the run fails; a verification, whose verdicts
     /// say what became of the revocation check, checks offline instead when dirmngr can neither
     /// be started nor answers. dirmngr is made sure of once, here, for all its runs. Elsewhere
     /// gpgsm starts dirmngr itself.
     #[cfg(windows)]
-    async fn for_verification(&self) -> Self {
+    async fn for_verification(&self) -> (Self, Option<String>) {
         if self.revocation != RevocationChecks::Online {
-            return self.clone();
+            return (self.clone(), None);
         }
         match self.runner.ensure_dirmngr().await {
-            Ok(()) => Self {
-                dirmngr_ensured: true,
-                ..self.clone()
-            },
-            Err(_) => self.with_revocation_checks(RevocationChecks::Offline),
+            Ok(()) => (
+                Self {
+                    dirmngr_ensured: true,
+                    ..self.clone()
+                },
+                None,
+            ),
+            Err(error) => (
+                self.with_revocation_checks(RevocationChecks::Offline),
+                Some(error.to_string()),
+            ),
         }
     }
 
     /// See the Windows version: here the backend itself.
     #[cfg(not(windows))]
-    fn for_verification(&self) -> std::future::Ready<Self> {
-        std::future::ready(self.clone())
+    fn for_verification(&self) -> std::future::Ready<(Self, Option<String>)> {
+        std::future::ready((self.clone(), None))
     }
 
     /// Runs a verification; with revocation checks on, gpgsm writes an audit log, which tells
@@ -294,7 +299,7 @@ impl GpgsmBackend {
     async fn with_certificates(
         &self,
         mut verdicts: Vec<SignatureVerdict>,
-        revocation_checked: bool,
+        revocation: &RevocationCheck,
     ) -> Result<Vec<SignatureVerdict>, GpgError> {
         for verdict in &mut verdicts {
             let fingerprint = verdict
@@ -309,8 +314,14 @@ impl GpgsmBackend {
             if let Some(certificate) = certificates.into_iter().next() {
                 apply_certificate(verdict, certificate, chain_valid);
             }
-            verdict.revocation_checked =
-                revocation_checked && chain_valid && verdict.status == SignatureStatus::Good;
+            verdict.revocation = match revocation {
+                RevocationCheck::Checked
+                    if !(chain_valid && verdict.status == SignatureStatus::Good) =>
+                {
+                    RevocationCheck::Off
+                }
+                revocation => revocation.clone(),
+            };
         }
         Ok(verdicts)
     }
@@ -388,6 +399,16 @@ fn apply_certificate(verdict: &mut SignatureVerdict, certificate: Key, chain_val
         .collect();
     verdict.issuer = certificate.issuer;
     verdict.primary_fingerprint = Some(certificate.fingerprint);
+}
+
+/// What became of a verification's revocation checks: they could not be made (`unavailable`
+/// says why), or the audit log says whether they were.
+fn revocation_check(checked: bool, unavailable: Option<String>) -> RevocationCheck {
+    match unavailable {
+        Some(reason) => RevocationCheck::Unavailable(reason),
+        None if checked => RevocationCheck::Checked,
+        None => RevocationCheck::Off,
+    }
 }
 
 /// Whether gpgsm's audit log says that every signer's chain passed a CRL or OCSP check. The
@@ -637,15 +658,14 @@ impl CryptoBackend for GpgsmBackend {
             signature_file.path().as_os_str().to_owned(),
             OsString::from("-"),
         ]);
-        let backend = self.for_verification().await;
+        let (backend, unavailable) = self.for_verification().await;
         let (output, revocation_checked) = backend.run_verify(verify, data).await?;
         let verdicts = signature_verdicts(&output.status);
         if verdicts.is_empty() {
             return Err(failure(&output, GpgError::NoSignature));
         }
-        backend
-            .with_certificates(verdicts, revocation_checked)
-            .await
+        let revocation = revocation_check(revocation_checked, unavailable);
+        backend.with_certificates(verdicts, &revocation).await
     }
 
     /// One certificate per address among those whose chain gpgsm validates; certificates of

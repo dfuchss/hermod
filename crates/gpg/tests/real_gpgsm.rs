@@ -8,8 +8,8 @@ use std::process::Command;
 
 use hermod_gpg::{
     CryptoBackend, EncryptRequest, Fingerprint, GpgError, GpgsmBackend, PassphrasePrompt,
-    RecipientRequest, Resolution, RevocationChecks, SignatureStatus, SystemEnvironment, TrustLevel,
-    find_gpgsm, testing::TestHome,
+    RecipientRequest, Resolution, RevocationCheck, RevocationChecks, SignatureStatus,
+    SystemEnvironment, TrustLevel, find_gpgsm, testing::TestHome,
 };
 
 const OWNER: &str = "owner@example.invalid";
@@ -128,7 +128,7 @@ async fn signs_and_verifies_with_a_trusted_chain() {
     let verdict = &verdicts[0];
     assert_eq!(verdict.status, SignatureStatus::Good);
     assert_eq!(verdict.trust, Some(TrustLevel::Fully));
-    assert!(!verdict.revocation_checked);
+    assert_eq!(verdict.revocation, RevocationCheck::Off);
     assert_eq!(verdict.primary_fingerprint.as_deref(), Some(owner.as_str()));
     assert_eq!(verdict.signer_user_ids[0].email, OWNER);
     assert!(verdict.signer_user_ids[0].validity.is_verified());
@@ -398,7 +398,7 @@ async fn online_checks_say_checked_only_after_a_crl_check() {
     let good = verify("crl-alice.txt").await;
     assert_eq!(good.status, SignatureStatus::Good);
     assert_eq!(good.trust, Some(TrustLevel::Fully));
-    assert!(good.revocation_checked);
+    assert_eq!(good.revocation, RevocationCheck::Checked);
 
     // Alice's other certificate names no CRL: gpgsm skips the check without saying so.
     let (content, verdicts) = online
@@ -407,13 +407,13 @@ async fn online_checks_say_checked_only_after_a_crl_check() {
         .expect("opaque");
     assert!(String::from_utf8_lossy(&content).contains("opaque-signed"));
     assert_eq!(verdicts[0].trust, Some(TrustLevel::Fully));
-    assert!(!verdicts[0].revocation_checked);
+    assert_eq!(verdicts[0].revocation, RevocationCheck::Off);
 
     home.load_crl("crl-revoked.der");
     let revoked = verify("crl-alice.txt").await;
     assert_ne!(revoked.trust, Some(TrustLevel::Fully));
     assert_eq!(revoked.trust_error, Some(94));
-    assert!(!revoked.revocation_checked);
+    assert_eq!(revoked.revocation, RevocationCheck::Off);
 }
 
 /// On Windows dirmngr must run before gpgsm (gpgsm loses its stderr when it starts one): a
@@ -436,14 +436,22 @@ async fn an_online_verification_without_dirmngr_says_unchecked() {
         .await
         .expect("verify");
     assert_eq!(verdicts[0].status, SignatureStatus::Good);
-    assert!(!verdicts[0].revocation_checked);
+    assert!(
+        matches!(verdicts[0].revocation, RevocationCheck::Unavailable(_)),
+        "{:?}",
+        verdicts[0].revocation
+    );
     // The failure is remembered for a while: the next verification does not try again.
     std::fs::write(home.path().join("dirmngr.conf"), "").expect("dirmngr.conf");
     let verdicts = online
         .verify_detached(&fixture("crl-alice.txt"), &fixture("crl-alice.p7s"))
         .await
         .expect("verify");
-    assert!(!verdicts[0].revocation_checked);
+    assert!(
+        matches!(verdicts[0].revocation, RevocationCheck::Unavailable(_)),
+        "{:?}",
+        verdicts[0].revocation
+    );
 }
 
 #[tokio::test]
@@ -459,7 +467,7 @@ async fn offline_checks_never_start_dirmngr() {
         .await
         .expect("verify");
     assert_eq!(verdicts[0].trust, Some(TrustLevel::Fully));
-    assert!(!verdicts[0].revocation_checked);
+    assert_eq!(verdicts[0].revocation, RevocationCheck::Off);
     let alice = Fingerprint::parse(&verdicts[0].primary_fingerprint.clone().expect("signer"))
         .expect("fingerprint");
     let request = EncryptRequest {
