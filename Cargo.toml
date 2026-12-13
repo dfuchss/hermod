@@ -67,6 +67,10 @@ tauri-plugin-opener = "2.7"
 tauri-plugin-single-instance = { version = "2.5", features = ["deep-link"] }
 # The GLib Tauri's GTK backend links (Linux only), to name the app before GTK starts.
 glib = "0.22"
+# The app updates itself from its GitHub Releases (the owner's own library, MIT; the backend
+# plugin and the Leptos updates section), pinned to a release tag.
+tauri-plugin-self-update = { git = "https://github.com/dfuchss/tauri-self-update", tag = "v0.1.1" }
+tauri-self-update-leptos = { git = "https://github.com/dfuchss/tauri-self-update", tag = "v0.1.1" }
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 async-channel = "2"
 futures-util = "0.3"

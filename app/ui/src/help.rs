@@ -1,5 +1,7 @@
 //! Help: the `?` button in the sidebar footer with its menu (the keyboard shortcuts, the
-//! documentation, the intro, About Hermod) and the About dialog.
+//! documentation, the intro, About Hermod) and the About dialog with the updates section of
+//! the self-update library; while an update waits, the button shows a dot and the menu item
+//! a hint.
 
 use crate::api;
 use crate::dialog::Modal;
@@ -8,6 +10,7 @@ use crate::icon::Icon;
 use crate::state::{Dialog, Ui};
 use leptos::html;
 use leptos::prelude::*;
+use tauri_self_update_leptos::{Labels, UpdateStatus, UpdatesSection, use_update_status};
 use wasm_bindgen::JsCast;
 use web_sys::HtmlElement;
 
@@ -35,6 +38,7 @@ impl Help {
             opener: StoredValue::new_local(None),
         };
         provide_context(help);
+        provide_update_status();
         help
     }
 
@@ -58,6 +62,24 @@ impl Help {
     }
 }
 
+/// Provides the updater's status. Debug builds (development, the demo, the UI tests) have no
+/// updater in the backend: they show its offline status, so no page asks for it.
+fn provide_update_status() {
+    if cfg!(debug_assertions) {
+        tauri_self_update_leptos::provide_offline_update_status();
+    } else {
+        tauri_self_update_leptos::provide_update_status();
+    }
+}
+
+/// Whether a newer release is available, downloading or ready to install.
+fn update_available() -> Signal<bool> {
+    let status = use_update_status();
+    Signal::derive(move || {
+        status.with(|status| status.as_ref().is_some_and(UpdateStatus::has_update))
+    })
+}
+
 /// Opens the documentation in the browser.
 pub(crate) fn open_documentation(ui: Ui) {
     leptos::task::spawn_local(async move {
@@ -69,6 +91,7 @@ pub(crate) fn open_documentation(ui: Ui) {
 #[component]
 pub(crate) fn HelpButton() -> impl IntoView {
     let help = expect_context::<Help>();
+    let update = update_available();
     let toggle = move |event: web_sys::MouseEvent| {
         if help.menu.with_untracked(Option::is_some) {
             help.close_menu(false);
@@ -83,8 +106,9 @@ pub(crate) fn HelpButton() -> impl IntoView {
         <button
             class="icon-button tooltip-above help-button"
             class:active=move || help.menu.with(Option::is_some)
-            aria-label="Help"
-            data-tooltip="Help"
+            class:update=update
+            aria-label=move || if update.get() { "Help, update available" } else { "Help" }
+            data-tooltip=move || if update.get() { "Help · Update available" } else { "Help" }
             aria-haspopup="menu"
             aria-expanded=move || help.menu.with(Option::is_some).to_string()
             on:click=toggle
@@ -103,6 +127,7 @@ fn HelpMenu() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let help = expect_context::<Help>();
     let intro = expect_context::<crate::intro::Intro>();
+    let update = update_available();
     let (left, bottom) = help.menu.get_untracked().unwrap_or_default();
     let node = NodeRef::<html::Div>::new();
     Effect::new(move |_| {
@@ -134,12 +159,15 @@ fn HelpMenu() -> impl IntoView {
             <hr class="menu-separator" />
             <button role="menuitem" on:click=then(|_, help, _| help.about.set(true))>
                 <Icon icon=icondata::LuInfo />"About Hermod"
+                <Show when=move || update.get()>
+                    <span class="menu-shortcut update-hint">"Update"</span>
+                </Show>
             </button>
         </div>
     }
 }
 
-/// Name, version and license of the app.
+/// Name, version and license of the app, and its updates.
 #[component]
 pub(crate) fn AboutDialog() -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -164,6 +192,9 @@ pub(crate) fn AboutDialog() -> impl IntoView {
                 <p class="about-version tabular">{version}</p>
                 <p class="about-text">"A personal mail client: offline first, private, with OpenPGP and S/MIME."</p>
                 <p class="about-license">"Free software under the " <strong>{LICENSE}</strong> " license."</p>
+                <div class="about-updates">
+                    <UpdatesSection labels=Labels::english("Hermod") />
+                </div>
                 <div class="dialog-actions">
                     <button type="button" class="ghost" on:click=move |_| open_documentation(ui)>
                         <Icon icon=icondata::LuBookOpen />"Documentation"

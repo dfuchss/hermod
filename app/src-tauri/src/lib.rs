@@ -39,6 +39,7 @@ mod transfer;
 mod triage;
 #[cfg(feature = "ui-bridge")]
 mod ui_bridge;
+mod updates;
 mod window;
 
 use state::AppState;
@@ -60,6 +61,13 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 /// Builds and runs the Tauri application.
 #[expect(clippy::too_many_lines, reason = "one line per command of the app")]
 pub fn run() {
+    // The process may be the swap helper of an update: it has no window and must run first,
+    // before the single-instance plugin would hand it over to the running app.
+    if let Some(exit_code) =
+        tauri_plugin_self_update::helper::run_if_requested(&updates::identity())
+    {
+        std::process::exit(exit_code);
+    }
     // Before GTK starts, which reads the name once.
     #[cfg(target_os = "linux")]
     {
@@ -228,12 +236,13 @@ fn with_menu(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> 
     })
 }
 
-/// Adds the plugins. They are used from Rust only; no capability lets the webview call them.
+/// Adds the plugins. They are used from Rust only, except the updater (release builds), whose
+/// status and commands the main window's capability grants.
 fn with_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     let builder = single_instance(builder);
     #[cfg(feature = "ui-bridge")]
     let builder = ui_bridge::intercept_channels(builder);
-    builder
+    updates::with_updater(builder)
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
@@ -483,7 +492,8 @@ mod tests {
 
     /// Printing, the signature list and downloading mail by hand are the main window's:
     /// compose windows get nothing new (they read the signatures with the accounts), and no
-    /// window gets the webview plugin's print, which the app calls from Rust.
+    /// window gets the webview plugin's print, which the app calls from Rust. The only plugin
+    /// permission is the updater's (its status and commands), for the About dialog.
     #[test]
     fn printing_and_signatures_belong_to_the_main_window() {
         let main = include_str!("../capabilities/main.json");
@@ -498,9 +508,9 @@ mod tests {
             assert!(!COMPOSE.contains(&command), "{command}");
         }
         assert!(
-            others
-                .iter()
-                .all(|permission| permission.starts_with("core:event:")),
+            others.iter().all(|permission| {
+                permission.starts_with("core:event:") || permission == "self-update:default"
+            }),
             "{others:?}"
         );
     }

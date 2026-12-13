@@ -20,6 +20,7 @@
 - [Building](Building.md)
 - [Architecture](Architecture.md)
 - [Checks](Checks.md)
+- [Releasing](Releasing.md)
 - [Screenshots](Screenshots.md)
 - [Trying Hermod](try-it.md)
 - [Manual test checklist](manual-test-checklist.md)
