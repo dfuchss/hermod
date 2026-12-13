@@ -92,6 +92,8 @@ struct DavState {
     compliance: Option<&'static str>,
     /// The principal's `calendar-user-address-set` (`mailto:` hrefs).
     calendar_addresses: Vec<String>,
+    /// How many of the next DELETE requests are answered with 503.
+    failing_deletes: u32,
     /// Items a multiget answers with this status instead of their data, collections whose
     /// REPORTs answer it, and under [`EVERYTHING`] the status of every request.
     refused: BTreeMap<String, StatusCode>,
@@ -209,6 +211,7 @@ impl FakeDavServer {
                 requests: Vec::new(),
                 compliance: Some(COMPLIANCE),
                 calendar_addresses: Vec::new(),
+                failing_deletes: 0,
                 refused: BTreeMap::new(),
             })),
             address,
@@ -423,6 +426,11 @@ impl FakeDavServer {
         if let Some(collection) = self.state().collections.get_mut(href) {
             collection.read_only = read_only;
         }
+    }
+
+    /// The next DELETE request is answered with 503, as if the connection broke off.
+    pub fn fail_next_delete(&self) {
+        self.state().failing_deletes += 1;
     }
 
     /// With it, every request is answered with 503, as by a server that is down.
@@ -905,6 +913,10 @@ fn put(state: &mut DavState, call: &Call) -> Response<Full<Bytes>> {
 }
 
 fn delete(state: &mut DavState, call: &Call) -> Response<Full<Bytes>> {
+    if state.failing_deletes > 0 {
+        state.failing_deletes -= 1;
+        return status(StatusCode::SERVICE_UNAVAILABLE);
+    }
     if state
         .collection_of(&call.path)
         .is_some_and(|collection| collection.read_only)

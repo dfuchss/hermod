@@ -723,12 +723,12 @@ pub(crate) async fn push_delete<B: CollectionBackend>(
         match backend.update(collection, &item, marked).await {
             Ok(saved) => item.version = saved.version,
             Err(BackendError::NotFound) => return Ok(Pushed::Deleted),
-            Err(BackendError::Conflict) => {
-                return match their_copy(backend, collection, &deleted.id).await? {
-                    None => Ok(Pushed::Deleted),
-                    theirs => Ok(Pushed::Problem(Problem::Conflict { theirs })),
-                };
-            }
+            Err(BackendError::Conflict) => match their_copy(backend, collection, &deleted.id).await? {
+                None => return Ok(Pushed::Deleted),
+                // The marked copy went before, and the deletion after it did not: it goes now.
+                Some(theirs) if same_content(&theirs.data, marked) => item.version = theirs.version,
+                theirs => return Ok(Pushed::Problem(Problem::Conflict { theirs })),
+            },
             Err(error) => return settle(error),
         }
     }

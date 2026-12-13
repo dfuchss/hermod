@@ -1712,3 +1712,30 @@ async fn deleting_on_a_server_known_not_to_schedule_needs_no_mark() {
             .any(|request| request.starts_with("PUT ") && request.contains(&name))
     );
 }
+
+#[tokio::test]
+async fn a_deletion_cut_off_after_the_marked_copy_went_finishes_without_a_conflict() {
+    let setup = Setup::new().await;
+    setup.schedules_for(&["ada@example.invalid"]).await;
+    let draft = setup
+        .new_draft("Review", vec![invitee("Bob", "bob@example.invalid")])
+        .await;
+    let event = setup.engine.create_event(&draft).await.expect("create");
+    assert_eq!(setup.land_and_send().await, Vec::new());
+    setup.choose(InvitationsBy::Hermod).await;
+    setup.dav.fail_next_delete();
+    setup.engine.delete_event(event).await.expect("delete");
+    // The marked copy is on the server; the deletion broke off (the replay ends there).
+    drop(setup.engine.replay_dav(&cloud()).await);
+    let sent = setup.land_and_send().await;
+    assert_eq!(setup.engine.dav_conflicts().await.expect("conflicts"), Vec::new());
+    let all: Vec<_> = setup.mail.sent_mail();
+    assert_eq!(
+        all.iter()
+            .filter(|mail| calendar_of(mail).0 == "CANCEL")
+            .count(),
+        1,
+        "{sent:?}"
+    );
+    assert!(!setup.objects().iter().any(|object| object.contains("Review")));
+}
