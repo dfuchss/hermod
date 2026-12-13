@@ -1,6 +1,7 @@
 //! Which alarms were shown, so none is shown twice, also across restarts; until when the
-//! alarms were looked at, so those missed while Hermod was not running can be told from those
-//! that were already past when they were synced; and when reminders were last announced, so a
+//! alarms were looked at (per calendar where alarms of it are waiting to be announced), so
+//! those missed while Hermod was not running can be told from those that were already past
+//! when they were synced; and when reminders were last announced, so a
 //! restart does not undo their rate limit.
 //!
 //! Like the rules' memory (`rules/applied.rs`), this is a JSON file in the data directory,
@@ -9,7 +10,7 @@
 
 use crate::error::Error;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 /// One alarm of one occurrence: the event's UID, the instance of a series (RECURRENCE-ID as
@@ -36,6 +37,8 @@ struct Entry {
 struct File {
     #[serde(default)]
     checked_until: Option<i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    held_back: BTreeMap<i64, i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     announced: Option<i64>,
     #[serde(default)]
@@ -47,6 +50,9 @@ pub(crate) struct Fired {
     /// None: kept in memory only.
     path: Option<PathBuf>,
     checked_until: Option<i64>,
+    /// Calendars (by id) looked at until an earlier time than the others: alarms of theirs
+    /// were left for the next announcement.
+    held_back: BTreeMap<i64, i64>,
     announced: Option<i64>,
     /// Each shown alarm with when it expires.
     entries: HashMap<FiredKey, i64>,
@@ -89,6 +95,7 @@ impl Fired {
         Self {
             path,
             checked_until: file.checked_until,
+            held_back: file.held_back,
             announced: file.announced,
             entries: file
                 .fired
@@ -110,12 +117,24 @@ impl Fired {
     }
 
     /// Until when (UTC seconds) the alarms were looked at; None before the first time.
+    #[cfg(test)]
     pub(crate) fn checked_until(&self) -> Option<i64> {
         self.checked_until
     }
 
-    pub(crate) fn set_checked_until(&mut self, now: i64) {
+    /// Until when the alarms of the calendar `calendar` (its id) were looked at.
+    pub(crate) fn checked_until_in(&self, calendar: i64) -> Option<i64> {
+        self.held_back
+            .get(&calendar)
+            .copied()
+            .or(self.checked_until)
+    }
+
+    /// The alarms were looked at until `now`, those of the calendars of `held_back` until the
+    /// times given there.
+    pub(crate) fn set_checked_until(&mut self, now: i64, held_back: BTreeMap<i64, i64>) {
         self.checked_until = Some(now);
+        self.held_back = held_back;
     }
 
     /// When reminders were last announced (UTC seconds); None: never.
@@ -159,6 +178,7 @@ impl Fired {
         fired.sort_by_key(|entry| (entry.key.due, entry.expires));
         let file = File {
             checked_until: self.checked_until,
+            held_back: self.held_back.clone(),
             announced: self.announced,
             fired,
         };
@@ -196,7 +216,7 @@ mod tests {
         assert_eq!(fired.checked_until(), None);
         fired.insert(key("single", 100), 1_000);
         fired.insert(key("series", 200), 5_000);
-        fired.set_checked_until(300);
+        fired.set_checked_until(300, BTreeMap::from([(7, 280)]));
         fired.set_announced(250);
         assert!(fired.changed());
         save(fired.contents()).await.unwrap();
@@ -208,6 +228,8 @@ mod tests {
         assert!(again.contains(&key("series", 200)));
         assert!(!again.contains(&key("series", 100)));
         assert_eq!(again.checked_until(), Some(300));
+        assert_eq!(again.checked_until_in(7), Some(280));
+        assert_eq!(again.checked_until_in(8), Some(300));
         assert_eq!(again.announced(), Some(250));
         again.prune(2_000);
         assert!(again.changed());

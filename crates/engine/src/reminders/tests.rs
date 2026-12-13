@@ -398,7 +398,7 @@ impl Setup {
     }
 
     /// Stores `text` in the calendar `name` of the account, read-only on the server or not.
-    async fn store_in(&self, name: &str, read_only: bool, remote_id: &str, text: &str) {
+    async fn store_in(&self, name: &str, read_only: bool, remote_id: &str, text: &str) -> EventId {
         let account = AccountId::new("cloud").expect("account id");
         let window = (utc("2026-01-01 00:00"), utc("2027-01-01 00:00"));
         let read = ical::read(text, window);
@@ -420,7 +420,7 @@ impl Setup {
                 store.insert_event(calendar, &event)
             })
             .await
-            .expect("stored");
+            .expect("stored")
     }
 
     async fn remove(&self, event: EventId) {
@@ -1207,4 +1207,50 @@ async fn a_restart_keeps_the_pace_of_announcements() {
     clock.set("2026-03-10 07:46");
     scheduler.check().await;
     assert_eq!(summaries(&announced(&mut events)), ["Second"]);
+}
+
+#[tokio::test]
+async fn a_flood_in_a_writable_calendar_takes_one_turn_and_holds_back_only_itself() {
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    // 200 events of a calendar shared with write access, all reminded at 07:45.
+    let mut flood = EventId(0);
+    for index in 0..200 {
+        let team = meeting(&alarm("TRIGGER:-PT15M"))
+            .replace("UID:meeting", &format!("UID:team{index}"))
+            .replace("Planning", "Team");
+        flood = setup
+            .store_in("team", false, &format!("team{index}.ics"), &team)
+            .await;
+    }
+    let holiday = meeting(&alarm("TRIGGER:-PT15M"))
+        .replace("UID:meeting", "UID:holiday")
+        .replace("Planning", "Holiday");
+    setup
+        .store_in("holidays", true, "holiday.ics", &holiday)
+        .await;
+    let own = meeting(&alarm("TRIGGER:-PT15M"))
+        .replace("UID:meeting", "UID:own")
+        .replace("Planning", "Own");
+    let own = setup.store_in("personal", false, "own.ics", &own).await;
+    let clock = TestClock::at("2026-03-10 07:45");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    let first = summaries(&announced(&mut events))
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert_eq!(first.len(), 64);
+    // One of each calendar first (the writable ones before the read-only one).
+    assert_eq!(first[..3], ["Team", "Own", "Holiday"]);
+    // The flooded calendar alone stays checked before its alarms left.
+    let calendar = |event: EventId| scheduler.plans[&event].calendar.0;
+    assert_eq!(
+        scheduler.fired.checked_until_in(calendar(flood)),
+        Some(utc("2026-03-10 07:45") - 1)
+    );
+    assert_eq!(
+        scheduler.fired.checked_until_in(calendar(own)),
+        Some(utc("2026-03-10 07:45"))
+    );
 }

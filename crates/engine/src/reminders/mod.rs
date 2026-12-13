@@ -22,11 +22,11 @@
 //! that was already past when its event arrived (an event synced from elsewhere, a new
 //! account) is not, beyond [`GRACE`]: no flood of old reminders. Of several alarms of one
 //! occurrence due at once, only the latest is shown. At most one batch of reminders is
-//! announced per [`ANNOUNCE_EVERY`], of at most [`MAX_SHOWN`] (those of the user's own
-//! calendars first), so even a calendar made to flood shows a notification a minute. What
-//! does not fit is not remembered: it is still due at the next check (and after a restart,
-//! by the rules above), and for those of the user's own calendars the last check's time
-//! stays before it.
+//! announced per [`ANNOUNCE_EVERY`], of at most [`MAX_SHOWN`] (one of each calendar in turn),
+//! so even a calendar made to flood shows a notification a minute and delays the others' by a
+//! minute at most. What does not fit is not remembered: it is still due at the next check
+//! (and after a restart, by the rules above), and the last check's time of its calendar stays
+//! before it.
 
 mod alarms;
 mod fired;
@@ -39,7 +39,7 @@ use fired::{Fired, FiredKey};
 use hermod_core::calendar::{CalendarId, EventId};
 use hermod_protocol::{EngineEvent, EventReminder};
 use hermod_store::{AgendaRange, StoredEvent};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
@@ -458,10 +458,10 @@ impl<C: Connector> ReminderScheduler<'_, C> {
     /// occurrence that has not started). Others are not remembered: they age out by
     /// themselves, and come again if the clock goes back to their time.
     fn due(&self, now: i64) -> Vec<Due> {
-        // None: the first check ever, which has missed nothing.
-        let checked = self.fired.checked_until().unwrap_or(now);
         let mut due = Vec::new();
         for (event, plan) in &self.plans {
+            // None: the first check ever, which has missed nothing.
+            let checked = self.fired.checked_until_in(plan.calendar.0).unwrap_or(now);
             for planned in &plan.planned {
                 let at = self.instant(planned.due);
                 if at > now || at <= now - LOOKBACK {
@@ -494,9 +494,9 @@ impl<C: Connector> ReminderScheduler<'_, C> {
     }
 
     /// Announces the due alarms, the latest of each occurrence, unless the last announcement
-    /// was less than [`ANNOUNCE_EVERY`] ago: at most [`MAX_SHOWN`] occurrences, those of the
-    /// user's own calendars first, then one of each calendar in turn, by start. Only the
-    /// announced ones are remembered; the last check's time stays before those left.
+    /// was less than [`ANNOUNCE_EVERY`] ago: at most [`MAX_SHOWN`] occurrences, one of each
+    /// calendar in turn ([`in_turn_by_calendar`]). Only the announced ones are remembered;
+    /// the time of the last check of a calendar stays before those it has left.
     fn handle(&mut self, now: i64, due: Vec<Due>) {
         let mut occurrences: HashMap<(String, Option<i64>), Vec<Due>> = HashMap::new();
         for alarm in due {
@@ -509,24 +509,35 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         }
         let mut occurrences = in_turn_by_calendar(occurrences);
         let left: Vec<Vec<Due>> = occurrences.split_off(MAX_SHOWN.min(occurrences.len()));
-        // Only the user's own calendars hold the time back: another one could flood for ever.
-        let first_left = left
-            .iter()
-            .flatten()
-            .filter(|alarm| alarm.own)
-            .map(|alarm| alarm.key.due)
-            .min();
-        let checked = first_left.map_or(now, |first| now.min(first - 1));
         if self.read {
-            // It only moves on, unless the clock went back.
-            let checked = match self.fired.checked_until() {
-                Some(was) if was <= now => was.max(checked),
-                _ => checked,
-            };
-            self.fired.set_checked_until(checked);
+            let held_back = self.held_back(now, &left);
+            self.fired.set_checked_until(now, held_back);
         }
         self.fired.prune(now - LOOKBACK);
         self.announce(now, occurrences);
+    }
+
+    /// Until when the calendars with alarms `left` for the next announcement count as looked
+    /// at: just before the first of theirs (only moving on, unless the clock went back). A
+    /// calendar holds back only its own time, so one flooded for ever holds back no other.
+    fn held_back(&self, now: i64, left: &[Vec<Due>]) -> BTreeMap<i64, i64> {
+        let mut first: BTreeMap<i64, i64> = BTreeMap::new();
+        for alarm in left.iter().flatten() {
+            let at = first.entry(alarm.calendar.0).or_insert(alarm.key.due);
+            *at = (*at).min(alarm.key.due);
+        }
+        first
+            .into_iter()
+            .map(|(calendar, at)| {
+                let checked = now.min(at - 1);
+                let checked = match self.fired.checked_until_in(calendar) {
+                    Some(was) if was <= now => was.max(checked),
+                    _ => checked,
+                };
+                (calendar, checked)
+            })
+            .filter(|(_, checked)| *checked < now)
+            .collect()
     }
 
     /// Announces the latest alarm of each of `occurrences` and remembers all of them.
@@ -688,13 +699,13 @@ fn range_around(window: Window, lead: i64) -> AgendaRange {
     }
 }
 
-/// Where an occurrence comes in [`in_turn_by_calendar`]: not of the user's own calendar, its
-/// place within its calendar, its start and event.
-type Turn = (bool, usize, i64, i64);
+/// Where an occurrence comes in [`in_turn_by_calendar`]: its place within its calendar, not
+/// of the user's own calendar, its start and event.
+type Turn = (usize, bool, i64, i64);
 
-/// Orders the due alarms of `occurrences` (each sorted by due time) for announcing: those of
-/// the user's own calendars first; within those and the others, the first (by start) of each
-/// calendar, then the second of each, and so on.
+/// Orders the due alarms of `occurrences` (each sorted by due time) for announcing: the first
+/// (by start) of each calendar, then the second of each, and so on; within a round those of
+/// the user's own calendars first.
 fn in_turn_by_calendar(mut occurrences: Vec<Vec<Due>>) -> Vec<Vec<Due>> {
     occurrences.sort_by_key(|alarms| {
         alarms
@@ -709,7 +720,7 @@ fn in_turn_by_calendar(mut occurrences: Vec<Vec<Due>>) -> Vec<Vec<Due>> {
                 let alarm = alarms.last()?;
                 let place = places.entry(alarm.calendar).or_default();
                 *place += 1;
-                (!alarm.own, *place, alarm.start, alarm.event.0)
+                (*place, !alarm.own, alarm.start, alarm.event.0)
             };
             Some((rank, alarms))
         })
