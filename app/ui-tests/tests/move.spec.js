@@ -14,7 +14,7 @@ const moveDialog = (page) => page.locator('dialog.move-dialog[open]');
 test('move: a contact to another address book', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
-  await page.keyboard.press('p');
+  await page.keyboard.press('Meta+3');
   await contacts(page).getByRole('searchbox', { name: 'Search contacts' }).fill('hana');
   await contactList(page).getByRole('button', { name: /Hana Sato/ }).click();
   await expect(contacts(page).getByRole('heading', { name: 'Hana Sato' })).toBeVisible();
