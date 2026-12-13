@@ -172,9 +172,17 @@ impl ProcessRunner {
                 .map_err(|error| GpgError::Launch(error.to_string()))?;
             Ok::<_, GpgError>((exit, stdout, status_bytes))
         };
-        let (exit, stdout, status_bytes) = tokio::time::timeout(limit, communicate)
+        let outcome = tokio::time::timeout(limit, communicate)
             .await
-            .map_err(|_| GpgError::TimedOut)??;
+            .unwrap_or(Err(GpgError::TimedOut));
+        let (exit, stdout, status_bytes) = match outcome {
+            Ok(finished) => finished,
+            Err(error) => {
+                // Gone before this returns, not only killed on drop: it may hold its input open.
+                let _ = child.kill().await;
+                return Err(error);
+            }
+        };
         let status_text = String::from_utf8_lossy(&status_bytes);
         let mut log = read_log(&log_file).await;
         for line in status_text.lines().filter(|line| !is_status_line(line)) {
