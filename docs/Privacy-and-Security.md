@@ -30,8 +30,7 @@ Removing an account deletes its mail, its waiting changes and its keychain entry
 | Key lookup | Only when you click *Look up on the network* for a recipient: `gpg` asks the Web Key Directory of the address's domain, then your configured keyserver. |
 | Certificate revocation | Only with *Certificate revocation: online* for an account: `dirmngr` fetches CRLs from the certificate authorities. |
 | Links | Your browser, after you confirmed the address. |
-
-Hermod has no update check.
+| Update check | Release builds only (never debug or demo builds): `api.github.com` (the latest release of `dfuchss/hermod`) shortly after the start and every six hours, unless *Check automatically* is off in About Hermod, and when you click *Check now*; a newer release's file is then downloaded from GitHub. The request carries a user agent `Hermod/<version> (updater)`, no token and nothing about your accounts. See [Releasing](Releasing.md). |
 
 ## Security design
 

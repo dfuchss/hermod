@@ -46,7 +46,7 @@ The screenshots show the demo mode with made-up people; each also exists in dark
 
 ## Status
 
-Hermod is a personal project in development. It is used on macOS; Linux has been tried on a KDE Plasma desktop, and Windows is meant to work but has not been tried. There are no prebuilt downloads. What is still missing, such as OAuth2 sign-in, is on [Known limitations](docs/Known-Limitations.md) and the [Roadmap](docs/Roadmap.md).
+Hermod is a personal project in development. It is used on macOS; Linux has been tried on a KDE Plasma desktop, and Windows is meant to work but has not been tried. There are no prebuilt downloads yet; release builds update themselves from the GitHub Releases (About Hermod: check, install, switch automatic checks off) once there are any, see [Releasing](docs/Releasing.md). What is still missing, such as OAuth2 sign-in, is on [Known limitations](docs/Known-Limitations.md) and the [Roadmap](docs/Roadmap.md).
 
 ## Installation
 
@@ -62,7 +62,7 @@ Details per platform: [Building](docs/Building.md), [macOS](docs/macOS.md), [Lin
 
 ## Privacy
 
-Hermod talks to your mail and DAV servers, and otherwise only when needed: to find server settings when you add an account (your domain's autoconfig, DNS, and optionally Thunderbird's provider database), to check DKIM in DNS, to load remote images you allowed, to look up keys when you ask, and to fetch certificate revocation lists if you turn that on. The local store in your user's data directory is not encrypted; encrypted mail stays encrypted in it, and its decrypted text is never written or indexed. Details: [Privacy and security](docs/Privacy-and-Security.md).
+Hermod talks to your mail and DAV servers, and otherwise only when needed: to find server settings when you add an account (your domain's autoconfig, DNS, and optionally Thunderbird's provider database), to check DKIM in DNS, to load remote images you allowed, to look up keys when you ask, and to fetch certificate revocation lists if you turn that on, and (release builds) to check GitHub for a newer version, which About Hermod can switch off. The local store in your user's data directory is not encrypted; encrypted mail stays encrypted in it, and its decrypted text is never written or indexed. Details: [Privacy and security](docs/Privacy-and-Security.md).
 
 ## Documentation
 

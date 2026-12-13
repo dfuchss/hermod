@@ -22,7 +22,7 @@ Hermod needs macOS 14 or later.
 (cd app/src-tauri && cargo tauri build --bundles app)   # → target/release/bundle/macos/Hermod.app
 ```
 
-The bundle is ad-hoc signed only. Copy it to `/Applications`; if Gatekeeper refuses a copy that was downloaded or sent over AirDrop, right-click it and choose Open. [Trying Hermod](try-it.md) keeps a copy in `target/dist/` and explains how to run it against local test servers.
+The bundle is ad-hoc signed only (release assets are re-signed and zipped as [Releasing](Releasing.md) describes). Copy it to `/Applications`; if Gatekeeper refuses a copy that was downloaded or sent over AirDrop, right-click it and choose Open. [Trying Hermod](try-it.md) keeps a copy in `target/dist/` and explains how to run it against local test servers.
 
 ## Linux and Windows
 

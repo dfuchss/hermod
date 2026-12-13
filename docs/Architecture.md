@@ -43,9 +43,9 @@ Outgoing mail sits in a durable **outbox** (queued, sending, sent, failed); mail
 
 ## App and UI
 
-The Tauri backend opens the engine at start, registers the commands (each also listed in `build.rs` and granted in `capabilities/`), and forwards engine events. The main window and every compose window get a navigation guard; compose windows have their own capability with only the compose commands. HTML mail is shown in a sandboxed `iframe`, links go through a custom protocol that asks before opening them.
+The Tauri backend opens the engine at start, registers the commands (each also listed in `build.rs` and granted in `capabilities/`), and forwards engine events. The main window and every compose window get a navigation guard; compose windows have their own capability with only the compose commands. HTML mail is shown in a sandboxed `iframe`, links go through a custom protocol that asks before opening them. Release builds add the self-update plugin (`src/updates.rs`, the only plugin the main window's capability grants; see [Releasing](Releasing.md)); its swap helper is the app itself, started with `--hermod-apply-update`, which `run` hands over before anything else starts.
 
-The UI is a Leptos single-page app with a virtualised message list. It talks to the backend only through Tauri's `invoke` and events, which is what the browser tests replace with a bridge to the real backend.
+The UI is a Leptos single-page app with a virtualised message list. It talks to the backend only through Tauri's `invoke` and events, which is what the browser tests replace with a bridge to the real backend. The About dialog holds the updates section of the library's Leptos crate; debug builds show its offline status.
 
 ## Crypto
 
