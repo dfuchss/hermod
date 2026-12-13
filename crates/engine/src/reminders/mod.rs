@@ -324,10 +324,21 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         }
         let (mut shown, mut left) = in_turn(self.due(now));
         if !shown.is_empty() && !fresh {
-            // Nothing for an event deleted or changed since the plans were made.
-            let ids = shown.iter().flatten().map(|alarm| alarm.event).collect();
-            if self.reread(ids, now).await {
+            // Nothing for an event deleted or changed since the plans were made: the event of
+            // each alarm to show is read again, and only those are shown now.
+            let ids: HashSet<EventId> = shown
+                .iter()
+                .filter_map(|alarms| alarms.last().map(|alarm| alarm.event))
+                .collect();
+            if self.reread(ids.clone(), now).await {
                 (shown, left) = in_turn(self.due(now));
+                let (read, unread): (Vec<_>, Vec<_>) = shown.into_iter().partition(|alarms| {
+                    alarms
+                        .last()
+                        .is_some_and(|alarm| ids.contains(&alarm.event))
+                });
+                shown = read;
+                left.extend(unread);
             }
         }
         self.handle(now, shown, &left);
@@ -523,8 +534,8 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         self.announce(now, shown);
     }
 
-    /// Reads the events `ids` again and plans those that changed anew (without the budget of
-    /// their calendar: they are few); true if any changed or is gone.
+    /// Reads the events `ids` again and plans those that changed anew (within the budgets of
+    /// their calendars); true if any changed or is gone.
     async fn reread(&mut self, ids: HashSet<EventId>, now: i64) -> bool {
         let ids: Vec<EventId> = ids.into_iter().collect();
         let Ok(events) = self
@@ -566,6 +577,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             .await
             .unwrap_or_default();
         self.plans.extend(made);
+        limit(&mut self.plans, now);
         true
     }
 
