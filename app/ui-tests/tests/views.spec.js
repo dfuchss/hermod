@@ -8,8 +8,8 @@ const contacts = (page) => page.getByRole('region', { name: 'Contacts' });
 const calendar = (page) => page.getByRole('region', { name: 'Calendar' });
 
 const views = {
-  calendar: { key: 'a', button: 'Calendar', shown: calendar },
-  contacts: { key: 'p', button: 'Contacts', shown: contacts },
+  calendar: { key: 'Meta+2', button: 'Calendar', shown: calendar },
+  contacts: { key: 'Meta+3', button: 'Contacts', shown: contacts },
 };
 
 /** Counts every message list the page mounts from now on. */
