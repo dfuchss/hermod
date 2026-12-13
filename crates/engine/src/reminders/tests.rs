@@ -776,7 +776,7 @@ fn one_reading_shares_its_plans_out_fairly_and_the_users_calendars_first() {
         (EventId(3), plan(100, false)),
         (EventId(4), plan(MAX_PLANNED_IN_ALL - 10, true)),
     ]);
-    limit(&mut plans, utc("2026-03-10 06:00"));
+    assert!(limit(&mut plans, utc("2026-03-10 06:00")));
     let kept = |id: i64| plans[&EventId(id)].planned.len();
     // The user's calendar first; the 10 left go round the others, the lowest id no better.
     assert_eq!(kept(4), MAX_PLANNED_IN_ALL - 10);
@@ -994,4 +994,33 @@ async fn a_reminder_waiting_for_the_next_announcement_comes_after_a_restart() {
     let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
     scheduler.check().await;
     assert_eq!(summaries(&announced(&mut events)), ["Later"]);
+}
+
+#[tokio::test]
+async fn the_time_of_the_last_check_stays_while_alarms_are_not_all_planned() {
+    let setup = Setup::new();
+    setup
+        .store("meeting.ics", &meeting(&alarm("TRIGGER:-PT15M")))
+        .await;
+    let clock = TestClock::at("2026-03-10 05:00");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    assert_eq!(
+        scheduler.fired.checked_until(),
+        Some(utc("2026-03-10 05:00"))
+    );
+    // More alarms than one reading plans: those cut off may be missed.
+    for index in 0..65 {
+        let crowded = crowded(1).replace("UID:meeting", &format!("UID:spam{index}"));
+        setup
+            .store_in("shared", true, &format!("spam{index}.ics"), &crowded)
+            .await;
+    }
+    clock.set("2026-03-10 05:01");
+    scheduler.changed();
+    scheduler.check().await;
+    assert_eq!(
+        scheduler.fired.checked_until(),
+        Some(utc("2026-03-10 05:00"))
+    );
 }

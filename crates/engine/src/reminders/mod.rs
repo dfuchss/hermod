@@ -202,6 +202,9 @@ pub struct ReminderScheduler<'engine, C: Connector> {
     far_found: Option<i64>,
     /// Alarms were due that the last check could not announce.
     waiting: bool,
+    /// The last reading of the store succeeded and planned every alarm near now (none cut
+    /// short): only then do the checks count as having looked at everything.
+    complete: bool,
     /// When reminders were last announced.
     announced: Option<i64>,
 }
@@ -225,6 +228,7 @@ impl<C: Connector> Engine<C> {
             far: HashSet::new(),
             far_found: None,
             waiting: false,
+            complete: false,
             announced: None,
         }
     }
@@ -313,6 +317,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             to: now + AHEAD,
         };
         let Some((events, read_only)) = self.events(window).await else {
+            self.complete = false;
             return false;
         };
         let own: HashMap<EventId, bool> = events
@@ -344,7 +349,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         for (id, plan) in &mut kept {
             plan.own = own.get(id).copied().unwrap_or_default();
         }
-        limit(&mut kept, now);
+        self.complete = !limit(&mut kept, now);
         self.plans = kept;
         self.refreshed = Some(now);
         true
@@ -502,11 +507,14 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         self.waiting = !left.is_empty();
         let first_left = left.iter().flatten().map(|alarm| alarm.key.due).min();
         let checked = first_left.map_or(now, |first| now.min(first - 1));
-        let checked = self
-            .fired
-            .checked_until()
-            .map_or(checked, |was| was.max(checked));
-        self.fired.set_checked_until(checked);
+        // Alarms not planned may have been missed: the time stays where it was.
+        if self.complete {
+            let checked = self
+                .fired
+                .checked_until()
+                .map_or(checked, |was| was.max(checked));
+            self.fired.set_checked_until(checked);
+        }
         self.fired.prune(now - LOOKBACK);
         self.announce(now, occurrences);
     }
@@ -646,8 +654,9 @@ fn range_around(window: Window, lead: i64) -> AgendaRange {
 
 /// Cuts the plans down to [`MAX_PLANNED_IN_ALL`] due times: those of the user's own
 /// calendars first, then those of read-only ones; within each, a time to each event in turn,
-/// its nearest to `now` first, from the event whose nearest time is nearest.
-fn limit(plans: &mut HashMap<EventId, Plan>, now: i64) {
+/// its nearest to `now` first, from the event whose nearest time is nearest. True if any plan
+/// was cut short.
+fn limit(plans: &mut HashMap<EventId, Plan>, now: i64) -> bool {
     for plan in plans.values_mut() {
         alarms::nearest_first(&mut plan.planned, now);
     }
@@ -665,13 +674,16 @@ fn limit(plans: &mut HashMap<EventId, Plan>, now: i64) {
         });
         share_out(&group, &mut budget, &mut shares);
     }
+    let mut truncated = false;
     for (id, plan) in plans.iter_mut() {
         let share = shares.get(id).copied().unwrap_or_default();
         if share < plan.planned.len() {
             plan.planned.truncate(share);
             plan.truncated = true;
+            truncated = true;
         }
     }
+    truncated
 }
 
 /// Gives the events of `group` (with how many times each has) one time each in turn until
