@@ -1028,7 +1028,7 @@ async fn an_address_that_was_never_reported_cannot_be_confirmed() {
     let before = setup.engine.config().dav_account(&cloud()).cloned();
     let error = setup
         .engine
-        .confirm_dav_redirect(&cloud(), MOVED)
+        .confirm_dav_redirect(&cloud(), (MOVED, &setup.dav.url()))
         .await
         .unwrap_err();
     assert!(
@@ -1042,7 +1042,7 @@ async fn an_address_that_was_never_reported_cannot_be_confirmed() {
     assert_eq!(setup.engine.pending_dav_redirect(&cloud()), None);
     setup
         .engine
-        .confirm_dav_redirect(&cloud(), MOVED)
+        .confirm_dav_redirect(&cloud(), (MOVED, &setup.dav.url()))
         .await
         .expect_err("nothing waits");
 }
@@ -1058,7 +1058,7 @@ async fn only_the_address_the_user_was_shown_can_be_confirmed() {
     setup.engine.sync_dav(&cloud()).await.expect_err("fails");
     let error = setup
         .engine
-        .confirm_dav_redirect(&cloud(), MOVED)
+        .confirm_dav_redirect(&cloud(), (MOVED, &setup.dav.url()))
         .await
         .unwrap_err();
     assert!(error.to_string().contains("address changed"), "{error}");
@@ -1066,7 +1066,7 @@ async fn only_the_address_the_user_was_shown_can_be_confirmed() {
     // The new address is still waiting, and confirms when it is the one asked about.
     setup
         .engine
-        .confirm_dav_redirect(&cloud(), other)
+        .confirm_dav_redirect(&cloud(), (other, &setup.dav.url()))
         .await
         .expect("confirmed");
     assert_eq!(
@@ -1090,7 +1090,7 @@ async fn a_confirmed_redirect_becomes_the_url_and_keeps_what_is_stored() {
     redirected(&setup).await;
     setup
         .engine
-        .confirm_dav_redirect(&cloud(), &format!(" {MOVED} "))
+        .confirm_dav_redirect(&cloud(), (&format!(" {MOVED} "), &setup.dav.url()))
         .await
         .expect("confirmed");
     let stored = setup
@@ -1107,7 +1107,7 @@ async fn a_confirmed_redirect_becomes_the_url_and_keeps_what_is_stored() {
     assert_eq!(setup.engine.pending_dav_redirect(&cloud()), None);
     setup
         .engine
-        .confirm_dav_redirect(&cloud(), MOVED)
+        .confirm_dav_redirect(&cloud(), (MOVED, &setup.dav.url()))
         .await
         .expect_err("used up");
 }
@@ -1133,7 +1133,7 @@ async fn waiting_changes_are_not_sent_to_a_confirmed_address_but_parked_for_the_
     assert_eq!(setup.conflicts().await.len(), 0);
     setup
         .engine
-        .confirm_dav_redirect(&cloud(), MOVED)
+        .confirm_dav_redirect(&cloud(), (MOVED, &setup.dav.url()))
         .await
         .expect("confirmed");
     // Nothing went anywhere; the change is the user's to settle, with the address named.
@@ -1217,7 +1217,7 @@ async fn waiting_changes_are_parked_before_the_new_address_is_saved() {
     std::fs::create_dir(&accounts).expect("a folder instead");
     let before = engine.config().dav_account(&cloud()).cloned();
     engine
-        .confirm_dav_redirect(&cloud(), MOVED)
+        .confirm_dav_redirect(&cloud(), (MOVED, &dav.url()))
         .await
         .expect_err("not saved");
     assert_eq!(engine.config().dav_account(&cloud()).cloned(), before);
@@ -1234,6 +1234,22 @@ async fn waiting_changes_are_parked_before_the_new_address_is_saved() {
     // Still waiting for the user to try again.
     assert_eq!(
         engine.pending_dav_redirect(&cloud()).as_deref(),
+        Some(MOVED)
+    );
+}
+
+#[tokio::test]
+async fn a_redirect_is_confirmed_only_for_the_url_that_was_synced() {
+    let setup = Setup::new().await;
+    redirected(&setup).await;
+    let error = setup
+        .engine
+        .confirm_dav_redirect(&cloud(), (MOVED, "https://elsewhere.example/"))
+        .await
+        .expect_err("another url");
+    assert!(error.to_string().contains("changed"), "{error}");
+    assert_eq!(
+        setup.engine.pending_dav_redirect(&cloud()).as_deref(),
         Some(MOVED)
     );
 }

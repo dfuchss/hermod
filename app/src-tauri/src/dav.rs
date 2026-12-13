@@ -39,6 +39,7 @@ pub(crate) async fn update_dav_account<C: Connector>(
 ) -> CommandResult<AddedDavAccount> {
     let _editing = ACCOUNT_EDIT.lock().await;
     let id = account_id(new.id.trim())?;
+    forget_declined(Some(&id.to_string()));
     // Checked before the password is stored under the id: it may name a mail account.
     let current = engine
         .config()
@@ -79,12 +80,31 @@ static ASKING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new())
 /// engine reports a redirect of the account anew ([`redirect_reported`]).
 static DECLINED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
 
-/// The engine reported a redirect of `account` (again): a declined address may be asked about.
-pub(crate) fn redirect_reported(account: &str) {
+/// The engine reported a redirect of `account` to `to`: what was declined for another address
+/// is forgotten (the server moved on), what was declined for this one stays declined.
+pub(crate) fn redirect_reported(account: &str, to: &str) {
+    let to = hermod_engine::normalized_url(to);
     DECLINED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .retain(|(declined, _)| declined != account);
+        .retain(|(declined, address)| declined != account || *address == to);
+}
+
+/// Forgets what was declined for `account` (it was removed or edited), or for every account
+/// (`None`: events were lost, so a new report may be among them).
+pub(crate) fn forget_declined(account: Option<&str>) {
+    DECLINED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|(declined, _)| account.is_some_and(|account| declined != account));
+}
+
+/// What the user is asked about: the address that waits, the URL of the account when it was
+/// reported, and the question naming the address.
+struct Asked {
+    target: String,
+    synced: String,
+    question: String,
 }
 
 /// Marks the question about `account` open for as long as it lives.
@@ -132,19 +152,26 @@ where
     Answer: std::future::Future<Output = bool>,
 {
     let id = account_id(account.trim())?;
-    let (target, question) = {
+    let key = id.to_string();
+    let asked = {
         let _editing = ACCOUNT_EDIT.lock().await;
         redirect_question(engine, &id, expected, &password)?
     };
-    let _asking = Asking::enter(account)?;
-    if !ask(question).await {
+    let _asking = Asking::enter(&key)?;
+    if !ask(asked.question.clone()).await {
         DECLINED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((account.to_owned(), hermod_engine::normalized_url(&target)));
+            .push((key, hermod_engine::normalized_url(&asked.target)));
         return Err("The address was not changed.".to_owned());
     }
     let _editing = ACCOUNT_EDIT.lock().await;
+    // The page and the account may have changed while the question was open: the same checks
+    // again, and the same address and URL as the user was asked about.
+    let again = redirect_question(engine, &id, expected, &password)?;
+    if (&again.target, &again.synced) != (&asked.target, &asked.synced) {
+        return Err("the address changed, check again".to_owned());
+    }
     let current = engine
         .config()
         .dav
@@ -152,7 +179,10 @@ where
         .find(|known| known.id == id)
         .ok_or_else(|| format!("no DAV account {id}"))?;
     let (_keyring_error, backup) = keep_new_password(passwords, &id, password);
-    if let Err(error) = engine.confirm_dav_redirect(&id, expected).await {
+    if let Err(error) = engine
+        .confirm_dav_redirect(&id, (expected, &asked.synced))
+        .await
+    {
         if engine.config().dav_account(&id) == Some(&current) {
             return Err(restore_password(passwords, &id, backup, error.to_string()));
         }
@@ -168,7 +198,7 @@ fn redirect_question<C: Connector>(
     id: &hermod_engine::AccountId,
     expected: &str,
     password: &str,
-) -> CommandResult<(String, String)> {
+) -> CommandResult<Asked> {
     let current = engine
         .config()
         .dav
@@ -202,7 +232,11 @@ fn redirect_question<C: Connector>(
         "Use {origin}?\n\nThe server of {id} sends its contacts and calendars to {origin}. \
          Your user name and password will be sent there.\n\nContinue only if you expect this."
     );
-    Ok((target, question))
+    Ok(Asked {
+        target,
+        synced: current.url,
+        question,
+    })
 }
 
 /// The scheme, host (in punycode, so a look-alike shows) and non-default port of `url`; None
@@ -401,32 +435,17 @@ mod tests {
             "typed".to_owned(),
             |question| {
                 *asked.lock().unwrap() = question;
-                // The edit lock is free while the question is open.
-                assert!(ACCOUNT_EDIT.try_lock().is_ok());
-                async { false }
+                async {
+                    // The edit lock is free while the question is open: this would wait for it.
+                    let free = tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        ACCOUNT_EDIT.lock(),
+                    )
+                    .await;
+                    assert!(free.is_ok(), "the edit lock is held during the question");
+                    false
+                }
             },
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error, "The address was not changed.");
-        // A declined address is not offered again until the engine reports it anew.
-        let error = confirm_dav_redirect(
-            &engine,
-            &passwords,
-            ("moved-b", MOVED),
-            "typed".to_owned(),
-            |_| async { panic!("asked again") },
-        )
-        .await
-        .unwrap_err();
-        assert!(error.contains("You declined"), "{error}");
-        redirect_reported("moved-b");
-        let error = confirm_dav_redirect(
-            &engine,
-            &passwords,
-            ("moved-b", MOVED),
-            "typed".to_owned(),
-            |_| async { false },
         )
         .await
         .unwrap_err();
@@ -439,6 +458,57 @@ mod tests {
             secrets::load_password(&id).unwrap().as_deref(),
             Some("app-password")
         );
+    }
+
+    #[tokio::test]
+    async fn a_declined_address_is_not_offered_again_until_another_is_reported() {
+        let directory = TempDir::new().unwrap();
+        let (engine, passwords, _dav, _id) = moved(&directory, "moved-e").await;
+        let decline = |_: String| async { false };
+        let error = confirm_dav_redirect(
+            &engine,
+            &passwords,
+            ("moved-e", MOVED),
+            "t".to_owned(),
+            decline,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, "The address was not changed.");
+        // A declined address is not offered again until the engine reports it anew.
+        let error = confirm_dav_redirect(
+            &engine,
+            &passwords,
+            ("moved-e", MOVED),
+            "typed".to_owned(),
+            |_| async { panic!("asked again") },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("You declined"), "{error}");
+        // Reported for the same address again: still declined; for another: asked anew.
+        redirect_reported("moved-e", MOVED);
+        let error = confirm_dav_redirect(
+            &engine,
+            &passwords,
+            ("moved-e", MOVED),
+            "typed".to_owned(),
+            |_| async { panic!("asked again") },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("You declined"), "{error}");
+        redirect_reported("moved-e", "https://dav.other.example/c/");
+        let error = confirm_dav_redirect(
+            &engine,
+            &passwords,
+            ("moved-e", MOVED),
+            "typed".to_owned(),
+            |_| async { false },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, "The address was not changed.");
     }
 
     #[test]

@@ -66,6 +66,7 @@ pub(crate) async fn remove_account(
     id: String,
 ) -> CommandResult<()> {
     let result = mail::remove_account(&state.engine, &state.passwords, &id).await;
+    crate::dav::forget_declined(Some(id.trim()));
     crate::badge::refresh_later(&app);
     result
 }

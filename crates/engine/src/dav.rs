@@ -75,8 +75,8 @@ impl<C: Connector> Engine<C> {
 
     /// Makes the address DAV account `id`'s discovery was last redirected to
     /// ([`hermod_core::collections::BackendError::Redirected`]) the account's URL, if that is
-    /// `expected`, the address the user was shown and confirmed: a redirect that changed
-    /// meanwhile, or one reported for another URL of the account, is refused. Only the
+    /// `expected`, the address the user was shown and confirmed, reported for the account's
+    /// URL `synced` as it was then: a redirect or URL that changed meanwhile is refused. Only the
     /// reported address is taken, never one the caller names, and only over `https://`;
     /// refused if none waits.
     ///
@@ -84,7 +84,11 @@ impl<C: Connector> Engine<C> {
     /// collections again. Its waiting changes are not sent to the new address unchecked: they
     /// are parked as changes for the user to settle (see the conflict list), who then decides
     /// per change, because nothing yet shows that the new address serves the same collections.
-    pub async fn confirm_dav_redirect(&self, id: &AccountId, expected: &str) -> Result<(), Error> {
+    pub async fn confirm_dav_redirect(
+        &self,
+        id: &AccountId,
+        (expected, synced): (&str, &str),
+    ) -> Result<(), Error> {
         let _lifecycle = self.lifecycle.lock().await;
         let refused = |reason: &str| {
             Error::Backend(hermod_core::collections::BackendError::Configuration(
@@ -101,6 +105,7 @@ impl<C: Connector> Engine<C> {
             .ok_or_else(|| refused("no redirect waits for your confirmation"))?;
         if crate::normalized_url(expected) != crate::normalized_url(&pending.to)
             || crate::normalized_url(&account.url) != pending.synced
+            || crate::normalized_url(synced) != pending.synced
         {
             return Err(refused("the address changed, check again"));
         }
