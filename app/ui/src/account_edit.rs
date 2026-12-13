@@ -217,7 +217,12 @@ pub(crate) fn EditDavAccount(
             <PasswordAgain needed />
             <label class="check"><input type="checkbox" bind:checked=contacts />"Sync address books"</label>
             <label class="check"><input type="checkbox" bind:checked=calendars />"Sync calendars"</label>
-            <DiscardOffer error discard=Callback::new(move |()| save(true)) />
+            <DiscardOffer
+                error
+                blocked
+                fields=Signal::derive(move || (url.get(), username.get(), contacts.get(), calendars.get()))
+                discard=Callback::new(move |()| save(true))
+            />
             <FormFooter error done action="Save" disabled=blocked />
         </form>
     }
@@ -239,22 +244,50 @@ async fn update_dav(ui: Ui, account: NewDavAccount, discard_waiting: bool) -> Re
     saved
 }
 
+/// The fields of the DAV account form a refusal is about: URL, user, address books, calendars.
+type DavFields = (String, String, bool, bool);
+
+/// Whether the error refuses switching off contacts or calendars whose changes still wait.
+fn offers_discard(error: Option<&str>) -> bool {
+    error.is_some_and(|message| message.contains(WAITING_CHANGES))
+}
+
 /// After a refusal to switch off contacts or calendars whose changes still wait for the
-/// server: the way out, losing those changes.
+/// server: the way out, losing those changes. It is about the form as it was refused: a
+/// change of its `fields` takes the error (and the offer) away, and it waits for a new host
+/// to be confirmed (`blocked`) like Save.
 #[component]
-fn DiscardOffer(error: RwSignal<Option<String>>, discard: Callback<()>) -> impl IntoView {
-    let refused = move || {
-        error.with(|error| {
-            error
-                .as_deref()
-                .is_some_and(|message| message.contains(WAITING_CHANGES))
-        })
+fn DiscardOffer(
+    error: RwSignal<Option<String>>,
+    blocked: Signal<bool>,
+    fields: Signal<DavFields>,
+    discard: Callback<()>,
+) -> impl IntoView {
+    let sending = RwSignal::new(false);
+    Effect::new(move |previous: Option<()>| {
+        fields.track();
+        if previous.is_some() {
+            error.set(None);
+        }
+    });
+    // A new answer (or none) ends the discard that was sent.
+    Effect::new(move |_| {
+        error.track();
+        sending.set(false);
+    });
+    let refused = move || error.with(|error| offers_discard(error.as_deref()));
+    let click = move |_| {
+        if sending.get_untracked() || blocked.get_untracked() {
+            return;
+        }
+        sending.set(true);
+        discard.run(());
     };
     view! {
         <Show when=refused>
             <div class="discard-offer" role="group" aria-label="Discard the waiting changes">
                 <p>"You can switch off now and discard those changes. They are lost: the server never gets them. If one of them is a contact or event you moved to another account, it stays in this account on the server too."</p>
-                <button type="button" class="danger-button" on:click=move |_| discard.run(())>"Switch off and discard the waiting changes"</button>
+                <button type="button" class="danger-button" disabled=move || blocked.get() || sending.get() on:click=click>"Switch off and discard the waiting changes"</button>
             </div>
         </Show>
     }
@@ -263,6 +296,16 @@ fn DiscardOffer(error: RwSignal<Option<String>>, discard: Callback<()>) -> impl 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_refusal_for_waiting_changes_offers_to_discard_them() {
+        let refused = format!(
+            "An address book of cloud {WAITING_CHANGES}. Hermod switches it off once they are sent."
+        );
+        assert!(offers_discard(Some(&refused)));
+        assert!(!offers_discard(Some("The server could not be reached")));
+        assert!(!offers_discard(None));
+    }
 
     fn configured() -> NewAccount {
         NewAccount {
