@@ -46,13 +46,18 @@ pub(crate) async fn update_dav_account<C: Connector>(
         .into_iter()
         .find(|known| known.id == id)
         .ok_or_else(|| format!("no DAV account {id}"))?;
-    let account = if new.url.trim() == current.url {
+    let mut account = if new.url.trim() == current.url {
         dav_config_with(&new, current.url.clone(), current.insecure_plain_loopback)?
     } else {
         dav_config(&new)?
     };
     let elsewhere =
         url_host(&account.url) != url_host(&current.url) || account.username != current.username;
+    // The choice of address books and calendars stays (the form does not have it), unless
+    // the account is another one now: its collections are others.
+    if !elsewhere {
+        account.collections = current.collections.clone();
+    }
     if new.password.is_empty() && elsewhere {
         return Err(crate::mail::PASSWORD_AGAIN.to_owned());
     }
@@ -132,6 +137,7 @@ fn dav_config_with(
         contacts: new.contacts,
         calendars: new.calendars,
         insecure_plain_loopback,
+        collections: hermod_engine::DavCollections::default(),
     })
 }
 
@@ -242,6 +248,10 @@ mod tests {
             contacts: true,
             calendars: true,
             insecure_plain_loopback: true,
+            collections: hermod_engine::DavCollections {
+                unsynced_calendars: vec!["/calendars/ada/holidays/".to_owned()],
+                ..hermod_engine::DavCollections::default()
+            },
         };
         hermod_engine::Config {
             dav: vec![local.clone()],
@@ -273,7 +283,8 @@ mod tests {
         let passwords = SessionPasswords::new(|_| {});
         let form = edit_form;
 
-        // Only the calendars switched off: the local test server stays as the file has it.
+        // Only the calendars switched off: the local test server stays as the file has it, and
+        // so does the choice of collections.
         update_dav_account(&engine, &passwords, form(&local.url, "ada", ""))
             .await
             .unwrap();
@@ -314,6 +325,11 @@ mod tests {
         let saved = hermod_engine::Config::load(&config_file).unwrap();
         assert_eq!(saved.dav[0].url, "https://cloud.example.invalid");
         assert!(!saved.dav[0].insecure_plain_loopback);
+        // Another server has other collections.
+        assert_eq!(
+            saved.dav[0].collections,
+            hermod_engine::DavCollections::default()
+        );
         let text = std::fs::read_to_string(&config_file).unwrap();
         assert!(!text.contains("typed"), "{text}");
         engine.shutdown().await;

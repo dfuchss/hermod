@@ -1,0 +1,449 @@
+//! The user's choice of address books and calendars against the in-process fake DAV server:
+//! every collection the server lists is synced until switched off; one switched off loses its
+//! contacts or events here (search and recipient suggestions too) but stays listed, and comes
+//! back afresh when switched on; changes that have not reached the server keep it from being
+//! switched off; the choices are kept in the accounts file by URL.
+
+use chrono::Datelike;
+use hermod_engine::fake::{FakeConnector, FakeDavServer, FakeServer, QRESYNC};
+use hermod_engine::{
+    AccountId, AgendaQuery, CalendarId, Config, DavAccountConfig, DavCollection, DavCollectionKind,
+    DavCollections, Engine, EngineSettings, Error, PasswordSource,
+};
+use std::path::PathBuf;
+use std::sync::Arc;
+use tempfile::TempDir;
+
+struct Password;
+
+impl PasswordSource for Password {
+    fn password(&self, _account: &AccountId) -> Result<String, Error> {
+        Ok("secret".to_owned())
+    }
+
+    fn rejected(&self, _account: &AccountId, _password: &str) {}
+}
+
+fn cloud() -> AccountId {
+    AccountId::new("cloud").expect("account id")
+}
+
+fn vcard(uid: &str, name: &str, email: &str) -> String {
+    format!(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:{name}\r\nEMAIL:{email}\r\nEND:VCARD\r\n"
+    )
+}
+
+/// Next year: inside the expansion window whenever the test runs.
+fn year() -> i32 {
+    chrono::Utc::now().year() + 1
+}
+
+/// An event on 2 June next year, 10:00 to 11:00 UTC.
+fn event(uid: &str, summary: &str) -> String {
+    let year = year();
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:{uid}\r\n\
+         DTSTAMP:20260101T000000Z\r\nDTSTART:{year}0602T100000Z\r\nDTEND:{year}0602T110000Z\r\n\
+         SUMMARY:{summary}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+}
+
+fn account(id: AccountId, url: String) -> DavAccountConfig {
+    DavAccountConfig {
+        id,
+        url,
+        username: "ada".to_owned(),
+        contacts: true,
+        calendars: true,
+        insecure_plain_loopback: false,
+        collections: DavCollections::default(),
+    }
+}
+
+struct Setup {
+    directory: TempDir,
+    dav: FakeDavServer,
+    /// The address book `club` ("Rowing club") with the coach.
+    club: String,
+    /// The calendar `holidays` ("Holidays") with one event.
+    holidays: String,
+    /// The read-only calendar `team` ("Team").
+    team: String,
+    engine: Engine<FakeConnector>,
+}
+
+impl Setup {
+    /// A DAV account `cloud` (and `extra` accounts on the same server) in an accounts file.
+    async fn new(extra: &[&str]) -> Self {
+        let directory = TempDir::new().expect("temp dir");
+        let dav = FakeDavServer::start("ada", "secret").await;
+        let club = dav.add_address_book("club", "Rowing club");
+        dav.put(
+            &club,
+            "coach.vcf",
+            &vcard("urn:uuid:coach", "Kirsten Holm", "coach@club.example"),
+        );
+        let holidays = dav.add_calendar("holidays", "Holidays", None, &["VEVENT"]);
+        dav.put(&holidays, "summer.ics", &event("summer", "Summer fair"));
+        let team = dav.add_calendar("team", "Team", None, &["VEVENT"]);
+        dav.set_read_only(&team, true);
+        let mut config = Config::default();
+        config.dav.push(account(cloud(), dav.url()));
+        for id in extra {
+            config
+                .dav
+                .push(account(AccountId::new(*id).expect("id"), dav.url()));
+        }
+        let file = directory.path().join("accounts.toml");
+        config.save(&file).expect("accounts file");
+        let mail = FakeServer::new(QRESYNC);
+        mail.set_dav_passwords(Arc::new(Password));
+        let engine = Engine::from_config_file(
+            &directory.path().join("data"),
+            &file,
+            FakeConnector(mail),
+            EngineSettings::default(),
+        )
+        .expect("open engine");
+        Self {
+            directory,
+            dav,
+            club,
+            holidays,
+            team,
+            engine,
+        }
+    }
+
+    fn file(&self) -> PathBuf {
+        self.directory.path().join("accounts.toml")
+    }
+
+    /// The choices as the accounts file has them.
+    fn saved(&self, id: &AccountId) -> DavCollections {
+        Config::load(&self.file())
+            .expect("accounts file")
+            .dav_account(id)
+            .expect("account")
+            .collections
+            .clone()
+    }
+
+    async fn sync(&self, id: &AccountId) {
+        self.engine.sync_dav(id).await.expect("sync");
+    }
+
+    async fn collections(&self, id: &AccountId) -> Vec<DavCollection> {
+        self.engine
+            .dav_accounts()
+            .await
+            .expect("accounts")
+            .into_iter()
+            .find(|account| account.id == id.to_string())
+            .expect("account")
+            .collections
+    }
+
+    async fn collection(&self, href: &str) -> DavCollection {
+        self.collections(&cloud())
+            .await
+            .into_iter()
+            .find(|collection| collection.href == href)
+            .expect("listed")
+    }
+
+    async fn book_names(&self) -> Vec<String> {
+        let accounts = self.engine.dav_accounts().await.expect("accounts");
+        accounts[0]
+            .address_books
+            .iter()
+            .map(|book| book.name.clone())
+            .collect()
+    }
+
+    async fn calendar_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .engine
+            .calendars()
+            .await
+            .expect("calendars")
+            .into_iter()
+            .filter(|calendar| calendar.account == "cloud")
+            .map(|calendar| calendar.name)
+            .collect();
+        names.sort();
+        names
+    }
+
+    async fn calendar_id(&self, name: &str) -> CalendarId {
+        let calendars = self.engine.calendars().await.expect("calendars");
+        let found = calendars
+            .iter()
+            .find(|calendar| calendar.name == name && calendar.account == "cloud")
+            .expect("calendar");
+        CalendarId(found.id)
+    }
+
+    /// What the agenda has in June next year.
+    async fn june(&self) -> Vec<String> {
+        let start = chrono::NaiveDate::from_ymd_opt(year(), 6, 1)
+            .expect("date")
+            .and_hms_opt(0, 0, 0)
+            .expect("time")
+            .and_utc()
+            .timestamp();
+        let end = start + 30 * 86_400;
+        self.engine
+            .agenda(AgendaQuery {
+                start,
+                end,
+                local_start: start,
+                local_end: end,
+            })
+            .await
+            .expect("agenda")
+            .into_iter()
+            .filter_map(|item| item.summary)
+            .collect()
+    }
+
+    async fn coach_is_known(&self) -> [bool; 3] {
+        let searched = self
+            .engine
+            .search_contacts("kirsten", 10)
+            .await
+            .expect("search");
+        let suggested = self
+            .engine
+            .recipient_suggestions("coach", 10)
+            .await
+            .expect("suggestions");
+        let listed = self.engine.contact_list().await.expect("list");
+        [
+            !searched.is_empty(),
+            suggested
+                .iter()
+                .any(|suggestion| suggestion.email == "coach@club.example"),
+            listed
+                .iter()
+                .any(|entry| entry.name.as_deref() == Some("Kirsten Holm")),
+        ]
+    }
+
+    async fn switch(&self, kind: DavCollectionKind, href: &str, on: bool) -> Result<(), Error> {
+        self.engine
+            .set_collection_sync(&cloud(), kind, href, on)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn every_listed_collection_is_synced_until_switched_off() {
+    let setup = Setup::new(&[]).await;
+    setup.sync(&cloud()).await;
+    let collections = setup.collections(&cloud()).await;
+    let mut listed: Vec<(DavCollectionKind, &str, bool)> = collections
+        .iter()
+        .map(|collection| (collection.kind, collection.name.as_str(), collection.synced))
+        .collect();
+    listed.sort_by(|a, b| a.1.cmp(b.1));
+    assert_eq!(
+        listed,
+        [
+            (DavCollectionKind::AddressBook, "Contacts", true),
+            (DavCollectionKind::Calendar, "Holidays", true),
+            (DavCollectionKind::Calendar, "Personal", true),
+            (DavCollectionKind::AddressBook, "Rowing club", true),
+            (DavCollectionKind::Calendar, "Team", true),
+        ]
+    );
+    assert!(setup.collection(&setup.team).await.read_only);
+    assert_eq!(setup.coach_is_known().await, [true; 3]);
+    assert_eq!(setup.june().await, ["Summer fair"]);
+    // Nothing chosen: nothing written.
+    assert_eq!(setup.saved(&cloud()), DavCollections::default());
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_address_book_switched_off_leaves_contacts_search_and_suggestions() {
+    let setup = Setup::new(&[]).await;
+    setup.sync(&cloud()).await;
+    let kind = DavCollectionKind::AddressBook;
+
+    setup.switch(kind, &setup.club, false).await.expect("off");
+    assert_eq!(setup.coach_is_known().await, [false; 3]);
+    assert_eq!(setup.book_names().await, ["Contacts"]);
+    // Still listed, to be switched on again; the choice is in the file by URL.
+    let club = setup.collection(&setup.club).await;
+    assert!(!club.synced);
+    assert_eq!(club.name, "Rowing club");
+    assert_eq!(
+        setup.saved(&cloud()).unsynced_address_books,
+        std::slice::from_ref(&setup.club)
+    );
+
+    // A sync leaves it alone.
+    setup.sync(&cloud()).await;
+    assert_eq!(setup.coach_is_known().await, [false; 3]);
+    assert!(!setup.collection(&setup.club).await.synced);
+
+    // On again: synced afresh, with what the server has now.
+    setup.dav.put(
+        &setup.club,
+        "captain.vcf",
+        &vcard("urn:uuid:captain", "Lars Berg", "captain@club.example"),
+    );
+    setup.switch(kind, &setup.club, true).await.expect("on");
+    setup.sync(&cloud()).await;
+    assert_eq!(setup.coach_is_known().await, [true; 3]);
+    let found = setup
+        .engine
+        .search_contacts("lars", 10)
+        .await
+        .expect("search");
+    assert_eq!(found.len(), 1);
+    assert!(setup.collection(&setup.club).await.synced);
+    assert_eq!(setup.saved(&cloud()), DavCollections::default());
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_calendar_switched_off_leaves_the_agenda_and_the_calendar_list() {
+    let setup = Setup::new(&[]).await;
+    setup.sync(&cloud()).await;
+    let kind = DavCollectionKind::Calendar;
+    assert_eq!(
+        setup.calendar_names().await,
+        ["Holidays", "Personal", "Team"]
+    );
+
+    setup
+        .switch(kind, &setup.holidays, false)
+        .await
+        .expect("off");
+    assert_eq!(setup.calendar_names().await, ["Personal", "Team"]);
+    assert_eq!(setup.june().await, Vec::<String>::new());
+    setup.sync(&cloud()).await;
+    assert_eq!(setup.calendar_names().await, ["Personal", "Team"]);
+    assert_eq!(
+        setup.saved(&cloud()).unsynced_calendars,
+        std::slice::from_ref(&setup.holidays)
+    );
+
+    // Switched on and synced again after the engine starts anew from the accounts file.
+    let Setup {
+        directory,
+        dav,
+        club,
+        holidays,
+        team,
+        engine,
+    } = setup;
+    engine.shutdown().await;
+    drop(engine);
+    let mail = FakeServer::new(QRESYNC);
+    mail.set_dav_passwords(Arc::new(Password));
+    let engine = Engine::from_config_file(
+        &directory.path().join("data"),
+        &directory.path().join("accounts.toml"),
+        FakeConnector(mail),
+        EngineSettings::default(),
+    )
+    .expect("open engine");
+    let setup = Setup {
+        directory,
+        dav,
+        club,
+        holidays,
+        team,
+        engine,
+    };
+    assert!(!setup.collection(&setup.holidays).await.synced);
+    setup.switch(kind, &setup.holidays, true).await.expect("on");
+    setup.sync(&cloud()).await;
+    assert_eq!(
+        setup.calendar_names().await,
+        ["Holidays", "Personal", "Team"]
+    );
+    assert_eq!(setup.june().await, ["Summer fair"]);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn changes_that_have_not_reached_the_server_keep_a_collection_on() {
+    let setup = Setup::new(&[]).await;
+    setup.sync(&cloud()).await;
+    let calendar = setup.calendar_id("Holidays").await;
+    setup.dav.set_unavailable(true);
+    setup
+        .engine
+        .save_event(calendar, None, event("offline", "Boat race"))
+        .await
+        .expect("saved here while offline");
+
+    let refused = setup
+        .switch(DavCollectionKind::Calendar, &setup.holidays, false)
+        .await;
+    assert!(
+        matches!(&refused, Err(Error::CollectionHasChanges { name, .. }) if name.contains("Holidays")),
+        "{refused:?}"
+    );
+    let message = refused.map_err(|error| error.to_string()).unwrap_err();
+    assert!(message.contains("not reached the server"), "{message}");
+    // Nothing changed: the change still waits, the calendar is still synced.
+    let mut june = setup.june().await;
+    june.sort();
+    assert_eq!(june, ["Boat race", "Summer fair"]);
+    assert!(setup.collection(&setup.holidays).await.synced);
+    assert_eq!(setup.saved(&cloud()), DavCollections::default());
+    assert_eq!(
+        setup.engine.pending_dav_changes().await.expect("pending"),
+        [(cloud(), 1)]
+    );
+
+    // With the server back, the change goes out first, then the calendar is switched off.
+    setup.dav.set_unavailable(false);
+    setup
+        .switch(DavCollectionKind::Calendar, &setup.holidays, false)
+        .await
+        .expect("off");
+    assert_eq!(setup.june().await, Vec::<String>::new());
+    let on_server = setup.dav.hrefs(&setup.holidays);
+    assert_eq!(on_server.len(), 2, "{on_server:?}");
+    assert_eq!(
+        setup.engine.pending_dav_changes().await.expect("pending"),
+        []
+    );
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_unknown_collection_cannot_be_switched() {
+    let setup = Setup::new(&[]).await;
+    // Before the first sync nothing is listed.
+    let early = setup
+        .switch(DavCollectionKind::AddressBook, &setup.club, false)
+        .await;
+    assert!(
+        matches!(early, Err(Error::UnknownCollection { .. })),
+        "{early:?}"
+    );
+    setup.sync(&cloud()).await;
+    // An address book is no calendar.
+    let wrong_kind = setup
+        .switch(DavCollectionKind::Calendar, &setup.club, false)
+        .await;
+    assert!(
+        matches!(wrong_kind, Err(Error::UnknownCollection { .. })),
+        "{wrong_kind:?}"
+    );
+    // Switching what is already so changes nothing.
+    setup
+        .switch(DavCollectionKind::AddressBook, &setup.club, true)
+        .await
+        .expect("already on");
+    assert_eq!(setup.saved(&cloud()), DavCollections::default());
+    setup.engine.shutdown().await;
+}

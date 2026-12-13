@@ -58,6 +58,7 @@ pub(crate) async fn add<C: Connector>(
         contacts: !new.no_contacts,
         calendars: !new.no_calendars,
         insecure_plain_loopback: false,
+        collections: hermod_engine::DavCollections::default(),
     };
     // A taken id is refused before the password is asked for (and checked again when added).
     engine.config().add_dav_account(account.clone())?;

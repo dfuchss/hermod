@@ -4,12 +4,13 @@ use crate::agenda::calendar_summary;
 use crate::config::DavAccountConfig;
 use crate::connector::Connector;
 use crate::dav_actor::{self, DavCommand, DavContext};
+use crate::dav_collections;
 use crate::dav_queue;
 use crate::engine::Engine;
 use crate::error::Error;
 use hermod_core::AccountId;
 use hermod_protocol::{AddressBookSummary, ConflictChoice, DavAccountSummary, DavConflict};
-use hermod_store::{Store, StoredAddressBook};
+use hermod_store::{CollectionKind, Store, StoredAddressBook};
 use std::sync::{Arc, PoisonError};
 use tokio::sync::{mpsc, oneshot};
 
@@ -79,10 +80,16 @@ impl<C: Connector> Engine<C> {
             .clone();
         let mut summaries = Vec::with_capacity(accounts.len());
         for account in accounts {
-            let id = account.id.clone();
-            let (books, calendars) = self
+            let config = account.clone();
+            let (books, calendars, collections) = self
                 .store
-                .run(move |store| Ok((store.address_books(&id)?, store.calendars(&id)?)))
+                .run(move |store| {
+                    Ok((
+                        store.address_books(&config.id)?,
+                        store.calendars(&config.id)?,
+                        dav_collections::collections(store, &config)?,
+                    ))
+                })
                 .await?;
             summaries.push(DavAccountSummary {
                 id: account.id.to_string(),
@@ -93,6 +100,7 @@ impl<C: Connector> Engine<C> {
                 address_books: books.into_iter().map(address_book_summary).collect(),
                 calendars: calendars.into_iter().map(calendar_summary).collect(),
                 insecure_local_test: account.insecure_plain_loopback,
+                collections,
             });
         }
         Ok(summaries)
@@ -261,9 +269,11 @@ pub(crate) fn register(
     store.upsert_account(&account.id)?;
     if !account.contacts {
         store.remove_address_books_except(&account.id, &[])?;
+        store.set_listed_collections(&account.id, CollectionKind::AddressBook, &[])?;
     }
     if !account.calendars {
         store.remove_calendars_except(&account.id, &[])?;
+        store.set_listed_collections(&account.id, CollectionKind::Calendar, &[])?;
     }
     Ok(())
 }

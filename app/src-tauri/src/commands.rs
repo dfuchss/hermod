@@ -14,11 +14,11 @@ use hermod_engine::{CalendarId, MessageId};
 use hermod_protocol::{
     AccountSecurity, AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery,
     AppInfo, AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, ComposeOpen,
-    DavAccountSummary, DisplayMessage, FailedMail, FoundKey, GeneralSettings, HtmlPreference,
-    HtmlScope, Identity, Invitation, InvitationResponse, MailboxSummary, MessageAuthentication,
-    MessageSummary, NewAccount, NewDavAccount, PinnedKey, ProtectionScheme, RecipientKeyStatus,
-    RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage, SearchRequest, SenderCrypto,
-    Signature,
+    DavAccountSummary, DavCollectionSync, DisplayMessage, FailedMail, FoundKey, GeneralSettings,
+    HtmlPreference, HtmlScope, Identity, Invitation, InvitationResponse, MailboxSummary,
+    MessageAuthentication, MessageSummary, NewAccount, NewDavAccount, PinnedKey, ProtectionScheme,
+    RecipientKeyStatus, RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage, SearchRequest,
+    SenderCrypto, Signature,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -101,6 +101,22 @@ pub(crate) async fn update_dav_account(
     account: NewDavAccount,
 ) -> CommandResult<AddedDavAccount> {
     crate::dav::update_dav_account(&state.engine, &state.passwords, account).await
+}
+
+/// Switches the sync of an address book or calendar on or off. Off, its contacts or events
+/// are deleted here, unless changes to them have not reached the server (then it stays on and
+/// the error says why); on, it is synced afresh in the background.
+#[tauri::command]
+pub(crate) async fn set_dav_collection_sync(
+    state: State<'_, AppState>,
+    change: DavCollectionSync,
+) -> CommandResult<()> {
+    let account = account_id(&change.account)?;
+    state
+        .engine
+        .set_collection_sync(&account, change.kind, &change.href, change.synced)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// The synced calendars of every DAV account.

@@ -4,6 +4,7 @@
 use crate::error::Error;
 use hermod_core::AccountId;
 use hermod_imap::{Security, ServerAddress};
+use hermod_protocol::DavCollectionKind as CollectionKind;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -331,6 +332,56 @@ pub struct DavAccountConfig {
     /// and the app marks such accounts as insecure local test connections.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub insecure_plain_loopback: bool,
+    /// Which of its address books and calendars are synced (`[dav.collections]`).
+    #[serde(default, skip_serializing_if = "DavCollections::is_empty")]
+    pub collections: DavCollections,
+}
+
+/// The user's choices among the address books and calendars of a DAV account, by their URL as
+/// the server lists them (the href, stable while the collection exists; names change). A
+/// collection not named here is synced: a new one is synced as before there was a choice.
+/// The choices live with the account (not in the store, which is a copy of the server's data
+/// that can be rebuilt), so they survive a new store and travel with exported settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DavCollections {
+    /// Address books not synced: Hermod keeps nothing of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsynced_address_books: Vec<String>,
+    /// Calendars not synced.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsynced_calendars: Vec<String>,
+}
+
+impl DavCollections {
+    /// Nothing chosen: everything is synced.
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    /// Whether the collection `href` of `kind` is synced.
+    pub fn syncs(&self, kind: CollectionKind, href: &str) -> bool {
+        !self.unsynced(kind).iter().any(|unsynced| unsynced == href)
+    }
+
+    /// The unsynced collections of `kind`.
+    pub fn unsynced(&self, kind: CollectionKind) -> &[String] {
+        match kind {
+            CollectionKind::AddressBook => &self.unsynced_address_books,
+            CollectionKind::Calendar => &self.unsynced_calendars,
+        }
+    }
+
+    /// Switches the sync of `href` on or off.
+    pub fn set_synced(&mut self, kind: CollectionKind, href: &str, synced: bool) {
+        let unsynced = match kind {
+            CollectionKind::AddressBook => &mut self.unsynced_address_books,
+            CollectionKind::Calendar => &mut self.unsynced_calendars,
+        };
+        unsynced.retain(|known| known != href);
+        if !synced {
+            unsynced.push(href.to_owned());
+        }
+    }
 }
 
 fn enabled() -> bool {
@@ -768,6 +819,7 @@ mod tests {
                 contacts: false,
                 calendars: true,
                 insecure_plain_loopback: false,
+                collections: DavCollections::default(),
             }],
             notifications: Notifications { enabled: false },
             undo: Undo { seconds: 25 },
@@ -1012,6 +1064,7 @@ mod tests {
             contacts: true,
             calendars: false,
             insecure_plain_loopback: false,
+            collections: DavCollections::default(),
         };
         config.add_dav_account(cloud.clone()).unwrap();
         config.save(&path).unwrap();
@@ -1037,6 +1090,35 @@ mod tests {
         .unwrap();
         assert!(config.dav[0].contacts);
         assert!(config.dav[0].calendars);
+        assert_eq!(config.dav[0].collections, DavCollections::default());
+    }
+
+    #[test]
+    fn the_choice_of_collections_is_kept_by_url_with_the_account() {
+        let mut config = Config::default();
+        let mut cloud: Config = toml::from_str(
+            "[[dav]]\nid = \"cloud\"\nurl = \"https://cloud.example.org\"\nusername = \"ada\"\n",
+        )
+        .unwrap();
+        let mut account = cloud.dav.remove(0);
+        account.collections.set_synced(
+            CollectionKind::Calendar,
+            "/dav/calendars/ada/holidays/",
+            false,
+        );
+        config.add_dav_account(account).unwrap();
+        let text = toml::to_string(&config).unwrap();
+        assert!(text.contains("[dav.collections]"), "{text}");
+        assert!(
+            text.contains("unsynced_calendars = [\"/dav/calendars/ada/holidays/\"]"),
+            "{text}"
+        );
+        assert!(!text.contains("unsynced_address_books"), "{text}");
+        let read: Config = toml::from_str(&text).unwrap();
+        assert_eq!(read, config);
+        let choices = &read.dav[0].collections;
+        assert!(!choices.syncs(CollectionKind::Calendar, "/dav/calendars/ada/holidays/"));
+        assert!(choices.syncs(CollectionKind::Calendar, "/dav/calendars/ada/work/"));
     }
 
     #[test]

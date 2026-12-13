@@ -32,6 +32,7 @@ mod contacts;
 mod crypto;
 mod dav;
 mod dav_actor;
+mod dav_collections;
 mod dav_queue;
 mod dav_replay;
 mod discovery;
@@ -85,8 +86,8 @@ mod vcard;
 pub use authentication::MailAuthenticator;
 pub use config::{
     AccountConfig, AuthenticationSettings, AutocryptMode, Config, ConnectionSecurity,
-    DavAccountConfig, DiscoverySettings, ImapServer, Incoming, Notifications, OpenPgpSettings,
-    Paths, PopServer, Preferences, Sender, SmimeSettings, SmtpServer, Undo,
+    DavAccountConfig, DavCollections, DiscoverySettings, ImapServer, Incoming, Notifications,
+    OpenPgpSettings, Paths, PopServer, Preferences, Sender, SmimeSettings, SmtpServer, Undo,
 };
 pub use connector::{CheckedLogin, Connector, PasswordSource, PopMaildrop, TlsConnector};
 pub use crypto::Protection;
@@ -110,11 +111,12 @@ pub use hermod_protocol::{
 pub use hermod_protocol::{
     AccountSummary, AddressBookSummary, AgendaItem, AgendaQuery, Attendee, CalendarSummary,
     CancelAction, ConflictChoice, ConnectionState, ContactCard, ContactDetails, ContactListEntry,
-    DavAccountSummary, DavConflict, DavItemKind, DavProblem, DisplayMessage, EngineEvent,
-    EventDetails, EventDraft, EventStatus, EventTime, FailedMail, Frequency, Invitation,
-    InvitationMethod, InvitationResponse, ItemCounts, LabeledValue, MailboxSummary, MessageSummary,
-    OccurrenceRef, Participation, Person, PostalAddress, ProtectionScheme, RecipientSuggestion,
-    Recurrence, Repeat, RepeatEnd, SchemeChoice, StoredCopy, SuggestionSource, SyncCounts,
+    DavAccountSummary, DavCollection, DavCollectionKind, DavConflict, DavItemKind, DavProblem,
+    DisplayMessage, EngineEvent, EventDetails, EventDraft, EventStatus, EventTime, FailedMail,
+    Frequency, Invitation, InvitationMethod, InvitationResponse, ItemCounts, LabeledValue,
+    MailboxSummary, MessageSummary, OccurrenceRef, Participation, Person, PostalAddress,
+    ProtectionScheme, RecipientSuggestion, Recurrence, Repeat, RepeatEnd, SchemeChoice, StoredCopy,
+    SuggestionSource, SyncCounts,
 };
 pub use hermod_protocol::{
     HeaderCondition, MailRule, RuleAction, RuleCondition, RuleMatch, RuleRun, TextCondition,

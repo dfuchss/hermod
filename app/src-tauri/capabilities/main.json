@@ -101,6 +101,7 @@
     "allow-forget-pinned-key",
     "allow-remove-account",
     "allow-update-dav-account",
+    "allow-set-dav-collection-sync",
     "allow-own-keys",
     "allow-create-own-key",
     "allow-use-own-key",

@@ -4,9 +4,10 @@
 
 use crate::calendar::{self, DiscoveredCalendars, Respond};
 use crate::collection_sync::ends_the_sync;
-use crate::config::DavAccountConfig;
+use crate::config::{DavAccountConfig, DavCollections};
 use crate::connector::Connector;
 use crate::contacts::{self, DiscoveredBooks};
+use crate::dav_collections::SwitchedOff;
 use crate::dav_replay::{self, Backends};
 use crate::engine::EngineSettings;
 use crate::error::Error;
@@ -29,6 +30,13 @@ pub(crate) enum DavCommand {
     /// many reached the server.
     Replay {
         reply: Option<oneshot::Sender<Result<u32, Error>>>,
+    },
+    /// Take the user's choices of address books and calendars from now on. A collection
+    /// switched off loses its local data, unless changes to it still wait after a replay.
+    Collections {
+        choices: DavCollections,
+        switched_off: Option<SwitchedOff>,
+        reply: oneshot::Sender<Result<(), Error>>,
     },
     /// Answer an invitation through the calendar backend; the reply is the iTIP reply still
     /// to mail, if the backend left that to the caller.
@@ -130,6 +138,13 @@ impl<C: Connector> DavActor<C> {
                     let _ = reply.send(result);
                 }
             }
+            DavCommand::Collections {
+                choices,
+                switched_off,
+                reply,
+            } => {
+                let _ = reply.send(self.switch_collections(choices, switched_off).await);
+            }
             DavCommand::Respond { respond, reply } => {
                 let result = calendar::respond(&mut self.calendars, &self.context, *respond).await;
                 self.forget_backends_after(&result);
@@ -148,6 +163,29 @@ impl<C: Connector> DavActor<C> {
         .await;
         self.forget_backends_after(&result);
         result
+    }
+
+    /// Takes the user's choices; a collection switched off goes from the store with its items,
+    /// but only once none of its changes waits: the waiting changes are replayed first, and if
+    /// some still wait (offline, refused, in conflict), nothing changes.
+    async fn switch_collections(
+        &mut self,
+        choices: DavCollections,
+        switched_off: Option<SwitchedOff>,
+    ) -> Result<(), Error> {
+        if let Some(off) = switched_off {
+            // Offline, the check below refuses; a failure is reported by it.
+            let _ = self.replay().await;
+            let account = self.context.account.id.clone();
+            self.context
+                .store
+                .try_run(move |store| {
+                    crate::dav_collections::remove_unless_changed(store, &account, &off)
+                })
+                .await?;
+        }
+        self.context.account.collections = choices;
+        Ok(())
     }
 
     /// Syncs what the account has switched on and reports the outcome as events.

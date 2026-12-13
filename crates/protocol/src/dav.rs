@@ -22,6 +22,42 @@ pub struct DavAccountSummary {
     /// servers): the UI marks the account as an insecure local test connection.
     #[serde(default)]
     pub insecure_local_test: bool,
+    /// Every address book and calendar the server listed (for the kinds the account syncs),
+    /// synced or not, so that one switched off can be switched on again.
+    #[serde(default)]
+    pub collections: Vec<DavCollection>,
+}
+
+/// Address book or calendar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DavCollectionKind {
+    AddressBook,
+    Calendar,
+}
+
+/// An address book or calendar of a DAV account, as its server listed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DavCollection {
+    pub kind: DavCollectionKind,
+    /// Its URL (href) as the server lists it: the key of the user's choices.
+    pub href: String,
+    pub name: String,
+    /// `#rrggbb`, checked (calendars).
+    pub color: Option<String>,
+    /// The server lets the user read but not change it.
+    pub read_only: bool,
+    /// Hermod syncs it (else it keeps nothing of it).
+    pub synced: bool,
+}
+
+/// Switches the sync of an address book or calendar on or off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DavCollectionSync {
+    pub account: String,
+    pub kind: DavCollectionKind,
+    pub href: String,
+    pub synced: bool,
 }
 
 /// The add-DAV-account form of the UI. `Debug` leaves the password out.
