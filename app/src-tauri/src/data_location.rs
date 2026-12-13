@@ -17,12 +17,46 @@ use hermod_protocol::{
 };
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 use tauri::{AppHandle, Manager, State};
 
 /// The folder last chosen to move to, by its token: the page never names a path.
 static CHOSEN: LazyLock<Mutex<Option<(u64, PathBuf)>>> = LazyLock::new(Mutex::default);
+
+/// Set while a move runs (see [`Moving`]).
+static MOVING: AtomicBool = AtomicBool::new(false);
+
+/// One move at a time: held by the move under way. When it goes (on every return, and when
+/// the command is dropped while it waits) compose windows open again, unless the move is
+/// done and the app restarts on the new folder.
+struct Moving<R: tauri::Runtime> {
+    app: AppHandle<R>,
+    done: bool,
+}
+
+impl<R: tauri::Runtime> Moving<R> {
+    /// None while another move runs.
+    fn start(app: &AppHandle<R>) -> Option<Self> {
+        MOVING
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()
+            .map(|_| Self {
+                app: app.clone(),
+                done: false,
+            })
+    }
+}
+
+impl<R: tauri::Runtime> Drop for Moving<R> {
+    fn drop(&mut self) {
+        if !self.done {
+            crate::compose::block(&self.app, false);
+        }
+        MOVING.store(false, Ordering::SeqCst);
+    }
+}
 
 /// How far the running move has got.
 static PROGRESS: LazyLock<Mutex<DataDirMoveProgress>> = LazyLock::new(Mutex::default);
@@ -162,11 +196,11 @@ pub(crate) async fn move_data_dir(
     {
         return Err("Choose the folder again.".to_owned());
     }
+    let mut moving = Moving::start(&app).ok_or("The mail data is being moved already.")?;
     // No compose window opens from now on; the open ones save their drafts and close while
     // the accounts still run (a server draft's upload is queued through its actor).
     crate::compose::block(&app, true);
     if !crate::compose::close_all(&app).await {
-        crate::compose::block(&app, false);
         return Err(
             "A draft could not be saved, so its window stayed open. Save or close it, then \
              move the data again."
@@ -179,8 +213,8 @@ pub(crate) async fn move_data_dir(
     if result.is_err() {
         state.engine.end_relocation();
         crate::commands::watch_all(&app);
-        crate::compose::block(&app, false);
     }
+    moving.done = result.is_ok();
     result
 }
 
@@ -370,6 +404,32 @@ mod dialogs {
 
 #[cfg(test)]
 mod tests {
+    use tauri::Manager;
+
+    /// A second move is refused while one runs, and does not let compose windows open; when
+    /// the move ends without restarting, they open again.
+    #[test]
+    fn one_move_at_a_time_and_compose_opens_again_after_a_failed_one() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(crate::compose::ComposeWindows::default());
+        let first = super::Moving::start(app.handle()).unwrap();
+        crate::compose::block(app.handle(), true);
+        assert!(super::Moving::start(app.handle()).is_none());
+        assert!(crate::compose::blocked(app.handle()), "still blocked");
+        drop(first);
+        assert!(!crate::compose::blocked(app.handle()));
+        let mut done = super::Moving::start(app.handle()).unwrap();
+        crate::compose::block(app.handle(), true);
+        done.done = true;
+        drop(done);
+        assert!(
+            crate::compose::blocked(app.handle()),
+            "kept for the restart"
+        );
+    }
+
     /// A refusal reads as a sentence without the folder's path (the page names the folder).
     #[test]
     fn a_refusal_is_told_without_its_path() {
