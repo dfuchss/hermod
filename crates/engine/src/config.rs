@@ -332,7 +332,8 @@ pub struct DavAccountConfig {
     /// and the app marks such accounts as insecure local test connections.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub insecure_plain_loopback: bool,
-    /// Which of its address books and calendars are synced (`[dav.collections]`).
+    /// Which of its address books and calendars are synced, and the defaults for new contacts
+    /// and events (`[dav.collections]`).
     #[serde(default, skip_serializing_if = "DavCollections::is_empty")]
     pub collections: DavCollections,
 }
@@ -350,10 +351,16 @@ pub struct DavCollections {
     /// Calendars not synced.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsynced_calendars: Vec<String>,
+    /// The address book new contacts go to; it counts only while it is synced and writable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_address_book: Option<String>,
+    /// The calendar new events go to; it counts only while it is synced and writable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_calendar: Option<String>,
 }
 
 impl DavCollections {
-    /// Nothing chosen: everything is synced.
+    /// Nothing chosen: everything is synced and there are no defaults.
     pub fn is_empty(&self) -> bool {
         self == &Self::default()
     }
@@ -381,6 +388,23 @@ impl DavCollections {
         if !synced {
             unsynced.push(href.to_owned());
         }
+    }
+
+    /// The default of `kind` as chosen (it may be off or read-only by now).
+    pub fn default_of(&self, kind: CollectionKind) -> Option<&str> {
+        match kind {
+            CollectionKind::AddressBook => self.default_address_book.as_deref(),
+            CollectionKind::Calendar => self.default_calendar.as_deref(),
+        }
+    }
+
+    /// Chooses the default of `kind` (None: no default).
+    pub fn set_default(&mut self, kind: CollectionKind, href: Option<&str>) {
+        let slot = match kind {
+            CollectionKind::AddressBook => &mut self.default_address_book,
+            CollectionKind::Calendar => &mut self.default_calendar,
+        };
+        *slot = href.map(str::to_owned);
     }
 }
 
@@ -1106,11 +1130,19 @@ mod tests {
             "/dav/calendars/ada/holidays/",
             false,
         );
+        account.collections.set_default(
+            CollectionKind::AddressBook,
+            Some("/dav/addressbooks/ada/work/"),
+        );
         config.add_dav_account(account).unwrap();
         let text = toml::to_string(&config).unwrap();
         assert!(text.contains("[dav.collections]"), "{text}");
         assert!(
             text.contains("unsynced_calendars = [\"/dav/calendars/ada/holidays/\"]"),
+            "{text}"
+        );
+        assert!(
+            text.contains("default_address_book = \"/dav/addressbooks/ada/work/\""),
             "{text}"
         );
         assert!(!text.contains("unsynced_address_books"), "{text}");
@@ -1119,6 +1151,10 @@ mod tests {
         let choices = &read.dav[0].collections;
         assert!(!choices.syncs(CollectionKind::Calendar, "/dav/calendars/ada/holidays/"));
         assert!(choices.syncs(CollectionKind::Calendar, "/dav/calendars/ada/work/"));
+        assert_eq!(
+            choices.default_of(CollectionKind::AddressBook),
+            Some("/dav/addressbooks/ada/work/")
+        );
     }
 
     #[test]

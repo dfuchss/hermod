@@ -49,6 +49,8 @@ pub struct DavCollection {
     pub read_only: bool,
     /// Hermod syncs it (else it keeps nothing of it).
     pub synced: bool,
+    /// New contacts or events go here: chosen as the default, synced and writable.
+    pub default: bool,
 }
 
 /// Switches the sync of an address book or calendar on or off.
@@ -58,6 +60,14 @@ pub struct DavCollectionSync {
     pub kind: DavCollectionKind,
     pub href: String,
     pub synced: bool,
+}
+
+/// Chooses the default address book or calendar (`href` None: no default).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DavCollectionDefault {
+    pub account: String,
+    pub kind: DavCollectionKind,
+    pub href: Option<String>,
 }
 
 /// The add-DAV-account form of the UI. `Debug` leaves the password out.

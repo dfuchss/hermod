@@ -198,6 +198,9 @@ pub enum Error {
         kind: &'static str,
         href: String,
     },
+    /// The address book or calendar cannot be the default, and why.
+    #[error("{0}")]
+    NoDefault(String),
     /// A search request the engine cannot run (a cursor from elsewhere, an unknown scope).
     #[error("invalid search: {0}")]
     InvalidSearch(String),

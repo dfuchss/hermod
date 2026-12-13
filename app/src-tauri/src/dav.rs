@@ -250,6 +250,7 @@ mod tests {
             insecure_plain_loopback: true,
             collections: hermod_engine::DavCollections {
                 unsynced_calendars: vec!["/calendars/ada/holidays/".to_owned()],
+                default_address_book: Some("/addressbooks/ada/work/".to_owned()),
                 ..hermod_engine::DavCollections::default()
             },
         };

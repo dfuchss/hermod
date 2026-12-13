@@ -14,11 +14,11 @@ use hermod_engine::{CalendarId, MessageId};
 use hermod_protocol::{
     AccountSecurity, AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery,
     AppInfo, AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, ComposeOpen,
-    DavAccountSummary, DavCollectionSync, DisplayMessage, FailedMail, FoundKey, GeneralSettings,
-    HtmlPreference, HtmlScope, Identity, Invitation, InvitationResponse, MailboxSummary,
-    MessageAuthentication, MessageSummary, NewAccount, NewDavAccount, PinnedKey, ProtectionScheme,
-    RecipientKeyStatus, RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage, SearchRequest,
-    SenderCrypto, Signature,
+    DavAccountSummary, DavCollectionDefault, DavCollectionSync, DisplayMessage, FailedMail,
+    FoundKey, GeneralSettings, HtmlPreference, HtmlScope, Identity, Invitation, InvitationResponse,
+    MailboxSummary, MessageAuthentication, MessageSummary, NewAccount, NewDavAccount, PinnedKey,
+    ProtectionScheme, RecipientKeyStatus, RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage,
+    SearchRequest, SenderCrypto, Signature,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -115,6 +115,20 @@ pub(crate) async fn set_dav_collection_sync(
     state
         .engine
         .set_collection_sync(&account, change.kind, &change.href, change.synced)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Chooses the address book or calendar new contacts or events go to (or none).
+#[tauri::command]
+pub(crate) async fn set_default_dav_collection(
+    state: State<'_, AppState>,
+    change: DavCollectionDefault,
+) -> CommandResult<()> {
+    let account = account_id(&change.account)?;
+    state
+        .engine
+        .set_default_collection(&account, change.kind, change.href.as_deref())
         .await
         .map_err(|error| error.to_string())
 }

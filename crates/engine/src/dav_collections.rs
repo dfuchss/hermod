@@ -1,4 +1,5 @@
-//! The user's choice of address books and calendars per DAV account: which are synced.
+//! The user's choice of address books and calendars per DAV account: which are synced, and
+//! which one new contacts and new events go to by default.
 //!
 //! The choices are kept in the accounts file by the collection's URL (see
 //! [`DavCollections`]); the store keeps what the server listed (synced or not), so that a
@@ -13,7 +14,7 @@ use crate::dav_queue;
 use crate::engine::Engine;
 use crate::error::Error;
 use hermod_core::AccountId;
-use hermod_protocol::{DavCollection, DavCollectionKind};
+use hermod_protocol::{CalendarSummary, DavCollection, DavCollectionKind};
 use hermod_store::{CollectionKind, ListedCollection, Store};
 use std::sync::PoisonError;
 use tokio::sync::oneshot;
@@ -71,6 +72,51 @@ impl<C: Connector> Engine<C> {
                 .await;
         }
         Ok(())
+    }
+
+    /// Chooses the address book or calendar `href` of the DAV account as the one new contacts
+    /// or events go to (None: no default, the first writable one is used). It must be synced
+    /// and writable. There is one default of each kind: choosing one clears the others.
+    pub async fn set_default_collection(
+        &self,
+        account: &AccountId,
+        kind: DavCollectionKind,
+        href: Option<&str>,
+    ) -> Result<(), Error> {
+        let _lifecycle = self.lifecycle.lock().await;
+        let config = self.dav_account(account)?;
+        if let Some(href) = href {
+            let listed = self.listed_collection(account, kind, href).await?;
+            let name = collection_name(&listed);
+            if !config.collections.syncs(kind, href) {
+                return Err(Error::NoDefault(format!(
+                    "{name} is not synced: switch it on before making it the default"
+                )));
+            }
+            if listed.read_only {
+                return Err(Error::NoDefault(format!(
+                    "{name} is read-only: nothing new can be added to it"
+                )));
+            }
+        }
+        let accounts = self
+            .dav_accounts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let changes: Vec<(DavAccountConfig, DavAccountConfig)> = accounts
+            .into_iter()
+            .filter_map(|old| {
+                let mut new = old.clone();
+                if old.id == *account {
+                    new.collections.set_default(kind, href);
+                } else if href.is_some() {
+                    new.collections.set_default(kind, None);
+                }
+                (new != old).then_some((old, new))
+            })
+            .collect();
+        self.keep_dav_configs(&changes).await
     }
 
     /// The collection `href` as the account's server last listed it.
@@ -199,6 +245,26 @@ pub(crate) fn remove_unless_changed(
     Ok(())
 }
 
+/// Whether the collection `href` is the default of its kind: chosen, synced and writable.
+pub(crate) fn is_default(
+    choices: &DavCollections,
+    kind: DavCollectionKind,
+    href: &str,
+    read_only: bool,
+) -> bool {
+    !read_only && choices.syncs(kind, href) && choices.default_of(kind) == Some(href)
+}
+
+/// The calendar an accepted invitation goes to when none is chosen: the default, else the
+/// first (as before there were defaults).
+pub(crate) fn preferred_calendar(calendars: &[CalendarSummary]) -> Option<i64> {
+    calendars
+        .iter()
+        .find(|calendar| calendar.default && !calendar.read_only)
+        .or_else(|| calendars.first())
+        .map(|calendar| calendar.id)
+}
+
 /// Every collection the account's server listed, for the kinds it syncs, with the choices.
 pub(crate) fn collections(
     store: &Store,
@@ -219,6 +285,12 @@ pub(crate) fn collections(
                     .display_name
                     .unwrap_or_else(|| listed.remote_id.clone()),
                 synced: account.collections.syncs(kind, &listed.remote_id),
+                default: is_default(
+                    &account.collections,
+                    kind,
+                    &listed.remote_id,
+                    listed.read_only,
+                ),
                 href: listed.remote_id,
                 color: listed.color,
                 read_only: listed.read_only,
@@ -231,6 +303,47 @@ pub(crate) fn collections(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_default_counts_only_while_it_is_synced_and_writable() {
+        let mut choices = DavCollections::default();
+        let kind = DavCollectionKind::Calendar;
+        assert!(!is_default(&choices, kind, "/home/", false), "none chosen");
+        choices.set_default(kind, Some("/home/"));
+        assert!(is_default(&choices, kind, "/home/", false));
+        assert!(!is_default(&choices, kind, "/work/", false));
+        assert!(!is_default(&choices, kind, "/home/", true), "read-only");
+        assert!(
+            !is_default(&choices, DavCollectionKind::AddressBook, "/home/", false),
+            "the other kind"
+        );
+        choices.set_synced(kind, "/home/", false);
+        assert!(!is_default(&choices, kind, "/home/", false), "switched off");
+        choices.set_synced(kind, "/home/", true);
+        assert!(is_default(&choices, kind, "/home/", false), "back on");
+    }
+
+    #[test]
+    fn invitations_go_to_the_default_else_the_first_calendar() {
+        let calendar = |id: i64, read_only: bool, default: bool| CalendarSummary {
+            id,
+            account: "cloud".to_owned(),
+            name: format!("calendar {id}"),
+            color: None,
+            event_count: 0,
+            read_only,
+            default,
+        };
+        assert_eq!(preferred_calendar(&[]), None);
+        let shared = calendar(1, true, false);
+        let home = calendar(2, false, false);
+        let work = calendar(3, false, true);
+        assert_eq!(
+            preferred_calendar(&[shared.clone(), home.clone(), work]),
+            Some(3)
+        );
+        assert_eq!(preferred_calendar(&[shared, home]), Some(1));
+    }
 
     #[test]
     fn switching_twice_keeps_one_entry() {

@@ -1,7 +1,7 @@
 //! The engine façade for DAV accounts: adding, listing, syncing and watching them.
 
 use crate::agenda::calendar_summary;
-use crate::config::DavAccountConfig;
+use crate::config::{DavAccountConfig, DavCollections};
 use crate::connector::Connector;
 use crate::dav_actor::{self, DavCommand, DavContext};
 use crate::dav_collections;
@@ -9,7 +9,9 @@ use crate::dav_queue;
 use crate::engine::Engine;
 use crate::error::Error;
 use hermod_core::AccountId;
-use hermod_protocol::{AddressBookSummary, ConflictChoice, DavAccountSummary, DavConflict};
+use hermod_protocol::{
+    AddressBookSummary, ConflictChoice, DavAccountSummary, DavCollectionKind, DavConflict,
+};
 use hermod_store::{CollectionKind, Store, StoredAddressBook};
 use std::sync::{Arc, PoisonError};
 use tokio::sync::{mpsc, oneshot};
@@ -91,14 +93,21 @@ impl<C: Connector> Engine<C> {
                     ))
                 })
                 .await?;
+            let choices = &account.collections;
             summaries.push(DavAccountSummary {
                 id: account.id.to_string(),
                 url: account.url.clone(),
                 username: account.username.clone(),
                 sync_contacts: account.contacts,
                 sync_calendars: account.calendars,
-                address_books: books.into_iter().map(address_book_summary).collect(),
-                calendars: calendars.into_iter().map(calendar_summary).collect(),
+                address_books: books
+                    .into_iter()
+                    .map(|book| address_book_summary(book, choices))
+                    .collect(),
+                calendars: calendars
+                    .into_iter()
+                    .map(|calendar| calendar_summary(calendar, choices))
+                    .collect(),
                 insecure_local_test: account.insecure_plain_loopback,
                 collections,
             });
@@ -278,9 +287,15 @@ pub(crate) fn register(
     Ok(())
 }
 
-fn address_book_summary(book: StoredAddressBook) -> AddressBookSummary {
+fn address_book_summary(book: StoredAddressBook, choices: &DavCollections) -> AddressBookSummary {
     AddressBookSummary {
         id: book.id.0,
+        default: dav_collections::is_default(
+            choices,
+            DavCollectionKind::AddressBook,
+            &book.remote_id,
+            book.read_only,
+        ),
         name: book.display_name.unwrap_or(book.remote_id),
         contact_count: book.contact_count,
         read_only: book.read_only,

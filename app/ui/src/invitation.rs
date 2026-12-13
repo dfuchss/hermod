@@ -339,10 +339,10 @@ fn Answer(
         .and_then(|stored| stored.participation)
         .or(invitation.my_participation);
     let stored = invitation.stored.is_some();
-    // A new event goes to the chosen calendar (the first by default).
+    // A new event goes to the chosen calendar (the default calendar, else the first).
     let chosen = RwSignal::new(
         ui.calendars()
-            .with_untracked(|calendars| calendars.first().map(|calendar| calendar.id)),
+            .with_untracked(|calendars| crate::dav_collections::invitation_calendar(calendars)),
     );
     let answer = move |response: InvitationResponse| {
         let calendar = if stored { None } else { chosen.get_untracked() };

@@ -2,7 +2,8 @@
 //! every collection the server lists is synced until switched off; one switched off loses its
 //! contacts or events here (search and recipient suggestions too) but stays listed, and comes
 //! back afresh when switched on; changes that have not reached the server keep it from being
-//! switched off; the choices are kept in the accounts file by URL.
+//! switched off; the defaults for new contacts and events count only while synced and
+//! writable, one of each kind; the choices are kept in the accounts file by URL.
 
 use chrono::Datelike;
 use hermod_engine::fake::{FakeConnector, FakeDavServer, FakeServer, QRESYNC};
@@ -231,6 +232,18 @@ impl Setup {
         ]
     }
 
+    /// The calendars marked as the default: (account, name).
+    async fn default_calendars(&self) -> Vec<(String, String)> {
+        self.engine
+            .calendars()
+            .await
+            .expect("calendars")
+            .into_iter()
+            .filter(|calendar| calendar.default)
+            .map(|calendar| (calendar.account, calendar.name))
+            .collect()
+    }
+
     async fn switch(&self, kind: DavCollectionKind, href: &str, on: bool) -> Result<(), Error> {
         self.engine
             .set_collection_sync(&cloud(), kind, href, on)
@@ -243,19 +256,26 @@ async fn every_listed_collection_is_synced_until_switched_off() {
     let setup = Setup::new(&[]).await;
     setup.sync(&cloud()).await;
     let collections = setup.collections(&cloud()).await;
-    let mut listed: Vec<(DavCollectionKind, &str, bool)> = collections
+    let mut listed: Vec<(DavCollectionKind, &str, bool, bool)> = collections
         .iter()
-        .map(|collection| (collection.kind, collection.name.as_str(), collection.synced))
+        .map(|collection| {
+            (
+                collection.kind,
+                collection.name.as_str(),
+                collection.synced,
+                collection.default,
+            )
+        })
         .collect();
     listed.sort_by(|a, b| a.1.cmp(b.1));
     assert_eq!(
         listed,
         [
-            (DavCollectionKind::AddressBook, "Contacts", true),
-            (DavCollectionKind::Calendar, "Holidays", true),
-            (DavCollectionKind::Calendar, "Personal", true),
-            (DavCollectionKind::AddressBook, "Rowing club", true),
-            (DavCollectionKind::Calendar, "Team", true),
+            (DavCollectionKind::AddressBook, "Contacts", true, false),
+            (DavCollectionKind::Calendar, "Holidays", true, false),
+            (DavCollectionKind::Calendar, "Personal", true, false),
+            (DavCollectionKind::AddressBook, "Rowing club", true, false),
+            (DavCollectionKind::Calendar, "Team", true, false),
         ]
     );
     assert!(setup.collection(&setup.team).await.read_only);
@@ -416,6 +436,137 @@ async fn changes_that_have_not_reached_the_server_keep_a_collection_on() {
         setup.engine.pending_dav_changes().await.expect("pending"),
         []
     );
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn only_a_synced_writable_collection_can_be_the_default() {
+    let setup = Setup::new(&[]).await;
+    setup.sync(&cloud()).await;
+    let kind = DavCollectionKind::Calendar;
+    assert_eq!(setup.default_calendars().await, []);
+
+    setup
+        .engine
+        .set_default_collection(&cloud(), kind, Some(&setup.holidays))
+        .await
+        .expect("default");
+    assert_eq!(
+        setup.default_calendars().await,
+        [("cloud".to_owned(), "Holidays".to_owned())]
+    );
+    assert!(setup.collection(&setup.holidays).await.default);
+    assert_eq!(
+        setup.saved(&cloud()).default_calendar.as_deref(),
+        Some(setup.holidays.as_str())
+    );
+
+    let read_only = setup
+        .engine
+        .set_default_collection(&cloud(), kind, Some(&setup.team))
+        .await;
+    assert!(
+        matches!(&read_only, Err(Error::NoDefault(reason)) if reason.contains("read-only")),
+        "{read_only:?}"
+    );
+    let personal = setup.dav.calendar("personal");
+    setup.switch(kind, &personal, false).await.expect("off");
+    let off = setup
+        .engine
+        .set_default_collection(&cloud(), kind, Some(&personal))
+        .await;
+    assert!(
+        matches!(&off, Err(Error::NoDefault(reason)) if reason.contains("not synced")),
+        "{off:?}"
+    );
+    let unknown = setup
+        .engine
+        .set_default_collection(&cloud(), kind, Some("/nowhere/"))
+        .await;
+    assert!(
+        matches!(unknown, Err(Error::UnknownCollection { .. })),
+        "{unknown:?}"
+    );
+    assert!(setup.collection(&setup.holidays).await.default, "unchanged");
+
+    // The address book default is apart.
+    setup
+        .engine
+        .set_default_collection(&cloud(), DavCollectionKind::AddressBook, Some(&setup.club))
+        .await
+        .expect("default book");
+    let accounts = setup.engine.dav_accounts().await.expect("accounts");
+    let books: Vec<(&str, bool)> = accounts[0]
+        .address_books
+        .iter()
+        .map(|book| (book.name.as_str(), book.default))
+        .collect();
+    assert_eq!(books, [("Contacts", false), ("Rowing club", true)]);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn there_is_one_default_and_none_once_it_is_off_or_gone() {
+    let other = AccountId::new("other").expect("id");
+    let setup = Setup::new(&["other"]).await;
+    setup.sync(&cloud()).await;
+    setup.sync(&other).await;
+    let kind = DavCollectionKind::Calendar;
+    setup
+        .engine
+        .set_default_collection(&cloud(), kind, Some(&setup.holidays))
+        .await
+        .expect("default");
+
+    // Choosing another account's calendar clears this one's.
+    setup
+        .engine
+        .set_default_collection(&other, kind, Some(&setup.holidays))
+        .await
+        .expect("default");
+    assert_eq!(
+        setup.default_calendars().await,
+        [("other".to_owned(), "Holidays".to_owned())]
+    );
+    assert_eq!(setup.saved(&cloud()).default_calendar, None);
+    assert_eq!(
+        setup.saved(&other).default_calendar.as_deref(),
+        Some(setup.holidays.as_str())
+    );
+
+    // Switched off, it is no default (the UI takes the first writable calendar); on again,
+    // it is the default again.
+    let switch = |on| {
+        setup
+            .engine
+            .set_collection_sync(&other, kind, &setup.holidays, on)
+    };
+    switch(false).await.expect("off");
+    assert_eq!(setup.default_calendars().await, []);
+    assert!(
+        !setup
+            .collections(&other)
+            .await
+            .iter()
+            .any(|collection| collection.default)
+    );
+    switch(true).await.expect("on");
+    setup.sync(&other).await;
+    assert_eq!(
+        setup.default_calendars().await,
+        [("other".to_owned(), "Holidays".to_owned())]
+    );
+
+    // Gone on the server: no default, nothing fails.
+    setup.dav.remove_collection(&setup.holidays);
+    setup.sync(&other).await;
+    assert_eq!(setup.default_calendars().await, []);
+    setup
+        .engine
+        .set_default_collection(&other, kind, None)
+        .await
+        .expect("no default");
+    assert_eq!(setup.saved(&other), DavCollections::default());
     setup.engine.shutdown().await;
 }
 

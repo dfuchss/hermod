@@ -143,12 +143,14 @@ Contacts (CardDAV) and calendars (CalDAV) of one server, with one login.
 | `calendars` | bool, `true` | Sync the calendars. |
 | `insecure_plain_loopback` | bool, `false` | Test only: also plain `http://` to this computer, for the local test servers. Set only in the file; the app marks such accounts. |
 
-`[dav.collections]` (under its `[[dav]]`) keeps which address books and calendars are synced, set in Settings → Accounts. A collection is named by its URL as the server lists it (e.g. `/remote.php/dav/calendars/ada/holidays/`), not by its name, which can change.
+`[dav.collections]` (under its `[[dav]]`) keeps which address books and calendars are synced and which are the defaults, set in Settings → Accounts. A collection is named by its URL as the server lists it (e.g. `/remote.php/dav/calendars/ada/holidays/`), not by its name, which can change.
 
 | Key | Type, default | Meaning |
 |---|---|---|
 | `unsynced_address_books` | list of URLs, empty | Address books not synced: Hermod keeps nothing of them. Every other one, also one added on the server later, is synced. |
 | `unsynced_calendars` | list of URLs, empty | Calendars not synced. |
+| `default_address_book` | URL, unset | The address book new contacts go to (also a sender added to contacts). It counts only while it is synced and writable; otherwise, or unset, the first writable one is used. One account at a time has it. |
+| `default_calendar` | URL, unset | The calendar new events go to, and accepted invitations unless you pick another. Same rules; unset, new events go to the first writable calendar and invitations to the first. |
 
 ## Identities: `[[identity]]`
 
