@@ -542,7 +542,7 @@ fn MonthView(placed: Vec<Placed>, view: View) -> impl IntoView {
         }
     });
     view! {
-        <div class="agenda-body month" role="grid" aria-label="Month">
+        <div class="agenda-body month" role="table" aria-label="Month">
             <div class="month-head" role="row">{heads.collect_view()}</div>
             <div class="month-grid" role="rowgroup" style=format!("--weeks: {}", grid.weeks)>
                 {(0..grid.weeks).map(|week| {
@@ -590,9 +590,8 @@ fn MonthDay(day: i64, items: Vec<Placed>, state: DayState, view: View) -> impl I
     let name = crate::calendar_time::format_local(day * DAY, "%A, %-d %B %Y");
     let more = format!("+{hidden} more, {name}");
     view! {
-        <div class="month-day" role="gridcell" class:today=state.today class:outside=state.outside
+        <div class="month-day" role="cell" class:today=state.today class:outside=state.outside
             aria-current=state.today.then_some("date")
-            title="Click to add an event"
             on:click=move |_| create_at(ui, day, Some(MONTH_CREATE_HOUR * 60))>
             <button class="month-day-number tabular" aria-label=name
                 on:click=move |event| { event.stop_propagation(); view.open_day(day); }>

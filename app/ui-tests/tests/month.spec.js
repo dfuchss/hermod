@@ -32,10 +32,10 @@ test('month: the grid, chips, today, dimmed neighbours', async ({ app }) => {
 
   // Five weeks from Monday; 1-4 April are the next month's, dimmed.
   await expect(days(page)).toHaveCount(35);
-  await expect(calendar(page).getByRole('grid', { name: 'Month' })).toBeVisible();
+  await expect(calendar(page).getByRole('table', { name: 'Month' })).toBeVisible();
   await expect(calendar(page).getByRole('columnheader', { name: 'Monday' })).toHaveText('Mon');
   await expect(calendar(page).locator('[role=row]')).toHaveCount(6);
-  await expect(calendar(page).locator('[role=gridcell]')).toHaveCount(35);
+  await expect(calendar(page).locator('[role=cell]')).toHaveCount(35);
   await expect(calendar(page).locator('.month-day-head')).toHaveText(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
   await expect(days(page).first().getByRole('button', { name: 'Monday, 1 March 2027' })).toBeVisible();
   await expect(calendar(page).locator('.month-day.outside')).toHaveCount(4);

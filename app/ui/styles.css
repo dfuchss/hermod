@@ -1581,7 +1581,8 @@ button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
 
 /* Month grid: whole weeks, the month's own days in full colour, the neighbours dimmed */
 .agenda-body.month { display: flex; flex-direction: column; overflow-y: auto; }
-.month-head, .month-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.month-head, .month-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.month-grid { display: grid; grid-template-columns: minmax(0, 1fr); }
 .month-head { flex-shrink: 0; border-bottom: 1px solid var(--line); }
 .month-day-head {
   padding: var(--space-2) var(--space-2); color: var(--text-tertiary); font-size: var(--text-xs);
@@ -1593,7 +1594,7 @@ button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
   padding: 3px; border-left: 1px solid var(--line-subtle); border-bottom: 1px solid var(--line-subtle);
   cursor: copy;
 }
-.month-week { display: contents; }
+.month-week { min-height: 0; }
 .month-day:nth-child(7n + 1) { border-left: 0; }
 .month-day.outside { background: color-mix(in srgb, var(--line-subtle), transparent 60%); }
 .month-day.outside button.month-day-number { color: var(--text-tertiary); }
