@@ -150,7 +150,7 @@ Contacts (CardDAV) and calendars (CalDAV) of one server, with one login.
 | `unsynced_address_books` | list of URLs, empty | Address books not synced: Hermod keeps nothing of them. Every other one, also one added on the server later, is synced. |
 | `unsynced_calendars` | list of URLs, empty | Calendars not synced. |
 | `default_address_book` | URL, unset | The address book new contacts go to (also a sender added to contacts). It counts only while it is synced and writable; otherwise, or unset, the first writable one is used. One account at a time has it. |
-| `default_calendar` | URL, unset | The calendar new events go to, and accepted invitations unless you pick another. Same rules; unset, new events go to the first writable calendar and invitations to the first. |
+| `default_calendar` | URL, unset | The calendar new events go to, and accepted invitations unless you pick another. Same rules; unset, new events and invitations go to the first writable calendar. |
 
 ## Identities: `[[identity]]`
 

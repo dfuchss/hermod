@@ -256,11 +256,13 @@ pub(crate) fn is_default(
 }
 
 /// The calendar an accepted invitation goes to when none is chosen: the default, else the
-/// first (as before there were defaults).
+/// first writable one, else the first (the server then refuses the change, which waits for
+/// the user like any refused change).
 pub(crate) fn preferred_calendar(calendars: &[CalendarSummary]) -> Option<i64> {
     calendars
         .iter()
         .find(|calendar| calendar.default && !calendar.read_only)
+        .or_else(|| calendars.iter().find(|calendar| !calendar.read_only))
         .or_else(|| calendars.first())
         .map(|calendar| calendar.id)
 }
@@ -324,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn invitations_go_to_the_default_else_the_first_calendar() {
+    fn invitations_go_to_the_default_else_the_first_writable_calendar() {
         let calendar = |id: i64, read_only: bool, default: bool| CalendarSummary {
             id,
             account: "cloud".to_owned(),
@@ -342,7 +344,8 @@ mod tests {
             preferred_calendar(&[shared.clone(), home.clone(), work]),
             Some(3)
         );
-        assert_eq!(preferred_calendar(&[shared, home]), Some(1));
+        assert_eq!(preferred_calendar(&[shared.clone(), home]), Some(2));
+        assert_eq!(preferred_calendar(&[shared]), Some(1));
     }
 
     #[test]
