@@ -18,6 +18,9 @@ mod client;
 mod error;
 #[cfg(feature = "fake")]
 pub mod fake;
+mod href;
+mod wellknown;
 
 pub use backend::{CalDav, CalDavBackend, CardDav, CardDavBackend, DavBackend, Kind, Protocol};
-pub use client::{Credentials, Transport};
+pub use client::{Credentials, Transport, is_https, normalized_url};
+pub use href::collection_key;

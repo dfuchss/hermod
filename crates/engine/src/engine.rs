@@ -158,6 +158,9 @@ pub struct Engine<C: Connector> {
     pub(crate) config_file: Option<crate::accounts::ConfigFile>,
     /// Accounts (mail and DAV) the caller asked to watch: watched again after an update.
     pub(crate) watched: std::sync::Mutex<std::collections::HashSet<AccountId>>,
+    /// The address each DAV account's discovery was last redirected to and the user has not
+    /// decided about yet ([`Engine::confirm_dav_redirect`] takes only such an address).
+    pub(crate) dav_redirects: crate::dav_actor::Redirects,
     /// Held while an account is added, updated or removed: one change at a time.
     pub(crate) lifecycle: Mutex<()>,
     /// Accounts being updated or removed: no actor starts for them meanwhile (changed under
@@ -204,6 +207,7 @@ impl<C: Connector> Engine<C> {
             authenticator: None,
             config_file: None,
             watched: std::sync::Mutex::default(),
+            dav_redirects: Arc::default(),
             lifecycle: Mutex::new(()),
             paused: std::sync::Mutex::default(),
             local_moves: std::sync::Mutex::default(),

@@ -62,14 +62,12 @@ impl ContactsView {
         }
     }
 
-    /// Opens the editor for a new contact (prefilled with `card`) in the first writable book.
+    /// Opens the editor for a new contact (prefilled with `card`, e.g. a sender to add) in the
+    /// default address book, else the first writable one.
     pub(crate) fn create(self, ui: Ui, card: ContactCard) {
-        let book = ui.address_books().with_untracked(|books| {
-            books
-                .iter()
-                .find(|book| !book.read_only)
-                .map(|book| book.id)
-        });
+        let book = ui
+            .address_books()
+            .with_untracked(|books| crate::dav_collections::new_contact_book(books));
         match book {
             Some(book) => self.editing.set(Some(Editing {
                 id: None,

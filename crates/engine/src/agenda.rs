@@ -20,12 +20,21 @@ const AGENDA_LIMIT: usize = 5_000;
 impl<C: Connector> Engine<C> {
     /// The synced calendars of every DAV account.
     pub async fn calendars(&self) -> Result<Vec<CalendarSummary>, Error> {
-        let accounts = self.dav_account_ids();
+        let accounts = self
+            .dav_accounts
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         self.store
             .run(move |store| {
                 let mut calendars = Vec::new();
                 for account in &accounts {
-                    calendars.extend(store.calendars(account)?.into_iter().map(calendar_summary));
+                    calendars.extend(
+                        store
+                            .calendars(&account.id)?
+                            .into_iter()
+                            .map(|calendar| calendar_summary(calendar, &account.collections)),
+                    );
                 }
                 Ok(calendars)
             })
@@ -173,9 +182,18 @@ pub(crate) fn summary_of(text: &str) -> String {
         .unwrap_or_else(|| "Event".to_owned())
 }
 
-pub(crate) fn calendar_summary(calendar: StoredCalendar) -> CalendarSummary {
+pub(crate) fn calendar_summary(
+    calendar: StoredCalendar,
+    choices: &crate::config::DavCollections,
+) -> CalendarSummary {
     CalendarSummary {
         id: calendar.id.0,
+        default: crate::dav_collections::is_default(
+            choices,
+            hermod_protocol::DavCollectionKind::Calendar,
+            &calendar.remote_id,
+            calendar.read_only,
+        ),
         account: calendar.account.to_string(),
         name: calendar.display_name.unwrap_or(calendar.remote_id),
         color: calendar.color,

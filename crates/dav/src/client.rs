@@ -56,14 +56,54 @@ impl fmt::Debug for Credentials {
     }
 }
 
+/// Put in a request's extensions to send it without the login (the well-known lookup, which
+/// needs none and may be answered by a redirect).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Anonymous;
+
 /// The client `libdav` sends its requests with.
 pub(crate) type DavHttpClient = BasicAuth<BodyLimit<Client<HttpsConnector<HttpConnector>, String>>>;
 
-/// Checks that `url` may be used with `transport`: HTTPS, or plain HTTP to this machine only
-/// with [`Transport::PlainLoopback`].
+/// Whether `text` starts with a URL scheme and `://` (`https://`, `http://`), so that a bare
+/// host name, even with a port or a URL in its query, does not.
+pub(crate) fn has_scheme(text: &str) -> bool {
+    let Some((scheme, _)) = text.split_once("://") else {
+        return false;
+    };
+    scheme.starts_with(|first: char| first.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// The address a user entered, as the account stores it: trimmed, with `https://` in front of
+/// a bare host name (`cloud.example.org`, `cloud.example.org:8443/nextcloud`). Whether the
+/// address may be used is for [`DavBackend::new`](crate::DavBackend::new) to say; an explicit
+/// `http://` stays as it is (and is refused there unless it is on this computer).
+#[must_use]
+pub fn normalized_url(input: &str) -> String {
+    let input = input.trim();
+    match input.split_once("://") {
+        Some((scheme, rest)) if has_scheme(input) => {
+            format!("{}://{rest}", scheme.to_ascii_lowercase())
+        }
+        _ => format!("https://{input}"),
+    }
+}
+
+/// Whether `url`, once normalised, is an `https` URL (by its parsed scheme).
+#[must_use]
+pub fn is_https(url: &str) -> bool {
+    normalized_url(url)
+        .parse::<Uri>()
+        .is_ok_and(|uri| uri.scheme_str() == Some("https"))
+}
+
+/// Checks that `url` (a bare host name counts as `https://`) may be used with `transport`:
+/// HTTPS, or plain HTTP to this machine only with [`Transport::PlainLoopback`].
 pub(crate) fn checked_url(url: &str, transport: Transport) -> Result<Uri, BackendError> {
+    let url = normalized_url(url);
     let uri: Uri = url
-        .trim()
         .parse()
         .map_err(|_| BackendError::Configuration(format!("{url:?} is not a valid URL")))?;
     let host = uri
@@ -152,9 +192,11 @@ where
     }
 
     fn call(&mut self, mut request: Request<Body>) -> Self::Future {
-        request
-            .headers_mut()
-            .insert(AUTHORIZATION, self.header.clone());
+        if request.extensions().get::<Anonymous>().is_none() {
+            request
+                .headers_mut()
+                .insert(AUTHORIZATION, self.header.clone());
+        }
         self.inner.call(request)
     }
 }
@@ -204,6 +246,51 @@ mod tests {
         assert!(checked_url("http://[::1]:9/", Transport::PlainLoopback).is_ok());
         assert!(checked_url("http://cloud.example.org/", Transport::PlainLoopback).is_err());
         assert!(checked_url("not a url", Transport::Tls).is_err());
+    }
+
+    #[test]
+    fn a_bare_host_name_becomes_an_https_address() {
+        let uri = |url: &str| checked_url(url, Transport::Tls).expect(url).to_string();
+        assert_eq!(uri("cloud.example.org"), "https://cloud.example.org/");
+        assert_eq!(
+            uri("cloud.example.org:8443"),
+            "https://cloud.example.org:8443/"
+        );
+        assert_eq!(
+            uri(" cloud.example.org/nextcloud "),
+            "https://cloud.example.org/nextcloud"
+        );
+    }
+
+    #[test]
+    fn https_is_judged_by_the_parsed_scheme() {
+        assert!(is_https("cloud.example.org"));
+        assert!(is_https("HTTPS://cloud.example.org"));
+        assert!(!is_https("http://cloud.example.org"));
+        assert!(!is_https("HTTP://cloud.example.org"));
+        assert!(!is_https("ftp://cloud.example.org"));
+        assert!(!is_https("not a url"));
+    }
+
+    #[test]
+    fn the_normaliser_adds_https_only_without_a_scheme() {
+        for (input, normal) in [
+            ("cloud.example.org", "https://cloud.example.org"),
+            (
+                "  cloud.example.org:8443/x ",
+                "https://cloud.example.org:8443/x",
+            ),
+            (
+                "cloud.example.org/?r=https://x",
+                "https://cloud.example.org/?r=https://x",
+            ),
+            ("https://cloud.example.org", "https://cloud.example.org"),
+            ("HTTPS://Cloud.Example.org/X", "https://Cloud.Example.org/X"),
+            ("http://localhost:8080/", "http://localhost:8080/"),
+            ("localhost:8080", "https://localhost:8080"),
+        ] {
+            assert_eq!(normalized_url(input), normal);
+        }
     }
 
     #[tokio::test]

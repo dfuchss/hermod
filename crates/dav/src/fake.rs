@@ -26,6 +26,32 @@ use tokio::net::TcpListener;
 
 const DAV_ROOT: &str = "/remote.php/dav/";
 const TOKEN_PREFIX: &str = "http://hermod.invalid/sync/";
+/// What `/.well-known/caldav` and `/.well-known/carddav` answer.
+#[derive(Clone)]
+enum WellKnown {
+    /// A redirect to the DAV root, by path.
+    Root,
+    /// A redirect to this location (e.g. an `http://` URL, as behind a reverse proxy that
+    /// does not know it is behind TLS).
+    To(String),
+    /// 404, as when a proxy does not pass the path on.
+    Missing,
+}
+
+/// Whether the DAV tree under [`DAV_ROOT`] exists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tree {
+    Served,
+    Hidden,
+}
+
+/// Whether the well-known paths ask for the login.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WellKnownLogin {
+    Ignored,
+    Required,
+}
+
 /// The key of [`DavState::refused`] that refuses every request.
 const EVERYTHING: &str = "*";
 
@@ -43,6 +69,14 @@ struct DavState {
     /// Refuse an invalid sync token with a bare 403, without the `valid-sync-token` body.
     bare_token_refusal: bool,
     etag_on_put: bool,
+    well_known: WellKnown,
+    /// The well-known paths answer 401 to requests without a login.
+    well_known_login: WellKnownLogin,
+    /// Where a forward-auth proxy sends well-known requests that come without a login.
+    forward_auth: Option<String>,
+    /// Whether each request in `requests` carried an `Authorization` header.
+    logins: Vec<bool>,
+    tree: Tree,
     /// The vCard version multigets hand out unless they ask for 4.0 (sabre/dav, Nextcloud:
     /// 3.0); None: as stored.
     vcard_version: Option<&'static str>,
@@ -157,6 +191,11 @@ impl FakeDavServer {
                 sync_collection: true,
                 bare_token_refusal: false,
                 etag_on_put: true,
+                well_known: WellKnown::Root,
+                well_known_login: WellKnownLogin::Ignored,
+                forward_auth: None,
+                logins: Vec::new(),
+                tree: Tree::Served,
                 vcard_version: None,
                 revision: 0,
                 oldest_valid: 0,
@@ -329,6 +368,49 @@ impl FakeDavServer {
         self.state().vcard_version = converts.then_some("3.0");
     }
 
+    /// From now on the well-known paths redirect to `location` (an absolute URL, say with
+    /// `http://` for another scheme or host) instead of the DAV root.
+    pub fn set_well_known_redirect(&self, location: &str) {
+        self.state().well_known = WellKnown::To(location.to_owned());
+    }
+
+    /// From now on the well-known paths demand the login (401 without it), as some servers do.
+    pub fn set_well_known_needs_login(&self, needs: bool) {
+        self.state().well_known_login = if needs {
+            WellKnownLogin::Required
+        } else {
+            WellKnownLogin::Ignored
+        };
+    }
+
+    /// From now on well-known requests without a login are sent to `location` (a sign-on
+    /// host), as a forward-auth proxy does; with the login they are answered as usual.
+    pub fn set_forward_auth(&self, location: &str) {
+        self.state().forward_auth = Some(location.to_owned());
+    }
+
+    /// The requests so far (as [`Self::requests`]) with whether each carried a login.
+    pub fn requests_with_login(&self) -> Vec<(String, bool)> {
+        let state = self.state();
+        state
+            .requests
+            .iter()
+            .cloned()
+            .zip(state.logins.iter().copied())
+            .collect()
+    }
+
+    /// Without it, nothing under `/remote.php/dav/` exists (404), as when a server's DAV
+    /// tree is not where Nextcloud keeps it.
+    pub fn set_dav_tree(&self, served: bool) {
+        self.state().tree = if served { Tree::Served } else { Tree::Hidden };
+    }
+
+    /// From now on the well-known paths answer 404.
+    pub fn set_well_known_missing(&self) {
+        self.state().well_known = WellKnown::Missing;
+    }
+
     /// Makes the collection read-only for the user (or writable again).
     pub fn set_read_only(&self, href: &str, read_only: bool) {
         if let Some(collection) = self.state().collections.get_mut(href) {
@@ -413,14 +495,32 @@ impl FakeDavServer {
         call.body = String::from_utf8_lossy(&body.to_bytes()).into_owned();
         let mut state = self.state();
         state.requests.push(describe(&call));
+        state.logins.push(authorization.is_some());
         if let Some(refused) = state.refused.get(EVERYTHING) {
             return status(*refused);
         }
         if call.path == "/.well-known/carddav" || call.path == "/.well-known/caldav" {
-            return redirect(DAV_ROOT);
+            if let Some(location) = &state.forward_auth
+                && !authorized(&state, authorization.as_deref())
+            {
+                return redirect(location);
+            }
+            if state.well_known_login == WellKnownLogin::Required
+                && !authorized(&state, authorization.as_deref())
+            {
+                return unauthorized();
+            }
+            return match &state.well_known {
+                WellKnown::Root => redirect(DAV_ROOT),
+                WellKnown::To(location) => redirect(location),
+                WellKnown::Missing => status(StatusCode::NOT_FOUND),
+            };
         }
         if !authorized(&state, authorization.as_deref()) {
             return unauthorized();
+        }
+        if state.tree == Tree::Hidden && call.path.starts_with(DAV_ROOT) {
+            return status(StatusCode::NOT_FOUND);
         }
         route(&mut state, &call)
     }

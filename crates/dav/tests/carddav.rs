@@ -53,6 +53,258 @@ async fn discovery_from_the_server_root_follows_the_well_known_redirect() {
     );
 }
 
+/// The GET requests of the discovery with whether they carried the login.
+fn gets(server: &FakeDavServer) -> Vec<(String, bool)> {
+    server
+        .requests_with_login()
+        .into_iter()
+        .filter(|(request, _)| request.starts_with("GET "))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_well_known_hop_goes_without_the_login_and_the_next_one_gets_it_when_asked() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    let mut backend = backend(&server.url());
+    assert_eq!(backend.address_books().await.expect("books").len(), 1);
+    // Hop 0 (the redirect) is anonymous; hop 1 answers 401 and is asked again with the login.
+    assert_eq!(
+        gets(&server),
+        [
+            ("GET /.well-known/carddav".to_owned(), false),
+            ("GET /remote.php/dav/".to_owned(), false),
+            ("GET /remote.php/dav/".to_owned(), true),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_wants_the_login_at_the_well_known_path_gets_it_there() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    server.set_well_known_needs_login(true);
+    let mut backend = backend(&server.url());
+    assert_eq!(backend.address_books().await.expect("books").len(), 1);
+    let gets = gets(&server);
+    assert_eq!(
+        gets[..2],
+        [
+            ("GET /.well-known/carddav".to_owned(), false),
+            ("GET /.well-known/carddav".to_owned(), true),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_redirect_to_another_host_is_reported_when_nothing_else_finds_the_account() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    server.set_dav_tree(false);
+    server.set_well_known_redirect("https://dav.other.example/remote.php/dav/");
+    let mut backend = backend(&server.url());
+    let error = backend.address_books().await.expect_err("refused");
+    assert_eq!(
+        error,
+        BackendError::Redirected {
+            from: "127.0.0.1".to_owned(),
+            to: "https://dav.other.example/remote.php/dav/".to_owned(),
+        }
+    );
+    assert!(error.to_string().contains("dav.other.example"), "{error}");
+    // Only the well-known path of the entered host was asked, anonymously and then, as a
+    // forward-auth proxy may redirect anonymous requests elsewhere, once with the login.
+    let asked: Vec<_> = gets(&server)
+        .into_iter()
+        .filter(|(request, _)| request.contains("well-known"))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            ("GET /.well-known/carddav".to_owned(), false),
+            ("GET /.well-known/carddav".to_owned(), true),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_protocol_relative_redirect_is_another_host_not_a_path() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    server.set_dav_tree(false);
+    server.set_well_known_redirect("//dav.other.example/remote.php/dav/");
+    let mut backend = backend(&server.url());
+    let error = backend.address_books().await.expect_err("refused");
+    // The fake speaks plain http, so the host is refused as not https.
+    assert!(matches!(error, BackendError::Configuration(_)), "{error:?}");
+    assert!(error.to_string().contains("dav.other.example"), "{error}");
+}
+
+#[tokio::test]
+async fn a_redirect_that_cannot_be_followed_does_not_stop_the_dav_root_fallback() {
+    for target in [
+        "https://dav.other.example/remote.php/dav/",
+        "http://localhost/remote.php/dav/",
+    ] {
+        let server = FakeDavServer::start("ada", "secret").await;
+        server.set_well_known_redirect(target);
+        let mut backend = backend(&server.url());
+        assert_eq!(backend.address_books().await.expect("books").len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_redirect_without_a_location_or_in_a_circle_ends_in_the_fallback_or_an_error() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    server.set_well_known_redirect("/.well-known/carddav");
+    let mut first = backend(&server.url());
+    // The DAV root is there: found through the fallback after the redirects ran out.
+    assert_eq!(first.address_books().await.expect("books").len(), 1);
+    let circle = gets(&server)
+        .iter()
+        .filter(|(path, _)| path == "GET /.well-known/carddav")
+        .count();
+    assert_eq!(
+        circle, 6,
+        "five redirects followed, then the sixth answer refused"
+    );
+
+    let server = FakeDavServer::start("ada", "secret").await;
+    server.set_dav_tree(false);
+    server.set_well_known_redirect("/.well-known/carddav");
+    let mut backend = backend(&server.url());
+    let error = backend.address_books().await.expect_err("circle");
+    assert!(error.to_string().contains("too many redirects"), "{error}");
+}
+
+#[tokio::test]
+async fn a_forward_auth_redirect_is_asked_again_with_the_login_whoever_the_target_is() {
+    for trust in [
+        (|_: &str, _: &str| false) as fn(&str, &str) -> bool,
+        |_: &str, _: &str| true,
+    ] {
+        let server = FakeDavServer::start("ada", "secret").await;
+        // Anonymous requests go to a sign-on server (another port of this computer), which
+        // must get nothing: the login makes the first server answer itself.
+        let sign_on = FakeDavServer::start("sso", "sso").await;
+        server.set_forward_auth(&sign_on.url());
+        let mut backend = backend(&server.url()).trusting_redirects(trust);
+        assert_eq!(backend.address_books().await.expect("books").len(), 1);
+        assert_eq!(sign_on.requests(), Vec::<String>::new());
+        let well_known: Vec<(String, bool)> = gets(&server)
+            .into_iter()
+            .filter(|(request, _)| request.contains("well-known"))
+            .collect();
+        assert_eq!(
+            well_known,
+            [
+                ("GET /.well-known/carddav".to_owned(), false),
+                ("GET /.well-known/carddav".to_owned(), true),
+            ]
+        );
+        assert!(
+            server
+                .requests()
+                .iter()
+                .any(|request| request.starts_with("PROPFIND /remote.php/dav")),
+            "{:?}",
+            server.requests()
+        );
+    }
+}
+
+#[tokio::test]
+async fn another_port_of_the_same_host_is_asked_again_with_the_login_and_never_followed() {
+    // The second server is the same host on another port: the login goes to it never.
+    let server = FakeDavServer::start("ada", "secret").await;
+    let other_port = FakeDavServer::start("ada", "secret").await;
+    server.set_well_known_redirect(&other_port.dav_url());
+    server.set_dav_tree(false);
+    let mut backend = backend(&server.url()).trusting_redirects(|_, _| true);
+    let error = backend.address_books().await.expect_err("not followed");
+    assert!(matches!(error, BackendError::Configuration(_)), "{error:?}");
+    assert_eq!(other_port.requests(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_redirect_with_a_user_name_in_it_is_refused() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    server.set_dav_tree(false);
+    server.set_well_known_redirect("https://dav.other.example@evil.example/dav/");
+    let mut backend = backend(&server.url()).trusting_redirects(|_, _| true);
+    let error = backend.address_books().await.expect_err("refused");
+    assert!(error.to_string().contains("user name"), "{error}");
+}
+
+#[tokio::test]
+async fn a_redirect_to_loopback_http_still_works() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    server.set_well_known_redirect(&server.dav_url());
+    let mut backend = backend(&server.url());
+    assert_eq!(backend.address_books().await.expect("books").len(), 1);
+}
+
+#[tokio::test]
+async fn a_relative_location_is_resolved_against_the_well_known_path() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    server.set_well_known_redirect("../remote.php/dav/");
+    let mut backend = backend(&server.url());
+    assert_eq!(backend.address_books().await.expect("books").len(), 1);
+    assert!(
+        gets(&server)
+            .iter()
+            .any(|(request, _)| request == "GET /remote.php/dav/"),
+        "{:?}",
+        gets(&server)
+    );
+}
+
+#[tokio::test]
+async fn nextcloud_s_dav_root_is_tried_when_the_well_known_path_is_missing() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    server.set_well_known_missing();
+    let mut backend = backend(&server.url());
+    assert_eq!(backend.address_books().await.expect("books").len(), 1);
+}
+
+#[tokio::test]
+async fn the_dav_root_under_the_url_s_folder_is_tried_before_the_server_root() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    server.set_well_known_missing();
+    let mut backend = backend(&format!("{}nextcloud", server.url()));
+    assert_eq!(backend.address_books().await.expect("books").len(), 1);
+    let propfinds: Vec<String> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.starts_with("PROPFIND /nextcloud"))
+        .collect();
+    assert!(
+        propfinds
+            .iter()
+            .any(|request| request.contains("/nextcloud/remote.php/dav/")),
+        "{propfinds:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_bare_host_name_is_an_https_address() {
+    let tls = |url: &str| CardDavBackend::new(url, &credentials("secret"), Transport::Tls);
+    assert!(tls("cloud.example.org").is_ok());
+    assert!(tls(" cloud.example.org:8443 ").is_ok());
+    assert!(tls("https://cloud.example.org").is_ok());
+}
+
+#[tokio::test]
+async fn an_explicit_http_address_is_refused_for_other_computers() {
+    for transport in [Transport::Tls, Transport::PlainLoopback] {
+        let result = CardDavBackend::new(
+            "http://cloud.example.org",
+            &credentials("secret"),
+            transport,
+        );
+        assert!(
+            matches!(result, Err(BackendError::Configuration(_))),
+            "{transport:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_wrong_password_is_reported_as_such() {
     let server = FakeDavServer::start("ada", "secret").await;

@@ -485,6 +485,7 @@ fn contacts_engine(server: &DavServer, data: &TempDir) -> Engine<FakeConnector> 
         contacts: true,
         calendars: false,
         insecure_plain_loopback: false,
+        collections: hermod_engine::DavCollections::default(),
     };
     Engine::open(
         data.path(),

@@ -14,8 +14,10 @@ use crate::ical;
 use hermod_core::AccountId;
 use hermod_core::calendar::{CalendarBackend, CalendarId, InvitationAnswer, RemoteCalendar};
 use hermod_core::collections::{CollectionBackend, ItemVersion, RemoteItem};
-use hermod_protocol::{EngineEvent, ItemCounts};
-use hermod_store::{EventChanges, NewEvent, Store, StoredCalendar, StoredEvent};
+use hermod_protocol::{DavCollectionKind, EngineEvent, ItemCounts};
+use hermod_store::{
+    CollectionKind, EventChanges, ListedCollection, NewEvent, Store, StoredCalendar, StoredEvent,
+};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A calendar backend and the calendars with events it found.
@@ -64,26 +66,7 @@ pub(crate) async fn sync_calendars<C: Connector>(
         .run(move |store| renew_occurrences(store, window))
         .await?;
     let discovered = discovered(slot, context).await?;
-    let account = context.account.id.clone();
-    let listed: Vec<String> = discovered
-        .calendars
-        .iter()
-        .map(|calendar| calendar.id.clone())
-        .collect();
-    let calendars = discovered.calendars.clone();
-    context
-        .store
-        .try_run(move |store| {
-            let (_, waiting) = dav_queue::collections_with_changes(store, &account)?;
-            let mut kept = listed;
-            for calendar in store.calendars(&account)? {
-                if waiting.contains(&calendar.id) {
-                    kept.push(calendar.remote_id);
-                }
-            }
-            Ok(store.remove_calendars_except(&account, &kept)?)
-        })
-        .await?;
+    let calendars = switched_on_calendars(&discovered.calendars, context).await?;
     let mut failures = Failures::default();
     for calendar in calendars {
         let name = calendar
@@ -104,6 +87,54 @@ pub(crate) async fn sync_calendars<C: Connector>(
         }
     }
     failures.into_result()
+}
+
+/// Records the calendars the server listed, synced or not, and removes the stored ones it no
+/// longer lists or the user switched off (unless changes to them wait: see `dav_queue.rs`);
+/// returns those to sync.
+async fn switched_on_calendars<C: Connector>(
+    listed: &[RemoteCalendar],
+    context: &DavContext<C>,
+) -> Result<Vec<RemoteCalendar>, Error> {
+    let account = context.account.id.clone();
+    let listing: Vec<ListedCollection> = listed
+        .iter()
+        .map(|calendar| ListedCollection {
+            remote_id: calendar.id.clone(),
+            display_name: calendar.display_name.clone(),
+            color: ical::calendar_color(calendar.color.as_deref()),
+            read_only: calendar.read_only,
+        })
+        .collect();
+    let calendars: Vec<RemoteCalendar> = listed
+        .iter()
+        .filter(|calendar| {
+            context
+                .account
+                .collections
+                .syncs(DavCollectionKind::Calendar, &calendar.id)
+        })
+        .cloned()
+        .collect();
+    let synced: Vec<String> = calendars
+        .iter()
+        .map(|calendar| calendar.id.clone())
+        .collect();
+    context
+        .store
+        .try_run(move |store| {
+            store.set_listed_collections(&account, CollectionKind::Calendar, &listing)?;
+            let (_, waiting) = dav_queue::collections_with_changes(store, &account)?;
+            let mut kept = synced;
+            for calendar in store.calendars(&account)? {
+                if waiting.contains(&calendar.id) {
+                    kept.push(calendar.remote_id);
+                }
+            }
+            Ok(store.remove_calendars_except(&account, &kept)?)
+        })
+        .await?;
+    Ok(calendars)
 }
 
 /// Expands the events whose window ends within [`ical::WINDOW_RENEWAL`] for `window`.

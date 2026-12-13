@@ -10,6 +10,9 @@ pub struct AddressBookSummary {
     pub contact_count: u64,
     /// The server lets the user read but not change it.
     pub read_only: bool,
+    /// New contacts go here (the default the user chose; it is synced and writable).
+    #[serde(default)]
+    pub default: bool,
 }
 
 /// A contact as the contacts list shows it.

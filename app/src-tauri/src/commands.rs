@@ -14,11 +14,11 @@ use hermod_engine::{CalendarId, MessageId};
 use hermod_protocol::{
     AccountSecurity, AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery,
     AppInfo, AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, ComposeOpen,
-    DavAccountSummary, DisplayMessage, FailedMail, FoundKey, GeneralSettings, HtmlPreference,
-    HtmlScope, Identity, Invitation, InvitationResponse, MailboxSummary, MessageAuthentication,
-    MessageSummary, NewAccount, NewDavAccount, PinnedKey, ProtectionScheme, RecipientKeyStatus,
-    RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage, SearchRequest, SenderCrypto,
-    Signature,
+    DavAccountSummary, DavCollectionDefault, DavCollectionSync, DisplayMessage, FailedMail,
+    FoundKey, GeneralSettings, HtmlPreference, HtmlScope, Identity, Invitation, InvitationResponse,
+    MailboxSummary, MessageAuthentication, MessageSummary, NewAccount, NewDavAccount, PinnedKey,
+    ProtectionScheme, RecipientKeyStatus, RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage,
+    SearchRequest, SenderCrypto, Signature,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -68,6 +68,7 @@ pub(crate) async fn remove_account(
     id: String,
 ) -> CommandResult<()> {
     let result = mail::remove_account(&state.engine, &state.passwords, &id).await;
+    crate::dav::forget_declined(Some(id.trim()));
     crate::badge::refresh_later(&app);
     result
 }
@@ -103,6 +104,73 @@ pub(crate) async fn update_dav_account(
     account: NewDavAccount,
 ) -> CommandResult<AddedDavAccount> {
     crate::dav::update_dav_account(&state.engine, &state.passwords, account).await
+}
+
+/// Switches the sync of an address book or calendar on or off. Off, its contacts or events
+/// are deleted here, unless changes to them have not reached the server (then it stays on and
+/// the error says why); on, it is synced afresh in the background.
+#[tauri::command]
+pub(crate) async fn set_dav_collection_sync(
+    state: State<'_, AppState>,
+    change: DavCollectionSync,
+) -> CommandResult<()> {
+    let account = account_id(&change.account)?;
+    state
+        .engine
+        .set_collection_sync(&account, change.kind, &change.href, change.synced)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Chooses the address book or calendar new contacts or events go to (or none).
+#[tauri::command]
+pub(crate) async fn set_default_dav_collection(
+    state: State<'_, AppState>,
+    change: DavCollectionDefault,
+) -> CommandResult<()> {
+    let account = account_id(&change.account)?;
+    state
+        .engine
+        .set_default_collection(&account, change.kind, change.href.as_deref())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Uses the address a DAV account's discovery was last redirected to as its URL, if it is
+/// `target`, the one the user was shown, and syncs the account again. A new server needs the
+/// password typed again, and a native window (not the page) asks the user, naming the address.
+#[tauri::command]
+pub(crate) async fn confirm_dav_redirect(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account: String,
+    target: String,
+    password: String,
+) -> CommandResult<()> {
+    let ask = |question: String| async {
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        crate::window::message_dialog(&app, question)
+            .title("Use this address?")
+            .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
+            .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(
+                "Use it".to_owned(),
+                "Cancel".to_owned(),
+            ))
+            .show(move |agreed| {
+                let _ = answer.send(agreed);
+            });
+        answered.await.unwrap_or(false)
+    };
+    crate::dav::confirm_dav_redirect(
+        &state.engine,
+        &state.passwords,
+        (&account, &target),
+        password,
+        ask,
+    )
+    .await?;
+    watch_later(app.clone(), account);
+    Ok(())
 }
 
 /// The synced calendars of every DAV account.

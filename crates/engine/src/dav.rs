@@ -1,15 +1,18 @@
 //! The engine façade for DAV accounts: adding, listing, syncing and watching them.
 
 use crate::agenda::calendar_summary;
-use crate::config::DavAccountConfig;
+use crate::config::{DavAccountConfig, DavCollections};
 use crate::connector::Connector;
 use crate::dav_actor::{self, DavCommand, DavContext};
+use crate::dav_collections;
 use crate::dav_queue;
 use crate::engine::Engine;
 use crate::error::Error;
 use hermod_core::AccountId;
-use hermod_protocol::{AddressBookSummary, ConflictChoice, DavAccountSummary, DavConflict};
-use hermod_store::{Store, StoredAddressBook};
+use hermod_protocol::{
+    AddressBookSummary, ConflictChoice, DavAccountSummary, DavCollectionKind, DavConflict,
+};
+use hermod_store::{CollectionKind, Store, StoredAddressBook};
 use std::sync::{Arc, PoisonError};
 use tokio::sync::{mpsc, oneshot};
 
@@ -17,7 +20,8 @@ impl<C: Connector> Engine<C> {
     /// Adds the DAV accounts of the accounts file; call once after [`Engine::open`]. The
     /// address books or calendars of an account whose switch is off are removed from the store.
     pub fn with_dav_accounts(self, accounts: Vec<DavAccountConfig>) -> Result<Self, Error> {
-        for account in accounts {
+        for mut account in accounts {
+            account.collections.normalise();
             // Ids are unique among mail and DAV accounts (one keyring entry each), also in a
             // hand-edited accounts file.
             if self.account(&account.id).is_ok() || self.dav_account(&account.id).is_ok() {
@@ -33,31 +37,100 @@ impl<C: Connector> Engine<C> {
     }
 
     /// Adds a DAV account while running, and to the accounts file if the engine has one.
-    pub async fn add_dav_account(&self, account: DavAccountConfig) -> Result<(), Error> {
+    pub async fn add_dav_account(&self, mut account: DavAccountConfig) -> Result<(), Error> {
+        account.url = crate::normalized_url(&account.url);
         let _lifecycle = self.lifecycle.lock().await;
         if self.account(&account.id).is_ok() || self.dav_account(&account.id).is_ok() {
             return Err(Error::DuplicateAccount(account.id.to_string()));
         }
+        // Nothing reported for an earlier account of this name applies to this one.
+        self.forget_dav_redirect(&account.id);
         let registered = account.clone();
         self.store
             .run(move |store| register(store, &registered))
             .await?;
-        let id = account.id.clone();
-        {
-            let mut accounts = self
-                .dav_accounts
-                .write()
-                .unwrap_or_else(PoisonError::into_inner);
+        // One default of a kind: an account added with one (imported settings) takes it over.
+        self.commit_dav_accounts(|accounts| {
             if accounts.iter().any(|known| known.id == account.id) {
                 return Err(Error::DuplicateAccount(account.id.to_string()));
             }
+            let id = account.id.clone();
             accounts.push(account);
+            crate::dav_collections::one_default(accounts, &id);
+            Ok(())
+        })
+        .await
+    }
+
+    /// The address the discovery of DAV account `id` was redirected to, which the user has not
+    /// decided about yet.
+    pub fn pending_dav_redirect(&self, id: &AccountId) -> Option<String> {
+        self.dav_redirects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .map(|pending| pending.to.clone())
+    }
+
+    /// Makes the address DAV account `id`'s discovery was last redirected to
+    /// ([`hermod_core::collections::BackendError::Redirected`]) the account's URL, if that is
+    /// `expected`, the address the user was shown and confirmed, reported for the account's
+    /// URL `synced` as it was then: a redirect or URL that changed meanwhile is refused. Only the
+    /// reported address is taken, never one the caller names, and only over `https://`;
+    /// refused if none waits.
+    ///
+    /// What is stored for the account (contacts, events) is kept, and the sync discovers the
+    /// collections again. Its waiting changes are not sent to the new address unchecked: they
+    /// are parked as changes for the user to settle (see the conflict list), who then decides
+    /// per change, because nothing yet shows that the new address serves the same collections.
+    pub async fn confirm_dav_redirect(
+        &self,
+        id: &AccountId,
+        (expected, synced): (&str, &str),
+    ) -> Result<(), Error> {
+        let _lifecycle = self.lifecycle.lock().await;
+        let refused = |reason: &str| {
+            Error::Backend(hermod_core::collections::BackendError::Configuration(
+                reason.to_owned(),
+            ))
+        };
+        let mut account = self.dav_account(id)?;
+        let pending = self
+            .dav_redirects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
+            .ok_or_else(|| refused("no redirect waits for your confirmation"))?;
+        if crate::normalized_url(expected) != crate::normalized_url(&pending.to)
+            || crate::normalized_url(&account.url) != pending.synced
+            || crate::normalized_url(synced) != pending.synced
+        {
+            return Err(refused("the address changed, check again"));
         }
-        if let Err(error) = self.save_config().await {
-            self.forget_dav_account(&id);
-            return Err(error);
+        if !crate::is_https(&pending.to) {
+            return Err(refused("the address is not an https:// address"));
         }
-        Ok(())
+        account.url = crate::normalized_url(&pending.to);
+        let result = self
+            .update_dav_account_locked(account, crate::accounts::DavEdit::Redirect)
+            .await;
+        if result.is_err() {
+            // Still waiting for the user to try again.
+            self.dav_redirects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id.clone(), pending);
+        }
+        result
+    }
+
+    /// Forgets the redirect waiting for the user's confirmation, if any.
+    pub(crate) fn forget_dav_redirect(&self, id: &AccountId) {
+        self.dav_redirects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
     }
 
     /// Drops the DAV account from the running list (not from the store or the file).
@@ -79,20 +152,34 @@ impl<C: Connector> Engine<C> {
             .clone();
         let mut summaries = Vec::with_capacity(accounts.len());
         for account in accounts {
-            let id = account.id.clone();
-            let (books, calendars) = self
+            let config = account.clone();
+            let (books, calendars, collections) = self
                 .store
-                .run(move |store| Ok((store.address_books(&id)?, store.calendars(&id)?)))
+                .run(move |store| {
+                    Ok((
+                        store.address_books(&config.id)?,
+                        store.calendars(&config.id)?,
+                        dav_collections::collections(store, &config)?,
+                    ))
+                })
                 .await?;
+            let choices = &account.collections;
             summaries.push(DavAccountSummary {
                 id: account.id.to_string(),
                 url: account.url.clone(),
                 username: account.username.clone(),
                 sync_contacts: account.contacts,
                 sync_calendars: account.calendars,
-                address_books: books.into_iter().map(address_book_summary).collect(),
-                calendars: calendars.into_iter().map(calendar_summary).collect(),
+                address_books: books
+                    .into_iter()
+                    .map(|book| address_book_summary(book, choices))
+                    .collect(),
+                calendars: calendars
+                    .into_iter()
+                    .map(|calendar| calendar_summary(calendar, choices))
+                    .collect(),
                 insecure_local_test: account.insecure_plain_loopback,
+                collections,
             });
         }
         Ok(summaries)
@@ -246,6 +333,7 @@ impl<C: Connector> Engine<C> {
                 store: self.store.clone(),
                 events: self.events.clone(),
                 settings: self.settings,
+                redirects: Arc::clone(&self.dav_redirects),
             })
         });
         Ok(actor.commands.clone())
@@ -261,16 +349,24 @@ pub(crate) fn register(
     store.upsert_account(&account.id)?;
     if !account.contacts {
         store.remove_address_books_except(&account.id, &[])?;
+        store.set_listed_collections(&account.id, CollectionKind::AddressBook, &[])?;
     }
     if !account.calendars {
         store.remove_calendars_except(&account.id, &[])?;
+        store.set_listed_collections(&account.id, CollectionKind::Calendar, &[])?;
     }
     Ok(())
 }
 
-fn address_book_summary(book: StoredAddressBook) -> AddressBookSummary {
+fn address_book_summary(book: StoredAddressBook, choices: &DavCollections) -> AddressBookSummary {
     AddressBookSummary {
         id: book.id.0,
+        default: dav_collections::is_default(
+            choices,
+            DavCollectionKind::AddressBook,
+            &book.remote_id,
+            book.read_only,
+        ),
         name: book.display_name.unwrap_or(book.remote_id),
         contact_count: book.contact_count,
         read_only: book.read_only,

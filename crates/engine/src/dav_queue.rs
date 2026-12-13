@@ -449,11 +449,12 @@ async fn their_copy<B: CollectionBackend>(
 /// replay, and the change is tried again later.
 fn settle(error: BackendError) -> Result<Pushed, Error> {
     match error {
-        BackendError::Server(_) | BackendError::NotFound | BackendError::Configuration(_) => {
-            Ok(Pushed::Problem(Problem::Refused {
-                reason: error.to_string(),
-            }))
-        }
+        BackendError::Server(_)
+        | BackendError::NotFound
+        | BackendError::Configuration(_)
+        | BackendError::Redirected { .. } => Ok(Pushed::Problem(Problem::Refused {
+            reason: error.to_string(),
+        })),
         other => Err(other.into()),
     }
 }
@@ -467,6 +468,39 @@ pub(crate) fn park(
     let mut payload = payload(operation)?;
     payload.problem = Some(problem);
     store.replace_operation(operation.id, &operation.kind, &json(&payload)?)?;
+    Ok(())
+}
+
+/// Parks every waiting change of the account for the user, because the account now points at
+/// `url`, which nothing shows to serve the collections the changes were made for.
+pub(crate) fn park_all(store: &Store, account: &AccountId, url: &str) -> Result<Vec<i64>, Error> {
+    let mut parked = Vec::new();
+    for (operation, _, payload) in queued(store, account)? {
+        if payload.problem.is_none() {
+            parked.push(operation.id);
+            park(
+                store,
+                &operation,
+                Problem::Refused {
+                    reason: format!(
+                        "the account moved to {url}; keep this change to send it there, or \
+                         take the server's version"
+                    ),
+                },
+            )?;
+        }
+    }
+    Ok(parked)
+}
+
+/// Makes the changes `operations` (parked by [`park_all`]) wait to be sent again.
+pub(crate) fn unpark(store: &Store, account: &AccountId, operations: &[i64]) -> Result<(), Error> {
+    for (operation, _, mut payload) in queued(store, account)? {
+        if operations.contains(&operation.id) {
+            payload.problem = None;
+            store.replace_operation(operation.id, &operation.kind, &json(&payload)?)?;
+        }
+    }
     Ok(())
 }
 

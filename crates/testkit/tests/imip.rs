@@ -111,6 +111,7 @@ impl<'a> Setup<'a> {
             contacts: false,
             calendars: true,
             insecure_plain_loopback: true,
+            collections: hermod_engine::DavCollections::default(),
         };
         let engine = Engine::open(
             data.path(),
