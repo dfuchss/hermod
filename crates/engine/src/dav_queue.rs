@@ -446,7 +446,7 @@ pub(crate) async fn push_save<B: CollectionBackend>(
     };
     match result {
         Ok(saved) => Ok(Pushed::Saved(saved)),
-        Err(BackendError::Conflict) if creating => match already_created(backend, sending).await? {
+        Err(BackendError::Conflict) if creating => match already_created(backend, sending).await {
             Some(saved) => Ok(Pushed::Saved(saved)),
             None => Ok(Pushed::Problem(Problem::Refused {
                 reason: "the server has another item with the same UID".to_owned(),
@@ -469,16 +469,16 @@ pub(crate) async fn push_save<B: CollectionBackend>(
 async fn already_created<B: CollectionBackend>(
     backend: &mut B,
     sending: &Sending,
-) -> Result<Option<RemoteItem>, Error> {
-    let Some(id) = backend.created_id(&sending.collection, &sending.name) else {
-        return Ok(None);
-    };
+) -> Option<RemoteItem> {
+    let id = backend.created_id(&sending.collection, &sending.name)?;
+    // Not readable: counts as not created, so the user sees the refusal.
     let found = backend
         .fetch(&sending.collection, std::slice::from_ref(&id))
-        .await?
+        .await
+        .ok()?;
+    found
         .into_iter()
-        .find(|item| item.id == id);
-    Ok(found.filter(|item| same_text(&item.data, &sending.data)))
+        .find(|item| item.id == id && same_text(&item.data, &sending.data))
 }
 
 /// Whether two texts are the same but for line endings and trailing white space.
@@ -909,6 +909,9 @@ pub(crate) fn finish_save(
             return follow_deletion(store, operation, item, sent, &saved);
         };
         let unchanged = stored == sent.data;
+        if holder(store, item, sent.collection_id, &saved.id)?.is_some() {
+            return keep_holder(store, operation, item, unchanged);
+        }
         let text = if unchanged {
             saved.data.clone()
         } else {
@@ -934,6 +937,45 @@ pub(crate) fn finish_save(
         }
         Ok(())
     })
+}
+
+/// Another stored item of the collection that has the remote id; a creation the server had
+/// already (see `already_created`) may have been synced here meanwhile.
+fn holder(
+    store: &Store,
+    item: Item,
+    collection: i64,
+    remote_id: &str,
+) -> Result<Option<Item>, Error> {
+    let found = match item {
+        Item::Contact(_) => store
+            .contact_by_remote_id(AddressBookId(collection), remote_id)?
+            .map(Item::Contact),
+        Item::Event(_) => store
+            .event_by_remote_id(CalendarId(collection), remote_id)?
+            .map(Item::Event),
+    };
+    Ok(found.filter(|found| *found != item))
+}
+
+/// The server's item is stored here already as another item: the new one is a duplicate of
+/// it and goes, with its save. If it was changed while the save was on the way, it stays with
+/// its save, which the server then refuses as another item with the same UID, for the user.
+fn keep_holder(
+    store: &Store,
+    operation: &QueuedOperation,
+    item: Item,
+    unchanged: bool,
+) -> Result<(), Error> {
+    if !unchanged {
+        return Ok(());
+    }
+    store.remove_operation(operation.id)?;
+    match item {
+        Item::Contact(id) => store.remove_contact(id)?,
+        Item::Event(id) => store.remove_event(id)?,
+    }
+    Ok(())
 }
 
 /// The stored item's text; None if it is gone.

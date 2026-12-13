@@ -246,6 +246,22 @@ impl Store {
             .ok_or(Error::UnknownEvent(id))
     }
 
+    /// The stored event with this remote id in the calendar.
+    pub fn event_by_remote_id(
+        &self,
+        calendar: CalendarId,
+        remote_id: &str,
+    ) -> Result<Option<EventId>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT id FROM events WHERE calendar_id = ?1 AND remote_id = ?2",
+                params![calendar.0, remote_id],
+                |row| row.get(0).map(EventId),
+            )
+            .optional()?)
+    }
+
     /// The stored events with this UID, in every calendar of every account.
     pub fn events_by_uid(&self, uid: &str) -> Result<Vec<StoredEvent>, Error> {
         let mut statement = self.connection.prepare_cached(&format!(

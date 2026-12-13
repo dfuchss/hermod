@@ -605,8 +605,6 @@ pub(crate) fn is_member(collection: &str, href: &str) -> bool {
     !name.is_empty() && !name.contains('/') && !dots.chars().all(|character| character == '.')
 }
 
-/// A name usable in an href: only unreserved characters, so the server reports the item
-/// under exactly this href again; `fallback` if none is left.
 /// The href of a new item named `name` (e.g. its UID) in the collection.
 fn item_href<K: Kind>(collection: &str, name: &str) -> String {
     let separator = if collection.ends_with('/') { "" } else { "/" };
@@ -617,6 +615,8 @@ fn item_href<K: Kind>(collection: &str, name: &str) -> String {
     )
 }
 
+/// A name usable in an href: only unreserved characters, so the server reports the item
+/// under exactly this href again; `fallback` if none is left.
 fn resource_name(name: &str, fallback: &str) -> String {
     let cleaned: String = name
         .chars()
