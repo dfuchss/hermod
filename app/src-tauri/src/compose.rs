@@ -29,6 +29,7 @@ use hermod_protocol::{
     event,
 };
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WindowEvent};
@@ -47,7 +48,7 @@ pub(crate) struct ComposeWindows {
     /// Set while the mail data moves: no compose window opens. Apart from the engine's pause,
     /// which comes later: the open windows still save their drafts (and queue their upload)
     /// while they close.
-    blocked: std::sync::atomic::AtomicBool,
+    blocked: AtomicBool,
     /// Each started page's channel for close requests (from [`compose_start`]): it reaches
     /// that page alone.
     pages: Mutex<HashMap<String, Channel<()>>>,
@@ -242,13 +243,13 @@ pub(crate) const WHILE_MOVING: &str = "Hermod is moving its mail data and restar
 pub(crate) fn block<R: tauri::Runtime>(app: &AppHandle<R>, blocked: bool) {
     app.state::<ComposeWindows>()
         .blocked
-        .store(blocked, std::sync::atomic::Ordering::SeqCst);
+        .store(blocked, Ordering::SeqCst);
 }
 
 /// Whether no compose window opens now: the mail data moves.
 pub(crate) fn blocked<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
     app.try_state::<ComposeWindows>()
-        .is_some_and(|windows| windows.blocked.load(std::sync::atomic::Ordering::SeqCst))
+        .is_some_and(|windows| windows.blocked.load(Ordering::SeqCst))
         || app
             .try_state::<AppState>()
             .is_some_and(|state| state.engine.is_relocating())
@@ -496,8 +497,8 @@ const CLOSE_ALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30
 /// all are closed; the app goes on. False if a draft could not be saved (its window stays
 /// open) or a page did not answer in time.
 pub(crate) async fn close_all(app: &AppHandle) -> bool {
-    static WAITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let wait = WAITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    static WAITS: AtomicU64 = AtomicU64::new(0);
+    let wait = WAITS.fetch_add(1, Ordering::Relaxed);
     let windows = app.state::<ComposeWindows>();
     let (done, closed) = tokio::sync::oneshot::channel();
     {
