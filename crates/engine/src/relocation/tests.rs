@@ -224,10 +224,7 @@ fn a_move_copies_checks_and_then_switches_keeping_the_old_copy() {
     let default = setup.path("default");
     move_data_dir(&setup.request(&to, &default), false, &mut no_progress()).unwrap();
     assert_eq!(accounts_in(&to), ["work"]);
-    assert_eq!(
-        fs::read_to_string(to.join(BLOB)).unwrap(),
-        "x".repeat(5000)
-    );
+    assert_eq!(fs::read_to_string(to.join(BLOB)).unwrap(), "x".repeat(5000));
     assert!(!to.join(UNFINISHED).exists());
     assert!(setup.data().join("index.sqlite").is_file(), "old copy kept");
     let location = StorageLocation::load(&setup.config()).unwrap();
