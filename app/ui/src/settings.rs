@@ -13,12 +13,13 @@ use crate::tauri::call;
 use crate::technical_text::technical_text;
 use hermod_protocol::{
     AccountSecurity, AccountSummary, AutocryptChoice, CalendarView, DavAccountSummary, Density,
-    GeneralSettings, Identity, MailLayout, NewAccount, NewDavAccount, OwnKey, OwnKeys, PinnedKey,
-    ProtectionScheme, RevocationChoice, Signature, SignaturePosition,
+    GeneralSettings, Identity, MailLayout, MoveDirection, NewAccount, NewDavAccount, OwnKey,
+    OwnKeys, PinnedKey, ProtectionScheme, RevocationChoice, Signature, SignaturePosition,
 };
 use leptos::prelude::*;
 use serde::Serialize;
 use std::cell::Cell;
+use wasm_bindgen::JsCast;
 
 /// Row height of the message list (`--row-h` in the stylesheet), by layout and density: two
 /// lines beside the reader, one line above it.
@@ -527,10 +528,22 @@ fn AccountsSection() -> impl IntoView {
         });
     };
     let mail_rows = move || {
-        ui.accounts.get().into_iter().map(|account| {
+        let last = ui.accounts.with(Vec::len).saturating_sub(1);
+        ui.accounts.get().into_iter().enumerate().map(|(index, account)| {
             let (id, remove_id) = (account.id.clone(), account.id.clone());
+            let (up_id, down_id) = (account.id.clone(), account.id.clone());
             view! {
                 <AccountRow title=account.id.clone() detail=account_detail(&account)>
+                    <button type="button" class="icon-button" id=move_button_id(&account.id, MoveDirection::Up)
+                        aria-label=format!("Move {} up", account.id) disabled=index == 0
+                        on:click=move |_| move_account(ui, up_id.clone(), MoveDirection::Up)>
+                        <Icon icon=icondata::LuArrowUp />
+                    </button>
+                    <button type="button" class="icon-button" id=move_button_id(&account.id, MoveDirection::Down)
+                        aria-label=format!("Move {} down", account.id) disabled=index == last
+                        on:click=move |_| move_account(ui, down_id.clone(), MoveDirection::Down)>
+                        <Icon icon=icondata::LuArrowDown />
+                    </button>
                     <button type="button" on:click=move |_| edit(id.clone())>"Edit"</button>
                     <button type="button" class="danger-text" on:click=move |_| task.set(Some(AccountTask::Remove(remove_id.clone())))>"Remove"</button>
                 </AccountRow>
@@ -590,6 +603,58 @@ fn AccountLookup() -> impl IntoView {
             </SettingRow>
         </div>
     }
+}
+
+#[derive(Serialize)]
+struct MoveArguments<'a> {
+    account: &'a str,
+    direction: MoveDirection,
+}
+
+fn move_button_id(account: &str, direction: MoveDirection) -> String {
+    let way = if direction == MoveDirection::Up {
+        "up"
+    } else {
+        "down"
+    };
+    format!("move-account-{way}-{account}")
+}
+
+/// Moves the mail account one place; the list is read again at once (the sidebar, the
+/// compose window's From list and every other list of accounts follow it). The keyboard
+/// focus stays with the account's button, or goes to the other one when this one has reached
+/// an end of the list and is disabled.
+fn move_account(ui: Ui, account: String, direction: MoveDirection) {
+    leptos::task::spawn_local(async move {
+        let arguments = MoveArguments {
+            account: &account,
+            direction,
+        };
+        if ui
+            .report(call::<()>("move_account", arguments).await)
+            .is_none()
+        {
+            return;
+        }
+        if let Some(accounts) = ui.report(crate::api::list_accounts().await) {
+            ui.accounts.set(accounts);
+        }
+        leptos::task::tick().await;
+        let other = if direction == MoveDirection::Up {
+            MoveDirection::Down
+        } else {
+            MoveDirection::Up
+        };
+        let button = |direction| {
+            document()
+                .get_element_by_id(&move_button_id(&account, direction))
+                .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+                .filter(|button| !button.has_attribute("disabled"))
+        };
+        if let Some(button) = button(direction).or_else(|| button(other)) {
+            let _ = button.focus();
+        }
+    });
 }
 
 fn account_detail(account: &AccountSummary) -> String {

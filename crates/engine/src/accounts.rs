@@ -155,6 +155,38 @@ impl<C: Connector> Engine<C> {
         Ok(())
     }
 
+    /// Moves the mail account one place up or down in the list of accounts, which is the order
+    /// of the `[[account]]` entries of the accounts file: saved atomically with the rest, so
+    /// no second list can fall out of step with added, removed or imported accounts. At the
+    /// first or last place it does nothing. Actors and stored data are not touched.
+    pub async fn move_account(
+        &self,
+        id: &AccountId,
+        direction: hermod_protocol::MoveDirection,
+    ) -> Result<(), Error> {
+        let _lifecycle = self.lifecycle.lock().await;
+        let accounts = self.account_configs();
+        let index = accounts
+            .iter()
+            .position(|account| &account.id == id)
+            .ok_or_else(|| Error::UnknownAccount(id.to_string()))?;
+        let other = match direction {
+            hermod_protocol::MoveDirection::Up => index.checked_sub(1),
+            hermod_protocol::MoveDirection::Down => {
+                Some(index + 1).filter(|next| *next < accounts.len())
+            }
+        };
+        let Some(other) = other else {
+            return Ok(());
+        };
+        self.swap_accounts(index, other);
+        if let Err(error) = self.save_config().await {
+            self.swap_accounts(index, other);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Changes the settings of mail account `account.id` (ids never change): its actor stops
     /// and starts again with them (watching again if it watched). If an IMAP account now points
     /// at another server or user, what the old one had (mailboxes, messages, queued changes) is
@@ -533,6 +565,7 @@ mod tests {
             openpgp: crate::OpenPgpSettings::default(),
             smime: crate::SmimeSettings::default(),
             authentication: crate::AuthenticationSettings::default(),
+            invitation_calendar: None,
             smtp: None,
             sender: None,
         }

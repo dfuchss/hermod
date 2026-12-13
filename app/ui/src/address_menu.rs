@@ -7,6 +7,9 @@
 //! Keyboard: Enter or Space opens the menu on its first entry, the down and up arrows on the
 //! first or the last; in the menu the arrows, Home and End move, Escape closes it and gives the
 //! focus back to the address, Tab closes it.
+//!
+//! A message window has no contacts view: its menu offers "New message to…" and "Copy
+//! address" only.
 
 use crate::dav_api;
 use crate::folders::{focus_first, keep_in_window, menu_key};
@@ -128,7 +131,10 @@ fn AddressActions(
             target.with_value(|(name, address)| action(ui, name.as_deref(), address, at.contact));
         }
     };
-    let contact_entry = if at.contact.is_some() {
+    // A message window has no contacts view to add or edit a contact in.
+    let contact_entry = if crate::message_window::is_message_window() {
+        ().into_any()
+    } else if at.contact.is_some() {
         view! {
             <button role="menuitem" on:click=then(edit_contact)>
                 <Icon icon=icondata::LuPencil />"Edit contact"

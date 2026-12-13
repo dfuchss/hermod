@@ -339,19 +339,31 @@ fn Answer(
         .and_then(|stored| stored.participation)
         .or(invitation.my_participation);
     let stored = invitation.stored.is_some();
-    // A new event goes to the calendar the user picked while it exists, else to the default
-    // (else the first writable one), followed as it changes while the invitation is open.
+    // A new event goes to the calendar the user picked while it exists, else to the one the
+    // mail account chose for invitations, else to the default (else the first writable one),
+    // followed as it changes while the invitation is open.
     let picked = RwSignal::new(None::<i64>);
+    let account_calendar = invitation.target_calendar;
     let chosen = Signal::derive(move || {
         ui.calendars().with(|calendars| {
+            let exists = |id: &i64| calendars.iter().any(|calendar| calendar.id == *id);
             picked
                 .get()
-                .filter(|id| calendars.iter().any(|calendar| calendar.id == *id))
+                .filter(exists)
+                .or(account_calendar.filter(exists))
                 .or_else(|| crate::dav_collections::invitation_calendar(calendars))
         })
     });
     let answer = move |response: InvitationResponse| {
-        let calendar = if stored { None } else { chosen.get_untracked() };
+        // Only the user's pick is sent: without one the engine chooses as `chosen` shows.
+        let calendar = if stored {
+            None
+        } else {
+            picked.get_untracked().filter(|id| {
+                ui.calendars()
+                    .with_untracked(|calendars| calendars.iter().any(|calendar| calendar.id == *id))
+            })
+        };
         let done = match response {
             InvitationResponse::Accept => "Accepted; the reply is on its way",
             InvitationResponse::Tentative => "Answered maybe; the reply is on its way",

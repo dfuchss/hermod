@@ -54,6 +54,7 @@ mod ical;
 mod imip;
 mod import;
 mod incoming;
+mod invitation_calendar;
 mod invitations;
 mod local_contacts;
 mod located;
@@ -101,7 +102,8 @@ pub use discovery::Discoverer;
 pub use discovery::PlantedDns;
 pub use drafts::SavedDraft;
 pub use engine::{
-    ActionId, DownloadLimits, Engine, EngineSettings, FailedDraft, SendOptions, UndoneSend,
+    ActionId, DownloadLimits, Engine, EngineSettings, FailedDraft, MessagePlace, SendOptions,
+    UndoneSend,
 };
 pub use error::Error;
 pub use hermod_core::calendar::{CalendarId, EventId};
@@ -135,8 +137,8 @@ pub use import::TransferControl;
 pub use manual::MAX_BY_HAND;
 pub use operations::OutgoingMail;
 pub use relocation::{
-    LOCATION_FILE, MoveRequest, MoveTarget, SPACE_MARGIN, StorageLocation, inspect_target,
-    move_data_dir, remove_previous, use_existing,
+    LOCATION_FILE, MoveRequest, MoveTarget, RemovedCopy, SPACE_MARGIN, StorageLocation,
+    inspect_target, move_data_dir, remove_previous, use_existing,
 };
 pub use reminders::{ReminderClock, ReminderScheduler, SystemClock, instant_in, local_in};
 pub use settings::{Appearance, ComposeSettings, ContactsSettings, IdentityConfig, Reading};

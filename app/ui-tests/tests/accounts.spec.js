@@ -55,7 +55,7 @@ test('welcome, add an account, see it in the sidebar', async ({ app }) => {
   await form.getByRole('button', { name: 'Skip' }).click();
 
   await expect(form).toBeHidden();
-  await expect(sidebar(page).getByRole('button', { name: /Studio$/ })).toBeVisible();
+  await expect(sidebar(page).getByRole('button', { name: /robin@studio\.example$/ })).toBeVisible();
   await expect(sidebar(page).getByRole('button', { name: /^Inbox/ })).toBeVisible();
   const added = app.bridge.callsOf('add_account');
   expect(added).toHaveLength(1);

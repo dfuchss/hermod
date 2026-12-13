@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The main window: the app's own commands, listening to backend events and the updater's status and commands (self-update:default, release builds and builds with update-testing). The other plugins are used from Rust only and get no permission. Compose windows have their own file (compose.json).",
+  "description": "The main window: the app's own commands, listening to backend events and the updater's status and commands (self-update:default, release builds and builds with update-testing). The other plugins are used from Rust only and get no permission. Compose and message windows have their own files (compose.json, message.json).",
   "windows": [
     "main"
   ],
@@ -51,6 +51,7 @@
     "allow-decrypt-message",
     "allow-search",
     "allow-set-flags",
+    "allow-mark-mailbox-read",
     "allow-move-messages",
     "allow-delete-messages",
     "allow-delete-plan",
@@ -92,6 +93,7 @@
     "allow-provide-password",
     "allow-demo-view",
     "allow-open-compose",
+    "allow-open-message-window",
     "allow-discard-draft",
     "allow-list-drafts",
     "allow-update-account",
@@ -105,6 +107,9 @@
     "allow-print-message",
     "allow-account-security",
     "allow-set-account-security",
+    "allow-move-account",
+    "allow-invitation-calendar",
+    "allow-set-invitation-calendar",
     "allow-pinned-keys",
     "allow-forget-pinned-key",
     "allow-remove-account",

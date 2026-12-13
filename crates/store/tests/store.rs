@@ -386,6 +386,8 @@ fn hidden_messages_are_neither_listed_nor_found() {
         )
         .unwrap();
     store.set_hidden(id, true).unwrap();
+    assert_eq!(store.listed_place(id).unwrap(), None, "gone for a reader");
+    assert!(store.listed_place(shown).unwrap().is_some());
     assert_eq!(store.list_messages(inbox, 0, 10).unwrap().len(), 1);
     assert_eq!(store.search("needle", 10).unwrap(), [shown]);
     let account = AccountId::new("private").unwrap();
@@ -413,7 +415,15 @@ fn pending_move_lists_the_message_in_the_target_only() {
         )
         .unwrap();
 
+    assert_eq!(
+        store.listed_place(id).unwrap().map(|(at, _)| at),
+        Some(inbox)
+    );
     store.set_pending_mailbox(id, Some(archive)).unwrap();
+    assert_eq!(
+        store.listed_place(id).unwrap().map(|(at, _)| at),
+        Some(archive)
+    );
 
     assert_eq!(store.list_messages(inbox, 0, 10).unwrap(), []);
     assert_eq!(store.list_messages(archive, 0, 10).unwrap()[0].id, id);

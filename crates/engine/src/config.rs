@@ -266,6 +266,10 @@ pub struct AccountConfig {
     pub smime: SmimeSettings,
     #[serde(default, skip_serializing_if = "AuthenticationSettings::is_default")]
     pub authentication: AuthenticationSettings,
+    /// The calendar the answers to this account's invitations go to; none: the default
+    /// calendar. Keyed like the collection choices of a DAV account (by account and URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invitation_calendar: Option<hermod_protocol::AccountCalendar>,
 }
 
 impl AccountConfig {
@@ -816,6 +820,7 @@ mod tests {
             openpgp: OpenPgpSettings::default(),
             smime: SmimeSettings::default(),
             authentication: AuthenticationSettings::default(),
+            invitation_calendar: None,
             smtp: None,
             sender: None,
         }
@@ -844,6 +849,37 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("[account.smtp]"), "{text}");
         assert_eq!(Config::load(&path).unwrap(), config);
+    }
+
+    #[test]
+    fn the_calendar_for_invitations_and_the_order_of_accounts_round_trip() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("accounts.toml");
+        let mut chosen = account("private");
+        chosen.invitation_calendar = Some(hermod_protocol::AccountCalendar {
+            account: "cloud".to_owned(),
+            href: "/dav/calendars/me/work".to_owned(),
+        });
+        let config = Config {
+            accounts: vec![account("work"), chosen, account("club")],
+            ..Config::default()
+        };
+        config.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[account.invitation_calendar]"), "{text}");
+        assert_eq!(
+            text.matches("invitation_calendar").count(),
+            1,
+            "only where chosen"
+        );
+        let loaded = Config::load(&path).unwrap();
+        assert_eq!(loaded, config);
+        let order: Vec<_> = loaded.accounts.iter().map(|a| a.id.to_string()).collect();
+        assert_eq!(
+            order,
+            ["work", "private", "club"],
+            "the order of the entries"
+        );
     }
 
     #[test]

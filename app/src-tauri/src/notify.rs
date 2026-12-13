@@ -159,6 +159,11 @@ fn show(app: &AppHandle, burst: &[NewMailItem]) {
 
 /// Shows the notifications; one the system refuses (denied in its settings, say) is dropped.
 pub(crate) fn show_toasts(app: &AppHandle, toasts: Vec<Toast>) {
+    // The UI test build (feature `ui-bridge`, never the real app) raises no system
+    // notification and so plays no sound on the machine it runs on.
+    if cfg!(feature = "ui-bridge") {
+        return;
+    }
     for toast in toasts {
         // Linux notification servers (KDE's above all) read the text as markup, so a sender's
         // `<a href>` would become a link that opens without Hermod asking.

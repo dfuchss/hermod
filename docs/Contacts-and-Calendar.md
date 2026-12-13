@@ -6,7 +6,7 @@ Contacts live in the **Local** address book on this computer, or come from a **D
 - The login is HTTP Basic; for Nextcloud use an app password. The password goes to the system keychain.
 - Address books and calendars sync incrementally (`sync-collection`, or by comparing ETags where the server has no sync tokens).
 - Settings → Accounts lists every address book and calendar of the server with a switch each; all are synced until you switch one off, also those added later. Switched off, its contacts or events are deleted from this computer (Contacts, Calendar, search and the recipient suggestions no longer have them); it stays listed, and switched on again it is synced afresh. A change you made to it that has not reached the server yet keeps it on: Hermod sends such changes first, and if it cannot (offline, or a conflict waits for your choice), it says so and changes nothing.
-- **Default** next to a synced, writable address book or calendar makes it the one new contacts (also an address you add to contacts from a message) and new events go to, and accepted invitations unless you pick another calendar. There is one of each, across all DAV accounts and Local. If it is switched off, becomes read-only or is gone from the server, Hermod chooses as without a default: the first writable address book or calendar (for invitations too; only if every calendar is read-only, the first), else Local.
+- **Default** next to a synced, writable address book or calendar makes it the one new contacts (also an address you add to contacts from a message) and new events go to, and accepted invitations unless you pick another calendar or the mail account the invitation is in has its own ([Invitations](#invitations)). There is one of each, across all DAV accounts and Local. If it is switched off, becomes read-only or is gone from the server, Hermod chooses as without a default: the first writable address book or calendar (for invitations too; only if every calendar is read-only, the first).
 
 ## The Local address book
 
@@ -25,7 +25,7 @@ Contacts (`⌘3`, Ctrl+3) lists the people of every address book (Local and the 
 - **New** (`N`), **Edit** and **Delete** work offline: a change is applied at once and sent to the server in order when it is reachable. Only the fields you changed are written back; everything else in the vCard, including what other apps stored there, stays as it was.
 - Read-only address books (for example a company directory) show a banner, and their cards cannot be edited.
 - In the compose window, recipients complete from the address books and from the addresses in stored mail.
-- In the reader, every address (the sender, To and Cc) opens a menu: **Add to contacts…** opens a new card with the name and the address in the default address book (the editor lets you pick Local or a synced one instead), **Edit contact** opens the card of a contact that has the address, **New message to…** writes to it and **Copy address** copies it. The menu works with the keyboard: Enter, Space or the arrows open it, the arrows, Home and End move, Escape closes it.
+- In the reader, every address (the sender, To and Cc) opens a menu: **Add to contacts…** opens a new card with the name and the address in the default address book (the editor lets you pick Local or a synced one instead), **Edit contact** opens the card of a contact that has the address, **New message to…** writes to it and **Copy address** copies it. The menu works with the keyboard: Enter, Space or the arrows open it, the arrows, Home and End move, Escape closes it. In a message window the menu offers only New message and Copy address: that window has no Contacts view.
 
 ## Moving
 
@@ -69,7 +69,7 @@ Type names or addresses into **Attendees** in the event editor; they complete fr
 
 ## Invitations
 
-Invitations by mail (iMIP) show a card above the message, with the time, the organizer, conflicts with your own events, and **Accept**, **Maybe** and **Decline**, and the calendar to add it to.
+Invitations by mail (iMIP) show a card above the message, with the time, the organizer, conflicts with your own events, and **Accept**, **Maybe** and **Decline**, and the calendar to add it to. A new event goes to the calendar you pick on the card; without a pick, to the one chosen for the mail account the message is in (Settings → Accounts → Edit → *Calendar for invitations*, offered first on the card), else to the default calendar. The account's calendar counts only while it exists, is synced and can be written; otherwise the default calendar is used. A declined invitation adds nothing to the calendar, as before: only the reply goes to the organizer.
 
 ![An invitation in the reader](screenshots/invitation-light.png)
 

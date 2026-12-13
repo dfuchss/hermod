@@ -225,7 +225,17 @@ fn aligned(domain: &str, from_domain: &str) -> bool {
                 .is_some_and(|prefix| prefix.ends_with('.')))
 }
 
+/// Whether `error` is mail-auth's "signature expired": the expiry (`x=`) lay before the time
+/// of the check, so nothing else of the signature was evaluated.
+fn is_expiry(error: &mail_auth::Error) -> bool {
+    matches!(
+        error,
+        mail_auth::Error::Dkim(mail_auth::dkim::DkimError::SignatureExpired)
+    )
+}
+
 fn signature_result(output: &DkimOutput<'_>, from_domain: &str) -> DkimSignatureResult {
+    let expired = matches!(output.result(), DkimResult::Neutral(error) if is_expiry(error));
     let (outcome, reason) = match output.result() {
         DkimResult::Pass => (DkimOutcome::Pass, None),
         // A changed signed body is as broken as a failing signature, for the reader.
@@ -241,11 +251,42 @@ fn signature_result(output: &DkimOutput<'_>, from_domain: &str) -> DkimSignature
     let domain = output
         .signature()
         .map_or_else(String::new, |signature| signature.d.to_ascii_lowercase());
+    let now = u64::try_from(crate::sync::unix_now()).unwrap_or_default();
+    let expired_on = output
+        .signature()
+        .filter(|_| expired)
+        .and_then(|signature| expiry_date(signature.x, signature.t, now));
     DkimSignatureResult {
         aligned: aligned(&domain, from_domain),
         domain,
         outcome,
         reason: reason.map(ToString::to_string),
+        expired,
+        expired_on,
+    }
+}
+
+/// The date an expired signature with expiry `x` and signing time `t` (`0`: absent) expired,
+/// if it makes sense at `now`: mail-auth also calls a signature expired whose `x` is not after
+/// its `t`, so a forged one may carry any `x`. Only an `x` in the past (and after `t`) is a
+/// date to show.
+fn expiry_date(x: u64, t: u64, now: u64) -> Option<i64> {
+    (x > 0 && x < now && (t == 0 || x > t))
+        .then(|| i64::try_from(x).ok())
+        .flatten()
+}
+
+/// Marks the expired signatures of a result stored before [`DkimSignatureResult::expired`]
+/// was kept, by the reason mail-auth gave (their expiry date is not known). Only the
+/// explanation changes, never the outcome.
+fn mark_expired(check: &mut DomainCheck) {
+    let expired = mail_auth::Error::Dkim(mail_auth::dkim::DkimError::SignatureExpired).to_string();
+    for signature in &mut check.signatures {
+        if signature.outcome == DkimOutcome::Neutral
+            && signature.reason.as_deref() == Some(expired.as_str())
+        {
+            signature.expired = true;
+        }
     }
 }
 
@@ -397,7 +438,12 @@ impl<C: Connector> Engine<C> {
             .store
             .read(move |store| store.message_authentication(message))
             .await?;
-        Ok(stored.and_then(|json| serde_json::from_str(&json).ok()))
+        Ok(stored
+            .and_then(|json| serde_json::from_str::<StoredCheck>(&json).ok())
+            .map(|mut stored| {
+                mark_expired(&mut stored.check);
+                stored
+            }))
     }
 
     /// Checks DKIM and DMARC of a stored message with DNS (unless done before or turned off
@@ -766,5 +812,66 @@ mod tests {
         assert_eq!(signed(&["From", "Subject"]), 0);
         assert_eq!(signed(&["From", "autocrypt", "Autocrypt-Gossip"]), 1);
         assert_eq!(signed(&["Autocrypt", "From", "AUTOCRYPT"]), 2);
+    }
+
+    /// Only a past expiry after the signing time is a date: a forged signature may carry any.
+    #[test]
+    fn only_a_past_expiry_after_the_signing_time_is_shown() {
+        let now = 1_800_000_000;
+        assert_eq!(
+            expiry_date(1_600_000_000, 1_500_000_000, now),
+            Some(1_600_000_000)
+        );
+        assert_eq!(expiry_date(1_600_000_000, 0, now), Some(1_600_000_000));
+        // In the future (reported as expired because `x <= t`).
+        assert_eq!(expiry_date(1_900_000_000, 1_900_000_000, now), None);
+        // `x` not after `t`.
+        assert_eq!(expiry_date(1_500_000_000, 1_600_000_000, now), None);
+        assert_eq!(expiry_date(1_500_000_000, 1_500_000_000, now), None);
+        // Beyond any calendar, or beyond an i64.
+        assert_eq!(expiry_date(u64::MAX, u64::MAX, now), None);
+        assert_eq!(expiry_date(u64::MAX, 0, u64::MAX), None);
+        assert_eq!(expiry_date(0, 0, now), None);
+    }
+
+    /// Results stored before the expiry was kept: only a neutral "signature expired" is
+    /// marked, with its outcome unchanged; the stored JSON keeps its shape.
+    #[test]
+    fn old_expired_results_are_marked_when_read() {
+        let json = r#"{"signatures":[
+            {"domain":"example.com","aligned":true,"outcome":"neutral","reason":"Signature expired"},
+            {"domain":"example.com","aligned":true,"outcome":"neutral","reason":"Body length tag"},
+            {"domain":"other.net","aligned":false,"outcome":"fail","reason":"Signature expired"}],
+            "dmarc":{"domain":"example.com","outcome":"fail","policy":"reject"}}"#;
+        let mut stored: StoredCheck = serde_json::from_str(json).expect("stored result");
+        mark_expired(&mut stored.check);
+        let marked: Vec<(bool, DkimOutcome)> = stored
+            .check
+            .signatures
+            .iter()
+            .map(|signature| (signature.expired, signature.outcome))
+            .collect();
+        assert_eq!(
+            marked,
+            [
+                (true, DkimOutcome::Neutral),
+                (false, DkimOutcome::Neutral),
+                (false, DkimOutcome::Fail)
+            ]
+        );
+        assert!(
+            stored
+                .check
+                .signatures
+                .iter()
+                .all(|it| it.expired_on.is_none())
+        );
+        // The aligned `l=` signature was evaluated, so the failure is not only expiry.
+        assert!(!stored.check.dmarc_fails_on_expiry());
+        stored.check.signatures.remove(1);
+        assert!(stored.check.dmarc_fails_on_expiry());
+        let written = serde_json::to_string(&stored.check.signatures[1]).expect("json");
+        assert!(written.contains("\"fail\""), "{written}");
+        assert!(!written.contains("\"expired"), "{written}");
     }
 }

@@ -9,13 +9,19 @@
 //! A move never loses mail. The caller stops the engine and holds its store
 //! ([`crate::Engine::begin_relocation`], [`crate::Engine::while_frozen`]). [`move_data_dir`]
 //! then writes a mark into the target that names everything the copy may write there, copies
-//! every file (each synced to disk), checks the copy (the same files with the same sizes, and
-//! the store opens, which checks its `application_id` and schema), removes the mark, and only
-//! then names the new place in the location file, written atomically. A crash before that
-//! leaves the location file naming the old, untouched copy; after it, the new and complete
-//! one. A half copy keeps its mark, so it is never taken for Hermod data, and the next move
-//! into that folder removes what the mark names and starts over; any other file there stops
-//! it. The old copy stays until the user removes it ([`remove_previous`]).
+//! every file of the mail data (each synced to disk), checks the copy (the same files with the
+//! same sizes, and the store opens, which checks its `application_id` and schema), removes the
+//! mark, and only then names the new place in the location file, written atomically. A crash
+//! before that leaves the location file naming the old, untouched copy; after it, the new and
+//! complete one. A half copy keeps its mark, so it is never taken for Hermod data, and the next
+//! move into that folder removes what the mark names and starts over; any other file there
+//! stops it. The old copy stays until the user removes it ([`remove_previous`]).
+//!
+//! A move copies, replaces and removes only Hermod's own mail data ([`HERMOD_NAMES`]). The
+//! data directory may hold other files: on Windows and macOS the platform keeps settings and
+//! data in one folder, so the accounts file and the location file are there, and the updater
+//! keeps its state in the platform's data directory on every system ([`SETTINGS_NAMES`]).
+//! Those and any file Hermod does not know stay where they are.
 //!
 //! A folder that holds Hermod data already is used as it is ([`use_existing`]), or replaced by
 //! a fresh copy when the user confirms that (only Hermod's own files are removed there). Using
@@ -72,8 +78,9 @@ const LOCK_FILE: &str = "hermod.lock";
 /// memory, both made again when the store opens.
 const NOT_COPIED: [&str; 2] = [LOCK_FILE, "index.sqlite-shm"];
 
-/// What Hermod itself writes at the top of a data directory: all that a replacing copy
-/// removes from a folder with Hermod data.
+/// What Hermod itself writes at the top of a data directory: all that a move copies (but
+/// [`NOT_COPIED`]), a replacing copy replaces and the removal of an old copy deletes. A new
+/// file or folder of the mail data must be named here, or a move leaves it behind.
 const HERMOD_NAMES: [&str; 8] = [
     "index.sqlite",
     "index.sqlite-wal",
@@ -84,6 +91,12 @@ const HERMOD_NAMES: [&str; 8] = [
     crate::rules::APPLIED_FILE,
     crate::reminders::FIRED_FILE,
 ];
+
+/// What the data directory's folder may hold besides the mail data: the accounts file and the
+/// location file where the platform's settings and data folders are one (Windows, macOS),
+/// and the updater's state, which it keeps in the platform's data folder. A move never copies,
+/// replaces or removes them, and they do not make a folder count as taken.
+const SETTINGS_NAMES: [&str; 4] = ["accounts.toml", LOCATION_FILE, "updater.json", "updates"];
 
 /// Files the system leaves in folders it shows; a folder with only these counts as empty.
 const SYSTEM_FILES: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
@@ -297,7 +310,7 @@ pub fn move_data_dir(
     let listing = list(request.from)?;
     // Held until the location file names the folder: no other Hermod starts a store there
     // meanwhile, or works on one being replaced.
-    let lock = prepare(request.to, &listing, replace)?;
+    let lock = prepare(request.to, &listing, replace, request.config_file)?;
     copy(&listing, request, progress)?;
     verify(&listing, request.to, &lock)?;
     finish(request.to)?;
@@ -322,11 +335,32 @@ pub fn use_existing(request: &MoveRequest<'_>) -> Result<(), Error> {
     switched
 }
 
-/// Removes the copy the last move left behind and forgets it; returns where it was. Refused
-/// for the data directory in use (`running`) or one around or inside it, one the location
-/// file names, one another process uses, and a folder that holds no Hermod data (one with
-/// only the lock file left, by a removal that broke off, is removed).
-pub fn remove_previous(config_file: &Path, running: &Path) -> Result<PathBuf, Error> {
+/// What [`remove_previous`] did with the old copy, which is forgotten in any case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovedCopy {
+    /// Where it was.
+    pub folder: PathBuf,
+    /// Hermod's mail data was there and is gone; false: there was none left (or no folder).
+    pub data_removed: bool,
+    /// A file or folder that is not Hermod's and keeps the folder; None: the folder is gone,
+    /// or only the settings in use keep it.
+    pub kept_for: Option<String>,
+}
+
+/// Removes the copy the last move left behind and forgets it. Only Hermod's mail data goes
+/// ([`HERMOD_NAMES`]); settings files and any other file stay, and the folder itself goes only
+/// if nothing else is left in it. Settings files (and their temporary files) in a folder that
+/// is neither the accounts file's (`config_file`) nor the platform's data folder
+/// (`default_data_dir`, where the updater keeps its state) are stale copies an older Hermod's
+/// move made, and go too. Refused for the data directory in use (`running`) or one around or
+/// inside it, one the location file names, one another process uses, and a folder with
+/// Hermod's names but no store (one with only the lock file of them left, by a removal that
+/// broke off, is finished).
+pub fn remove_previous(
+    config_file: &Path,
+    running: &Path,
+    default_data_dir: &Path,
+) -> Result<RemovedCopy, Error> {
     let mut location = StorageLocation::load(config_file)?;
     let Some(previous) = location.previous.clone() else {
         return Err(refusal(
@@ -334,7 +368,7 @@ pub fn remove_previous(config_file: &Path, running: &Path) -> Result<PathBuf, Er
             "there is no old copy",
         ));
     };
-    if previous.exists() {
+    let removed = if previous.exists() {
         check_apart(running, &previous, &previous)
             .map_err(|_| refusal(&previous, "Hermod uses this folder now"))?;
         if location
@@ -347,29 +381,137 @@ pub fn remove_previous(config_file: &Path, running: &Path) -> Result<PathBuf, Er
                 "Hermod uses this folder after its restart",
             ));
         }
-        // Only its lock file left: a removal that broke off just before the end.
-        if !hermod_store::holds_store(&previous) && contents(&previous)? != Contents::Empty {
-            return Err(refusal(&previous, "the folder holds no Hermod data"));
+        remove_copy(&previous, config_file, default_data_dir)?
+    } else {
+        RemovedCopy {
+            folder: previous.clone(),
+            data_removed: false,
+            kept_for: None,
         }
-        let lock = ensure_unused(&previous)?;
-        // The database next to last, so a removal that breaks off (a file another program
-        // keeps open, as Windows' indexer or a virus scanner may) leaves a folder that still
-        // counts as Hermod data and can be removed again. The lock file last, once the lock
-        // is let go (Windows cannot remove an open file). Held while the rest goes, it keeps
-        // out a Hermod that opens this folder by hand (`--data-dir`); none does in normal
-        // use, as Hermod refuses to open the old copy.
-        let mut names = names(&previous)?;
-        names.retain(|name| name != LOCK_FILE);
-        names.sort_by_key(|name| name == DATABASE);
-        for name in names {
-            remove_path(&previous.join(&name))?;
-        }
-        drop(lock);
-        fs::remove_dir_all(&previous).map_err(|error| refusal(&previous, error))?;
-    }
+    };
     location.previous = None;
     location.save(config_file)?;
-    Ok(previous)
+    Ok(removed)
+}
+
+/// Removes Hermod's mail data in the old copy `previous` (checked to be out of use), stale
+/// settings copies where they are not the settings in use, and the folder if nothing is left.
+fn remove_copy(
+    previous: &Path,
+    config_file: &Path,
+    default_data_dir: &Path,
+) -> Result<RemovedCopy, Error> {
+    let live_settings = config_file
+        .parent()
+        .is_some_and(|folder| same_folder(folder, previous))
+        || same_folder(default_data_dir, previous);
+    let present = names(previous)?;
+    // Without a store, Hermod's names may be another program's (its own `index.sqlite`).
+    // Only the lock file of them left: a removal that broke off just before the end.
+    if !hermod_store::holds_store(previous)
+        && present
+            .iter()
+            .any(|name| name != LOCK_FILE && removable(name, config_file))
+    {
+        return Err(refusal(previous, "the folder holds no Hermod data"));
+    }
+    let data_removed = present
+        .iter()
+        .any(|name| name != LOCK_FILE && hermod_name(name));
+    let lock = ensure_unused(previous)?;
+    // The database next to last, so a removal that breaks off (a file another program
+    // keeps open, as Windows' indexer or a virus scanner may) leaves a folder that still
+    // counts as Hermod data and can be removed again. The lock file last, once the lock
+    // is let go (Windows cannot remove an open file). Held while the rest goes, it keeps
+    // out a Hermod that opens this folder by hand (`--data-dir`); none does in normal
+    // use, as Hermod refuses to open the old copy.
+    let mut doomed: Vec<OsString> = present
+        .into_iter()
+        .filter(|name| {
+            name != LOCK_FILE
+                && (removable(name, config_file)
+                    || (!live_settings && stale(previous, name, config_file)))
+        })
+        .collect();
+    doomed.sort_by_key(|name| name == DATABASE);
+    for name in doomed {
+        remove_path(&previous.join(&name))?;
+    }
+    drop(lock);
+    let lock_file = previous.join(LOCK_FILE);
+    if let Err(error) = fs::remove_file(&lock_file)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(refusal(&lock_file, error));
+    }
+    // The settings in use or files of others may be left: the folder stays then.
+    let left = names(previous)?;
+    if left.is_empty() {
+        fs::remove_dir_all(previous).map_err(|error| refusal(previous, error))?;
+    }
+    let kept_for = left
+        .into_iter()
+        .find(|name| !(live_settings && (settings_name(name) || temporary(previous, name))))
+        .map(|name| name.to_string_lossy().into_owned());
+    Ok(RemovedCopy {
+        folder: previous.to_owned(),
+        data_removed,
+        kept_for,
+    })
+}
+
+/// Whether `name`, at the top of a data directory, is Hermod's mail data: copied by a move
+/// (unless [`skipped`]), replaced by a replacing copy and deleted with an old copy. Never the
+/// accounts file (`config_file`, whatever its name) or the location file.
+fn removable(name: &OsStr, config_file: &Path) -> bool {
+    hermod_name(name) && !kept(name, config_file)
+}
+
+/// Whether `name` in `folder` (neither the accounts file's folder nor the platform's data
+/// folder) is a stale copy of a settings file an older Hermod's move made, or a temporary file
+/// left there. The folder may still hold the settings of another setup (`HERMOD_CONFIG`), so
+/// an accounts file or a location file goes only if it is the same as the one in use
+/// (`config_file`, the location file next to it); the updater's state goes (it is downloaded
+/// again).
+fn stale(folder: &Path, name: &OsStr, config_file: &Path) -> bool {
+    let path = folder.join(name);
+    let same_as = |live: &Path| match (fs::read(&path), fs::read(live)) {
+        (Ok(copy), Ok(live)) => copy == live,
+        _ => false,
+    };
+    if name == "accounts.toml" {
+        same_as(config_file)
+    } else if name == LOCATION_FILE {
+        same_as(&StorageLocation::file(config_file))
+    } else {
+        settings_name(name) || temporary(folder, name)
+    }
+}
+
+/// Whether `name` in `folder` is a temporary file an atomic write that broke off left: a
+/// plain file named as Hermod's (`tempfile`: `.tmp` and six letters or digits) or the
+/// updater's (`.updater.json.tmp`) are.
+fn temporary(folder: &Path, name: &OsStr) -> bool {
+    let name = name.to_string_lossy();
+    let hermods = name.strip_prefix(".tmp").is_some_and(|rest| {
+        rest.len() == 6 && rest.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    });
+    (hermods || name == ".updater.json.tmp")
+        && fs::symlink_metadata(folder.join(name.as_ref())).is_ok_and(|metadata| metadata.is_file())
+}
+
+fn hermod_name(name: &OsStr) -> bool {
+    HERMOD_NAMES.iter().any(|own| name == *own)
+}
+
+/// Whether `name`, at the top of a data directory, is a settings file a move leaves alone:
+/// the accounts file `config_file` (by its name), the location file or the updater's state.
+fn kept(name: &OsStr, config_file: &Path) -> bool {
+    settings_name(name) || config_file.file_name() == Some(name)
+}
+
+fn settings_name(name: &OsStr) -> bool {
+    SETTINGS_NAMES.iter().any(|setting| name == *setting)
 }
 
 /// Whether `a` and `b` are the same folder, links resolved where they exist.
@@ -470,9 +612,10 @@ fn names(folder: &Path) -> Result<Vec<OsString>, Error> {
 }
 
 fn contents(folder: &Path) -> Result<Contents, Error> {
-    // A lock file alone is no data (a store's first step, or this move's own lock).
+    // A lock file alone is no data (a store's first step, or this move's own lock); the
+    // settings files and temporary files are no reason to refuse the platform's folder.
     let mut names = names(folder)?;
-    names.retain(|name| name != LOCK_FILE);
+    names.retain(|name| name != LOCK_FILE && !settings_name(name) && !temporary(folder, name));
     Ok(if names.is_empty() {
         Contents::Empty
     } else if names.iter().any(|name| name == UNFINISHED) {
@@ -484,8 +627,9 @@ fn contents(folder: &Path) -> Result<Contents, Error> {
     })
 }
 
-/// The folders and files of a data directory (paths relative to it), without what is not
-/// copied, system files and temporary files (written atomically, they come and go).
+/// The folders and files of Hermod's mail data in a data directory (paths relative to it):
+/// only [`HERMOD_NAMES`] at its top, without what is not copied, system files and temporary
+/// files (written atomically, they come and go).
 #[derive(Debug, Default)]
 struct Listing {
     folders: Vec<PathBuf>,
@@ -523,7 +667,9 @@ fn list(root: &Path) -> Result<Listing, Error> {
         let folder = root.join(&relative);
         for entry in fs::read_dir(&folder).map_err(|error| refusal(&folder, error))? {
             let entry = entry.map_err(|error| refusal(&folder, error))?;
-            if skipped(&entry.file_name()) {
+            let name = entry.file_name();
+            let top = relative.as_os_str().is_empty();
+            if skipped(&name) || (top && !hermod_name(&name)) {
                 continue;
             }
             let path = relative.join(entry.file_name());
@@ -551,10 +697,12 @@ fn list(root: &Path) -> Result<Listing, Error> {
 /// What a copy that broke off wrote (named in its mark) and, when `replace`d, the Hermod data
 /// there are removed after the mark is on disk; a folder with any other file is refused before
 /// anything is removed.
+/// The settings files there (`config_file` by its name, see [`kept`]) are never removed.
 fn prepare(
     to: &Path,
     listing: &Listing,
     replace: bool,
+    config_file: &Path,
 ) -> Result<hermod_store::DataDirLock, Error> {
     make_folder(to)?;
     // Before anything there is looked at or removed.
@@ -564,7 +712,12 @@ fn prepare(
     ours.extend(listing.top_names());
     match contents(to)? {
         Contents::Empty => {}
-        Contents::Unfinished => ours.extend(marked(&mark)?),
+        // A mark by an older Hermod may name the settings files it copied too.
+        Contents::Unfinished => ours.extend(
+            marked(&mark)?
+                .into_iter()
+                .filter(|name| !kept(name, config_file)),
+        ),
         Contents::Store if replace => {}
         Contents::Store => return Err(refusal(to, "the folder holds Hermod data already")),
         Contents::Other => return Err(refusal(to, "the folder is not empty")),
@@ -572,7 +725,10 @@ fn prepare(
     let present: Vec<OsString> = names(to)?
         .into_iter()
         .filter(|name| {
-            name != UNFINISHED && name != LOCK_FILE && !name.to_string_lossy().starts_with(".tmp")
+            name != UNFINISHED
+                && name != LOCK_FILE
+                && !kept(name, config_file)
+                && !temporary(to, name)
         })
         .collect();
     if let Some(stranger) = present.iter().find(|name| !ours.contains(*name)) {

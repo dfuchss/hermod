@@ -23,10 +23,10 @@ pub use authentication::{
     DomainVerification, MessageAuthentication, ServerAuthentication,
 };
 pub use calendar::{
-    AgendaItem, AgendaQuery, Attendee, CalendarSummary, CancelAction, EventDetails, EventDraft,
-    EventReminder, EventStatus, EventTime, Frequency, Invitation, InvitationMethod, InvitationPlan,
-    InvitationResponse, OccurrenceRef, Participation, Person, Recurrence, Repeat, RepeatEnd,
-    StoredCopy,
+    AccountCalendar, AgendaItem, AgendaQuery, Attendee, CalendarSummary, CancelAction,
+    EventDetails, EventDraft, EventReminder, EventStatus, EventTime, Frequency, Invitation,
+    InvitationMethod, InvitationPlan, InvitationResponse, OccurrenceRef, Participation, Person,
+    Recurrence, Repeat, RepeatEnd, StoredCopy,
 };
 pub use contacts::{
     AddressBookSummary, ContactCard, ContactDetails, ContactListEntry, LOCAL_ACCOUNT,
@@ -56,7 +56,8 @@ pub use mail::{
     AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, ComposeOpen, ComposeRequest,
     ConnectionState, DisplayMessage, DraftAttachment, DraftOrigin, DraftSaved, DraftSigned,
     DraftSummary, EncryptionChoice, EngineEvent, FailedMail, HeaderMailbox, MailboxSummary,
-    MessageSummary, NewAccount, NewMailItem, OBSCURED_SUBJECT, PopOptions, ReplyKind, SyncCounts,
+    MessageSummary, MessageWindowNotice, MessageWindowStart, MoveDirection, NewAccount,
+    NewMailItem, OBSCURED_SUBJECT, PopOptions, ReplyKind, SyncCounts, WindowAction,
 };
 pub use own_keys::{
     EXPIRY_WARNING_DAYS, ImportedCertificate, KeyExpiryWarning, NewOwnKey, OwnKey, OwnKeyChoice,
@@ -103,6 +104,12 @@ pub mod event {
     /// A compose window queued a message (payload: its action, for `undo_send`): the main
     /// window offers to undo it.
     pub const MAIL_QUEUED: &str = "mail-queued";
+    /// To the main window: a message window changed mail (flags, a move, a delete): the
+    /// list and the counts load again.
+    pub const MAIL_CHANGED: &str = "mail-changed";
+    /// To the main window: a message window moved or deleted its message and closed (payload:
+    /// a [`WindowAction`](crate::WindowAction)); the main window confirms it, with Undo.
+    pub const WINDOW_ACTION: &str = "window-action";
     /// Engine events were dropped (the UI fell behind): the UI reloads what it shows.
     pub const RESYNC: &str = "resync";
     /// A search for server settings went on to its next step (payload: a

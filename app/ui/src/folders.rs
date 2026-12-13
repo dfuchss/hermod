@@ -255,6 +255,24 @@ fn MenuItems() -> impl IntoView {
     } else {
         "New folder…"
     };
+    let mark_read = menu.mailbox.clone().map(|mailbox| {
+        let ui = expect_context::<Ui>();
+        let nothing_unread = mailbox.unread_count == 0;
+        let mark = move |_| {
+            actions.close_menu(false);
+            mark_all_read(ui, &mailbox);
+        };
+        view! {
+            <button
+                role="menuitem"
+                disabled=nothing_unread
+                title=nothing_unread.then_some("No unread mail in this folder")
+                on:click=mark
+            >
+                <Icon icon=icondata::LuCheckCheck />"Mark all as read"
+            </button>
+        }
+    });
     let run_rules = menu.mailbox.clone().map(|mailbox| {
         let ui = expect_context::<Ui>();
         let run = move |_| {
@@ -311,11 +329,49 @@ fn MenuItems() -> impl IntoView {
                 <Icon icon=icondata::LuFolderPlus />{create_label}
             </button>
             {run_rules}
+            {mark_read}
             {transfer_items}
             {changes}
         </div>
     }
     .into_any()
+}
+
+/// Marks every message of `mailbox` read, also those the list has not loaded: its unread
+/// count and the rows shown change at once, the store and the server follow (offline too).
+fn mark_all_read(ui: Ui, mailbox: &MailboxSummary) {
+    let (id, account) = (mailbox.id, mailbox.account.clone());
+    ui.mailboxes.update(|all| {
+        if let Some(found) = all
+            .get_mut(&account)
+            .and_then(|mailboxes| mailboxes.iter_mut().find(|known| known.id == id))
+        {
+            found.unread_count = 0;
+        }
+    });
+    let listed = ui.query.with_untracked(|query| query.trim().is_empty())
+        && ui
+            .mailbox
+            .with_untracked(|open| open.as_ref().is_some_and(|open| open.id == id));
+    if listed {
+        ui.list().update(|list| {
+            for row in list.rows.values_mut() {
+                if !row.flags.iter().any(|flag| flag == triage::SEEN) {
+                    row.flags.push(triage::SEEN.to_owned());
+                }
+            }
+        });
+    }
+    leptos::task::spawn_local(async move {
+        if let Some(count) = ui.report(api::mark_mailbox_read(id).await) {
+            ui.notify(
+                crate::state::NoticeKind::Success,
+                triage::flag_text(triage::SEEN, true, count),
+            );
+        }
+        // The counts as stored, also after a failure.
+        ui.changed_locally(account);
+    });
 }
 
 /// Moves a menu opened near the window's right or bottom edge back inside the window.

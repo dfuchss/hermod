@@ -4,6 +4,7 @@
 //! quarantined gets a warning.
 
 use crate::api;
+use crate::format;
 use crate::icon::Icon;
 use crate::state::Ui;
 use hermod_protocol::{
@@ -231,6 +232,7 @@ fn ServerChip(server: ServerAuthentication) -> impl IntoView {
 /// Each DKIM signature and the DMARC verdict.
 #[component]
 fn CheckDetails(check: DomainCheck) -> impl IntoView {
+    let expiry_failure = check.dmarc_fails_on_expiry();
     view! {
         <div class="domain-details" role="region" aria-label="Sender domain details">
             <dl class="key-facts">
@@ -241,11 +243,12 @@ fn CheckDetails(check: DomainCheck) -> impl IntoView {
                     } else {
                         format!("DKIM · {}", signature.domain)
                     };
+                    let note = signature_note(&signature);
                     view! {
                         <dt>{domain}</dt>
                         <dd class=class>
                             {outcome}
-                            {signature.reason.map(|reason| view! { <span class="fact-note">{format!(" ({reason})")}</span> })}
+                            {note.map(|note| view! { <span class="fact-note">{note}</span> })}
                         </dd>
                     }
                 }).collect_view()}
@@ -253,13 +256,43 @@ fn CheckDetails(check: DomainCheck) -> impl IntoView {
                     let (class, outcome) = dmarc_outcome(&dmarc);
                     view! {
                         <dt>{format!("DMARC · {}", dmarc.domain)}</dt>
-                        <dd class=class>{outcome}</dd>
+                        <dd class=class>
+                            {outcome}
+                            {expiry_failure.then(|| view! { <span class="fact-note">{EXPIRED_DMARC_NOTE}</span> })}
+                        </dd>
                     }
                 })}
             </dl>
             <p class="hint">"SPF needs the address the mail came from, which only your mail server knows."</p>
         </div>
     }
+}
+
+/// Added to a DMARC failure whose only aligned signatures expired
+/// ([`DomainCheck::dmarc_fails_on_expiry`]). The failure stays: an expired signature was never
+/// checked, so it may be forged.
+const EXPIRED_DMARC_NOTE: &str = " · No signature could be checked because it has expired.";
+
+/// What follows a signature's outcome: why it did not pass. An expired one is explained
+/// without vouching for it: mail-auth judges the expiry before anything else, so it was never
+/// verified (anyone can add one with a past expiry).
+fn signature_note(signature: &DkimSignatureResult) -> Option<String> {
+    if signature.expired {
+        // A date beyond the calendar spells out as nothing: then without it.
+        let expired = signature
+            .expired_on
+            .map(format::day)
+            .filter(|day| !day.is_empty())
+            .map_or_else(|| "Expired".to_owned(), |day| format!("Expired on {day}"));
+        return Some(format!(
+            " · {expired}; Hermod checks signatures against today's date, so it could not \
+             verify this one. Older mail often shows this."
+        ));
+    }
+    signature
+        .reason
+        .as_ref()
+        .map(|reason| format!(" ({reason})"))
 }
 
 fn dkim_outcome(outcome: DkimOutcome) -> (&'static str, &'static str) {
@@ -326,6 +359,8 @@ mod tests {
             domain: domain.to_owned(),
             outcome,
             reason: None,
+            expired: false,
+            expired_on: None,
         }
     }
 
@@ -403,6 +438,85 @@ mod tests {
         for verification in [verified, DomainVerification::Pending, forged] {
             assert!(shows_own_check(&verification, false));
         }
+    }
+
+    /// An expired signature is explained with its date, without calling it valid; other
+    /// reasons are shown as they are.
+    #[test]
+    fn an_expired_signature_is_explained() {
+        let mut expired = signature("example.com", DkimOutcome::Neutral);
+        expired.reason = Some("Signature expired".to_owned());
+        expired.expired = true;
+        expired.expired_on = Some(1_600_000_000);
+        let note = signature_note(&expired).expect("note");
+        assert!(note.starts_with(" · Expired on "), "{note}");
+        assert!(note.contains("2020"), "{note}");
+        assert!(note.contains("could not verify this one"), "{note}");
+        assert!(!note.to_lowercase().contains("valid"), "{note}");
+        // A date no calendar can spell is left out.
+        expired.expired_on = Some(i64::MAX);
+        let note = signature_note(&expired).expect("note");
+        assert!(note.starts_with(" · Expired; Hermod checks"), "{note}");
+        // Stored before the date was kept.
+        expired.expired_on = None;
+        let note = signature_note(&expired).expect("note");
+        assert!(note.starts_with(" · Expired; Hermod checks"), "{note}");
+
+        let mut other = signature("example.com", DkimOutcome::Neutral);
+        other.reason = Some("Body length tag".to_owned());
+        assert_eq!(
+            signature_note(&other).as_deref(),
+            Some(" (Body length tag)")
+        );
+        assert_eq!(
+            signature_note(&signature("example.com", DkimOutcome::Pass)),
+            None
+        );
+        // The verdict and its colour stay.
+        assert_eq!(dkim_outcome(DkimOutcome::Neutral).0, "fact-warning");
+    }
+
+    /// The DMARC note shows only when every aligned signature expired; the chip stays a
+    /// failure either way.
+    #[test]
+    fn a_dmarc_failure_on_expired_signatures_gets_a_note_but_stays_a_failure() {
+        let expired = |domain: &str| DkimSignatureResult {
+            expired: true,
+            ..signature(domain, DkimOutcome::Neutral)
+        };
+        let failing = Some(dmarc(DmarcOutcome::Fail, DmarcPolicy::Reject));
+        let only_expired = DomainCheck {
+            signatures: vec![
+                expired("example.com"),
+                signature("mailer.net", DkimOutcome::Pass),
+            ],
+            dmarc: failing.clone(),
+        };
+        assert!(only_expired.dmarc_fails_on_expiry());
+        assert_eq!(checked_chip(&only_expired).0, "domain-chip fail");
+
+        let with_broken = DomainCheck {
+            signatures: vec![
+                expired("example.com"),
+                signature("example.com", DkimOutcome::Fail),
+            ],
+            dmarc: failing.clone(),
+        };
+        assert!(!with_broken.dmarc_fails_on_expiry());
+        let unsigned = DomainCheck {
+            signatures: vec![expired("mailer.net")],
+            dmarc: failing,
+        };
+        assert!(!unsigned.dmarc_fails_on_expiry());
+        let passing = DomainCheck {
+            signatures: vec![
+                expired("example.com"),
+                signature("example.com", DkimOutcome::Pass),
+            ],
+            dmarc: Some(dmarc(DmarcOutcome::Pass, DmarcPolicy::Reject)),
+        };
+        assert!(!passing.dmarc_fails_on_expiry());
+        assert!(EXPIRED_DMARC_NOTE.contains("has expired"));
     }
 
     #[test]

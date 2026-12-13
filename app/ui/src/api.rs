@@ -120,6 +120,11 @@ pub(crate) async fn rename_mailbox(
     .await
 }
 
+/// Marks every message of a folder read; returns how many were unread.
+pub(crate) async fn mark_mailbox_read(mailbox: i64) -> Result<usize, String> {
+    call("mark_mailbox_read", MailboxArgument { mailbox }).await
+}
+
 /// Deletes a folder, its messages going to Trash first.
 pub(crate) async fn delete_mailbox(mailbox: i64) -> Result<(), String> {
     call("delete_mailbox", MailboxArgument { mailbox }).await

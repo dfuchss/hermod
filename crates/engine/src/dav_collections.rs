@@ -146,7 +146,7 @@ impl<C: Connector> Engine<C> {
     }
 
     /// The collection `href` as the account's server last listed it.
-    async fn listed_collection(
+    pub(crate) async fn listed_collection(
         &self,
         account: &AccountId,
         kind: DavCollectionKind,

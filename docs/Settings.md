@@ -79,6 +79,19 @@ seconds = 10
 
 Each account has exactly one of `[account.imap]` and `[account.pop3]`.
 
+**Order.** The mail accounts are listed in the order of their `[[account]]` entries in the file: in the sidebar, the compose window's From list and every other list of accounts. Settings → Accounts moves an account up or down with the *Move up* and *Move down* buttons (keyboard included), which rewrites the file in that order; adding an account puts it last, and editing or removing one keeps the others where they are. A file you wrote keeps its order. When you edit the file by hand, reorder the entries.
+
+### `[account.invitation_calendar]`
+
+Optional. The calendar the answers to the invitations that arrive in this account go to, set in the account's settings (*Calendar for invitations*); without it, they go to the default calendar of Settings → Accounts (`default_calendar` under `[dav.collections]`).
+
+| Key | Type, default | Meaning |
+|---|---|---|
+| `account` | string | The id of the DAV account the calendar belongs to. |
+| `href` | string | The calendar's URL as the server lists it, written like the collections of `[dav.collections]` (path only, no final `/`); another spelling of the same path is read as the same calendar. |
+
+It counts only while the DAV account syncs calendars, the calendar exists, is synced and can be written; otherwise Hermod uses the default calendar and does not fail (the entry stays, and counts again once the calendar is back). The calendar you pick on the invitation itself still wins.
+
 ### `[account.imap]` and `[account.pop3]`
 
 | Key | Type, default | Meaning |
@@ -236,7 +249,7 @@ A change applies from the next sync. A folder you rename in Hermod keeps its ent
 
 ## Export and import
 
-Settings → Accounts → *Export settings…* writes a TOML file of this file's contents without passwords, file paths and `[[rule]]`; *Import settings…* reads one. Security settings (`[account.openpgp]`, `[account.smime]`, `[account.authentication]`) are never imported: an existing account keeps its own, a new one gets the defaults. See [Usage](Usage.md#import-and-export).
+Settings → Accounts → *Export settings…* writes a TOML file of this file's contents without passwords, file paths and `[[rule]]`; *Import settings…* reads one. The calendar for invitations of an account comes along (it is ignored where its DAV account or calendar does not exist). Security settings (`[account.openpgp]`, `[account.smime]`, `[account.authentication]`) are never imported: an existing account keeps its own, a new one gets the defaults. See [Usage](Usage.md#import-and-export).
 
 ## Where the mail data is
 
@@ -244,14 +257,16 @@ Settings → Storage → Location shows the [data directory](Privacy-and-Securit
 
 *Move…* asks for a folder and moves the mail data there:
 
-1. Choose an empty folder, or one that holds Hermod data already. Hermod refuses a folder inside the current one (or around it), a folder with other files, one it cannot write to, and one with too little free space.
+1. Choose an empty folder, or one that holds Hermod data already. Hermod refuses a folder inside the current one (or around it), a folder with other files (Hermod's settings files do not count), one it cannot write to, and one with too little free space.
 2. Hermod shows the folder, the space the data needs and the free space, and asks.
-3. Open compose windows save their drafts and close; if a draft cannot be saved, the move stops. Then Hermod stops syncing, sending and reminders and copies everything. It checks the copy: the same files with the same sizes, and the store opens. Then it names the new folder and restarts on it.
+3. Open compose windows save their drafts and close; if a draft cannot be saved, the move stops. Then Hermod stops syncing, sending and reminders and copies its mail data. It checks the copy: the same files with the same sizes, and the store opens. Then it names the new folder and restarts on it.
 4. The old copy stays where it is. *Remove old copy* deletes it, after asking. It is never removed by itself.
+
+Hermod moves and deletes only its mail data: the store (`index.sqlite` and its `-wal`, `-shm` and `-journal` files), the `blobs` folder, `reminders-fired.json`, `rules-applied.json` and the lock file `hermod.lock`. Everything else in the folder stays where it is and is not copied: `accounts.toml`, `storage.toml`, the updater's `updater.json` and `updates` folder, and any file Hermod does not know. On Windows and macOS the platform keeps settings and data in one folder (`%APPDATA%\org.fuchss.hermod`, `~/Library/Application Support/org.fuchss.hermod`), so after a move away from it those files are still there, and *Remove old copy* keeps them. The folder itself is removed only if nothing else is left in it; otherwise Hermod says which file keeps it. An older Hermod copied the settings files along with the data: in an old copy that is neither the settings folder nor the platform's data folder, the updater's stale files are removed too, and so are an `accounts.toml` and a `storage.toml` that are the same as the ones in use; settings that may belong to another setup stay. An old copy with no Hermod data left is only forgotten.
 
 A folder that holds Hermod data already (for example on a synced drive, or the old copy of an earlier move) may be older than the data in use. Hermod offers two choices:
 
-- *Replace it* copies the current data there. Only Hermod's own files in that folder are deleted; if it holds other files, Hermod refuses and names one. The data deleted there, contacts in Local included, may be newer than yours. The dialog shows when each last changed and warns when the folder's is newer. *Cancel* is the default button.
+- *Replace it* copies the current data there. Only Hermod's mail data in that folder is deleted, never its settings files; if it holds other files, Hermod refuses and names one. The data deleted there, contacts in Local included, may be newer than yours. The dialog shows when each last changed and warns when the folder's is newer. *Cancel* is the default button.
 - Hermod refuses both while another Hermod process uses that folder, such as `hermod-cli --data-dir`.
 - *Use it as is* restarts Hermod on that data and copies nothing. The data Hermod used before stays where it is and is not shown any more, including mail that exists only there (local folders, drafts, unsent mail) and the contacts in Local. It is not offered as an old copy to remove, because it may be the newer one.
 

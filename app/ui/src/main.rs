@@ -41,11 +41,13 @@ mod icon;
 mod identity_picker;
 mod intro;
 mod invitation;
+mod invitation_calendar;
 mod key_setup;
 mod keys;
 mod links;
 mod mail_app;
 mod message_list;
+mod message_window;
 mod move_dialog;
 mod outbox;
 mod password_dialog;
@@ -57,6 +59,7 @@ mod recipients;
 mod redirect_dialog;
 mod remote_images;
 mod roles;
+mod row_menu;
 mod rule_editor;
 mod rule_form;
 mod rules;
@@ -119,6 +122,14 @@ fn connect(ui: Ui) {
             tauri::listen(event::DISCOVERY, move |progress: DiscoveryProgress| {
                 ui.discovery_progress().set(Some(progress));
             })
+            .await?;
+            tauri::listen(event::MAIL_CHANGED, move |(): ()| ui.changed_anywhere()).await?;
+            tauri::listen(
+                event::WINDOW_ACTION,
+                move |done: hermod_protocol::WindowAction| {
+                    message_window::confirm(ui, done);
+                },
+            )
             .await?;
             compose::listen(ui).await
         };
@@ -272,6 +283,7 @@ fn App() -> impl IntoView {
     rules::Rules::provide();
     transfer::Transfers::provide();
     help::Help::provide();
+    row_menu::RowMenus::provide();
     intro::Intro::provide();
     connect(ui);
     shortcuts::handle(ui);
@@ -293,6 +305,7 @@ fn App() -> impl IntoView {
                 <Welcome />
             </Show>
             <toasts::Toasts />
+            <row_menu::RowMenuView />
             <actions::MoveDialog />
             <rule_editor::RuleEditorDialog />
             <actions::ConfirmDelete />
@@ -312,13 +325,15 @@ fn App() -> impl IntoView {
 /// How long a window waits for the regional format before it renders with the defaults.
 const REGIONAL_WAIT_MS: u32 = 2_000;
 
-/// Mounts the window's app, the compose window's or the main one, unless it is mounted already.
+/// Mounts the window's app, the compose window's, a message window's or the main one, unless it is mounted already.
 fn mount_once(mounted: &Cell<bool>) {
     if mounted.replace(true) {
         return;
     }
     if compose::is_compose_window() {
         mount_to_body(compose::ComposeApp);
+    } else if message_window::is_message_window() {
+        mount_to_body(message_window::MessageWindowApp);
     } else {
         mount_to_body(App);
     }

@@ -19,6 +19,16 @@ pub struct CalendarSummary {
     pub default: bool,
 }
 
+/// A calendar of a DAV account as the accounts file names it: by the account and the
+/// calendar's URL (compared as `collection_key` does), not by a display name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountCalendar {
+    /// The DAV account.
+    pub account: String,
+    /// The calendar's URL or path as the server lists it.
+    pub href: String,
+}
+
 /// The time range of an agenda: `start..end` as UTC seconds, and the same range as wall-clock
 /// seconds of the viewer's zone read as if UTC (`local_start..local_end`), where floating times
 /// and all-day dates are placed.
@@ -192,6 +202,10 @@ pub struct Invitation {
     pub unverified: bool,
     /// Other events at the same time.
     pub conflicts: Vec<AgendaItem>,
+    /// The calendar the mail account chose for invitations, if it exists, is synced and can
+    /// be written: where a new event goes unless the user picks another (None: the default).
+    #[serde(default)]
+    pub target_calendar: Option<i64>,
 }
 
 /// How often a repeating event repeats.

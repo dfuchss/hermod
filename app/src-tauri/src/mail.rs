@@ -601,13 +601,17 @@ pub(crate) fn restore_password(
 pub(crate) const PASSWORD_AGAIN: &str =
     "Type the password again: Hermod sends it to a new server or user only once you do.";
 
-/// Puts back what the edit form does not show: the security settings, and a connection
+/// Puts back what the edit form does not show: the security settings, the calendar for
+/// invitations (it has its own command), and a connection
 /// without TLS to a test server on this computer (only the accounts file sets that), which
 /// stays while its server does. A new server always gets TLS or STARTTLS.
 fn keep_unshown_settings(account: &mut AccountConfig, current: &AccountConfig) {
     account.openpgp = current.openpgp.clone();
     account.smime = current.smime.clone();
     account.authentication = current.authentication.clone();
+    account
+        .invitation_calendar
+        .clone_from(&current.invitation_calendar);
     match (&mut account.incoming, &current.incoming) {
         (Incoming::Imap(new), Incoming::Imap(old)) => {
             keep_plain_loopback(&mut new.security, &new.host, old.security, &old.host);
@@ -728,6 +732,7 @@ fn account_config(new: &NewAccount) -> CommandResult<AccountConfig> {
         openpgp: hermod_engine::OpenPgpSettings::default(),
         smime: hermod_engine::SmimeSettings::default(),
         authentication: hermod_engine::AuthenticationSettings::default(),
+        invitation_calendar: None,
         smtp: non_empty(&new.smtp_host).map(|smtp_host| SmtpServer {
             host: smtp_host,
             port: new.smtp_port,

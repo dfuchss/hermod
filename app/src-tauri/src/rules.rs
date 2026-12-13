@@ -52,6 +52,7 @@ pub(crate) async fn run_rules(
 ) -> CommandResult<RuleRun> {
     let result = run(&state.engine, folder).await;
     crate::badge::refresh_later(&app);
+    crate::message_window::refresh_later(&app);
     result
 }
 
@@ -89,6 +90,7 @@ mod tests {
                 openpgp: hermod_engine::OpenPgpSettings::default(),
                 smime: hermod_engine::SmimeSettings::default(),
                 authentication: hermod_engine::AuthenticationSettings::default(),
+                invitation_calendar: None,
             }],
             ..Config::default()
         }
