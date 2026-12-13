@@ -44,6 +44,8 @@ test('with mail only the footer is one row: sync state at the left, icons at the
   // Remove the contacts and calendars account: no switches are left.
   await page.keyboard.press('Meta+,');
   await settings(page).getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Accounts' }).click();
+  // The DAV account is listed after the mail accounts, once its list has loaded.
+  await expect(settings(page).getByText(/^Contacts & calendars ·/)).toBeVisible();
   await settings(page).getByRole('button', { name: 'Remove', exact: true }).last().click();
   await dialog(page).getByRole('button', { name: 'Remove account' }).click();
   await expect(bar.getByRole('button', { name: 'Calendar', exact: true })).toHaveCount(0);
