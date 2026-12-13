@@ -386,6 +386,32 @@ impl<C: Connector> Engine<C> {
         Ok(decrypted.plaintext)
     }
 
+    /// Whether `message` is a copy in its account's Drafts mailbox, which opens for writing
+    /// rather than reading: Some with the saved draft that owns it (None inside: none does,
+    /// opening takes it over, see [`Self::adopt_draft`]).
+    pub async fn draft_of_message(&self, message: MessageId) -> Result<Option<Option<i64>>, Error> {
+        let found = self
+            .store
+            .try_run(move |store| {
+                let location = store.message_location(message)?;
+                let drafts = MailboxRole::Drafts.find(store, &location.account)?;
+                if drafts.is_none_or(|drafts| drafts.id != location.mailbox) {
+                    return Ok(None);
+                }
+                let message_id = store.message_summary(message)?.envelope.message_id;
+                Ok::<_, Error>(Some((location.account, message_id)))
+            })
+            .await?;
+        let Some((account, message_id)) = found else {
+            return Ok(None);
+        };
+        let owner = match message_id {
+            Some(message_id) => self.draft_owning(&account, &message_id).await?,
+            None => None,
+        };
+        Ok(Some(owner))
+    }
+
     /// Takes over a copy in the Drafts mailbox that no saved draft owns (left there by another
     /// client) as a saved draft with the same bytes: an encrypted copy counts as sealed. The
     /// copy stays until the draft is saved again, sent or discarded, which replace or delete

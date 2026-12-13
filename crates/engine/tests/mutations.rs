@@ -1390,3 +1390,78 @@ async fn reply_draft_quotes_and_leaves_out_the_account_itself() {
     assert!(draft.body_markdown.contains("> about question"));
     setup.engine.shutdown().await;
 }
+
+/// A message window follows its message: where it is listed and its flags, and that it is
+/// gone once moved to Trash, deleted for good or expunged elsewhere.
+#[tokio::test]
+async fn the_place_of_a_message_follows_moves_and_deletes() {
+    let trash = [("Bin", Some(SpecialUse::Trash))];
+    let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &["one", "two"], &trash).await;
+    let inbox = setup.mailbox("INBOX").await;
+    let bin = setup.mailbox("Bin").await;
+    let one = setup.inbox_message("one").await;
+
+    let place = setup
+        .engine
+        .message_place(one)
+        .await
+        .unwrap()
+        .expect("listed");
+    assert_eq!((place.account, place.mailbox), (account_id(), inbox));
+    assert!(!place.flags.contains(&"\\Flagged".to_owned()));
+    setup.engine.set_flag(one, "\\Flagged", true).await.unwrap();
+    let place = setup
+        .engine
+        .message_place(one)
+        .await
+        .unwrap()
+        .expect("listed");
+    assert!(place.flags.contains(&"\\Flagged".to_owned()));
+
+    // Moved to Trash: listed there at once, before the server has it.
+    setup.engine.delete_message(one).await.unwrap();
+    let place = setup
+        .engine
+        .message_place(one)
+        .await
+        .unwrap()
+        .expect("in Trash");
+    assert_eq!(place.mailbox, bin);
+    setup.sync().await;
+    let in_trash = setup.message("Bin", "one").await.expect("in Trash");
+    setup.engine.delete_message(in_trash).await.unwrap();
+    assert_eq!(setup.engine.message_place(in_trash).await.unwrap(), None);
+
+    // Expunged by another client: gone after the next sync.
+    let two = setup.inbox_message("two").await;
+    setup.server.expunge("INBOX", Uid(2));
+    setup.sync().await;
+    assert_eq!(setup.engine.message_place(two).await.unwrap(), None);
+    setup.engine.shutdown().await;
+}
+
+/// A message in Drafts opens for writing: with the saved draft that owns its copy, or to be
+/// taken over; mail elsewhere is read.
+#[tokio::test]
+async fn a_message_in_drafts_is_known_as_a_draft() {
+    let drafts = [("Drafts", Some(SpecialUse::Drafts))];
+    let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &["one"], &drafts).await;
+    setup.server.deliver(
+        "Drafts",
+        b"From: me@example.org\r\nSubject: Elsewhere\r\nMessage-ID: <elsewhere@example.org>\r\n\r\nx\r\n",
+    );
+    setup.sync().await;
+    let inbox = setup.inbox_message("one").await;
+    assert_eq!(setup.engine.draft_of_message(inbox).await.unwrap(), None);
+    let copy = setup.message("Drafts", "Elsewhere").await.expect("copy");
+    assert_eq!(
+        setup.engine.draft_of_message(copy).await.unwrap(),
+        Some(None)
+    );
+    let owner = setup.engine.adopt_draft(copy).await.unwrap();
+    assert_eq!(
+        setup.engine.draft_of_message(copy).await.unwrap(),
+        Some(Some(owner))
+    );
+    setup.engine.shutdown().await;
+}

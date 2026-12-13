@@ -99,7 +99,8 @@ pub use discovery::Discoverer;
 pub use discovery::PlantedDns;
 pub use drafts::SavedDraft;
 pub use engine::{
-    ActionId, DownloadLimits, Engine, EngineSettings, FailedDraft, SendOptions, UndoneSend,
+    ActionId, DownloadLimits, Engine, EngineSettings, FailedDraft, MessagePlace, SendOptions,
+    UndoneSend,
 };
 pub use error::Error;
 pub use hermod_core::calendar::{CalendarId, EventId};

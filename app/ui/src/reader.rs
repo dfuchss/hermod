@@ -187,8 +187,10 @@ fn Message(message: DisplayMessage) -> impl IntoView {
         message.sanitized_html.unwrap_or_default(),
         message.remote_images,
     );
-    let add_sender =
-        view! { <crate::contacts::AddSenderButton name=sender.clone() address=address.clone() /> };
+    // A message window has no contacts view to add the sender in.
+    let add_sender = (!crate::message_window::is_message_window()).then(|| {
+        view! { <crate::contacts::AddSenderButton name=sender.clone() address=address.clone() /> }
+    });
     let avatar_class = format!("avatar tone-{}", format::avatar_tone(&sender));
     let initials = format::initials(&sender);
     // The user's own Markdown shows formatted at once; HTML mail only as the user chose.

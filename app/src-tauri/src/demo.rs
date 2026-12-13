@@ -481,7 +481,8 @@ fn large_mail(from: (&str, &str), to: (&str, &str), subject: &str, date: i64) ->
 }
 
 fn build(mail: &DemoMail, me: (&str, &str), now: i64, gpg: Option<&DemoGpg>) -> Vec<u8> {
-    let sent_by_me = mail.mailbox == "Sent";
+    // Robin wrote what is in Sent, and the draft another client left in Drafts.
+    let sent_by_me = matches!(mail.mailbox, "Sent" | "Drafts");
     let (from, to) = if sent_by_me {
         (me, mail.from)
     } else {
@@ -1006,6 +1007,17 @@ fn work_mails() -> Vec<DemoMail> {
             false,
             Plain,
             "Dear Priya,\n\nthank you for the meeting. I will send the contract comments by next week.\n\nBest regards\n\n-- \nRobin"
+        ),
+        // Left in Drafts by another client: found by a search, it opens for writing.
+        mail!(
+            "Drafts",
+            ("Mara Lindqvist", "mara@larkspur.example"),
+            "Glazing samples: open questions",
+            5 * HOUR,
+            true,
+            false,
+            Plain,
+            "Mara,\n\nbefore we order the glazing samples: do we need the triple glazing on the courtyard side too?"
         ),
         mail!(
             "Trash",

@@ -207,6 +207,7 @@ pub(crate) async fn move_data_dir(
                 .to_owned(),
         );
     }
+    crate::message_window::close_all(&app);
     state.engine.begin_relocation();
     state.engine.shutdown().await;
     let result = copy_and_restart(&app, token, mode).await;

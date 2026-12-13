@@ -1,6 +1,6 @@
 # Usage
 
-The main window has three panes: accounts and folders on the left, the message list in the middle and the reader on the right. Settings → General → Mail layout can put the list above the reader instead (**List above message**, like Thunderbird's classic view). Then each message takes one line with sender, subject and date. Drag the bar between list and reader to change the list's height, or focus it and use the arrow keys; a double click gives back the default height. Hermod remembers the layout and the height. Calendar, Contacts and Settings open in the same window; every message you write gets a [compose window](#writing-mail) of its own.
+The main window has three panes: accounts and folders on the left, the message list in the middle and the reader on the right. Settings → General → Mail layout can put the list above the reader instead (**List above message**, like Thunderbird's classic view). Then each message takes one line with sender, subject and date. Drag the bar between list and reader to change the list's height, or focus it and use the arrow keys; a double click gives back the default height. Hermod remembers the layout and the height. Calendar, Contacts and Settings open in the same window; every message you write gets a [compose window](#writing-mail) of its own, and a message can be read in a [window of its own](#message-windows).
 
 The sidebar footer shows whether your accounts are up to date, with **Sync now** next to it. Below are the switches between **Mail** (`⌘1`), **Calendar** (`⌘2`) and **Contacts** (`⌘3`), shown once a [DAV account](Contacts-and-Calendar.md) has synced calendars or address books, then **Help** (`?` icon) and **Settings** (gear). Only one of mail, calendar, contacts and settings is shown at a time: choosing a folder, Calendar or Contacts, by click or by key, closes the settings, whose changes are already saved.
 
@@ -46,6 +46,12 @@ Each account in the sidebar shows its connection state. When a server is unreach
 - **Attachments** can be saved (one or all). Documents, pictures, audio, video, calendars and contacts can also be opened with the system's app; anything else (programs, scripts, archives, web pages, attached messages) is only saved, after a warning. Opened and saved files are marked as downloaded (macOS quarantine, the Windows zone identifier), so the system's protections apply; legacy Office files (`.doc`, `.xls`, `.ppt`, `.rtf`) are opened only where that mark exists.
 - The chips below the sender show [signatures, encryption and the domain check](Encryption.md).
 - *Add sender to contacts* next to the sender opens a new contact card.
+
+### Message windows
+
+Double-click a message in the list (in either layout), press `⌘O` (Ctrl+O on Linux and Windows) or use **Open in new window** in the reader toolbar to read it in a window of its own. The window shows the same reader as the pane, with signatures, the domain check, attachments, invitations and remote images under the same rules, and the same actions: reply, reply all, forward, mark as read or unread, flag, archive, junk, move, delete, save and print. The window title is the subject.
+
+Each message opens in one window only: opening it again brings its window to the front. Moving or deleting the message in its window closes the window, and the main window confirms the action with **Undo**. If the message is moved or deleted elsewhere (in the main window, or by another client on the server), its window says that it is gone. A double-click on a draft (a message in Drafts, for example in a search) opens it in a compose window instead.
 
 ### Large mail
 
@@ -190,6 +196,7 @@ Press `?` in the main window, or choose Help → Keyboard shortcuts, for the lis
 | `N` | New event or contact (in Calendar or Contacts) |
 | `L`, `W`, `M`, `T` | In Calendar: list, week and month view, today (`J`/`K` or the arrows move on) |
 | `⌘P` (Ctrl+P) | Print the open message |
+| `⌘O` (Ctrl+O) | Open the message in a window of its own (or double-click it) |
 | `⌘,` (Ctrl+,) | Settings |
 | `?` | The shortcut list |
 

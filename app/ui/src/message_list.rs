@@ -3,7 +3,8 @@
 //! summaries a page at a time, so 10k messages scroll as fast as 10. Beside the reader each
 //! row shows the sender and date over the subject; above it (the stacked layout) a row is one
 //! line of sender, subject and date under column headers. Rows have an unread dot, flag and
-//! reply marks, and quick actions on hover. Click selects, Cmd/Ctrl-click toggles, Shift-click selects a range; j/k or the arrow
+//! reply marks, and quick actions on hover. Click selects, Cmd/Ctrl-click toggles, Shift-click
+//! selects a range, a double-click opens the message in a window of its own; j/k or the arrow
 //! keys move (with Shift they extend the selection), Cmd/Ctrl-A selects all, Escape clears it.
 
 use crate::api;
@@ -626,6 +627,12 @@ fn Row(index: usize, id: i64) -> impl IntoView {
             on:dragstart=move |_| crate::folders::drag_messages(ui, id)
             on:dragend=move |_| crate::folders::drag_ended()
             on:click=move |event| click_row(ui, id, &event)
+            on:dblclick=move |event: web_sys::MouseEvent| {
+                // Not with a modifier: those change the selection.
+                if !(event.meta_key() || event.ctrl_key() || event.shift_key()) {
+                    crate::message_window::open(ui, id);
+                }
+            }
         >
             {move || row.get().map_or_else(
                 || view! { <div class="row skeleton" role="gridcell" aria-busy="true"></div> }.into_any(),

@@ -224,6 +224,18 @@ pub(crate) fn run(ui: Ui, triage: Triage, ids: Vec<i64>, outcome: DeleteOutcome)
             }
         };
         match result {
+            // A message window closes; the main window confirms it.
+            Ok(action) if crate::message_window::is_message_window() => {
+                crate::message_window::removed(
+                    ui,
+                    hermod_protocol::WindowAction {
+                        text,
+                        action,
+                        ids,
+                        undoable,
+                    },
+                );
+            }
             Ok(action) => removed(
                 ui,
                 &ids,
@@ -277,8 +289,12 @@ fn removed(ui: Ui, ids: &[i64], action: i64, toast: NewToast, undoable: bool) {
     changed(ui);
 }
 
-/// Loads the mailboxes, the list and the pending count again after a local change.
+/// Loads the mailboxes, the list and the pending count again after a local change (a
+/// message window has none of them: the backend tells the main window).
 fn changed(ui: Ui) {
+    if crate::message_window::is_message_window() {
+        return;
+    }
     match open_account(ui) {
         Some(account) => ui.changed_locally(account),
         None => ui.changed_anywhere(),

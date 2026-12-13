@@ -56,7 +56,8 @@ pub use mail::{
     AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, ComposeOpen, ComposeRequest,
     ConnectionState, DisplayMessage, DraftAttachment, DraftOrigin, DraftSaved, DraftSigned,
     DraftSummary, EncryptionChoice, EngineEvent, FailedMail, MailboxSummary, MessageSummary,
-    NewAccount, NewMailItem, OBSCURED_SUBJECT, PopOptions, ReplyKind, SyncCounts,
+    MessageWindowNotice, NewAccount, NewMailItem, OBSCURED_SUBJECT, PopOptions, ReplyKind,
+    SyncCounts, WindowAction,
 };
 pub use own_keys::{
     EXPIRY_WARNING_DAYS, ImportedCertificate, KeyExpiryWarning, NewOwnKey, OwnKey, OwnKeyChoice,
@@ -103,6 +104,12 @@ pub mod event {
     /// A compose window queued a message (payload: its action, for `undo_send`): the main
     /// window offers to undo it.
     pub const MAIL_QUEUED: &str = "mail-queued";
+    /// To the main window: a message window changed mail (flags, a move, a delete): the
+    /// list and the counts load again.
+    pub const MAIL_CHANGED: &str = "mail-changed";
+    /// To the main window: a message window moved or deleted its message and closed (payload:
+    /// a [`WindowAction`](crate::WindowAction)); the main window confirms it, with Undo.
+    pub const WINDOW_ACTION: &str = "window-action";
     /// Engine events were dropped (the UI fell behind): the UI reloads what it shows.
     pub const RESYNC: &str = "resync";
     /// A search for server settings went on to its next step (payload: a

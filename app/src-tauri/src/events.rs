@@ -2,8 +2,8 @@
 //! `hermod-protocol`, shared with the UI.
 //!
 //! Events go to the main window only ([`MAIN_WINDOW`]): compose windows may not read mail, so
-//! they never hear of new mail, its senders or subjects; each gets just the events meant for
-//! it, by its own label.
+//! they never hear of new mail, its senders or subjects; compose and message windows hear what
+//! is meant for them through the channel their page handed over.
 //!
 //! The backend never depends on delivery, so emit errors are ignored. A UI that fell behind
 //! (lagged broadcast receiver) is told to reload through `resync`.
@@ -42,12 +42,23 @@ pub(crate) async fn forward_engine_events(
                 if let EngineEvent::DavRedirected { account, to, .. } = &engine_event {
                     crate::dav::redirect_reported(account, to);
                 }
+                // A sync may have moved, deleted or flagged a message open in a window.
+                let mail_changed = matches!(
+                    engine_event,
+                    EngineEvent::MailboxSynced { .. }
+                        | EngineEvent::OperationFailed { .. }
+                        | EngineEvent::SyncFinished { .. }
+                );
                 let _ = app.emit_to(MAIN_WINDOW, event::ENGINE, engine_event);
+                if mail_changed {
+                    crate::message_window::refresh_later(&app);
+                }
             }
             // Events were dropped: the UI cannot know what changed and reloads what it shows.
             // A new redirect report may be among them: nothing stays declined.
             Err(RecvError::Lagged(_)) => {
                 crate::dav::forget_declined(None);
+                crate::message_window::refresh_later(&app);
                 resync(&app);
             }
             Err(RecvError::Closed) => return,

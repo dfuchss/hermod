@@ -356,6 +356,30 @@ pub enum ComposeOpen {
     OnServer(i64),
 }
 
+/// What the backend tells a message window about its message, through the channel the page
+/// hands over in `message_window_start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
+pub enum MessageWindowNotice {
+    /// The message is no longer where the window opened it: moved, deleted or expunged.
+    Gone,
+    /// Its flags changed (in another window, or by a sync).
+    Flags(Vec<String>),
+}
+
+/// A move or delete a message window made before it closed, for the main window to confirm
+/// (with Undo while the action is held).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowAction {
+    /// The confirmation, e.g. "Moved to Trash".
+    pub text: String,
+    /// The action, for `undo_action`.
+    pub action: i64,
+    pub ids: Vec<i64>,
+    /// Undo can take it back.
+    pub undoable: bool,
+}
+
 /// The state of a compose window's draft after a save.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftSaved {

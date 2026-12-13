@@ -70,6 +70,7 @@ pub(crate) async fn remove_account(
     let result = mail::remove_account(&state.engine, &state.passwords, &id).await;
     crate::dav::forget_declined(Some(id.trim()));
     crate::badge::refresh_later(&app);
+    crate::message_window::refresh_later(&app);
     result
 }
 
@@ -352,27 +353,29 @@ pub(crate) async fn decrypt_message(
 /// follows when online. Returns the action (a flag change is undone by setting it back).
 #[tauri::command]
 pub(crate) async fn set_flags(
-    app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     ids: Vec<i64>,
     flag: String,
     set: bool,
 ) -> CommandResult<i64> {
     let result = triage::set_flags(&state.engine, &ids, &flag, set).await;
-    crate::badge::refresh_later(&app);
+    crate::badge::refresh_later(window.app_handle());
+    crate::message_window::changed(window.app_handle(), window.label());
     result
 }
 
 /// Moves messages to another mailbox of their account as one action, held for the undo window.
 #[tauri::command]
 pub(crate) async fn move_messages(
-    app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     ids: Vec<i64>,
     mailbox: i64,
 ) -> CommandResult<i64> {
     let result = triage::move_messages(&state.engine, &ids, mailbox).await;
-    crate::badge::refresh_later(&app);
+    crate::badge::refresh_later(window.app_handle());
+    crate::message_window::changed(window.app_handle(), window.label());
     result
 }
 
@@ -380,12 +383,13 @@ pub(crate) async fn move_messages(
 /// undo window.
 #[tauri::command]
 pub(crate) async fn delete_messages(
-    app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     ids: Vec<i64>,
 ) -> CommandResult<i64> {
     let result = triage::delete_messages(&state.engine, &ids).await;
-    crate::badge::refresh_later(&app);
+    crate::badge::refresh_later(window.app_handle());
+    crate::message_window::changed(window.app_handle(), window.label());
     result
 }
 
@@ -401,36 +405,39 @@ pub(crate) async fn delete_plan(
 /// Moves messages to the Archive mailbox of their account as one action.
 #[tauri::command]
 pub(crate) async fn archive_messages(
-    app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     ids: Vec<i64>,
 ) -> CommandResult<i64> {
     let result = triage::archive_messages(&state.engine, &ids).await;
-    crate::badge::refresh_later(&app);
+    crate::badge::refresh_later(window.app_handle());
+    crate::message_window::changed(window.app_handle(), window.label());
     result
 }
 
 /// Moves messages to the Junk mailbox of their account as one action.
 #[tauri::command]
 pub(crate) async fn junk_messages(
-    app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     ids: Vec<i64>,
 ) -> CommandResult<i64> {
     let result = triage::junk_messages(&state.engine, &ids).await;
-    crate::badge::refresh_later(&app);
+    crate::badge::refresh_later(window.app_handle());
+    crate::message_window::changed(window.app_handle(), window.label());
     result
 }
 
 /// Takes back a move, delete, archive or junk action while the undo window holds it.
 #[tauri::command]
 pub(crate) async fn undo_action(
-    app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     action: i64,
 ) -> CommandResult<()> {
     let result = triage::undo(&state.engine, action).await;
-    crate::badge::refresh_later(&app);
+    crate::badge::refresh_later(window.app_handle());
+    crate::message_window::changed(window.app_handle(), window.label());
     result
 }
 

@@ -99,6 +99,7 @@ pub(crate) fn MessageActions(
     rule_seed: Option<(Option<String>, Option<String>)>,
 ) -> impl IntoView {
     let ui = expect_context::<Ui>();
+    let in_window = crate::message_window::is_message_window();
     let targets = move || triage::selected_or(ui, Some(open.id));
     let toggle = move |flag: &'static str| open.set_flag(ui, flag, !open.has(flag), true);
     // The name of a button is its label; its hint adds the key (and is read as its description).
@@ -149,12 +150,32 @@ pub(crate) fn MessageActions(
                 targets=Callback::new(move |()| targets())
             />
             <span class="spacer"></span>
-            {rule_seed.map(|(sender, subject)| view! {
+            // A message window has no rules editor, and is the window of its own already.
+            {rule_seed.filter(|_| !in_window).map(|(sender, subject)| view! {
                 <crate::rules::CreateRuleButton account=open.account.get_value() sender subject />
             })}
+            {(!in_window).then(|| view! { <OpenWindowButton id=open.id /> })}
             <SaveButton id=open.id />
             <PrintButton print />
         </div>
+    }
+}
+
+/// Opens the open message in a window of its own (⌘O on macOS, Ctrl+O elsewhere, presses it).
+#[component]
+fn OpenWindowButton(id: i64) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    view! {
+        <button
+            class="icon-button"
+            aria-label="Open in new window"
+            data-tooltip=format!("Open in new window  {}", keys::label("Mod+O"))
+            aria-keyshortcuts="Meta+O Control+O"
+            data-shortcut="open-window"
+            on:click=move |_| crate::message_window::open(ui, id)
+        >
+            <Icon icon=icondata::LuAppWindow />
+        </button>
     }
 }
 

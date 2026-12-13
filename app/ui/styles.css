@@ -2049,6 +2049,13 @@ button.danger-button:hover:not(:disabled) { background: color-mix(in srgb, var(-
   animation: spin .8s linear infinite;
 }
 
+/* ---------------------------------------------------------------- Message window */
+/* The reader alone, filling the window; a message moved or deleted elsewhere says so. */
+.message-app { background: var(--surface-reader); }
+.message-app > .reader { flex: 1; min-height: 0; }
+.message-gone > svg { color: var(--text-tertiary); }
+.message-gone h2 { font-size: var(--text-lg); font-weight: var(--weight-semibold); color: var(--text); }
+
 /* ---------------------------------------------------------------- Drafts mailbox */
 .draft-list { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-2); display: flex; flex-direction: column; gap: 2px; }
 .draft-row { position: relative; display: flex; align-items: center; border-radius: var(--radius-md); }
