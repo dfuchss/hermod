@@ -63,6 +63,7 @@ mod settings;
 mod shortcuts;
 mod sidebar;
 mod signatures;
+mod split;
 mod state;
 mod status;
 mod storage;
@@ -240,16 +241,19 @@ fn Workspace() -> impl IntoView {
         Screen::Contacts => view! { <contacts::Contacts /> }.into_any(),
         Screen::Calendar => view! { <agenda::Agenda /> }.into_any(),
         Screen::Mail => view! {
-            <section class="list-pane" aria-label="Message list">
-                <header class="list-header">
-                    <search::SearchBox />
-                    <ListTitle />
-                    <actions::BulkBar />
-                    <outbox::FailedMailBanners />
-                </header>
-                <drafts::MailList />
-            </section>
-            <Reader />
+            <split::MailPanes>
+                <section class="list-pane" aria-label="Message list">
+                    <header class="list-header">
+                        <search::SearchBox />
+                        <ListTitle />
+                        <actions::BulkBar />
+                        <outbox::FailedMailBanners />
+                    </header>
+                    <drafts::MailList />
+                </section>
+                <split::Splitter />
+                <Reader />
+            </split::MailPanes>
         }
         .into_any(),
     }
@@ -270,7 +274,7 @@ fn App() -> impl IntoView {
     tooltip::install();
     let welcome = move || ui.accounts_loaded.get() && ui.accounts.with(Vec::is_empty);
     view! {
-        <div class=move || settings.density_class()>
+        <div class=move || settings.app_class()>
             <Show
                 when=welcome
                 fallback=move || {

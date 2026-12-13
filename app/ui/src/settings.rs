@@ -13,39 +13,46 @@ use crate::tauri::call;
 use crate::technical_text::technical_text;
 use hermod_protocol::{
     AccountSecurity, AccountSummary, AutocryptChoice, CalendarView, DavAccountSummary, Density,
-    GeneralSettings, Identity, NewAccount, NewDavAccount, OwnKey, OwnKeys, PinnedKey,
+    GeneralSettings, Identity, MailLayout, NewAccount, NewDavAccount, OwnKey, OwnKeys, PinnedKey,
     ProtectionScheme, RevocationChoice, Signature, SignaturePosition,
 };
 use leptos::prelude::*;
 use serde::Serialize;
 use std::cell::Cell;
 
-/// Row height of the message list (`--row-h` in the stylesheet), by density.
+/// Row height of the message list (`--row-h` in the stylesheet), by layout and density: two
+/// lines beside the reader, one line above it.
 const ROW_HEIGHT: i32 = 68;
 const COMPACT_ROW_HEIGHT: i32 = 52;
+const LINE_ROW_HEIGHT: i32 = 36;
+const COMPACT_LINE_ROW_HEIGHT: i32 = 28;
 
 thread_local! {
-    static COMPACT: Cell<bool> = const { Cell::new(false) };
+    /// The mail layout saves: whether one is on its way, and the latest wanted after it.
+    static LAYOUT_SAVES: std::cell::RefCell<LayoutSaves> = std::cell::RefCell::default();
+    /// The row height of the last settings seen, for code outside the reactive tree.
+    static ROW: Cell<i32> = const { Cell::new(ROW_HEIGHT) };
     /// The settings of the main window, for code outside the reactive tree (the demo).
     static CURRENT: Cell<Option<Settings>> = const { Cell::new(None) };
 }
 
-/// The height of a message list row for the chosen density. Read in a reactive context, it
-/// tracks the setting, so the list lays out again as soon as the density changes.
-pub(crate) fn row_height() -> i32 {
-    let compact = Settings::current().map_or_else(
-        || COMPACT.with(Cell::get),
-        |settings| {
-            settings
-                .general
-                .with(|general| general.density == Density::Compact)
-        },
-    );
-    if compact {
-        COMPACT_ROW_HEIGHT
-    } else {
-        ROW_HEIGHT
+/// The row height `general` asks for.
+fn row_height_of(general: &GeneralSettings) -> i32 {
+    match (general.mail_layout, general.density) {
+        (MailLayout::Columns, Density::Comfortable) => ROW_HEIGHT,
+        (MailLayout::Columns, Density::Compact) => COMPACT_ROW_HEIGHT,
+        (MailLayout::Stacked, Density::Comfortable) => LINE_ROW_HEIGHT,
+        (MailLayout::Stacked, Density::Compact) => COMPACT_LINE_ROW_HEIGHT,
     }
+}
+
+/// The height of a message list row for the chosen layout and density. Read in a reactive
+/// context, it tracks the settings, so the list lays out again as soon as either changes.
+pub(crate) fn row_height() -> i32 {
+    Settings::current().map_or_else(
+        || ROW.with(Cell::get),
+        |settings| settings.general.with(row_height_of),
+    )
 }
 
 /// The General preferences the rest of the UI follows (density, mark-read delay, the intro).
@@ -76,10 +83,8 @@ impl Settings {
             }
         });
         Effect::new(move |_| {
-            let compact = settings
-                .general
-                .with(|general| general.density == Density::Compact);
-            COMPACT.with(|cell| cell.set(compact));
+            let height = settings.general.with(row_height_of);
+            ROW.with(|cell| cell.set(height));
         });
         settings
     }
@@ -89,12 +94,21 @@ impl Settings {
         CURRENT.with(Cell::get)
     }
 
-    /// The class of the app's root for the density.
-    pub(crate) fn density_class(self) -> &'static str {
-        match self.general.with(|general| general.density) {
-            Density::Comfortable => "app",
-            Density::Compact => "app compact",
-        }
+    /// The class of the app's root for the density and the mail layout.
+    pub(crate) fn app_class(self) -> &'static str {
+        self.general
+            .with(|general| match (general.density, general.mail_layout) {
+                (Density::Comfortable, MailLayout::Columns) => "app",
+                (Density::Compact, MailLayout::Columns) => "app compact",
+                (Density::Comfortable, MailLayout::Stacked) => "app stacked",
+                (Density::Compact, MailLayout::Stacked) => "app compact stacked",
+            })
+    }
+
+    /// Whether the message list sits above the reader.
+    pub(crate) fn stacked(self) -> bool {
+        self.general
+            .with(|general| general.mail_layout == MailLayout::Stacked)
     }
 
     /// Seconds an opened message stays unread.
@@ -205,6 +219,105 @@ pub(crate) fn save_general(ui: Ui, settings: Settings, change: impl FnOnce(&mut 
     });
 }
 
+/// The mail layout and the list height above the reader, as `set_mail_layout` saves them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MailLayoutSave {
+    layout: MailLayout,
+    list_height: Option<u32>,
+}
+
+/// One save at a time: a save asked for while one is on its way waits, and only the latest
+/// of those is sent, so the file never ends with an older value. A failed save puts back what
+/// the file holds, so the screen never shows a layout that is not saved (and the same choice
+/// is tried again when made again).
+#[derive(Default)]
+struct LayoutSaves {
+    busy: bool,
+    pending: Option<MailLayoutSave>,
+    /// What the file holds, as far as known: the last save that went through, or the values
+    /// read before the first one.
+    saved: Option<MailLayoutSave>,
+}
+
+impl LayoutSaves {
+    /// Takes `wanted` in (`before`: the values shown until now); true if it is to be sent now.
+    fn ask(&mut self, wanted: MailLayoutSave, before: MailLayoutSave) -> bool {
+        self.saved.get_or_insert(before);
+        if self.busy {
+            self.pending = Some(wanted);
+            false
+        } else {
+            self.busy = true;
+            true
+        }
+    }
+
+    /// The save of `sent` finished (`ok`: it went through): the one to send next, and the
+    /// values to show again if it failed and nothing newer follows.
+    fn done(
+        &mut self,
+        sent: MailLayoutSave,
+        ok: bool,
+    ) -> (Option<MailLayoutSave>, Option<MailLayoutSave>) {
+        if ok {
+            self.saved = Some(sent);
+        }
+        let next = self.pending.take();
+        self.busy = next.is_some();
+        let restore = if ok || next.is_some() {
+            None
+        } else {
+            self.saved
+        };
+        (next, restore)
+    }
+}
+
+impl MailLayoutSave {
+    fn of(general: &GeneralSettings) -> Self {
+        Self {
+            layout: general.mail_layout,
+            list_height: general.stacked_list_height,
+        }
+    }
+}
+
+/// Changes the mail layout or the list height and saves just those (never the rest of the
+/// General preferences, which may have changed elsewhere since they were read). Nothing is
+/// written when nothing changed.
+pub(crate) fn save_layout(ui: Ui, settings: Settings, change: impl FnOnce(&mut GeneralSettings)) {
+    let before = settings.general.get_untracked();
+    let mut general = before;
+    change(&mut general);
+    if general == before {
+        return;
+    }
+    settings.general.set(general);
+    let wanted = MailLayoutSave::of(&general);
+    let first =
+        LAYOUT_SAVES.with(|saves| saves.borrow_mut().ask(wanted, MailLayoutSave::of(&before)));
+    if !first {
+        return;
+    }
+    leptos::task::spawn_local(async move {
+        let mut next = Some(wanted);
+        while let Some(save) = next {
+            let ok = ui
+                .report(call::<()>("set_mail_layout", save).await)
+                .is_some();
+            let (following, restore) = LAYOUT_SAVES.with(|saves| saves.borrow_mut().done(save, ok));
+            if let Some(restore) = restore {
+                settings.general.update(|general| {
+                    general.mail_layout = restore.layout;
+                    general.stacked_list_height = restore.list_height;
+                });
+            }
+            next = following;
+        }
+    });
+}
+
 #[component]
 fn GeneralSection() -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -265,7 +378,7 @@ fn with_current<T: Copy + Ord>(offered: &[T], current: T) -> Vec<T> {
     choices
 }
 
-/// Density, calendar view and signature position: choices of a few.
+/// Density, mail layout, calendar view and signature position: choices of a few.
 #[component]
 fn GeneralChoices() -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -283,6 +396,12 @@ fn GeneralChoices() -> impl IntoView {
                 on:click=move |_| save_general(ui, settings, |g| g.signature_position = position)>{label}</button>
         }
     };
+    let layout = move |choice: MailLayout, label: &'static str| {
+        view! {
+            <button type="button" aria-pressed=move || general.with(|g| g.mail_layout == choice).to_string()
+                on:click=move |_| save_layout(ui, settings, |g| g.mail_layout = choice)>{label}</button>
+        }
+    };
     let calendar_view = move |choice: CalendarView, label: &'static str| {
         view! {
             <button type="button" aria-pressed=move || general.with(|g| g.calendar_view == choice).to_string()
@@ -294,6 +413,12 @@ fn GeneralChoices() -> impl IntoView {
             <div class="segmented">
                 {density(Density::Comfortable, "Comfortable")}
                 {density(Density::Compact, "Compact")}
+            </div>
+        </SettingRow>
+        <SettingRow label="Mail layout" hint="The message list beside the message or above it.">
+            <div class="segmented">
+                {layout(MailLayout::Columns, "Columns")}
+                {layout(MailLayout::Stacked, "List above message")}
             </div>
         </SettingRow>
         <SettingRow label="Calendar view" hint="What the calendar shows when it opens.">
@@ -1191,9 +1316,57 @@ mod tests {
     fn fingerprints_are_grouped_and_rows_follow_the_density() {
         assert_eq!(group_fingerprint("ABCD1234EF"), "ABCD 1234 EF");
         assert_eq!(row_height(), ROW_HEIGHT);
-        COMPACT.with(|compact| compact.set(true));
+        ROW.with(|row| row.set(COMPACT_ROW_HEIGHT));
         assert_eq!(row_height(), COMPACT_ROW_HEIGHT);
-        COMPACT.with(|compact| compact.set(false));
+        ROW.with(|row| row.set(ROW_HEIGHT));
+    }
+
+    #[test]
+    fn layout_saves_go_one_at_a_time_and_only_the_latest_waits() {
+        let save = |height| MailLayoutSave {
+            layout: MailLayout::Stacked,
+            list_height: Some(height),
+        };
+        let mut saves = LayoutSaves::default();
+        assert!(saves.ask(save(300), save(200)));
+        assert!(!saves.ask(save(310), save(300)));
+        assert!(!saves.ask(save(320), save(310)));
+        assert_eq!(saves.done(save(300), true), (Some(save(320)), None));
+        assert!(!saves.ask(save(330), save(320)), "still busy with 320");
+        assert_eq!(saves.done(save(320), true), (Some(save(330)), None));
+        assert_eq!(saves.done(save(330), true), (None, None));
+        assert!(saves.ask(save(340), save(330)), "idle again");
+    }
+
+    #[test]
+    fn a_failed_layout_save_shows_what_the_file_holds_again() {
+        let save = |height| MailLayoutSave {
+            layout: MailLayout::Stacked,
+            list_height: Some(height),
+        };
+        let mut saves = LayoutSaves::default();
+        assert!(saves.ask(save(300), save(200)));
+        assert_eq!(saves.done(save(300), false), (None, Some(save(200))));
+        // A newer choice waiting is sent rather than the old one put back.
+        assert!(saves.ask(save(300), save(200)));
+        assert!(!saves.ask(save(310), save(300)));
+        assert_eq!(saves.done(save(300), false), (Some(save(310)), None));
+        assert_eq!(saves.done(save(310), true), (None, None));
+        assert!(saves.ask(save(320), save(310)));
+        assert_eq!(saves.done(save(320), false), (None, Some(save(310))));
+    }
+
+    #[test]
+    fn rows_are_one_line_above_the_reader() {
+        let mut general = GeneralSettings::default();
+        assert_eq!(general.mail_layout, MailLayout::Columns);
+        assert_eq!(row_height_of(&general), ROW_HEIGHT);
+        general.mail_layout = MailLayout::Stacked;
+        assert_eq!(row_height_of(&general), LINE_ROW_HEIGHT);
+        general.density = Density::Compact;
+        assert_eq!(row_height_of(&general), COMPACT_LINE_ROW_HEIGHT);
+        general.mail_layout = MailLayout::Columns;
+        assert_eq!(row_height_of(&general), COMPACT_ROW_HEIGHT);
     }
 
     #[test]
@@ -1210,6 +1383,10 @@ mod tests {
             .general
             .update(|general| general.density = Density::Compact);
         assert_eq!(height.get_untracked(), COMPACT_ROW_HEIGHT);
+        settings
+            .general
+            .update(|general| general.mail_layout = MailLayout::Stacked);
+        assert_eq!(height.get_untracked(), COMPACT_LINE_ROW_HEIGHT);
         CURRENT.with(|current| current.set(None));
     }
 }

@@ -40,6 +40,25 @@ impl CalendarView {
     }
 }
 
+/// How the mail screen lays out the message list and the reader.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MailLayout {
+    /// The list beside the reader, rows of two lines.
+    #[default]
+    Columns,
+    /// The list above the reader, rows of one line (Thunderbird's classic view).
+    Stacked,
+}
+
+impl MailLayout {
+    /// Whether this is the default layout (the accounts file then omits it).
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// The first-start intro: due until it was finished or skipped once.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -72,6 +91,12 @@ pub struct GeneralSettings {
     /// The view the calendar opens in.
     #[serde(default)]
     pub calendar_view: CalendarView,
+    /// Where the message list goes: beside the reader or above it.
+    #[serde(default)]
+    pub mail_layout: MailLayout,
+    /// The height of the message list above the reader, in pixels; None: the default share.
+    #[serde(default)]
+    pub stacked_list_height: Option<u32>,
     /// Adding an account may look up the domain (never the address) in Thunderbird's
     /// provider database at Mozilla.
     #[serde(default = "provider_database_by_default")]
@@ -100,6 +125,8 @@ impl Default for GeneralSettings {
             density: Density::default(),
             signature_position: SignaturePosition::default(),
             calendar_view: CalendarView::default(),
+            mail_layout: MailLayout::default(),
+            stacked_list_height: None,
             provider_database: provider_database_by_default(),
             intro: IntroState::Due,
         }
@@ -197,4 +224,35 @@ pub struct PinnedKey {
     pub fingerprint: String,
     /// Unix seconds.
     pub pinned_at: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Settings from a backend before the mail layout existed read as the columns layout
+    /// with the default list height; the layout is written in kebab case.
+    #[test]
+    fn the_mail_layout_defaults_to_columns() {
+        let mut value = serde_json::to_value(GeneralSettings::default()).unwrap();
+        let fields = value.as_object_mut().unwrap();
+        fields.remove("mail_layout");
+        fields.remove("stacked_list_height");
+        let old: GeneralSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(old.mail_layout, MailLayout::Columns);
+        assert_eq!(old.stacked_list_height, None);
+        assert!(MailLayout::Columns.is_default() && !MailLayout::Stacked.is_default());
+        let stacked = GeneralSettings {
+            mail_layout: MailLayout::Stacked,
+            stacked_list_height: Some(300),
+            ..GeneralSettings::default()
+        };
+        let json = serde_json::to_value(stacked).unwrap();
+        assert_eq!(json["mail_layout"], "stacked");
+        assert_eq!(json["stacked_list_height"], 300);
+        assert_eq!(
+            serde_json::from_value::<GeneralSettings>(json).unwrap(),
+            stacked
+        );
+    }
 }

@@ -74,7 +74,7 @@ pub use search::{
 };
 pub use settings::{
     AccountSecurity, AutocryptChoice, CalendarView, Density, GeneralSettings, Identity, IntroState,
-    PinnedKey, RevocationChoice, SchemeDefaults, SignaturePosition,
+    MailLayout, PinnedKey, RevocationChoice, SchemeDefaults, SignaturePosition,
 };
 pub use signature::{
     Signature, carries_signature, delimiter_number, delimiter_start, insert_signature, is_block_at,

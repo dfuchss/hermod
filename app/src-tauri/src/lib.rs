@@ -83,6 +83,7 @@ pub fn run() {
             commands::update_account,
             commands::general_settings,
             commands::set_general_settings,
+            commands::set_mail_layout,
             commands::account_form,
             commands::set_identities,
             commands::signatures,

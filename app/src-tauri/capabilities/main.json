@@ -92,6 +92,7 @@
     "allow-update-account",
     "allow-general-settings",
     "allow-set-general-settings",
+    "allow-set-mail-layout",
     "allow-account-form",
     "allow-set-identities",
     "allow-signatures",

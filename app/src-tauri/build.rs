@@ -95,6 +95,7 @@ const COMMANDS: &[&str] = &[
     "update_account",
     "general_settings",
     "set_general_settings",
+    "set_mail_layout",
     "account_form",
     "set_identities",
     "signatures",

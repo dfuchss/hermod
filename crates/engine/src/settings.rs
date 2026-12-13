@@ -11,7 +11,8 @@ use hermod_core::AccountId;
 use hermod_mime::{Draft, Mailbox};
 use hermod_protocol::{
     AccountSecurity, AutocryptChoice, CalendarView, Density, GeneralSettings, Identity, IntroState,
-    PinnedKey, ProtectionScheme, RevocationChoice, SchemeDefaults, Signature, SignaturePosition,
+    MailLayout, PinnedKey, ProtectionScheme, RevocationChoice, SchemeDefaults, Signature,
+    SignaturePosition,
 };
 use hermod_store::HtmlScope;
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,12 @@ pub struct Appearance {
     /// The view the calendar opens in.
     #[serde(default, skip_serializing_if = "CalendarView::is_default")]
     pub calendar_view: CalendarView,
+    /// Where the message list goes: beside the reader or above it.
+    #[serde(default, skip_serializing_if = "MailLayout::is_default")]
+    pub mail_layout: MailLayout,
+    /// The height of the message list above the reader, in pixels (dragged by the user).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stacked_list_height: Option<u32>,
     /// The intro was finished or skipped; it opens by itself only before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub intro_done: bool,
@@ -150,6 +157,8 @@ impl<C: Connector> Engine<C> {
             mark_read_seconds: preferences.reading.mark_read_seconds,
             density: preferences.appearance.density,
             calendar_view: preferences.appearance.calendar_view,
+            mail_layout: preferences.appearance.mail_layout,
+            stacked_list_height: preferences.appearance.stacked_list_height,
             signature_position: preferences.compose.signature_position,
             provider_database: preferences.discovery.provider_database,
             intro: if preferences.appearance.intro_done {
@@ -161,7 +170,9 @@ impl<C: Connector> Engine<C> {
     }
 
     /// Changes the General settings and saves them; the undo window applies to changes made
-    /// from now on.
+    /// from now on. The mail layout and the list height are left alone: only
+    /// [`Self::set_mail_layout`] writes them, so an older copy of the settings never puts back
+    /// an older height.
     pub async fn set_general_settings(&self, general: GeneralSettings) -> Result<(), Error> {
         let show = general.html_by_default.then_some(true);
         self.store
@@ -181,6 +192,23 @@ impl<C: Connector> Engine<C> {
             preferences.compose.signature_position = general.signature_position;
             preferences.discovery.provider_database = general.provider_database;
             user.undo_window = Duration::from_secs(general.undo_seconds);
+            old
+        };
+        self.save_or_restore(old).await
+    }
+
+    /// Changes the mail layout and the height of the list above the reader, and nothing else:
+    /// the splitter saves often, and must never write back other preferences.
+    pub async fn set_mail_layout(
+        &self,
+        layout: MailLayout,
+        stacked_list_height: Option<u32>,
+    ) -> Result<(), Error> {
+        let old = {
+            let mut user = self.user_settings();
+            let old = user.clone();
+            user.preferences.appearance.mail_layout = layout;
+            user.preferences.appearance.stacked_list_height = stacked_list_height;
             old
         };
         self.save_or_restore(old).await
