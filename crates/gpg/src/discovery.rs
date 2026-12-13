@@ -124,7 +124,10 @@ fn is_chocolatey_shim(path: &Path) -> bool {
 /// timeout would end the launcher rather than the program.
 #[cfg(windows)]
 fn real_program(path: PathBuf) -> PathBuf {
-    let Ok(shim) = std::fs::read_to_string(path.with_extension("shim")) else {
+    let Some(shim) = std::fs::read(path.with_extension("shim"))
+        .ok()
+        .and_then(|bytes| decode_shim(&bytes))
+    else {
         return path;
     };
     let mut target = None;
@@ -142,6 +145,23 @@ fn real_program(path: PathBuf) -> PathBuf {
     target
         .filter(|target| target.is_absolute() && target.is_file())
         .unwrap_or(path)
+}
+
+/// The text of a `.shim` file: UTF-8 (with or without a byte order mark), or UTF-16LE with its
+/// byte order mark (as PowerShell writes it).
+#[cfg(windows)]
+fn decode_shim(bytes: &[u8]) -> Option<String> {
+    if let Some(utf16) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = utf16
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
+            .collect();
+        return String::from_utf16(&units).ok();
+    }
+    let utf8 = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    String::from_utf8(utf8.to_vec()).ok()
 }
 
 #[cfg(not(windows))]
@@ -411,7 +431,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(SystemEnvironment.real_program(shim.clone()), program);
-        assert_eq!(find_gpgsm(Some(&shim), &SystemEnvironment), Some(program));
+        assert_eq!(
+            find_gpgsm(Some(&shim), &SystemEnvironment),
+            Some(program.clone())
+        );
+        // Written with a byte order mark, in UTF-8 or UTF-16LE.
+        let line = format!("path = \"{}\"\r\n", program.display());
+        std::fs::write(
+            shims.join("gpgsm.shim"),
+            [&[0xEF_u8, 0xBB, 0xBF][..], line.as_bytes()].concat(),
+        )
+        .unwrap();
+        assert_eq!(SystemEnvironment.real_program(shim.clone()), program);
+        let utf16: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain(line.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        std::fs::write(shims.join("gpgsm.shim"), utf16).unwrap();
+        assert_eq!(SystemEnvironment.real_program(shim.clone()), program);
         // A shim that adds arguments of its own stays.
         std::fs::write(
             shims.join("gpgsm.shim"),
