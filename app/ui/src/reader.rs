@@ -3,6 +3,7 @@
 //! (written in Hermod) shows formatted the same way, its source a click away.
 
 use crate::actions::{BulkSummary, MessageActions, OpenMessage};
+use crate::address_menu::AddressMenu;
 use crate::api;
 use crate::authentication::DomainStatus;
 use crate::format;
@@ -15,7 +16,7 @@ use crate::security::SecurityStatus;
 use crate::sidebar::LOGO;
 use crate::state::Ui;
 use crate::triage::SEEN;
-use hermod_protocol::{ComposeDraft, DisplayMessage, HtmlPreference};
+use hermod_protocol::{ComposeDraft, DisplayMessage, HeaderMailbox, HtmlPreference};
 use leptos::prelude::*;
 
 /// Decrypting the open message when the user asks for it. Selecting a message never makes gpg
@@ -168,10 +169,16 @@ fn Message(message: DisplayMessage) -> impl IntoView {
         .signature
         .as_ref()
         .and_then(|signature| signature.sender.clone());
+    // The address of a named sender as the backend parsed it (the joined text only for a
+    // message without entries).
+    let named_address = match message.from_mailboxes.first() {
+        Some(first) => first.address.clone().filter(|_| first.name.is_some()),
+        None => format::sender_address(&from),
+    };
     let address = match &idn_sender {
-        Some(ascii) if format::sender_address(&from).is_some() => Some(ascii.clone()),
+        Some(ascii) if named_address.is_some() => Some(ascii.clone()),
         Some(_) => None,
-        None => vouched.or_else(|| format::sender_address(&from)),
+        None => vouched.or_else(|| named_address.clone()),
     };
     let sender_address = address.clone();
     let rule_seed = (format::sender_address(&from), message.subject.clone());
@@ -187,8 +194,16 @@ fn Message(message: DisplayMessage) -> impl IntoView {
         message.sanitized_html.unwrap_or_default(),
         message.remote_images,
     );
-    let add_sender =
-        view! { <crate::contacts::AddSenderButton name=sender.clone() address=address.clone() /> };
+    // The sender's menu (add to contacts, write, copy) goes to the address shown, else to the
+    // A-label of a bare look-alike address, else to the address parsed from the header (never
+    // to text parsed from the shown name).
+    let menu_address = address.clone().or_else(|| idn_sender.clone()).or_else(|| {
+        message
+            .from_mailboxes
+            .first()
+            .and_then(|first| first.address.clone())
+    });
+    let sender_name = Some(sender.clone()).filter(|name| Some(name) != menu_address.as_ref());
     let avatar_class = format!("avatar tone-{}", format::avatar_tone(&sender));
     let initials = format::initials(&sender);
     // The user's own Markdown shows formatted at once; HTML mail only as the user chose.
@@ -219,14 +234,22 @@ fn Message(message: DisplayMessage) -> impl IntoView {
                     <div class=avatar_class aria-hidden="true">{initials}</div>
                     <div class="sender-block">
                         <div class="sender-line">
-                            <span class="sender-name ellipsis" title=from.clone()>{sender}</span>
-                            {address.map(|address| view! { <span class="sender-address ellipsis">{address}</span> })}
-                            {add_sender}
+                            {match menu_address {
+                                Some(menu_address) => view! {
+                                    <AddressMenu name=sender_name address=menu_address class="sender-button">
+                                        <span class="sender-name ellipsis" title=from.clone()>{sender}</span>
+                                        {address.map(|address| view! { <span class="sender-address ellipsis">{address}</span> })}
+                                    </AddressMenu>
+                                }.into_any(),
+                                None => view! {
+                                    <span class="sender-name ellipsis" title=from.clone()>{sender}</span>
+                                }.into_any(),
+                            }}
                             <span class="message-date">{date}</span>
                         </div>
                         {idn_sender.map(|ascii| view! { <LookAlikeDomain ascii /> })}
-                        {recipients("To", message.to)}
-                        {recipients("Cc", message.cc)}
+                        {recipients("To", message.to, message.to_mailboxes)}
+                        {recipients("Cc", message.cc, message.cc_mailboxes)}
                     </div>
                 </div>
                 <SecurityStatus
@@ -282,12 +305,41 @@ fn print_action(
     })
 }
 
-fn recipients(label: &'static str, value: Option<String>) -> impl IntoView {
+/// The To or Cc line from the entries the backend split: each address opens its menu, an
+/// entry without one shows its name. Without entries, the joined `value` shows as it is.
+fn recipients(
+    label: &'static str,
+    value: Option<String>,
+    mailboxes: Vec<HeaderMailbox>,
+) -> impl IntoView {
     value.filter(|value| !value.trim().is_empty()).map(|value| {
+        let count = mailboxes.len();
+        let entries = mailboxes
+            .into_iter()
+            .enumerate()
+            .map(|(index, mailbox)| {
+                let separator = (index + 1 < count).then_some(", ");
+                let shown = match (mailbox.name, mailbox.address) {
+                    (name, Some(address)) => {
+                        let text = name
+                            .as_ref()
+                            .map_or_else(|| address.clone(), |name| format!("{name} <{address}>"));
+                        view! { <AddressMenu name address>{text}</AddressMenu> }.into_any()
+                    }
+                    (name, None) => name.unwrap_or_default().into_any(),
+                };
+                view! { {shown}{separator} }
+            })
+            .collect_view();
+        let entries = if count == 0 {
+            value.into_any()
+        } else {
+            entries.into_any()
+        };
         view! {
             <div class="recipients">
                 <span class="recipient-label">{label}":"</span>
-                {value}
+                {entries}
             </div>
         }
     })
@@ -457,7 +509,7 @@ fn TextLink(url: String, mail: bool) -> impl IntoView {
     }
 }
 
-fn compose_to(ui: Ui, address: &str) {
+pub(crate) fn compose_to(ui: Ui, address: &str) {
     ui.compose_new();
     ui.compose.update(|draft| {
         if let Some(draft) = draft {

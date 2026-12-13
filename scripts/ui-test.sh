@@ -13,7 +13,9 @@ cd "$(dirname "$0")/.."
 step() { printf '\n==> %s\n' "$*"; }
 
 # The test runner stops every app it starts; this catches what a crash or Ctrl-C leaves.
-bridge="$PWD/target/ui-bridge/hermod"
+exe=""
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exe=".exe" ;; esac
+bridge="$PWD/target/ui-bridge/hermod$exe"
 cleanup() {
     pkill -KILL -f "^$bridge" 2>/dev/null || true
 }

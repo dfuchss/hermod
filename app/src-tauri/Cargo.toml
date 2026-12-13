@@ -18,11 +18,12 @@ demo = ["hermod-engine/fake", "dep:hermod-dav", "dep:hermod-imap", "dep:keyring-
 # The browser UI tests' bridge to the demo app's commands (src/ui_bridge.rs, app/ui-tests).
 # Debug builds only; scripts/check.sh keeps it out of the app.
 ui-bridge = ["demo"]
-# Trying an update by hand (docs/Releasing.md): the updater runs in debug builds too and reads
-# HERMOD_DEV_RELEASE_DIR, a folder to update from instead of GitHub. Never in shipped builds:
-# releases are unsigned, so whoever sets the variable could hand Hermod any "update".
-# scripts/check.sh keeps it out of the app's defaults.
-update-testing = []
+# Trying an update by hand (docs/Releasing.md): the updater runs in debug builds too, and the
+# library's feature `dev-release-dir` lets a release build (a bundle to test) honour
+# HERMOD_DEV_RELEASE_DIR, a folder to update from instead of GitHub; debug builds honour it
+# anyway. Never in shipped builds: releases are unsigned, so whoever sets the variable could
+# hand Hermod any "update". scripts/check.sh keeps both features out of the app's defaults.
+update-testing = ["tauri-plugin-self-update/dev-release-dir"]
 
 [dependencies]
 # The local time of event reminders.

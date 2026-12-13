@@ -154,6 +154,8 @@ pub enum Error {
     UnknownDraft(i64),
     #[error("unknown address book {0:?}")]
     UnknownAddressBook(hermod_core::contacts::AddressBookId),
+    #[error("the store has no Local address book")]
+    NoLocalAddressBook,
     #[error("unknown contact {0:?}")]
     UnknownContact(hermod_core::contacts::ContactId),
     #[error("unknown calendar {0:?}")]

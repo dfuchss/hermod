@@ -71,6 +71,7 @@ pub(crate) fn display_message(
     verdicts: Verdicts,
 ) -> DisplayMessage {
     let headers = message.headers;
+    let mailboxes = message.mailboxes;
     DisplayMessage {
         id: id.0,
         account: state.location.account.to_string(),
@@ -80,6 +81,9 @@ pub(crate) fn display_message(
         from: headers.from,
         to: headers.to,
         cc: headers.cc,
+        from_mailboxes: mailboxes.from,
+        to_mailboxes: mailboxes.to,
+        cc_mailboxes: mailboxes.cc,
         date: headers.date,
         body_text: message.body_text,
         sanitized_html: message.sanitized_html,

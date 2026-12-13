@@ -35,8 +35,9 @@ pub struct Appearance {
     /// The view the calendar opens in.
     #[serde(default, skip_serializing_if = "CalendarView::is_default")]
     pub calendar_view: CalendarView,
-    /// Where the message list goes: beside the reader or above it.
-    #[serde(default, skip_serializing_if = "MailLayout::is_default")]
+    /// Where the message list goes: beside the reader or above it. Always written, so a
+    /// choice stays whatever the default is later.
+    #[serde(default)]
     pub mail_layout: MailLayout,
     /// The height of the message list above the reader, in pixels (dragged by the user).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -51,6 +52,23 @@ pub struct Appearance {
 pub struct ComposeSettings {
     #[serde(default)]
     pub signature_position: SignaturePosition,
+}
+
+/// The `[contacts]` table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactsSettings {
+    /// New contacts go to the Local address book (Hermod's own, synced nowhere), chosen as the
+    /// default; then no DAV address book is the default (see `local_contacts.rs`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_default: bool,
+}
+
+impl ContactsSettings {
+    /// Nothing chosen (the accounts file then omits the table).
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
 }
 
 /// An `[[identity]]`: a sender address of `account`. Once an account has any, they are its

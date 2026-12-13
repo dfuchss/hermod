@@ -2,8 +2,9 @@
 
 use crate::tauri::call;
 use hermod_protocol::{
-    ConflictChoice, ContactCard, ContactDetails, ContactListEntry, DavAccountSummary, DavConflict,
-    EventDetails, EventDraft, InvitationPlan, InvitationResponse, OccurrenceRef,
+    AddressBookSummary, ConflictChoice, ContactCard, ContactDetails, ContactListEntry,
+    DavAccountSummary, DavConflict, EventDetails, EventDraft, InvitationPlan, InvitationResponse,
+    OccurrenceRef,
 };
 use serde::Serialize;
 
@@ -46,6 +47,21 @@ struct ListContactsArguments<'a> {
 pub(crate) async fn list_contacts(query: &str) -> Result<Vec<ContactListEntry>, String> {
     let query = Some(query.trim()).filter(|query| !query.is_empty());
     call("list_contacts", ListContactsArguments { query }).await
+}
+
+/// The Local address book (on this device only).
+pub(crate) async fn local_address_book() -> Result<AddressBookSummary, String> {
+    call("local_address_book", ()).await
+}
+
+#[derive(Serialize)]
+struct AddressArgument<'a> {
+    address: &'a str,
+}
+
+/// The contact that has `address` among its addresses, if any.
+pub(crate) async fn contact_by_address(address: &str) -> Result<Option<i64>, String> {
+    call("contact_by_address", AddressArgument { address }).await
 }
 
 #[derive(Serialize)]

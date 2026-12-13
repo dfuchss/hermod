@@ -2,7 +2,15 @@
 
 use serde::{Deserialize, Serialize};
 
-/// A synced address book.
+/// The account id of the Local address book: Hermod's own, kept only in its store and synced
+/// nowhere. Mail and DAV accounts cannot take this id.
+pub const LOCAL_ACCOUNT: &str = "hermod:local";
+
+/// The remote id of the Local address book. No server produces it: a DAV collection's id is
+/// the path of its URL (starting with `/`).
+pub const LOCAL_ADDRESS_BOOK: &str = "hermod:local";
+
+/// A synced address book, or the Local one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddressBookSummary {
     pub id: i64,
@@ -13,9 +21,13 @@ pub struct AddressBookSummary {
     pub contact_count: u64,
     /// The server lets the user read but not change it.
     pub read_only: bool,
-    /// New contacts go here (the default the user chose; it is synced and writable).
+    /// New contacts go here (the default the user chose; it is synced and writable). Local is
+    /// the default when chosen, and when no DAV address book can take new contacts.
     #[serde(default)]
     pub default: bool,
+    /// The Local address book (account [`LOCAL_ACCOUNT`]): on this device only.
+    #[serde(default)]
+    pub local: bool,
 }
 
 /// A contact as the contacts list shows it.

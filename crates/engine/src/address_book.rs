@@ -6,13 +6,16 @@ use crate::connector::Connector;
 use crate::dav_queue::{self, Deletion, Item};
 use crate::engine::Engine;
 use crate::error::Error;
+use crate::local_contacts;
 use crate::vcard;
 use hermod_core::AccountId;
 use hermod_core::contacts::{AddressBookId, ContactId};
 use hermod_protocol::{
     ContactCard, ContactDetails, ContactListEntry, RecipientSuggestion, SuggestionSource,
 };
-use hermod_store::{ContactEntry, NewContact, Store, StoredAddressBook, StoredContact};
+use hermod_store::{
+    ContactEntry, ContactFields, NewContact, Store, StoredAddressBook, StoredContact,
+};
 use std::collections::HashSet;
 
 /// Stored mail looked at for suggestions: the newest matching messages.
@@ -20,7 +23,7 @@ const MAIL_SUGGESTION_MESSAGES: usize = 200;
 /// Addresses the contacts search looks at.
 const MAX_FOUND_CONTACTS: usize = 500;
 
-/// The address book of a DAV account, if the server lets the user change it.
+/// The address book of a DAV account (or Local), if the server lets the user change it.
 fn writable_book(
     store: &Store,
     book: AddressBookId,
@@ -37,6 +40,56 @@ fn writable_book(
         )));
     }
     Ok(book)
+}
+
+/// Saves the contact of a DAV address book here and queues the save for its server.
+fn save_queued(
+    store: &Store,
+    book: &StoredAddressBook,
+    contact: Option<ContactId>,
+    vcard: String,
+    fields: ContactFields,
+) -> Result<ContactId, Error> {
+    let title = fields
+        .display_name
+        .clone()
+        .unwrap_or_else(|| "Contact".to_owned());
+    store.atomically(|store| {
+        let mut base = None;
+        let id = if let Some(id) = contact {
+            let stored = store.contact(id)?;
+            if stored.address_book != book.id {
+                return Err(Error::InvalidContact(
+                    "the contact is in another address book".to_owned(),
+                ));
+            }
+            let changed = NewContact {
+                remote_id: stored.remote_id,
+                version: stored.version,
+                vcard,
+                fields,
+            };
+            base = Some(stored.vcard);
+            store.update_contact(id, &changed)?;
+            id
+        } else {
+            let new = NewContact {
+                remote_id: dav_queue::pending_id(store)?,
+                version: String::new(),
+                vcard,
+                fields,
+            };
+            store.insert_contact(book.id, &new)?
+        };
+        dav_queue::queue_save(
+            store,
+            &book.account,
+            Item::Contact(id),
+            &title,
+            base.as_deref(),
+        )?;
+        Ok(id)
+    })
 }
 
 /// The largest image, in bytes, a row of the contacts list loads: there is no image decoder here
@@ -76,66 +129,38 @@ impl<C: Connector> Engine<C> {
                 "a new contact needs a UID in its vCard".to_owned(),
             ));
         }
-        let accounts = self.dav_account_ids();
+        let accounts = self.contact_account_ids();
         let (account, id) = self
             .store
             .try_run(move |store| {
                 let book = writable_book(store, book, &accounts)?;
-                let title = fields
-                    .display_name
-                    .clone()
-                    .unwrap_or_else(|| "Contact".to_owned());
-                store.atomically(|store| {
-                    let mut base = None;
-                    let id = if let Some(id) = contact {
-                        let stored = store.contact(id)?;
-                        if stored.address_book != book.id {
-                            return Err(Error::InvalidContact(
-                                "the contact is in another address book".to_owned(),
-                            ));
-                        }
-                        let changed = NewContact {
-                            remote_id: stored.remote_id,
-                            version: stored.version,
-                            vcard,
-                            fields,
-                        };
-                        base = Some(stored.vcard);
-                        store.update_contact(id, &changed)?;
-                        id
-                    } else {
-                        let new = NewContact {
-                            remote_id: dav_queue::pending_id(store)?,
-                            version: String::new(),
-                            vcard,
-                            fields,
-                        };
-                        store.insert_contact(book.id, &new)?
-                    };
-                    dav_queue::queue_save(
-                        store,
-                        &book.account,
-                        Item::Contact(id),
-                        &title,
-                        base.as_deref(),
-                    )?;
-                    Ok((book.account.clone(), id))
-                })
+                if local_contacts::is_local(&book.account) {
+                    return Ok((None, local_contacts::save(store, book.id, contact, vcard)?));
+                }
+                let id = save_queued(store, &book, contact, vcard, fields)?;
+                Ok((Some(book.account), id))
             })
             .await?;
-        self.nudge_dav(&account).await;
+        if let Some(account) = account {
+            self.nudge_dav(&account).await;
+        }
         Ok(id)
     }
 
     /// Deletes the contact here at once and on the server when the account's waiting changes
-    /// are replayed (if the server still has the stored version; else the user chooses).
+    /// are replayed (if the server still has the stored version; else the user chooses). A
+    /// Local contact is simply deleted.
     pub async fn delete_contact(&self, contact: ContactId) -> Result<(), Error> {
-        let accounts = self.dav_account_ids();
+        let accounts = self.contact_account_ids();
         let account = self
             .store
             .try_run(move |store| {
                 let stored = store.contact(contact)?;
                 let book = writable_book(store, stored.address_book, &accounts)?;
+                if local_contacts::is_local(&book.account) {
+                    store.remove_contact(contact)?;
+                    return Ok(None);
+                }
                 let deletion = Deletion {
                     account: &book.account,
                     item: Item::Contact(contact),
@@ -146,22 +171,24 @@ impl<C: Connector> Engine<C> {
                     mail: Vec::new(),
                 };
                 dav_queue::queue_delete(store, &deletion)?;
-                Ok(book.account)
+                Ok(Some(book.account))
             })
             .await?;
-        self.nudge_dav(&account).await;
+        if let Some(account) = account {
+            self.nudge_dav(&account).await;
+        }
         Ok(())
     }
 
-    /// Moves the contact into another address book, also one of another DAV account: here at
-    /// once; on the servers it is made in the target first, and only then deleted from the
-    /// source (see `dav_move.rs`). Returns the contact's new id.
+    /// Moves the contact into another address book, also one of another DAV account or Local:
+    /// here at once; on the servers it is made in the target first, and only then deleted from
+    /// the source (see `dav_move.rs`). Returns the contact's new id.
     pub async fn move_contact(
         &self,
         contact: ContactId,
         book: AddressBookId,
     ) -> Result<ContactId, Error> {
-        let accounts = self.dav_account_ids();
+        let accounts = self.contact_account_ids();
         let moved = self
             .store
             .try_run(move |store| {
@@ -175,15 +202,23 @@ impl<C: Connector> Engine<C> {
         }
     }
 
-    /// The contacts of every address book of the DAV accounts, by address book and name.
+    /// The contacts of every address book of the DAV accounts and of Local, by address book and
+    /// name; not the Local contacts moving to a DAV address book (see `local_contacts.rs`).
     pub async fn contact_list(&self) -> Result<Vec<ContactListEntry>, Error> {
-        let accounts = self.dav_account_ids();
+        let accounts = self.contact_account_ids();
         self.store
-            .run(move |store| {
+            .try_run(move |store| {
+                let moving = local_contacts::moving(store, &accounts)?;
                 let mut entries = Vec::new();
                 for account in &accounts {
                     for book in store.address_books(account)? {
-                        entries.extend(store.contact_entries(book.id)?.into_iter().map(list_entry));
+                        entries.extend(
+                            store
+                                .contact_entries(book.id)?
+                                .into_iter()
+                                .filter(|entry| !moving.contains(&entry.id.0))
+                                .map(list_entry),
+                        );
                     }
                 }
                 Ok(entries)
@@ -289,16 +324,24 @@ impl<C: Connector> Engine<C> {
             .map(drop)
     }
 
-    /// Contacts whose name or address has words starting with the words of `query`.
+    /// Contacts whose name or address has words starting with the words of `query`; not the
+    /// Local contacts hidden while they move to a DAV address book (their copies are found).
     pub async fn search_contacts(
         &self,
         query: &str,
         limit: usize,
     ) -> Result<Vec<RecipientSuggestion>, Error> {
         let query = query.to_owned();
+        let accounts = self.contact_account_ids();
         let found = self
             .store
-            .run(move |store| store.search_contacts(&query, limit))
+            .try_read(move |store| {
+                let moving = local_contacts::moving(store, &accounts)?;
+                let mut found = store.search_contacts(&query, limit + moving.len())?;
+                found.retain(|found| !moving.contains(&found.contact.0));
+                found.truncate(limit);
+                Ok::<_, Error>(found)
+            })
             .await?;
         Ok(found
             .into_iter()

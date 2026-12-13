@@ -29,8 +29,8 @@ pub use calendar::{
     StoredCopy,
 };
 pub use contacts::{
-    AddressBookSummary, ContactCard, ContactDetails, ContactListEntry, LabeledValue, PostalAddress,
-    RecipientSuggestion, SuggestionSource,
+    AddressBookSummary, ContactCard, ContactDetails, ContactListEntry, LOCAL_ACCOUNT,
+    LOCAL_ADDRESS_BOOK, LabeledValue, PostalAddress, RecipientSuggestion, SuggestionSource,
 };
 pub use crypto::{
     AutocryptAdvice, AutocryptRecommendation, CertificateChain, CertificateStatus,
@@ -55,8 +55,8 @@ pub use download::{
 pub use mail::{
     AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, ComposeOpen, ComposeRequest,
     ConnectionState, DisplayMessage, DraftAttachment, DraftOrigin, DraftSaved, DraftSigned,
-    DraftSummary, EncryptionChoice, EngineEvent, FailedMail, MailboxSummary, MessageSummary,
-    NewAccount, NewMailItem, OBSCURED_SUBJECT, PopOptions, ReplyKind, SyncCounts,
+    DraftSummary, EncryptionChoice, EngineEvent, FailedMail, HeaderMailbox, MailboxSummary,
+    MessageSummary, NewAccount, NewMailItem, OBSCURED_SUBJECT, PopOptions, ReplyKind, SyncCounts,
 };
 pub use own_keys::{
     EXPIRY_WARNING_DAYS, ImportedCertificate, KeyExpiryWarning, NewOwnKey, OwnKey, OwnKeyChoice,

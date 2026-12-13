@@ -127,6 +127,8 @@ pub fn run() {
             commands::apply_reply,
             commands::suggest_recipients,
             dav_edit::list_contacts,
+            dav_edit::local_address_book,
+            dav_edit::contact_by_address,
             dav_edit::contact_details,
             dav_edit::contact_photo,
             dav_edit::create_contact,

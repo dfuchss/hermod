@@ -337,3 +337,65 @@ fn the_list_marks_the_contacts_the_engine_found_a_photo_in() {
         [("Ann".to_owned(), false), ("Bob".to_owned(), false)]
     );
 }
+
+#[test]
+fn every_store_has_the_local_address_book_and_keeps_it() {
+    let (_directory, store, book) = open_with_book();
+    let local = store.local_address_book().expect("Local");
+    assert_eq!(local.account.as_str(), hermod_protocol::LOCAL_ACCOUNT);
+    assert_eq!(local.remote_id, hermod_protocol::LOCAL_ADDRESS_BOOK);
+    assert_eq!(local.display_name.as_deref(), Some("Local"));
+    assert!(!local.read_only);
+    assert_ne!(local.id, book);
+    // Neither it nor its account can be removed; its contacts can.
+    assert!(store.remove_account(&local.account).is_err());
+    let id = store
+        .insert_contact(
+            local.id,
+            &contact("local:1", "1", "Grace", &["Grace@Navy.example"]),
+        )
+        .expect("insert");
+    assert_eq!(emails(&store, "grace"), ["Grace@Navy.example"]);
+    store.remove_contact(id).expect("remove");
+    assert_eq!(store.local_address_book().expect("Local").contact_count, 0);
+}
+
+#[test]
+fn contacts_are_found_by_an_address_in_any_case() {
+    let (_directory, mut store, book) = open_with_book();
+    upsert(
+        &mut store,
+        book,
+        vec![
+            contact(
+                "a",
+                "1",
+                "Ada",
+                &["ada@example.org", "Lovelace@Example.org"],
+            ),
+            contact("b", "1", "Ada Work", &["ada@example.org"]),
+        ],
+    );
+    let ada = store
+        .contact_by_remote_id(book, "a")
+        .expect("a")
+        .expect("Ada");
+    let work = store
+        .contact_by_remote_id(book, "b")
+        .expect("b")
+        .expect("Ada Work");
+    assert_eq!(
+        store
+            .contacts_with_email(" LOVELACE@example.org ")
+            .expect("found"),
+        [ada]
+    );
+    assert_eq!(
+        store.contacts_with_email("ada@example.org").expect("found"),
+        [ada, work]
+    );
+    assert_eq!(
+        store.contacts_with_email("eve@example.org").expect("none"),
+        Vec::<hermod_core::contacts::ContactId>::new()
+    );
+}

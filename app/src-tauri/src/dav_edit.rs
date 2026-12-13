@@ -12,8 +12,8 @@ use crate::mail::CommandResult;
 use crate::state::AppState;
 use hermod_engine::{AddressBookId, CalendarId, ContactId, EventId};
 use hermod_protocol::{
-    ConflictChoice, ContactCard, ContactDetails, ContactListEntry, DavConflict, EventDetails,
-    EventDraft, InvitationPlan, InvitationResponse, OccurrenceRef,
+    AddressBookSummary, ConflictChoice, ContactCard, ContactDetails, ContactListEntry, DavConflict,
+    EventDetails, EventDraft, InvitationPlan, InvitationResponse, OccurrenceRef,
 };
 use tauri::State;
 
@@ -33,6 +33,28 @@ pub(crate) async fn list_contacts(
         _ => state.engine.contact_list().await,
     }
     .map_err(message)
+}
+
+/// The Local address book (on this device only), with whether new contacts go there.
+#[tauri::command]
+pub(crate) async fn local_address_book(
+    state: State<'_, AppState>,
+) -> CommandResult<AddressBookSummary> {
+    state.engine.local_address_book().await.map_err(message)
+}
+
+/// The contact that has `address` among its addresses, if any.
+#[tauri::command]
+pub(crate) async fn contact_by_address(
+    state: State<'_, AppState>,
+    address: String,
+) -> CommandResult<Option<i64>> {
+    state
+        .engine
+        .contact_by_address(&address)
+        .await
+        .map(|found| found.map(|id| id.0))
+        .map_err(message)
 }
 
 /// The contact with the fields the editor shows.

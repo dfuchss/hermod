@@ -55,6 +55,7 @@ mod imip;
 mod import;
 mod incoming;
 mod invitations;
+mod local_contacts;
 mod located;
 mod manual;
 mod news;
@@ -138,6 +139,6 @@ pub use relocation::{
     move_data_dir, remove_previous, use_existing,
 };
 pub use reminders::{ReminderClock, ReminderScheduler, SystemClock, instant_in, local_in};
-pub use settings::{Appearance, ComposeSettings, IdentityConfig, Reading};
+pub use settings::{Appearance, ComposeSettings, ContactsSettings, IdentityConfig, Reading};
 pub use settings_transfer::MAX_SETTINGS_BYTES;
 pub use triage::DeletePlan;

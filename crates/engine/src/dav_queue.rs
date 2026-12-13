@@ -128,6 +128,14 @@ pub(crate) struct Payload {
     /// the copy is on the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) releases: Option<i64>,
+    /// The save of a Local contact's copy: the Local contact (store id), hidden while the copy
+    /// waits and deleted once it is on the server (see `dav_move.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) local_original: Option<i64>,
+    /// The deletion of an original moved to Local: the Local copy stays whatever the user
+    /// chooses in a conflict about it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) moved_to_local: bool,
     /// A change of the user's own event with attendees: the mail that tells them (see
     /// `organizer.rs`), queued in the outbox in one durable step with the change's end once
     /// the server has exactly this change. A change dropped before (discarded, or the
@@ -832,6 +840,7 @@ pub(crate) fn conflicts(store: &Store, account: &AccountId) -> Result<Vec<DavCon
                 title: payload.title,
                 deletion: matches!(change, Change::Delete(_)),
                 keeps_their_changes: matches!(item, Item::Contact(_)) && payload.base.is_some(),
+                moved_to_local: payload.moved_to_local,
                 problem,
             })
         })

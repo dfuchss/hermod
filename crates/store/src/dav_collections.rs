@@ -36,7 +36,7 @@ pub struct ListedCollection {
 }
 
 impl Store {
-    /// How `account`'s server schedules (see `schema_v7.sql`); None if not found out yet.
+    /// How `account`'s server schedules (see `schema_v8.sql`); None if not found out yet.
     pub fn scheduling(&self, account: &AccountId) -> Result<Option<Scheduling>, Error> {
         Ok(self
             .connection

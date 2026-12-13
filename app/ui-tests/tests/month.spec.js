@@ -187,3 +187,24 @@ test('settings: the calendar opens in the chosen view, switching views does not 
   await page.getByRole('button', { name: 'Calendar' }).click();
   await expect(views(page).getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true');
 });
+
+test('the calendars are a titled row under the toolbar, in every window width', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await page.keyboard.press('Meta+2');
+  const calendar = page.getByRole('region', { name: 'Calendar' });
+  await expect(calendar).toBeVisible();
+  const bar = calendar.getByRole('group', { name: 'Calendars' });
+  await expect(bar).toBeVisible();
+  await expect(bar.getByText('Calendars', { exact: true })).toBeVisible();
+  await expect(bar.getByRole('listitem')).toHaveText(['Personal', 'Rowing club', 'Work']);
+  // Under the toolbar, above the days.
+  const toolbar = await calendar.locator('.agenda-toolbar').boundingBox();
+  const row = await bar.boundingBox();
+  expect(row.y).toBeGreaterThanOrEqual(toolbar.y + toolbar.height - 1);
+  await page.mouse.move(1, 1);
+  await shoot(page, 'calendar-bar');
+  // Narrow windows keep it (it used to vanish below 1100 px).
+  await page.setViewportSize({ width: 900, height: 700 });
+  await expect(bar).toBeVisible();
+});

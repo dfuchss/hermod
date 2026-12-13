@@ -33,7 +33,6 @@ CREATE INDEX pop_messages_by_message ON pop_messages(message_id);
 -- index sqlite_autoindex_calendars_1 ON calendars, made by SQLite
 -- index sqlite_autoindex_contacts_1 ON contacts, made by SQLite
 -- index sqlite_autoindex_dav_collections_1 ON dav_collections, made by SQLite
--- index sqlite_autoindex_dav_scheduling_1 ON dav_scheduling, made by SQLite
 -- index sqlite_autoindex_events_1 ON events, made by SQLite
 -- index sqlite_autoindex_mailboxes_1 ON mailboxes, made by SQLite
 -- index sqlite_autoindex_messages_1 ON messages, made by SQLite
@@ -49,7 +48,6 @@ CREATE TABLE contact_emails(id INTEGER PRIMARY KEY,contact_id INTEGER NOT NULL R
 CREATE VIRTUAL TABLE contact_search USING fts5(name,email,content = '',contentless_delete = 1,tokenize = 'unicode61 remove_diacritics 2',prefix = '1 2 3');
 CREATE TABLE contacts(id INTEGER PRIMARY KEY AUTOINCREMENT,address_book_id INTEGER NOT NULL REFERENCES address_books(id)ON DELETE CASCADE,remote_id TEXT NOT NULL,version TEXT NOT NULL,vcard TEXT NOT NULL,display_name TEXT,has_photo INTEGER NOT NULL DEFAULT 0 CHECK(has_photo IN(0,1)),UNIQUE(address_book_id,remote_id))STRICT;
 CREATE TABLE dav_collections(account_id TEXT NOT NULL REFERENCES accounts(id)ON DELETE CASCADE,kind TEXT NOT NULL CHECK(kind IN('address-book','calendar')),remote_id TEXT NOT NULL,display_name TEXT,color TEXT CHECK(color IS NULL OR(length(color)= 7 AND color GLOB '#[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]')),read_only INTEGER NOT NULL DEFAULT 0 CHECK(read_only IN(0,1)),PRIMARY KEY(account_id,kind,remote_id))STRICT;
-CREATE TABLE dav_scheduling(account_id TEXT PRIMARY KEY REFERENCES accounts(id)ON DELETE CASCADE,server_schedules INTEGER NOT NULL CHECK(server_schedules IN(0,1)),addresses TEXT NOT NULL DEFAULT '')STRICT;
 CREATE TABLE drafts(id INTEGER PRIMARY KEY AUTOINCREMENT,account_id TEXT NOT NULL REFERENCES accounts(id)ON DELETE CASCADE,blob_hash TEXT NOT NULL CHECK(length(blob_hash)= 64 AND blob_hash NOT GLOB '*[^0-9a-f]*'),fields TEXT NOT NULL CHECK(json_valid(fields)),revision INTEGER NOT NULL,server_mailbox_id INTEGER REFERENCES mailboxes(id)ON DELETE SET NULL,server_uid INTEGER,server_uid_validity INTEGER,server_revision INTEGER,updated_at INTEGER NOT NULL DEFAULT(unixepoch()))STRICT;
 CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT,calendar_id INTEGER NOT NULL REFERENCES calendars(id)ON DELETE CASCADE,remote_id TEXT NOT NULL,version TEXT NOT NULL,ical TEXT NOT NULL,uid TEXT,window_start INTEGER NOT NULL,window_end INTEGER NOT NULL,UNIQUE(calendar_id,remote_id))STRICT;
 CREATE TABLE headers_only(message_id INTEGER PRIMARY KEY REFERENCES messages(id)ON DELETE CASCADE,stored_size INTEGER NOT NULL,dropped INTEGER NOT NULL DEFAULT 0 CHECK(dropped IN(0,1)),manual INTEGER NOT NULL DEFAULT 0 CHECK(manual IN(0,1)))STRICT;
@@ -69,6 +67,8 @@ CREATE TABLE sqlite_sequence(name,seq);
 CREATE TRIGGER contact_emails_leave_search AFTER DELETE ON contact_emails BEGIN DELETE FROM contact_search WHERE rowid = old.id;END;
 CREATE TRIGGER drafts_blob_candidate AFTER DELETE ON drafts BEGIN INSERT OR IGNORE INTO blob_candidates(hash)VALUES(old.blob_hash);END;
 CREATE TRIGGER drafts_revision_blob_candidate AFTER UPDATE OF blob_hash ON drafts WHEN old.blob_hash IS NOT new.blob_hash BEGIN INSERT OR IGNORE INTO blob_candidates(hash)VALUES(old.blob_hash);END;
+CREATE TRIGGER local_account_stays BEFORE DELETE ON accounts WHEN old.id = 'hermod:local' BEGIN SELECT RAISE(ABORT,'the Local address book cannot be removed');END;
+CREATE TRIGGER local_address_book_stays BEFORE DELETE ON address_books WHEN old.account_id = 'hermod:local' BEGIN SELECT RAISE(ABORT,'the Local address book cannot be removed');END;
 CREATE TRIGGER messages_blob_candidate AFTER DELETE ON messages BEGIN INSERT OR IGNORE INTO blob_candidates(hash)VALUES(old.blob_hash);END;
 CREATE TRIGGER messages_leave_authentication AFTER DELETE ON messages WHEN NOT EXISTS(SELECT 1 FROM messages WHERE blob_hash = old.blob_hash)BEGIN DELETE FROM message_authentication WHERE blob_hash = old.blob_hash;END;
 CREATE TRIGGER messages_leave_search AFTER DELETE ON messages BEGIN DELETE FROM message_search WHERE rowid = old.id;END;

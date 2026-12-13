@@ -1,4 +1,4 @@
-// The mail layout: the list beside the reader (default) or above it, with a splitter.
+// The mail layout: the list above the reader (default), with a splitter, or beside it.
 import { test, expect, shoot } from '../support/fixtures.js';
 import { messageList, openMessage, reader, row, waitForInbox } from '../support/ui.js';
 
@@ -19,30 +19,19 @@ async function chooseLayout(page, name) {
   await waitForInbox(page);
 }
 
-test('the list goes above the reader and back', async ({ app }) => {
+test('the list is above the reader by default; Columns puts it beside and back', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
   await openMessage(page, /revised floor plan/);
-  await expect(splitter(page)).toHaveCount(0);
+  await expect(splitter(page)).toBeVisible();
   let list = await listPane(page).boundingBox();
   let message = await reader(page).boundingBox();
-  expect(list.x + list.width).toBeLessThanOrEqual(message.x + 1);
-  const twoLines = await row(page, /revised floor plan/).boundingBox();
-  await shoot(page, 'layout-columns');
-
-  await chooseLayout(page, 'List above message');
-  expect(app.bridge.callsOf('set_mail_layout').at(-1).args.layout).toBe('stacked');
-  await expect(splitter(page)).toBeVisible();
-  await openMessage(page, /revised floor plan/);
-  list = await listPane(page).boundingBox();
-  message = await reader(page).boundingBox();
   expect(list.y + list.height).toBeLessThanOrEqual(message.y + 1);
   expect(Math.abs(list.x - message.x)).toBeLessThanOrEqual(1);
   expect(Math.abs(list.width - message.width)).toBeLessThanOrEqual(1);
   // One line per message, under column headers, as wide as the reader.
   const oneLine = await row(page, /revised floor plan/).boundingBox();
-  expect(oneLine.height).toBeLessThan(twoLines.height);
-  expect(oneLine.width).toBeGreaterThan(twoLines.width);
+  expect(oneLine.width).toBeGreaterThan(message.width / 2);
   // Every cell has its header: the marks and the quick actions have hidden ones.
   await expect(messageList(page).getByRole('columnheader'))
     .toHaveText(['From', 'Subject', 'Status', 'Date', 'Actions']);
@@ -52,20 +41,31 @@ test('the list goes above the reader and back', async ({ app }) => {
   await page.mouse.move(0, 0);
   await expect(row(page, /site meeting moved/).getByRole('gridcell')).toHaveCount(headers);
   await shoot(page, 'layout-stacked');
+  // Nobody chose: Settings shows the default as pressed, and nothing was saved.
+  expect(app.bridge.callsOf('set_mail_layout')).toHaveLength(0);
 
   await chooseLayout(page, 'Columns');
   expect(app.bridge.callsOf('set_mail_layout').at(-1).args.layout).toBe('columns');
   await expect(splitter(page)).toHaveCount(0);
   await expect(messageList(page).getByRole('columnheader')).toHaveCount(0);
+  await openMessage(page, /revised floor plan/);
   list = await listPane(page).boundingBox();
   message = await reader(page).boundingBox();
   expect(list.x + list.width).toBeLessThanOrEqual(message.x + 1);
+  const twoLines = await row(page, /revised floor plan/).boundingBox();
+  expect(oneLine.height).toBeLessThan(twoLines.height);
+  expect(oneLine.width).toBeGreaterThan(twoLines.width);
+  await shoot(page, 'layout-columns');
+
+  await chooseLayout(page, 'List above message');
+  expect(app.bridge.callsOf('set_mail_layout').at(-1).args.layout).toBe('stacked');
+  await expect(splitter(page)).toBeVisible();
 });
 
 test('stacked: selection and j/k move through the one-line rows', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
-  await chooseLayout(page, 'List above message');
+  await expect(splitter(page)).toBeVisible();
   await expect(heading(page)).toHaveText('No message selected');
   await shoot(page, 'layout-stacked-empty');
   await openMessage(page, /revised floor plan/);
@@ -88,7 +88,6 @@ test('stacked: selection and j/k move through the one-line rows', async ({ app }
 test('stacked: the splitter height and the layout survive a reload', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
-  await chooseLayout(page, 'List above message');
   const saves = () => app.bridge.callsOf('set_mail_layout');
   const savedHeight = () => saves().at(-1).args.listHeight;
   const before = await listPane(page).boundingBox();

@@ -307,14 +307,14 @@ fn existing_view(location: Location, target: DataDirTarget) -> impl IntoView {
     let replaced = target.clone();
     let (age, newer) = ages(&target);
     let warning = if newer {
-        "The data in this folder changed more recently than the data Hermod uses now. Replacing it deletes that newer data for good."
+        "The data in this folder changed more recently than the data Hermod uses now. Replacing it deletes that newer data for good, including mail and contacts in Local that exist only there."
     } else {
-        "The data in this folder may be newer than the data Hermod uses now. Replacing it deletes it for good."
+        "The data in this folder may be newer than the data Hermod uses now. Replacing it deletes it for good, including mail and contacts in Local that exist only there."
     };
     view! {
         {header("This folder holds Hermod data already", path, true)}
         <p class="dialog-text">{age}</p>
-        <p class="dialog-text"><strong>"Use it as is"</strong>" restarts Hermod on that data and copies nothing. The data Hermod uses now stays where it is but is no longer shown, including mail that exists only there (local folders, drafts, unsent mail)."</p>
+        <p class="dialog-text"><strong>"Use it as is"</strong>" restarts Hermod on that data and copies nothing. The data Hermod uses now stays where it is but is no longer shown, including mail that exists only there (local folders, drafts, unsent mail) and the contacts in Local."</p>
         <p class="dialog-text"><strong>"Replace it"</strong>" copies the current data there and deletes Hermod's files in the folder, nothing else. "<strong>{warning}</strong></p>
         <div class="dialog-actions">
             <button type="button" class="primary" autofocus on:click=move |_| location.step.set(Step::Closed)>"Cancel"</button>
@@ -365,18 +365,23 @@ fn moving_view(progress: DataDirMoveProgress) -> impl IntoView {
     }
 }
 
+/// The move is done. A restart follows by itself a moment later (the app holds the store until
+/// then), so there is nothing to confirm; only a move without a restart (the demo) has an OK.
 fn done_view(location: Location, moved: &DataDirMoved) -> impl IntoView {
-    let text = if moved.restarting {
-        "Hermod restarts now and uses the new folder."
+    let restarting = moved.restarting;
+    let text = if restarting {
+        "Hermod restarts in a moment and then uses the new folder."
     } else {
         "Hermod uses the new folder from its next start."
     };
     view! {
         {header("Mail data moved", moved.path.clone(), false)}
         <p class="dialog-text" role="status">{text}</p>
-        <div class="dialog-actions">
-            <button type="button" class="primary" autofocus on:click=move |_| location.step.set(Step::Closed)>"OK"</button>
-        </div>
+        <Show when=move || !restarting>
+            <div class="dialog-actions">
+                <button type="button" class="primary" autofocus on:click=move |_| location.step.set(Step::Closed)>"OK"</button>
+            </div>
+        </Show>
     }
 }
 

@@ -49,11 +49,12 @@ fn steps(blobs: Option<PathBuf>) -> Vec<M<'static>> {
         M::up(include_str!("schema_v5.sql")).foreign_key_check(),
         M::up(include_str!("schema_v6.sql")).foreign_key_check(),
         M::up(include_str!("schema_v7.sql")).foreign_key_check(),
+        M::up(include_str!("schema_v8.sql")).foreign_key_check(),
     ]
 }
 
 /// The schema version this code builds: the number of [`steps`].
-pub(crate) const LATEST_VERSION: usize = 7;
+pub(crate) const LATEST_VERSION: usize = 8;
 
 /// `PRAGMA application_id` of every Hermod store ('Hrmd'), set by step 1.
 pub(crate) const APPLICATION_ID: i32 = 0x4872_6d64;
@@ -400,6 +401,61 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// Step 7 makes the Local address book, which stays: removing it or its account is
+    /// refused, its contacts come and go.
+    #[test]
+    fn step_seven_makes_the_local_address_book_that_stays() {
+        let mut store = rusqlite::Connection::open_in_memory().unwrap();
+        store.pragma_update(None, "foreign_keys", true).unwrap();
+        super::migrations().to_version(&mut store, 6).unwrap();
+        store
+            .execute_batch(
+                "INSERT INTO accounts (id) VALUES ('cloud');
+                 INSERT INTO address_books (account_id, remote_id) VALUES ('cloud', '/books/');",
+            )
+            .unwrap();
+        super::migrations().to_latest(&mut store).unwrap();
+        let (account, remote_id, name): (String, String, String) = store
+            .query_row(
+                "SELECT account_id, remote_id, display_name FROM address_books
+                 WHERE account_id != 'cloud'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (account.as_str(), remote_id.as_str(), name.as_str()),
+            (
+                hermod_protocol::LOCAL_ACCOUNT,
+                hermod_protocol::LOCAL_ADDRESS_BOOK,
+                "Local"
+            )
+        );
+        for refused in [
+            "DELETE FROM accounts WHERE id = 'hermod:local'",
+            "DELETE FROM address_books WHERE account_id = 'hermod:local'",
+        ] {
+            assert!(store.execute(refused, []).is_err(), "{refused}");
+        }
+        store
+            .execute(
+                "INSERT INTO contacts (address_book_id, remote_id, version, vcard)
+                 SELECT id, 'local:1', '1', 'BEGIN:VCARD' FROM address_books
+                 WHERE account_id = 'hermod:local'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .execute("DELETE FROM contacts WHERE remote_id = 'local:1'", [])
+                .unwrap(),
+            1
+        );
+        store
+            .execute("DELETE FROM accounts WHERE id = 'cloud'", [])
+            .unwrap();
     }
 
     /// SQLite 3.55 refuses FTS5's `secure-delete` on a `contentless_delete` table (3.54, the

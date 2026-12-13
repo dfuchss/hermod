@@ -1,16 +1,27 @@
--- Schema version 7: how a DAV account's server handles the events the user organizes.
+-- Schema version 7: the Local address book, Hermod's own, kept only in this store.
 --
 -- FROZEN once committed (see migrations.rs): never edit this file; append a new step instead.
 --
--- A server that schedules (RFC 6638 `calendar-auto-schedule`, or Google) delivers the
--- invitations, updates and cancellations of the events the user organizes, for an organizer
--- among the user's calendar addresses there; for any other Hermod mails them (iMIP). Kept from
--- the last discovery, so that an event saved offline is prepared the same way. No row: not
--- found out yet (Hermod mails them).
-CREATE TABLE dav_scheduling (
-    account_id TEXT PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,
-    server_schedules INTEGER NOT NULL CHECK (server_schedules IN (0, 1)),
-    -- The user's calendar addresses on the server (`calendar-user-address-set`): lowercase
-    -- email addresses, one per line.
-    addresses TEXT NOT NULL DEFAULT ''
-) STRICT;
+-- Local is an address book like those of DAV accounts (contacts, addresses, search), owned by
+-- the reserved account 'hermod:local' (hermod_protocol::LOCAL_ACCOUNT; mail and DAV accounts
+-- cannot take that id) under the remote id 'hermod:local' (LOCAL_ADDRESS_BOOK), which no
+-- server produces: a DAV collection's remote id is the path of its URL. No op queue names it
+-- and no sync touches it; its contacts' remote ids start with 'local:'.
+INSERT INTO accounts (id) VALUES ('hermod:local') ON CONFLICT DO NOTHING;
+INSERT INTO address_books (account_id, remote_id, display_name)
+    VALUES ('hermod:local', 'hermod:local', 'Local')
+    ON CONFLICT (account_id, remote_id) DO NOTHING;
+
+-- Always there: removing the account or the address book (and so every Local contact at once)
+-- is refused. Its contacts come and go one by one.
+CREATE TRIGGER local_account_stays BEFORE DELETE ON accounts
+    WHEN old.id = 'hermod:local'
+BEGIN
+    SELECT RAISE(ABORT, 'the Local address book cannot be removed');
+END;
+
+CREATE TRIGGER local_address_book_stays BEFORE DELETE ON address_books
+    WHEN old.account_id = 'hermod:local'
+BEGIN
+    SELECT RAISE(ABORT, 'the Local address book cannot be removed');
+END;

@@ -138,7 +138,7 @@ Contacts (CardDAV) and calendars (CalDAV) of one server, with one login.
 
 | Key | Type, default | Meaning |
 |---|---|---|
-| `id` | string, required | As for mail accounts; shares their id space. |
+| `id` | string, required | As for mail accounts; shares their id space. `hermod:local` is reserved (the Local address book). |
 | `url` | `https://` URL | The server, the DAV root (e.g. `https://cloud.example.org/remote.php/dav`) or a home set. |
 | `username` | string | Login name (HTTP Basic; for Nextcloud with an app password). |
 | `contacts` | bool, `true` | Sync the address books. |
@@ -152,7 +152,7 @@ Contacts (CardDAV) and calendars (CalDAV) of one server, with one login.
 |---|---|---|
 | `unsynced_address_books` | list of URLs, empty | Address books not synced: Hermod keeps nothing of them. Every other one, also one added on the server later, is synced. |
 | `unsynced_calendars` | list of URLs, empty | Calendars not synced. |
-| `default_address_book` | URL, unset | The address book new contacts go to (also a sender added to contacts). It counts only while it is synced and writable; otherwise, or unset, the first writable one is used. One account at a time has it. |
+| `default_address_book` | URL, unset | The address book new contacts go to (also an address added to contacts from a message). It counts only while it is synced and writable; otherwise, or unset, the first writable one is used, else the Local address book. One account at a time has it, and none while `[contacts] local_default` is set. |
 | `default_calendar` | URL, unset | The calendar new events go to, and accepted invitations unless you pick another. Same rules; unset, new events and invitations go to the first writable calendar. |
 
 ## Identities: `[[identity]]`
@@ -226,12 +226,13 @@ A change applies from the next sync. A folder you rename in Hermod keeps its ent
 | `[undo] seconds` | integer, `10` | General → Undo window | How long moves, deletes and sent mail wait before they reach the server; `0` sends at once and leaves nothing to undo. |
 | `[reading] mark_read_seconds` | integer, `0` | General → Mark as read | Seconds an opened message stays unread; `0` marks it read when opened. |
 | `[appearance] density` | `"comfortable"`, `"compact"`; `"comfortable"` | General → Density | Row height of the message list. |
-| `[appearance] mail_layout` | `"columns"`, `"stacked"`; `"columns"` | General → Mail layout | The message list beside the reader (Columns) or above it (List above message, one line per message). Omitted from the file while it is `"columns"`. |
+| `[appearance] mail_layout` | `"stacked"`, `"columns"`; `"stacked"` | General → Mail layout | The message list above the reader (List above message, one line per message) or beside it (Columns). Always written by Hermod; a file without the key opens the list above the message. |
 | `[appearance] stacked_list_height` | integer (pixels); not set | Drag the bar between list and reader | Height of the message list above the reader. Not set: 40 % of the window. The list keeps at least 200 px and the reader at least 200 px. |
 | `[appearance] calendar_view` | `"list"`, `"week"`, `"month"`; `"week"` | General → Calendar view | The view the calendar opens in; switching views in the calendar does not change it. Omitted from the file while it is `"week"`. |
 | `[appearance] intro_done` | bool, `false` | Help → Intro tour (Skip or Done) | The first-start intro was finished or skipped, so it no longer opens by itself. |
 | `[compose] signature_position` | `"below-quote"`, `"above-quote"`; `"below-quote"` | General → Signature in replies | Where the signature goes in a reply or forward. |
 | `[discovery] provider_database` | bool, `true` | Accounts → Look up settings in Thunderbird's provider database | Ask Mozilla's ISPDB when the domain publishes no settings. Mozilla learns the domain, never the address. |
+| `[contacts] local_default` | bool, `false` | Accounts → On this device → Default | New contacts go to the Local address book. Choosing it clears `default_address_book` of the DAV accounts, choosing one of those clears it. Local is also used when no DAV address book can take new contacts. Omitted from the file while it is `false`. |
 
 ## Export and import
 
@@ -250,9 +251,9 @@ Settings → Storage → Location shows the [data directory](Privacy-and-Securit
 
 A folder that holds Hermod data already (for example on a synced drive, or the old copy of an earlier move) may be older than the data in use. Hermod offers two choices:
 
-- *Replace it* copies the current data there. Only Hermod's own files in that folder are deleted; if it holds other files, Hermod refuses and names one. The data deleted there may be newer than yours. The dialog shows when each last changed and warns when the folder's is newer. *Cancel* is the default button.
+- *Replace it* copies the current data there. Only Hermod's own files in that folder are deleted; if it holds other files, Hermod refuses and names one. The data deleted there, contacts in Local included, may be newer than yours. The dialog shows when each last changed and warns when the folder's is newer. *Cancel* is the default button.
 - Hermod refuses both while another Hermod process uses that folder, such as `hermod-cli --data-dir`.
-- *Use it as is* restarts Hermod on that data and copies nothing. The data Hermod used before stays where it is and is not shown any more, including mail that exists only there (local folders, drafts, unsent mail). It is not offered as an old copy to remove, because it may be the newer one.
+- *Use it as is* restarts Hermod on that data and copies nothing. The data Hermod used before stays where it is and is not shown any more, including mail that exists only there (local folders, drafts, unsent mail) and the contacts in Local. It is not offered as an old copy to remove, because it may be the newer one.
 
 *Reset to default location* moves the data back to the platform's folder the same way.
 

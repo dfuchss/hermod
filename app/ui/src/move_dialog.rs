@@ -1,7 +1,8 @@
 //! "Move to…" for a contact or an event: a dialog that lists the address books or calendars
-//! the item can move to, grouped by DAV account. Only synced, writable ones are listed, and
-//! not the item's own. A long name ends in "…" and shows in full as a hint; a long list
-//! scrolls; the arrow keys, Home and End go through the list.
+//! the item can move to, grouped by DAV account (the Local address book under "On this
+//! device"). Only synced, writable ones are listed, and not the item's own. A long name ends
+//! in "…" and shows in full as a hint; a long list scrolls; the arrow keys, Home and End go
+//! through the list.
 
 use crate::dialog::Modal;
 use crate::icon::Icon;
@@ -58,14 +59,27 @@ pub(crate) fn calendar_destinations(
         .collect()
 }
 
-/// The writable address books other than `current`.
+/// The heading of the Local address book among the DAV accounts.
+pub(crate) const ON_THIS_DEVICE: &str = "On this device";
+
+/// The account an address book is listed under: its DAV account, or "On this device" for
+/// Local.
+pub(crate) fn book_group(book: &AddressBookSummary) -> String {
+    if book.local {
+        ON_THIS_DEVICE.to_owned()
+    } else {
+        book.account.clone()
+    }
+}
+
+/// The writable address books other than `current` (Local among them).
 pub(crate) fn book_destinations(books: &[AddressBookSummary], current: i64) -> Vec<Destination> {
     books
         .iter()
         .filter(|book| !book.read_only && book.id != current)
         .map(|book| Destination {
             id: book.id,
-            account: book.account.clone(),
+            account: book_group(book),
             name: book.name.clone(),
             color: None,
         })

@@ -51,10 +51,11 @@ impl Setup {
     }
 }
 
+/// The accounts of the store at `data_dir`, without Local's (every store has it).
 fn accounts_in(data_dir: &Path) -> Vec<String> {
     let connection = rusqlite::Connection::open(data_dir.join("index.sqlite")).unwrap();
     let mut statement = connection
-        .prepare("SELECT id FROM accounts ORDER BY id")
+        .prepare("SELECT id FROM accounts WHERE id != 'hermod:local' ORDER BY id")
         .unwrap();
     statement
         .query_map([], |row| row.get(0))
@@ -396,6 +397,53 @@ fn an_old_copy_another_process_uses_or_without_data_is_kept() {
     let refused = remove_previous(&setup.config(), &to).unwrap_err();
     assert!(refused.to_string().contains("no Hermod data"), "{refused}");
     assert!(setup.data().exists());
+}
+
+/// A file another program keeps open (Windows' indexer, a virus scanner) stops the removal
+/// of the old copy; what is left still counts as Hermod data and goes on the next try.
+#[cfg(windows)]
+#[test]
+fn a_removal_that_a_held_file_stops_can_be_tried_again() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let setup = Setup::new();
+    let to = setup.path("moved");
+    move_data_dir(
+        &setup.request(&to, &setup.path("default")),
+        false,
+        &mut no_progress(),
+    )
+    .unwrap();
+    // No sharing at all: not even a removal may happen while it is open.
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(setup.data().join("reminders-fired.json"))
+        .unwrap();
+    assert!(remove_previous(&setup.config(), &to).is_err());
+    assert!(setup.data().join("index.sqlite").exists(), "removed last");
+    drop(held);
+    assert_eq!(remove_previous(&setup.config(), &to).unwrap(), setup.data());
+    assert!(!setup.data().exists());
+}
+
+/// A removal that broke off with only the lock file left is finished on the next try.
+#[test]
+fn an_old_copy_with_only_its_lock_file_left_is_removed() {
+    let setup = Setup::new();
+    let to = setup.path("moved");
+    move_data_dir(
+        &setup.request(&to, &setup.path("default")),
+        false,
+        &mut no_progress(),
+    )
+    .unwrap();
+    for name in names(&setup.data()).unwrap() {
+        if name != LOCK_FILE {
+            remove_path(&setup.data().join(name)).unwrap();
+        }
+    }
+    assert_eq!(remove_previous(&setup.config(), &to).unwrap(), setup.data());
+    assert!(!setup.data().exists());
 }
 
 /// Moved D → B, worked in B, then back to D where the stale old copy is: using D as it is

@@ -180,6 +180,9 @@ pub struct DavConflict {
     /// edit (a contact whose base version is known); else it replaces theirs as a whole.
     #[serde(default)]
     pub keeps_their_changes: bool,
+    /// A deletion of a contact the user moved to Local: the Local copy stays either way.
+    #[serde(default)]
+    pub moved_to_local: bool,
 }
 
 /// How the user settles a [`DavConflict`].

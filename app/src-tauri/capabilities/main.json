@@ -24,6 +24,8 @@
     "allow-apply-reply",
     "allow-suggest-recipients",
     "allow-list-contacts",
+    "allow-local-address-book",
+    "allow-contact-by-address",
     "allow-contact-details",
     "allow-contact-photo",
     "allow-create-contact",

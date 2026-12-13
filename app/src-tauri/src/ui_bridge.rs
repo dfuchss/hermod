@@ -147,7 +147,14 @@ fn handle(app: &AppHandle, request: Request) {
         send(&json!({ "id": id, "error": format!("{cmd} is not available in UI tests") }));
         return;
     }
-    let Ok(url) = Url::parse("tauri://localhost/index.html") else {
+    // The app's own origin: Windows serves it over http, elsewhere it is a tauri:// scheme (the
+    // capabilities match this local URL).
+    let origin = if cfg!(windows) {
+        "http://tauri.localhost/index.html"
+    } else {
+        "tauri://localhost/index.html"
+    };
+    let Ok(url) = Url::parse(origin) else {
         return;
     };
     let invoke = InvokeRequest {

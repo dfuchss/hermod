@@ -1,7 +1,8 @@
 //! The contacts view in place of the message list and the reader: every contact of the DAV
-//! accounts with a prefix search, the selected contact's card, and the editor. Changes are
-//! saved here at once and on the server when it is reachable. Keyboard: `J`/`K` next and
-//! previous contact, `E` edit, `N` new contact, `/` search, Escape back to the mail.
+//! accounts and of the Local address book with a prefix search, the selected contact's card,
+//! and the editor. Changes are saved here at once and on the server when it is reachable.
+//! Keyboard: `J`/`K` next and previous contact, `E` edit, `N` new contact, `/` search, Escape
+//! back to the mail.
 
 use crate::conflicts::ConflictBanner;
 use crate::contact_editor::{ContactEditor, Editing};
@@ -143,11 +144,30 @@ pub(crate) fn Contacts() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let view = ContactsView::new();
     provide_context(view);
-    // "Add sender to contacts" opens the editor prefilled.
+    // "Add to contacts…" on an address opens the editor prefilled.
     Effect::new(move |_| {
         if let Some(card) = ui.contact_prefill().get() {
             ui.contact_prefill().set(None);
             view.create(ui, card);
+        }
+    });
+    // "Edit contact" on an address opens the contact in the editor (a read-only one shows).
+    Effect::new(move |_| {
+        if let Some(id) = ui.contact_edit().get() {
+            ui.contact_edit().set(None);
+            view.query.set(String::new());
+            leptos::task::spawn_local(async move {
+                if let Some(details) = ui.report(dav_api::contact_details(id).await) {
+                    view.select(details.id);
+                    if !details.read_only {
+                        view.editing.set(Some(Editing {
+                            id: Some(details.id),
+                            book: details.address_book,
+                            card: details.card,
+                        }));
+                    }
+                }
+            });
         }
     });
     let keys = window_event_listener(leptos::ev::keydown, move |event| {
@@ -621,6 +641,16 @@ fn ConfirmDeleteContact() -> impl IntoView {
             .with(|details| details.as_ref().map(|details| sheet_name(&details.card)))
             .unwrap_or_default()
     };
+    let local = move || {
+        let book = view
+            .deleting
+            .with(|details| details.as_ref().map(|details| details.address_book));
+        ui.address_books().with(|books| {
+            books
+                .iter()
+                .any(|known| known.local && Some(known.id) == book)
+        })
+    };
     let confirm = move |_| {
         let Some(details) = view.deleting.get_untracked() else {
             return;
@@ -636,7 +666,7 @@ fn ConfirmDeleteContact() -> impl IntoView {
                     NoticeKind::Success,
                     format!("{} deleted", sheet_name(&details.card)),
                 );
-                ui.dav_revision().update(|revision| *revision += 1);
+                ui.load_calendars().await;
             }
         });
     };
@@ -647,7 +677,11 @@ fn ConfirmDeleteContact() -> impl IntoView {
                     <div class="dialog-icon danger-icon"><Icon icon=icondata::LuTrash2 /></div>
                     <div>
                         <h3>"Delete " {name} "?"</h3>
-                        <p>"The contact is deleted here and on the server."</p>
+                        <p>{move || if local() {
+                            "The contact is deleted from this device."
+                        } else {
+                            "The contact is deleted here and on the server."
+                        }}</p>
                     </div>
                 </div>
                 <div class="dialog-actions">
@@ -659,52 +693,9 @@ fn ConfirmDeleteContact() -> impl IntoView {
     }
 }
 
-/// "Add to contacts" next to the sender in the reader; nothing if the sender is a contact
-/// already or no address book can take one.
-#[component]
-pub(crate) fn AddSenderButton(name: String, address: Option<String>) -> impl IntoView {
-    let ui = expect_context::<Ui>();
-    let lookup = address.clone();
-    let known = LocalResource::new(move || {
-        let address = lookup.clone();
-        ui.dav_revision().track();
-        async move {
-            let Some(address) = address else {
-                return true;
-            };
-            dav_api::list_contacts(&address)
-                .await
-                .map_or(true, |found| {
-                    found.iter().any(|entry| {
-                        entry
-                            .email
-                            .as_deref()
-                            .is_some_and(|email| email.eq_ignore_ascii_case(&address))
-                    })
-                })
-        }
-    });
-    let writable = move || {
-        ui.address_books()
-            .with(|books| books.iter().any(|book| !book.read_only))
-    };
-    let add = move |_| {
-        let card = sender_card(&name, address.as_deref());
-        ui.contact_prefill().set(Some(card));
-        ui.show(Screen::Contacts);
-    };
-    view! {
-        <Show when=move || writable() && known.get() == Some(false)>
-            <button class="icon-button add-sender" aria-label="Add sender to contacts"
-                data-tooltip="Add to contacts" on:click=add.clone()>
-                <Icon icon=icondata::LuUserPlus />
-            </button>
-        </Show>
-    }
-}
-
-/// A new contact for the sender `name` <`address`>; a name that is just the address is none.
-fn sender_card(name: &str, address: Option<&str>) -> ContactCard {
+/// A new contact for `name` <`address`> (a sender or recipient); a name that is just the
+/// address is none.
+pub(crate) fn sender_card(name: &str, address: Option<&str>) -> ContactCard {
     let named = Some(name) != address;
     let (given_name, family_name) = if named {
         split_name(name)

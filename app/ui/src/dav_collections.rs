@@ -4,7 +4,8 @@
 //! changes to them wait for the server, and the error says so); on, it is synced afresh. A
 //! synced, writable one can be the default for new contacts or events (one of each kind); the
 //! functions at the end pick where something new goes, falling back as before there were
-//! defaults when none is set or it is off, read-only or gone.
+//! defaults when none is set or it is off, read-only or gone. The Local address book (on this
+//! device only) is listed after them and can be the default address book too.
 
 use crate::state::Ui;
 use crate::tauri::call;
@@ -56,12 +57,12 @@ pub(crate) fn collection_hint(collection: &DavCollection) -> String {
     hint
 }
 
-/// The collections of every DAV account that has listed some.
+/// The collections of every DAV account that has listed some, then the Local address book.
 #[component]
 pub(crate) fn DavCollectionLists(
     dav: LocalResource<Result<Vec<DavAccountSummary>, String>>,
 ) -> impl IntoView {
-    move || {
+    let accounts = move || {
         dav.get()
             .and_then(Result::ok)
             .unwrap_or_default()
@@ -69,6 +70,75 @@ pub(crate) fn DavCollectionLists(
             .filter(|account| !account.collections.is_empty())
             .map(|account| view! { <DavCollectionList account changed=move || dav.refetch() /> })
             .collect_view()
+    };
+    view! {
+        {accounts}
+        <LocalAddressBook changed=move || dav.refetch() />
+    }
+}
+
+/// The Local address book: on this device only, synced nowhere; it can be the default for new
+/// contacts (and is, while no DAV address book can take them).
+#[component]
+fn LocalAddressBook(changed: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let busy = RwSignal::new(false);
+    let local = move || {
+        ui.address_books()
+            .with(|books| books.iter().find(|book| book.local).cloned())
+    };
+    let row = move || {
+        local().map(|book| {
+            let default = book.default;
+            let account = book.account.clone();
+            let name = book.name.clone();
+            let mut hint = format!(
+                "Address book · on this device only, synced nowhere · {}",
+                contact_count(book.contact_count)
+            );
+            if default {
+                hint.push_str(" · new contacts go here");
+            }
+            let choose = move |_| {
+                let change = DavCollectionDefault {
+                    account: account.clone(),
+                    kind: DavCollectionKind::AddressBook,
+                    // Pressed again: no default any more.
+                    href: (!default).then(|| hermod_protocol::LOCAL_ADDRESS_BOOK.to_owned()),
+                };
+                apply(ui, busy, changed, Change::Default(change));
+            };
+            view! {
+                <div class="setting-row">
+                    <div class="setting-text">
+                        <span class="setting-label">{name.clone()}</span>
+                        <span class="hint">{hint}</span>
+                    </div>
+                    <div class="setting-control">
+                        <button type="button" class="default-choice"
+                            aria-label=format!("Make {name} the default address book")
+                            aria-pressed=default.to_string() disabled=move || busy.get()
+                            on:click=choose>"Default"</button>
+                    </div>
+                </div>
+            }
+        })
+    };
+    view! {
+        <h3 class="settings-subheading">{crate::move_dialog::ON_THIS_DEVICE}</h3>
+        <p class="hint settings-subhint">"Contacts in Local stay in Hermod's data on this computer: no server has them, and moving the data folder in Settings → Storage takes them along. Move one to a synced address book with “Move to…” in Contacts."</p>
+        <div class="settings-group folder-downloads dav-collections" role="group" aria-label="Address books on this device">
+            {row}
+        </div>
+    }
+}
+
+/// `1 contact`, `3 contacts`.
+fn contact_count(count: u64) -> String {
+    if count == 1 {
+        "1 contact".to_owned()
+    } else {
+        format!("{count} contacts")
     }
 }
 
@@ -307,6 +377,7 @@ mod tests {
             contact_count: 0,
             read_only,
             default,
+            local: false,
         };
         let directory = book(1, true, false);
         let contacts = book(2, false, false);
@@ -315,8 +386,22 @@ mod tests {
             new_contact_book(&[directory.clone(), contacts.clone(), club]),
             Some(3)
         );
-        assert_eq!(new_contact_book(&[directory.clone(), contacts]), Some(2));
-        assert_eq!(new_contact_book(&[directory]), None);
+        assert_eq!(
+            new_contact_book(&[directory.clone(), contacts.clone()]),
+            Some(2)
+        );
+        assert_eq!(new_contact_book(std::slice::from_ref(&directory)), None);
+        // Local comes last: the default when chosen, or when no DAV address book is writable.
+        let local = |default: bool| AddressBookSummary {
+            local: true,
+            ..book(9, false, default)
+        };
+        assert_eq!(
+            new_contact_book(&[directory.clone(), contacts.clone(), local(false)]),
+            Some(2)
+        );
+        assert_eq!(new_contact_book(&[contacts, local(true)]), Some(9));
+        assert_eq!(new_contact_book(&[directory, local(true)]), Some(9));
     }
 
     #[test]

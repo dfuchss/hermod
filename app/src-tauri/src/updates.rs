@@ -12,8 +12,9 @@ use tauri::plugin::TauriPlugin;
 use tauri_plugin_self_update::{AppIdentity, Builder, GitHubRepo};
 
 /// Environment variable naming a folder with a release to update from instead of GitHub, so
-/// the whole update can be tried by hand (see `docs/Releasing.md`). Read only in builds with
-/// the feature `update-testing`: releases are unsigned, and the folder brings its own checksums,
+/// the whole update can be tried by hand (see `docs/Releasing.md`). The library ignores it in
+/// release builds unless its feature `dev-release-dir` is on, which only the feature
+/// `update-testing` turns on: releases are unsigned, and the folder brings its own checksums,
 /// so in a shipped build whoever controls Hermod's environment could install anything.
 const DEV_RELEASE_DIR_VAR: &str = "HERMOD_DEV_RELEASE_DIR";
 
@@ -47,18 +48,10 @@ pub(crate) fn with_updater(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> 
 fn plugin() -> TauriPlugin<Wry> {
     let (owner, name) = REPOSITORY;
     Builder::new(identity(), GitHubRepo::new(owner, name))
-        .dev_release_dir(dev_release_dir())
+        .dev_release_dir(std::env::var_os(DEV_RELEASE_DIR_VAR).map(PathBuf::from))
         .emit_to(crate::events::MAIN_WINDOW)
         .on_quit(crate::compose::quit)
         .build()
-}
-
-/// The folder of a release to try, in builds with the feature `update-testing` only.
-fn dev_release_dir() -> Option<PathBuf> {
-    if !cfg!(feature = "update-testing") {
-        return None;
-    }
-    std::env::var_os(DEV_RELEASE_DIR_VAR).map(PathBuf::from)
 }
 
 #[cfg(test)]

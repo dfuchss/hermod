@@ -90,7 +90,7 @@ test('calendar', async ({ app }) => {
 test('contacts', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
-  await page.keyboard.press('p');
+  await page.keyboard.press('Meta+3');
   const contacts = page.getByRole('region', { name: 'Contacts' });
   await contacts.getByRole('navigation', { name: 'Contact list' }).getByRole('button', { name: /Hana Sato/ }).click();
   await expect(contacts.getByRole('heading', { name: 'Hana Sato' })).toBeVisible();
