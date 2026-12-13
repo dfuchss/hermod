@@ -129,8 +129,11 @@ mod tests {
                 "{host}"
             );
         }
-        // A name that does not resolve is refused. (Whether "[::1]" resolves is up to the
-        // system: Windows reads it as ::1, macOS and Linux do not.)
+        // Brackets are URL syntax, not a host: macOS and Linux do not resolve "[::1]" (Windows
+        // reads it as ::1, which is loopback all the same). A name that does not resolve is
+        // refused.
+        #[cfg(not(windows))]
+        assert!(resolve_loopback("[::1]", 1).await.is_err());
         assert!(resolve_loopback("no-such-host.invalid", 1).await.is_err());
     }
 }
