@@ -43,14 +43,18 @@ test('the list goes above the reader and back', async ({ app }) => {
   const oneLine = await row(page, /revised floor plan/).boundingBox();
   expect(oneLine.height).toBeLessThan(twoLines.height);
   expect(oneLine.width).toBeGreaterThan(twoLines.width);
-  // Every cell has its header: the marks and the quick actions have hidden ones.
+  // Every cell has its header: the marks have a hidden one.
   await expect(messageList(page).getByRole('columnheader'))
-    .toHaveText(['From', 'Subject', 'Status', 'Date', 'Actions']);
+    .toHaveText(['From', 'Subject', 'Status', 'Date']);
   const headers = await messageList(page).getByRole('columnheader').count();
   await expect(row(page, /revised floor plan/).getByRole('gridcell')).toHaveCount(headers);
-  // Away from the row too, where the quick actions are not shown.
-  await page.mouse.move(0, 0);
   await expect(row(page, /site meeting moved/).getByRole('gridcell')).toHaveCount(headers);
+  // Nothing moves under the pointer: no actions appear over the marks or the date.
+  const marks = row(page, /revised floor plan/).getByRole('gridcell').nth(2);
+  const before = await marks.boundingBox();
+  await row(page, /revised floor plan/).hover();
+  expect(await marks.boundingBox()).toEqual(before);
+  await expect(row(page, /revised floor plan/).getByRole('button')).toHaveCount(0);
   await shoot(page, 'layout-stacked');
 
   await chooseLayout(page, 'Columns');

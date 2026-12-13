@@ -574,18 +574,6 @@ select:disabled { opacity: .55; cursor: default; }
 .message-row.unread .row .subject { color: var(--text); font-weight: var(--weight-medium); }
 .message-row.unread .row .date { color: var(--accent-text); font-weight: var(--weight-medium); }
 
-/* Quick actions over the date while the pointer is on a row. */
-.row-actions {
-  position: absolute; top: 7px; right: calc(var(--space-2) + 6px); display: flex; gap: 2px; padding: 2px;
-  border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-sm);
-  border: 1px solid var(--line); opacity: 0; pointer-events: none;
-  transition: opacity var(--duration-fast) var(--ease);
-}
-.row-actions .icon-button { width: var(--control-h-sm); height: var(--control-h-sm); }
-.row-actions .icon-button svg { width: 15px; height: 15px; }
-.message-row:hover .row-actions { opacity: 1; pointer-events: auto; }
-@media (hover: none) { .row-actions { display: none; } }
-
 /* Bulk bar: replaces nothing, slides in over the list while several messages are selected. */
 .bulk-bar {
   display: flex; align-items: center; gap: var(--space-1); margin-top: var(--space-3); padding: 4px 6px 4px 4px;
@@ -912,14 +900,6 @@ select:disabled { opacity: .55; cursor: default; }
 .row.line .date { text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .app.stacked .row.line .unread-dot { top: calc(50% - 4px); }
 .app.stacked .row.skeleton::before { top: calc(50% - 6px); height: 12px; background: var(--surface-hover); }
-/* The quick actions take the place of the marks while the pointer is on a row; the date stays. */
-.app.stacked .row-actions {
-  top: 50%; transform: translateY(-50%); padding: 0;
-  right: calc(var(--space-2) + var(--space-4) + var(--col-date-w) + var(--space-4));
-}
-.app.stacked .row-actions .icon-button { width: var(--control-h-xs); height: var(--control-h-xs); }
-.app.stacked .message-row:hover .marks { opacity: 0; }
-@media (hover: none) { .app.stacked .message-row:hover .marks { opacity: 1; } }
 .list-columns {
   flex-shrink: 0; overflow: hidden; scrollbar-gutter: stable;
   border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
@@ -1021,7 +1001,7 @@ input[type="checkbox"].switch:disabled { opacity: .55; cursor: default; }
 .mailboxes .entry.unsynced:not(.active) > svg { opacity: .6; }
 .entry .unsynced-mark { display: inline-flex; color: var(--text-tertiary); }
 .entry .unsynced-mark svg { width: var(--icon-xs); height: var(--icon-xs); }
-/* Folder context menu */
+/* Context menus (folders, message rows) */
 .menu-backdrop { position: fixed; inset: 0; z-index: 40; }
 /* Menus: icon, label and (right-aligned) shortcut on one grid; common entries first,
    destructive ones last behind a separator. */

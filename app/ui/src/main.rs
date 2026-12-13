@@ -57,6 +57,7 @@ mod recipients;
 mod redirect_dialog;
 mod remote_images;
 mod roles;
+mod row_menu;
 mod rule_editor;
 mod rule_form;
 mod rules;
@@ -280,6 +281,7 @@ fn App() -> impl IntoView {
     rules::Rules::provide();
     transfer::Transfers::provide();
     help::Help::provide();
+    row_menu::RowMenus::provide();
     intro::Intro::provide();
     connect(ui);
     shortcuts::handle(ui);
@@ -301,6 +303,7 @@ fn App() -> impl IntoView {
                 <Welcome />
             </Show>
             <toasts::Toasts />
+            <row_menu::RowMenuView />
             <actions::MoveDialog />
             <rule_editor::RuleEditorDialog />
             <actions::ConfirmDelete />

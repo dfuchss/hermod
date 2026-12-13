@@ -104,7 +104,7 @@ const NAVIGATION: [Shortcut; 5] = [
     },
 ];
 
-const TRIAGE: [Shortcut; 8] = [
+const TRIAGE: [Shortcut; 9] = [
     Shortcut {
         keys: &["e"],
         shown: &["E"],
@@ -151,6 +151,12 @@ const TRIAGE: [Shortcut; 8] = [
         keys: &[],
         shown: &["Mod+O"],
         description: "Open the message in a new window (or double-click it)",
+        command: Command::List,
+    },
+    Shortcut {
+        keys: &[],
+        shown: &["Shift+F10"],
+        description: "The actions of the focused message (or right-click it)",
         command: Command::List,
     },
 ];

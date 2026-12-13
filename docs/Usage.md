@@ -70,6 +70,8 @@ Hermod never downloads a message above 64 MiB (IMAP) or 256 MiB (POP3) by itself
 
 Archive (`E`), Junk (`!`; in Junk it means *not junk*), Delete (`⌫`), Move (`V`), Flag (`S`) and Read/Unread (`U`) work on the selected messages; `⇧J`/`⇧K` extend the selection and `⌘A` selects all. Messages can also be dragged onto a folder. After an action the next message is selected.
 
+Right-click a message, or press `⇧F10` or the context-menu key on the focused one, for its menu: **Open in new window**, **Reply**, **Reply all**, **Forward**, **Mark as read** or **unread**, **Flag**, **Move to…**, **Archive** (when the account has an Archive folder and the mail is not in it) and **Delete**. On a message that is part of a selection of several, the menu acts on all of them (answering and opening a window then need a single message); on any other message it selects that one. The arrow keys move through the menu, `Enter` chooses, `Esc`, a click elsewhere or scrolling closes it.
+
 Moves, deletes and sent mail wait for the undo window (10 seconds by default, Settings → General) before they reach the server; the toast offers **Undo** until then. A value of 0 sends changes at once.
 
 Archive and Junk use the server's special-use folders.
@@ -197,6 +199,7 @@ Press `?` in the main window, or choose Help → Keyboard shortcuts, for the lis
 | `L`, `W`, `M`, `T` | In Calendar: list, week and month view, today (`J`/`K` or the arrows move on) |
 | `⌘P` (Ctrl+P) | Print the open message |
 | `⌘O` (Ctrl+O) | Open the message in a window of its own (or double-click it) |
+| `⇧F10`, context-menu key | The menu of the focused message or folder |
 | `⌘,` (Ctrl+,) | Settings |
 | `?` | The shortcut list |
 

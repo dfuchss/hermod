@@ -3,9 +3,10 @@
 //! summaries a page at a time, so 10k messages scroll as fast as 10. Beside the reader each
 //! row shows the sender and date over the subject; above it (the stacked layout) a row is one
 //! line of sender, subject and date under column headers. Rows have an unread dot, flag and
-//! reply marks, and quick actions on hover. Click selects, Cmd/Ctrl-click toggles, Shift-click
-//! selects a range, a double-click opens the message in a window of its own; j/k or the arrow
-//! keys move (with Shift they extend the selection), Cmd/Ctrl-A selects all, Escape clears it.
+//! reply marks; a right-click or the context menu key opens the row's actions. Click selects,
+//! Cmd/Ctrl-click toggles, Shift-click selects a range, a double-click opens the message in a
+//! window of its own; j/k or the arrow keys move (with Shift they extend the selection),
+//! Cmd/Ctrl-A selects all, Escape clears it.
 
 use crate::api;
 use crate::format;
@@ -13,7 +14,6 @@ use crate::icon::Icon;
 use crate::keys;
 use crate::selection::Selection;
 use crate::state::{ListData, ListSource, SearchSpec, Ui};
-use crate::triage::{self, Triage};
 use hermod_protocol::{
     MessageSummary, OBSCURED_SUBJECT, SearchPage, SearchRequest, SearchScope, SearchSort,
     ServerSearchRequest, ServerSearchResult,
@@ -578,10 +578,11 @@ fn ListEmptyState(source: Memo<Option<ListSource>>, loaded: RwSignal<bool>) -> i
     }
 }
 
-/// A row: sender and date over the subject, the markers, and quick actions on hover.
+/// A row: sender and date over the subject and the markers; its context menu has the actions.
 #[component]
 fn Row(index: usize, id: i64) -> impl IntoView {
     let ui = expect_context::<Ui>();
+    let menus = use_context::<crate::row_menu::RowMenus>();
     let now = format::now_seconds();
     let row = Memo::new(move |_| {
         ui.list().with(|ListData { rows, .. }| {
@@ -627,6 +628,16 @@ fn Row(index: usize, id: i64) -> impl IntoView {
             on:dragstart=move |_| crate::folders::drag_messages(ui, id)
             on:dragend=move |_| crate::folders::drag_ended()
             on:click=move |event| click_row(ui, id, &event)
+            on:contextmenu=move |event| {
+                if let Some(menus) = menus {
+                    menus.open(ui, id, &event);
+                }
+            }
+            on:keydown=move |event| {
+                if let Some(menus) = menus {
+                    menus.open_from_key(ui, id, &event);
+                }
+            }
             on:dblclick=move |event: web_sys::MouseEvent| {
                 // Not with a modifier: those change the selection.
                 if !(event.meta_key() || event.ctrl_key() || event.shift_key()) {
@@ -642,7 +653,6 @@ fn Row(index: usize, id: i64) -> impl IntoView {
                     view! { <RowContent row /> }.into_any()
                 },
             )}
-            <RowActions id />
         </div>
     }
 }
@@ -742,8 +752,8 @@ fn LineMarks(has_attachments: bool, answered: bool, flagged: bool) -> impl IntoV
     }
 }
 
-/// The column headers of the stacked layout (the sort is in the list header). The marks and
-/// the quick actions have headers too, read but not shown, so every cell has one.
+/// The column headers of the stacked layout (the sort is in the list header). The marks have
+/// a header too, read but not shown, so every cell has one.
 #[component]
 fn ColumnHeaders() -> impl IntoView {
     view! {
@@ -753,46 +763,7 @@ fn ColumnHeaders() -> impl IntoView {
                 <span role="columnheader">"Subject"</span>
                 <span role="columnheader"><span class="visually-hidden">"Status"</span></span>
                 <span class="column-date" role="columnheader">"Date"</span>
-                <span class="visually-hidden" role="columnheader">"Actions"</span>
             </div>
-        </div>
-    }
-}
-
-/// Archive, flag and delete for the row under the pointer (the keyboard has its shortcuts).
-#[component]
-fn RowActions(id: i64) -> impl IntoView {
-    let ui = expect_context::<Ui>();
-    let flagged = move || {
-        ui.list().with(|ListData { rows, .. }| {
-            rows.get(&id)
-                .is_some_and(|summary| summary.flags.iter().any(|flag| flag == triage::FLAGGED))
-        })
-    };
-    let act = move |event: web_sys::MouseEvent, triage: Triage| {
-        event.stop_propagation();
-        triage::request(ui, triage, vec![id]);
-    };
-    view! {
-        <div class="row-actions" role="gridcell">
-            <button class="icon-button" tabindex="-1" aria-label="Archive" title="Archive"
-                on:click=move |event| act(event, Triage::Archive)>
-                <Icon icon=icondata::LuArchive />
-            </button>
-            <button class="icon-button flag" tabindex="-1"
-                aria-label=move || if flagged() { "Remove flag" } else { "Flag" }
-                title=move || if flagged() { "Remove flag" } else { "Flag" }
-                aria-pressed=move || flagged().to_string()
-                on:click=move |event: web_sys::MouseEvent| {
-                    event.stop_propagation();
-                    triage::set_flag(ui, vec![id], triage::FLAGGED, !flagged(), true);
-                }>
-                <Icon icon=icondata::LuFlag />
-            </button>
-            <button class="icon-button danger" tabindex="-1" aria-label="Delete" title="Delete"
-                on:click=move |event| act(event, Triage::Delete)>
-                <Icon icon=icondata::LuTrash2 />
-            </button>
         </div>
     }
 }
@@ -804,6 +775,15 @@ fn measure(container: NodeRef<html::Div>, scroll_top: RwSignal<i32>, viewport: R
     if let Some(Some(element)) = container.try_get_untracked() {
         let _ = scroll_top.try_set(element.scroll_top());
         let _ = viewport.try_set(element.client_height());
+    }
+}
+
+/// The list scrolled: it is measured again, and an open row menu, which stays with its row,
+/// closes.
+fn scrolled(menus: Option<crate::row_menu::RowMenus>, measure: impl Fn()) {
+    measure();
+    if let Some(menus) = menus {
+        menus.close(false);
     }
 }
 
@@ -868,6 +848,7 @@ fn load_rows_in_view(
 #[component]
 pub(crate) fn MessageList() -> impl IntoView {
     let ui = expect_context::<Ui>();
+    let menus = use_context::<crate::row_menu::RowMenus>();
     let source = Memo::new(move |_| {
         crate::state::list_source(ui.mailbox.get(), &ui.query.get(), ui.search.get())
     });
@@ -909,7 +890,7 @@ pub(crate) fn MessageList() -> impl IntoView {
             on:keydown=move |event| list_keys(ui, loading, &event)
         >
             {move || stacked().then(|| view! { <ColumnHeaders /> })}
-            <div class="message-list" node_ref=container on:scroll=move |_| measure()>
+            <div class="message-list" node_ref=container on:scroll=move |_| scrolled(menus, measure)>
                 <div class="list-spacer" role="rowgroup" style=height>
                     <For
                         each=move || visible.get()
