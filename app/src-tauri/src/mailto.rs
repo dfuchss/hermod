@@ -116,8 +116,20 @@ fn body_text(value: &str) -> String {
 /// [`MAX_LINKS_AT_ONCE`]; the number of compose windows is capped too, so a page that fires
 /// links in a loop cannot flood the screen).
 pub(crate) fn open(app: &AppHandle, urls: impl IntoIterator<Item = impl AsRef<str>>) {
-    let accounts = app.state::<AppState>().engine.accounts();
-    for request in requests(urls) {
+    let requests = requests(urls);
+    if requests.is_empty() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    if state.engine.is_relocating() {
+        crate::window::message_dialog(app, crate::compose::WHILE_MOVING)
+            .title("Message not started")
+            .kind(tauri_plugin_dialog::MessageDialogKind::Info)
+            .show(|_| {});
+        return;
+    }
+    let accounts = state.engine.accounts();
+    for request in requests {
         let draft = compose_draft(&accounts, request);
         // A window that does not open is not worth more: the link is still in the browser.
         let _ = crate::compose::open(app, ComposeOpen::New(Box::new(draft)));

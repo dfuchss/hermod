@@ -163,6 +163,15 @@ impl Registry {
         labels
     }
 
+    /// A [`close_all`] gave up waiting: the windows it asked go back to closing through their
+    /// page (the next close asks it to save again, never closes unsaved).
+    fn abandon_close_all(&mut self) {
+        for label in self.opening.keys() {
+            self.closing.remove(label);
+        }
+        self.closing_all = false;
+    }
+
     /// Whether a [`close_all`] that waited is done: the last window is gone.
     fn close_all_done(&mut self) -> bool {
         let done = self.closing_all && self.opening.is_empty();
@@ -220,7 +229,18 @@ impl ComposeWindows {
 }
 
 /// Opens a compose window for `open`, or brings forward the one that has the draft already.
+/// Why no compose window opens while the mail data moves.
+pub(crate) const WHILE_MOVING: &str = "Hermod is moving its mail data and restarts when the \
+                                       move is done; write the message after that.";
+
 pub(crate) fn open(app: &AppHandle, open: ComposeOpen) -> CommandResult<()> {
+    // A draft written now would wait for the held store and be lost with the restart.
+    if app
+        .try_state::<AppState>()
+        .is_some_and(|state| state.engine.is_relocating())
+    {
+        return Err(WHILE_MOVING.to_owned());
+    }
     let windows = app.state::<ComposeWindows>();
     match windows.with(|registry| registry.place(open)) {
         Placement::Open(label) => {
@@ -459,10 +479,17 @@ const CLOSE_ALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30
 pub(crate) async fn close_all(app: &AppHandle) -> bool {
     let windows = app.state::<ComposeWindows>();
     let (done, closed) = tokio::sync::oneshot::channel();
-    *windows
-        .closed_all
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(done);
+    {
+        let mut waiting = windows
+            .closed_all
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // One at a time: a second would take the first one's answer.
+        if waiting.is_some() {
+            return false;
+        }
+        *waiting = Some(done);
+    }
     let labels = windows.with(Registry::begin_close_all);
     if labels.is_empty() {
         windows.finish_close_all(true);
@@ -475,10 +502,19 @@ pub(crate) async fn close_all(app: &AppHandle) -> bool {
             let _ = window.destroy();
         }
     }
-    matches!(
+    let all_closed = matches!(
         tokio::time::timeout(CLOSE_ALL_TIMEOUT, closed).await,
         Ok(Ok(true))
-    )
+    );
+    if !all_closed {
+        windows.with(Registry::abandon_close_all);
+        windows
+            .closed_all
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+    all_closed
 }
 
 /// Now, Unix seconds.
@@ -727,6 +763,20 @@ mod tests {
         registry.place(new_message());
         assert_eq!(registry.begin_close_all().len(), 1);
         assert!(registry.keep_open("compose-3"), "ends the wait");
+        assert!(!registry.close_all_done());
+    }
+
+    /// After a close-all that timed out, the next close asks the page again (a second close
+    /// would close without saving).
+    #[test]
+    fn a_close_all_that_gave_up_leaves_closing_to_the_page() {
+        let mut registry = Registry::default();
+        registry.place(new_message());
+        assert_eq!(registry.begin_close_all(), ["compose-1"]);
+        assert!(!registry.close_via_page("compose-1"), "asked already");
+        registry.abandon_close_all();
+        assert!(registry.close_via_page("compose-1"), "asks the page again");
+        let _ = registry.remove("compose-1");
         assert!(!registry.close_all_done());
     }
 
