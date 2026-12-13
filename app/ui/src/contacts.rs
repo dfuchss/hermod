@@ -717,6 +717,8 @@ mod tests {
             address_book: 1,
             name: Some(name.to_owned()),
             email: None,
+            has_photo: false,
+            version: String::new(),
         };
         let groups = grouped(vec![
             entry(1, "bob"),

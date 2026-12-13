@@ -21,6 +21,7 @@ const COMMANDS: &[&str] = &[
     "suggest_recipients",
     "list_contacts",
     "contact_details",
+    "contact_photo",
     "create_contact",
     "update_contact",
     "delete_contact",

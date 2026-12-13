@@ -4,6 +4,7 @@
 //! touched: every other property (and the parameters of changed ones) stays as it was.
 
 use crate::address_book::is_single_address;
+use base64::Engine as _;
 use calcard::common::{Data, PartialDateTime};
 use calcard::vcard::{
     VCard, VCardEntry, VCardParameter, VCardParameterName, VCardParameterValue, VCardProperty,
@@ -25,6 +26,7 @@ pub(crate) fn fields(text: &str) -> Option<ContactFields> {
     Some(ContactFields {
         display_name: display_name(&card),
         emails,
+        has_photo: has_photo(&card),
     })
 }
 
@@ -233,20 +235,104 @@ fn type_of(label: &str) -> VCardParameterValue {
     }
 }
 
+/// What the contacts list shows of a vCard's photo.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ListPhoto {
+    /// No usable inline photo (or no vCard).
+    Missing,
+    /// An inline photo above the list's limit.
+    TooLarge,
+    /// The photo as a `data:` URL.
+    Shown(String),
+}
+
+/// The inline photo of the vCard `text` for the list: an image above `max` bytes is
+/// [`ListPhoto::TooLarge`], found before anything is encoded.
+pub(crate) fn list_photo(text: &str, max: usize) -> ListPhoto {
+    let Ok(card) = VCard::parse(text) else {
+        return ListPhoto::Missing;
+    };
+    match inline_photo(&card) {
+        None => ListPhoto::Missing,
+        Some(Inline::Bytes(kind, data)) if data.len() <= max => {
+            ListPhoto::Shown(data_url(&kind, data))
+        }
+        Some(Inline::Url(kind, url, size)) if size <= max => {
+            ListPhoto::Shown(with_type(url, &kind))
+        }
+        Some(_) => ListPhoto::TooLarge,
+    }
+}
+
+/// Whether the vCard has a photo [`photo`] would show.
+pub(crate) fn has_photo(card: &VCard) -> bool {
+    inline_photo(card).is_some()
+}
+
 /// An inline photo as a `data:` URL; a photo given as a link is never fetched.
 fn photo(card: &VCard) -> Option<String> {
+    match inline_photo(card)? {
+        Inline::Bytes(kind, data) => Some(data_url(&kind, data)),
+        Inline::Url(kind, url, _) => Some(with_type(url, &kind)),
+    }
+}
+
+/// Where the bytes of an inline photo are.
+enum Inline<'a> {
+    /// A binary value: its (lower case) type and the bytes.
+    Bytes(String, &'a [u8]),
+    /// A `data:` URL in base64: its type, the text and the size of the image in it.
+    Url(String, &'a str, usize),
+}
+
+/// The photo of the card if it is inline, a raster image by its type and by its first bytes
+/// (a label alone proves nothing); never a link.
+fn inline_photo(card: &VCard) -> Option<Inline<'_>> {
     let entry = card.property(&VCardProperty::Photo)?;
     match entry.values.first()? {
         VCardValue::Binary(Data { content_type, data }) => {
             let kind = content_type.as_deref().unwrap_or("image/jpeg");
-            image_type(kind).then(|| data_url(kind, data))
+            (image_type(kind) && is_raster(data))
+                .then(|| Inline::Bytes(kind.to_ascii_lowercase(), data))
         }
         other => {
             let text = other.as_text()?.trim();
-            let kind = text.strip_prefix("data:")?.split([';', ',']).next()?;
-            image_type(kind).then(|| text.to_owned())
+            let (head, payload) = text.strip_prefix("data:")?.split_once(',')?;
+            let mut parts = head.split(';');
+            let kind = parts.next()?;
+            if !image_type(kind) || !parts.any(|part| part.eq_ignore_ascii_case("base64")) {
+                return None;
+            }
+            let start = payload.get(..payload.len().min(16))?;
+            let first = base64::engine::general_purpose::STANDARD
+                .decode(start)
+                .ok()?;
+            let size = payload.trim_end_matches('=').len() * 3 / 4;
+            is_raster(&first).then(|| Inline::Url(kind.to_ascii_lowercase(), text, size))
         }
     }
+}
+
+/// `url` (a `data:` URL) with its type in lower case.
+fn with_type(url: &str, kind: &str) -> String {
+    let rest = url.split_once(',').map_or("", |(_, payload)| payload);
+    let head = url
+        .strip_prefix("data:")
+        .and_then(|rest| rest.split_once(','))
+        .map_or("", |(head, _)| head);
+    let parameters = head
+        .split_once(';')
+        .map_or("", |(_, parameters)| parameters);
+    format!("data:{kind};{parameters},{rest}")
+}
+
+/// Whether `data` starts like a PNG, JPEG, GIF or WebP image.
+fn is_raster(data: &[u8]) -> bool {
+    data.starts_with(b"\x89PNG\r\n\x1a\n")
+        || data.starts_with(&[0xFF, 0xD8, 0xFF])
+        || data.starts_with(b"GIF87a")
+        || data.starts_with(b"GIF89a")
+        || (data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP")
 }
 
 /// Only raster images the reader can show inline (no SVG, which may carry scripts).
@@ -258,7 +344,6 @@ fn image_type(kind: &str) -> bool {
 }
 
 fn data_url(kind: &str, data: &[u8]) -> String {
-    use base64::Engine as _;
     format!(
         "data:{};base64,{}",
         kind.to_ascii_lowercase(),
@@ -1024,5 +1109,101 @@ mod editing {
             data_url("image/png", b"abcd"),
             "data:image/png;base64,YWJjZA=="
         );
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+    /// A PNG-looking image of `size` bytes.
+    fn image(size: usize) -> Vec<u8> {
+        let mut data = PNG.to_vec();
+        data.resize(size, 7);
+        data
+    }
+
+    fn base64(data: &[u8]) -> String {
+        base64::engine::general_purpose::STANDARD.encode(data)
+    }
+
+    /// The photo the list shows, if any.
+    fn photo_of(text: &str, max: usize) -> Option<String> {
+        match list_photo(text, max) {
+            ListPhoto::Shown(photo) => Some(photo),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_list_tells_a_missing_photo_from_one_too_large() {
+        let card = with_photo(&format!(
+            "PHOTO;ENCODING=b;TYPE=PNG:{}",
+            base64(&image(300))
+        ));
+        assert_eq!(list_photo(&card, 299), ListPhoto::TooLarge);
+        assert!(matches!(list_photo(&card, 300), ListPhoto::Shown(_)));
+        assert_eq!(list_photo(&with_photo("NOTE:x"), 300), ListPhoto::Missing);
+        assert_eq!(list_photo("no vcard", 300), ListPhoto::Missing);
+    }
+
+    fn with_photo(line: &str) -> String {
+        format!("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:A\r\n{line}\r\nEND:VCARD\r\n")
+    }
+
+    fn flagged(text: &str) -> bool {
+        fields(text).is_some_and(|fields| fields.has_photo)
+    }
+
+    #[test]
+    fn a_photo_is_found_grouped_in_lower_case_and_on_lf_only_lines() {
+        let line = format!("PHOTO;ENCODING=b;TYPE=PNG:{}", base64(PNG));
+        assert!(flagged(&with_photo(&line)));
+        assert!(flagged(&with_photo(&format!("item1.{line}"))));
+        assert!(flagged(&with_photo(&line.replacen("PHOTO", "photo", 1))));
+        // A card with bare CR line ends is no vCard to the parser at all: nothing of it is read.
+        assert!(fields(&with_photo(&line).replace("\r\n", "\r")).is_none());
+        assert!(flagged(&with_photo(&line).replace("\r\n", "\n")));
+        assert!(!flagged(&with_photo("NOTE:PHOTO of the boat")));
+        assert!(!flagged(&with_photo(
+            "PHOTO:https://tracker.example.invalid/a.png"
+        )));
+        assert!(!flagged(&with_photo("EMAIL:a@example.org")));
+    }
+
+    #[test]
+    fn the_size_cap_counts_the_bytes_of_the_image() {
+        for size in [300, 301, 302] {
+            let encoded = base64(&image(size));
+            for line in [
+                format!("PHOTO;ENCODING=b;TYPE=PNG:{encoded}"),
+                format!("PHOTO:data:image/png;base64,{encoded}"),
+            ] {
+                let card = with_photo(&line);
+                assert!(photo_of(&card, size).is_some(), "{size} at the cap: {line}");
+                assert!(photo_of(&card, size - 1).is_none(), "{size} over: {line}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_raster_image_by_type_and_bytes_is_handed_out() {
+        let png = base64(PNG);
+        let html = base64(b"<html><script>alert(1)</script>");
+        let svg = base64(b"<svg xmlns='http://www.w3.org/2000/svg'/>");
+        let shown = |line: String| photo_of(&with_photo(&line), usize::MAX);
+        assert_eq!(
+            shown(format!("PHOTO:data:IMAGE/PNG;base64,{png}")),
+            Some(format!("data:image/png;base64,{png}"))
+        );
+        // A raster image under another raster label is harmless: the browser sniffs it.
+        assert!(shown(format!("PHOTO:data:image/jpeg;base64,{png}")).is_some());
+        assert_eq!(
+            shown(format!("PHOTO:data:image/svg+xml;base64,{svg}")),
+            None
+        );
+        assert_eq!(shown(format!("PHOTO:data:image/png;base64,{svg}")), None);
+        assert_eq!(shown(format!("PHOTO:data:image/png;base64,{html}")), None);
+        assert_eq!(shown(format!("PHOTO;ENCODING=b;TYPE=PNG:{html}")), None);
+        assert_eq!(shown(format!("PHOTO;ENCODING=b;TYPE=SVG:{svg}")), None);
+        assert_eq!(shown("PHOTO:data:text/html,<b>".to_owned()), None);
+        assert_eq!(shown(format!("PHOTO:data:image/png,{png}")), None);
     }
 }
