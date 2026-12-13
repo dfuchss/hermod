@@ -24,6 +24,7 @@ mod autocrypt;
 mod blobs;
 mod calendar;
 mod contacts;
+mod dav_collections;
 mod folders;
 mod legacy;
 mod local;
@@ -48,6 +49,7 @@ pub use contacts::{
     ContactChanges, ContactEntry, ContactFields, ContactMatch, NewContact, StoredAddressBook,
     StoredContact,
 };
+pub use dav_collections::{CollectionKind, ListedCollection};
 use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
 pub use local::{PopOrigin, PopRecord, PopSkip};
 pub use outbox::{
