@@ -152,6 +152,7 @@ pub fn run() {
             commands::decrypt_message,
             commands::search,
             commands::set_flags,
+            commands::mark_mailbox_read,
             commands::move_messages,
             commands::delete_messages,
             commands::delete_plan,

@@ -78,7 +78,7 @@ Archive and Junk use the server's special-use folders.
 
 ## Folders
 
-Right-click a folder, or press `⇧F10` or the context-menu key on it, to create a subfolder, rename it or delete it. INBOX and special-use folders cannot be renamed or deleted. Deleting a folder moves its mail to Trash first. Folder changes work offline and are replayed in order; POP3 folders are local.
+Right-click a folder, or press `⇧F10` or the context-menu key on it, to create a subfolder, rename it or delete it. **Mark all as read** there marks every message of the folder read, also those the list has not shown yet; the unread count goes at once, and the change reaches the server like any other (queued while offline, one command for the folder). It is greyed out while the folder has no unread mail. INBOX and special-use folders cannot be renamed or deleted. Deleting a folder moves its mail to Trash first. Folder changes work offline and are replayed in order; POP3 folders are local.
 
 ## Search
 

@@ -901,6 +901,18 @@ impl Store {
             .ok_or(Error::UnknownMessage(message))
     }
 
+    /// The unread messages listed in `mailbox` (with those a pending move puts there).
+    pub fn unread_message_ids(&self, mailbox: MailboxId) -> Result<Vec<MessageId>, Error> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT id FROM messages
+             WHERE coalesce(pending_mailbox_id, mailbox_id) = ?1 AND hidden = 0 AND seen = 0",
+        )?;
+        let ids = statement
+            .query_map([mailbox.0], |row| Ok(MessageId(row.get(0)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ids)
+    }
+
     /// The mailbox a message is listed in (where a pending move puts it) and its flags; None
     /// once it is gone or hidden (deleted by a queued change).
     pub fn listed_place(&self, message: MessageId) -> Result<Option<(MailboxId, Flags)>, Error> {

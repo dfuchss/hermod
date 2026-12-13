@@ -734,6 +734,21 @@ impl<C: Connector> Engine<C> {
         .await
     }
 
+    /// Marks every message listed in `mailbox` read, also those no list has loaded: as
+    /// [`Self::set_flags`] does, at once here and on the server with one STORE per mailbox,
+    /// queued while offline (POP3 mail is local and only changed here). Returns how many
+    /// were unread.
+    pub async fn mark_mailbox_read(&self, mailbox: MailboxId) -> Result<usize, Error> {
+        let unread = self
+            .store
+            .read(move |store| store.unread_message_ids(mailbox))
+            .await?;
+        if !unread.is_empty() {
+            self.set_flags(&unread, "\\Seen", true).await?;
+        }
+        Ok(unread.len())
+    }
+
     /// Moves the message to another mailbox of its account: it is listed in the target at
     /// once, and stays there once the server did the move.
     pub async fn move_message(

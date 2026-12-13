@@ -46,6 +46,7 @@ const COMMANDS: &[&str] = &[
     "check_message_authentication",
     "search",
     "set_flags",
+    "mark_mailbox_read",
     "move_messages",
     "delete_messages",
     "delete_plan",

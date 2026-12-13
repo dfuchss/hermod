@@ -48,6 +48,7 @@
     "allow-decrypt-message",
     "allow-search",
     "allow-set-flags",
+    "allow-mark-mailbox-read",
     "allow-move-messages",
     "allow-delete-messages",
     "allow-delete-plan",

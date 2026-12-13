@@ -1465,3 +1465,42 @@ async fn a_message_in_drafts_is_known_as_a_draft() {
     );
     setup.engine.shutdown().await;
 }
+
+/// Marking a folder read reaches every unread message, also those no list loaded: at once
+/// here, queued while offline and replayed with one STORE.
+#[tokio::test]
+async fn marking_a_folder_read_is_queued_and_replayed_with_one_store() {
+    for capabilities in [CONDSTORE_MOVE_UIDPLUS, PLAIN] {
+        let setup = Setup::new(capabilities, &["one", "two", "three"], &[]).await;
+        let inbox = setup.mailbox("INBOX").await;
+        let two = setup.inbox_message("two").await;
+        setup.engine.set_flag(two, "\\Seen", true).await.unwrap();
+        setup.sync().await;
+        setup.server.set_offline(true);
+
+        assert_eq!(setup.engine.mark_mailbox_read(inbox).await.unwrap(), 2);
+        setup.sync_offline().await;
+        for subject in ["one", "two", "three"] {
+            let message = setup.inbox_message(subject).await;
+            assert_eq!(setup.local_flags(message).await, ["\\Seen"], "{subject}");
+        }
+        assert_eq!(setup.server.flags("INBOX", Uid(1)), Some(Vec::new()));
+        assert!(setup.pending().await > 0, "queued");
+
+        let stores = setup.server.store_commands();
+        setup.server.set_offline(false);
+        setup.sync().await;
+        assert_eq!(setup.server.store_commands() - stores, 1, "one STORE");
+        for uid in 1..=3 {
+            assert_eq!(
+                setup.server.flags("INBOX", Uid(uid)),
+                Some(strings(&["\\Seen"])),
+                "{uid}"
+            );
+        }
+        assert_eq!(setup.pending().await, 0);
+        // Nothing unread: nothing to do.
+        assert_eq!(setup.engine.mark_mailbox_read(inbox).await.unwrap(), 0);
+        setup.engine.shutdown().await;
+    }
+}

@@ -365,6 +365,24 @@ pub(crate) async fn set_flags(
     result
 }
 
+/// Marks every message of a mailbox read (also those no list loaded); returns how many were
+/// unread.
+#[tauri::command]
+pub(crate) async fn mark_mailbox_read(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    mailbox: i64,
+) -> CommandResult<usize> {
+    let result = state
+        .engine
+        .mark_mailbox_read(hermod_engine::MailboxId(mailbox))
+        .await
+        .map_err(|error| error.to_string());
+    crate::badge::refresh_later(window.app_handle());
+    crate::message_window::changed(window.app_handle(), window.label());
+    result
+}
+
 /// Moves messages to another mailbox of their account as one action, held for the undo window.
 #[tauri::command]
 pub(crate) async fn move_messages(
