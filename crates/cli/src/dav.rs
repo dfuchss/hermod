@@ -214,9 +214,9 @@ async fn clear_default<C: Connector>(
     kind: DavCollectionKind,
     out: &mut dyn Write,
 ) -> Result<(), CliError> {
-    for account in dav_accounts(config, None)? {
-        engine.set_default_collection(&account, kind, None).await?;
-    }
+    // Without DAV accounts there is nothing to clear: say how to add one.
+    dav_accounts(config, None)?;
+    engine.clear_default(kind).await?;
     writeln!(out, "No default {} any more.", output::kind_name(kind))?;
     Ok(())
 }

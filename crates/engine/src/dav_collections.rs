@@ -115,6 +115,19 @@ impl<C: Connector> Engine<C> {
         .await
     }
 
+    /// No DAV account has a default of `kind` any more (new contacts or events go to the
+    /// first writable one), in one save.
+    pub async fn clear_default(&self, kind: DavCollectionKind) -> Result<(), Error> {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.commit_dav_accounts(|accounts| {
+            for account in &mut *accounts {
+                account.collections.set_default(kind, None);
+            }
+            Ok(())
+        })
+        .await
+    }
+
     /// The collection `href` as the account's server last listed it.
     async fn listed_collection(
         &self,

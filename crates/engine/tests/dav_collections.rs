@@ -752,3 +752,30 @@ async fn an_import_with_other_spellings_of_the_same_choices_changes_nothing() {
     assert_eq!(preview.accounts[0].change, SettingsChange::Unchanged);
     setup.engine.shutdown().await;
 }
+
+#[tokio::test]
+async fn clearing_a_default_kind_clears_it_on_every_account() {
+    let other = AccountId::new("other").expect("id");
+    let setup = Setup::new(&["other"]).await;
+    setup.sync(&cloud()).await;
+    setup.sync(&other).await;
+    let engine = &setup.engine;
+    engine
+        .set_default_collection(&other, DavCollectionKind::Calendar, Some(&setup.holidays))
+        .await
+        .expect("default");
+    engine
+        .set_default_collection(&cloud(), DavCollectionKind::AddressBook, Some(&setup.club))
+        .await
+        .expect("default");
+    engine
+        .clear_default(DavCollectionKind::Calendar)
+        .await
+        .expect("clear");
+    assert_eq!(setup.saved(&other), DavCollections::default());
+    assert_eq!(
+        setup.saved(&cloud()).default_address_book,
+        Some(collection_key(&setup.club))
+    );
+    setup.engine.shutdown().await;
+}
