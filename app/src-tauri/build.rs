@@ -106,6 +106,7 @@ const COMMANDS: &[&str] = &[
     "forget_pinned_key",
     "remove_account",
     "update_dav_account",
+    "confirm_dav_redirect",
     "own_keys",
     "create_own_key",
     "use_own_key",

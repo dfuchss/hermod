@@ -407,6 +407,7 @@ pub(crate) fn run_toast_action(ui: Ui, action: ToastAction) {
             ui.report(api::sync_now().await);
         }),
         ToastAction::EnterPassword(account) => ui.request_password(account),
+        ToastAction::UseAddress { account, target } => ui.request_redirect(account, target),
     }
 }
 

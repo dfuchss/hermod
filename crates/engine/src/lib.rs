@@ -103,7 +103,7 @@ pub use hermod_core::calendar::{CalendarId, EventId};
 pub use hermod_core::collections::BackendError;
 pub use hermod_core::contacts::{AddressBookId, ContactId};
 pub use hermod_core::{AccountId, MailboxId, MessageId};
-pub use hermod_dav::collection_key;
+pub use hermod_dav::{collection_key, is_https, normalized_url};
 #[cfg(windows)]
 pub use hermod_gpg::CREATE_NO_WINDOW;
 pub use hermod_gpg::{GpgBackend, GpgsmBackend, PassphrasePrompt, RevocationChecks};

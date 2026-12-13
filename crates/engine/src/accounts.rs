@@ -189,28 +189,35 @@ impl<C: Connector> Engine<C> {
     /// [`Self::set_default_collection`] only. On another server or as another user
     /// ([`DavAccountConfig::same_server`]), it starts empty, with the store.
     pub async fn update_dav_account(&self, account: DavAccountConfig) -> Result<(), Error> {
-        self.update_dav_account_choosing(account, Choices::Keep)
-            .await
+        let _lifecycle = self.lifecycle.lock().await;
+        self.update_dav_account_locked(account, DavEdit::Form).await
     }
 
-    /// [`Self::update_dav_account`], taking the choice of collections from `account` when
-    /// `choices` says so (settings imported from another computer).
-    pub(crate) async fn update_dav_account_choosing(
+    /// [`Self::update_dav_account`] with the lifecycle lock held by the caller (the lock is not
+    /// reentrant), for the edit `how` says: what happens to the account's choice of
+    /// collections, its stored data and its waiting changes.
+    pub(crate) async fn update_dav_account_locked(
         &self,
         mut account: DavAccountConfig,
-        choices: Choices,
+        how: DavEdit,
     ) -> Result<(), Error> {
-        let _lifecycle = self.lifecycle.lock().await;
+        account.url = crate::normalized_url(&account.url);
         let id = account.id.clone();
         let old = self.dav_account(&id)?;
-        let other_server = !old.same_server(&account);
-        match (choices, other_server) {
-            (Choices::Take, _) => {}
-            (Choices::Keep, true) => account.collections = DavCollections::default(),
-            (Choices::Keep, false) => account.collections.clone_from(&old.collections),
+        let same_server = old.same_server(&account);
+        match how {
+            DavEdit::Import => {}
+            DavEdit::Form if !same_server => account.collections = DavCollections::default(),
+            DavEdit::Form | DavEdit::Redirect => account.collections.clone_from(&old.collections),
         }
+        let other_server = how != DavEdit::Redirect && !same_server;
         let watched = self.pause_actor(&id).await;
-        let result = self.apply_dav_update(account, other_server).await;
+        // After the actor stopped, so a sync that was running cannot report a redirect for the
+        // old settings behind it. An edit settles whatever redirect waited for confirmation.
+        self.forget_dav_redirect(&id);
+        let result = self
+            .apply_dav_update(account, other_server, how == DavEdit::Redirect)
+            .await;
         self.resume_actor(&id);
         if watched {
             self.watch_dav(&id).await?;
@@ -219,20 +226,46 @@ impl<C: Connector> Engine<C> {
     }
 
     /// The part of [`Self::update_dav_account`] that runs while no actor of the account does.
+    ///
+    /// With `park_queue` (a confirmed redirect) the waiting changes are parked in one
+    /// transaction before the new settings are taken, so none is ever replayed to the new
+    /// address. If that store step fails, the settings stay as they were. If saving them fails,
+    /// the changes parked by this call wait again, as before the move. Once the settings are
+    /// saved, changes queued meanwhile are parked too.
     async fn apply_dav_update(
         &self,
         account: DavAccountConfig,
         other_server: bool,
+        park_queue: bool,
     ) -> Result<(), Error> {
+        let parked = if park_queue {
+            self.register_and_park(&account).await?
+        } else {
+            Vec::new()
+        };
         let updated = account.clone();
-        self.commit_dav_accounts(|accounts| {
-            if let Some(slot) = accounts.iter_mut().find(|known| known.id == updated.id) {
-                *slot = updated;
+        let committed = self
+            .commit_dav_accounts(|accounts| {
+                if let Some(slot) = accounts.iter_mut().find(|known| known.id == updated.id) {
+                    *slot = updated;
+                }
+                crate::dav_collections::one_default(accounts, &account.id);
+                Ok(())
+            })
+            .await;
+        if let Err(error) = committed {
+            if !parked.is_empty() {
+                let id = account.id.clone();
+                let _ = self
+                    .store
+                    .try_run(move |store| crate::dav_queue::unpark(store, &id, &parked))
+                    .await;
             }
-            crate::dav_collections::one_default(accounts, &account.id);
-            Ok(())
-        })
-        .await?;
+            return Err(error);
+        }
+        if park_queue {
+            return self.register_and_park(&account).await.map(drop);
+        }
         self.store
             .try_run(move |store| {
                 if other_server {
@@ -240,6 +273,20 @@ impl<C: Connector> Engine<C> {
                 }
                 crate::dav::register(store, &account)?;
                 Ok::<_, Error>(())
+            })
+            .await
+    }
+
+    /// Registers the account in the store as it is now, then parks its waiting changes for the
+    /// user (all or none, in one transaction); returns which were parked.
+    async fn register_and_park(&self, account: &DavAccountConfig) -> Result<Vec<i64>, Error> {
+        let account = account.clone();
+        self.store
+            .try_run(move |store| {
+                crate::dav::register(store, &account)?;
+                store.atomically(|store| {
+                    crate::dav_queue::park_all(store, &account.id, &account.url)
+                })
             })
             .await
     }
@@ -256,6 +303,7 @@ impl<C: Connector> Engine<C> {
         // Paused (before it is forgotten, so no sync slips in between) until its data is gone:
         // no actor writes to the rows deleted below.
         let watched = self.pause_actor(id).await;
+        self.forget_dav_redirect(id);
         let mail = self.forget_account(id);
         let dav = self.forget_dav_account(id);
         if let Err(error) = self.save_config().await {
@@ -351,13 +399,20 @@ impl<C: Connector> Engine<C> {
     }
 }
 
-/// Whose choice of collections a DAV account update uses.
+/// What an update of a DAV account does with its choice of collections, its stored data and
+/// its waiting changes ([`Engine::update_dav_account_locked`]). Another server is another
+/// host, port or user ([`DavAccountConfig::same_server`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Choices {
-    /// The running account's (the form has none).
-    Keep,
-    /// The given account's (imported settings).
-    Take,
+pub(crate) enum DavEdit {
+    /// The settings form, which has no choice of collections: the running account's stays on
+    /// the same server and starts empty on another, where the stored data is dropped.
+    Form,
+    /// Settings imported from another computer: the file's choices; the stored data is
+    /// dropped on another server.
+    Import,
+    /// A confirmed redirect of discovery, the same account at another address: the data and
+    /// the choices stay, and the waiting changes are parked for the user.
+    Redirect,
 }
 
 /// Whose mail the account's server copy is: the server and the user.

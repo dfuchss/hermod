@@ -15,7 +15,7 @@
 //! account's: its user name's, if that is an address) are listed, and the app does not choose
 //! such an account for the user.
 
-use crate::accounts::Choices;
+use crate::accounts::DavEdit;
 use crate::config::{AccountConfig, Config, ConnectionSecurity, DavAccountConfig, Incoming};
 use crate::connector::Connector;
 use crate::engine::Engine;
@@ -108,7 +108,8 @@ impl<C: Connector> Engine<C> {
             let result = match change.change {
                 SettingsChange::Create => self.add_dav_account(account.clone()).await,
                 SettingsChange::Update => {
-                    self.update_dav_account_choosing(account.clone(), Choices::Take)
+                    let _lifecycle = self.lifecycle.lock().await;
+                    self.update_dav_account_locked(account.clone(), DavEdit::Import)
                         .await
                 }
                 SettingsChange::Unchanged => continue,
@@ -175,6 +176,11 @@ impl<C: Connector> Engine<C> {
     }
 
     fn dav_change(&self, account: &DavAccountConfig) -> AccountChange {
+        // The address as it will be stored (a bare host name is an https address).
+        let account = &DavAccountConfig {
+            url: crate::normalized_url(&account.url),
+            ..account.clone()
+        };
         let mut change = AccountChange {
             id: account.id.to_string(),
             kind: "DAV".to_owned(),
@@ -185,7 +191,7 @@ impl<C: Connector> Engine<C> {
         };
         let refusal = id_problem(&account.id)
             .or_else(|| {
-                (account.insecure_plain_loopback || !account.url.starts_with("https://"))
+                (account.insecure_plain_loopback || !crate::is_https(&account.url))
                     .then(|| INSECURE.to_owned())
             })
             .or_else(|| self.account(&account.id).ok().map(|_| TAKEN.to_owned()));
@@ -196,11 +202,15 @@ impl<C: Connector> Engine<C> {
             if !existing.same_server(account) {
                 return refuse(change, ELSEWHERE.to_owned());
             }
-            // The file's choices as they would be kept: another spelling of the same hrefs
-            // changes nothing.
+            // The file's account as it would be kept (its URL already is): another spelling of
+            // the same address or hrefs changes nothing.
             let mut imported = account.clone();
             imported.collections.normalise();
-            change.change = if existing == imported {
+            let stored = DavAccountConfig {
+                url: crate::normalized_url(&existing.url),
+                ..existing
+            };
+            change.change = if stored == imported {
                 SettingsChange::Unchanged
             } else {
                 SettingsChange::Update
@@ -328,7 +338,7 @@ fn same_host(one: &str, other: &str) -> bool {
 
 /// The host a URL names, in lower case; None if it names none.
 fn url_host(url: &str) -> Option<String> {
-    let parsed = url::Url::parse(url).ok()?;
+    let parsed = url::Url::parse(&crate::normalized_url(url)).ok()?;
     parsed.host_str().map(str::to_ascii_lowercase)
 }
 

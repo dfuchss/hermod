@@ -113,7 +113,7 @@ pub(crate) async fn add<C: Connector>(
     );
     let account = DavAccountConfig {
         id: id.clone(),
-        url: new.url,
+        url: hermod_engine::normalized_url(&new.url),
         username: new.username,
         contacts: !new.no_contacts,
         calendars: !new.no_calendars,

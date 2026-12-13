@@ -39,10 +39,17 @@ pub(crate) async fn forward_engine_events(
     loop {
         match events.recv().await {
             Ok(engine_event) => {
+                if let EngineEvent::DavRedirected { account, to, .. } = &engine_event {
+                    crate::dav::redirect_reported(account, to);
+                }
                 let _ = app.emit_to(MAIN_WINDOW, event::ENGINE, engine_event);
             }
             // Events were dropped: the UI cannot know what changed and reloads what it shows.
-            Err(RecvError::Lagged(_)) => resync(&app),
+            // A new redirect report may be among them: nothing stays declined.
+            Err(RecvError::Lagged(_)) => {
+                crate::dav::forget_declined(None);
+                resync(&app);
+            }
             Err(RecvError::Closed) => return,
         }
     }

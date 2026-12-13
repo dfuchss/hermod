@@ -104,6 +104,7 @@
     "allow-update-dav-account",
     "allow-set-dav-collection-sync",
     "allow-set-default-dav-collection",
+    "allow-confirm-dav-redirect",
     "allow-own-keys",
     "allow-create-own-key",
     "allow-use-own-key",

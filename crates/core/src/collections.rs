@@ -68,6 +68,10 @@ pub enum BackendError {
     Server(String),
     /// The account's settings cannot work (e.g. a URL without TLS).
     Configuration(String),
+    /// The server's discovery leads to another host (`to`, a URL), which the user has to
+    /// confirm (by using that address) before the login goes there; `from` is the host
+    /// entered.
+    Redirected { from: String, to: String },
 }
 
 impl BackendError {
@@ -92,6 +96,10 @@ impl fmt::Display for BackendError {
             Self::Unavailable(reason) => write!(formatter, "server not reachable: {reason}"),
             Self::Server(reason) => write!(formatter, "server error: {reason}"),
             Self::Configuration(reason) => formatter.write_str(reason),
+            Self::Redirected { from, to } => write!(
+                formatter,
+                "{from} sends contacts and calendars to {to}; enter that address to use it"
+            ),
         }
     }
 }

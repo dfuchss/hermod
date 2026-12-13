@@ -68,6 +68,7 @@ pub(crate) async fn remove_account(
     id: String,
 ) -> CommandResult<()> {
     let result = mail::remove_account(&state.engine, &state.passwords, &id).await;
+    crate::dav::forget_declined(Some(id.trim()));
     crate::badge::refresh_later(&app);
     result
 }
@@ -133,6 +134,43 @@ pub(crate) async fn set_default_dav_collection(
         .set_default_collection(&account, change.kind, change.href.as_deref())
         .await
         .map_err(|error| error.to_string())
+}
+
+/// Uses the address a DAV account's discovery was last redirected to as its URL, if it is
+/// `target`, the one the user was shown, and syncs the account again. A new server needs the
+/// password typed again, and a native window (not the page) asks the user, naming the address.
+#[tauri::command]
+pub(crate) async fn confirm_dav_redirect(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account: String,
+    target: String,
+    password: String,
+) -> CommandResult<()> {
+    let ask = |question: String| async {
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        crate::window::message_dialog(&app, question)
+            .title("Use this address?")
+            .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
+            .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(
+                "Use it".to_owned(),
+                "Cancel".to_owned(),
+            ))
+            .show(move |agreed| {
+                let _ = answer.send(agreed);
+            });
+        answered.await.unwrap_or(false)
+    };
+    crate::dav::confirm_dav_redirect(
+        &state.engine,
+        &state.passwords,
+        (&account, &target),
+        password,
+        ask,
+    )
+    .await?;
+    watch_later(app.clone(), account);
+    Ok(())
 }
 
 /// The synced calendars of every DAV account.

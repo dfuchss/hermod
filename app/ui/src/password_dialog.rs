@@ -32,6 +32,10 @@ fn PasswordForm(account: String) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let password = RwSignal::new(String::new());
     let title = format!("Password for {account}");
+    let server = LocalResource::new({
+        let account = account.clone();
+        move || server_of(account.clone())
+    });
     let later_account = account.clone();
     let later = move |_| ui.postpone_password(&later_account);
     let submit = move |event: leptos::ev::SubmitEvent| {
@@ -57,11 +61,32 @@ fn PasswordForm(account: String) -> impl IntoView {
                 "Password"
                 <input required autofocus type="password" autocomplete="current-password" bind:value=password />
             </label>
-            <p class="hint">"Hermod keeps it in memory until it quits."</p>
+            <p class="hint">
+                {move || {
+                    server
+                        .get()
+                        .flatten()
+                        .map(|server| format!("Your password goes to {server}. "))
+                }}
+                "Hermod keeps it in memory until it quits."
+            </p>
             <div class="dialog-actions">
                 <button type="button" on:click=later>"Later"</button>
                 <button type="submit" class="primary">"Connect"</button>
             </div>
         </form>
     }
+}
+
+/// The server the password of `account` is sent to, as the account is configured (not as the
+/// request names it): the mail server's host, or the origin of a DAV account's URL.
+async fn server_of(account: String) -> Option<String> {
+    if let Ok(accounts) = api::list_accounts().await
+        && let Some(found) = accounts.into_iter().find(|known| known.id == account)
+    {
+        return Some(found.host);
+    }
+    let accounts = crate::dav_api::list_dav_accounts().await.ok()?;
+    let found = accounts.into_iter().find(|known| known.id == account)?;
+    Some(crate::status::origin_of(&found.url))
 }

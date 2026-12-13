@@ -152,7 +152,10 @@ pub(crate) fn ends_the_sync(error: &Error) -> bool {
     match error {
         Error::Backend(error) => matches!(
             error,
-            BackendError::Unauthorized | BackendError::Tls(_) | BackendError::Configuration(_)
+            BackendError::Unauthorized
+                | BackendError::Tls(_)
+                | BackendError::Configuration(_)
+                | BackendError::Redirected { .. }
         ),
         Error::CollectionsFailed { .. } => false,
         _ => true,

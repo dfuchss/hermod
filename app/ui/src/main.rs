@@ -50,6 +50,7 @@ mod protection;
 mod reader;
 mod reading;
 mod recipients;
+mod redirect_dialog;
 mod remote_images;
 mod roles;
 mod rule_editor;
@@ -77,6 +78,7 @@ use crate::account_dialog::AddAccountDialog;
 use crate::icon::Icon;
 use crate::password_dialog::PasswordDialog;
 use crate::reader::Reader;
+use crate::redirect_dialog::RedirectDialog;
 use crate::sidebar::Sidebar;
 use crate::state::{NoticeKind, Screen, Ui};
 use gloo_timers::future::TimeoutFuture;
@@ -291,6 +293,7 @@ fn App() -> impl IntoView {
             <intro::IntroWizard />
             <AddAccountDialog />
             <PasswordDialog />
+            <RedirectDialog />
             <transfer::TransferDialog />
             <compose::ComposeOpener />
         </div>
