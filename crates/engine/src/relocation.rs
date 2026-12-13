@@ -62,6 +62,9 @@ pub const SPACE_MARGIN: u64 = hermod_store::DOWNLOAD_SPACE_MARGIN;
 /// The mark of a copy that is not finished and checked yet.
 const UNFINISHED: &str = ".hermod-unfinished";
 
+/// The store's database, whose header tells Hermod data (see [`hermod_store::holds_store`]).
+const DATABASE: &str = "index.sqlite";
+
 /// The store lock's file (see [`hermod_store::DataDirLock`]).
 const LOCK_FILE: &str = "hermod.lock";
 
@@ -321,7 +324,8 @@ pub fn use_existing(request: &MoveRequest<'_>) -> Result<(), Error> {
 
 /// Removes the copy the last move left behind and forgets it; returns where it was. Refused
 /// for the data directory in use (`running`) or one around or inside it, one the location
-/// file names, one another process uses, and a folder that holds no Hermod data.
+/// file names, one another process uses, and a folder that holds no Hermod data (one with
+/// only the lock file left, by a removal that broke off, is removed).
 pub fn remove_previous(config_file: &Path, running: &Path) -> Result<PathBuf, Error> {
     let mut location = StorageLocation::load(config_file)?;
     let Some(previous) = location.previous.clone() else {
@@ -343,19 +347,22 @@ pub fn remove_previous(config_file: &Path, running: &Path) -> Result<PathBuf, Er
                 "Hermod uses this folder after its restart",
             ));
         }
-        if !hermod_store::holds_store(&previous) {
+        // Only its lock file left: a removal that broke off just before the end.
+        if !hermod_store::holds_store(&previous) && contents(&previous)? != Contents::Empty {
             return Err(refusal(&previous, "the folder holds no Hermod data"));
         }
         let lock = ensure_unused(&previous)?;
-        // The lock file last, once the lock is let go (Windows cannot remove an open file).
-        // Held while the rest goes, it keeps out a Hermod that opens this folder by hand
-        // (`--data-dir`); none does in normal use, as Hermod refuses to open the old copy.
-        for name in names(&previous)? {
-            if name == LOCK_FILE {
-                continue;
-            }
-            let path = previous.join(&name);
-            remove_path(&path)?;
+        // The database next to last, so a removal that breaks off (a file another program
+        // keeps open, as Windows' indexer or a virus scanner may) leaves a folder that still
+        // counts as Hermod data and can be removed again. The lock file last, once the lock
+        // is let go (Windows cannot remove an open file). Held while the rest goes, it keeps
+        // out a Hermod that opens this folder by hand (`--data-dir`); none does in normal
+        // use, as Hermod refuses to open the old copy.
+        let mut names = names(&previous)?;
+        names.retain(|name| name != LOCK_FILE);
+        names.sort_by_key(|name| name == DATABASE);
+        for name in names {
+            remove_path(&previous.join(&name))?;
         }
         drop(lock);
         fs::remove_dir_all(&previous).map_err(|error| refusal(&previous, error))?;
