@@ -442,6 +442,13 @@ async fn run_gpgsm(
             result = &mut serve, if served.is_none() => served = Some(result),
         }
     };
+    // Both can end at once, and the run may be picked first: with gpgsm gone, a hand-over to it
+    // ends at once; one that never began (gpgsm opened nothing) is not waited for.
+    if served.is_none() {
+        served = tokio::time::timeout(std::time::Duration::from_secs(1), &mut serve)
+            .await
+            .ok();
+    }
     // gpgsm gets to the end of its input only once all of it was read (the pipe closes after
     // that), so a run that succeeded without it read something else, or nothing.
     match served {
