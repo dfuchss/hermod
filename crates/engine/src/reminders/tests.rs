@@ -44,7 +44,10 @@ fn window(now: &str) -> (i64, i64) {
 }
 
 fn dues(planned: &[Planned]) -> Vec<i64> {
-    planned.iter().map(|planned| planned.due.seconds).collect()
+    planned
+        .iter()
+        .map(|planned| planned.due.seconds + planned.due.exact)
+        .collect()
 }
 
 fn alarm(trigger: &str) -> String {
@@ -168,8 +171,9 @@ fn an_all_day_event_counts_from_local_midnight() {
     let text = object(&format!(
         "BEGIN:VEVENT\r\nUID:birthday\r\nDTSTAMP:20260101T000000Z\r\n\
          DTSTART;VALUE=DATE:20260310\r\nDTEND;VALUE=DATE:20260311\r\n\
-         SUMMARY:Birthday\r\n{}END:VEVENT\r\n",
+         SUMMARY:Birthday\r\n{}{}END:VEVENT\r\n",
         alarm("TRIGGER:-PT15H"),
+        alarm("TRIGGER:-P1D"),
     ));
     let planned = planned(&text, window("2026-03-09 06:00"), &[]);
     assert_eq!(
@@ -177,22 +181,72 @@ fn an_all_day_event_counts_from_local_midnight() {
             .iter()
             .map(|planned| planned.due)
             .collect::<Vec<_>>(),
-        [Moment {
-            seconds: utc("2026-03-09 09:00"),
-            floating: true
-        }]
+        [
+            Moment {
+                seconds: utc("2026-03-09 00:00"),
+                floating: true,
+                exact: 0
+            },
+            Moment {
+                seconds: utc("2026-03-10 00:00"),
+                floating: true,
+                exact: -15 * 3_600
+            }
+        ]
     );
     assert!(planned[0].occurrence.all_day);
-    // 09:00 in Berlin (CET) is 08:00 UTC; in New York (EDT since 8 March) 13:00 UTC.
+    // Midnight in Berlin (CET) is 23:00 UTC the day before; in New York (EDT since 8 March)
+    // 04:00 UTC.
     let berlin = Tz::from_str("Europe/Berlin").expect("zone");
     let new_york = Tz::from_str("America/New_York").expect("zone");
+    let due = planned[1].due;
     assert_eq!(
-        instant_in(&berlin, planned[0].due.seconds),
+        instant_in(&berlin, due.seconds) + due.exact,
         utc("2026-03-09 08:00")
     );
     assert_eq!(
-        instant_in(&new_york, planned[0].due.seconds),
+        instant_in(&new_york, due.seconds) + due.exact,
         utc("2026-03-09 13:00")
+    );
+}
+
+#[tokio::test]
+async fn the_time_of_a_trigger_is_exact_across_the_change_to_summer_time() {
+    // 03:30 on 29 March 2026 is 01:30 UTC in Berlin (CEST); 45 minutes before is 00:45 UTC
+    // (01:45 CET), not 02:45 on the wall clock, which does not exist.
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    let early = meeting(&alarm("TRIGGER:-PT45M"))
+        .replace(
+            "DTSTART;TZID=Europe/Berlin:20260310T090000",
+            "DTSTART:20260329T033000",
+        )
+        .replace(
+            "DTEND;TZID=Europe/Berlin:20260310T100000",
+            "DTEND:20260329T040000",
+        );
+    setup.store("early.ics", &early).await;
+    let clock = TestClock::at("2026-03-29 00:44");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    assert_eq!(announced(&mut events), Vec::<EventReminder>::new());
+    clock.set("2026-03-29 00:45");
+    scheduler.check().await;
+    let reminders = announced(&mut events);
+    assert_eq!(summaries(&reminders), ["Planning"]);
+    assert_eq!(reminders[0].starts_in, 45 * 60);
+}
+
+#[test]
+fn the_days_of_a_trigger_are_wall_clock_days_in_the_events_zone() {
+    // 09:00 CEST on 29 March 2026 is 07:00 UTC; a day before is 09:00 CET, 08:00 UTC (24
+    // hours would be 07:00 UTC, 08:00 CET).
+    let text = meeting(&alarm("TRIGGER:-P1D"))
+        .replace("20260310T090000", "20260329T090000")
+        .replace("20260310T100000", "20260329T100000");
+    assert_eq!(
+        dues(&planned(&text, window("2026-03-28 06:00"), &[])),
+        [utc("2026-03-28 08:00")]
     );
 }
 

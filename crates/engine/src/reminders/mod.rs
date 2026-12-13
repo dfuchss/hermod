@@ -302,11 +302,12 @@ impl<C: Connector> ReminderScheduler<'_, C> {
 
     /// A time of a plan as a UTC instant.
     fn instant(&self, moment: Moment) -> i64 {
-        if moment.floating {
+        let placed = if moment.floating {
             self.clock.instant_of_local(moment.seconds)
         } else {
             moment.seconds
-        }
+        };
+        placed + moment.exact
     }
 
     /// The alarms due by `now` that were not shown and are still worth showing: due within

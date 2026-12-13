@@ -458,6 +458,16 @@ fn occurrence(
     })
 }
 
+/// The zone of the DTSTART of the component at `index`, if its TZID names one.
+pub(crate) fn start_zone(calendar: &ICalendar, index: usize) -> Option<Tz> {
+    let zones = calendar.build_tz_resolver();
+    calendar
+        .components
+        .get(index)?
+        .property(&ICalendarProperty::Dtstart)
+        .and_then(|entry| entry_zone(entry, &zones))
+}
+
 /// The zone of a date-time property's TZID, if it names one.
 fn entry_zone(entry: &ICalendarEntry, zones: &TzResolver<&str>) -> Option<Tz> {
     entry

@@ -7,6 +7,11 @@
 //!   from local midnight: such times stay wall-clock times ([`Moment::floating`]) until the
 //!   scheduler places them in the local zone. An absolute alarm of a series belongs to the
 //!   first occurrence that has not ended by then.
+//! - The weeks and days of a relative trigger are nominal (RFC 5545, 3.3.6): `-P1D` is the
+//!   same wall-clock time the day before, also across a change of daylight saving time, in
+//!   the zone of the event's start (the local zone for floating and all-day times). Its hours,
+//!   minutes and seconds are exact: they are added to the instant, so 45 minutes before a
+//!   start just after the hour daylight saving time skips are 45 real minutes.
 //! - REPEAT and DURATION add repetitions (at most [`MAX_REPEAT`]).
 //! - An alarm acknowledged (RFC 9074 `ACKNOWLEDGED`, set by other clients when it is
 //!   dismissed there) is not due again before that time.
@@ -25,8 +30,9 @@
 use crate::ical;
 use crate::imip;
 use calcard::common::PartialDateTime;
+use calcard::common::timezone::Tz;
 use calcard::icalendar::{
-    ICalendar, ICalendarAction, ICalendarComponent, ICalendarParameterName,
+    ICalendar, ICalendarAction, ICalendarComponent, ICalendarDuration, ICalendarParameterName,
     ICalendarParameterValue, ICalendarProperty, ICalendarRelated, ICalendarValue,
 };
 use hermod_protocol::Participation;
@@ -43,16 +49,27 @@ const MAX_REPEAT: i64 = 12;
 pub(crate) const MAX_LEAD: i64 = 31 * DAY;
 
 /// A time as the store keeps it: UTC seconds, or with `floating` a wall-clock time read as if
-/// UTC, which is placed in the local zone when it is used.
+/// UTC, which is placed in the local zone when it is used; then `exact` seconds later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Moment {
     pub(crate) seconds: i64,
     pub(crate) floating: bool,
+    pub(crate) exact: i64,
 }
 
 impl Moment {
     pub(crate) fn at(seconds: i64, floating: bool) -> Self {
-        Self { seconds, floating }
+        Self {
+            seconds,
+            floating,
+            exact: 0,
+        }
+    }
+
+    /// The time read as if UTC: right for UTC times, off by the zone's offset for floating
+    /// ones.
+    fn rough(self) -> i64 {
+        self.seconds + self.exact
     }
 }
 
@@ -67,11 +84,32 @@ pub(crate) struct Planned {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Trigger {
-    /// Seconds after the start (negative: before).
-    Start(i64),
-    /// Seconds after the end.
-    End(i64),
+    /// After the start (negative: before).
+    Start(Offset),
+    /// After the end.
+    End(Offset),
     At(Moment),
+}
+
+/// A trigger's duration: whole days (nominal: wall-clock days, in seconds) and the rest
+/// (exact seconds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Offset {
+    days: i64,
+    exact: i64,
+}
+
+impl Offset {
+    fn of(duration: &ICalendarDuration) -> Self {
+        let sign = if duration.neg { -1 } else { 1 };
+        Self {
+            days: sign * (i64::from(duration.weeks) * 7 + i64::from(duration.days)) * DAY,
+            exact: sign
+                * (i64::from(duration.hours) * 3_600
+                    + i64::from(duration.minutes) * 60
+                    + i64::from(duration.seconds)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,18 +130,19 @@ pub(crate) fn planned(text: &str, window: (i64, i64), me: &[String]) -> Vec<Plan
     let Some((calendar, described)) = ical::described(text, reach) else {
         return Vec::new();
     };
-    let mut alarms_of: HashMap<usize, Vec<Alarm>> = HashMap::new();
+    let mut alarms_of: HashMap<usize, (Option<Tz>, Vec<Alarm>)> = HashMap::new();
     let mut absolute_taken = HashSet::new();
     let mut planned = Vec::new();
     for found in &described {
         if is_cancelled(&found.occurrence) {
             continue;
         }
-        let alarms = alarms_of.entry(found.component).or_insert_with(|| {
+        let (zone, alarms) = alarms_of.entry(found.component).or_insert_with(|| {
+            let zone = ical::start_zone(&calendar, found.component);
             if counts(&calendar, found.component, me) {
-                alarms(&calendar, found.component)
+                (zone, alarms(&calendar, found.component))
             } else {
-                Vec::new()
+                (zone, Vec::new())
             }
         });
         for (index, alarm) in alarms.iter().enumerate() {
@@ -114,7 +153,7 @@ pub(crate) fn planned(text: &str, window: (i64, i64), me: &[String]) -> Vec<Plan
                 continue;
             }
             planned.extend(
-                dues(alarm, &found.occurrence)
+                dues(alarm, &found.occurrence, *zone)
                     .into_iter()
                     .filter(|due| within(*due, window))
                     .map(|due| Planned {
@@ -125,41 +164,51 @@ pub(crate) fn planned(text: &str, window: (i64, i64), me: &[String]) -> Vec<Plan
             );
         }
     }
-    planned.sort_by_key(|planned| planned.due.seconds);
+    planned.sort_by_key(|planned| planned.due.rough());
     planned
 }
 
 fn within(due: Moment, window: (i64, i64)) -> bool {
     let slack = if due.floating { DAY } else { 0 };
-    due.seconds >= window.0 - slack && due.seconds < window.1 + slack
+    due.rough() >= window.0 - slack && due.rough() < window.1 + slack
 }
 
 fn is_cancelled(occurrence: &Occurrence) -> bool {
     occurrence.status.as_deref() == Some("CANCELLED")
 }
 
-/// The due times of `alarm` for `occurrence`: the trigger and its repetitions, without those
-/// acknowledged already.
-fn dues(alarm: &Alarm, occurrence: &Occurrence) -> Vec<Moment> {
+/// The due times of `alarm` for `occurrence` (whose start is in `zone`, if it names one): the
+/// trigger and its repetitions, without those acknowledged already.
+fn dues(alarm: &Alarm, occurrence: &Occurrence, zone: Option<Tz>) -> Vec<Moment> {
     let first = match alarm.trigger {
-        Trigger::Start(offset) => Moment {
-            seconds: occurrence.start + offset,
-            floating: occurrence.floating,
-        },
-        Trigger::End(offset) => Moment {
-            seconds: occurrence.end + offset,
-            floating: occurrence.floating,
-        },
+        Trigger::Start(offset) => relative(occurrence.start, occurrence.floating, offset, zone),
+        Trigger::End(offset) => relative(occurrence.end, occurrence.floating, offset, zone),
         Trigger::At(at) => at,
     };
     (0..=alarm.repeat)
         .map(|repetition| Moment {
-            seconds: first.seconds + repetition * alarm.interval,
+            exact: first.exact + repetition * alarm.interval,
             ..first
         })
         // A floating time is compared as if it were UTC: off by the zone's offset at most.
-        .filter(|due| alarm.acknowledged.is_none_or(|until| due.seconds > until))
+        .filter(|due| alarm.acknowledged.is_none_or(|until| due.rough() > until))
         .collect()
+}
+
+/// `offset` after the anchor (UTC seconds, or wall-clock ones if `floating`): its days on the
+/// wall clock of `zone` (floating: of the local zone, later), the rest exact.
+fn relative(anchor: i64, floating: bool, offset: Offset, zone: Option<Tz>) -> Moment {
+    let seconds = match zone {
+        Some(zone) if !floating && offset.days != 0 => {
+            super::instant_in(&zone, super::local_in(&zone, anchor) + offset.days)
+        }
+        _ => anchor + offset.days,
+    };
+    Moment {
+        seconds,
+        floating,
+        exact: offset.exact,
+    }
 }
 
 /// Whether the alarms of the component are the user's to be reminded of (see the module
@@ -220,9 +269,9 @@ fn alarm(component: &ICalendarComponent) -> Option<Alarm> {
         ICalendarValue::Duration(duration) => {
             match entry.parameter(&ICalendarParameterName::Related) {
                 Some(ICalendarParameterValue::Related(ICalendarRelated::End)) => {
-                    Trigger::End(duration.as_seconds())
+                    Trigger::End(Offset::of(duration))
                 }
-                _ => Trigger::Start(duration.as_seconds()),
+                _ => Trigger::Start(Offset::of(duration)),
             }
         }
         ICalendarValue::PartialDateTime(time) => Trigger::At(moment(time)?),
@@ -247,7 +296,7 @@ fn alarm(component: &ICalendarComponent) -> Option<Alarm> {
         .and_then(|entry| entry.values.first())
         .and_then(ICalendarValue::as_partial_date_time)
         .and_then(moment)
-        .map(|moment| moment.seconds);
+        .map(Moment::rough);
     Some(Alarm {
         trigger,
         repeat,
@@ -262,13 +311,7 @@ fn moment(time: &PartialDateTime) -> Option<Moment> {
     let time = time.to_date_time()?;
     let wall = time.date_time.and_utc().timestamp();
     Some(match time.offset {
-        Some(offset) => Moment {
-            seconds: wall - i64::from(offset.local_minus_utc()),
-            floating: false,
-        },
-        None => Moment {
-            seconds: wall,
-            floating: true,
-        },
+        Some(offset) => Moment::at(wall - i64::from(offset.local_minus_utc()), false),
+        None => Moment::at(wall, true),
     })
 }
