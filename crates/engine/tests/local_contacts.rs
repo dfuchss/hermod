@@ -416,6 +416,7 @@ fn the_engine_does_not_open_a_mail_account_with_the_local_id() {
         openpgp: hermod_engine::OpenPgpSettings::default(),
         smime: hermod_engine::SmimeSettings::default(),
         authentication: hermod_engine::AuthenticationSettings::default(),
+        invitation_calendar: None,
     };
     let opened = Engine::open(
         directory.path(),
