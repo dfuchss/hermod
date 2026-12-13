@@ -12,7 +12,11 @@
 //!   the zone of the event's start (the local zone for floating and all-day times). Its hours,
 //!   minutes and seconds are exact: they are added to the instant, so 45 minutes before a
 //!   start just after the hour daylight saving time skips are 45 real minutes.
-//! - REPEAT and DURATION add repetitions (at most [`MAX_REPEAT`]).
+//! - REPEAT and DURATION add repetitions (at most [`MAX_REPEAT`], at least
+//!   [`MIN_INTERVAL`] apart).
+//! - Bounds against objects made to flood (a shared calendar is anyone's to write): at most
+//!   [`MAX_ALARMS`] alarms of a component count, and an object plans at most
+//!   [`MAX_PLANNED`] due times.
 //! - An alarm acknowledged (RFC 9074 `ACKNOWLEDGED`, set by other clients when it is
 //!   dismissed there) is not due again before that time.
 //! - Each occurrence uses the alarms of the component that describes it: an override has its
@@ -43,6 +47,15 @@ const DAY: i64 = 86_400;
 
 /// Repetitions of one alarm shown at most (REPEAT).
 const MAX_REPEAT: i64 = 12;
+
+/// Seconds between repetitions at least: a shorter DURATION is stretched to it.
+const MIN_INTERVAL: i64 = 60;
+
+/// Alarms of one component that count; the others are ignored.
+const MAX_ALARMS: usize = 8;
+
+/// Due times one object plans at most (the earliest).
+pub(crate) const MAX_PLANNED: usize = 64;
 
 /// How long before its occurrence's start (or after its end) an alarm may come due and still
 /// be found: occurrences this far around a window are expanded for it.
@@ -165,6 +178,7 @@ pub(crate) fn planned(text: &str, window: (i64, i64), me: &[String]) -> Vec<Plan
         }
     }
     planned.sort_by_key(|planned| planned.due.rough());
+    planned.truncate(MAX_PLANNED);
     planned
 }
 
@@ -250,7 +264,11 @@ fn alarms(calendar: &ICalendar, index: usize) -> Vec<Alarm> {
     let Ok(id) = u32::try_from(index) else {
         return Vec::new();
     };
-    calendar.alarms_for_id(id).filter_map(alarm).collect()
+    calendar
+        .alarms_for_id(id)
+        .filter_map(alarm)
+        .take(MAX_ALARMS)
+        .collect()
 }
 
 fn alarm(component: &ICalendarComponent) -> Option<Alarm> {
@@ -284,7 +302,8 @@ fn alarm(component: &ICalendarComponent) -> Option<Alarm> {
             ICalendarValue::Duration(duration) => Some(duration.as_seconds()),
             _ => None,
         })
-        .filter(|seconds| *seconds > 0);
+        .filter(|seconds| *seconds > 0)
+        .map(|seconds| seconds.max(MIN_INTERVAL));
     let repeat = interval
         .and_then(|_| component.property(&ICalendarProperty::Repeat))
         .and_then(|entry| entry.values.first())

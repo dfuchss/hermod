@@ -15,7 +15,9 @@
 //! was not running (or the machine slept) also later, until its occurrence starts. An alarm
 //! that was already past when its event arrived (an event synced from elsewhere, a new
 //! account) is not, beyond [`GRACE`]: no flood of old reminders. Of several alarms of one
-//! occurrence due at once, only the latest is shown.
+//! occurrence due at once, only the latest is shown. At most one batch of reminders is
+//! announced per [`ANNOUNCE_EVERY`]: what comes due meanwhile waits for the next batch (at most
+//! [`MAX_HELD`] reminders), so even a calendar made to flood shows a notification a minute.
 
 mod alarms;
 mod fired;
@@ -56,6 +58,16 @@ const REFRESH: i64 = 5 * 60;
 
 /// The longest wait between two checks.
 const MAX_WAIT: i64 = 60;
+
+/// The plans of one reading of the store hold at most this many due times (the events with
+/// the lowest ids first).
+const MAX_PLANNED_IN_ALL: usize = 4_096;
+
+/// Seconds between two announcements at least.
+const ANNOUNCE_EVERY: i64 = 60;
+
+/// Reminders waiting for the next announcement at most; later ones are dropped.
+const MAX_HELD: usize = 64;
 
 /// How often the memory is saved when only its time moved on (seconds).
 const SAVE_EVERY: i64 = 5 * 60;
@@ -164,6 +176,10 @@ pub struct ReminderScheduler<'engine, C: Connector> {
     fired: Fired,
     /// When the memory was last saved; None: not yet (the first check saves it).
     saved: Option<i64>,
+    /// Reminders shown with the next announcement.
+    held: Vec<EventReminder>,
+    /// When reminders were last announced.
+    announced: Option<i64>,
 }
 
 impl<C: Connector> Engine<C> {
@@ -182,6 +198,8 @@ impl<C: Connector> Engine<C> {
             refreshed: None,
             fired: Fired::load(self.reminders.file.clone()),
             saved: None,
+            held: Vec::new(),
+            announced: None,
         }
     }
 
@@ -244,6 +262,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             due = self.due(now);
         }
         self.handle(now, due);
+        self.announce(now);
         self.save(now).await;
         self.wait(now)
     }
@@ -295,6 +314,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         .await
         .unwrap_or_default();
         kept.extend(made);
+        limit(&mut kept);
         self.plans = kept;
         self.refreshed = Some(now);
         true
@@ -348,7 +368,8 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         due
     }
 
-    /// Remembers the due alarms as shown and announces them: the latest of each occurrence.
+    /// Remembers the due alarms as shown and holds them for the next announcement: the latest
+    /// of each occurrence.
     fn handle(&mut self, now: i64, due: Vec<Due>) {
         let mut shown: HashMap<(String, Option<i64>), Due> = HashMap::new();
         for alarm in due {
@@ -370,10 +391,25 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             return;
         }
         shown.sort_by_key(|alarm| (alarm.start, alarm.event.0));
-        let reminders = shown
+        let reminders: Vec<EventReminder> = shown
             .into_iter()
             .map(|alarm| self.reminder(now, alarm))
             .collect();
+        self.held.extend(reminders);
+        self.held.truncate(MAX_HELD);
+    }
+
+    /// Announces the held reminders, unless the last announcement was less than
+    /// [`ANNOUNCE_EVERY`] ago.
+    fn announce(&mut self, now: i64) {
+        let recent = self
+            .announced
+            .is_some_and(|at| now >= at && now - at < ANNOUNCE_EVERY);
+        if self.held.is_empty() || recent {
+            return;
+        }
+        self.announced = Some(now);
+        let reminders = std::mem::take(&mut self.held);
         let _ = self
             .engine
             .events
@@ -427,6 +463,11 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             .values()
             .flat_map(|plan| plan.planned.iter())
             .map(|planned| self.instant(planned.due))
+            .chain(
+                self.announced
+                    .filter(|_| !self.held.is_empty())
+                    .map(|at| at + ANNOUNCE_EVERY),
+            )
             .filter(|at| *at > now)
             .min()
             .map_or(MAX_WAIT, |at| at - now);
@@ -442,6 +483,19 @@ fn changes_calendars(event: &EngineEvent) -> bool {
         }
         EngineEvent::DavChangesSaved { .. } | EngineEvent::DavConflict { .. } => true,
         _ => false,
+    }
+}
+
+/// Cuts the plans down to [`MAX_PLANNED_IN_ALL`] due times, keeping those of the lowest event ids.
+fn limit(plans: &mut HashMap<EventId, Plan>) {
+    let mut ids: Vec<EventId> = plans.keys().copied().collect();
+    ids.sort_unstable_by_key(|id| id.0);
+    let mut budget = MAX_PLANNED_IN_ALL;
+    for id in ids {
+        if let Some(plan) = plans.get_mut(&id) {
+            plan.planned.truncate(budget);
+            budget -= plan.planned.len();
+        }
     }
 }
 

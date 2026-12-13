@@ -3,7 +3,7 @@
 //! time zones, repetitions, whose alarms count, and the scheduler's memory across restarts
 //! and its grace window. Nothing is shown: the reminders are engine events the tests read.
 
-use super::alarms::{Moment, planned};
+use super::alarms::{MAX_PLANNED, Moment, planned};
 use super::*;
 use crate::EngineSettings;
 use crate::fake::{FakeConnector, FakeServer, PLAIN};
@@ -658,4 +658,88 @@ async fn a_clock_that_jumps_ahead_and_back_loses_no_reminder() {
     clock.set("2026-03-10 07:30");
     scheduler.check().await;
     assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
+}
+
+#[test]
+fn an_object_made_to_flood_plans_a_bounded_number_of_reminders() {
+    let at_once = |count: usize, extra: &str| {
+        let alarms: String = (0..count)
+            .map(|minutes| alarm(&format!("TRIGGER:-PT{}M{extra}", minutes + 1)))
+            .collect();
+        planned(&meeting(&alarms), window("2026-03-10 06:00"), &[])
+    };
+    // Eight alarms of a component count.
+    assert_eq!(at_once(10, "").len(), 8);
+    // Eight alarms repeated twelve times: the earliest 64 due times.
+    let repeated = at_once(8, "\r\nREPEAT:50\r\nDURATION:PT1M");
+    assert_eq!(repeated.len(), MAX_PLANNED);
+    // Repetitions a second apart are a minute apart.
+    let fast = planned(
+        &meeting(&alarm("TRIGGER:-PT15M\r\nREPEAT:2\r\nDURATION:PT1S")),
+        window("2026-03-10 06:00"),
+        &[],
+    );
+    assert_eq!(
+        dues(&fast),
+        [
+            utc("2026-03-10 07:45"),
+            utc("2026-03-10 07:46"),
+            utc("2026-03-10 07:47")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn reminders_are_announced_at_most_once_a_minute() {
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    setup
+        .store("first.ics", &meeting(&alarm("TRIGGER:-PT15M")))
+        .await;
+    let second = meeting(&alarm("TRIGGER:-PT14M30S"))
+        .replace("UID:meeting", "UID:second")
+        .replace("Planning", "Second");
+    setup.store("second.ics", &second).await;
+    let third = meeting(&alarm("TRIGGER:-PT14M10S"))
+        .replace("UID:meeting", "UID:third")
+        .replace("Planning", "Third");
+    setup.store("third.ics", &third).await;
+    let clock = TestClock::at("2026-03-10 07:45");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
+    // Third due at 07:45:50, second at 07:45:30: held until a minute after the first.
+    clock.now.fetch_add(30, Ordering::SeqCst);
+    assert_eq!(scheduler.check().await, Duration::from_secs(20));
+    clock.now.fetch_add(20, Ordering::SeqCst);
+    assert_eq!(scheduler.check().await, Duration::from_secs(10));
+    assert_eq!(announced(&mut events), Vec::<EventReminder>::new());
+    clock.now.fetch_add(10, Ordering::SeqCst);
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Second", "Third"]);
+}
+
+#[test]
+fn one_reading_plans_a_bounded_number_of_reminders() {
+    let planned = |count: usize| {
+        let entry = planned(
+            &meeting(&alarm("TRIGGER:-PT15M")),
+            window("2026-03-10 06:00"),
+            &[],
+        )
+        .remove(0);
+        Plan {
+            hash: 0,
+            uid: "x".to_owned(),
+            made: 0,
+            planned: vec![entry; count],
+        }
+    };
+    let mut plans = HashMap::from([
+        (EventId(2), planned(200)),
+        (EventId(1), planned(MAX_PLANNED_IN_ALL - 100)),
+    ]);
+    limit(&mut plans);
+    assert_eq!(plans[&EventId(1)].planned.len(), MAX_PLANNED_IN_ALL - 100);
+    assert_eq!(plans[&EventId(2)].planned.len(), 100);
 }
