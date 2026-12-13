@@ -347,7 +347,9 @@ pub fn remove_previous(config_file: &Path, running: &Path) -> Result<PathBuf, Er
             return Err(refusal(&previous, "the folder holds no Hermod data"));
         }
         let lock = ensure_unused(&previous)?;
-        // The lock file last: no Hermod opens the store while it goes.
+        // The lock file last: no Hermod opens the store while it goes. Unix unlinks it while
+        // it is held (a process that opens the folder meanwhile finds no store to open);
+        // Windows cannot remove a file that is open, so it goes once the lock is let go.
         for name in names(&previous)? {
             if name == LOCK_FILE {
                 continue;
@@ -355,6 +357,8 @@ pub fn remove_previous(config_file: &Path, running: &Path) -> Result<PathBuf, Er
             let path = previous.join(&name);
             remove_path(&path)?;
         }
+        #[cfg(unix)]
+        remove_path(&previous.join(LOCK_FILE))?;
         drop(lock);
         fs::remove_dir_all(&previous).map_err(|error| refusal(&previous, error))?;
     }
