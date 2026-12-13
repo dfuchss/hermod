@@ -35,8 +35,9 @@ pub struct Appearance {
     /// The view the calendar opens in.
     #[serde(default, skip_serializing_if = "CalendarView::is_default")]
     pub calendar_view: CalendarView,
-    /// Where the message list goes: beside the reader or above it.
-    #[serde(default, skip_serializing_if = "MailLayout::is_default")]
+    /// Where the message list goes: beside the reader or above it. Always written, so a
+    /// choice stays whatever the default is later.
+    #[serde(default)]
     pub mail_layout: MailLayout,
     /// The height of the message list above the reader, in pixels (dragged by the user).
     #[serde(default, skip_serializing_if = "Option::is_none")]

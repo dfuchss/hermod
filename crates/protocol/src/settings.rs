@@ -45,18 +45,10 @@ impl CalendarView {
 #[serde(rename_all = "kebab-case")]
 pub enum MailLayout {
     /// The list beside the reader, rows of two lines.
-    #[default]
     Columns,
     /// The list above the reader, rows of one line (Thunderbird's classic view).
+    #[default]
     Stacked,
-}
-
-impl MailLayout {
-    /// Whether this is the default layout (the accounts file then omits it).
-    #[must_use]
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
 }
 
 /// The first-start intro: due until it was finished or skipped once.
@@ -230,29 +222,28 @@ pub struct PinnedKey {
 mod tests {
     use super::*;
 
-    /// Settings from a backend before the mail layout existed read as the columns layout
+    /// Settings from a backend before the mail layout existed read as the stacked layout
     /// with the default list height; the layout is written in kebab case.
     #[test]
-    fn the_mail_layout_defaults_to_columns() {
+    fn the_mail_layout_defaults_to_stacked() {
         let mut value = serde_json::to_value(GeneralSettings::default()).unwrap();
         let fields = value.as_object_mut().unwrap();
         fields.remove("mail_layout");
         fields.remove("stacked_list_height");
         let old: GeneralSettings = serde_json::from_value(value).unwrap();
-        assert_eq!(old.mail_layout, MailLayout::Columns);
+        assert_eq!(old.mail_layout, MailLayout::Stacked);
         assert_eq!(old.stacked_list_height, None);
-        assert!(MailLayout::Columns.is_default() && !MailLayout::Stacked.is_default());
-        let stacked = GeneralSettings {
-            mail_layout: MailLayout::Stacked,
+        let columns = GeneralSettings {
+            mail_layout: MailLayout::Columns,
             stacked_list_height: Some(300),
             ..GeneralSettings::default()
         };
-        let json = serde_json::to_value(stacked).unwrap();
-        assert_eq!(json["mail_layout"], "stacked");
+        let json = serde_json::to_value(columns).unwrap();
+        assert_eq!(json["mail_layout"], "columns");
         assert_eq!(json["stacked_list_height"], 300);
         assert_eq!(
             serde_json::from_value::<GeneralSettings>(json).unwrap(),
-            stacked
+            columns
         );
     }
 }
