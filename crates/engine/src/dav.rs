@@ -20,7 +20,8 @@ impl<C: Connector> Engine<C> {
     /// Adds the DAV accounts of the accounts file; call once after [`Engine::open`]. The
     /// address books or calendars of an account whose switch is off are removed from the store.
     pub fn with_dav_accounts(self, accounts: Vec<DavAccountConfig>) -> Result<Self, Error> {
-        for account in accounts {
+        for mut account in accounts {
+            account.collections.normalise();
             // Ids are unique among mail and DAV accounts (one keyring entry each), also in a
             // hand-edited accounts file.
             if self.account(&account.id).is_ok() || self.dav_account(&account.id).is_ok() {

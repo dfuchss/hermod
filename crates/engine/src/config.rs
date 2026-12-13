@@ -394,15 +394,15 @@ impl DavCollections {
     }
 
     /// The choices with every href as its [`collection_key`], each once (as written by hand
-    /// or by an older Hermod, or imported).
+    /// or by an older Hermod, or imported). Done when the file is read and before each save,
+    /// so the choices compare by `==` with the key of an href.
     pub(crate) fn normalise(&mut self) {
         for unsynced in [
             &mut self.unsynced_address_books,
             &mut self.unsynced_calendars,
         ] {
             let mut keys: Vec<String> = Vec::with_capacity(unsynced.len());
-            for href in unsynced.iter() {
-                let key = collection_key(href);
+            for key in unsynced.drain(..).map(|href| collection_key(&href)) {
                 if !keys.contains(&key) {
                     keys.push(key);
                 }
@@ -417,10 +417,7 @@ impl DavCollections {
     /// Whether the collection `href` of `kind` is synced.
     pub fn syncs(&self, kind: CollectionKind, href: &str) -> bool {
         let key = collection_key(href);
-        !self
-            .unsynced(kind)
-            .iter()
-            .any(|unsynced| collection_key(unsynced) == key)
+        !self.unsynced(kind).contains(&key)
     }
 
     /// The unsynced collections of `kind`.
@@ -438,7 +435,7 @@ impl DavCollections {
             CollectionKind::Calendar => &mut self.unsynced_calendars,
         };
         let key = collection_key(href);
-        unsynced.retain(|known| collection_key(known) != key);
+        unsynced.retain(|known| *known != key);
         if !synced {
             unsynced.push(key);
         }
@@ -455,7 +452,7 @@ impl DavCollections {
     /// Whether `href` is the chosen default of `kind` (whatever state it is in).
     pub fn is_chosen_default(&self, kind: CollectionKind, href: &str) -> bool {
         self.default_of(kind)
-            .is_some_and(|chosen| collection_key(chosen) == collection_key(href))
+            .is_some_and(|chosen| chosen == collection_key(href))
     }
 
     /// Chooses the default of `kind` (None: no default).
@@ -607,6 +604,9 @@ impl Config {
             Err(error) => return Err(config_error(path, &error)),
         };
         let mut config: Self = toml::from_str(&text).map_err(|error| config_error(path, &error))?;
+        for account in &mut config.dav {
+            account.collections.normalise();
+        }
         if crate::signatures::adopt_inline_signatures(&mut config) {
             // The signatures are moved in memory; the next save writes them if this fails.
             let _ = config.save(path);
@@ -1229,6 +1229,13 @@ mod tests {
         );
         assert!(choices.is_chosen_default(CollectionKind::AddressBook, "/dav/books/ada/work/"));
         assert!(!choices.is_chosen_default(CollectionKind::Calendar, "/dav/books/ada/work/"));
+
+        // `%25` stays encoded: the stored key is the key of the same href again.
+        choices.set_synced(CollectionKind::AddressBook, "/dav/books/ada/%2541/", false);
+        assert_eq!(choices.unsynced_address_books, ["/dav/books/ada/%2541"]);
+        assert!(!choices.syncs(CollectionKind::AddressBook, "/dav/books/ada/%2541"));
+        assert!(choices.syncs(CollectionKind::AddressBook, "/dav/books/ada/%41"));
+        choices.set_synced(CollectionKind::AddressBook, "/dav/books/ada/%2541", true);
 
         // Written by hand or imported: kept as keys, each once.
         let mut written = DavCollections {
