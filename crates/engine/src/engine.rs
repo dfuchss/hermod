@@ -323,6 +323,18 @@ impl<C: Connector> Engine<C> {
         Ok(())
     }
 
+    /// Swaps the mail accounts at positions `one` and `other` of the running list (which is
+    /// the order of the accounts file and of every list of accounts).
+    pub(crate) fn swap_accounts(&self, one: usize, other: usize) {
+        let mut accounts = self
+            .accounts
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if one < accounts.len() && other < accounts.len() {
+            accounts.swap(one, other);
+        }
+    }
+
     /// Drops the mail account from the running list (not from the store or the file).
     pub(crate) fn forget_account(&self, id: &AccountId) -> Option<AccountConfig> {
         let mut accounts = self
