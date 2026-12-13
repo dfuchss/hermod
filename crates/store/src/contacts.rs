@@ -28,6 +28,11 @@ pub struct ContactEntry {
     pub display_name: Option<String>,
     /// The first address, if any.
     pub email: Option<String>,
+    /// The vCard has an inline photo (read when the contact was stored, so the list never reads
+    /// the vCards).
+    pub has_photo: bool,
+    /// The server's version of the contact.
+    pub version: String,
 }
 
 /// What the caller read from a vCard; empty if it could not be read.
@@ -35,6 +40,8 @@ pub struct ContactEntry {
 pub struct ContactFields {
     pub display_name: Option<String>,
     pub emails: Vec<String>,
+    /// The vCard has an inline raster photo.
+    pub has_photo: bool,
 }
 
 /// A contact to store (or to replace the stored one with the same remote id).
@@ -266,14 +273,16 @@ impl Store {
     pub fn update_contact(&self, id: ContactId, contact: &NewContact) -> Result<(), Error> {
         self.in_transaction(|store| {
             let updated = store.connection.execute(
-                "UPDATE contacts SET remote_id = ?2, version = ?3, vcard = ?4, display_name = ?5
+                "UPDATE contacts SET remote_id = ?2, version = ?3, vcard = ?4, display_name = ?5,
+                     has_photo = ?6
                  WHERE id = ?1",
                 params![
                     id.0,
                     contact.remote_id,
                     contact.version,
                     contact.vcard,
-                    contact.fields.display_name
+                    contact.fields.display_name,
+                    contact.fields.has_photo
                 ],
             )?;
             if updated == 0 {
@@ -288,7 +297,8 @@ impl Store {
         let mut statement = self.connection.prepare_cached(
             "SELECT id, display_name,
                  (SELECT email FROM contact_emails WHERE contact_id = contacts.id ORDER BY id
-                  LIMIT 1)
+                  LIMIT 1),
+                 has_photo, version
              FROM contacts WHERE address_book_id = ?1
              ORDER BY display_name IS NULL, display_name COLLATE NOCASE, id",
         )?;
@@ -299,10 +309,30 @@ impl Store {
                     address_book: book,
                     display_name: row.get(1)?,
                     email: row.get(2)?,
+                    has_photo: row.get(3)?,
+                    version: row.get(4)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(entries)
+    }
+
+    /// Takes back the photo mark of a contact that turned out to have no photo (a mark from
+    /// before the mark was read from the parsed vCard, see `schema_v5.sql`), if the stored
+    /// contact is still the one that was read, with this `version` and `vcard`: a sync, a local
+    /// edit or the replay of a queued change that stored another since has set the mark from
+    /// its own vCard. Returns whether the mark was cleared.
+    pub fn clear_has_photo(
+        &self,
+        id: ContactId,
+        version: &str,
+        vcard: &str,
+    ) -> Result<bool, Error> {
+        let cleared = self.connection.execute(
+            "UPDATE contacts SET has_photo = 0 WHERE id = ?1 AND version = ?2 AND vcard = ?3",
+            params![id.0, version, vcard],
+        )?;
+        Ok(cleared > 0)
     }
 
     /// Deletes a contact (after it was deleted on the server).
@@ -379,10 +409,11 @@ fn upsert_contact(
 ) -> Result<ContactId, Error> {
     let id: i64 = transaction
         .prepare_cached(
-            "INSERT INTO contacts (address_book_id, remote_id, version, vcard, display_name)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO contacts (address_book_id, remote_id, version, vcard, display_name, has_photo)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT (address_book_id, remote_id) DO UPDATE SET version = excluded.version,
-                 vcard = excluded.vcard, display_name = excluded.display_name
+                 vcard = excluded.vcard, display_name = excluded.display_name,
+                 has_photo = excluded.has_photo
              RETURNING id",
         )?
         .query_row(
@@ -391,7 +422,8 @@ fn upsert_contact(
                 contact.remote_id,
                 contact.version,
                 contact.vcard,
-                contact.fields.display_name
+                contact.fields.display_name,
+                contact.fields.has_photo
             ],
             |row| row.get(0),
         )?;

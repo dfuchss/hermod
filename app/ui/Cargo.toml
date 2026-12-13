@@ -48,6 +48,9 @@ web-sys = { version = "0.3", features = [
     "DomTokenList",
     "MouseEvent",
     "FocusEvent",
+    "IntersectionObserver",
+    "IntersectionObserverEntry",
+    "IntersectionObserverInit",
 ] }
 
 [lints]

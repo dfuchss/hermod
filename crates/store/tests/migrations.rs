@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 /// The schema version this code builds (the number of `M::up` steps).
-const CURRENT_VERSION: u32 = 4;
+const CURRENT_VERSION: u32 = 5;
 
 fn fixture(version: u32) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/v{version}/index.sqlite"))
@@ -211,6 +211,57 @@ fn an_empty_database_becomes_a_store() {
     drop(rusqlite::Connection::open(data_dir.path().join("index.sqlite")).unwrap());
     let store = Store::open(data_dir.path()).expect("an empty file is a new store");
     assert_eq!(store.schema_fingerprint().unwrap(), fresh_fingerprint());
+}
+
+/// Contacts stored by version 4 get the photo mark from a PHOTO property anywhere in their
+/// vCard; the mark is exact from the next time they are stored.
+#[test]
+fn contacts_of_version_4_get_a_photo_mark() {
+    let data_dir = TempDir::new().expect("temp dir");
+    let path = data_dir.path().join("index.sqlite");
+    std::fs::copy(fixture(4), &path).expect("copy fixture");
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute(
+        "INSERT INTO address_books (account_id, remote_id) VALUES ('fixture', 'book')",
+        [],
+    )
+    .unwrap();
+    for (remote_id, vcard) in [
+        (
+            "a.vcf",
+            "BEGIN:VCARD\r\nFN:A\r\nPHOTO:data:image/png;base64,iVBORw0KGgo=\r\nEND:VCARD\r\n",
+        ),
+        (
+            "b.vcf",
+            "BEGIN:VCARD\r\nFN:B\r\nitem1.photo;ENCODING=b:iVBORw0KGgo=\r\nEND:VCARD\r\n",
+        ),
+        ("c.vcf", "BEGIN:VCARD\r\nFN:C\r\nEND:VCARD\r\n"),
+    ] {
+        old.execute(
+            "INSERT INTO contacts (address_book_id, remote_id, version, vcard, display_name)
+             VALUES (1, ?1, '1', ?2, upper(substr(?1, 1, 1)))",
+            rusqlite::params![remote_id, vcard],
+        )
+        .unwrap();
+    }
+    drop(old);
+    let store = Store::open(data_dir.path()).expect("migrated");
+    let account = AccountId::new("fixture").unwrap();
+    let book = store.address_books(&account).unwrap()[0].id;
+    let marks: Vec<_> = store
+        .contact_entries(book)
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.display_name.unwrap(), entry.has_photo))
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            ("A".to_owned(), true),
+            ("B".to_owned(), true),
+            ("C".to_owned(), false)
+        ]
+    );
 }
 
 /// Writes the fixture of the current version, once: when a new schema version is added.

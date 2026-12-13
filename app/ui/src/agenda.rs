@@ -257,10 +257,10 @@ fn AgendaToolbar(view: View) -> impl IntoView {
         <header class="agenda-toolbar">
             <button on:click=move |_| view.anchor.set(today()) title="Today (T)">"Today"</button>
             <div class="agenda-steps">
-                <button class="icon-button" aria-label="Previous" data-tooltip="Previous (K)" on:click=move |_| view.step(false)>
+                <button class="icon-button" aria-label="Previous" data-tooltip="Previous  K" on:click=move |_| view.step(false)>
                     <Icon icon=icondata::LuChevronLeft />
                 </button>
-                <button class="icon-button" aria-label="Next" data-tooltip="Next (J)" on:click=move |_| view.step(true)>
+                <button class="icon-button" aria-label="Next" data-tooltip="Next  J" on:click=move |_| view.step(true)>
                     <Icon icon=icondata::LuChevronRight />
                 </button>
             </div>

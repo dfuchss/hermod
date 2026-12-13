@@ -46,11 +46,12 @@ fn steps(blobs: Option<PathBuf>) -> Vec<M<'static>> {
             },
         )
         .foreign_key_check(),
+        M::up(include_str!("schema_v5.sql")).foreign_key_check(),
     ]
 }
 
 /// The schema version this code builds: the number of [`steps`].
-pub(crate) const LATEST_VERSION: usize = 4;
+pub(crate) const LATEST_VERSION: usize = 5;
 
 /// `PRAGMA application_id` of every Hermod store ('Hrmd'), set by step 1.
 pub(crate) const APPLICATION_ID: i32 = 0x4872_6d64;

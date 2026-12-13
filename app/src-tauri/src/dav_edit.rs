@@ -48,6 +48,19 @@ pub(crate) async fn contact_details(
         .map_err(message)
 }
 
+/// The contact's inline photo (a `data:` URL), for its row of the list.
+#[tauri::command]
+pub(crate) async fn contact_photo(
+    state: State<'_, AppState>,
+    id: i64,
+) -> CommandResult<Option<String>> {
+    state
+        .engine
+        .contact_photo(ContactId(id))
+        .await
+        .map_err(message)
+}
+
 /// Creates a contact in the address book; returns its id.
 #[tauri::command]
 pub(crate) async fn create_contact(

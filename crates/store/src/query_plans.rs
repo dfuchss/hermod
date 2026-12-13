@@ -587,6 +587,7 @@ fn address_books(store: &mut Store) {
         fields: ContactFields {
             display_name: Some("Ada".to_owned()),
             emails: vec!["ada@example.org".to_owned()],
+            has_photo: false,
         },
     };
     let contact = store.insert_contact(book, &ada).unwrap();

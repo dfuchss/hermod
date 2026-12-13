@@ -101,18 +101,19 @@ pub(crate) fn MessageActions(
     let ui = expect_context::<Ui>();
     let targets = move || triage::selected_or(ui, Some(open.id));
     let toggle = move |flag: &'static str| open.set_flag(ui, flag, !open.has(flag), true);
+    // The name of a button is its label; its hint adds the key (and is read as its description).
     let read_label = move || {
         if open.has(SEEN) {
-            "Mark as unread  U"
+            "Mark as unread"
         } else {
-            "Mark as read  U"
+            "Mark as read"
         }
     };
     let flag_label = move || {
         if open.has(FLAGGED) {
-            "Remove flag  S"
+            "Remove flag"
         } else {
-            "Flag  S"
+            "Flag"
         }
     };
     view! {
@@ -123,7 +124,7 @@ pub(crate) fn MessageActions(
                 <button
                     class="icon-button"
                     aria-label=read_label
-                    data-tooltip=read_label
+                    data-tooltip=move || format!("{}  U", read_label())
                     data-shortcut="u"
                     aria-pressed=move || (!open.has(SEEN)).to_string()
                     on:click=move |_| toggle(SEEN)
@@ -133,7 +134,7 @@ pub(crate) fn MessageActions(
                 <button
                     class="icon-button flag"
                     aria-label=flag_label
-                    data-tooltip=flag_label
+                    data-tooltip=move || format!("{}  S", flag_label())
                     data-shortcut="s"
                     aria-pressed=move || open.has(FLAGGED).to_string()
                     on:click=move |_| toggle(FLAGGED)

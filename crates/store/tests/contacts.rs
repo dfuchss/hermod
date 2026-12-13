@@ -29,6 +29,7 @@ fn contact(remote_id: &str, version: &str, name: &str, emails: &[&str]) -> NewCo
         fields: ContactFields {
             display_name: Some(name.to_owned()),
             emails: emails.iter().map(|email| (*email).to_owned()).collect(),
+            has_photo: false,
         },
     }
 }
@@ -275,4 +276,64 @@ fn fts_syntax_in_the_query_is_taken_literally() {
     }
     assert_eq!(emails(&store, "name:ada"), Vec::<String>::new());
     assert_eq!(emails(&store, "^ada"), vec!["ada@example.invalid"]);
+}
+
+#[test]
+fn the_list_marks_the_contacts_the_engine_found_a_photo_in() {
+    let (_directory, mut store, book) = open_with_book();
+    let mut with = contact("ann.vcf", "1", "Ann", &[]);
+    with.fields.has_photo = true;
+    let without = contact("bob.vcf", "1", "Bob", &[]);
+    upsert(&mut store, book, vec![with.clone(), without]);
+    let marks = |store: &Store| -> Vec<_> {
+        store
+            .contact_entries(book)
+            .expect("entries")
+            .into_iter()
+            .map(|entry| (entry.display_name.unwrap_or_default(), entry.has_photo))
+            .collect()
+    };
+    assert_eq!(
+        marks(&store),
+        [("Ann".to_owned(), true), ("Bob".to_owned(), false)]
+    );
+    // A changed contact takes the new mark, from a sync step and from an edit alike.
+    with.fields.has_photo = false;
+    upsert(&mut store, book, vec![with.clone()]);
+    assert_eq!(
+        marks(&store),
+        [("Ann".to_owned(), false), ("Bob".to_owned(), false)]
+    );
+    let ann = store
+        .contact_by_remote_id(book, "ann.vcf")
+        .unwrap()
+        .unwrap();
+    with.fields.has_photo = true;
+    store.update_contact(ann, &with).unwrap();
+    assert_eq!(
+        marks(&store),
+        [("Ann".to_owned(), true), ("Bob".to_owned(), false)]
+    );
+    // A mark found to be false is taken back, unless the contact was stored again meanwhile.
+    let vcard = with.vcard.clone();
+    assert!(
+        !store
+            .clear_has_photo(ann, "an older version", &vcard)
+            .unwrap()
+    );
+    // Same version, another vCard: an edit or a replay stored it.
+    assert!(
+        !store
+            .clear_has_photo(ann, "1", "BEGIN:VCARD\r\nEND:VCARD\r\n")
+            .unwrap()
+    );
+    assert_eq!(
+        marks(&store),
+        [("Ann".to_owned(), true), ("Bob".to_owned(), false)]
+    );
+    assert!(store.clear_has_photo(ann, "1", &vcard).unwrap());
+    assert_eq!(
+        marks(&store),
+        [("Ann".to_owned(), false), ("Bob".to_owned(), false)]
+    );
 }

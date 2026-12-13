@@ -114,6 +114,7 @@ pub fn run() {
             commands::suggest_recipients,
             dav_edit::list_contacts,
             dav_edit::contact_details,
+            dav_edit::contact_photo,
             dav_edit::create_contact,
             dav_edit::update_contact,
             dav_edit::delete_contact,

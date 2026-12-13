@@ -21,6 +21,15 @@ pub struct ContactListEntry {
     pub name: Option<String>,
     /// The first email address, if any.
     pub email: Option<String>,
+    /// The vCard has an inline photo: the list asks for it (`contact_photo`) row by row, so the
+    /// list itself stays small. A photo above the list's size limit is still marked: the list
+    /// then shows initials, and the contact's page the photo.
+    #[serde(default)]
+    pub has_photo: bool,
+    /// The version of the contact on the server, which changes when its photo may have: a list
+    /// that kept a photo asks again when it differs.
+    #[serde(default)]
+    pub version: String,
 }
 
 /// An email address or phone number with its label (`home`, `work`, `cell`, ...; None: none).

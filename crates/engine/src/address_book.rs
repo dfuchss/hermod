@@ -39,12 +39,18 @@ fn writable_book(
     Ok(book)
 }
 
+/// The largest image, in bytes, a row of the contacts list loads: there is no image decoder here
+/// to shrink a bigger one, and hundreds of big photos would weigh on the list.
+const MAX_LIST_PHOTO: usize = 256 * 1024;
+
 fn list_entry(entry: ContactEntry) -> ContactListEntry {
     ContactListEntry {
         id: entry.id.0,
         address_book: entry.address_book.0,
         name: entry.display_name,
         email: entry.email,
+        has_photo: entry.has_photo,
+        version: entry.version,
     }
 }
 
@@ -211,6 +217,27 @@ impl<C: Connector> Engine<C> {
             photo,
             pending,
         })
+    }
+
+    /// The contact's inline photo as a `data:` URL for its row of the list (a raster image only;
+    /// a photo given as a link is never fetched, and one whose bytes are no raster image is
+    /// refused); None if it has none, or it is above [`MAX_LIST_PHOTO`]: the list shows initials
+    /// then, and the contact's page the photo. A contact found to have no photo loses its mark
+    /// in the list (stores of before the mark was exact may carry a false one); one with a
+    /// photo too big for the list keeps it.
+    pub async fn contact_photo(&self, contact: ContactId) -> Result<Option<String>, Error> {
+        let stored = self.store.run(move |store| store.contact(contact)).await?;
+        match vcard::list_photo(&stored.vcard, MAX_LIST_PHOTO) {
+            vcard::ListPhoto::Shown(photo) => Ok(Some(photo)),
+            vcard::ListPhoto::TooLarge => Ok(None),
+            vcard::ListPhoto::Missing => {
+                let (version, vcard) = (stored.version, stored.vcard);
+                self.store
+                    .run(move |store| store.clear_has_photo(contact, &version, &vcard))
+                    .await?;
+                Ok(None)
+            }
+        }
     }
 
     /// Creates a contact with the editor's fields in the address book.

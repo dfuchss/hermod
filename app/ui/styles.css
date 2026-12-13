@@ -284,6 +284,7 @@ button.small svg { width: var(--icon-sm); height: var(--icon-sm); }
   box-shadow: var(--shadow-sm);
   transition: opacity var(--duration-fast) var(--ease), transform var(--duration-fast) var(--ease);
 }
+.tooltip kbd { margin-left: var(--space-1-5); line-height: 14px; }
 .tooltip.visible { opacity: 1; transform: none; transition-delay: 350ms; }
 @media (prefers-color-scheme: dark) {
   .tooltip { background: #e8edf4; color: #16223a; }

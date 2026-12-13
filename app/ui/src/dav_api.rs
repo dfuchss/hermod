@@ -31,6 +31,11 @@ pub(crate) async fn contact_details(id: i64) -> Result<ContactDetails, String> {
     call("contact_details", IdArgument { id }).await
 }
 
+/// The photo of a contact (a `data:` URL), if it has one.
+pub(crate) async fn contact_photo(id: i64) -> Result<Option<String>, String> {
+    call("contact_photo", IdArgument { id }).await
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CreateContactArguments<'a> {
