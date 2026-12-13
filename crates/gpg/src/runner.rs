@@ -157,6 +157,17 @@ impl ProcessRunner {
         stdin: &[u8],
         limit: Duration,
     ) -> Result<RunOutput, GpgError> {
+        self.run_watched(arguments, stdin, limit, None).await
+    }
+
+    /// [`Self::run_within`], telling `spawned` the process ID of the program once it runs.
+    pub(crate) async fn run_watched<Argument: AsRef<OsStr>>(
+        &self,
+        arguments: impl IntoIterator<Item = Argument>,
+        stdin: &[u8],
+        limit: Duration,
+        spawned: Option<tokio::sync::oneshot::Sender<u32>>,
+    ) -> Result<RunOutput, GpgError> {
         let log_directory = tempfile::Builder::new()
             .prefix("hermod-gpg")
             .tempdir()
@@ -166,6 +177,9 @@ impl ProcessRunner {
         let mut child = command
             .spawn()
             .map_err(|error| GpgError::Launch(format!("{}: {error}", self.program.display())))?;
+        if let (Some(spawned), Some(id)) = (spawned, child.id()) {
+            let _ = spawned.send(id);
+        }
         let (Some(mut input), Some(output), Some(status_channel)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {

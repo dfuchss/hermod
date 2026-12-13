@@ -431,8 +431,9 @@ async fn run_gpgsm(
         Some(index) => arguments[index] = path,
         None => arguments.push(path),
     }
-    let serve = pipe.serve(input);
-    let run = runner.run_within(arguments, &[], limit);
+    let (spawned, reader) = tokio::sync::oneshot::channel();
+    let serve = pipe.serve(input, reader);
+    let run = runner.run_watched(arguments, &[], limit, Some(spawned));
     tokio::pin!(serve, run);
     let mut served = None;
     let output = loop {
@@ -442,6 +443,9 @@ async fn run_gpgsm(
         }
     };
     match served {
+        Some(Err(error)) if error.kind() == std::io::ErrorKind::PermissionDenied => Err(
+            GpgError::Failed(format!("another program opened gpgsm's input: {error}")),
+        ),
         Some(Err(error)) => Err(GpgError::Failed(format!(
             "gpgsm could not read its input: {error}"
         ))),
