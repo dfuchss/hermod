@@ -1,6 +1,6 @@
 # Usage
 
-The main window has three panes: accounts and folders on the left, the message list in the middle and the reader on the right. Calendar, Contacts and Settings open in the same window; every message you write gets a [compose window](#writing-mail) of its own.
+The main window has three panes: accounts and folders on the left, the message list in the middle and the reader on the right. Settings → General → Mail layout can put the list above the reader instead (**List above message**, like Thunderbird's classic view). Then each message takes one line with sender, subject and date. Drag the bar between list and reader to change the list's height, or focus it and use the arrow keys; a double click gives back the default height. Hermod remembers the layout and the height. Calendar, Contacts and Settings open in the same window; every message you write gets a [compose window](#writing-mail) of its own.
 
 The sidebar footer shows whether your accounts are up to date, with **Sync now** next to it. Below are the switches between **Mail**, **Calendar** (`A`) and **Contacts** (`P`), shown once a [DAV account](Contacts-and-Calendar.md) has synced calendars or address books, then **Help** (`?` icon) and **Settings** (gear). Only one of mail, calendar, contacts and settings is shown at a time: choosing a folder, Calendar or Contacts, by click or by key, closes the settings, whose changes are already saved.
 

@@ -1,8 +1,9 @@
 //! The message list: a virtualised grid of the open mailbox or the search hits. The list knows
 //! every id in order (one small request), renders only the rows in view and loads their
-//! summaries a page at a time, so 10k messages scroll as fast as 10. Each row shows the sender
-//! and date over the subject, with an unread dot, flag and reply marks, and quick actions on
-//! hover. Click selects, Cmd/Ctrl-click toggles, Shift-click selects a range; j/k or the arrow
+//! summaries a page at a time, so 10k messages scroll as fast as 10. Beside the reader each
+//! row shows the sender and date over the subject; above it (the stacked layout) a row is one
+//! line of sender, subject and date under column headers. Rows have an unread dot, flag and
+//! reply marks, and quick actions on hover. Click selects, Cmd/Ctrl-click toggles, Shift-click selects a range; j/k or the arrow
 //! keys move (with Shift they extend the selection), Cmd/Ctrl-A selects all, Escape clears it.
 
 use crate::api;
@@ -30,6 +31,17 @@ const OVERSCAN: usize = 6;
 /// Search hits per page at most (the engine's cap): a reload asks for what was shown, up to
 /// this many.
 const SEARCH_RELOAD_LIMIT: usize = 500;
+
+/// Whether the list sits above the reader, its rows one line each. Read in a reactive
+/// context, it tracks the setting.
+fn stacked() -> bool {
+    crate::settings::Settings::current().is_some_and(crate::settings::Settings::stacked)
+}
+
+/// The rows before the first message row: the column headers of the stacked layout.
+fn header_rows() -> usize {
+    usize::from(stacked())
+}
 
 /// One line of the list, with the texts already formatted.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -593,7 +605,7 @@ fn Row(index: usize, id: i64) -> impl IntoView {
             role="row"
             data-id=id
             style=top
-            aria-rowindex=index + 1
+            aria-rowindex=move || index + header_rows() + 1
             aria-selected=move || selected.get().to_string()
             tabindex=move || if focused.get() { "0" } else { "-1" }
             draggable="true"
@@ -603,7 +615,11 @@ fn Row(index: usize, id: i64) -> impl IntoView {
         >
             {move || row.get().map_or_else(
                 || view! { <div class="row skeleton" role="gridcell" aria-busy="true"></div> }.into_any(),
-                |row| view! { <RowContent row /> }.into_any(),
+                |row| if stacked() {
+                    view! { <LineContent row /> }.into_any()
+                } else {
+                    view! { <RowContent row /> }.into_any()
+                },
             )}
             <RowActions id />
         </div>
@@ -636,11 +652,67 @@ fn RowContent(row: MessageRow) -> impl IntoView {
                     {encrypted_subject.then(|| view! { <Icon icon=icondata::LuLock /> })}
                     {subject}
                 </span>
-                <span class="row-icons">
-                    {has_attachments.then(|| view! { <span aria-label="Has attachments"><Icon icon=icondata::LuPaperclip /></span> })}
-                    {answered.then(|| view! { <span aria-label="Answered"><Icon icon=icondata::LuReply /></span> })}
-                    {flagged.then(|| view! { <span class="flagged" aria-label="Flagged"><Icon icon=icondata::LuFlag /></span> })}
+                <RowIcons has_attachments answered flagged />
+            </div>
+        </div>
+    }
+}
+
+/// The attachment, answered and flag marks of a row.
+#[component]
+fn RowIcons(has_attachments: bool, answered: bool, flagged: bool) -> impl IntoView {
+    view! {
+        <span class="row-icons">
+            {has_attachments.then(|| view! { <span aria-label="Has attachments"><Icon icon=icondata::LuPaperclip /></span> })}
+            {answered.then(|| view! { <span aria-label="Answered"><Icon icon=icondata::LuReply /></span> })}
+            {flagged.then(|| view! { <span class="flagged" aria-label="Flagged"><Icon icon=icondata::LuFlag /></span> })}
+        </span>
+    }
+}
+
+/// A row of the stacked layout: sender, subject (with the marks) and date on one line, each a
+/// cell under its column header.
+#[component]
+fn LineContent(row: MessageRow) -> impl IntoView {
+    let MessageRow {
+        unread,
+        flagged,
+        answered,
+        has_attachments,
+        subject,
+        encrypted_subject,
+        from,
+        date,
+        ..
+    } = row;
+    let (from_tooltip, subject_tooltip) = (from.clone(), subject.clone());
+    view! {
+        <div class="row line">
+            <span class="sender ellipsis" role="gridcell" title=from_tooltip>
+                {unread.then(|| view! { <span class="unread-dot" aria-label="Unread"></span> })}
+                {from}
+            </span>
+            <span class="subject-cell" role="gridcell">
+                <span class="subject ellipsis" class:encrypted-subject=encrypted_subject title=subject_tooltip>
+                    {encrypted_subject.then(|| view! { <Icon icon=icondata::LuLock /> })}
+                    {subject}
                 </span>
+                <RowIcons has_attachments answered flagged />
+            </span>
+            <span class="date" role="gridcell">{date}</span>
+        </div>
+    }
+}
+
+/// The column headers of the stacked layout (the sort is in the list header).
+#[component]
+fn ColumnHeaders() -> impl IntoView {
+    view! {
+        <div class="list-columns" role="rowgroup">
+            <div class="row line" role="row" aria-rowindex="1">
+                <span class="sender" role="columnheader">"From"</span>
+                <span class="subject-cell" role="columnheader">"Subject"</span>
+                <span class="date" role="columnheader">"Date"</span>
             </div>
         </div>
     }
@@ -694,6 +766,36 @@ fn measure(container: NodeRef<html::Div>, scroll_top: RwSignal<i32>, viewport: R
     }
 }
 
+/// Measures the list at its first frame, whenever the window is resized and whenever its pane
+/// changes size otherwise.
+fn follow_size(measure: impl Fn() + Copy + Send + Sync + 'static) {
+    // The list can go before its first frame (a view switch): the frame must not come.
+    let first_frame = request_animation_frame_with_handle(measure).ok();
+    let resize = window_event_listener(leptos::ev::resize, move |_| measure());
+    on_cleanup(move || {
+        resize.remove();
+        if let Some(frame) = first_frame {
+            frame.cancel();
+        }
+    });
+    follow_pane_size(measure);
+}
+
+/// Measures the list again after its pane changed size other than with the window: the
+/// layout switched, or the splitter above the reader moved.
+fn follow_pane_size(measure: impl Fn() + Copy + Send + Sync + 'static) {
+    let (Some(split), Some(settings)) = (
+        use_context::<crate::split::Split>(),
+        use_context::<crate::settings::Settings>(),
+    ) else {
+        return;
+    };
+    Effect::new(move |_| {
+        let _height = split.list_height(settings);
+        request_animation_frame(measure);
+    });
+}
+
 /// Loads the summaries of the rows in view, and a search's next page near its end.
 fn load_rows_in_view(
     ui: Ui,
@@ -732,15 +834,7 @@ pub(crate) fn MessageList() -> impl IntoView {
     follow_selection(ui);
     navigate_with_keys(ui, container);
     let measure = move || measure(container, scroll_top, viewport);
-    // The list can go before its first frame (a view switch): the frame must not come.
-    let first_frame = request_animation_frame_with_handle(measure).ok();
-    let resize = window_event_listener(leptos::ev::resize, move |_| measure());
-    on_cleanup(move || {
-        resize.remove();
-        if let Some(frame) = first_frame {
-            frame.cancel();
-        }
-    });
+    follow_size(measure);
     let count = Memo::new(move |_| ui.list().with(|list| list.order.len()));
     let visible = Memo::new(move |_| {
         ui.list()
@@ -755,23 +849,24 @@ pub(crate) fn MessageList() -> impl IntoView {
     };
     view! {
         <div
-            class="message-list"
-            node_ref=container
+            class="message-grid"
             role="grid"
             aria-label="Messages"
             aria-multiselectable="true"
-            aria-rowcount=move || count.get()
-            on:scroll=move |_| measure()
+            aria-rowcount=move || count.get() + header_rows()
             on:keydown=move |event| list_keys(ui, loading, &event)
         >
-            <div class="list-spacer" role="rowgroup" style=height>
-                <For
-                    each=move || visible.get()
-                    key=|row| *row
-                    children=move |(index, id)| view! { <Row index id /> }
-                />
+            {move || stacked().then(|| view! { <ColumnHeaders /> })}
+            <div class="message-list" node_ref=container on:scroll=move |_| measure()>
+                <div class="list-spacer" role="rowgroup" style=height>
+                    <For
+                        each=move || visible.get()
+                        key=|row| *row
+                        children=move |(index, id)| view! { <Row index id /> }
+                    />
+                </div>
+                <ListEmptyState source loaded=loading.loaded />
             </div>
-            <ListEmptyState source loaded=loading.loaded />
         </div>
     }
 }

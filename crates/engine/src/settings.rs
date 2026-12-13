@@ -11,7 +11,8 @@ use hermod_core::AccountId;
 use hermod_mime::{Draft, Mailbox};
 use hermod_protocol::{
     AccountSecurity, AutocryptChoice, CalendarView, Density, GeneralSettings, Identity, IntroState,
-    PinnedKey, ProtectionScheme, RevocationChoice, SchemeDefaults, Signature, SignaturePosition,
+    MailLayout, PinnedKey, ProtectionScheme, RevocationChoice, SchemeDefaults, Signature,
+    SignaturePosition,
 };
 use hermod_store::HtmlScope;
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,12 @@ pub struct Appearance {
     /// The view the calendar opens in.
     #[serde(default, skip_serializing_if = "CalendarView::is_default")]
     pub calendar_view: CalendarView,
+    /// Where the message list goes: beside the reader or above it.
+    #[serde(default, skip_serializing_if = "MailLayout::is_default")]
+    pub mail_layout: MailLayout,
+    /// The height of the message list above the reader, in pixels (dragged by the user).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stacked_list_height: Option<u32>,
     /// The intro was finished or skipped; it opens by itself only before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub intro_done: bool,
@@ -150,6 +157,8 @@ impl<C: Connector> Engine<C> {
             mark_read_seconds: preferences.reading.mark_read_seconds,
             density: preferences.appearance.density,
             calendar_view: preferences.appearance.calendar_view,
+            mail_layout: preferences.appearance.mail_layout,
+            stacked_list_height: preferences.appearance.stacked_list_height,
             signature_position: preferences.compose.signature_position,
             provider_database: preferences.discovery.provider_database,
             intro: if preferences.appearance.intro_done {
@@ -177,6 +186,8 @@ impl<C: Connector> Engine<C> {
             preferences.reading.mark_read_seconds = general.mark_read_seconds;
             preferences.appearance.density = general.density;
             preferences.appearance.calendar_view = general.calendar_view;
+            preferences.appearance.mail_layout = general.mail_layout;
+            preferences.appearance.stacked_list_height = general.stacked_list_height;
             preferences.appearance.intro_done = general.intro == IntroState::Done;
             preferences.compose.signature_position = general.signature_position;
             preferences.discovery.provider_database = general.provider_database;
