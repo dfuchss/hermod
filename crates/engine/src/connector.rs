@@ -302,6 +302,10 @@ impl<Backend: CollectionBackend> CollectionBackend for CheckedLogin<Backend> {
         self.judge(result)
     }
 
+    fn created_id(&self, collection: &str, name: &str) -> Option<String> {
+        self.backend.created_id(collection, name)
+    }
+
     async fn update(
         &mut self,
         collection: &str,
