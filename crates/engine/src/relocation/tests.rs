@@ -787,11 +787,9 @@ fn hermod_data_and_settings_files_never_overlap() {
 }
 
 /// Windows and macOS: the accounts file, the location file and the updater's state live in
-/// the platform's data folder. A move away takes only the mail data; removing the old copy
-/// deletes only that and keeps the folder; moving back keeps the settings too.
-#[test]
-fn with_settings_and_data_in_one_folder_only_the_mail_data_moves_and_goes() {
-    let setup = Setup::new();
+/// the platform's data folder (the setup's data directory here). Moves the data away from it
+/// and checks that only the mail data was copied; returns the accounts file and the new folder.
+fn move_away_from_shared_folder(setup: &Setup) -> (PathBuf, PathBuf) {
     let default = setup.data();
     let config = default.join("accounts.toml");
     write_settings(&default, "settings");
@@ -806,35 +804,48 @@ fn with_settings_and_data_in_one_folder_only_the_mail_data_moves_and_goes() {
     assert_eq!(accounts_in(&moved), ["work"]);
     assert!(moved.join(BLOB).is_file());
     assert!(moved.join("reminders-fired.json").is_file());
-    for name in [
+    let copied: Vec<_> = [
         "accounts.toml",
         LOCATION_FILE,
         "updater.json",
         "updates",
         "notes.txt",
-    ] {
-        assert!(!moved.join(name).exists(), "{name} copied");
-    }
+    ]
+    .into_iter()
+    .filter(|name| moved.join(name).exists())
+    .collect();
+    assert!(copied.is_empty(), "{copied:?} copied");
     assert!(default.join(LOCATION_FILE).is_file());
+    (config, moved)
+}
 
+/// Removing the old copy in the shared folder deletes only the mail data and keeps the folder.
+#[test]
+fn with_settings_and_data_in_one_folder_only_the_mail_data_goes() {
+    let setup = Setup::new();
+    let (config, moved) = move_away_from_shared_folder(&setup);
+    let default = setup.data();
     assert_eq!(remove_previous(&config, &moved).unwrap(), default);
     assert_settings(&default, "settings");
     let location = StorageLocation::load(&config).unwrap();
     assert_eq!(location.data_dir.as_deref(), Some(moved.as_path()));
     assert_eq!(location.previous, None);
-    for name in [
-        "index.sqlite",
-        "index.sqlite-wal",
-        "index.sqlite-shm",
-        LOCK_FILE,
-        "blobs",
-        "reminders-fired.json",
-    ] {
-        assert!(!default.join(name).exists(), "{name} kept");
-    }
+    let kept: Vec<_> = HERMOD_NAMES
+        .into_iter()
+        .filter(|name| default.join(name).exists())
+        .collect();
+    assert!(kept.is_empty(), "{kept:?} kept");
+}
 
-    // Back to the default folder, which holds only the settings now; a file Hermod does not
-    // know still stops a move there.
+/// Back to the shared folder once it holds only the settings: they stay, and the folder moved
+/// away from, which had only mail data, goes whole.
+#[test]
+fn with_settings_and_data_in_one_folder_the_data_moves_back() {
+    let setup = Setup::new();
+    let (config, moved) = move_away_from_shared_folder(&setup);
+    let default = setup.data();
+    remove_previous(&config, &moved).unwrap();
+    // A file Hermod does not know still stops a move there.
     assert!(inspect_target(&moved, &default).is_err());
     fs::remove_file(default.join("notes.txt")).unwrap();
     let back = MoveRequest {
@@ -852,7 +863,7 @@ fn with_settings_and_data_in_one_folder_only_the_mail_data_moves_and_goes() {
     assert_eq!(location.data_dir, None);
     assert_eq!(location.previous.as_deref(), Some(moved.as_path()));
     remove_previous(&config, &default).unwrap();
-    assert!(!moved.exists(), "the moved folder had only mail data");
+    assert!(!moved.exists());
     assert_settings(&default, "settings");
 }
 
@@ -861,17 +872,8 @@ fn with_settings_and_data_in_one_folder_only_the_mail_data_moves_and_goes() {
 #[test]
 fn a_broken_off_removal_beside_the_settings_is_finished() {
     let setup = Setup::new();
+    let (config, moved) = move_away_from_shared_folder(&setup);
     let default = setup.data();
-    let config = default.join("accounts.toml");
-    write_settings(&default, "settings");
-    let moved = setup.path("moved");
-    let away = MoveRequest {
-        from: &default,
-        to: &moved,
-        config_file: &config,
-        default_data_dir: &default,
-    };
-    move_data_dir(&away, false, &mut no_progress()).unwrap();
     for name in HERMOD_NAMES {
         if name != LOCK_FILE && default.join(name).exists() {
             remove_path(&default.join(name)).unwrap();
