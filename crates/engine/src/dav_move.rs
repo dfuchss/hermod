@@ -149,6 +149,7 @@ fn move_to_local(
             id: original.remote_id.clone(),
             version: original.version.clone(),
         }),
+        moved_to_local: true,
         ..titled(original)
     };
     dav_queue::queue_deletion(store, source, item, &deletion)?;
@@ -302,6 +303,7 @@ fn move_new(
             original.text.clone(),
         )?);
         deletion.waits_for = None;
+        deletion.moved_to_local = true;
         store.replace_operation(held.id, &held.kind, &dav_queue::json(&deletion)?)?;
         return Ok(Moved {
             copy,
@@ -482,7 +484,7 @@ fn insert_copy(store: &Store, kind: Item, collection: i64, text: &str) -> Result
 #[derive(Debug)]
 pub(crate) enum Gate {
     /// Send it (with its payload as stored now).
-    Send(Payload),
+    Send(Box<Payload>),
     /// The copy is not on the server yet.
     Wait,
     /// Nothing to send: it is gone, or the copy was never made and the original stays.
@@ -497,7 +499,7 @@ pub(crate) fn gate(store: &Store, operation: i64, item: Item) -> Result<Gate, Er
         };
         let payload = dav_queue::payload(&queued)?;
         let Some(copy) = payload.waits_for else {
-            return Ok(Gate::Send(payload));
+            return Ok(Gate::Send(Box::new(payload)));
         };
         if store.operation(copy)?.is_some() {
             return Ok(Gate::Wait);

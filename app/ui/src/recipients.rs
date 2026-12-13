@@ -493,39 +493,6 @@ fn separators(text: &str) -> Vec<usize> {
     found
 }
 
-/// One entry of an address list as a header has it: its text, and its name and address if it
-/// holds an address (not, say, the name of a group).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HeaderEntry {
-    pub(crate) text: String,
-    pub(crate) mailbox: Option<(Option<String>, String)>,
-}
-
-/// The entries of an address list as a header has it (`Name <address>, other@example.org`).
-pub(crate) fn header_entries(list: &str) -> Vec<HeaderEntry> {
-    let mut found = Vec::new();
-    let mut start = 0;
-    for end in separators(list)
-        .into_iter()
-        .chain(std::iter::once(list.len()))
-    {
-        let text = list[start..end].trim();
-        start = end + 1;
-        if text.is_empty() {
-            continue;
-        }
-        let mailbox = is_address(text).then(|| match chip_text(text) {
-            (name, Some(address)) => (Some(name), address),
-            (address, None) => (None, address),
-        });
-        found.push(HeaderEntry {
-            text: text.to_owned(),
-            mailbox,
-        });
-    }
-    found
-}
-
 /// Where the entry being typed starts: after the last separator.
 fn entry_start(text: &str) -> usize {
     separators(text).last().map_or(0, |index| index + 1)
@@ -689,29 +656,6 @@ fn mailbox(suggestion: &RecipientSuggestion) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_header_lists_its_entries_with_names_and_addresses() {
-        let entries = header_entries(
-            "\"Lovelace, Ada\" <ada@example.org>, bob@example.org; Team:, Eve <eve@example.org>",
-        );
-        let mailboxes: Vec<_> = entries.iter().map(|entry| entry.mailbox.clone()).collect();
-        assert_eq!(
-            mailboxes,
-            [
-                Some((
-                    Some("Lovelace, Ada".to_owned()),
-                    "ada@example.org".to_owned()
-                )),
-                Some((None, "bob@example.org".to_owned())),
-                None,
-                Some((Some("Eve".to_owned()), "eve@example.org".to_owned())),
-            ]
-        );
-        assert_eq!(entries[0].text, "\"Lovelace, Ada\" <ada@example.org>");
-        assert_eq!(entries[2].text, "Team:");
-        assert_eq!(header_entries("  "), Vec::<HeaderEntry>::new());
-    }
 
     fn suggestion(name: Option<&str>, email: &str) -> RecipientSuggestion {
         RecipientSuggestion {

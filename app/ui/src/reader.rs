@@ -16,7 +16,7 @@ use crate::security::SecurityStatus;
 use crate::sidebar::LOGO;
 use crate::state::Ui;
 use crate::triage::SEEN;
-use hermod_protocol::{ComposeDraft, DisplayMessage, HtmlPreference};
+use hermod_protocol::{ComposeDraft, DisplayMessage, HeaderMailbox, HtmlPreference};
 use leptos::prelude::*;
 
 /// Decrypting the open message when the user asks for it. Selecting a message never makes gpg
@@ -169,10 +169,16 @@ fn Message(message: DisplayMessage) -> impl IntoView {
         .signature
         .as_ref()
         .and_then(|signature| signature.sender.clone());
+    // The address of a named sender as the backend parsed it (the joined text only for a
+    // message without entries).
+    let named_address = match message.from_mailboxes.first() {
+        Some(first) => first.address.clone().filter(|_| first.name.is_some()),
+        None => format::sender_address(&from),
+    };
     let address = match &idn_sender {
-        Some(ascii) if format::sender_address(&from).is_some() => Some(ascii.clone()),
+        Some(ascii) if named_address.is_some() => Some(ascii.clone()),
         Some(_) => None,
-        None => vouched.or_else(|| format::sender_address(&from)),
+        None => vouched.or_else(|| named_address.clone()),
     };
     let sender_address = address.clone();
     let rule_seed = (format::sender_address(&from), message.subject.clone());
@@ -188,13 +194,14 @@ fn Message(message: DisplayMessage) -> impl IntoView {
         message.sanitized_html.unwrap_or_default(),
         message.remote_images,
     );
-    // The sender's menu (add to contacts, write, copy) goes to the address shown, or to the
-    // only address the sender has.
-    let menu_address = address.clone().or_else(|| {
-        crate::recipients::header_entries(&sender)
-            .into_iter()
-            .find_map(|entry| entry.mailbox)
-            .map(|(_, address)| address)
+    // The sender's menu (add to contacts, write, copy) goes to the address shown, else to the
+    // A-label of a bare look-alike address, else to the address parsed from the header (never
+    // to text parsed from the shown name).
+    let menu_address = address.clone().or_else(|| idn_sender.clone()).or_else(|| {
+        message
+            .from_mailboxes
+            .first()
+            .and_then(|first| first.address.clone())
     });
     let sender_name = Some(sender.clone()).filter(|name| Some(name) != menu_address.as_ref());
     let avatar_class = format!("avatar tone-{}", format::avatar_tone(&sender));
@@ -241,8 +248,8 @@ fn Message(message: DisplayMessage) -> impl IntoView {
                             <span class="message-date">{date}</span>
                         </div>
                         {idn_sender.map(|ascii| view! { <LookAlikeDomain ascii /> })}
-                        {recipients("To", message.to)}
-                        {recipients("Cc", message.cc)}
+                        {recipients("To", message.to, message.to_mailboxes)}
+                        {recipients("Cc", message.cc, message.cc_mailboxes)}
                     </div>
                 </div>
                 <SecurityStatus
@@ -298,26 +305,37 @@ fn print_action(
     })
 }
 
-/// The To or Cc line: each address opens its menu; what is no address shows as it is.
-fn recipients(label: &'static str, value: Option<String>) -> impl IntoView {
+/// The To or Cc line from the entries the backend split: each address opens its menu, an
+/// entry without one shows its name. Without entries, the joined `value` shows as it is.
+fn recipients(
+    label: &'static str,
+    value: Option<String>,
+    mailboxes: Vec<HeaderMailbox>,
+) -> impl IntoView {
     value.filter(|value| !value.trim().is_empty()).map(|value| {
-        let entries = crate::recipients::header_entries(&value);
-        let count = entries.len();
-        let entries = entries
+        let count = mailboxes.len();
+        let entries = mailboxes
             .into_iter()
             .enumerate()
-            .map(|(index, entry)| {
+            .map(|(index, mailbox)| {
                 let separator = (index + 1 < count).then_some(", ");
-                let shown = match entry.mailbox {
-                    Some((name, address)) => view! {
-                        <AddressMenu name address>{entry.text}</AddressMenu>
+                let shown = match (mailbox.name, mailbox.address) {
+                    (name, Some(address)) => {
+                        let text = name
+                            .as_ref()
+                            .map_or_else(|| address.clone(), |name| format!("{name} <{address}>"));
+                        view! { <AddressMenu name address>{text}</AddressMenu> }.into_any()
                     }
-                    .into_any(),
-                    None => entry.text.into_any(),
+                    (name, None) => name.unwrap_or_default().into_any(),
                 };
                 view! { {shown}{separator} }
             })
             .collect_view();
+        let entries = if count == 0 {
+            value.into_any()
+        } else {
+            entries.into_any()
+        };
         view! {
             <div class="recipients">
                 <span class="recipient-label">{label}":"</span>

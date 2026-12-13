@@ -281,7 +281,10 @@ impl<C: Connector> Engine<C> {
         let old = {
             let mut user = self.user_settings();
             let old = user.clone();
+            // Local is this device's address book: whether it is the default stays as here.
+            let contacts = user.preferences.contacts;
             user.preferences = config.preferences();
+            user.preferences.contacts = contacts;
             user.undo_window = config.undo.window();
             old
         };

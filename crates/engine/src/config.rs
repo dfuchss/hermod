@@ -621,6 +621,11 @@ impl Config {
             Err(error) => return Err(config_error(path, &error)),
         };
         let mut config: Self = toml::from_str(&text).map_err(|error| config_error(path, &error))?;
+        let ids = config.accounts.iter().map(|account| &account.id);
+        for id in ids.chain(config.dav.iter().map(|account| &account.id)) {
+            crate::local_contacts::refuse_reserved(id)
+                .map_err(|error| config_error(path, &error))?;
+        }
         for account in &mut config.dav {
             account.collections.normalise();
         }
@@ -1431,6 +1436,22 @@ mod tests {
             config.add_account(account("work")),
             Err(Error::DuplicateAccount(id)) if id == "work"
         ));
+    }
+
+    #[test]
+    fn the_local_account_id_is_refused_in_the_file() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("accounts.toml");
+        let mut config = Config::default();
+        config.add_account(account("work")).unwrap();
+        config.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, text.replace("\"work\"", "\"hermod:local\"")).unwrap();
+        let error = Config::load(&path).unwrap_err().to_string();
+        assert!(
+            error.contains("reserved for the Local address book"),
+            "{error}"
+        );
     }
 
     #[test]

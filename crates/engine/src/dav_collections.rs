@@ -120,41 +120,29 @@ impl<C: Connector> Engine<C> {
             }
         }
         // A DAV address book as the default: Local no longer is (in the same save).
-        let local = (kind == DavCollectionKind::AddressBook && href.is_some())
-            .then(|| self.mark_local_default(false));
-        let saved = self
-            .commit_dav_accounts(|accounts| {
-                for known in accounts.iter_mut().filter(|known| known.id == *account) {
-                    known.collections.set_default(kind, href);
-                }
-                one_default(accounts, account);
-                Ok(())
-            })
-            .await;
-        if let (Err(_), Some(old)) = (&saved, local) {
-            *self.user_settings() = old;
-        }
-        saved
+        let local = (kind == DavCollectionKind::AddressBook && href.is_some()).then_some(false);
+        self.commit_contact_defaults(local, |accounts| {
+            for known in accounts.iter_mut().filter(|known| known.id == *account) {
+                known.collections.set_default(kind, href);
+            }
+            one_default(accounts, account);
+            Ok(())
+        })
+        .await
     }
 
     /// No DAV account has a default of `kind` any more, nor Local (new contacts or events go to
     /// the first writable one), in one save.
     pub async fn clear_default(&self, kind: DavCollectionKind) -> Result<(), Error> {
         let _lifecycle = self.lifecycle.lock().await;
-        let local =
-            (kind == DavCollectionKind::AddressBook).then(|| self.mark_local_default(false));
-        let saved = self
-            .commit_dav_accounts(|accounts| {
-                for account in &mut *accounts {
-                    account.collections.set_default(kind, None);
-                }
-                Ok(())
-            })
-            .await;
-        if let (Err(_), Some(old)) = (&saved, local) {
-            *self.user_settings() = old;
-        }
-        saved
+        let local = (kind == DavCollectionKind::AddressBook).then_some(false);
+        self.commit_contact_defaults(local, |accounts| {
+            for account in &mut *accounts {
+                account.collections.set_default(kind, None);
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// The collection `href` as the account's server last listed it.

@@ -323,16 +323,24 @@ impl<C: Connector> Engine<C> {
             .map(drop)
     }
 
-    /// Contacts whose name or address has words starting with the words of `query`.
+    /// Contacts whose name or address has words starting with the words of `query`; not the
+    /// Local contacts hidden while they move to a DAV address book (their copies are found).
     pub async fn search_contacts(
         &self,
         query: &str,
         limit: usize,
     ) -> Result<Vec<RecipientSuggestion>, Error> {
         let query = query.to_owned();
+        let accounts = self.contact_account_ids();
         let found = self
             .store
-            .run(move |store| store.search_contacts(&query, limit))
+            .try_read(move |store| {
+                let moving = local_contacts::moving(store, &accounts)?;
+                let mut found = store.search_contacts(&query, limit + moving.len())?;
+                found.retain(|found| !moving.contains(&found.contact.0));
+                found.truncate(limit);
+                Ok::<_, Error>(found)
+            })
             .await?;
         Ok(found
             .into_iter()

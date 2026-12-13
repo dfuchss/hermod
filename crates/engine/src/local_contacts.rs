@@ -40,6 +40,19 @@ pub(crate) fn is_local(account: &AccountId) -> bool {
     account.as_str() == LOCAL_ACCOUNT
 }
 
+/// Refuses the Local address book's reserved id for a mail or DAV account, also in a
+/// hand-edited accounts file: the store would take that account for Local's, and removing it
+/// could never finish.
+pub(crate) fn refuse_reserved(account: &AccountId) -> Result<(), Error> {
+    if is_local(account) {
+        return Err(Error::InvalidSettings(format!(
+            "The account id “{LOCAL_ACCOUNT}” is reserved for the Local address book; give that \
+             account another id in the accounts file."
+        )));
+    }
+    Ok(())
+}
+
 /// A fresh, unique id (for remote ids and versions of Local contacts; batch ids only grow).
 fn fresh(store: &Store) -> Result<String, Error> {
     Ok(store.new_batch()?.0.to_string())
@@ -209,36 +222,21 @@ impl<C: Connector> Engine<C> {
             .await
     }
 
-    /// Sets whether Local is the chosen default in memory (the next save of the accounts file
-    /// writes it); returns the settings as they were, to put back if that save fails.
-    pub(crate) fn mark_local_default(&self, chosen: bool) -> crate::settings::UserSettings {
-        let mut user = self.user_settings();
-        let old = user.clone();
-        user.preferences.contacts.local_default = chosen;
-        old
-    }
-
     /// Chooses Local as the default address book (`chosen`; the DAV accounts' defaults are
     /// cleared in the same save) or not (new contacts go to the first writable DAV address
     /// book, else Local).
     pub(crate) async fn choose_local_default(&self, chosen: bool) -> Result<(), Error> {
-        let old = self.mark_local_default(chosen);
-        let saved = self
-            .commit_dav_accounts(|accounts| {
-                if chosen {
-                    for account in accounts {
-                        account
-                            .collections
-                            .set_default(DavCollectionKind::AddressBook, None);
-                    }
+        self.commit_contact_defaults(Some(chosen), |accounts| {
+            if chosen {
+                for account in accounts {
+                    account
+                        .collections
+                        .set_default(DavCollectionKind::AddressBook, None);
                 }
-                Ok(())
-            })
-            .await;
-        if saved.is_err() {
-            *self.user_settings() = old;
-        }
-        saved
+            }
+            Ok(())
+        })
+        .await
     }
 }
 

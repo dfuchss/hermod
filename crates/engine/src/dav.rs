@@ -24,10 +24,8 @@ impl<C: Connector> Engine<C> {
             account.collections.normalise();
             // Ids are unique among mail and DAV accounts (one keyring entry each), also in a
             // hand-edited accounts file.
-            if crate::local_contacts::is_local(&account.id)
-                || self.account(&account.id).is_ok()
-                || self.dav_account(&account.id).is_ok()
-            {
+            crate::local_contacts::refuse_reserved(&account.id)?;
+            if self.account(&account.id).is_ok() || self.dav_account(&account.id).is_ok() {
                 return Err(Error::DuplicateAccount(account.id.to_string()));
             }
             self.store.run_now(|store| register(store, &account))?;

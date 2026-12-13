@@ -31,8 +31,21 @@ pub(crate) fn ConflictBanner() -> impl IntoView {
     }
 }
 
-/// What happened, in words.
+/// What happened, in words; for a contact moved to Local, that its copy there stays.
 fn explanation(conflict: &DavConflict) -> String {
+    let what = happened(conflict);
+    if conflict.deletion && conflict.moved_to_local {
+        format!(
+            "{what} You moved it to Local: the copy there stays whichever you choose, so \
+             keeping theirs leaves the contact in both places."
+        )
+    } else {
+        what
+    }
+}
+
+/// What happened to the change.
+fn happened(conflict: &DavConflict) -> String {
     let what = match conflict.kind {
         DavItemKind::Contact => "contact",
         DavItemKind::Event => "event",
@@ -135,6 +148,7 @@ mod tests {
             deletion,
             problem,
             keeps_their_changes: true,
+            moved_to_local: false,
         }
     }
 
@@ -161,5 +175,10 @@ mod tests {
             choices(&conflict(DavProblem::ChangedThere, true)).0,
             "Delete anyway"
         );
+        let moved = DavConflict {
+            moved_to_local: true,
+            ..conflict(DavProblem::ChangedThere, true)
+        };
+        assert!(explanation(&moved).contains("the copy there stays"));
     }
 }

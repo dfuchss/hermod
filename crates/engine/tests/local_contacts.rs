@@ -359,6 +359,30 @@ async fn local_is_the_default_when_chosen_or_when_no_dav_address_book_takes_cont
 }
 
 #[tokio::test]
+async fn a_dav_account_added_with_a_default_address_book_takes_it_from_local() {
+    let setup = Setup::new(true).await;
+    let kind = DavCollectionKind::AddressBook;
+    setup
+        .engine
+        .set_default_collection(&local(), kind, Some(LOCAL_ADDRESS_BOOK))
+        .await
+        .expect("Local default");
+    let mut collections = hermod_engine::DavCollections::default();
+    collections.set_default(kind, Some(&contacts_of("bob")));
+    let account = DavAccountConfig {
+        id: id("other"),
+        url: setup.server().url(),
+        username: "bob".to_owned(),
+        contacts: true,
+        calendars: false,
+        insecure_plain_loopback: false,
+        collections,
+    };
+    setup.engine.add_dav_account(account).await.expect("add");
+    assert!(!setup.engine.preferences().contacts.local_default);
+}
+
+#[tokio::test]
 async fn no_account_can_take_the_local_account_id() {
     let setup = Setup::new(true).await;
     let account = DavAccountConfig {
@@ -374,6 +398,32 @@ async fn no_account_can_take_the_local_account_id() {
         setup.engine.add_dav_account(account).await,
         Err(Error::DuplicateAccount(_))
     ));
+}
+
+#[test]
+fn the_engine_does_not_open_a_mail_account_with_the_local_id() {
+    let directory = TempDir::new().expect("temporary directory");
+    let account = hermod_engine::AccountConfig {
+        id: local(),
+        incoming: hermod_engine::Incoming::Imap(hermod_engine::ImapServer {
+            host: "imap.example.invalid".to_owned(),
+            port: 993,
+            security: hermod_engine::ConnectionSecurity::Tls,
+            username: "me".to_owned(),
+        }),
+        smtp: None,
+        sender: None,
+        openpgp: hermod_engine::OpenPgpSettings::default(),
+        smime: hermod_engine::SmimeSettings::default(),
+        authentication: hermod_engine::AuthenticationSettings::default(),
+    };
+    let opened = Engine::open(
+        directory.path(),
+        vec![account],
+        FakeConnector(FakeServer::new(QRESYNC)),
+        EngineSettings::default(),
+    );
+    assert!(matches!(opened, Err(Error::InvalidSettings(_))));
 }
 
 #[tokio::test]
@@ -407,6 +457,13 @@ async fn a_local_contact_moved_to_the_server_stays_hidden_until_the_copy_is_ther
             .expect("lookup"),
         Some(copy)
     );
+    // The search finds the copy only.
+    let found = setup
+        .engine
+        .search_contacts("ada", 10)
+        .await
+        .expect("search");
+    assert_eq!(found.len(), 1, "{found:?}");
     // Moving it again is refused: it is moving already.
     assert!(setup.engine.move_contact(ada, target).await.is_err());
     assert!(setup.engine.replay_dav(&id("cloud")).await.is_err());
@@ -552,6 +609,48 @@ async fn a_contact_moved_to_local_is_made_there_at_once_and_deleted_on_the_serve
         setup.contacts().await,
         vec![(local_book.0, "Eve".to_owned())]
     );
+}
+
+#[tokio::test]
+async fn a_contact_moved_to_local_and_changed_on_the_server_stays_in_local_too() {
+    let setup = Setup::new(true).await;
+    setup.server().put(
+        &contacts_of("ada"),
+        "eve.vcf",
+        &vcard("eve", "Eve", "eve@example.org"),
+    );
+    setup.sync().await;
+    let local_book = setup.local_book().await;
+    setup.server().set_unavailable(true);
+    setup
+        .engine
+        .move_contact(setup.contact("Eve").await, local_book)
+        .await
+        .expect("move offline");
+    setup.server().set_unavailable(false);
+    setup.server().put(
+        &contacts_of("ada"),
+        "eve.vcf",
+        &vcard("eve", "Eve", "eve@work.example.org"),
+    );
+    setup.replay().await;
+    let conflicts = setup.engine.dav_conflicts().await.expect("conflicts");
+    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+    assert!(conflicts[0].deletion && conflicts[0].moved_to_local);
+    setup
+        .engine
+        .resolve_dav_conflict(conflicts[0].id, ConflictChoice::TakeTheirs)
+        .await
+        .expect("take theirs");
+    setup.sync().await;
+    let books: Vec<i64> = setup
+        .contacts()
+        .await
+        .iter()
+        .map(|(book, _)| *book)
+        .collect();
+    assert_eq!(books.len(), 2);
+    assert!(books.contains(&local_book.0));
 }
 
 #[tokio::test]

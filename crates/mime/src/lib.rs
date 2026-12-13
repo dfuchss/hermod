@@ -77,6 +77,14 @@ pub struct Envelope {
     pub references: Option<String>,
 }
 
+/// The entries of the address headers the reader shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Mailboxes {
+    pub from: Vec<hermod_protocol::HeaderMailbox>,
+    pub to: Vec<hermod_protocol::HeaderMailbox>,
+    pub cc: Vec<hermod_protocol::HeaderMailbox>,
+}
+
 /// What the store needs to index a message.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IndexFields {
@@ -105,6 +113,8 @@ pub struct AttachmentInfo {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DisplayMessage {
     pub headers: Envelope,
+    /// The From, To and Cc entries, split (the reader must not parse the joined text).
+    pub mailboxes: Mailboxes,
     /// Plain-text body: `text/plain` preferred, HTML converted to text otherwise.
     pub body_text: String,
     /// HTML body with scripts, handlers and every remote load removed, for a sandboxed iframe;
@@ -248,6 +258,11 @@ fn display_message(raw: &[u8], remote: bool) -> DisplayMessage {
     };
     DisplayMessage {
         headers: envelope(&message),
+        mailboxes: Mailboxes {
+            from: address::mailboxes(message.from()),
+            to: address::mailboxes(message.to()),
+            cc: address::mailboxes(message.cc()),
+        },
         body_text: body::plain_text(&message),
         sanitized_html,
         remote_images,

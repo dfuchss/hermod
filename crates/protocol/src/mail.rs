@@ -172,6 +172,15 @@ pub struct AttachmentSummary {
     pub size: usize,
 }
 
+/// One entry of an address header (From, To, Cc) as the message has it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeaderMailbox {
+    /// The display name, if the entry has one.
+    pub name: Option<String>,
+    /// None for an entry without an address (the name of an empty group).
+    pub address: Option<String>,
+}
+
 /// A message prepared for the reader.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisplayMessage {
@@ -185,6 +194,14 @@ pub struct DisplayMessage {
     pub from: Option<String>,
     pub to: Option<String>,
     pub cc: Option<String>,
+    /// `from`, `to` and `cc` as entries, split here (groups flattened): the reader acts on the
+    /// address an entry shows and never parses the joined text again.
+    #[serde(default)]
+    pub from_mailboxes: Vec<HeaderMailbox>,
+    #[serde(default)]
+    pub to_mailboxes: Vec<HeaderMailbox>,
+    #[serde(default)]
+    pub cc_mailboxes: Vec<HeaderMailbox>,
     pub date: Option<i64>,
     pub body_text: String,
     /// Sanitised HTML for a sandboxed iframe, if the message has an HTML body (or is the

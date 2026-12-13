@@ -195,6 +195,9 @@ impl<C: Connector> Engine<C> {
         connector: C,
         settings: EngineSettings,
     ) -> Result<Self, Error> {
+        for account in &accounts {
+            crate::local_contacts::refuse_reserved(&account.id)?;
+        }
         let store = StoreHandle::open(data_dir, &accounts)?;
         let relocating = crate::relocation::Pause::default();
         Ok(Self {
