@@ -35,9 +35,20 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(windows)]
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// How long a dirmngr that could not be started is not tried again.
+/// How long a dirmngr that hung is not tried again ([`ProcessRunner::ensure_dirmngr`]).
 #[cfg(windows)]
-const DIRMNGR_RETRY: Duration = Duration::from_secs(60);
+const DIRMNGR_RETRY: Duration = Duration::from_secs(15);
+
+/// What a daemon did when asked whether it runs.
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Answered,
+    /// It does not run (or answered nonsense).
+    Silent,
+    /// No answer in time: it may hang.
+    TimedOut,
+}
 
 /// How long a running dirmngr may take to answer: short, since only revocation checks need it
 /// and a verification goes on without them.
@@ -370,9 +381,13 @@ impl ProcessRunner {
         agent.and(dirmngr).and(keyboxd)
     }
 
-    /// [`Self::ensure_running`] for dirmngr. A failure is remembered for a minute (per home):
-    /// until then runs that need dirmngr fail at once, and verifications go on without it,
-    /// instead of each waiting for another launch.
+    /// [`Self::ensure_running`] for dirmngr. A dirmngr that hangs (its launch failed and it did
+    /// not answer in time either) is remembered for [`DIRMNGR_RETRY`] (per home): until then
+    /// runs that need it fail at once, and verifications go on without it, instead of each
+    /// waiting up to [`LAUNCH_TIMEOUT`] and [`DIRMNGR_ANSWER_TIMEOUT`] again. The trade-off: a
+    /// dirmngr that comes up within that time is not used until it ends. One that fails fast
+    /// (it exits, or is missing) costs little, so it is tried again every time and used as
+    /// soon as it works.
     #[cfg(windows)]
     pub(crate) async fn ensure_dirmngr(&self) -> Result<(), GpgError> {
         let remembered = || {
@@ -385,13 +400,21 @@ impl ProcessRunner {
         {
             return Err(GpgError::Launch(reason.clone()));
         }
-        let result = self.ensure_running("dirmngr").await;
-        *remembered() = match &result {
-            Err(GpgError::Launch(reason)) => Some((std::time::Instant::now(), reason.clone())),
-            Err(error) => Some((std::time::Instant::now(), error.to_string())),
-            Ok(()) => None,
+        let Err(error) = self.launch("dirmngr").await else {
+            *remembered() = None;
+            return Ok(());
         };
-        result
+        match self.answer("dirmngr").await {
+            Answer::Answered => {
+                *remembered() = None;
+                Ok(())
+            }
+            Answer::Silent => Err(error),
+            Answer::TimedOut => {
+                *remembered() = Some((std::time::Instant::now(), error.to_string()));
+                Err(error)
+            }
+        }
     }
 
     /// Launches `daemon`; when that fails, it is still fine if the daemon answers.
@@ -403,10 +426,16 @@ impl ProcessRunner {
         }
     }
 
-    /// Whether `daemon` runs for the home and answers `GETINFO version` (through
-    /// `gpg-connect-agent --no-autostart`, which never starts it, and exits with 0 either way).
+    /// Whether `daemon` runs for the home and answers ([`Self::answer`]).
     #[cfg(windows)]
     async fn answers(&self, daemon: &str) -> bool {
+        self.answer(daemon).await == Answer::Answered
+    }
+
+    /// How `daemon` of the home answers `GETINFO version` (through `gpg-connect-agent
+    /// --no-autostart`, which never starts it, and exits with 0 either way).
+    #[cfg(windows)]
+    async fn answer(&self, daemon: &str) -> Answer {
         let mut command = self.tool_command("gpg-connect-agent");
         if let Some(homedir) = &self.homedir {
             command.arg("--homedir").arg(homedir);
@@ -428,11 +457,16 @@ impl ProcessRunner {
             ANSWER_TIMEOUT
         };
         match tokio::time::timeout(limit, command.output()).await {
-            Ok(Ok(output)) => output
-                .stdout
-                .split(|&byte| byte == b'\n')
-                .any(|line| line.starts_with(b"OK")),
-            _ => false,
+            Ok(Ok(output))
+                if output
+                    .stdout
+                    .split(|&byte| byte == b'\n')
+                    .any(|line| line.starts_with(b"OK")) =>
+            {
+                Answer::Answered
+            }
+            Ok(_) => Answer::Silent,
+            Err(_) => Answer::TimedOut,
         }
     }
 

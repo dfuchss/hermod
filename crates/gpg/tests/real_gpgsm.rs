@@ -426,8 +426,10 @@ async fn an_online_verification_without_dirmngr_says_unchecked() {
     };
     let home = home.with_crl_ca().await;
     home.directory.kill_daemons();
+    let configuration = home.path().join("dirmngr.conf");
+    let working = std::fs::read(&configuration).expect("dirmngr.conf");
     // An option dirmngr does not know keeps it from starting.
-    std::fs::write(home.path().join("dirmngr.conf"), "no-such-option\n").expect("dirmngr.conf");
+    std::fs::write(&configuration, "no-such-option\n").expect("dirmngr.conf");
     let online = home
         .backend()
         .with_revocation_checks(RevocationChecks::Online);
@@ -441,17 +443,14 @@ async fn an_online_verification_without_dirmngr_says_unchecked() {
         "{:?}",
         verdicts[0].revocation
     );
-    // The failure is remembered for a while: the next verification does not try again.
-    std::fs::write(home.path().join("dirmngr.conf"), "").expect("dirmngr.conf");
+    // A dirmngr that failed at once is not remembered: once it works, it is used.
+    std::fs::write(&configuration, working).expect("dirmngr.conf");
+    home.load_crl("crl-good.der");
     let verdicts = online
         .verify_detached(&fixture("crl-alice.txt"), &fixture("crl-alice.p7s"))
         .await
         .expect("verify");
-    assert!(
-        matches!(verdicts[0].revocation, RevocationCheck::Unavailable(_)),
-        "{:?}",
-        verdicts[0].revocation
-    );
+    assert_eq!(verdicts[0].revocation, RevocationCheck::Checked);
 }
 
 #[tokio::test]
