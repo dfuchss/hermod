@@ -158,12 +158,11 @@ fn real_program(path: PathBuf) -> PathBuf {
 #[cfg(windows)]
 fn decode_shim(bytes: &[u8]) -> Option<String> {
     if let Some(utf16) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        let units: Vec<u16> = utf16
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&pair| u16::from_le_bytes(pair))
-            .collect();
+        let (pairs, rest) = utf16.as_chunks::<2>();
+        if !rest.is_empty() {
+            return None;
+        }
+        let units: Vec<u16> = pairs.iter().map(|&pair| u16::from_le_bytes(pair)).collect();
         return String::from_utf16(&units).ok();
     }
     let utf8 = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
@@ -453,8 +452,17 @@ mod tests {
             .into_iter()
             .chain(line.encode_utf16().flat_map(u16::to_le_bytes))
             .collect();
-        std::fs::write(shims.join("gpgsm.shim"), utf16).unwrap();
+        std::fs::write(shims.join("gpgsm.shim"), &utf16).unwrap();
         assert_eq!(SystemEnvironment.real_program(shim.clone()), program);
+        // Broken UTF-16 (an odd length, an unpaired surrogate) is no shim file.
+        std::fs::write(
+            shims.join("gpgsm.shim"),
+            [&utf16[..], &[0x41_u8][..]].concat(),
+        )
+        .unwrap();
+        assert_eq!(SystemEnvironment.real_program(shim.clone()), shim);
+        std::fs::write(shims.join("gpgsm.shim"), [0xFF, 0xFE, 0x00, 0xD8]).unwrap();
+        assert_eq!(SystemEnvironment.real_program(shim.clone()), shim);
         // A shim that adds arguments of its own stays.
         std::fs::write(
             shims.join("gpgsm.shim"),
