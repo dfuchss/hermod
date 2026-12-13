@@ -36,7 +36,7 @@ Release steps, once that exists: set the version in the workspace `Cargo.toml`, 
 
 ## Trying an update by hand
 
-Builds with the cargo feature `update-testing` read `HERMOD_DEV_RELEASE_DIR`, a folder to update from instead of GitHub, and have the updater in debug builds too. Shipped builds never have the feature: releases are unsigned and the folder brings its own `SHA256SUMS`, so whoever could set the variable for Hermod (a launch agent, a `.desktop` file, a shell profile) could make it install anything.
+Builds with the cargo feature `update-testing` have the updater in debug builds too and honour `HERMOD_DEV_RELEASE_DIR`, a folder to update from instead of GitHub. The rule lives in tauri-self-update: it honours the folder only in debug builds or with its feature `dev-release-dir`, which `update-testing` turns on for release builds (the bundle below); any other build ignores the variable and asks GitHub. Shipped builds never have the feature: releases are unsigned and the folder brings its own `SHA256SUMS`, so whoever could set the variable for Hermod (a launch agent, a `.desktop` file, a shell profile) could make it install anything.
 
 The folder holds what a release holds, plus the `release.json` of GitHub's `releases/latest` answer (`tag_name`, `html_url`, `assets` with `name`, `browser_download_url` and `size`); every download URL is served from the file named like its last path segment. Give the older build a lower version than the one in the folder, then either
 
