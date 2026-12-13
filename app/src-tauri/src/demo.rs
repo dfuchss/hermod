@@ -12,7 +12,7 @@
 //!   local Inbox), `welcome` (no accounts), `outbox` (a message the SMTP
 //!   server refused), the `OpenPGP` states `signed`, `unverified`, `tampered`, `encrypted`,
 //!   `locked` (decrypted on request; the passphrase is `hermod-demo`), or the encrypted draft
-//!   `compose-encrypted` and its `key-changed` dialog, the agenda `calendar` (or its `week` or `month`),
+//!   `compose-encrypted` and its `key-changed` dialog, the agenda `calendar` (in its default view, the week; or `list`, `week` or `month`),
 //!   or the `invitation` card, `bulk` (three messages selected), `undo` (the first message
 //!   archived, with its Undo toast), `shortcuts` (the shortcut overlay),
 //!   `settings` (the settings view) or `search` (a search with filter chips). Signed and encrypted

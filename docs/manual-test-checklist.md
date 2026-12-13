@@ -17,7 +17,7 @@ Demo (throwaway data dir `$TMPDIR/hermod-demo`, mock keyring, fake IMAP/POP3/SMT
 
 `HERMOD_DEMO_VIEW` values: `inbox` (default), `reader`, `html`, `compose`, `compose-encrypted`,
 `key-changed`, `add-account`, `add-pop3`, `pop3`, `welcome`, `outbox`, `signed`, `unverified`,
-`tampered`, `encrypted`, `locked` (passphrase `hermod-demo`), `calendar`, `week`, `month`, `invitation`,
+`tampered`, `encrypted`, `locked` (passphrase `hermod-demo`), `calendar`, `list`, `week`, `month`, `invitation`,
 `bulk`, `undo`, `shortcuts`. Optional: `HERMOD_DEMO_THEME=dark`, `HERMOD_DEMO_WINDOW_POSITION=x,y`.
 Signed/encrypted demo mail needs `gpg` on PATH. S/MIME needs GnuPG >= 2.4 (`gpgsm`).
 
@@ -176,7 +176,7 @@ untrusted throwaway CA. Any other build (e.g. the bundle) runs against them afte
 
 ## 9. Calendar
 
-- [ ] `calendar`: agenda list. Expected: upcoming events grouped by day.
+- [ ] `calendar`: the calendar opens in the week view (the default). Expected: the current week as a time grid. `list`: agenda list. Expected: upcoming events grouped by day.
 - [ ] Agenda colours: Expected: each calendar's colour shows on its events.
 - [ ] `week`: week view. Expected: events placed on correct day/time, all-day and recurring events included, navigation between weeks works.
 - [ ] `month`: month view. Expected: the month's weeks from Monday, neighbouring days dimmed, today marked; events as chips with their time (all-day ones without) in their calendar's colour; a crowded day ends in "+N more", which (like the day number) opens that day in the week view; clicking an event opens it, clicking a free spot of a day starts a new event at 09:00; `J`/`K` change the month. Settings → General → Calendar view makes the calendar open in List, Week (default) or Month.
