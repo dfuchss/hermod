@@ -217,6 +217,10 @@ impl GpgsmBackend {
             PassphrasePrompt::Allow => self.runner.timeout().max(PROMPT_TIMEOUT),
             PassphrasePrompt::Never => self.runner.timeout(),
         };
+        #[cfg(windows)]
+        self.runner
+            .launch_daemons(self.revocation == RevocationChecks::Online)
+            .await;
         self.runner.run_within(all_arguments, stdin, limit).await
     }
 

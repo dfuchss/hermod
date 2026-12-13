@@ -154,6 +154,8 @@ pub(crate) async fn run_gpg(
         PassphrasePrompt::Allow => runner.timeout().max(PROMPT_TIMEOUT),
         PassphrasePrompt::Never => runner.timeout(),
     };
+    #[cfg(windows)]
+    runner.launch_daemons(network == Network::Allowed).await;
     runner.run_within(all_arguments, stdin, limit).await
 }
 

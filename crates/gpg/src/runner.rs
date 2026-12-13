@@ -20,6 +20,10 @@ use tokio::process::Command;
 use crate::GpgError;
 use crate::status::{StatusEvent, parse_status};
 
+/// `CREATE_NO_WINDOW`: no console window flashes up for a GUI app.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Caps on what one run may produce; above them the child is killed (a compressed message can
 /// expand to gigabytes).
 const MAX_STDOUT_BYTES: usize = 64 * 1024 * 1024;
@@ -209,11 +213,7 @@ impl ProcessRunner {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         #[cfg(windows)]
-        {
-            /// `CREATE_NO_WINDOW`: no console window flashes up for a GUI app.
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
+        command.creation_flags(CREATE_NO_WINDOW);
         command
     }
 
@@ -230,7 +230,62 @@ impl ProcessRunner {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
         command
+    }
+
+    /// Starts the daemons a run may use before it starts them itself, on Windows: there
+    /// `GnuPG` (2.5) loses its stderr when gpg or gpgsm start gpg-agent, keyboxd or dirmngr.
+    /// The status lines after the start are lost, and what is written to stderr later can land
+    /// in a file opened since (seen: a trustdb overwritten with log text). gpg-agent always,
+    /// keyboxd when the home uses it, dirmngr when the run may go to the `network`. A daemon
+    /// that does not start is left to the run to report.
+    #[cfg(windows)]
+    pub(crate) async fn launch_daemons(&self, network: bool) {
+        let dirmngr = async {
+            if network {
+                self.launch("dirmngr").await;
+            }
+        };
+        let keyboxd = async {
+            if self.uses_keyboxd().await {
+                self.launch("keyboxd").await;
+            }
+        };
+        tokio::join!(self.launch("gpg-agent"), dirmngr, keyboxd);
+    }
+
+    /// `gpgconf --launch <daemon>`: starts it unless it runs.
+    #[cfg(windows)]
+    async fn launch(&self, daemon: &str) {
+        let mut command = self.gpgconf_command();
+        if let Some(homedir) = &self.homedir {
+            command.arg("--homedir").arg(homedir);
+        }
+        command.args(["--launch", daemon]);
+        let _ = tokio::time::timeout(self.timeout, command.output()).await;
+    }
+
+    /// Whether gpg reads the home's public keys through keyboxd (`use-keyboxd`, which `GnuPG`
+    /// writes into `common.conf` of a new home).
+    #[cfg(windows)]
+    async fn uses_keyboxd(&self) -> bool {
+        let Some(home) = self.home_directory().await else {
+            return false;
+        };
+        for name in ["common.conf", "gpg.conf"] {
+            let Ok(text) = tokio::fs::read_to_string(home.join(name)).await else {
+                continue;
+            };
+            if text
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some("use-keyboxd"))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// The `GnuPG` home in use: the configured one, else what `gpgconf --list-dirs homedir` says.

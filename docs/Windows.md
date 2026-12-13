@@ -21,3 +21,5 @@ Build it as described in [Building](Building.md#linux-and-windows); it needs the
 ## GnuPG
 
 Install [Gpg4win](https://gpg4win.org/) or GnuPG 2.4 or newer. Hermod finds `gpg.exe` and `gpgsm.exe` on `PATH`, through the install directory GnuPG's installer writes to the registry, or in `C:\Program Files\GnuPG\bin`.
+
+Passphrases are asked by gpg-agent's own pinentry, the one Gpg4win installs; Hermod never supplies or replaces it. Before each gpg or gpgsm run Hermod starts gpg-agent (and keyboxd or dirmngr when they are used) with `gpgconf --launch`: GnuPG on Windows loses a run's status output when gpg starts a daemon itself.
