@@ -743,3 +743,36 @@ fn one_reading_plans_a_bounded_number_of_reminders() {
     assert_eq!(plans[&EventId(1)].planned.len(), MAX_PLANNED_IN_ALL - 100);
     assert_eq!(plans[&EventId(2)].planned.len(), 100);
 }
+
+#[tokio::test]
+async fn alarms_far_from_their_event_come_when_due() {
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    // The meeting is on 10 March: one alarm at a fixed time and one six weeks before.
+    let far = meeting(&format!(
+        "{}{}",
+        alarm("TRIGGER;VALUE=DATE-TIME:20260105T080000Z"),
+        alarm("TRIGGER:-P6W")
+    ));
+    setup.store("meeting.ics", &far).await;
+    let clock = TestClock::at("2026-01-05 07:59");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    clock.set("2026-01-05 08:00");
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
+    // Six weeks before 09:00 CET is 08:00 UTC on 27 January.
+    clock.set("2026-01-27 08:00");
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
+}
+
+#[test]
+fn objects_with_far_alarms_are_told_by_their_triggers() {
+    let far = |trigger: &str| alarms::may_reach_far(&meeting(&alarm(trigger)));
+    assert!(far("TRIGGER;VALUE=DATE-TIME:20260105T080000Z"));
+    assert!(far("TRIGGER:-P6W"));
+    assert!(far("TRIGGER;RELATED=END:P45DT1H"));
+    assert!(!far("TRIGGER:-P1DT2H"));
+    assert!(!far("TRIGGER:-PT15M"));
+}

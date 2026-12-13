@@ -10,6 +10,11 @@
 //! before it shows anything, so a deleted event shows nothing. Floating and all-day times
 //! are placed in the local zone at each check, so a change of the time zone applies at once.
 //!
+//! The store is searched by occurrence: an alarm is found when its occurrence is within
+//! [`alarms::MAX_LEAD`] of now. Alarms further from their occurrences (an absolute trigger, or
+//! a relative one of weeks) are looked for separately, once a day and after a change, up to
+//! [`alarms::FAR_LEAD`] (one another process made is found within a day).
+//!
 //! Each alarm of each occurrence is shown once: the shown ones are remembered on disk (see
 //! `fired.rs`). An alarm is shown up to [`GRACE`] after it was due; one missed while Hermod
 //! was not running (or the machine slept) also later, until its occurrence starts. An alarm
@@ -29,8 +34,8 @@ use chrono::{DateTime, LocalResult, Offset, TimeDelta, TimeZone};
 use fired::{Fired, FiredKey};
 use hermod_core::calendar::EventId;
 use hermod_protocol::{EngineEvent, EventReminder};
-use hermod_store::AgendaRange;
-use std::collections::HashMap;
+use hermod_store::{AgendaRange, StoredEvent};
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
@@ -68,6 +73,9 @@ const ANNOUNCE_EVERY: i64 = 60;
 
 /// Reminders waiting for the next announcement at most; later ones are dropped.
 const MAX_HELD: usize = 64;
+
+/// Events whose alarms may come due far from their occurrences that are followed at most.
+const MAX_FAR: usize = 256;
 
 /// How often the memory is saved when only its time moved on (seconds).
 const SAVE_EVERY: i64 = 5 * 60;
@@ -176,6 +184,11 @@ pub struct ReminderScheduler<'engine, C: Connector> {
     fired: Fired,
     /// When the memory was last saved; None: not yet (the first check saves it).
     saved: Option<i64>,
+    /// Events with alarms far from their occurrences, due soon: read by id at each refresh,
+    /// as their occurrences may be too far off to be found.
+    far: HashSet<EventId>,
+    /// When [`Self::far`] was found; None: not yet, or the calendars changed.
+    far_found: Option<i64>,
     /// Reminders shown with the next announcement.
     held: Vec<EventReminder>,
     /// When reminders were last announced.
@@ -198,6 +211,8 @@ impl<C: Connector> Engine<C> {
             refreshed: None,
             fired: Fired::load(self.reminders.file.clone()),
             saved: None,
+            far: HashSet::new(),
+            far_found: None,
             held: Vec::new(),
             announced: None,
         }
@@ -234,14 +249,20 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             let wait = self.check().await;
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
-                () = engine.reminders.changed.notified() => self.refreshed = None,
+                () = engine.reminders.changed.notified() => self.changed(),
                 received = events.recv() => match received {
                     Ok(event) if !changes_calendars(&event) => {}
-                    Ok(_) | Err(RecvError::Lagged(_)) => self.refreshed = None,
+                    Ok(_) | Err(RecvError::Lagged(_)) => self.changed(),
                     Err(RecvError::Closed) => return,
                 },
             }
         }
+    }
+
+    /// The calendars changed: the next check reads them again.
+    fn changed(&mut self) {
+        self.refreshed = None;
+        self.far_found = None;
     }
 
     /// Announces the alarms due now that were not shown before (one
@@ -270,19 +291,14 @@ impl<C: Connector> ReminderScheduler<'_, C> {
     /// Reads the events with alarms near `now` and makes the plans of those that changed;
     /// false if the store could not be read (the old plans stay).
     async fn refresh(&mut self, now: i64) -> bool {
+        if self
+            .far_found
+            .is_none_or(|found| now - found >= DAY || now < found)
+        {
+            self.find_far(now).await;
+        }
         let window = (now - LOOKBACK, now + AHEAD);
-        let reach = (window.0 - alarms::MAX_LEAD, window.1 + alarms::MAX_LEAD);
-        let range = AgendaRange {
-            utc: reach,
-            // Wall-clock times, whatever the zone.
-            local: (reach.0 - DAY, reach.1 + DAY),
-        };
-        let Ok(events) = self
-            .engine
-            .store
-            .read(move |store| store.events_with_alarms(range))
-            .await
-        else {
+        let Some(events) = self.events(window).await else {
             return false;
         };
         let mut kept = HashMap::new();
@@ -297,15 +313,21 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             }
         }
         let me = self.engine.own_calendar_addresses();
+        let far = self.far.clone();
         let made = tokio::task::spawn_blocking(move || {
             stale
                 .into_iter()
                 .map(|(event, hash)| {
+                    let planned = if far.contains(&event.id) {
+                        alarms::planned_far(&event.ical, window, &me)
+                    } else {
+                        alarms::planned(&event.ical, window, &me)
+                    };
                     let plan = Plan {
                         hash,
                         uid: event.uid.unwrap_or_else(|| format!("#{}", event.id.0)),
                         made: now,
-                        planned: alarms::planned(&event.ical, window, &me),
+                        planned,
                     };
                     (event.id, plan)
                 })
@@ -318,6 +340,60 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         self.plans = kept;
         self.refreshed = Some(now);
         true
+    }
+
+    /// The events with alarms near `window` and the [`Self::far`] ones, by id; None if the
+    /// store could not be read.
+    async fn events(&self, window: (i64, i64)) -> Option<Vec<StoredEvent>> {
+        let range = range_around(window, alarms::MAX_LEAD);
+        let far: Vec<EventId> = self.far.iter().copied().collect();
+        let mut events = self
+            .engine
+            .store
+            .read(move |store| {
+                let mut events = store.events_with_alarms(range)?;
+                // A deleted one is gone.
+                events.extend(far.into_iter().filter_map(|id| store.event(id).ok()));
+                Ok(events)
+            })
+            .await
+            .ok()?;
+        events.sort_by_key(|event| event.id.0);
+        events.dedup_by_key(|event| event.id);
+        Some(events)
+    }
+
+    /// Finds the events (at most [`MAX_FAR`]) with an alarm due within a day and the plans'
+    /// reach that is further than [`alarms::MAX_LEAD`] from its occurrence; once a day and
+    /// after a change, as it reads the events of a year.
+    async fn find_far(&mut self, now: i64) {
+        let window = (now - LOOKBACK, now + DAY + AHEAD);
+        let range = range_around(window, alarms::FAR_LEAD);
+        let Ok(events) = self
+            .engine
+            .store
+            .read(move |store| store.events_with_alarms(range))
+            .await
+        else {
+            return;
+        };
+        let me = self.engine.own_calendar_addresses();
+        let found = tokio::task::spawn_blocking(move || {
+            events
+                .into_iter()
+                .filter(|event| {
+                    alarms::may_reach_far(&event.ical)
+                        && !alarms::planned_far(&event.ical, window, &me).is_empty()
+                })
+                .map(|event| event.id)
+                .take(MAX_FAR)
+                .collect::<HashSet<_>>()
+        })
+        .await;
+        if let Ok(far) = found {
+            self.far = far;
+            self.far_found = Some(now);
+        }
     }
 
     /// A time of a plan as a UTC instant.
@@ -483,6 +559,16 @@ fn changes_calendars(event: &EngineEvent) -> bool {
         }
         EngineEvent::DavChangesSaved { .. } | EngineEvent::DavConflict { .. } => true,
         _ => false,
+    }
+}
+
+/// The stored occurrences `lead` around `window` (floating ones by their wall-clock times,
+/// whatever the zone).
+fn range_around(window: (i64, i64), lead: i64) -> AgendaRange {
+    let reach = (window.0 - lead, window.1 + lead);
+    AgendaRange {
+        utc: reach,
+        local: (reach.0 - DAY, reach.1 + DAY),
     }
 }
 

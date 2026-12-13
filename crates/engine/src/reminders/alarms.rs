@@ -61,6 +61,10 @@ pub(crate) const MAX_PLANNED: usize = 64;
 /// be found: occurrences this far around a window are expanded for it.
 pub(crate) const MAX_LEAD: i64 = 31 * DAY;
 
+/// The same for the objects [`may_reach_far`] picks: an absolute alarm up to a year before
+/// its event, or a trigger of more than [`MAX_LEAD`].
+pub(crate) const FAR_LEAD: i64 = 366 * DAY;
+
 /// A time as the store keeps it: UTC seconds, or with `floating` a wall-clock time read as if
 /// UTC, which is placed in the local zone when it is used; then `exact` seconds later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,7 +143,34 @@ struct Alarm {
 /// floating ones within a day of it, whatever the zone), by due time. `me`: the user's
 /// addresses, lowercase.
 pub(crate) fn planned(text: &str, window: (i64, i64), me: &[String]) -> Vec<Planned> {
-    let reach = (window.0 - MAX_LEAD, window.1 + MAX_LEAD);
+    planned_within(text, window, me, MAX_LEAD)
+}
+
+/// [`planned`] for alarms up to [`FAR_LEAD`] from their occurrences.
+pub(crate) fn planned_far(text: &str, window: (i64, i64), me: &[String]) -> Vec<Planned> {
+    planned_within(text, window, me, FAR_LEAD)
+}
+
+/// Whether an alarm of the object `text` may be further than [`MAX_LEAD`] from its
+/// occurrence: an absolute trigger, or one of weeks or of 30 days and more. A quick look at
+/// the text, generous rather than exact.
+pub(crate) fn may_reach_far(text: &str) -> bool {
+    text.lines()
+        .filter(|line| line.starts_with("TRIGGER"))
+        .any(|line| {
+            let value = line.rsplit(':').next().unwrap_or_default();
+            let days = value.split_once('D').map_or_default(|(before, _)| {
+                before
+                    .trim_start_matches(['+', '-', 'P'])
+                    .parse::<u32>()
+                    .unwrap_or(u32::MAX)
+            });
+            line.contains("VALUE=DATE-TIME") || value.contains('W') || days >= 30
+        })
+}
+
+fn planned_within(text: &str, window: (i64, i64), me: &[String], lead: i64) -> Vec<Planned> {
+    let reach = (window.0 - lead, window.1 + lead);
     let Some((calendar, described)) = ical::described(text, reach) else {
         return Vec::new();
     };
