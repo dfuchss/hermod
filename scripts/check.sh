@@ -64,7 +64,8 @@ done
 # would get past; here: no other package turns it on, and neither it nor the demo accounts
 # (feature `demo`) are among hermod's default features. Inverted on hermod, as the plain tree
 # omits repeated feature nodes. Likewise `update-testing` (a folder to update from, read from
-# the environment) of the app and of the UI.
+# the environment) of the app and of the UI, and the updater library's `dev-release-dir`,
+# which lets a release build honour that folder.
 step "ui-bridge, demo and update-testing stay out of the app"
 if git ls-files '*Cargo.toml' | grep -vx 'app/src-tauri/Cargo.toml' | xargs grep -n 'ui-bridge'; then
     echo "a package turns on hermod/ui-bridge" >&2
@@ -78,6 +79,11 @@ fi
 tree=$(cargo tree --offline --target all -e features -i hermod-ui -p hermod-ui)
 if grep -F 'hermod-ui feature "update-testing"' <<<"$tree"; then
     echo "hermod-ui's default features turn on update-testing (see above)" >&2
+    exit 1
+fi
+tree=$(cargo tree --offline --target all -e features -i tauri-plugin-self-update -p hermod)
+if grep -F 'tauri-plugin-self-update feature "dev-release-dir"' <<<"$tree"; then
+    echo "hermod's default features turn on tauri-plugin-self-update/dev-release-dir (see above)" >&2
     exit 1
 fi
 
