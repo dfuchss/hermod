@@ -341,9 +341,13 @@ pub struct DavAccountConfig {
 
 impl DavAccountConfig {
     /// Whether `other` reaches the same data: the same server (host, in any case and with or
-    /// without its final dot, and port) and the same user. Another path on that server (the
-    /// root, the DAV root or a home set) is the same: it finds the same collections. Unreadable
-    /// URLs are compared as written.
+    /// without its final dot, and port) and the same user. Unreadable URLs are compared as
+    /// written.
+    ///
+    /// The path does not count, on purpose: the root, the DAV root or a home set of one server
+    /// find the same collections for the same user, so a path change keeps the stored contacts
+    /// and events and the choice of collections. Should the new path find others, the next
+    /// sync removes what is no longer listed and adds what is, like any change on the server.
     pub fn same_server(&self, other: &Self) -> bool {
         self.username == other.username && server_of(&self.url) == server_of(&other.url)
     }
