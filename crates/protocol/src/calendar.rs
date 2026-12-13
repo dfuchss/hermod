@@ -45,6 +45,23 @@ pub struct AgendaItem {
     pub status: EventStatus,
 }
 
+/// An alarm (VALARM) of an event occurrence that came due: what its notification shows. The
+/// `local_*` times are wall-clock seconds of the local zone read as if UTC, as the engine saw
+/// them when the alarm came due.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventReminder {
+    pub event: i64,
+    pub summary: Option<String>,
+    pub location: Option<String>,
+    /// Whole days (`local_start` and `local_end` are midnights).
+    pub all_day: bool,
+    /// Seconds from now to the start; negative once it has begun.
+    pub starts_in: i64,
+    pub local_now: i64,
+    pub local_start: i64,
+    pub local_end: i64,
+}
+
 /// STATUS of an event occurrence.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

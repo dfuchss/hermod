@@ -24,8 +24,9 @@ pub use authentication::{
 };
 pub use calendar::{
     AgendaItem, AgendaQuery, Attendee, CalendarSummary, CancelAction, EventDetails, EventDraft,
-    EventStatus, EventTime, Frequency, Invitation, InvitationMethod, InvitationResponse,
-    OccurrenceRef, Participation, Person, Recurrence, Repeat, RepeatEnd, StoredCopy,
+    EventReminder, EventStatus, EventTime, Frequency, Invitation, InvitationMethod,
+    InvitationResponse, OccurrenceRef, Participation, Person, Recurrence, Repeat, RepeatEnd,
+    StoredCopy,
 };
 pub use contacts::{
     AddressBookSummary, ContactCard, ContactDetails, ContactListEntry, LabeledValue, PostalAddress,

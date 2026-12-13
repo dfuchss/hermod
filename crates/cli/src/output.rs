@@ -179,7 +179,8 @@ pub(crate) fn event(out: &mut dyn Write, event: &EngineEvent) -> io::Result<()> 
     match event {
         EngineEvent::SyncStarted { .. }
         | EngineEvent::SyncFinished { .. }
-        | EngineEvent::NewMail { .. } => Ok(()),
+        | EngineEvent::NewMail { .. }
+        | EngineEvent::EventReminders { .. } => Ok(()),
         EngineEvent::MailboxSynced {
             account,
             mailbox,
