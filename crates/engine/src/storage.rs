@@ -14,6 +14,7 @@ use crate::error::Error;
 use hermod_core::{AccountId, MailboxId};
 use hermod_protocol::{AccountStorage, FreeSpace, FreeSpaceRequest};
 use hermod_store::{BodyCriteria, DroppableBody, Store};
+use std::path::Path;
 
 /// Mail of this many bytes or fewer keeps its body: a stand-in is about 1 KB plus the header.
 const SMALLEST_DROPPED: u64 = 8 * 1024;
@@ -23,6 +24,18 @@ const DROPS_PER_TASK: usize = 200;
 const DAY: i64 = 86_400;
 
 impl<C: Connector> Engine<C> {
+    /// Runs `task` with the data directory while nothing is written to it, for moving it
+    /// (see [`crate::move_data_dir`]): the store's writer is held until `task` returns, so
+    /// every change waits. Stop the actors first ([`Self::shutdown`]); a task that never
+    /// returns (it restarts the app) keeps every later change out of the old copy. Blocks:
+    /// call it from a thread of its own, not the async runtime.
+    pub fn while_frozen<Output>(
+        &self,
+        task: impl FnOnce(&Path) -> Output,
+    ) -> Result<Output, Error> {
+        self.store.frozen(task)
+    }
+
     /// What the mail of each account takes: its blobs, its share of the database (estimated
     /// by its part of all messages) and its messages with and without their bodies.
     pub async fn storage(&self) -> Result<Vec<AccountStorage>, Error> {

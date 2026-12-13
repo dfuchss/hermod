@@ -25,17 +25,27 @@ impl Setup {
 
     /// Runs `hermod-cli <arguments>` and returns its output.
     async fn run(&self, arguments: &[&str]) -> Result<String, CliError> {
-        let config = self.directory.path().join("accounts.toml");
         let data_dir = self.directory.path().join("data");
+        self.run_in(Some(&data_dir), arguments).await
+    }
+
+    /// Runs `hermod-cli <arguments>` on `data_dir`, or without `--data-dir` if None.
+    async fn run_in(
+        &self,
+        data_dir: Option<&std::path::Path>,
+        arguments: &[&str],
+    ) -> Result<String, CliError> {
+        let config = self.directory.path().join("accounts.toml");
         let mut command_line = vec![
             "hermod-cli".to_owned(),
             "--config".to_owned(),
             config.display().to_string(),
-            "--data-dir".to_owned(),
-            data_dir.display().to_string(),
             "--gnupg-home".to_owned(),
             self.gnupg.path().display().to_string(),
         ];
+        if let Some(data_dir) = data_dir {
+            command_line.extend(["--data-dir".to_owned(), data_dir.display().to_string()]);
+        }
         command_line.extend(arguments.iter().map(|argument| (*argument).to_owned()));
         let cli = Cli::try_parse_from(command_line).expect("valid command line");
         let mut output = Vec::new();
@@ -163,6 +173,28 @@ async fn add_sync_read_offline_search_and_reset() {
     add_account(&setup).await;
     sync_and_read_offline(&setup).await;
     survive_uidvalidity_reset(&setup).await;
+}
+
+/// Without `--data-dir`, the CLI uses the data folder chosen in the app's Settings > Storage
+/// (the location file next to the accounts file), as the app does.
+#[tokio::test]
+async fn the_data_folder_chosen_in_the_app_is_used() {
+    use_mock_keyring();
+    let setup = Setup::new();
+    add_account(&setup).await;
+    setup
+        .server
+        .deliver("INBOX", &mail("Moved along", "still here"));
+    setup.run(&["sync"]).await.expect("sync");
+    let chosen = setup.directory.path().join("data");
+    hermod_engine::StorageLocation {
+        data_dir: Some(chosen),
+        previous: None,
+    }
+    .save(&setup.directory.path().join("accounts.toml"))
+    .expect("location file");
+    let listed = setup.run_in(None, &["list", "INBOX"]).await.expect("list");
+    assert!(listed.contains("Moved along"), "{listed}");
 }
 
 /// The app keeps the accounts file and saves its own copy: an account the CLI wrote beside it

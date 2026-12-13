@@ -32,7 +32,8 @@ pub struct Cli {
     /// Accounts file [default: accounts.toml in the platform config directory]
     #[arg(long, global = true, env = "HERMOD_CONFIG")]
     pub config: Option<PathBuf>,
-    /// Offline store [default: the platform data directory]
+    /// Offline store [default: the folder chosen in the app's Settings > Storage, else the
+    /// platform data directory]
     #[arg(long, global = true, env = "HERMOD_DATA_DIR")]
     pub data_dir: Option<PathBuf>,
     /// Home directory of gpg and gpgsm [default: $GNUPGHOME or ~/.gnupg]
@@ -332,18 +333,10 @@ async fn account_command<C: Connector>(
     Ok(())
 }
 
+/// The same files as the app's: the flags (or their variables) first, then the data folder
+/// chosen in the app's Settings > Storage, then the platform directories.
 fn resolve_paths(cli: &Cli) -> Result<Paths, CliError> {
-    if let (Some(config_file), Some(data_dir)) = (&cli.config, &cli.data_dir) {
-        return Ok(Paths {
-            config_file: config_file.clone(),
-            data_dir: data_dir.clone(),
-        });
-    }
-    let platform = Paths::platform()?;
-    Ok(Paths {
-        config_file: cli.config.clone().unwrap_or(platform.config_file),
-        data_dir: cli.data_dir.clone().unwrap_or(platform.data_dir),
-    })
+    Ok(Paths::resolve(cli.config.clone(), cli.data_dir.clone())?)
 }
 
 async fn add_account<C: Connector>(

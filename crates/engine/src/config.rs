@@ -712,28 +712,38 @@ impl Paths {
 }
 
 impl Paths {
-    /// [`Paths::platform`], except where `HERMOD_CONFIG` (the accounts file) or
-    /// `HERMOD_DATA_DIR` (the offline store) name others, as the CLI's flags of the same names
-    /// do: e.g. the separate directories of `scripts/dev-app.sh` for local test servers.
+    /// [`Paths::resolve`] with `HERMOD_CONFIG` (the accounts file) and `HERMOD_DATA_DIR` (the
+    /// offline store), as the CLI's flags of the same names do: e.g. the separate directories
+    /// of `scripts/dev-app.sh` for local test servers.
     pub fn from_environment() -> Result<Self, Error> {
         let variable = |name: &str| {
             std::env::var_os(name)
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from)
         };
-        match (variable("HERMOD_CONFIG"), variable("HERMOD_DATA_DIR")) {
-            (Some(config_file), Some(data_dir)) => Ok(Self {
-                config_file,
-                data_dir,
-            }),
-            (config_file, data_dir) => {
-                let platform = Self::platform()?;
-                Ok(Self {
-                    config_file: config_file.unwrap_or(platform.config_file),
-                    data_dir: data_dir.unwrap_or(platform.data_dir),
-                })
-            }
-        }
+        Self::resolve(variable("HERMOD_CONFIG"), variable("HERMOD_DATA_DIR"))
+    }
+
+    /// The accounts file and data directory to use: `config_file` if given, else the
+    /// platform's; for the data, first `data_dir` if given (`HERMOD_DATA_DIR`, `--data-dir`),
+    /// then the folder chosen in Settings > Storage (the location file next to the accounts
+    /// file, see [`crate::StorageLocation`]), then the platform's.
+    pub fn resolve(config_file: Option<PathBuf>, data_dir: Option<PathBuf>) -> Result<Self, Error> {
+        let config_file = match config_file {
+            Some(config_file) => config_file,
+            None => Self::platform()?.config_file,
+        };
+        let data_dir = match data_dir {
+            Some(data_dir) => data_dir,
+            None => match crate::StorageLocation::chosen_data_dir(&config_file)? {
+                Some(chosen) => chosen,
+                None => Self::platform()?.data_dir,
+            },
+        };
+        Ok(Self {
+            config_file,
+            data_dir,
+        })
     }
 }
 

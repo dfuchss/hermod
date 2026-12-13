@@ -64,6 +64,7 @@ mod own_markdown;
 mod pop;
 mod protect;
 mod reading;
+mod relocation;
 mod reminders;
 mod remote_fetch;
 mod remote_images;
@@ -130,6 +131,10 @@ pub use hermod_store::{StoredContact, StoredEvent};
 pub use import::TransferControl;
 pub use manual::MAX_BY_HAND;
 pub use operations::OutgoingMail;
+pub use relocation::{
+    LOCATION_FILE, MoveRequest, MoveTarget, SPACE_MARGIN, StorageLocation, inspect_target,
+    move_data_dir, remove_previous, use_existing,
+};
 pub use reminders::{ReminderClock, ReminderScheduler, SystemClock, instant_in, local_in};
 pub use settings::{Appearance, ComposeSettings, IdentityConfig, Reading};
 pub use settings_transfer::MAX_SETTINGS_BYTES;
