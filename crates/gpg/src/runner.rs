@@ -11,12 +11,14 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+#[cfg(windows)]
 use std::sync::Arc;
 use std::time::Duration;
 
 use percent_encoding::percent_decode_str;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
+#[cfg(windows)]
 use tokio::sync::OnceCell;
 
 use crate::GpgError;
@@ -28,8 +30,9 @@ use crate::status::{StatusEvent, parse_status};
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// How long `gpgconf --launch` may take to start a daemon.
-const LAUNCH_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long `gpgconf --launch` may take to start a daemon: on Windows, where it must start,
+/// long enough for a slow first start; elsewhere, where gpg could still start it, short.
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 10 } else { 3 });
 
 /// Caps on what one run may produce; above them the child is killed (a compressed message can
 /// expand to gigabytes).
@@ -84,7 +87,8 @@ pub struct ProcessRunner {
     /// Whether the program writes its log to `--log-file` (gpg); gpgsm ignores the option
     /// outside server mode, so its log lines stay on stderr between the status lines.
     log_file: bool,
-    /// Whether the home uses keyboxd, found out once ([`Self::launch_daemons`]).
+    /// Whether the home uses keyboxd, found out once ([`Self::prepare_daemons`]).
+    #[cfg(windows)]
     keyboxd: Arc<OnceCell<bool>>,
 }
 
@@ -96,6 +100,7 @@ impl ProcessRunner {
             homedir,
             timeout,
             log_file: true,
+            #[cfg(windows)]
             keyboxd: Arc::default(),
         }
     }
@@ -128,6 +133,7 @@ impl ProcessRunner {
     pub fn with_homedir(&self, homedir: &Path) -> Self {
         Self {
             homedir: Some(homedir.to_path_buf()),
+            #[cfg(windows)]
             keyboxd: Arc::default(),
             ..self.clone()
         }
@@ -237,22 +243,34 @@ impl ProcessRunner {
     }
 
     /// `gpgconf` of the program's `GnuPG`: next to it (or next to the file a link names), else
-    /// the one on `PATH`.
+    /// the first on `PATH` (an absolute entry). Never one built for MSYS or Cygwin
+    /// ([`crate::is_posix_runtime_build`]): with none found, the path next to the program,
+    /// which then fails to run.
     fn gpgconf(&self) -> PathBuf {
         let name = if cfg!(windows) {
             "gpgconf.exe"
         } else {
             "gpgconf"
         };
-        [
+        let beside = [
             Some(self.program.clone()),
             std::fs::canonicalize(&self.program).ok(),
         ]
         .into_iter()
         .flatten()
-        .map(|program| program.with_file_name(name))
-        .find(|candidate| candidate.is_file())
-        .unwrap_or_else(|| PathBuf::from(name))
+        .map(|program| program.with_file_name(name));
+        let path = std::env::var_os("PATH");
+        let on_path = path
+            .iter()
+            .flat_map(std::env::split_paths)
+            .filter(|directory| directory.is_absolute())
+            .map(|directory| directory.join(name));
+        beside
+            .chain(on_path)
+            .find(|candidate| {
+                candidate.is_file() && !crate::discovery::is_posix_runtime_build(candidate)
+            })
+            .unwrap_or_else(|| self.program.with_file_name(name))
     }
 
     /// `gpgconf`, quiet and killed with the caller.
@@ -269,46 +287,51 @@ impl ProcessRunner {
     }
 
     /// Starts the daemons a run may use (`gpgconf --launch`) before the program would start
-    /// them itself. On Windows before every run: there `GnuPG` (2.5) loses its stderr when gpg
-    /// or gpgsm start gpg-agent, keyboxd or dirmngr, so the status lines after the start are
-    /// lost and what is written to stderr later can land in a file opened since (seen: a
-    /// trustdb overwritten with log text); a daemon that cannot be launched fails the run. On
-    /// other systems before runs that may ask for a passphrase, so the prompt comes from an
-    /// agent that runs already; there a failed launch leaves the start to gpg as before.
+    /// them itself.
+    ///
+    /// On Windows before every run: there `GnuPG` (2.5) loses its stderr when gpg or gpgsm
+    /// start gpg-agent, keyboxd or dirmngr, so the status lines after the start are lost and
+    /// what is written to stderr later can land in a file opened since (seen: a trustdb
+    /// overwritten with log text). gpg-agent, which nearly every run uses, must start, or the
+    /// run fails; keyboxd (when the home uses it) and dirmngr (when the run may go to the
+    /// `network`) are started as well as they can be, and a slow or failing start of theirs is
+    /// left to the run.
+    ///
+    /// Elsewhere only gpg-agent, before runs that may ask for a passphrase, so the prompt comes
+    /// from an agent that runs already; a failed launch leaves the start to gpg as before.
+    #[cfg(windows)]
     pub(crate) async fn prepare_daemons(
         &self,
-        prompt: PassphrasePrompt,
+        _prompt: PassphrasePrompt,
         network: bool,
     ) -> Result<(), GpgError> {
-        if cfg!(windows) {
-            self.launch_daemons(network).await
-        } else {
-            if prompt == PassphrasePrompt::Allow {
-                let _ = self.launch_daemons(network).await;
-            }
-            Ok(())
-        }
-    }
-
-    /// gpg-agent always, keyboxd when the home uses it, dirmngr when the run may go to the
-    /// `network`; at the same time.
-    async fn launch_daemons(&self, network: bool) -> Result<(), GpgError> {
         let dirmngr = async {
             if network {
-                self.launch("dirmngr").await
-            } else {
-                Ok(())
+                let _ = self.launch("dirmngr").await;
             }
         };
         let keyboxd = async {
             if self.uses_keyboxd().await {
-                self.launch("keyboxd").await
-            } else {
-                Ok(())
+                let _ = self.launch("keyboxd").await;
             }
         };
-        let (agent, dirmngr, keyboxd) = tokio::join!(self.launch("gpg-agent"), dirmngr, keyboxd);
-        agent.and(dirmngr).and(keyboxd)
+        let (agent, (), ()) = tokio::join!(self.launch("gpg-agent"), dirmngr, keyboxd);
+        agent
+    }
+
+    /// Starts gpg-agent (`gpgconf --launch`) before a run that may ask for a passphrase, so the
+    /// prompt comes from an agent that runs already; a failed launch leaves the start to gpg.
+    /// (Windows starts the daemons before every run, see the Windows version.)
+    #[cfg(not(windows))]
+    pub(crate) async fn prepare_daemons(
+        &self,
+        prompt: PassphrasePrompt,
+        _network: bool,
+    ) -> Result<(), GpgError> {
+        if prompt == PassphrasePrompt::Allow {
+            let _ = self.launch("gpg-agent").await;
+        }
+        Ok(())
     }
 
     /// `gpgconf --launch <daemon>`: starts it unless it runs.
@@ -335,6 +358,7 @@ impl ProcessRunner {
     /// Whether gpg reads public keys through keyboxd: `use-keyboxd` in the home's `common.conf`
     /// (`GnuPG` writes it into a new home) or `gpg.conf`, or in the system-wide `common.conf`.
     /// Found out once per runner.
+    #[cfg(windows)]
     async fn uses_keyboxd(&self) -> bool {
         *self
             .keyboxd
