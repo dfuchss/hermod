@@ -1343,3 +1343,39 @@ async fn far_alarms_are_planned_until_those_due_soon_are_found() {
     scheduler.check().await;
     assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
 }
+
+#[tokio::test]
+async fn an_event_changed_unnoticed_is_read_again_before_it_is_shown() {
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    let event = setup
+        .store("meeting.ics", &meeting(&alarm("TRIGGER:-PT15M")))
+        .await;
+    let clock = TestClock::at("2026-03-10 07:44");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    // Changed by another process: reminded 5 minutes before instead.
+    let text = meeting(&alarm("TRIGGER:-PT5M"));
+    let window = (utc("2026-01-01 00:00"), utc("2027-01-01 00:00"));
+    let read = ical::read(&text, window);
+    let changed = NewEvent {
+        remote_id: "meeting.ics".to_owned(),
+        version: "2".to_owned(),
+        ical: text,
+        uid: read.uid,
+        window,
+        occurrences: read.occurrences,
+    };
+    setup
+        .engine()
+        .store
+        .run(move |store| store.update_event(event, &changed))
+        .await
+        .expect("updated");
+    clock.set("2026-03-10 07:45");
+    scheduler.check().await;
+    assert_eq!(announced(&mut events), Vec::<EventReminder>::new());
+    clock.set("2026-03-10 07:55");
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
+}

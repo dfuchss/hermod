@@ -5,9 +5,11 @@
 //! when their alarms are due ("plans", kept per event until its iCalendar changes) and checks
 //! them against the clock: at the next due time, and at least every minute, so a jump of the
 //! wall clock or a sleep of the machine delays an alarm by a minute at most. It reads the
-//! store again after a sync or a local change of the calendars, at least every five minutes
-//! (for changes another process made, such as the CLI; the plans of unchanged events stay), and
-//! before it shows anything, so a deleted event shows nothing. Floating and all-day times
+//! store again after a sync or a local change of the calendars, and at least every five
+//! minutes (for changes another process made, such as the CLI; the plans of unchanged events
+//! stay); before it shows anything it reads those events again, so a deleted event shows
+//! nothing. (Plans a calendar's budget cut short are made anew from their text after five
+//! minutes, not sooner: in a flood that is the work of a reading every five minutes.) Floating and all-day times
 //! are placed in the local zone at each check, so a change of the time zone applies at once.
 //!
 //! The store is searched by occurrence: an alarm is found when its occurrence is within
@@ -315,13 +317,15 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             self.save(now).await;
             return self.wait(now);
         }
-        let mut due = self.due(now);
-        if !due.is_empty() && !fresh {
+        let (mut shown, mut left) = in_turn(self.due(now));
+        if !shown.is_empty() && !fresh {
             // Nothing for an event deleted or changed since the plans were made.
-            self.refresh(now).await;
-            due = self.due(now);
+            let ids = shown.iter().flatten().map(|alarm| alarm.event).collect();
+            if self.reread(ids, now).await {
+                (shown, left) = in_turn(self.due(now));
+            }
         }
-        self.handle(now, due);
+        self.handle(now, shown, &left);
         self.save(now).await;
         self.wait(now)
     }
@@ -503,33 +507,61 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         due
     }
 
-    /// Announces the due alarms, the latest of each occurrence (of its own calendars, if any),
-    /// unless the last announcement
-    /// was less than [`ANNOUNCE_EVERY`] ago: at most [`MAX_SHOWN`] occurrences, one of each
-    /// calendar in turn ([`in_turn_by_calendar`]). Only the announced ones are remembered;
-    /// the time of the last check of a calendar stays before those it has left.
-    fn handle(&mut self, now: i64, due: Vec<Due>) {
-        // One occurrence, also when it is in several calendars (a meeting in the user's own
-        // and a team's): by UID, instance and start, so events of feeds that reuse a UID stay
-        // apart.
-        let mut occurrences: HashMap<(String, Option<i64>, i64), Vec<Due>> = HashMap::new();
-        for alarm in due {
-            let occurrence = (alarm.key.uid.clone(), alarm.key.recurrence, alarm.start);
-            occurrences.entry(occurrence).or_default().push(alarm);
-        }
-        let mut occurrences: Vec<Vec<Due>> = occurrences.into_values().collect();
-        for alarms in &mut occurrences {
-            // The one shown last: the latest of the user's own calendars, if it is in one.
-            alarms.sort_by_key(|alarm| (alarm.own, alarm.key.due));
-        }
-        let mut occurrences = in_turn_by_calendar(occurrences);
-        let left: Vec<Vec<Due>> = occurrences.split_off(MAX_SHOWN.min(occurrences.len()));
+    /// Announces the occurrences `shown` and remembers that the alarms `left` wait for the
+    /// next announcement: the time of the last check of their calendars stays before them.
+    fn handle(&mut self, now: i64, shown: Vec<Vec<Due>>, left: &[Vec<Due>]) {
         if self.read {
-            let held_back = self.held_back(now, &left);
+            let held_back = self.held_back(now, left);
             self.fired.set_checked_until(now, held_back);
         }
         self.fired.prune(now - LOOKBACK);
-        self.announce(now, occurrences);
+        self.announce(now, shown);
+    }
+
+    /// Reads the events `ids` again and plans those that changed anew (without the budget of
+    /// their calendar: they are few); true if any changed or is gone.
+    async fn reread(&mut self, ids: HashSet<EventId>, now: i64) -> bool {
+        let ids: Vec<EventId> = ids.into_iter().collect();
+        let Ok(events) = self
+            .engine
+            .store
+            .read(move |store| {
+                Ok(ids
+                    .into_iter()
+                    .map(|id| (id, store.event(id).ok()))
+                    .collect::<Vec<_>>())
+            })
+            .await
+        else {
+            return false;
+        };
+        let mut gone = false;
+        let mut stale = Vec::new();
+        for (id, event) in events {
+            let Some(event) = event else {
+                gone |= self.plans.remove(&id).is_some();
+                continue;
+            };
+            let hash = hash_of(&event.ical);
+            if self.plans.get(&id).is_some_and(|plan| plan.hash != hash) {
+                stale.push((event, hash));
+            }
+        }
+        if stale.is_empty() {
+            return gone;
+        }
+        let window = Window {
+            from: now - LOOKBACK,
+            now,
+            to: now + AHEAD,
+        };
+        let me = self.engine.own_calendar_addresses();
+        let far = self.far.clone();
+        let made = tokio::task::spawn_blocking(move || make_plans(stale, window, &me, &far))
+            .await
+            .unwrap_or_default();
+        self.plans.extend(made);
+        true
     }
 
     /// Until when the calendars with alarms `left` for the next announcement count as looked
@@ -712,6 +744,27 @@ fn range_around(window: Window, lead: i64) -> AgendaRange {
         utc: reach,
         local: (reach.0 - DAY, reach.1 + DAY),
     }
+}
+
+/// The due alarms by occurrence, in the order they are announced ([`in_turn_by_calendar`]):
+/// those of the next announcement (at most [`MAX_SHOWN`] occurrences) and those left. One
+/// occurrence, also when it is in several calendars (a meeting in the user's own and a
+/// team's): by UID, instance and start, so events of feeds that reuse a UID stay apart; of
+/// its alarms the latest of the user's own calendars (if it is in one) is shown.
+fn in_turn(due: Vec<Due>) -> (Vec<Vec<Due>>, Vec<Vec<Due>>) {
+    let mut occurrences: HashMap<(String, Option<i64>, i64), Vec<Due>> = HashMap::new();
+    for alarm in due {
+        let occurrence = (alarm.key.uid.clone(), alarm.key.recurrence, alarm.start);
+        occurrences.entry(occurrence).or_default().push(alarm);
+    }
+    let mut occurrences: Vec<Vec<Due>> = occurrences.into_values().collect();
+    for alarms in &mut occurrences {
+        // The one shown last.
+        alarms.sort_by_key(|alarm| (alarm.own, alarm.key.due));
+    }
+    let mut shown = in_turn_by_calendar(occurrences);
+    let left = shown.split_off(MAX_SHOWN.min(shown.len()));
+    (shown, left)
 }
 
 /// Where an occurrence comes in [`in_turn_by_calendar`]: its place within its calendar, not
