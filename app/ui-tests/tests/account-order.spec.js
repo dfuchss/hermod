@@ -64,8 +64,8 @@ test('accounts: moved up and down in Settings, the sidebar follows, the file kee
 
   // The sidebar lists the accounts in that order.
   await settings.getByRole('button', { name: 'Close settings' }).click();
-  const headers = sidebar(page).getByRole('button', { name: /(Club|Personal|Work)$/ });
-  await expect(headers).toHaveText([/Club$/, /Personal$/, /Work$/]);
+  const headers = sidebar(page).getByRole('button', { name: /(Club POP3|Personal|Work)$/ });
+  await expect(headers).toHaveText([/Club/, /Personal/, /Work/]);
 });
 
 test('accounts: the calendar for invitations is chosen per mail account and offered first', async ({ app }, testInfo) => {
