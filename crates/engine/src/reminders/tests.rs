@@ -846,9 +846,9 @@ fn crowded(minutes: u32) -> String {
 
 #[test]
 fn an_object_with_too_many_alarms_keeps_the_times_nearest_to_now() {
-    // 104 due times from 00:00 to 08:00; at 03:30 the coming ones from 03:15 (grace) count
-    // first (62 of them), then the latest past ones: 03:10 and 03:05.
-    let planned = planned(&crowded(5), window("2026-03-10 03:30"), &[]);
+    // 104 due times from 00:00 to 08:00, 5 minutes apart within each hour; at 03:32 the 58
+    // after it count first, then the latest past ones: 03:30 down to 03:05.
+    let planned = planned(&crowded(5), window("2026-03-10 03:32"), &[]);
     let dues = dues(&planned);
     assert_eq!(dues.len(), MAX_PLANNED);
     assert_eq!(dues[0], utc("2026-03-10 03:05"));
@@ -1066,4 +1066,14 @@ async fn far_alarms_are_looked_for_again_a_while_after_a_change() {
     clock.set("2026-01-05 06:15");
     scheduler.check().await;
     assert!(scheduler.far.contains(&event));
+}
+
+#[test]
+fn of_too_many_alarm_times_the_coming_ones_are_kept_before_those_just_past() {
+    // 104 times a minute apart within each hour (00:00 to 00:12, 01:00 to 01:12, ...); at
+    // 00:05 the 99 from then on are more than an object plans: those of the last minutes
+    // (shown already, if they were to be) give way to the coming ones.
+    let dues = dues(&planned(&crowded(1), window("2026-03-10 00:05"), &[]));
+    assert_eq!(dues.len(), MAX_PLANNED);
+    assert_eq!(dues[0], utc("2026-03-10 00:05"));
 }

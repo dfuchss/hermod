@@ -17,7 +17,8 @@
 //!   [`MIN_INTERVAL`] apart).
 //! - Bounds against objects made to flood (a shared calendar is anyone's to write): at most
 //!   [`MAX_ALARMS`] alarms of a component count, and an object plans at most
-//!   [`MAX_PLANNED`] due times: those nearest to now, the coming ones first.
+//!   [`MAX_PLANNED`] due times: the coming ones from the next, then the past ones from the
+//!   latest.
 //! - An alarm acknowledged (RFC 9074 `ACKNOWLEDGED`, set by other clients when it is
 //!   dismissed there) is not due again before that time.
 //! - Each occurrence uses the alarms of the component that describes it: an override has its
@@ -55,7 +56,7 @@ const MIN_INTERVAL: i64 = 60;
 /// Alarms of one component that count; the others are ignored.
 const MAX_ALARMS: usize = 8;
 
-/// Due times one object plans at most (those nearest to now, the coming ones first).
+/// Due times one object plans at most ([`nearest_first`]).
 pub(crate) const MAX_PLANNED: usize = 64;
 
 /// The times plans are made for (UTC seconds): due times from `from` to `to`, `now` in
@@ -263,8 +264,9 @@ fn planned_within(text: &str, window: Window, me: &[String], lead: i64) -> Vec<P
     planned
 }
 
-/// Orders due times by how near they are to `now`: the coming ones (from [`super::GRACE`]
-/// ago) first, then the past ones from the latest.
+/// Orders due times by how near they are to `now`: those from it on first, the next first, then
+/// the past ones from the latest. (A past one has been shown, if it was to be, by the time a
+/// plan is cut short again; a coming one has not.)
 pub(crate) fn nearest_first(planned: &mut [Planned], now: i64) {
     planned.sort_by_key(|planned| nearness(planned, now));
 }
@@ -272,11 +274,7 @@ pub(crate) fn nearest_first(planned: &mut [Planned], now: i64) {
 /// The key of [`nearest_first`].
 pub(crate) fn nearness(planned: &Planned, now: i64) -> (bool, i64) {
     let at = planned.due.rough();
-    if at >= now - super::GRACE {
-        (false, at)
-    } else {
-        (true, -at)
-    }
+    if at >= now { (false, at) } else { (true, -at) }
 }
 
 fn within(due: Moment, window: Window) -> bool {
