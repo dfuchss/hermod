@@ -906,6 +906,52 @@ async fn selecting_encrypted_mail_never_asks_for_the_passphrase() {
     setup.engine.shutdown().await;
 }
 
+/// The app's own flow with no agent running (as after a login): selecting the message tries
+/// without a prompt, then the requested decryption asks once and shows the text at once, with
+/// the agent stopped again in between.
+#[tokio::test]
+async fn the_first_requested_decryption_succeeds_while_no_agent_runs() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let locked_key = setup
+        .home
+        .generate_protected("Locked <locked@example.org>", "a-passphrase");
+    let arguments = [
+        "--trust-model",
+        "always",
+        "--armor",
+        "--encrypt",
+        "--recipient",
+        &locked_key,
+    ];
+    let ciphertext = setup
+        .home
+        .gpg(&arguments, b"Content-Type: text/plain\r\n\r\nsecret\r\n");
+    setup.home.directory.kill_daemons();
+    let encrypted = String::from_utf8(hermod_mime::encrypted_body(&ciphertext)).expect("ASCII");
+    let message = format!(
+        "From: Bob <{BOB}>\r\nTo: locked@example.org\r\nSubject: locked\r\n\
+         MIME-Version: 1.0\r\n{encrypted}"
+    );
+    let selected = setup.receive(message.as_bytes()).await;
+    assert_eq!(selected.body_text, "");
+    setup.home.directory.kill_daemons();
+    setup.home.directory.set_passphrase(Some("a-passphrase"));
+    let requested = setup
+        .engine
+        .open_message(MessageId(selected.id), PassphrasePrompt::Allow)
+        .await
+        .expect("open message");
+    assert!(
+        requested.body_text.contains("secret"),
+        "{:?}",
+        requested.security
+    );
+    assert_eq!(setup.home.directory.pinentry_requests(), ["GETPIN"]);
+    setup.engine.shutdown().await;
+}
+
 #[tokio::test]
 async fn signed_mail_carries_its_headers_inside_the_signature() {
     let Some(setup) = Setup::new().await else {
