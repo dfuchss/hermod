@@ -91,16 +91,10 @@ pub(crate) fn apply(status: &mut SyncStatus, event: &EngineEvent) {
             status.insert(account.clone(), AccountStatus::Failed(error.clone()));
         }
         EngineEvent::DavRedirected { account, from, to } => {
-            status.insert(
-                account.clone(),
-                AccountStatus::Failed(redirect_text(from, to)),
-            );
+            failed(status, account, redirect_text(from, to));
         }
         EngineEvent::IdleFailed { account, error } => {
-            status.insert(
-                account.clone(),
-                AccountStatus::Failed(format!("push updates paused: {error}")),
-            );
+            failed(status, account, format!("push updates paused: {error}"));
         }
         // Shown as notices (state.rs), not as sync status; a failed collection also fails the
         // account's sync at its end, naming it.
@@ -117,6 +111,11 @@ pub(crate) fn apply(status: &mut SyncStatus, event: &EngineEvent) {
         | EngineEvent::RulesFailed { .. }
         | EngineEvent::EventReminders { .. } => {}
     }
+}
+
+/// Marks `account` as failed with `text`.
+fn failed(status: &mut SyncStatus, account: &str, text: String) {
+    status.insert(account.to_owned(), AccountStatus::Failed(text));
 }
 
 /// Forgets the running syncs after engine events were lost: their tally is incomplete and the
