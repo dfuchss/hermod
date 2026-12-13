@@ -10,7 +10,7 @@ import { repoRoot } from './paths.js';
 const PREFIX = '@hermod-bridge ';
 
 // Copied there by scripts/ui-test.sh from a build with `--features ui-bridge`.
-const BINARY = join(repoRoot, 'target', 'ui-bridge', 'hermod');
+const BINARY = join(repoRoot, 'target', 'ui-bridge', process.platform === 'win32' ? 'hermod.exe' : 'hermod');
 
 /** Every app started, so none outlives the test run, whatever happens. */
 const running = new Set();
