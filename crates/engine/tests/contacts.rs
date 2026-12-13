@@ -1169,3 +1169,67 @@ async fn an_edit_or_a_good_sync_settles_a_waiting_redirect() {
     setup.engine.sync_dav(&cloud()).await.expect("sync");
     assert_eq!(setup.engine.pending_dav_redirect(&cloud()), None);
 }
+
+#[tokio::test]
+async fn waiting_changes_are_parked_before_the_new_address_is_saved() {
+    let directory = TempDir::new().expect("temp dir");
+    let accounts = directory.path().join("accounts.toml");
+    let dav = FakeDavServer::start("ada", "secret").await;
+    let mail = FakeServer::new(QRESYNC);
+    mail.set_dav_passwords(Typed::new("secret"));
+    let engine = Engine::from_config_file(
+        &directory.path().join("data"),
+        &accounts,
+        FakeConnector(mail),
+        EngineSettings::default(),
+    )
+    .expect("open engine");
+    engine
+        .add_dav_account(DavAccountConfig {
+            id: cloud(),
+            url: dav.url(),
+            username: "ada".to_owned(),
+            contacts: true,
+            calendars: false,
+            insecure_plain_loopback: false,
+        })
+        .await
+        .expect("added");
+    engine.sync_dav(&cloud()).await.expect("sync");
+    let book = AddressBookId(engine.dav_accounts().await.expect("accounts")[0].address_books[0].id);
+    dav.set_dav_tree(false);
+    dav.set_well_known_redirect(MOVED);
+    engine.sync_dav(&cloud()).await.expect_err("redirected");
+    dav.set_unavailable(true);
+    engine
+        .save_contact(
+            book,
+            None,
+            vcard("urn:uuid:eve", "Eve", "eve@example.invalid"),
+        )
+        .await
+        .expect("saved here");
+    dav.set_unavailable(false);
+
+    // The accounts file cannot be saved (a folder is in its place): the new address is not
+    // taken, and the waiting change is parked all the same, never replayed to the new address.
+    std::fs::remove_file(&accounts).expect("remove the file");
+    std::fs::create_dir(&accounts).expect("a folder instead");
+    let before = engine.config().dav_account(&cloud()).cloned();
+    engine
+        .confirm_dav_redirect(&cloud(), MOVED)
+        .await
+        .expect_err("not saved");
+    assert_eq!(engine.config().dav_account(&cloud()).cloned(), before);
+    let conflicts = engine.dav_conflicts().await.expect("conflicts");
+    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+    assert!(
+        matches!(&conflicts[0].problem, DavProblem::Refused(reason) if reason.contains(MOVED)),
+        "{conflicts:?}"
+    );
+    // Still waiting for the user to try again.
+    assert_eq!(
+        engine.pending_dav_redirect(&cloud()).as_deref(),
+        Some(MOVED)
+    );
+}

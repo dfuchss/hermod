@@ -182,12 +182,35 @@ impl<C: Connector> Engine<C> {
     }
 
     /// The part of [`Self::update_dav_account`] that runs while no actor of the account does.
+    ///
+    /// Parking the waiting changes (`park_queue`) comes first, in one transaction, then the rest
+    /// of the store step, and the new settings only after both: whatever goes wrong, no change
+    /// is ever replayed to the new address. If the store step fails, the settings stay
+    /// as they were; if saving them fails after it, the changes stay parked, which only
+    /// leaves the user to settle them.
     async fn apply_dav_update(
         &self,
         account: DavAccountConfig,
         old: DavAccountConfig,
         other_server: bool,
         park_queue: bool,
+    ) -> Result<(), Error> {
+        if park_queue {
+            self.update_dav_store(&account, other_server, park_queue)
+                .await?;
+            return self.switch_dav_settings(account, old).await;
+        }
+        self.switch_dav_settings(account.clone(), old).await?;
+        self.update_dav_store(&account, other_server, park_queue)
+            .await
+    }
+
+    /// Takes `account` into the running settings and the accounts file; the old settings
+    /// come back if the file cannot be saved.
+    async fn switch_dav_settings(
+        &self,
+        account: DavAccountConfig,
+        old: DavAccountConfig,
     ) -> Result<(), Error> {
         let replace = |account: DavAccountConfig| {
             let mut accounts = self
@@ -198,20 +221,34 @@ impl<C: Connector> Engine<C> {
                 *slot = account;
             }
         };
-        replace(account.clone());
+        replace(account);
         if let Err(error) = self.save_config().await {
             replace(old);
             return Err(error);
         }
+        Ok(())
+    }
+
+    /// What the store keeps for the account after the update: its waiting changes parked (all
+    /// or none, first), its data dropped for another server, its collections to what it syncs.
+    async fn update_dav_store(
+        &self,
+        account: &DavAccountConfig,
+        other_server: bool,
+        park_queue: bool,
+    ) -> Result<(), Error> {
+        let account = account.clone();
         self.store
             .try_run(move |store| {
+                if park_queue {
+                    store.atomically(|store| {
+                        crate::dav_queue::park_all(store, &account.id, &account.url)
+                    })?;
+                }
                 if other_server {
                     store.remove_account(&account.id)?;
                 }
                 crate::dav::register(store, &account)?;
-                if park_queue {
-                    crate::dav_queue::park_all(store, &account.id, &account.url)?;
-                }
                 Ok::<_, Error>(())
             })
             .await
