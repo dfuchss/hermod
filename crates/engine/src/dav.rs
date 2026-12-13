@@ -33,7 +33,8 @@ impl<C: Connector> Engine<C> {
     }
 
     /// Adds a DAV account while running, and to the accounts file if the engine has one.
-    pub async fn add_dav_account(&self, account: DavAccountConfig) -> Result<(), Error> {
+    pub async fn add_dav_account(&self, mut account: DavAccountConfig) -> Result<(), Error> {
+        account.url = crate::normalized_url(&account.url);
         let _lifecycle = self.lifecycle.lock().await;
         if self.account(&account.id).is_ok() || self.dav_account(&account.id).is_ok() {
             return Err(Error::DuplicateAccount(account.id.to_string()));
@@ -58,6 +59,23 @@ impl<C: Connector> Engine<C> {
             return Err(error);
         }
         Ok(())
+    }
+
+    /// Makes `target` the URL of DAV account `id`: the address its discovery was redirected to
+    /// ([`hermod_core::collections::BackendError::Redirected`]), which the user confirmed.
+    /// Only `https://` addresses are taken.
+    pub async fn confirm_dav_redirect(&self, id: &AccountId, target: &str) -> Result<(), Error> {
+        let target = crate::normalized_url(target);
+        if !target.starts_with("https://") {
+            return Err(Error::Backend(
+                hermod_core::collections::BackendError::Configuration(format!(
+                    "{target} is not an https:// address"
+                )),
+            ));
+        }
+        let mut account = self.dav_account(id)?;
+        account.url = target;
+        self.update_dav_account(account).await
     }
 
     /// Drops the DAV account from the running list (not from the store or the file).

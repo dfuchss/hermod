@@ -449,11 +449,12 @@ async fn their_copy<B: CollectionBackend>(
 /// replay, and the change is tried again later.
 fn settle(error: BackendError) -> Result<Pushed, Error> {
     match error {
-        BackendError::Server(_) | BackendError::NotFound | BackendError::Configuration(_) => {
-            Ok(Pushed::Problem(Problem::Refused {
-                reason: error.to_string(),
-            }))
-        }
+        BackendError::Server(_)
+        | BackendError::NotFound
+        | BackendError::Configuration(_)
+        | BackendError::Redirected { .. } => Ok(Pushed::Problem(Problem::Refused {
+            reason: error.to_string(),
+        })),
         other => Err(other.into()),
     }
 }

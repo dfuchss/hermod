@@ -38,6 +38,13 @@ enum WellKnown {
     Missing,
 }
 
+/// Whether the DAV tree under [`DAV_ROOT`] exists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tree {
+    Served,
+    Hidden,
+}
+
 /// Whether the well-known paths ask for the login.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WellKnownLogin {
@@ -65,8 +72,9 @@ struct DavState {
     well_known: WellKnown,
     /// The well-known paths answer 401 to requests without a login.
     well_known_login: WellKnownLogin,
-    /// Whether each request to a well-known path carried an `Authorization` header.
-    well_known_logins: Vec<bool>,
+    /// Whether each request in `requests` carried an `Authorization` header.
+    logins: Vec<bool>,
+    tree: Tree,
     /// The vCard version multigets hand out unless they ask for 4.0 (sabre/dav, Nextcloud:
     /// 3.0); None: as stored.
     vcard_version: Option<&'static str>,
@@ -183,7 +191,8 @@ impl FakeDavServer {
                 etag_on_put: true,
                 well_known: WellKnown::Root,
                 well_known_login: WellKnownLogin::Ignored,
-                well_known_logins: Vec::new(),
+                logins: Vec::new(),
+                tree: Tree::Served,
                 vcard_version: None,
                 revision: 0,
                 oldest_valid: 0,
@@ -371,9 +380,21 @@ impl FakeDavServer {
         };
     }
 
-    /// For each request to a well-known path so far, whether it carried a login.
-    pub fn well_known_logins(&self) -> Vec<bool> {
-        self.state().well_known_logins.clone()
+    /// The requests so far (as [`Self::requests`]) with whether each carried a login.
+    pub fn requests_with_login(&self) -> Vec<(String, bool)> {
+        let state = self.state();
+        state
+            .requests
+            .iter()
+            .cloned()
+            .zip(state.logins.iter().copied())
+            .collect()
+    }
+
+    /// Without it, nothing under `/remote.php/dav/` exists (404), as when a server's DAV
+    /// tree is not where Nextcloud keeps it.
+    pub fn set_dav_tree(&self, served: bool) {
+        self.state().tree = if served { Tree::Served } else { Tree::Hidden };
     }
 
     /// From now on the well-known paths answer 404.
@@ -465,12 +486,11 @@ impl FakeDavServer {
         call.body = String::from_utf8_lossy(&body.to_bytes()).into_owned();
         let mut state = self.state();
         state.requests.push(describe(&call));
+        state.logins.push(authorization.is_some());
         if let Some(refused) = state.refused.get(EVERYTHING) {
             return status(*refused);
         }
         if call.path == "/.well-known/carddav" || call.path == "/.well-known/caldav" {
-            let has_login = authorization.is_some();
-            state.well_known_logins.push(has_login);
             if state.well_known_login == WellKnownLogin::Required
                 && !authorized(&state, authorization.as_deref())
             {
@@ -484,6 +504,9 @@ impl FakeDavServer {
         }
         if !authorized(&state, authorization.as_deref()) {
             return unauthorized();
+        }
+        if state.tree == Tree::Hidden && call.path.starts_with(DAV_ROOT) {
+            return status(StatusCode::NOT_FOUND);
         }
         route(&mut state, &call)
     }

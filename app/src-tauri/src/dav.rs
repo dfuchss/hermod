@@ -46,11 +46,12 @@ pub(crate) async fn update_dav_account<C: Connector>(
         .into_iter()
         .find(|known| known.id == id)
         .ok_or_else(|| format!("no DAV account {id}"))?;
-    let account = if new.url.trim() == current.url {
-        dav_config_with(&new, current.url.clone(), current.insecure_plain_loopback)?
-    } else {
-        dav_config(&new)?
-    };
+    let account =
+        if hermod_engine::normalized_url(&new.url) == hermod_engine::normalized_url(&current.url) {
+            dav_config_with(&new, current.url.clone(), current.insecure_plain_loopback)?
+        } else {
+            dav_config(&new)?
+        };
     let elsewhere =
         url_host(&account.url) != url_host(&current.url) || account.username != current.username;
     if new.password.is_empty() && elsewhere {
@@ -74,7 +75,7 @@ pub(crate) async fn update_dav_account<C: Connector>(
 
 /// The host a URL names, in lower case; None if it names none.
 fn url_host(url: &str) -> Option<String> {
-    let parsed = tauri::Url::parse(url).ok()?;
+    let parsed = tauri::Url::parse(&hermod_engine::normalized_url(url)).ok()?;
     parsed.host_str().map(str::to_ascii_lowercase)
 }
 
@@ -97,15 +98,10 @@ async fn dav_account_added<C: Connector>(
 }
 
 fn dav_config(new: &NewDavAccount) -> CommandResult<DavAccountConfig> {
-    let url = new.url.trim();
-    if url.is_empty() {
+    if new.url.trim().is_empty() {
         return Err("server address and user name are required".to_owned());
     }
-    let url = if url.contains("://") {
-        url.to_owned()
-    } else {
-        format!("https://{url}")
-    };
+    let url = hermod_engine::normalized_url(&new.url);
     if !url.starts_with("https://") {
         return Err("Hermod syncs contacts and calendars over https:// only".to_owned());
     }

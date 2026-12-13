@@ -12,7 +12,6 @@ use hermod_core::collections::{
     BackendError, ChangeSet, Changes, CollectionBackend, ItemVersion, RemoteItem,
 };
 use http::header::LOCATION;
-use http::uri::PathAndQuery;
 use http::{Method, Request, StatusCode, Uri};
 use libdav::caldav::{FindCalendarHomeSet, GetCalendarResources};
 use libdav::carddav::{FindAddressBookHomeSet, GetAddressBookResources};
@@ -112,7 +111,49 @@ pub struct DavBackend<K: Kind> {
     service: DiscoverableService,
     /// Whether a collection announced `sync-collection` (RFC 6578), by id.
     pub(crate) sync_support: HashMap<String, bool>,
+    /// Which other hosts discovery may follow a redirect to without asking the user.
+    trust: wellknown::Trust,
     kind: PhantomData<K>,
+}
+
+/// What the well-known lookup found.
+enum Lookup {
+    /// No redirect (or none to anything new).
+    Nothing,
+    /// The URL it leads to.
+    At(Uri),
+    /// A redirect that may not be followed, and why.
+    Refused(BackendError),
+}
+
+/// What one request of the well-known lookup led to.
+enum Hop {
+    /// The end of the redirects: the URL reached, if there is one.
+    End(Option<Uri>),
+    /// A redirect to follow.
+    Next(Uri),
+    /// A redirect that may not be followed.
+    Refused(BackendError),
+}
+
+/// Nextcloud's DAV roots on the server of `current`: under its path, then at the root.
+fn nextcloud_roots(current: &Uri) -> Vec<Uri> {
+    let path = current.path().trim_end_matches('/');
+    if format!("{path}/").contains(NEXTCLOUD_ROOT) {
+        return Vec::new();
+    }
+    let mut prefixes = vec![path];
+    if !path.is_empty() {
+        prefixes.push("");
+    }
+    prefixes
+        .into_iter()
+        .filter_map(|prefix| {
+            let mut parts = current.clone().into_parts();
+            parts.path_and_query = format!("{prefix}{NEXTCLOUD_ROOT}").parse().ok();
+            Uri::from_parts(parts).ok()
+        })
+        .collect()
 }
 
 impl<K: Kind> DavBackend<K> {
@@ -131,19 +172,39 @@ impl<K: Kind> DavBackend<K> {
             client,
             service,
             sync_support: HashMap::new(),
+            trust: |_, _| false,
             kind: PhantomData,
         })
     }
 
+    /// Lets discovery follow a redirect from the entered host `from` to another host `to`
+    /// (https only) if `trust(from, to)`; otherwise it stops with [`BackendError::Redirected`]
+    /// for the user to confirm. The login goes to a host so accepted.
+    #[must_use]
+    pub fn trusting_redirects(mut self, trust: fn(from: &str, to: &str) -> bool) -> Self {
+        self.trust = trust;
+        self
+    }
+
     /// The home sets of the user's collections: from the principal (found at the URL, the
-    /// server root, or after following the well-known URL); without one, the URL itself.
+    /// server root, after following the well-known URL, or at Nextcloud's DAV root); without
+    /// one, the URL itself. A redirect that was refused is reported only if nothing else
+    /// finds the principal.
     pub(crate) async fn home_sets(&mut self) -> Result<Vec<Uri>, BackendError> {
         let mut principal = self.principal().await?;
-        if principal.is_none() && self.follow_well_known().await? {
-            principal = self.principal().await?;
+        let mut refusal = None;
+        if principal.is_none() {
+            match self.follow_well_known().await? {
+                Lookup::At(_) => principal = self.principal().await?,
+                Lookup::Nothing => {}
+                Lookup::Refused(error) => refusal = Some(error),
+            }
         }
         if principal.is_none() {
-            principal = self.nextcloud_principal().await?;
+            principal = self.nextcloud_principal().await;
+        }
+        if let Some(error) = refusal.filter(|_| principal.is_none()) {
+            return Err(error);
         }
         let homes = match principal {
             Some(principal) => self.home_sets_of(principal.path()).await?,
@@ -185,25 +246,28 @@ impl<K: Kind> DavBackend<K> {
         }
     }
 
-    /// Follows the server's well-known redirect (RFC 6764); true if it led to another URL,
-    /// which becomes the base URL.
-    async fn follow_well_known(&mut self) -> Result<bool, BackendError> {
+    /// Follows the server's well-known redirect (RFC 6764); if it led to another URL, that
+    /// becomes the base URL.
+    async fn follow_well_known(&mut self) -> Result<Lookup, BackendError> {
         let base = self.client.base_url().clone();
         match self.well_known(&base).await? {
-            Some(context) if context != base => {
-                self.client.base_url = context;
-                Ok(true)
+            Lookup::At(context) if context != base => {
+                self.client.base_url = context.clone();
+                Ok(Lookup::At(context))
             }
-            _ => Ok(false),
+            Lookup::At(_) | Lookup::Nothing => Ok(Lookup::Nothing),
+            refused @ Lookup::Refused(_) => Ok(refused),
         }
     }
 
     /// The URL the well-known path redirects to. Redirects are followed here rather than by
-    /// `libdav`, so that no request, and no login, goes to a URL [`wellknown::vet`] refuses
-    /// (the hyper client follows none itself).
-    async fn well_known(&self, base: &Uri) -> Result<Option<Uri>, BackendError> {
+    /// `libdav`, so that no request, and no login, goes to a URL [`wellknown::next`] refuses
+    /// (the hyper client follows none itself). A redirect that cannot be followed (another
+    /// host, a bad `Location`, too many redirects) is no failure: the caller tries other ways
+    /// before it reports it.
+    async fn well_known(&self, base: &Uri) -> Result<Lookup, BackendError> {
         let Some(host) = base.host() else {
-            return Ok(None);
+            return Ok(Lookup::Nothing);
         };
         let port = base.port_u16().unwrap_or(self.service.default_port());
         let mut uri = Uri::builder()
@@ -212,36 +276,41 @@ impl<K: Kind> DavBackend<K> {
             .path_and_query(self.service.well_known_path())
             .build()
             .map_err(|error| BackendError::Configuration(format!("invalid URL: {error}")))?;
-        let service = match K::PROTOCOL {
-            Protocol::CardDav => "CardDAV",
-            Protocol::CalDav => "CalDAV",
-        };
-        for hop in 0..wellknown::MAX_REDIRECTS {
-            let head = self.well_known_get(&uri).await?;
-            if !head.status.is_redirection() {
-                return Self::well_known_end(hop, &uri, head.status);
+        for depth in 0..=wellknown::MAX_REDIRECTS {
+            match self.hop(base, &uri, depth).await? {
+                Hop::End(Some(url)) => return Ok(Lookup::At(url)),
+                Hop::End(None) => return Ok(Lookup::Nothing),
+                Hop::Refused(error) => return Ok(Lookup::Refused(error)),
+                Hop::Next(next) => uri = next,
             }
-            let location = head
-                .headers
-                .get(LOCATION)
-                .ok_or_else(|| BackendError::Server("a redirect without a location".to_owned()))?;
-            let target = wellknown::resolve(&uri, location.as_bytes())?;
-            uri = wellknown::vet(base, &target, service)?;
         }
-        Err(BackendError::Server(
+        Ok(Lookup::Refused(BackendError::Server(
             "service discovery failed: too many redirects".to_owned(),
-        ))
+        )))
     }
 
-    /// A GET of a well-known URL (always on the account's host, see [`wellknown::vet`]),
-    /// without the login: a redirect needs none. A server that asks for one (401) gets the
-    /// same request again with it.
-    async fn well_known_get(&self, uri: &Uri) -> Result<http::response::Parts, BackendError> {
-        let head = self.get_once(uri, true).await?;
-        if head.status == StatusCode::UNAUTHORIZED {
-            return self.get_once(uri, false).await;
+    /// One step of the well-known lookup: a GET of `uri` without the login (a redirect needs
+    /// none). The login is added, once, if the server asks for it (401) or sends the
+    /// request somewhere it is not allowed to go (a forward-auth proxy sends anonymous
+    /// requests to its login host); only to the host the user entered.
+    async fn hop(&self, base: &Uri, uri: &Uri, depth: usize) -> Result<Hop, BackendError> {
+        let mut login = false;
+        loop {
+            let head = self.get_once(uri, !login).await?;
+            let may_log_in = !login && wellknown::same_host(base, uri);
+            if head.status == StatusCode::UNAUTHORIZED && may_log_in {
+                login = true;
+                continue;
+            }
+            if !head.status.is_redirection() {
+                return Ok(Hop::End(Self::well_known_end(depth, uri, head.status)?));
+            }
+            match wellknown::next(base, uri, head.headers.get(LOCATION), self.trust) {
+                Ok(next) => return Ok(Hop::Next(next)),
+                Err(_) if may_log_in => login = true,
+                Err(error) => return Ok(Hop::Refused(error)),
+            }
         }
-        Ok(head)
     }
 
     async fn get_once(
@@ -266,11 +335,11 @@ impl<K: Kind> DavBackend<K> {
     /// The outcome of a well-known answer that is no redirect: the URL reached after at least
     /// one redirect is usable whatever it answers to a GET; no redirect means no well-known.
     fn well_known_end(
-        hop: usize,
+        depth: usize,
         uri: &Uri,
         status: StatusCode,
     ) -> Result<Option<Uri>, BackendError> {
-        if hop > 0 {
+        if depth > 0 {
             Ok(Some(uri.clone()))
         } else if status == StatusCode::UNAUTHORIZED {
             Err(from_status(status))
@@ -281,26 +350,22 @@ impl<K: Kind> DavBackend<K> {
         }
     }
 
-    /// The principal at Nextcloud's DAV root on the same server, for a server whose
-    /// well-known redirect is missing or lost (a reverse proxy that does not pass it on):
-    /// one more request to a host the login already goes to. The base URL moves there only
-    /// if it names a principal.
-    async fn nextcloud_principal(&mut self) -> Result<Option<Uri>, BackendError> {
+    /// The principal at Nextcloud's DAV root on the same server (under the URL's path, as
+    /// Nextcloud often lives in a folder, or at the root), for a server whose well-known
+    /// redirect is missing, lost or leads nowhere usable (a reverse proxy that does not pass
+    /// it on). Best effort: whatever goes wrong (a login refused in another realm, a proxy's
+    /// 502) leaves things as they were, the base URL used as the home set. The base URL moves
+    /// only to a root that names a principal.
+    async fn nextcloud_principal(&mut self) -> Option<Uri> {
         let current = self.client.base_url().clone();
-        if current.path().trim_end_matches('/') == NEXTCLOUD_ROOT.trim_end_matches('/') {
-            return Ok(None);
+        for candidate in nextcloud_roots(&current) {
+            self.client.base_url = candidate;
+            if let Ok(Some(principal)) = self.principal().await {
+                return Some(principal);
+            }
         }
-        let mut parts = current.clone().into_parts();
-        parts.path_and_query = Some(PathAndQuery::from_static(NEXTCLOUD_ROOT));
-        let Ok(candidate) = Uri::from_parts(parts) else {
-            return Ok(None);
-        };
-        self.client.base_url = candidate;
-        let principal = self.principal().await;
-        if !matches!(principal, Ok(Some(_))) {
-            self.client.base_url = current;
-        }
-        principal
+        self.client.base_url = current;
+        None
     }
 
     /// The collections in `home` the server lets the user read but not change, by href

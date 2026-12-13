@@ -148,11 +148,13 @@ impl<C: Connector> Engine<C> {
 
     /// Changes the settings of DAV account `account.id` (ids never change), like
     /// [`Self::update_account`]; collections switched off are removed from the store.
-    pub async fn update_dav_account(&self, account: DavAccountConfig) -> Result<(), Error> {
+    pub async fn update_dav_account(&self, mut account: DavAccountConfig) -> Result<(), Error> {
         let _lifecycle = self.lifecycle.lock().await;
+        account.url = crate::normalized_url(&account.url);
         let id = account.id.clone();
         let old = self.dav_account(&id)?;
-        let other_server = (&old.url, &old.username) != (&account.url, &account.username);
+        let other_server = (crate::normalized_url(&old.url), &old.username)
+            != (account.url.clone(), &account.username);
         let watched = self.pause_actor(&id).await;
         let result = self.apply_dav_update(account, old, other_server).await;
         self.resume_actor(&id);

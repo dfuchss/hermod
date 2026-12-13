@@ -171,6 +171,11 @@ impl<C: Connector> Engine<C> {
     }
 
     fn dav_change(&self, account: &DavAccountConfig) -> AccountChange {
+        // The address as it will be stored (a bare host name is an https address).
+        let account = &DavAccountConfig {
+            url: crate::normalized_url(&account.url),
+            ..account.clone()
+        };
         let mut change = AccountChange {
             id: account.id.to_string(),
             kind: "DAV".to_owned(),
@@ -194,7 +199,11 @@ impl<C: Connector> Engine<C> {
             {
                 return refuse(change, ELSEWHERE.to_owned());
             }
-            change.change = if existing == *account {
+            let stored = DavAccountConfig {
+                url: crate::normalized_url(&existing.url),
+                ..existing
+            };
+            change.change = if stored == *account {
                 SettingsChange::Unchanged
             } else {
                 SettingsChange::Update
@@ -322,7 +331,7 @@ fn same_host(one: &str, other: &str) -> bool {
 
 /// The host a URL names, in lower case; None if it names none.
 fn url_host(url: &str) -> Option<String> {
-    let parsed = url::Url::parse(url).ok()?;
+    let parsed = url::Url::parse(&crate::normalized_url(url)).ok()?;
     parsed.host_str().map(str::to_ascii_lowercase)
 }
 

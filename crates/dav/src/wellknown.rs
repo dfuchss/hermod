@@ -2,52 +2,129 @@
 //! and the redirects it answers with. `libdav` follows them without looking at where they go
 //! (and sends the login along); here every hop is checked before a request is made.
 
-use crate::client::{Transport, checked_url};
+use crate::client::{Transport, checked_url, has_scheme};
 use hermod_core::collections::BackendError;
-use http::Uri;
 use http::uri::{Authority, PathAndQuery, Scheme};
+use http::{HeaderValue, Uri};
 
-/// The most redirects followed.
+/// The most redirects followed (the lookup sends at most one request more).
 pub(crate) const MAX_REDIRECTS: usize = 5;
 
-/// The URL a redirect's `Location` names, relative to the URL `from` that answered with it.
-pub(crate) fn resolve(from: &Uri, location: &[u8]) -> Result<Uri, BackendError> {
-    let invalid = || BackendError::Server("the server redirected to an invalid URL".to_owned());
-    let target = Uri::try_from(location).map_err(|_| invalid())?;
-    let mut parts = target.into_parts();
-    if parts.authority.is_none() {
-        parts.scheme = from.scheme().cloned();
-        parts.authority = from.authority().cloned();
-    } else if parts.scheme.is_none() {
-        parts.scheme = from.scheme().cloned();
-    }
-    Uri::from_parts(parts).map_err(|_| invalid())
+/// Whether the login may go to `to` after a redirect from the entered host `from`.
+pub(crate) type Trust = fn(from: &str, to: &str) -> bool;
+
+/// A host name without the trailing dot of a fully qualified one.
+fn bare(host: &str) -> &str {
+    host.trim_end_matches('.')
 }
 
-/// Where the redirect to `target` may be followed, for an account at `base` (`service` names
-/// what it is looked up for, e.g. "CalDAV"); nothing is sent to a URL this refuses.
+/// Whether both URLs name the same host (case and a trailing dot do not matter).
+pub(crate) fn same_host(first: &Uri, second: &Uri) -> bool {
+    matches!(
+        (first.host(), second.host()),
+        (Some(ours), Some(theirs)) if bare(ours).eq_ignore_ascii_case(bare(theirs))
+    )
+}
+
+/// The URL the redirect answer to `current` leads to, if it may be followed for an account
+/// at `base`; nothing is sent to a URL this refuses.
+pub(crate) fn next(
+    base: &Uri,
+    current: &Uri,
+    location: Option<&HeaderValue>,
+    trust: Trust,
+) -> Result<Uri, BackendError> {
+    let location =
+        location.ok_or_else(|| BackendError::Server("a redirect without a location".to_owned()))?;
+    vet(base, &resolve(current, location.as_bytes())?, trust)
+}
+
+/// The URL a redirect's `Location` names: absolute, protocol-relative (`//host/path`), an
+/// absolute path, or a path relative to that of the URL `from` that answered with it.
+pub(crate) fn resolve(from: &Uri, location: &[u8]) -> Result<Uri, BackendError> {
+    let invalid = || BackendError::Server("the server redirected to an invalid URL".to_owned());
+    let text = std::str::from_utf8(location).map_err(|_| invalid())?.trim();
+    let scheme = from.scheme_str().unwrap_or("https");
+    let absolute = if has_scheme(text) {
+        text.to_owned()
+    } else if let Some(rest) = text.strip_prefix("//") {
+        format!("{scheme}://{rest}")
+    } else {
+        let authority = from.authority().ok_or_else(invalid)?;
+        let path = if text.starts_with('/') {
+            text.to_owned()
+        } else {
+            join(from.path(), text)
+        };
+        format!("{scheme}://{authority}{path}")
+    };
+    absolute.parse().map_err(|_| invalid())
+}
+
+/// `relative` (a path with an optional query, no fragment) resolved against the path
+/// `current` of the URL it came with (RFC 3986, 5.2, without the query-only forms).
+fn join(current: &str, relative: &str) -> String {
+    let relative = relative.split('#').next().unwrap_or_default();
+    let (path, query) = relative
+        .find('?')
+        .map_or((relative, ""), |at| relative.split_at(at));
+    if path.is_empty() {
+        return format!("{current}{query}");
+    }
+    let directory = current.rfind('/').map_or("", |at| &current[..at]);
+    let mut segments: Vec<&str> = directory
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    for segment in path.split('/') {
+        match segment {
+            "." | "" => {}
+            ".." => {
+                segments.pop();
+            }
+            other => segments.push(other),
+        }
+    }
+    let directory_like = path.ends_with('/') || path.ends_with("/.") || path.ends_with("..");
+    let trailing = if directory_like && !segments.is_empty() {
+        "/"
+    } else {
+        ""
+    };
+    format!("/{}{trailing}{query}", segments.join("/"))
+}
+
+/// Where the redirect to `target` may be followed, for an account at `base`; nothing is sent
+/// to a URL this refuses.
 ///
-/// Only the same host: moving to another one is for the user to say, by entering its address.
-/// A redirect from `https` to plain `http` on the same host (a reverse proxy that does not
-/// know it is behind TLS) is upgraded: the same host and port as `base`, the redirect's path,
-/// over `https`. An account at a loopback `http` URL (tests) may be redirected to loopback
-/// `http`.
-pub(crate) fn vet(base: &Uri, target: &Uri, service: &str) -> Result<Uri, BackendError> {
-    let same_host = matches!(
-        (base.host(), target.host()),
-        (Some(ours), Some(theirs)) if ours.eq_ignore_ascii_case(theirs)
-    );
-    if !same_host {
+/// Another host is for the user to say: by entering its address, or, for a host `trust`
+/// accepts (the same registrable domain), silently; otherwise the redirect is reported as
+/// [`BackendError::Redirected`]. A redirect from `https` to plain `http` on the same host (a
+/// reverse proxy that does not know it is behind TLS) is upgraded: the same host and port as
+/// `base`, the redirect's path, over `https`. An account at a loopback `http` URL (tests)
+/// may be redirected to loopback `http`.
+pub(crate) fn vet(base: &Uri, target: &Uri, trust: Trust) -> Result<Uri, BackendError> {
+    if same_host(base, target) {
+        if target.scheme_str() == Some("http") && base.scheme_str() == Some("https") {
+            return upgraded(base, target);
+        }
+        return checked_url(&target.to_string(), Transport::PlainLoopback);
+    }
+    let from = bare(base.host().unwrap_or_default());
+    let to = bare(target.host().unwrap_or_default());
+    if target.scheme_str() != Some("https") {
         return Err(BackendError::Configuration(format!(
-            "{} sends {service} to {}; enter that address to use it",
-            base.host().unwrap_or_default(),
-            target.host().unwrap_or_default(),
+            "the server redirected to {target}, which is not https; contacts and calendars \
+             are only synced over TLS"
         )));
     }
-    if target.scheme_str() == Some("http") && base.scheme_str() == Some("https") {
-        return upgraded(base, target);
+    if trust(from, to) {
+        return Ok(target.clone());
     }
-    checked_url(&target.to_string(), Transport::PlainLoopback)
+    Err(BackendError::Redirected {
+        from: from.to_owned(),
+        to: target.to_string(),
+    })
 }
 
 /// `target` over `https` at the host and port of `base`.
@@ -80,12 +157,20 @@ mod tests {
         text.parse().expect("uri")
     }
 
+    fn distrust(_: &str, _: &str) -> bool {
+        false
+    }
+
+    fn vet_all(base: &Uri, target: &Uri) -> Result<Uri, BackendError> {
+        vet(base, target, distrust)
+    }
+
     #[test]
     fn a_redirect_to_http_on_the_same_host_is_upgraded() {
         let base = uri("https://cloud.example.org");
         let target = uri("http://cloud.example.org/remote.php/dav/");
         assert_eq!(
-            vet(&base, &target, "CalDAV").expect("upgraded"),
+            vet_all(&base, &target).expect("upgraded"),
             uri("https://cloud.example.org/remote.php/dav/")
         );
     }
@@ -93,33 +178,51 @@ mod tests {
     #[test]
     fn the_upgrade_keeps_the_port_of_the_base_and_the_path_with_its_query() {
         let base = uri("https://Cloud.Example.org:8443/x");
-        let target = uri("http://cloud.example.org:80/dav/?a=b");
+        let target = uri("http://cloud.example.org.:80/dav/?a=b");
         assert_eq!(
-            vet(&base, &target, "CalDAV").expect("upgraded"),
+            vet_all(&base, &target).expect("upgraded"),
             uri("https://Cloud.Example.org:8443/dav/?a=b")
         );
     }
 
     #[test]
-    fn a_redirect_to_another_host_is_refused_naming_it() {
+    fn a_redirect_to_another_https_host_is_reported_with_its_url() {
+        let base = uri("https://cloud.example.org");
+        let target = uri("https://dav.other.example/dav/");
+        assert_eq!(
+            vet_all(&base, &target),
+            Err(BackendError::Redirected {
+                from: "cloud.example.org".to_owned(),
+                to: "https://dav.other.example/dav/".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_trusted_host_is_followed_without_asking() {
+        let base = uri("https://icloud.com");
+        let target = uri("https://p12-caldav.icloud.com/");
+        let trusted = vet(&base, &target, |_, to| to.ends_with(".icloud.com"));
+        assert_eq!(trusted.expect("trusted"), target);
+        // Plain http is never followed to another host, trusted or not.
+        let plain = uri("http://p12-caldav.icloud.com/");
+        assert!(matches!(
+            vet(&base, &plain, |_, _| true),
+            Err(BackendError::Configuration(_))
+        ));
+    }
+
+    #[test]
+    fn a_redirect_to_plain_http_on_another_host_is_refused() {
         let base = uri("https://cloud.example.org");
         for target in [
             "http://evil.example.net/remote.php/dav/",
-            "https://dav.other.example/dav/",
             "http://cloud.example.org.evil.net/",
             "http://127.0.0.1/remote.php/dav/",
             "http://localhost:8080/",
         ] {
-            let target = uri(target);
-            let error = vet(&base, &target, "CalDAV").expect_err("refused");
-            let BackendError::Configuration(message) = error else {
-                panic!("{error:?}");
-            };
-            assert!(message.contains(target.host().expect("host")), "{message}");
-            assert!(
-                message.contains("cloud.example.org sends CalDAV"),
-                "{message}"
-            );
+            let error = vet_all(&base, &uri(target)).expect_err(target);
+            assert!(matches!(error, BackendError::Configuration(_)), "{error:?}");
         }
     }
 
@@ -127,27 +230,59 @@ mod tests {
     fn a_redirect_to_https_on_the_same_host_is_followed_as_it_is() {
         let base = uri("https://cloud.example.org");
         let target = uri("https://cloud.example.org:8443/dav/");
-        assert_eq!(vet(&base, &target, "CalDAV").expect("https"), target);
+        assert_eq!(vet_all(&base, &target).expect("https"), target);
+        let dotted = uri("https://cloud.example.org./dav/");
+        assert_eq!(vet_all(&base, &dotted).expect("dotted"), dotted);
     }
 
     #[test]
     fn loopback_http_stays_as_it_was() {
         let base = uri("http://127.0.0.1:8080/");
         let target = uri("http://127.0.0.1:8080/remote.php/dav/");
-        assert_eq!(vet(&base, &target, "CalDAV").expect("loopback"), target);
-        assert!(vet(&base, &uri("http://cloud.example.org/dav/"), "CalDAV").is_err());
+        assert_eq!(vet_all(&base, &target).expect("loopback"), target);
+        assert!(vet_all(&base, &uri("http://cloud.example.org/dav/")).is_err());
     }
 
     #[test]
     fn a_relative_location_is_taken_from_the_url_that_redirected() {
-        let from = uri("https://cloud.example.org:8443/.well-known/caldav");
+        let from = uri("https://cloud.example.org:8443/a/b/caldav");
+        let resolved = |location: &str| resolve(&from, location.as_bytes()).expect(location);
         assert_eq!(
-            resolve(&from, b"/remote.php/dav/").expect("resolved"),
+            resolved("/remote.php/dav/"),
             uri("https://cloud.example.org:8443/remote.php/dav/")
         );
         assert_eq!(
-            resolve(&from, b"http://cloud.example.org/remote.php/dav/").expect("resolved"),
+            resolved("http://cloud.example.org/remote.php/dav/"),
             uri("http://cloud.example.org/remote.php/dav/")
         );
+        assert_eq!(
+            resolved("dav/"),
+            uri("https://cloud.example.org:8443/a/b/dav/")
+        );
+        assert_eq!(resolved("../x"), uri("https://cloud.example.org:8443/a/x"));
+        assert_eq!(
+            resolved("../../../x?y=1"),
+            uri("https://cloud.example.org:8443/x?y=1")
+        );
+        assert_eq!(resolved("./c"), uri("https://cloud.example.org:8443/a/b/c"));
+        assert_eq!(
+            resolved("?r=1"),
+            uri("https://cloud.example.org:8443/a/b/caldav?r=1")
+        );
+    }
+
+    #[test]
+    fn a_protocol_relative_location_names_another_host() {
+        let base = uri("https://cloud.example.org");
+        let from = uri("https://cloud.example.org/.well-known/caldav");
+        let target = resolve(&from, b"//other.example/x").expect("resolved");
+        assert_eq!(target, uri("https://other.example/x"));
+        assert!(matches!(
+            vet_all(&base, &target),
+            Err(BackendError::Redirected { .. })
+        ));
+        // The same host is the same host, however it is written.
+        let same = resolve(&from, b"//cloud.example.org./x").expect("resolved");
+        assert_eq!(vet_all(&base, &same).expect("same host"), same);
     }
 }

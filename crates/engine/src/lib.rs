@@ -102,6 +102,7 @@ pub use hermod_core::calendar::{CalendarId, EventId};
 pub use hermod_core::collections::BackendError;
 pub use hermod_core::contacts::{AddressBookId, ContactId};
 pub use hermod_core::{AccountId, MailboxId, MessageId};
+pub use hermod_dav::normalized_url;
 pub use hermod_gpg::{GpgBackend, GpgsmBackend, PassphrasePrompt, RevocationChecks};
 pub use hermod_protocol::{
     AccountStorage, BodyDownload, DownloadOptions, DownloadPolicy, FolderDownload, FreeSpace,

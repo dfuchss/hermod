@@ -212,7 +212,10 @@ pub(crate) fn dav_backend<K: Kind>(
         username: account.username.clone(),
         password,
     };
-    Ok(DavBackend::new(&account.url, &credentials, transport)?)
+    // A redirect to another host of the same registrable domain (icloud.com to
+    // p12-caldav.icloud.com) is followed; any other one is for the user to confirm.
+    Ok(DavBackend::new(&account.url, &credentials, transport)?
+        .trusting_redirects(|from, to| crate::discovery::trust::within(to, from)))
 }
 
 /// A contacts or calendar backend that reports a refused password to the password source (so
