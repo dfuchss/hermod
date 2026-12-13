@@ -186,18 +186,19 @@ impl Fired {
 }
 
 /// Writes `contents` atomically to its file, unless the data directory moves (`paused`; the
-/// pause is checked as the write starts and waits for it).
+/// pause is checked as the write starts and waits for it). False if the pause skipped the
+/// write: the memory is still to be written.
 pub(crate) async fn save(
     contents: Option<(PathBuf, Vec<u8>)>,
     paused: crate::relocation::Pause,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let Some((path, bytes)) = contents else {
-        return Ok(());
+        return Ok(true);
     };
     tokio::task::spawn_blocking(move || {
         paused
             .unless_paused(|| crate::config::write_atomically(&path, &bytes))
-            .unwrap_or(Ok(()))
+            .map_or(Ok(false), |written| written.map(|()| true))
     })
     .await
     .map_err(|error| Error::StoreTask(error.to_string()))?
@@ -216,6 +217,22 @@ mod tests {
         }
     }
 
+    /// A write the data move holds back says so, and writes nothing.
+    #[tokio::test]
+    async fn a_write_held_back_by_the_move_is_not_taken_for_saved() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("reminders-fired.json");
+        let mut fired = Fired::load(Some(path.clone())).await;
+        fired.set_announced(250);
+        let paused = crate::relocation::Pause::default();
+        paused.set(true);
+        assert!(!save(fired.contents(), paused.clone()).await.unwrap());
+        assert!(!path.exists());
+        paused.set(false);
+        assert!(save(fired.contents(), paused).await.unwrap());
+        assert!(path.exists());
+    }
+
     #[tokio::test]
     async fn the_memory_survives_a_restart_and_forgets_what_expired() {
         let directory = tempfile::TempDir::new().unwrap();
@@ -227,9 +244,11 @@ mod tests {
         fired.set_checked_until(300, BTreeMap::from([(7, 280)]));
         fired.set_announced(250);
         assert!(fired.changed());
-        save(fired.contents(), crate::relocation::Pause::default())
-            .await
-            .unwrap();
+        assert!(
+            save(fired.contents(), crate::relocation::Pause::default())
+                .await
+                .unwrap()
+        );
         fired.saved();
         assert!(!fired.changed());
 
