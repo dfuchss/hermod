@@ -40,7 +40,7 @@ pub enum RevocationCheck {
     /// signature is `OpenPGP`.
     #[default]
     Off,
-    /// The checks are on but could not be made: dirmngr could not be started (why).
+    /// The checks are on but could not be made; the cause in a few words, for people.
     Unavailable(String),
 }
 

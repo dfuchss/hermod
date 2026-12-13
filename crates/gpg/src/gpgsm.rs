@@ -252,9 +252,9 @@ impl GpgsmBackend {
                 },
                 None,
             ),
-            Err(error) => (
+            Err(cause) => (
                 self.with_revocation_checks(RevocationChecks::Offline),
-                Some(error.to_string()),
+                Some(cause),
             ),
         }
     }

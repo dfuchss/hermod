@@ -67,7 +67,7 @@ pub enum RevocationStatus {
     Checked,
     /// Not checked: the checks are off (the default), or no CRL covers the certificate.
     Off,
-    /// The checks are on but could not be made (dirmngr unavailable); `reason` says why.
+    /// The checks are on but could not be made; `reason` is the cause in a few words.
     Unavailable { reason: String },
 }
 

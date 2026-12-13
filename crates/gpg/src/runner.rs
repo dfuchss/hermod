@@ -364,7 +364,7 @@ impl ProcessRunner {
     ) -> Result<(), GpgError> {
         let dirmngr = async {
             if network {
-                self.ensure_dirmngr().await
+                self.ensure_dirmngr().await.map_err(GpgError::Launch)
             } else {
                 Ok(())
             }
@@ -388,8 +388,11 @@ impl ProcessRunner {
     /// dirmngr that comes up within that time is not used until it ends. One that fails fast
     /// (it exits, or is missing) costs little, so it is tried again every time and used as
     /// soon as it works.
+    ///
+    /// A failure gives its cause in a few words, for people ("dirmngr did not start (exit code:
+    /// 1)").
     #[cfg(windows)]
-    pub(crate) async fn ensure_dirmngr(&self) -> Result<(), GpgError> {
+    pub(crate) async fn ensure_dirmngr(&self) -> Result<(), String> {
         let remembered = || {
             self.dirmngr_failure
                 .lock()
@@ -398,12 +401,13 @@ impl ProcessRunner {
         if let Some((when, reason)) = remembered().as_ref()
             && when.elapsed() < DIRMNGR_RETRY
         {
-            return Err(GpgError::Launch(reason.clone()));
+            return Err(reason.clone());
         }
-        let Err(error) = self.launch("dirmngr").await else {
+        let Err(cause) = self.launch_cause("dirmngr").await else {
             *remembered() = None;
             return Ok(());
         };
+        let error = short_cause(&format!("dirmngr did not start ({cause})"));
         match self.answer("dirmngr").await {
             Answer::Answered => {
                 *remembered() = None;
@@ -411,7 +415,7 @@ impl ProcessRunner {
             }
             Answer::Silent => Err(error),
             Answer::TimedOut => {
-                *remembered() = Some((std::time::Instant::now(), error.to_string()));
+                *remembered() = Some((std::time::Instant::now(), error.clone()));
                 Err(error)
             }
         }
@@ -487,22 +491,26 @@ impl ProcessRunner {
 
     /// `gpgconf --launch <daemon>`: starts it unless it runs.
     async fn launch(&self, daemon: &str) -> Result<(), GpgError> {
+        self.launch_cause(daemon).await.map_err(|cause| {
+            GpgError::Launch(format!(
+                "{} --launch {daemon}: {cause}",
+                self.gpgconf().display()
+            ))
+        })
+    }
+
+    /// [`Self::launch`], failing with only the cause ("exit code: 1", "timed out").
+    async fn launch_cause(&self, daemon: &str) -> Result<(), String> {
         let mut command = self.gpgconf_command();
         if let Some(homedir) = &self.homedir {
             command.arg("--homedir").arg(homedir);
         }
         command.args(["--launch", daemon]);
-        let failed = |reason: String| {
-            GpgError::Launch(format!(
-                "{} --launch {daemon}: {reason}",
-                self.gpgconf().display()
-            ))
-        };
         match tokio::time::timeout(LAUNCH_TIMEOUT, command.output()).await {
             Ok(Ok(output)) if output.status.success() => Ok(()),
-            Ok(Ok(output)) => Err(failed(output.status.to_string())),
-            Ok(Err(error)) => Err(failed(error.to_string())),
-            Err(_) => Err(failed("timed out".to_owned())),
+            Ok(Ok(output)) => Err(output.status.to_string()),
+            Ok(Err(error)) => Err(error.to_string()),
+            Err(_) => Err("timed out".to_owned()),
         }
     }
 
@@ -604,6 +612,18 @@ async fn read_log(log_file: &Path) -> String {
     String::from_utf8_lossy(&content).into_owned()
 }
 
+/// `cause`, cut to a length that fits a line of the reader.
+#[cfg(windows)]
+fn short_cause(cause: &str) -> String {
+    const MAX_CHARACTERS: usize = 100;
+    if cause.chars().count() <= MAX_CHARACTERS {
+        return cause.to_owned();
+    }
+    let mut short: String = cause.chars().take(MAX_CHARACTERS - 1).collect();
+    short.push('…');
+    short
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
@@ -623,5 +643,13 @@ mod tests {
             runner.ensure_running(daemon).await.unwrap();
             assert!(runner.answers(daemon).await, "{daemon} does not answer");
         }
+    }
+
+    #[test]
+    fn long_causes_are_cut() {
+        assert_eq!(short_cause("exit code: 1"), "exit code: 1");
+        let long = short_cause(&"ä".repeat(150));
+        assert_eq!(long.chars().count(), 100);
+        assert!(long.ends_with('…'));
     }
 }

@@ -364,7 +364,7 @@ pub(crate) fn security(
             RevocationStatus::Off => writeln!(out, "revocation: not checked (offline)")?,
             RevocationStatus::Unavailable { reason } => writeln!(
                 out,
-                "revocation: could not be checked (dirmngr unavailable: {})",
+                "revocation: could not be checked: {}",
                 one_line(reason)
             )?,
         }

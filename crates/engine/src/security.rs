@@ -132,17 +132,15 @@ fn capped_for_revocation(
     level: SignatureLevel,
     reason: String,
 ) -> (SignatureLevel, String) {
-    if level == SignatureLevel::Verified
-        && matches!(verdict.revocation, RevocationCheck::Unavailable(_))
-    {
-        return (
+    match &verdict.revocation {
+        RevocationCheck::Unavailable(cause) if level == SignatureLevel::Verified => (
             SignatureLevel::Warning,
-            "Good signature, but the certificate could not be checked for revocation (dirmngr \
-             unavailable)."
-                .to_owned(),
-        );
+            format!(
+                "Good signature, but the certificate could not be checked for revocation: {cause}."
+            ),
+        ),
+        _ => (level, reason),
     }
-    (level, reason)
 }
 
 fn revocation_status(check: &RevocationCheck) -> RevocationStatus {
