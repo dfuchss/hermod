@@ -175,8 +175,6 @@ struct Plan {
     /// Made for alarms far from their occurrences ([`alarms::planned_far`]).
     far: bool,
     calendar: CalendarId,
-    /// Of a calendar the user can change, not a read-only (subscribed or shared) one.
-    own: bool,
     /// Cut short by [`MAX_PLANNED_PER_CALENDAR`]: made anew after [`REFRESH`].
     truncated: bool,
     planned: Vec<Planned>,
@@ -189,7 +187,7 @@ struct Due {
     /// The occurrence's start as a UTC instant.
     start: i64,
     calendar: CalendarId,
-    /// Of the user's own calendar ([`Plan::own`]).
+    /// Of a calendar the user can change, not a read-only (subscribed or shared) one.
     own: bool,
     occurrence: hermod_store::Occurrence,
 }
@@ -211,6 +209,8 @@ pub struct ReminderScheduler<'engine, C: Connector> {
     far_found: Option<i64>,
     /// The calendars changed since [`Self::far`] was found.
     far_changed: bool,
+    /// The calendars of the plans that are read-only on the server.
+    read_only: HashSet<CalendarId>,
     /// The last reading of the store succeeded: only then do the checks count as having looked
     /// at the alarms. (Alarms a calendar's budget cut off count as looked at: those to come
     /// cannot have been missed, and the past ones are its own flood's loss.)
@@ -237,6 +237,7 @@ impl<C: Connector> Engine<C> {
             far: HashSet::new(),
             far_found: None,
             far_changed: false,
+            read_only: HashSet::new(),
             read: false,
         }
     }
@@ -338,10 +339,6 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             self.read = false;
             return false;
         };
-        let calendars: HashMap<EventId, CalendarId> = events
-            .iter()
-            .map(|event| (event.id, event.calendar))
-            .collect();
         let mut kept = HashMap::new();
         let mut stale = Vec::new();
         for event in events {
@@ -363,13 +360,8 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             .await
             .unwrap_or_default();
         kept.extend(made);
-        for (id, plan) in &mut kept {
-            if let Some(calendar) = calendars.get(id) {
-                plan.calendar = *calendar;
-                plan.own = !read_only.contains(calendar);
-            }
-        }
         limit(&mut kept, now);
+        self.read_only = read_only;
         self.read = true;
         self.plans = kept;
         self.refreshed = Some(now);
@@ -492,7 +484,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
                         event: *event,
                         start,
                         calendar: plan.calendar,
-                        own: plan.own,
+                        own: !self.read_only.contains(&plan.calendar),
                         occurrence: occurrence.clone(),
                     });
                 }
@@ -637,7 +629,6 @@ fn make_plans(
                 made: window.now,
                 far: is_far,
                 calendar: event.calendar,
-                own: false,
                 truncated: false,
                 planned,
             };
@@ -746,8 +737,7 @@ fn limit(plans: &mut HashMap<EventId, Plan>, now: i64) {
             let nearest = plans[id].planned.first();
             (nearest.map(|planned| alarms::nearness(planned, now)), id.0)
         });
-        let mut budget = MAX_PLANNED_PER_CALENDAR;
-        share_out(group, &mut budget, &mut shares);
+        share_out(group, MAX_PLANNED_PER_CALENDAR, &mut shares);
     }
     for (id, plan) in plans.iter_mut() {
         let share = shares.get(id).copied().unwrap_or_default();
@@ -760,15 +750,15 @@ fn limit(plans: &mut HashMap<EventId, Plan>, now: i64) {
 
 /// Gives the events of `group` (with how many times each has) one time each in turn until
 /// `budget` is spent, adding to `shares`.
-fn share_out(group: &[(EventId, usize)], budget: &mut usize, shares: &mut HashMap<EventId, usize>) {
+fn share_out(group: &[(EventId, usize)], mut budget: usize, shares: &mut HashMap<EventId, usize>) {
     let mut round = 0;
-    while *budget > 0 && group.iter().any(|(_, count)| *count > round) {
+    while budget > 0 && group.iter().any(|(_, count)| *count > round) {
         for (id, _) in group.iter().filter(|(_, count)| *count > round) {
-            if *budget == 0 {
+            if budget == 0 {
                 break;
             }
             *shares.entry(*id).or_default() += 1;
-            *budget -= 1;
+            budget -= 1;
         }
         round += 1;
     }

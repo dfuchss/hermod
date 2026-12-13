@@ -3,7 +3,7 @@
 //! time zones, repetitions, whose alarms count, and the scheduler's memory across restarts
 //! and its grace window. Nothing is shown: the reminders are engine events the tests read.
 
-use super::alarms::{MAX_PLANNED, Moment, Window, planned};
+use super::alarms::{MAX_PLANNED, Moment, Window};
 use super::*;
 use crate::EngineSettings;
 use crate::fake::{FakeConnector, FakeServer, PLAIN};
@@ -45,6 +45,13 @@ fn window(now: &str) -> Window {
         now: utc(now),
         to: utc(now) + AHEAD,
     }
+}
+
+/// [`alarms::planned`] by due time.
+fn planned(text: &str, window: Window, me: &[String]) -> Vec<Planned> {
+    let mut planned = alarms::planned(text, window, me);
+    planned.sort_by_key(|planned| planned.due.seconds + planned.due.exact);
+    planned
 }
 
 fn dues(planned: &[Planned]) -> Vec<i64> {
@@ -767,7 +774,6 @@ fn each_calendar_plans_a_bounded_number_of_times_shared_out_among_its_events() {
         made: 0,
         far: false,
         calendar: CalendarId(calendar),
-        own: true,
         truncated: false,
         planned: vec![entry.clone(); count],
     };

@@ -151,7 +151,7 @@ struct Alarm {
 }
 
 /// The due times of the alarms of the object `text` that fall into `window` (UTC seconds;
-/// floating ones within a day of it, whatever the zone), by due time. `me`: the user's
+/// floating ones within a day of it, whatever the zone), nearest to now first. `me`: the user's
 /// addresses, lowercase.
 pub(crate) fn planned(text: &str, window: Window, me: &[String]) -> Vec<Planned> {
     planned_within(text, window, me, MAX_LEAD)
@@ -294,7 +294,6 @@ fn planned_within(text: &str, window: Window, me: &[String], lead: i64) -> Vec<P
     }
     nearest_first(&mut planned, window.now);
     planned.truncate(MAX_PLANNED);
-    planned.sort_by_key(|planned| planned.due.rough());
     planned
 }
 
