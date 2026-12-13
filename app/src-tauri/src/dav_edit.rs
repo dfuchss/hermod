@@ -10,7 +10,7 @@
 
 use crate::mail::CommandResult;
 use crate::state::AppState;
-use hermod_engine::{AddressBookId, ContactId, EventId};
+use hermod_engine::{AddressBookId, CalendarId, ContactId, EventId};
 use hermod_protocol::{
     ConflictChoice, ContactCard, ContactDetails, ContactListEntry, DavConflict, EventDetails,
     EventDraft, InvitationResponse, OccurrenceRef,
@@ -100,6 +100,22 @@ pub(crate) async fn delete_contact(state: State<'_, AppState>, id: i64) -> Comma
         .map_err(message)
 }
 
+/// Moves the contact into another address book, also one of another account; returns its new
+/// id.
+#[tauri::command]
+pub(crate) async fn move_contact(
+    state: State<'_, AppState>,
+    id: i64,
+    address_book: i64,
+) -> CommandResult<i64> {
+    state
+        .engine
+        .move_contact(ContactId(id), AddressBookId(address_book))
+        .await
+        .map(|id| id.0)
+        .map_err(message)
+}
+
 /// The event, or one occurrence of it, with the fields the editor shows.
 #[tauri::command]
 pub(crate) async fn event_details(
@@ -161,6 +177,22 @@ pub(crate) async fn delete_event(
         None => state.engine.delete_event(event).await,
     }
     .map_err(message)
+}
+
+/// Moves the event (a repeating one as the whole series) into another calendar, also one of
+/// another account; returns its new id.
+#[tauri::command]
+pub(crate) async fn move_event(
+    state: State<'_, AppState>,
+    event: i64,
+    calendar: i64,
+) -> CommandResult<i64> {
+    state
+        .engine
+        .move_event(EventId(event), CalendarId(calendar))
+        .await
+        .map(|id| id.0)
+        .map_err(message)
 }
 
 /// Answers the invitation in the calendar, for the series or one occurrence.

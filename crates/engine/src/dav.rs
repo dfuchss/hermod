@@ -233,6 +233,34 @@ impl<C: Connector> Engine<C> {
             .await;
     }
 
+    /// After a move: the target's account replays (saving the copy), then the source's account
+    /// (whose deletion of the original waited for the copy), without waiting for either. If the
+    /// copy cannot be saved now, the deletion goes with a later replay of the source's account.
+    pub(crate) async fn nudge_after_move(&self, moved: &crate::dav_move::Moved) {
+        let Some(source) = &moved.source else {
+            return self.nudge_dav(&moved.target).await;
+        };
+        self.reminders.calendars_changed();
+        let (Ok(first), Ok(then)) = (
+            self.dav_commands(&moved.target).await,
+            self.dav_commands(source).await,
+        ) else {
+            // A paused or stopped actor replays when it starts again.
+            return;
+        };
+        tokio::spawn(async move {
+            let (reply, response) = oneshot::channel();
+            if first
+                .send(DavCommand::Replay { reply: Some(reply) })
+                .await
+                .is_ok()
+                && matches!(response.await, Ok(Ok(_)))
+            {
+                let _ = then.send(DavCommand::Replay { reply: None }).await;
+            }
+        });
+    }
+
     /// The changes to contacts and events the servers did not take, waiting for the user.
     pub async fn dav_conflicts(&self) -> Result<Vec<DavConflict>, Error> {
         let accounts = self.dav_account_ids();
@@ -375,6 +403,7 @@ fn address_book_summary(book: StoredAddressBook, choices: &DavCollections) -> Ad
             &book.remote_id,
             book.read_only,
         ),
+        account: book.account.to_string(),
         name: book.display_name.unwrap_or(book.remote_id),
         contact_count: book.contact_count,
         read_only: book.read_only,

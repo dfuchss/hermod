@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddressBookSummary {
     pub id: i64,
+    /// The DAV account.
+    #[serde(default)]
+    pub account: String,
     pub name: String,
     pub contact_count: u64,
     /// The server lets the user read but not change it.

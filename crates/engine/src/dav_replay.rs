@@ -7,6 +7,7 @@ use crate::calendar::{self, DiscoveredCalendars};
 use crate::connector::Connector;
 use crate::contacts::{self, DiscoveredBooks};
 use crate::dav_actor::DavContext;
+use crate::dav_move::{self, Gate};
 use crate::dav_queue::{self, Change, Item, Payload, Pushed};
 use crate::error::Error;
 use crate::store_handle::StoreHandle;
@@ -38,6 +39,9 @@ pub(crate) async fn replay<C: Connector>(backends: Backends<'_, C>) -> Result<u3
             held.insert(item);
             continue;
         }
+        let Some(payload) = ready(context, &operation, change, payload).await? else {
+            continue;
+        };
         match replay_one(&mut backends, &operation, change, &payload).await? {
             Some(problem) => {
                 held.insert(item);
@@ -61,6 +65,29 @@ pub(crate) async fn replay<C: Connector>(backends: Backends<'_, C>) -> Result<u3
         });
     }
     Ok(saved)
+}
+
+/// The change with its payload, if it may be sent now: a moved item's deletion waits until the
+/// server has its copy (see `dav_move.rs`), and is read again, as the copy may have been saved
+/// earlier in this replay.
+async fn ready<C: Connector>(
+    context: &DavContext<C>,
+    operation: &QueuedOperation,
+    change: Change,
+    payload: Payload,
+) -> Result<Option<Payload>, Error> {
+    if payload.waits_for.is_none() {
+        return Ok(Some(payload));
+    }
+    let (id, item) = (operation.id, change.item());
+    let gate = context
+        .store
+        .try_run(move |store| dav_move::gate(store, id, item))
+        .await?;
+    Ok(match gate {
+        Gate::Send(payload) => Some(payload),
+        Gate::Wait | Gate::Dropped => None,
+    })
 }
 
 /// Sends one change; returns the problem to park it with, if the server did not take it.

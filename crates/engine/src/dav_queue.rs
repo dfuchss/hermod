@@ -44,14 +44,14 @@ pub(crate) enum Item {
 }
 
 impl Item {
-    fn target(self) -> String {
+    pub(crate) fn target(self) -> String {
         match self {
             Self::Contact(id) => format!("contact:{}", id.0),
             Self::Event(id) => format!("event:{}", id.0),
         }
     }
 
-    fn save_kind(self) -> &'static str {
+    pub(crate) fn save_kind(self) -> &'static str {
         match self {
             Self::Contact(_) => CONTACT_SAVE,
             Self::Event(_) => EVENT_SAVE,
@@ -118,6 +118,14 @@ pub(crate) struct Payload {
     /// mine" can keep the server's changes to fields the user did not edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) base: Option<String>,
+    /// A deletion of a moved item: it waits until the copy is on the server, that is until
+    /// this queued save of the copy is done (see `dav_move.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) waits_for: Option<i64>,
+    /// The save of a moved item's copy: the queued deletion of the original that may go once
+    /// the copy is on the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) releases: Option<i64>,
 }
 
 /// A deleted item: its collection (store id) and the server's id and version.
@@ -145,11 +153,11 @@ pub(crate) struct Theirs {
     pub(crate) data: String,
 }
 
-fn payload(operation: &QueuedOperation) -> Result<Payload, Error> {
+pub(crate) fn payload(operation: &QueuedOperation) -> Result<Payload, Error> {
     Ok(serde_json::from_str(&operation.payload)?)
 }
 
-fn json(payload: &Payload) -> Result<String, Error> {
+pub(crate) fn json(payload: &Payload) -> Result<String, Error> {
     Ok(serde_json::to_string(payload)?)
 }
 
@@ -189,6 +197,17 @@ fn enqueue(
     target: &str,
     payload: &str,
 ) -> Result<(), Error> {
+    enqueue_change(store, account, kind, target, payload).map(drop)
+}
+
+/// Appends a change to the account's queue; returns its id.
+fn enqueue_change(
+    store: &Store,
+    account: &AccountId,
+    kind: &str,
+    target: &str,
+    payload: &str,
+) -> Result<i64, Error> {
     let batch = store.new_batch()?;
     let operation = NewOperation {
         kind,
@@ -196,8 +215,39 @@ fn enqueue(
         payload,
         not_before: 0,
     };
-    store.enqueue_operation(account, batch, &operation)?;
-    Ok(())
+    Ok(store.enqueue_operation(account, batch, &operation)?)
+}
+
+/// Queues the save of an item made here (its remote id is [`PENDING`]); returns its id.
+pub(crate) fn queue_creation(
+    store: &Store,
+    account: &AccountId,
+    item: Item,
+    payload: &Payload,
+) -> Result<i64, Error> {
+    enqueue_change(
+        store,
+        account,
+        item.save_kind(),
+        &item.target(),
+        &json(payload)?,
+    )
+}
+
+/// Queues the deletion of an item already removed here; returns its id.
+pub(crate) fn queue_deletion(
+    store: &Store,
+    account: &AccountId,
+    item: Item,
+    payload: &Payload,
+) -> Result<i64, Error> {
+    enqueue_change(
+        store,
+        account,
+        item.delete_kind(),
+        &item.target(),
+        &json(payload)?,
+    )
 }
 
 /// The stored item to delete: where it is, as the server knows it.
@@ -217,6 +267,8 @@ pub(crate) fn queue_delete(store: &Store, deletion: &Deletion<'_>) -> Result<(),
         let item = deletion.item;
         let target = item.target();
         if let Some(save) = store.latest_operation_of(&target, item.save_kind())? {
+            // Deleting a moved item's copy deletes the original as well.
+            crate::dav_move::release(store, save.id)?;
             store.remove_operation(save.id)?;
         }
         match item {
@@ -233,8 +285,7 @@ pub(crate) fn queue_delete(store: &Store, deletion: &Deletion<'_>) -> Result<(),
                 id: deletion.remote_id.to_owned(),
                 version: deletion.version.to_owned(),
             }),
-            problem: None,
-            base: None,
+            ..Payload::default()
         })?;
         enqueue(
             store,
@@ -756,7 +807,11 @@ fn take_theirs(
 
 /// After a refused change is dropped: the stored item (or the deleted one) is fetched again by
 /// the next sync, which lists its collection in full.
-fn forget_version(store: &Store, change: Change, payload: &Payload) -> Result<(), Error> {
+pub(crate) fn forget_version(
+    store: &Store,
+    change: Change,
+    payload: &Payload,
+) -> Result<(), Error> {
     match change {
         Change::Save(Item::Contact(id)) => {
             let stored = store.contact(id)?;
@@ -816,6 +871,8 @@ pub(crate) fn finish_save(
         window: ical::window_around(crate::calendar::now()),
     };
     store.atomically(|store| {
+        // A moved item's copy is on the server now: the original may go.
+        crate::dav_move::release(store, operation.id)?;
         let Some(stored) = stored_text(store, item) else {
             return follow_deletion(store, operation, item, sent, &saved);
         };
