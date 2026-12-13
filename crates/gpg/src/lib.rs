@@ -29,6 +29,7 @@ pub use backend::{
 };
 pub use discovery::{
     DiscoveryEnvironment, Platform, SystemEnvironment, candidate_paths, find_gpg, find_gpgsm,
+    is_posix_runtime_build,
 };
 pub use error::{GpgError, InvalidKey};
 pub use gpg::{DEFAULT_TIMEOUT, GpgBackend, PROMPT_TIMEOUT};

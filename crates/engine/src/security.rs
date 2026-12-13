@@ -285,6 +285,7 @@ pub(crate) fn failed_check(scheme: ProtectionScheme, error: &GpgError) -> Signat
         // Nothing about the message; gpg or gpgsm is just not usable here.
         GpgError::NotFound
         | GpgError::GpgsmNotFound
+        | GpgError::PosixRuntimeBuild(_)
         | GpgError::TooOld { .. }
         | GpgError::Launch(_)
         | GpgError::TimedOut => SignatureLevel::Warning,

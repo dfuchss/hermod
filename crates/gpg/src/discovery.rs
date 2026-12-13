@@ -92,14 +92,19 @@ fn is_executable_file(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
-/// On Windows also: not built for MSYS or Cygwin, such as the `GnuPG` of Git for Windows, whose
-/// `usr\bin` may be on `PATH`. Such a gpg takes `C:\...` for a relative path and has a home
-/// of its own, not the user's Gpg4win keyring.
+/// On Windows also: not built for MSYS or Cygwin ([`is_posix_runtime_build`]).
 #[cfg(not(unix))]
 fn is_executable_file(path: &Path) -> bool {
+    path.is_file() && !is_posix_runtime_build(path)
+}
+
+/// Whether the program at `path` is built for MSYS or Cygwin, such as the `GnuPG` of Git for
+/// Windows, whose `usr\bin` may be on `PATH`: such a gpg takes `C:\...` for a relative path
+/// and has a home of its own, not the user's Gpg4win keyring. Never on other systems.
+pub fn is_posix_runtime_build(path: &Path) -> bool {
     const POSIX_RUNTIMES: [&str; 2] = ["msys-2.0.dll", "cygwin1.dll"];
-    path.is_file()
-        && !POSIX_RUNTIMES
+    cfg!(windows)
+        && POSIX_RUNTIMES
             .iter()
             .any(|runtime| path.with_file_name(runtime).exists())
 }
@@ -329,6 +334,11 @@ mod tests {
         assert!(SystemEnvironment.is_executable_file(&gpg));
         std::fs::write(directory.path().join("msys-2.0.dll"), b"").unwrap();
         assert!(!SystemEnvironment.is_executable_file(&gpg));
+        // Configured, it is an error rather than passed over.
+        assert_eq!(
+            crate::GpgBackend::discover(Some(&gpg), None).err(),
+            Some(crate::GpgError::PosixRuntimeBuild(gpg.clone()))
+        );
     }
 
     #[test]

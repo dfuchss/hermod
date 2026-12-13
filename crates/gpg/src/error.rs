@@ -41,6 +41,12 @@ pub enum GpgError {
     NotFound,
     #[error("GnuPG's gpgsm (for S/MIME) was not found")]
     GpgsmNotFound,
+    /// A configured program built for MSYS or Cygwin ([`crate::is_posix_runtime_build`]).
+    #[error(
+        "{} is built for MSYS or Cygwin (such as the GnuPG of Git for Windows) and does not use your GnuPG home; choose the gpg of Gpg4win",
+        .0.display()
+    )]
+    PosixRuntimeBuild(std::path::PathBuf),
     #[error("GnuPG {required} or newer is required, found {found}")]
     TooOld {
         required: &'static str,

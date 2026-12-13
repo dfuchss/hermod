@@ -56,6 +56,7 @@ impl GpgBackend {
     /// Finds gpg (configured path first, see [`find_gpg`]) and uses the user's `GnuPG` home, or
     /// `homedir` if given. Refuses `GnuPG` older than 2.4.
     pub fn discover(configured: Option<&Path>, homedir: Option<PathBuf>) -> Result<Self, GpgError> {
+        refuse_posix_runtime_build(configured)?;
         let program = find_gpg(configured, &SystemEnvironment).ok_or(GpgError::NotFound)?;
         crate::version::require_supported_version(&program)?;
         Ok(Self::new(ProcessRunner::new(
@@ -158,6 +159,17 @@ pub(crate) async fn run_gpg(
         .prepare_daemons(prompt, network == Network::Allowed)
         .await?;
     runner.run_within(all_arguments, stdin, limit).await
+}
+
+/// A configured program that cannot work as Hermod's gpg is an error, not skipped silently
+/// like the ones found elsewhere.
+pub(crate) fn refuse_posix_runtime_build(configured: Option<&Path>) -> Result<(), GpgError> {
+    match configured {
+        Some(path) if path.is_file() && crate::discovery::is_posix_runtime_build(path) => {
+            Err(GpgError::PosixRuntimeBuild(path.to_path_buf()))
+        }
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn arguments(texts: &[&str]) -> Vec<OsString> {
