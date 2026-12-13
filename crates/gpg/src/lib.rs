@@ -12,6 +12,8 @@ mod error;
 mod evaluation;
 mod gpg;
 mod gpgsm;
+#[cfg(windows)]
+mod input_pipe;
 mod keys;
 mod own_keys;
 mod resolution;

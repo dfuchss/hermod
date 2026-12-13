@@ -218,11 +218,13 @@ impl GpgsmBackend {
             PassphrasePrompt::Never => self.runner.timeout(),
         };
         #[cfg(windows)]
-        let (_input, stdin) = (input_file(&mut all_arguments, stdin)?, &[]);
-        #[cfg(windows)]
-        self.runner
-            .launch_daemons(self.revocation == RevocationChecks::Online)
-            .await;
+        {
+            self.runner
+                .launch_daemons(self.revocation == RevocationChecks::Online)
+                .await;
+            run_with_input_pipe(&self.runner, all_arguments, stdin, limit).await
+        }
+        #[cfg(not(windows))]
         self.runner.run_within(all_arguments, stdin, limit).await
     }
 
@@ -397,21 +399,23 @@ fn encrypted_to(output: &RunOutput) -> Vec<String> {
 }
 
 /// Writes the detached signature to a temporary file for `gpgsm --verify <file> -`.
-/// Hands gpgsm its input as a file on Windows, where gpgsm reads stdin as text: CRLF would
-/// become LF and a Ctrl-Z byte would end the input, so signatures would cover other bytes and
-/// binary input (PKCS#12, DER) would break. The file (private to the user, removed when the
-/// returned guard drops) takes the place of the `-` after `--`, or is the last argument where
-/// the input was implied. Nothing to read, no file.
+/// Runs gpgsm on Windows with its input through a named pipe ([`crate::input_pipe`]), served
+/// while gpgsm runs: in place of the `-` after `--`, or as the last argument where the input
+/// was implied. A run that ends before it read its input fails as it would without; input that
+/// could not be handed over fails the run.
 #[cfg(windows)]
-fn input_file(
-    arguments: &mut Vec<OsString>,
+async fn run_with_input_pipe(
+    runner: &ProcessRunner,
+    mut arguments: Vec<OsString>,
     input: &[u8],
-) -> Result<Option<tempfile::NamedTempFile>, GpgError> {
+    limit: std::time::Duration,
+) -> Result<RunOutput, GpgError> {
     if input.is_empty() {
-        return Ok(None);
+        return runner.run_within(arguments, input, limit).await;
     }
-    let file = signature_file(input)?;
-    let path = file.path().as_os_str().to_owned();
+    let pipe = crate::input_pipe::InputPipe::create()
+        .map_err(|error| GpgError::Launch(format!("input pipe: {error}")))?;
+    let path = pipe.path().to_owned();
     let separator = arguments.iter().position(|argument| argument == "--");
     let named = arguments
         .iter()
@@ -421,7 +425,22 @@ fn input_file(
         Some(index) => arguments[index] = path,
         None => arguments.push(path),
     }
-    Ok(Some(file))
+    let serve = pipe.serve(input);
+    let run = runner.run_within(arguments, &[], limit);
+    tokio::pin!(serve, run);
+    let mut served = None;
+    let output = loop {
+        tokio::select! {
+            output = &mut run => break output?,
+            result = &mut serve, if served.is_none() => served = Some(result),
+        }
+    };
+    match served {
+        Some(Err(error)) => Err(GpgError::Failed(format!(
+            "gpgsm could not read its input: {error}"
+        ))),
+        _ => Ok(output),
+    }
 }
 
 fn signature_file(signature: &[u8]) -> Result<tempfile::NamedTempFile, GpgError> {

@@ -69,6 +69,38 @@ impl Home {
     }
 }
 
+/// Input larger than any pipe buffer, with CRLF line ends and Ctrl-Z bytes (which Windows'
+/// text mode would change or stop at), is signed and verified as it is, byte for byte.
+#[tokio::test]
+async fn a_large_binary_input_is_signed_and_verified_unchanged() {
+    let Some(home) = Home::new().await else {
+        return;
+    };
+    let owner = home.import_owner().await;
+    let backend = home.backend();
+    let message: Vec<u8> = b"Content-Type: application/octet-stream\r\n\r\n"
+        .iter()
+        .copied()
+        .chain((0..6 * 1024 * 1024_usize).map(|index| [b'\r', b'\n', 0x1a, b'x'][index % 4]))
+        .collect();
+    let signature = backend
+        .sign_detached(&message, &owner, PassphrasePrompt::Allow)
+        .await
+        .expect("sign");
+    let verdicts = backend
+        .verify_detached(&message, &signature.signature)
+        .await
+        .expect("verify");
+    assert_eq!(verdicts[0].status, SignatureStatus::Good);
+    let mut changed = message.clone();
+    changed.retain(|&byte| byte != b'\r');
+    let verdicts = backend
+        .verify_detached(&changed, &signature.signature)
+        .await
+        .expect("verify");
+    assert_ne!(verdicts[0].status, SignatureStatus::Good);
+}
+
 #[tokio::test]
 async fn signs_and_verifies_with_a_trusted_chain() {
     let Some(home) = Home::new().await else {
