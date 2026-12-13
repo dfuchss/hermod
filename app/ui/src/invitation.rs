@@ -339,11 +339,17 @@ fn Answer(
         .and_then(|stored| stored.participation)
         .or(invitation.my_participation);
     let stored = invitation.stored.is_some();
-    // A new event goes to the chosen calendar (the default calendar, else the first).
-    let chosen = RwSignal::new(
-        ui.calendars()
-            .with_untracked(|calendars| crate::dav_collections::invitation_calendar(calendars)),
-    );
+    // A new event goes to the calendar the user picked while it exists, else to the default
+    // (else the first writable one), followed as it changes while the invitation is open.
+    let picked = RwSignal::new(None::<i64>);
+    let chosen = Signal::derive(move || {
+        ui.calendars().with(|calendars| {
+            picked
+                .get()
+                .filter(|id| calendars.iter().any(|calendar| calendar.id == *id))
+                .or_else(|| crate::dav_collections::invitation_calendar(calendars))
+        })
+    });
     let answer = move |response: InvitationResponse| {
         let calendar = if stored { None } else { chosen.get_untracked() };
         let done = match response {
@@ -384,21 +390,21 @@ fn Answer(
             {button(InvitationResponse::Tentative, Participation::Tentative, "Maybe", icondata::LuCircleHelp)}
             {button(InvitationResponse::Decline, Participation::Declined, "Decline", icondata::LuX)}
             <Show when=move || !stored && ui.calendars().with(|calendars| calendars.len() > 1)>
-                <CalendarPicker chosen />
+                <CalendarPicker picked chosen />
             </Show>
         </div>
     }
 }
 
 #[component]
-fn CalendarPicker(chosen: RwSignal<Option<i64>>) -> impl IntoView {
+fn CalendarPicker(picked: RwSignal<Option<i64>>, chosen: Signal<Option<i64>>) -> impl IntoView {
     let ui = expect_context::<Ui>();
     view! {
         <label class="invitation-calendar">
             <span class="muted">"Add to"</span>
             <select
                 aria-label="Calendar for the event"
-                on:change=move |event| chosen.set(event_target_value(&event).parse().ok())
+                on:change=move |event| picked.set(event_target_value(&event).parse().ok())
             >
                 {move || {
                     ui.calendars()
