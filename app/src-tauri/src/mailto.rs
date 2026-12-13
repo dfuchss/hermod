@@ -120,15 +120,14 @@ pub(crate) fn open(app: &AppHandle, urls: impl IntoIterator<Item = impl AsRef<st
     if requests.is_empty() {
         return;
     }
-    let state = app.state::<AppState>();
-    if state.engine.is_relocating() {
+    if crate::compose::blocked(app) {
         crate::window::message_dialog(app, crate::compose::WHILE_MOVING)
             .title("Message not started")
             .kind(tauri_plugin_dialog::MessageDialogKind::Info)
             .show(|_| {});
         return;
     }
-    let accounts = state.engine.accounts();
+    let accounts = app.state::<AppState>().engine.accounts();
     for request in requests {
         let draft = compose_draft(&accounts, request);
         // A window that does not open is not worth more: the link is still in the browser.

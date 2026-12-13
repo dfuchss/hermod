@@ -44,6 +44,10 @@ const MAX_WINDOWS: usize = 20;
 #[derive(Default)]
 pub(crate) struct ComposeWindows {
     registry: Mutex<Registry>,
+    /// Set while the mail data moves: no compose window opens. Apart from the engine's pause,
+    /// which comes later: the open windows still save their drafts (and queue their upload)
+    /// while they close.
+    blocked: std::sync::atomic::AtomicBool,
     /// Each started page's channel for close requests (from [`compose_start`]): it reaches
     /// that page alone.
     pages: Mutex<HashMap<String, Channel<()>>>,
@@ -233,13 +237,27 @@ impl ComposeWindows {
 pub(crate) const WHILE_MOVING: &str = "Hermod is moving its mail data and restarts when the \
                                        move is done; write the message after that.";
 
+/// Keeps new compose windows from opening (`blocked`) while the mail data moves, or lets them
+/// open again after a move that failed.
+pub(crate) fn block<R: tauri::Runtime>(app: &AppHandle<R>, blocked: bool) {
+    app.state::<ComposeWindows>()
+        .blocked
+        .store(blocked, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether no compose window opens now: the mail data moves.
+pub(crate) fn blocked<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<ComposeWindows>()
+        .is_some_and(|windows| windows.blocked.load(std::sync::atomic::Ordering::SeqCst))
+        || app
+            .try_state::<AppState>()
+            .is_some_and(|state| state.engine.is_relocating())
+}
+
 /// Opens a compose window for `open`, or brings forward the one that has the draft already.
 pub(crate) fn open(app: &AppHandle, open: ComposeOpen) -> CommandResult<()> {
     // A draft written now would wait for the held store and be lost with the restart.
-    if app
-        .try_state::<AppState>()
-        .is_some_and(|state| state.engine.is_relocating())
-    {
+    if blocked(app) {
         return Err(WHILE_MOVING.to_owned());
     }
     let windows = app.state::<ComposeWindows>();
@@ -807,5 +825,19 @@ mod tests {
 
         let _ = registry.remove("compose-1");
         assert!(registry.close_via_page("compose-1"));
+    }
+
+    /// While the data moves no compose window opens; after a failed move they open again.
+    #[test]
+    fn compose_is_blocked_only_while_the_data_moves() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(ComposeWindows::default());
+        assert!(!blocked(app.handle()));
+        block(app.handle(), true);
+        assert!(blocked(app.handle()));
+        block(app.handle(), false);
+        assert!(!blocked(app.handle()));
     }
 }

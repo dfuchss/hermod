@@ -524,6 +524,43 @@ fn a_panic_on_the_held_store_does_not_wedge_it() {
 #[tokio::test]
 async fn while_relocating_no_account_starts() {
     let setup = Setup::new();
+    let engine = imap_engine(&setup);
+    let work = AccountId::new("work").unwrap();
+    engine.begin_relocation();
+    assert!(engine.is_relocating());
+    assert!(matches!(engine.watch(&work).await, Err(Error::Relocating)));
+    engine.end_relocation();
+    assert!(engine.watch(&work).await.is_ok());
+    engine.shutdown().await;
+}
+
+/// A draft of a server account saved as the move starts is saved: its upload waits for the
+/// restart.
+#[tokio::test]
+async fn a_server_draft_saved_while_relocating_is_saved() {
+    let setup = Setup::new();
+    let engine = imap_engine(&setup);
+    let work = AccountId::new("work").unwrap();
+    engine.begin_relocation();
+    let draft = hermod_mime::Draft {
+        subject: "Before the move".to_owned(),
+        body_markdown: "Hello".to_owned(),
+        ..hermod_mime::Draft::default()
+    };
+    let id = engine
+        .save_draft(&work, None, draft, crate::SendOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        engine.draft(id).await.unwrap().draft.subject,
+        "Before the move"
+    );
+    engine.end_relocation();
+    engine.shutdown().await;
+}
+
+/// An engine on the setup's data with one IMAP account, `work`, that can send.
+fn imap_engine(setup: &Setup) -> Engine<FakeConnector> {
     let account = crate::config::AccountConfig {
         id: AccountId::new("work").unwrap(),
         incoming: crate::config::Incoming::Imap(crate::config::ImapServer {
@@ -536,22 +573,18 @@ async fn while_relocating_no_account_starts() {
         smime: crate::config::SmimeSettings::default(),
         authentication: crate::config::AuthenticationSettings::default(),
         smtp: None,
-        sender: None,
+        sender: Some(crate::config::Sender {
+            name: None,
+            email: "me@example.org".to_owned(),
+        }),
     };
-    let engine = Engine::open(
+    Engine::open(
         &setup.data(),
         vec![account],
         FakeConnector(FakeServer::new(PLAIN)),
         EngineSettings::default(),
     )
-    .unwrap();
-    let work = AccountId::new("work").unwrap();
-    engine.begin_relocation();
-    assert!(engine.is_relocating());
-    assert!(matches!(engine.watch(&work).await, Err(Error::Relocating)));
-    engine.end_relocation();
-    assert!(engine.watch(&work).await.is_ok());
-    engine.shutdown().await;
+    .unwrap()
 }
 
 /// Another Hermod (the CLI on that folder) keeps its store: replacing or using it is refused

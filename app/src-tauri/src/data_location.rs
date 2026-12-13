@@ -142,9 +142,10 @@ pub(crate) async fn choose_data_dir(
 }
 
 /// Moves the mail data to the folder chosen under `token` as `mode` says and restarts the
-/// app on it. From the start no account and no compose window opens (`begin_relocation`);
-/// the compose windows save their drafts and close, then the running accounts stop. On
-/// failure nothing changed: the move ends and the accounts start again on the folder in use.
+/// app on it. From the start no compose window opens; the open ones save their drafts and
+/// close, then no account starts any more (`begin_relocation`) and the running ones stop. On
+/// failure nothing changed: the move ends, the accounts start again on the folder in use and
+/// compose windows open again.
 #[tauri::command]
 pub(crate) async fn move_data_dir(
     app: AppHandle,
@@ -161,20 +162,24 @@ pub(crate) async fn move_data_dir(
     {
         return Err("Choose the folder again.".to_owned());
     }
-    state.engine.begin_relocation();
+    // No compose window opens from now on; the open ones save their drafts and close while
+    // the accounts still run (a server draft's upload is queued through its actor).
+    crate::compose::block(&app, true);
     if !crate::compose::close_all(&app).await {
-        state.engine.end_relocation();
+        crate::compose::block(&app, false);
         return Err(
             "A draft could not be saved, so its window stayed open. Save or close it, then \
              move the data again."
                 .to_owned(),
         );
     }
+    state.engine.begin_relocation();
     state.engine.shutdown().await;
     let result = copy_and_restart(&app, token, mode).await;
     if result.is_err() {
         state.engine.end_relocation();
         crate::commands::watch_all(&app);
+        crate::compose::block(&app, false);
     }
     result
 }

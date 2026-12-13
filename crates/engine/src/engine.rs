@@ -1014,11 +1014,13 @@ impl<C: Connector> Engine<C> {
     /// Asks the account's actor to replay the queue; returns at once. A full channel means the
     /// actor is busy (e.g. connecting while offline) and replays before its next sync anyway.
     pub(crate) async fn replay_soon(&self, account: &AccountId) -> Result<(), Error> {
-        match self
-            .actor_commands(account)
-            .await?
-            .try_send(Command::Replay)
-        {
+        let commands = match self.actor_commands(account).await {
+            // Each caller queued its change in the store first: it is replayed once the move
+            // ends or the app restarts on the moved data.
+            Err(Error::Relocating) => return Ok(()),
+            other => other?,
+        };
+        match commands.try_send(Command::Replay) {
             Err(mpsc::error::TrySendError::Closed(_)) => {
                 Err(Error::ActorStopped(account.to_string()))
             }
