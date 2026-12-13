@@ -1009,16 +1009,16 @@ async fn a_redirect_to_another_host_is_reported_for_the_user_to_confirm() {
     assert!(!failed, "a redirect to confirm is no plain failure");
 }
 
-/// Syncs until the discovery is redirected to `https://dav.other.example/remote.php/dav/`.
+const MOVED: &str = "https://dav.other.example/remote.php/dav/";
+
+/// Syncs until the discovery is redirected to [`MOVED`].
 async fn redirected(setup: &Setup) {
     setup.dav.set_dav_tree(false);
-    setup
-        .dav
-        .set_well_known_redirect("https://dav.other.example/remote.php/dav/");
+    setup.dav.set_well_known_redirect(MOVED);
     setup.engine.sync_dav(&cloud()).await.expect_err("fails");
     assert_eq!(
         setup.engine.pending_dav_redirect(&cloud()).as_deref(),
-        Some("https://dav.other.example/remote.php/dav/")
+        Some(MOVED)
     );
 }
 
@@ -1028,7 +1028,7 @@ async fn an_address_that_was_never_reported_cannot_be_confirmed() {
     let before = setup.engine.config().dav_account(&cloud()).cloned();
     let error = setup
         .engine
-        .confirm_dav_redirect(&cloud())
+        .confirm_dav_redirect(&cloud(), MOVED)
         .await
         .unwrap_err();
     assert!(
@@ -1042,9 +1042,42 @@ async fn an_address_that_was_never_reported_cannot_be_confirmed() {
     assert_eq!(setup.engine.pending_dav_redirect(&cloud()), None);
     setup
         .engine
-        .confirm_dav_redirect(&cloud())
+        .confirm_dav_redirect(&cloud(), MOVED)
+        .await
+        .expect_err("nothing waits");
+}
+
+#[tokio::test]
+async fn only_the_address_the_user_was_shown_can_be_confirmed() {
+    let setup = Setup::new().await;
+    redirected(&setup).await;
+    let before = setup.engine.config().dav_account(&cloud()).cloned();
+    // The server sends discovery somewhere else while the first address is on screen.
+    let other = "https://dav.another.example/remote.php/dav/";
+    setup.dav.set_well_known_redirect(other);
+    setup.engine.sync_dav(&cloud()).await.expect_err("fails");
+    let error = setup
+        .engine
+        .confirm_dav_redirect(&cloud(), MOVED)
         .await
         .unwrap_err();
+    assert!(error.to_string().contains("address changed"), "{error}");
+    assert_eq!(setup.engine.config().dav_account(&cloud()).cloned(), before);
+    // The new address is still waiting, and confirms when it is the one asked about.
+    setup
+        .engine
+        .confirm_dav_redirect(&cloud(), other)
+        .await
+        .expect("confirmed");
+    assert_eq!(
+        setup
+            .engine
+            .config()
+            .dav_account(&cloud())
+            .expect("account")
+            .url,
+        other
+    );
 }
 
 #[tokio::test]
@@ -1057,7 +1090,7 @@ async fn a_confirmed_redirect_becomes_the_url_and_keeps_what_is_stored() {
     redirected(&setup).await;
     setup
         .engine
-        .confirm_dav_redirect(&cloud())
+        .confirm_dav_redirect(&cloud(), &format!(" {MOVED} "))
         .await
         .expect("confirmed");
     let stored = setup
@@ -1066,7 +1099,7 @@ async fn a_confirmed_redirect_becomes_the_url_and_keeps_what_is_stored() {
         .dav_account(&cloud())
         .cloned()
         .expect("account");
-    assert_eq!(stored.url, "https://dav.other.example/remote.php/dav/");
+    assert_eq!(stored.url, MOVED);
     assert_eq!(stored.username, "ada");
     // The contacts stay (another server would have dropped them), and the address is used
     // up: it cannot be confirmed a second time.
@@ -1074,9 +1107,43 @@ async fn a_confirmed_redirect_becomes_the_url_and_keeps_what_is_stored() {
     assert_eq!(setup.engine.pending_dav_redirect(&cloud()), None);
     setup
         .engine
-        .confirm_dav_redirect(&cloud())
+        .confirm_dav_redirect(&cloud(), MOVED)
         .await
-        .unwrap_err();
+        .expect_err("used up");
+}
+
+#[tokio::test]
+async fn waiting_changes_are_not_sent_to_a_confirmed_address_but_parked_for_the_user() {
+    let setup = Setup::new().await;
+    setup.sync().await;
+    let book = setup.book_id().await;
+    redirected(&setup).await;
+    // A change made offline waits in the queue.
+    setup.dav.set_unavailable(true);
+    setup
+        .engine
+        .save_contact(
+            book,
+            None,
+            vcard("urn:uuid:eve", "Eve", "eve@example.invalid"),
+        )
+        .await
+        .expect("saved here");
+    setup.dav.set_unavailable(false);
+    assert_eq!(setup.conflicts().await.len(), 0);
+    setup
+        .engine
+        .confirm_dav_redirect(&cloud(), MOVED)
+        .await
+        .expect("confirmed");
+    // Nothing went anywhere; the change is the user's to settle, with the address named.
+    let conflict = setup.single_conflict().await;
+    assert!(
+        matches!(&conflict.problem, DavProblem::Refused(reason) if reason.contains(MOVED)),
+        "{conflict:?}"
+    );
+    assert_eq!(setup.dav.hrefs(&setup.book), Vec::<String>::new());
+    assert_eq!(setup.emails("eve").await, vec!["eve@example.invalid"]);
 }
 
 #[tokio::test]

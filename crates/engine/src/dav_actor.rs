@@ -45,6 +45,18 @@ pub(crate) struct DavHandle {
     pub(crate) task: JoinHandle<()>,
 }
 
+/// A redirect of discovery the user has not decided about: where the account pointed when it
+/// was reported (the URL it synced) and the address it led to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingRedirect {
+    pub(crate) synced: String,
+    pub(crate) to: String,
+}
+
+/// The pending redirects by DAV account, shared by the engine and the actors.
+pub(crate) type Redirects =
+    Arc<std::sync::Mutex<std::collections::HashMap<AccountId, PendingRedirect>>>;
+
 /// What a DAV actor shares with the engine.
 pub(crate) struct DavContext<C: Connector> {
     pub(crate) account: DavAccountConfig,
@@ -53,7 +65,7 @@ pub(crate) struct DavContext<C: Connector> {
     pub(crate) events: broadcast::Sender<EngineEvent>,
     pub(crate) settings: EngineSettings,
     /// See [`crate::engine::Engine`]'s `dav_redirects`.
-    pub(crate) redirects: Arc<std::sync::Mutex<std::collections::HashMap<AccountId, String>>>,
+    pub(crate) redirects: Redirects,
 }
 
 impl<C: Connector> DavContext<C> {
@@ -70,7 +82,13 @@ impl<C: Connector> DavContext<C> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match to {
-            Some(to) => redirects.insert(self.account.id.clone(), to.to_owned()),
+            Some(to) => redirects.insert(
+                self.account.id.clone(),
+                PendingRedirect {
+                    synced: crate::normalized_url(&self.account.url),
+                    to: to.to_owned(),
+                },
+            ),
             None => redirects.remove(&self.account.id),
         };
     }

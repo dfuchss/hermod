@@ -103,18 +103,40 @@ pub(crate) async fn update_dav_account(
     crate::dav::update_dav_account(&state.engine, &state.passwords, account).await
 }
 
-/// Uses the address a DAV account's discovery was last redirected to (shown to the user, who
-/// confirmed it) as its URL, and syncs the account again. A new host needs the password typed
-/// again: the stored one goes there only with the user's say-so.
+/// Uses the address a DAV account's discovery was last redirected to as its URL, if it is
+/// `target`, the one the user was shown, and syncs the account again. A new server needs the
+/// password typed again, and a native window (not the page) asks the user, naming the address.
 #[tauri::command]
 pub(crate) async fn confirm_dav_redirect(
     app: AppHandle,
     state: State<'_, AppState>,
     account: String,
+    target: String,
     password: String,
 ) -> CommandResult<()> {
-    crate::dav::confirm_dav_redirect(&state.engine, &state.passwords, &account, password).await?;
-    watch_later(app, account);
+    let ask = |question: String| async {
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        crate::window::message_dialog(&app, question)
+            .title("Use this address?")
+            .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
+            .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(
+                "Use it".to_owned(),
+                "Cancel".to_owned(),
+            ))
+            .show(move |agreed| {
+                let _ = answer.send(agreed);
+            });
+        answered.await.unwrap_or(false)
+    };
+    crate::dav::confirm_dav_redirect(
+        &state.engine,
+        &state.passwords,
+        (&account, &target),
+        password,
+        ask,
+    )
+    .await?;
+    watch_later(app.clone(), account);
     Ok(())
 }
 

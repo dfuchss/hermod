@@ -163,17 +163,17 @@ impl<C: Connector> Engine<C> {
     ) -> Result<(), Error> {
         account.url = crate::normalized_url(&account.url);
         let id = account.id.clone();
-        // An edit settles whatever redirect waited for the user's confirmation.
-        self.dav_redirects
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&id);
         let old = self.dav_account(&id)?;
         let other_server = !keep_data
             && (crate::normalized_url(&old.url), &old.username)
                 != (account.url.clone(), &account.username);
         let watched = self.pause_actor(&id).await;
-        let result = self.apply_dav_update(account, old, other_server).await;
+        // After the actor stopped, so a sync that was running cannot report a redirect for the
+        // old settings behind it. An edit settles whatever redirect waited for confirmation.
+        self.forget_dav_redirect(&id);
+        let result = self
+            .apply_dav_update(account, old, other_server, keep_data)
+            .await;
         self.resume_actor(&id);
         if watched {
             self.watch_dav(&id).await?;
@@ -187,6 +187,7 @@ impl<C: Connector> Engine<C> {
         account: DavAccountConfig,
         old: DavAccountConfig,
         other_server: bool,
+        park_queue: bool,
     ) -> Result<(), Error> {
         let replace = |account: DavAccountConfig| {
             let mut accounts = self
@@ -208,6 +209,9 @@ impl<C: Connector> Engine<C> {
                     store.remove_account(&account.id)?;
                 }
                 crate::dav::register(store, &account)?;
+                if park_queue {
+                    crate::dav_queue::park_all(store, &account.id, &account.url)?;
+                }
                 Ok::<_, Error>(())
             })
             .await
@@ -225,6 +229,7 @@ impl<C: Connector> Engine<C> {
         // Paused (before it is forgotten, so no sync slips in between) until its data is gone:
         // no actor writes to the rows deleted below.
         let watched = self.pause_actor(id).await;
+        self.forget_dav_redirect(id);
         let mail = self.forget_account(id);
         let dav = self.forget_dav_account(id);
         if let Err(error) = self.save_config().await {

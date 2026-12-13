@@ -73,15 +73,23 @@ pub(crate) async fn update_dav_account<C: Connector>(
     dav_account_added(engine, &account, keyring_error).await
 }
 
-/// What `confirm_dav_redirect` does: the address the account's discovery was redirected to
-/// becomes its URL. Under the same lock as an account edit, with the same rule: a password
-/// goes to another host only if the user typed it again.
-pub(crate) async fn confirm_dav_redirect<C: Connector>(
+/// What `confirm_dav_redirect` does: the address the account's discovery was redirected to,
+/// `expected` being the one the user was shown, becomes its URL. Under the same lock as an
+/// account edit, with the same rule: a password goes to another server only if the user typed
+/// it again. The consent does not come from the page (a script there could give it): `ask`
+/// shows the question, naming the address as the backend knows it, in a window of its own, and
+/// says whether the user agreed.
+pub(crate) async fn confirm_dav_redirect<C: Connector, Ask, Answer>(
     engine: &Engine<C>,
     passwords: &SessionPasswords,
-    account: &str,
+    (account, expected): (&str, &str),
     password: String,
-) -> CommandResult<()> {
+    ask: Ask,
+) -> CommandResult<()>
+where
+    Ask: FnOnce(String) -> Answer,
+    Answer: std::future::Future<Output = bool>,
+{
     let _editing = ACCOUNT_EDIT.lock().await;
     let id = account_id(account.trim())?;
     let current = engine
@@ -93,11 +101,22 @@ pub(crate) async fn confirm_dav_redirect<C: Connector>(
     let target = engine
         .pending_dav_redirect(&id)
         .ok_or_else(|| "no redirect waits for your confirmation".to_owned())?;
+    if hermod_engine::normalized_url(expected) != hermod_engine::normalized_url(&target) {
+        return Err("the address changed, check again".to_owned());
+    }
     if password.is_empty() && url_host(&target) != url_host(&current.url) {
         return Err(crate::mail::PASSWORD_AGAIN.to_owned());
     }
+    let origin = origin_of(&target);
+    let question = format!(
+        "Use {origin}?\n\nThe server of {id} sends its contacts and calendars to {origin}. \
+         Your user name and password will be sent there.\n\nContinue only if you expect this."
+    );
+    if !ask(question).await {
+        return Err("The address was not changed.".to_owned());
+    }
     let (_keyring_error, backup) = keep_new_password(passwords, &id, password);
-    if let Err(error) = engine.confirm_dav_redirect(&id).await {
+    if let Err(error) = engine.confirm_dav_redirect(&id, expected).await {
         if engine.config().dav_account(&id) == Some(&current) {
             return Err(restore_password(passwords, &id, backup, error.to_string()));
         }
@@ -106,10 +125,29 @@ pub(crate) async fn confirm_dav_redirect<C: Connector>(
     Ok(())
 }
 
-/// The host a URL names, in lower case; None if it names none.
+/// The scheme, host (in punycode, so a look-alike shows) and non-default port of `url`.
+fn origin_of(url: &str) -> String {
+    tauri::Url::parse(&hermod_engine::normalized_url(url)).map_or_else(
+        |_| url.to_owned(),
+        |parsed| {
+            let host = parsed.host_str().unwrap_or_default();
+            match parsed.port() {
+                Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+                None => format!("{}://{host}", parsed.scheme()),
+            }
+        },
+    )
+}
+
+/// The server a URL names: its host, in lower case, and its port (the scheme's if it names
+/// none); None if it names no host.
 fn url_host(url: &str) -> Option<String> {
     let parsed = tauri::Url::parse(&hermod_engine::normalized_url(url)).ok()?;
-    parsed.host_str().map(str::to_ascii_lowercase)
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    Some(match parsed.port_or_known_default() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    })
 }
 
 async fn dav_account_added<C: Connector>(
@@ -206,6 +244,150 @@ mod tests {
         .unwrap()
     }
 
+    const MOVED: &str = "https://dav.other.example/a/";
+
+    /// An account whose discovery was redirected to [`MOVED`], with the password stored.
+    async fn moved(
+        directory: &TempDir,
+        name: &str,
+    ) -> (
+        Engine<FakeConnector>,
+        SessionPasswords,
+        hermod_engine::fake::FakeDavServer,
+        AccountId,
+    ) {
+        crate::passwords::use_mock_keyring();
+        let dav = hermod_engine::fake::FakeDavServer::start("ada", "app-password").await;
+        let engine = engine(directory);
+        let passwords = SessionPasswords::new(|_| {});
+        let id = AccountId::new(name).unwrap();
+        keep_password(&passwords, &id, "app-password".to_owned());
+        engine
+            .add_dav_account(DavAccountConfig {
+                id: id.clone(),
+                url: dav.url(),
+                username: "ada".to_owned(),
+                contacts: true,
+                calendars: false,
+                insecure_plain_loopback: false,
+            })
+            .await
+            .unwrap();
+        dav.set_dav_tree(false);
+        dav.set_well_known_redirect(MOVED);
+        engine.sync_dav(&id).await.unwrap_err();
+        assert_eq!(engine.pending_dav_redirect(&id).as_deref(), Some(MOVED));
+        (engine, passwords, dav, id)
+    }
+
+    #[tokio::test]
+    async fn a_pending_redirect_to_a_new_server_needs_the_password_typed_again() {
+        let directory = TempDir::new().unwrap();
+        let (engine, passwords, dav, id) = moved(&directory, "moved-a").await;
+        let error = confirm_dav_redirect(
+            &engine,
+            &passwords,
+            ("moved-a", MOVED),
+            String::new(),
+            |_| async { true },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, crate::mail::PASSWORD_AGAIN);
+        assert_eq!(engine.config().dav[0].url, dav.url());
+        // The page's shown address must be the pending one.
+        let error = confirm_dav_redirect(
+            &engine,
+            &passwords,
+            ("moved-a", "https://dav.other.example/b/"),
+            "typed".to_owned(),
+            |_| async { true },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, "the address changed, check again");
+        assert_eq!(
+            secrets::load_password(&id).unwrap().as_deref(),
+            Some("app-password")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_native_question_names_the_address_and_declining_changes_nothing() {
+        let directory = TempDir::new().unwrap();
+        let (engine, passwords, dav, id) = moved(&directory, "moved-b").await;
+        let asked = std::sync::Mutex::new(String::new());
+        let error = confirm_dav_redirect(
+            &engine,
+            &passwords,
+            ("moved-b", MOVED),
+            "typed".to_owned(),
+            |question| {
+                *asked.lock().unwrap() = question;
+                async { false }
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, "The address was not changed.");
+        let question = asked.lock().unwrap().clone();
+        assert!(question.contains("https://dav.other.example"), "{question}");
+        assert!(!question.contains("/a/"), "{question}");
+        assert_eq!(engine.config().dav[0].url, dav.url());
+        assert_eq!(
+            secrets::load_password(&id).unwrap().as_deref(),
+            Some("app-password")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_redirect_moves_the_account_with_the_typed_password() {
+        let directory = TempDir::new().unwrap();
+        let (engine, passwords, _dav, id) = moved(&directory, "moved-c").await;
+        confirm_dav_redirect(
+            &engine,
+            &passwords,
+            ("moved-c", MOVED),
+            "new-secret".to_owned(),
+            |_| async { true },
+        )
+        .await
+        .unwrap();
+        assert_eq!(engine.config().dav[0].url, MOVED);
+        assert_eq!(
+            secrets::load_password(&id).unwrap().as_deref(),
+            Some("new-secret")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_password_is_put_back_when_the_confirmation_fails() {
+        let directory = TempDir::new().unwrap();
+        let (engine, passwords, dav, id) = moved(&directory, "moved-d").await;
+        // While the question is open, the server sends discovery somewhere else: the address
+        // the user agreed to is gone, and the engine refuses it.
+        let (engine_ref, dav_ref, id_ref) = (&engine, &dav, &id);
+        let error = confirm_dav_redirect(
+            &engine,
+            &passwords,
+            ("moved-d", MOVED),
+            "typed".to_owned(),
+            |_| async move {
+                dav_ref.set_well_known_redirect("https://dav.other.example/b/");
+                let _ = engine_ref.sync_dav(id_ref).await;
+                true
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("address changed"), "{error}");
+        assert_eq!(engine.config().dav[0].url, dav.url());
+        assert_eq!(
+            secrets::load_password(&id).unwrap().as_deref(),
+            Some("app-password")
+        );
+    }
+
     #[tokio::test]
     async fn an_address_nobody_reported_is_not_confirmed_whatever_password_comes_with_it() {
         crate::passwords::use_mock_keyring();
@@ -216,9 +398,15 @@ mod tests {
             .await
             .unwrap();
         for password in ["", "another-password"] {
-            let error = confirm_dav_redirect(&engine, &passwords, "cloud", password.to_owned())
-                .await
-                .unwrap_err();
+            let error = confirm_dav_redirect(
+                &engine,
+                &passwords,
+                ("cloud", "https://dav.other.example/"),
+                password.to_owned(),
+                |_| async { true },
+            )
+            .await
+            .unwrap_err();
             assert_eq!(error, "no redirect waits for your confirmation");
         }
         let id = AccountId::new("cloud").unwrap();

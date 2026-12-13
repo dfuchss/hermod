@@ -39,6 +39,8 @@ impl<C: Connector> Engine<C> {
         if self.account(&account.id).is_ok() || self.dav_account(&account.id).is_ok() {
             return Err(Error::DuplicateAccount(account.id.to_string()));
         }
+        // Nothing reported for an earlier account of this name applies to this one.
+        self.forget_dav_redirect(&account.id);
         let registered = account.clone();
         self.store
             .run(move |store| register(store, &registered))
@@ -68,41 +70,61 @@ impl<C: Connector> Engine<C> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(id)
-            .cloned()
+            .map(|pending| pending.to.clone())
     }
 
     /// Makes the address DAV account `id`'s discovery was last redirected to
-    /// ([`hermod_core::collections::BackendError::Redirected`], shown to the user, who
-    /// confirmed it) the account's URL. Only that address is taken, never one the caller
-    /// names, and only over `https://`; refused if none waits. What is stored for the account
-    /// (contacts, events, waiting changes) is kept: the sync discovers the collections again.
-    pub async fn confirm_dav_redirect(&self, id: &AccountId) -> Result<(), Error> {
+    /// ([`hermod_core::collections::BackendError::Redirected`]) the account's URL, if that is
+    /// `expected`, the address the user was shown and confirmed: a redirect that changed
+    /// meanwhile, or one reported for another URL of the account, is refused. Only the
+    /// reported address is taken, never one the caller names, and only over `https://`;
+    /// refused if none waits.
+    ///
+    /// What is stored for the account (contacts, events) is kept, and the sync discovers the
+    /// collections again. Its waiting changes are not sent to the new address unchecked: they
+    /// are parked as changes for the user to settle (see the conflict list), who then decides
+    /// per change, because nothing yet shows that the new address serves the same collections.
+    pub async fn confirm_dav_redirect(&self, id: &AccountId, expected: &str) -> Result<(), Error> {
         let _lifecycle = self.lifecycle.lock().await;
-        let refused = |reason: String| {
+        let refused = |reason: &str| {
             Error::Backend(hermod_core::collections::BackendError::Configuration(
-                reason,
+                reason.to_owned(),
             ))
         };
-        let target = self
+        let mut account = self.dav_account(id)?;
+        let pending = self
             .dav_redirects
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(id)
-            .ok_or_else(|| refused("no redirect waits for your confirmation".to_owned()))?;
-        let mut account = self.dav_account(id)?;
-        if !crate::is_https(&target) {
-            return Err(refused(format!("{target} is not an https:// address")));
+            .get(id)
+            .cloned()
+            .ok_or_else(|| refused("no redirect waits for your confirmation"))?;
+        if crate::normalized_url(expected) != crate::normalized_url(&pending.to)
+            || crate::normalized_url(&account.url) != pending.synced
+        {
+            return Err(refused("the address changed, check again"));
         }
-        account.url = crate::normalized_url(&target);
+        if !crate::is_https(&pending.to) {
+            return Err(refused("the address is not an https:// address"));
+        }
+        account.url = crate::normalized_url(&pending.to);
         let result = self.update_dav_account_locked(account, true).await;
         if result.is_err() {
             // Still waiting for the user to try again.
             self.dav_redirects
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(id.clone(), target);
+                .insert(id.clone(), pending);
         }
         result
+    }
+
+    /// Forgets the redirect waiting for the user's confirmation, if any.
+    pub(crate) fn forget_dav_redirect(&self, id: &AccountId) {
+        self.dav_redirects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
     }
 
     /// Drops the DAV account from the running list (not from the store or the file).

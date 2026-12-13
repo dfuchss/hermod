@@ -471,6 +471,26 @@ pub(crate) fn park(
     Ok(())
 }
 
+/// Parks every waiting change of the account for the user, because the account now points at
+/// `url`, which nothing shows to serve the collections the changes were made for.
+pub(crate) fn park_all(store: &Store, account: &AccountId, url: &str) -> Result<(), Error> {
+    for (operation, _, payload) in queued(store, account)? {
+        if payload.problem.is_none() {
+            park(
+                store,
+                &operation,
+                Problem::Refused {
+                    reason: format!(
+                        "the account moved to {url}; keep this change to send it there, or \
+                         take the server's version"
+                    ),
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// The waiting changes of the account in order, with their payloads.
 pub(crate) fn queued(
     store: &Store,
