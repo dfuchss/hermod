@@ -1847,6 +1847,7 @@ button.ghost.armed { background: var(--danger-soft); color: var(--danger); }
   font-size: var(--text-md);
 }
 .event-answer-buttons { display: flex; gap: var(--space-2); }
+.event-answered-by { flex-basis: 100%; margin: 0; }
 .attendees-field { display: flex; flex-direction: column; gap: var(--space-1-5); }
 .attendee-answers { display: flex; flex-direction: column; gap: var(--space-1-5); }
 .attendees-field > label, .attendee-answers-title { font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text-secondary); }
@@ -2005,6 +2006,7 @@ button.add-row { align-self: flex-start; }
 .invitation-actions button.primary[aria-pressed="true"] { box-shadow: 0 0 0 3px var(--accent-soft); }
 .invitation-calendar { display: inline-flex; align-items: center; gap: var(--space-2); margin-left: auto; font-size: var(--text-sm); }
 .invitation-note { color: var(--text-tertiary); font-size: var(--text-sm); }
+.invitation-answered-by { margin: 0; }
 .invitation-override { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
 
 /* ---------------------------------------------------------------- Triage */

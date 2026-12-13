@@ -94,7 +94,7 @@ test('calendar: list and week, quick-create, editor, series scope, invitation', 
   await expect(editor.getByText('You have not answered yet.')).toBeVisible();
   await shoot(page, 'calendar-invitation');
   await editor.getByRole('button', { name: 'Accept' }).click();
-  await expect(page.getByText(/reply is on its way|You accepted/).first()).toBeVisible();
+  await expect(page.getByText(/Hermod emails the reply|You accepted/).first()).toBeVisible();
   expect(app.bridge.callsOf('respond_to_event').at(-1).error).toBeUndefined();
 });
 

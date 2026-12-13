@@ -13,8 +13,8 @@ use crate::icon::Icon;
 use crate::recipients::RecipientInput;
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{
-    Attendee, EventDetails, EventDraft, InvitationPlan, InvitationResponse, OccurrenceRef,
-    Participation,
+    AnswerSender, Attendee, EventDetails, EventDraft, InvitationPlan, InvitationResponse,
+    OccurrenceRef, Participation,
 };
 use leptos::prelude::*;
 
@@ -543,6 +543,7 @@ fn LockedEvent(
 ) -> impl IntoView {
     let editor = expect_context::<EventEditor>();
     let invited = details.my_participation;
+    let answered_by = details.answered_by;
     let reason = details.locked.clone().unwrap_or_default();
     let organizer = details
         .organizer
@@ -564,7 +565,7 @@ fn LockedEvent(
             })}
             {organizer.map(|organizer| view! { <p class="event-line"><Icon icon=icondata::LuUser />"Organized by " {organizer}</p> })}
             <div class="banner"><Icon icon=icondata::LuLock /><div class="banner-text"><p>{reason}</p></div></div>
-            {invited.map(|participation| view! { <AnswerButtons event=details.event participation scope /> })}
+            {invited.map(|participation| view! { <AnswerButtons event=details.event participation answered_by scope /> })}
             <div class="dialog-actions event-actions">
                 {invited.is_some().then(|| view! {
                     <div class="actions-start"><DeleteButton event=details.event occurrence=scoped_occurrence(scope) /></div>
@@ -579,11 +580,14 @@ fn LockedEvent(
 fn AnswerButtons(
     event: i64,
     participation: Participation,
+    answered_by: AnswerSender,
     scope: Option<(RwSignal<Scope>, OccurrenceRef)>,
 ) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let editor = expect_context::<EventEditor>();
     let busy = RwSignal::new(false);
+    let by_server = answered_by == AnswerSender::Server;
+    let decline_only = answered_by == AnswerSender::DeclineOnly;
     let answer = move |response: InvitationResponse| {
         busy.set(true);
         let occurrence = scoped_occurrence(scope);
@@ -591,14 +595,16 @@ fn AnswerButtons(
             let result = dav_api::respond_to_event(event, occurrence, response).await;
             busy.set(false);
             if ui.report(result).is_some() {
-                ui.notify(NoticeKind::Success, "Answered; the reply is on its way");
+                let done = crate::invitation::answered_notice(response, by_server);
+                ui.notify(NoticeKind::Success, done);
                 editor.close();
                 ui.load_calendars().await;
             }
         });
     };
     let button = move |response: InvitationResponse, label: &'static str| {
-        view! { <button type="button" disabled=move || busy.get() on:click=move |_| answer(response)>{label}</button> }
+        let refused = decline_only && response != InvitationResponse::Decline;
+        view! { <button type="button" disabled=move || busy.get() || refused on:click=move |_| answer(response)>{label}</button> }
     };
     view! {
         <div class="event-answer">
@@ -608,6 +614,7 @@ fn AnswerButtons(
                 {button(InvitationResponse::Tentative, "Maybe")}
                 {button(InvitationResponse::Decline, "Decline")}
             </div>
+            <p class="hint event-answered-by">{if decline_only { crate::invitation::READ_ONLY } else { crate::invitation::answer_note(by_server, true) }}</p>
         </div>
     }
 }

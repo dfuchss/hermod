@@ -354,6 +354,28 @@ fn Answer(
                 .or_else(|| crate::dav_collections::invitation_calendar(calendars))
         })
     });
+    // Who sends the answer: the server of the event's calendar (or the one picked for it) if
+    // it does for this event, else Hermod by mail.
+    let server_answers = invitation.server_answers.clone();
+    let stored_calendar = invitation.stored.as_ref().map(|stored| stored.calendar);
+    let by_server = Signal::derive(move || {
+        stored_calendar
+            .or_else(|| chosen.get())
+            .is_some_and(|calendar| server_answers.contains(&calendar))
+    });
+    // Not in a calendar and none to put it in: only a decline (mailed) is possible.
+    let no_calendar = Signal::derive(move || !stored && chosen.get().is_none());
+    // In a read-only calendar: the copy stays as it is, only a decline (mailed) is possible.
+    let read_only = Signal::derive(move || {
+        stored_calendar.is_some_and(|id| {
+            ui.calendars().with(|calendars| {
+                calendars
+                    .iter()
+                    .any(|calendar| calendar.id == id && calendar.read_only)
+            })
+        })
+    });
+    let decline_only = Signal::derive(move || no_calendar.get() || read_only.get());
     let answer = move |response: InvitationResponse| {
         // Only the user's pick is sent: without one the engine chooses as `chosen` shows.
         let calendar = if stored {
@@ -364,11 +386,10 @@ fn Answer(
                     .with_untracked(|calendars| calendars.iter().any(|calendar| calendar.id == *id))
             })
         };
-        let done = match response {
-            InvitationResponse::Accept => "Accepted; the reply is on its way",
-            InvitationResponse::Tentative => "Answered maybe; the reply is on its way",
-            InvitationResponse::Decline => "Declined; the reply is on its way",
-        };
+        // A declined event that is not stored has no copy for the server to answer from.
+        let server =
+            by_server.get_untracked() && (stored || response != InvitationResponse::Decline);
+        let done = answered_notice(response, server);
         act(
             ui,
             busy,
@@ -388,7 +409,11 @@ fn Answer(
                 <button
                     class=class
                     aria-pressed=(current == Some(status)).to_string()
-                    disabled=move || busy.get() || guard.blocked()
+                    disabled=move || {
+                        busy.get()
+                            || guard.blocked()
+                            || (decline_only.get() && response != InvitationResponse::Decline)
+                    }
                     on:click=move |_| answer(response)
                 >
                     <Icon icon />
@@ -405,6 +430,85 @@ fn Answer(
                 <CalendarPicker picked chosen />
             </Show>
         </div>
+        <p class="invitation-note invitation-answered-by">{move || decline_only_note(no_calendar.get(), read_only.get()).unwrap_or_else(|| answer_note(by_server.get(), stored))}</p>
+    }
+}
+
+/// Under the answer buttons when the event is in no calendar and none can be written.
+const NO_CALENDAR: &str =
+    "You have no calendar to add the event to, so you can only decline; Hermod will email that.";
+
+/// Under the answer buttons when the event is in a read-only calendar.
+pub(crate) const READ_ONLY: &str =
+    "The event's calendar is read-only, so you can only decline; Hermod will email that.";
+
+/// The note when only a decline is possible: no calendar to add the event to (`no_calendar`)
+/// or the event in a read-only one (`read_only`); None if any answer is.
+pub(crate) fn decline_only_note(no_calendar: bool, read_only: bool) -> Option<&'static str> {
+    if no_calendar {
+        Some(NO_CALENDAR)
+    } else if read_only {
+        Some(READ_ONLY)
+    } else {
+        None
+    }
+}
+
+/// Who sends the user's answer, under the answer buttons: the calendar server (`by_server`;
+/// for an event not `stored` yet, not a decline, which stays out of the calendar) or Hermod.
+pub(crate) fn answer_note(by_server: bool, stored: bool) -> &'static str {
+    match (by_server, stored) {
+        (true, true) => "Your calendar server will send your answer.",
+        (true, false) => {
+            "Your calendar server will send your answer. Hermod will email a decline, as it does not go into your calendar."
+        }
+        (false, _) => "Hermod will email your answer.",
+    }
+}
+
+/// The notice once the user answered `response`, sent by the calendar server (`by_server`)
+/// or by Hermod.
+pub(crate) fn answered_notice(response: InvitationResponse, by_server: bool) -> &'static str {
+    match (response, by_server) {
+        (InvitationResponse::Accept, true) => "Accepted; your calendar server sends the reply",
+        (InvitationResponse::Tentative, true) => {
+            "Answered maybe; your calendar server sends the reply"
+        }
+        (InvitationResponse::Decline, true) => "Declined; your calendar server sends the reply",
+        (InvitationResponse::Accept, false) => "Accepted; Hermod emails the reply",
+        (InvitationResponse::Tentative, false) => "Answered maybe; Hermod emails the reply",
+        (InvitationResponse::Decline, false) => "Declined; Hermod emails the reply",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NO_CALENDAR, READ_ONLY, answer_note, answered_notice, decline_only_note};
+    use hermod_protocol::InvitationResponse;
+
+    #[test]
+    fn only_a_decline_is_offered_without_a_calendar_to_write() {
+        assert_eq!(decline_only_note(true, false), Some(NO_CALENDAR));
+        assert_eq!(decline_only_note(false, true), Some(READ_ONLY));
+        assert_eq!(decline_only_note(false, false), None);
+    }
+
+    #[test]
+    fn the_answer_says_who_sends_it() {
+        assert_eq!(
+            answer_note(true, true),
+            "Your calendar server will send your answer."
+        );
+        assert!(answer_note(true, false).contains("Hermod will email a decline"));
+        assert_eq!(answer_note(false, true), "Hermod will email your answer.");
+        assert_eq!(
+            answered_notice(InvitationResponse::Decline, true),
+            "Declined; your calendar server sends the reply"
+        );
+        assert_eq!(
+            answered_notice(InvitationResponse::Accept, false),
+            "Accepted; Hermod emails the reply"
+        );
     }
 }
 

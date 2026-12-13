@@ -280,14 +280,12 @@ pub(crate) fn new_event_calendar(calendars: &[CalendarSummary]) -> Option<i64> {
 }
 
 /// The calendar an invitation's event goes to unless the user picks another: the default,
-/// else the first writable one, else the first (the server then refuses it, and the change
-/// waits for the user).
+/// else the first writable one; None if no calendar can be written.
 pub(crate) fn invitation_calendar(calendars: &[CalendarSummary]) -> Option<i64> {
     calendars
         .iter()
         .find(|calendar| calendar.default && !calendar.read_only)
         .or_else(|| calendars.iter().find(|calendar| !calendar.read_only))
-        .or_else(|| calendars.first())
         .map(|calendar| calendar.id)
 }
 
@@ -362,8 +360,8 @@ mod tests {
         assert_eq!(new_event_calendar(&read_only_default), Some(5));
         assert_eq!(invitation_calendar(&read_only_default), Some(5));
         assert_eq!(new_event_calendar(std::slice::from_ref(&shared)), None);
-        // Only read-only calendars: the invitation goes to the first, the server decides.
-        assert_eq!(invitation_calendar(&[shared]), Some(1));
+        // Only read-only calendars: no calendar to put an invitation in.
+        assert_eq!(invitation_calendar(&[shared]), None);
         assert_eq!(new_event_calendar(&[]), None);
         assert_eq!(invitation_calendar(&[]), None);
     }
