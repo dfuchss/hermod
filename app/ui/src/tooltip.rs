@@ -394,7 +394,7 @@ mod tests {
     #[test]
     fn a_shortcut_follows_the_two_spaces_of_the_label() {
         for (text, label, key) in [
-            ("Calendar  A", "Calendar", "A"),
+            ("Calendar  ⌘2", "Calendar", "⌘2"),
             ("Print  Ctrl+P", "Print", "Ctrl+P"),
             ("Settings  Ctrl+,", "Settings", "Ctrl+,"),
             ("Print  ⌘P", "Print", "⌘P"),

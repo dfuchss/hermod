@@ -61,11 +61,11 @@ test('with Settings open, a folder, Calendar or Contacts closes them', async ({ 
 
   // By key too, and the gear and Escape close the settings back to the screen before.
   await openSettings(page);
-  await page.keyboard.press('a');
+  await page.keyboard.press('Meta+2');
   await expect(settings(page)).toBeHidden();
   await expect(calendar(page)).toBeVisible();
   await openSettings(page);
-  await page.keyboard.press('p');
+  await page.keyboard.press('Meta+3');
   await expect(contacts(page)).toBeVisible();
   await openSettings(page);
   await page.keyboard.press('Escape');
@@ -76,6 +76,42 @@ test('with Settings open, a folder, Calendar or Contacts closes them', async ({ 
   await expect(contacts(page)).toBeVisible();
   await bar.getByRole('button', { name: 'Mail', exact: true }).click();
   await expect(messageList(page)).toBeVisible();
+});
+
+test('⌘1, ⌘2 and ⌘3 switch between mail, calendar and contacts', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  const bar = footer(page);
+  for (const [name, key] of [['Mail', '⌘1'], ['Calendar', '⌘2'], ['Contacts', '⌘3']]) {
+    await expect(bar.getByRole('button', { name, exact: true })).toHaveAttribute('data-tooltip', `${name}  ${key}`);
+  }
+
+  await page.keyboard.press('Meta+2');
+  await expect(calendar(page)).toBeVisible();
+  await page.keyboard.press('Meta+3');
+  await expect(contacts(page)).toBeVisible();
+  await expect(calendar(page)).toBeHidden();
+  await page.keyboard.press('Meta+1');
+  await expect(messageList(page)).toBeVisible();
+  await expect(contacts(page)).toBeHidden();
+
+  // Shift or Alt make it another shortcut, a plain digit and the old letters do nothing.
+  for (const key of ['Meta+Shift+2', 'Meta+Alt+2', '2', 'a', 'p']) await page.keyboard.press(key);
+  // Keys are handled in order: once `?` has opened its dialog, the keys above are done, and
+  // the mail is still shown.
+  await page.keyboard.press('?');
+  await expect(dialog(page)).toBeVisible();
+  await expect(messageList(page)).toBeVisible();
+  await expect(calendar(page)).toBeHidden();
+  await expect(contacts(page)).toBeHidden();
+
+  // Not while a dialog is open.
+  await page.keyboard.press('Meta+2');
+  await expect(calendar(page)).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(dialog(page)).toBeHidden();
+  await page.keyboard.press('Meta+2');
+  await expect(calendar(page)).toBeVisible();
 });
 
 /** A `Label  Key` hint as its label and its key (null: no key), split at the last two spaces. */

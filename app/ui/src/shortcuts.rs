@@ -176,7 +176,7 @@ const WRITING: [Shortcut; 4] = [
     },
 ];
 
-const GENERAL: [Shortcut; 5] = [
+const GENERAL: [Shortcut; 6] = [
     Shortcut {
         keys: &["/"],
         shown: &["/"],
@@ -184,16 +184,22 @@ const GENERAL: [Shortcut; 5] = [
         command: Command::Focus("#search"),
     },
     Shortcut {
-        keys: &["a"],
-        shown: &["A"],
-        description: "Calendar",
-        command: Command::Press("a"),
+        keys: &[],
+        shown: &["Mod+1"],
+        description: "Mail",
+        command: Command::List,
     },
     Shortcut {
-        keys: &["p"],
-        shown: &["P"],
+        keys: &[],
+        shown: &["Mod+2"],
+        description: "Calendar",
+        command: Command::List,
+    },
+    Shortcut {
+        keys: &[],
+        shown: &["Mod+3"],
         description: "Contacts",
-        command: Command::Press("p"),
+        command: Command::List,
     },
     Shortcut {
         keys: &["n"],
@@ -248,6 +254,45 @@ fn is_print_key(key: &str, command: bool, alt: bool) -> bool {
     key.eq_ignore_ascii_case("p") && command && !alt
 }
 
+/// The screen ⌘1, ⌘2 or ⌘3 (Ctrl elsewhere) switches to. The digit is read from
+/// `KeyboardEvent.code`, the key's place, because on layouts like French AZERTY the digit row
+/// types symbols without Shift. Shift and Alt make it another shortcut.
+fn screen_for_code(code: &str, command: bool, alt: bool, shift: bool) -> Option<Screen> {
+    if !command || alt || shift {
+        return None;
+    }
+    match code {
+        "Digit1" => Some(Screen::Mail),
+        "Digit2" => Some(Screen::Calendar),
+        "Digit3" => Some(Screen::Contacts),
+        _ => None,
+    }
+}
+
+/// Handles ⌘1/2/3 (not while a dialog is open): true if the key press was one. A screen
+/// without collections (no calendars, no address books: its switch is hidden) does nothing.
+fn switch_screen(ui: Ui, event: &web_sys::KeyboardEvent) -> bool {
+    if keys::is_composing(event) {
+        return false;
+    }
+    let held = event.meta_key() || event.ctrl_key();
+    let Some(screen) = screen_for_code(&event.code(), held, event.alt_key(), event.shift_key())
+    else {
+        return false;
+    };
+    let available = match screen {
+        Screen::Calendar => ui
+            .calendars()
+            .with_untracked(|calendars| !calendars.is_empty()),
+        Screen::Contacts => ui.address_books().with_untracked(|books| !books.is_empty()),
+        _ => true,
+    };
+    if available && !keys::dialog_open() {
+        ui.show(screen);
+    }
+    true
+}
+
 /// App-wide keys, outside text fields, dialogs and the compose window. ⌘, opens the settings
 /// and ⌘P prints the open message from text fields too, as in other apps; the webview's own
 /// printing (`WebView2` has one) never runs, it would print without the print view.
@@ -262,6 +307,10 @@ pub(crate) fn handle(ui: Ui) {
                 ui.show(Screen::Settings);
                 event.prevent_default();
             }
+            return;
+        }
+        if switch_screen(ui, &event) {
+            event.prevent_default();
             return;
         }
         if is_print_key(&event.key(), held, event.alt_key()) {
@@ -371,12 +420,35 @@ mod tests {
     fn command_p_prints() {
         assert!(is_print_key("p", true, false));
         assert!(is_print_key("P", true, false), "with Shift or Caps Lock");
-        assert!(
-            !is_print_key("p", false, false),
-            "a plain p opens the contacts"
-        );
+        assert!(!is_print_key("p", false, false), "a plain p is typing");
         assert!(!is_print_key("p", true, true));
-        assert_eq!(command("p"), Some(Command::Press("p")));
+        assert_eq!(command("p"), None, "a plain p does nothing");
+        assert_eq!(command("a"), None, "a plain a does nothing");
+    }
+
+    #[test]
+    fn command_digits_switch_the_screen() {
+        assert_eq!(
+            screen_for_code("Digit1", true, false, false),
+            Some(Screen::Mail)
+        );
+        assert_eq!(
+            screen_for_code("Digit2", true, false, false),
+            Some(Screen::Calendar)
+        );
+        assert_eq!(
+            screen_for_code("Digit3", true, false, false),
+            Some(Screen::Contacts)
+        );
+        assert_eq!(screen_for_code("Digit4", true, false, false), None);
+        assert_eq!(
+            screen_for_code("Digit2", false, false, false),
+            None,
+            "a plain digit is typing"
+        );
+        assert_eq!(screen_for_code("Digit2", true, true, false), None);
+        assert_eq!(screen_for_code("Digit2", true, false, true), None);
+        assert_eq!(screen_for_code("Numpad2", true, false, false), None);
     }
 
     #[test]

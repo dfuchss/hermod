@@ -29,7 +29,7 @@ test('axe: inbox, reader, settings, contacts, calendar, compose', async ({ app }
   await expect(page.getByRole('region', { name: 'Settings' })).toBeVisible();
   await check(page, 'settings');
   await page.getByRole('button', { name: 'Close settings' }).click();
-  await page.keyboard.press('p');
+  await page.keyboard.press('Meta+3');
   await expect(page.getByRole('region', { name: 'Contacts' })).toBeVisible();
   await check(page, 'contacts');
   await page.getByRole('button', { name: 'Calendar' }).click();

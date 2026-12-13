@@ -10,7 +10,7 @@ const calendar = (page) => page.getByRole('region', { name: 'Calendar' });
 test('contacts: list, search, detail, edit, save, delete, read-only', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
-  await page.keyboard.press('p');
+  await page.keyboard.press('Meta+3');
   await expect(contacts(page)).toBeVisible();
   await expect(contactList(page).getByRole('button', { name: /Hana Sato/ })).toBeVisible();
   await shoot(page, 'contacts-list');
@@ -125,7 +125,7 @@ test('conflict banner: keep mine, take theirs', async ({ app }) => {
     ['Keep mine', 'person-3.vcf', 'Dmitri Volkov', 'Mine'],
     ['Keep theirs', 'person-9.vcf', 'Jonah Whitfield', 'Theirs'],
   ]) {
-    await page.keyboard.press('p');
+    await page.keyboard.press('Meta+3');
     await contacts(page).getByRole('searchbox', { name: 'Search contacts' }).fill(person.split(' ')[0]);
     await contactList(page).getByRole('button', { name: new RegExp(person) }).click();
     await contacts(page).getByRole('button', { name: 'Edit' }).click();

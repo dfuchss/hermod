@@ -2,7 +2,7 @@
 
 The main window has three panes: accounts and folders on the left, the message list in the middle and the reader on the right. Calendar, Contacts and Settings open in the same window; every message you write gets a [compose window](#writing-mail) of its own.
 
-The sidebar footer shows whether your accounts are up to date, with **Sync now** next to it. Below are the switches between **Mail**, **Calendar** (`A`) and **Contacts** (`P`), shown once a [DAV account](Contacts-and-Calendar.md) has synced calendars or address books, then **Help** (`?` icon) and **Settings** (gear). Only one of mail, calendar, contacts and settings is shown at a time: choosing a folder, Calendar or Contacts, by click or by key, closes the settings, whose changes are already saved.
+The sidebar footer shows whether your accounts are up to date, with **Sync now** next to it. Below are the switches between **Mail** (`⌘1`), **Calendar** (`⌘2`) and **Contacts** (`⌘3`), shown once a [DAV account](Contacts-and-Calendar.md) has synced calendars or address books, then **Help** (`?` icon) and **Settings** (gear). Only one of mail, calendar, contacts and settings is shown at a time: choosing a folder, Calendar or Contacts, by click or by key, closes the settings, whose changes are already saved.
 
 ## First start and help
 
@@ -184,8 +184,9 @@ Press `?` in the main window, or choose Help → Keyboard shortcuts, for the lis
 | `⌘↩` (Ctrl+Enter) | Send (in the compose window) |
 | `R`, `⇧R`, `F` | Reply, reply all, forward |
 | `/` | Search |
-| `A` | Calendar |
-| `P` | Contacts |
+| `⌘1` (Ctrl+1) | Mail |
+| `⌘2` (Ctrl+2) | Calendar |
+| `⌘3` (Ctrl+3) | Contacts |
 | `N` | New event or contact (in Calendar or Contacts) |
 | `L`, `W`, `M`, `T` | In Calendar: list, week and month view, today (`J`/`K` or the arrows move on) |
 | `⌘P` (Ctrl+P) | Print the open message |
