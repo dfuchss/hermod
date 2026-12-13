@@ -95,15 +95,18 @@ impl Fired {
         self.changed |= self.entries.len() != count;
     }
 
-    /// Whether entries changed since the last [`Self::contents`].
+    /// Whether entries changed since the memory was last saved ([`Self::saved`]).
     pub(crate) fn changed(&self) -> bool {
         self.changed
     }
 
-    /// The file and what to write to it (None: kept in memory only); the memory counts as
-    /// saved from now on.
-    pub(crate) fn contents(&mut self) -> Option<(PathBuf, Vec<u8>)> {
+    /// The contents of [`Self::contents`] were written.
+    pub(crate) fn saved(&mut self) {
         self.changed = false;
+    }
+
+    /// The file and what to write to it (None: kept in memory only).
+    pub(crate) fn contents(&self) -> Option<(PathBuf, Vec<u8>)> {
         let path = self.path.clone()?;
         let mut fired: Vec<Entry> = self
             .entries
@@ -153,7 +156,9 @@ mod tests {
         fired.insert(key("single", 100), 1_000);
         fired.insert(key("series", 200), 5_000);
         fired.set_checked_until(300);
+        assert!(fired.changed());
         save(fired.contents()).await.unwrap();
+        fired.saved();
         assert!(!fired.changed());
 
         let mut again = Fired::load(Some(path.clone()));

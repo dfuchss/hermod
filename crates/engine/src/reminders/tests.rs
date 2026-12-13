@@ -545,3 +545,24 @@ async fn floating_times_follow_the_local_zone() {
     assert_eq!(summaries(&reminders), ["Planning"]);
     assert_eq!(reminders[0].local_now, utc("2026-03-10 08:45"));
 }
+
+#[tokio::test]
+async fn a_memory_that_could_not_be_saved_is_saved_at_the_next_check() {
+    let setup = Setup::new();
+    setup
+        .store("meeting.ics", &meeting(&alarm("TRIGGER:-PT15M")))
+        .await;
+    // A folder where the file goes: the write fails.
+    let file = setup.directory.path().join(FIRED_FILE);
+    std::fs::create_dir(&file).expect("test setup");
+    let clock = TestClock::at("2026-03-10 07:45");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    assert!(scheduler.fired.changed());
+    std::fs::remove_dir(&file).expect("test setup");
+    clock.set("2026-03-10 07:46");
+    scheduler.check().await;
+    assert!(!scheduler.fired.changed());
+    let saved = std::fs::read_to_string(&file).expect("saved");
+    assert!(saved.contains("meeting"), "{saved}");
+}

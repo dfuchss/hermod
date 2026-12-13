@@ -408,9 +408,14 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         {
             return;
         }
-        self.saved = Some(now);
-        // A memory that cannot be written stays in memory; the next save tries again.
-        let _ = fired::save(self.fired.contents()).await;
+        // A memory that cannot be written stays in memory and changed: the next check tries
+        // again.
+        if fired::save(self.fired.contents()).await.is_ok() {
+            self.fired.saved();
+            self.saved = Some(now);
+        } else {
+            self.saved = None;
+        }
     }
 
     /// How long to wait for the next check: until the next alarm is due, a minute at most.
