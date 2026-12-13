@@ -47,6 +47,8 @@ pub(crate) struct ComposeWindows {
     /// Each started page's channel for close requests (from [`compose_start`]): it reaches
     /// that page alone.
     pages: Mutex<HashMap<String, Channel<()>>>,
+    /// Hears whether every window closed, while [`close_all`] waits.
+    closed_all: Mutex<Option<tokio::sync::oneshot::Sender<bool>>>,
 }
 
 #[derive(Debug, Default)]
@@ -61,6 +63,8 @@ struct Registry {
     editing_failed: HashMap<String, i64>,
     /// The app quits once every compose window saved and closed.
     quitting: bool,
+    /// Every compose window is to save and close, the app goes on ([`close_all`]).
+    closing_all: bool,
 }
 
 /// Where a draft is to be written.
@@ -143,10 +147,29 @@ impl Registry {
         Some(labels)
     }
 
-    /// A page could not save its draft: it stays open, and so does the app.
-    fn keep_open(&mut self, label: &str) {
+    /// A page could not save its draft: it stays open, and so does the app. Returns whether
+    /// that ends a [`close_all`] that waited.
+    fn keep_open(&mut self, label: &str) -> bool {
         self.closing.remove(label);
         self.quitting = false;
+        std::mem::take(&mut self.closing_all)
+    }
+
+    /// Every window is to save and close: the windows to ask, none if none is open.
+    fn begin_close_all(&mut self) -> Vec<String> {
+        let labels: Vec<String> = self.opening.keys().cloned().collect();
+        self.closing.extend(labels.iter().cloned());
+        self.closing_all = !labels.is_empty();
+        labels
+    }
+
+    /// Whether a [`close_all`] that waited is done: the last window is gone.
+    fn close_all_done(&mut self) -> bool {
+        let done = self.closing_all && self.opening.is_empty();
+        if done {
+            self.closing_all = false;
+        }
+        done
     }
 
     /// Whether the app exits now: it quits and the last compose window is gone.
@@ -181,6 +204,18 @@ impl ComposeWindows {
     fn ask_page_to_close(&self, label: &str) -> bool {
         self.with_pages(|pages| pages.get(label).cloned())
             .is_some_and(|page| page.send(()).is_ok())
+    }
+
+    /// Tells a waiting [`close_all`] whether every window closed.
+    fn finish_close_all(&self, closed: bool) {
+        let waiting = self
+            .closed_all
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(waiting) = waiting {
+            let _ = waiting.send(closed);
+        }
     }
 }
 
@@ -232,6 +267,9 @@ fn build(app: &AppHandle, label: &str) -> Result<(), Box<dyn std::error::Error>>
             if edited_failed {
                 // Unless it was sent, the refused mail shows in the main window again.
                 let _ = handle.emit_to(MAIN_WINDOW, event::FAILED_MAIL_CHANGED, ());
+            }
+            if windows.with(Registry::close_all_done) {
+                windows.finish_close_all(true);
             }
             if handle
                 .state::<ComposeWindows>()
@@ -385,7 +423,9 @@ pub(crate) fn close_compose(
     if close {
         window.destroy().map_err(|error| error.to_string())
     } else {
-        windows.with(|registry| registry.keep_open(window.label()));
+        if windows.with(|registry| registry.keep_open(window.label())) {
+            windows.finish_close_all(false);
+        }
         Ok(())
     }
 }
@@ -408,6 +448,37 @@ pub(crate) fn quit(app: &AppHandle) {
             }
         }
     }
+}
+
+/// How long [`close_all`] waits for the pages to save their drafts.
+const CLOSE_ALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Asks every compose window to save its draft and close, as quitting does, and waits until
+/// all are closed; the app goes on. False if a draft could not be saved (its window stays
+/// open) or a page did not answer in time.
+pub(crate) async fn close_all(app: &AppHandle) -> bool {
+    let windows = app.state::<ComposeWindows>();
+    let (done, closed) = tokio::sync::oneshot::channel();
+    *windows
+        .closed_all
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(done);
+    let labels = windows.with(Registry::begin_close_all);
+    if labels.is_empty() {
+        windows.finish_close_all(true);
+    }
+    for label in labels {
+        if !windows.ask_page_to_close(&label)
+            && let Some(window) = app.get_webview_window(&label)
+        {
+            // Not started: nothing to save.
+            let _ = window.destroy();
+        }
+    }
+    matches!(
+        tokio::time::timeout(CLOSE_ALL_TIMEOUT, closed).await,
+        Ok(Ok(true))
+    )
 }
 
 /// Now, Unix seconds.
@@ -636,6 +707,27 @@ mod tests {
         registry.place(new_message());
         assert!(registry.begin_quit().is_some());
         assert_eq!(registry.begin_quit(), None, "quitting again exits");
+    }
+
+    /// Closing every window for a move waits for the last one; a draft that cannot be saved
+    /// ends the wait without quitting.
+    #[test]
+    fn closing_all_waits_for_every_window_and_stops_at_a_kept_one() {
+        let mut registry = Registry::default();
+        assert_eq!(registry.begin_close_all(), Vec::<String>::new());
+        assert!(!registry.close_all_done(), "nothing waited for");
+        registry.place(new_message());
+        registry.place(new_message());
+        assert_eq!(registry.begin_close_all().len(), 2);
+        let _ = registry.remove("compose-1");
+        assert!(!registry.close_all_done());
+        let _ = registry.remove("compose-2");
+        assert!(registry.close_all_done());
+        assert!(!registry.quit_done(), "the app goes on");
+        registry.place(new_message());
+        assert_eq!(registry.begin_close_all().len(), 1);
+        assert!(registry.keep_open("compose-3"), "ends the wait");
+        assert!(!registry.close_all_done());
     }
 
     /// The first close asks the page to save; a second one closes even if the page hangs.
