@@ -376,3 +376,90 @@ pub(crate) fn release(store: &Store, save: i64) -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::config::{DavAccountConfig, DavCollections};
+    use crate::fake::{FakeConnector, FakeDavServer, FakeServer, QRESYNC};
+    use crate::{Engine, EngineSettings, Error, PasswordSource};
+    use hermod_core::AccountId;
+    use hermod_core::contacts::{AddressBookId, ContactId};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    struct Password;
+
+    impl PasswordSource for Password {
+        fn password(&self, _account: &AccountId) -> Result<String, Error> {
+            Ok("secret".to_owned())
+        }
+
+        fn rejected(&self, _account: &AccountId, _password: &str) {}
+    }
+
+    fn id(name: &str) -> AccountId {
+        AccountId::new(name).expect("account id")
+    }
+
+    fn account(name: &str, user: &str, server: &FakeDavServer) -> DavAccountConfig {
+        DavAccountConfig {
+            id: id(name),
+            url: server.url(),
+            username: user.to_owned(),
+            contacts: true,
+            calendars: false,
+            insecure_plain_loopback: false,
+            collections: DavCollections::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_target_saves_the_copy_while_the_source_is_paused() {
+        let directory = tempfile::TempDir::new().expect("temp dir");
+        let cloud = FakeDavServer::start("ada", "secret").await;
+        let office = FakeDavServer::start("ben", "secret").await;
+        cloud.put(
+            "/remote.php/dav/addressbooks/users/ada/contacts/",
+            "eve.vcf",
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:eve\r\nFN:Eve\r\nEND:VCARD\r\n",
+        );
+        let mail = FakeServer::new(QRESYNC);
+        mail.set_dav_passwords(Arc::new(Password));
+        let engine = Engine::open(
+            directory.path(),
+            Vec::new(),
+            FakeConnector(mail),
+            EngineSettings::default(),
+        )
+        .expect("open engine")
+        .with_dav_accounts(vec![
+            account("cloud", "ada", &cloud),
+            account("office", "ben", &office),
+        ])
+        .expect("DAV accounts");
+        engine.sync_dav(&id("cloud")).await.expect("sync");
+        engine.sync_dav(&id("office")).await.expect("sync");
+        let summaries = engine.dav_accounts().await.expect("accounts");
+        let target = summaries
+            .iter()
+            .find(|summary| summary.id == "office")
+            .map_or_else(
+                || panic!("no office"),
+                |summary| summary.address_books[0].id,
+            );
+        let eve = engine.contact_list().await.expect("list")[0].id;
+        engine.paused_accounts().insert(id("cloud"));
+        engine
+            .move_contact(ContactId(eve), AddressBookId(target))
+            .await
+            .expect("move");
+        let copy = "/remote.php/dav/addressbooks/users/ben/contacts/eve.vcf";
+        for _ in 0..100 {
+            if office.data(copy).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(office.data(copy).is_some(), "the target saved the copy");
+    }
+}

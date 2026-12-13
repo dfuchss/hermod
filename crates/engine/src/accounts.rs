@@ -238,6 +238,12 @@ impl<C: Connector> Engine<C> {
         other_server: bool,
         park_queue: bool,
     ) -> Result<(), Error> {
+        if !other_server {
+            let checked = account.clone();
+            self.store
+                .try_run(move |store| crate::dav::check_switched_off(store, &checked))
+                .await?;
+        }
         let parked = if park_queue {
             self.park_dav_changes(&account, true).await?
         } else {
@@ -401,7 +407,9 @@ impl<C: Connector> Engine<C> {
         self.paused_accounts().contains(id)
     }
 
-    fn paused_accounts(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<AccountId>> {
+    pub(crate) fn paused_accounts(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashSet<AccountId>> {
         self.paused.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

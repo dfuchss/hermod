@@ -381,10 +381,10 @@ async fn a_copy_the_target_refuses_keeps_the_original() {
     let (setup, original) = with_eve().await;
     let source = setup.book("cloud", "Contacts").await;
     let target = setup.book("office", "Contacts").await;
-    // As after a crash right after the copy was saved: the target has the UID already.
+    // Another item with the same UID in the target.
     let earlier = setup
         .office
-        .put(&contacts_of("ben"), "eve.vcf", &vcard("eve", "Eve"));
+        .put(&contacts_of("ben"), "eve.vcf", &vcard("eve", "Eve Other"));
     setup
         .engine
         .move_contact(setup.contact("Eve").await, target)
@@ -409,9 +409,96 @@ async fn a_copy_the_target_refuses_keeps_the_original() {
     assert!(setup.office.data(&earlier).is_some());
     assert_eq!(
         setup.contacts().await,
-        vec![(source.0, "Eve".to_owned()), (target.0, "Eve".to_owned())]
+        vec![
+            (source.0, "Eve".to_owned()),
+            (target.0, "Eve Other".to_owned())
+        ]
     );
     assert_eq!(setup.pending().await, 0);
+}
+
+#[tokio::test]
+async fn a_copy_saved_before_its_answer_was_lost_counts_as_saved() {
+    let (setup, original) = with_eve().await;
+    let target = setup.book("office", "Contacts").await;
+    // As after a crash right after the server took the copy: the same card is there already.
+    let earlier = setup
+        .office
+        .put(&contacts_of("ben"), "eve.vcf", &vcard("eve", "Eve"));
+    let copy = setup
+        .engine
+        .move_contact(setup.contact("Eve").await, target)
+        .await
+        .expect("move");
+    setup.replay("office").await;
+    setup.replay("cloud").await;
+    assert_eq!(setup.conflicts().await, Vec::new());
+    assert_eq!(setup.cloud.data(&original), None);
+    assert_eq!(
+        setup.engine.contact(copy).await.expect("copy").remote_id,
+        earlier
+    );
+    setup.sync().await;
+    assert_eq!(setup.contacts().await, vec![(target.0, "Eve".to_owned())]);
+    assert_eq!(setup.pending().await, 0);
+}
+
+#[tokio::test]
+async fn keep_mine_on_a_released_deletion_deletes_the_original() {
+    let (setup, original) = with_eve().await;
+    let target = setup.book("cloud", "Friends").await;
+    setup.cloud.set_unavailable(true);
+    setup
+        .engine
+        .move_contact(setup.contact("Eve").await, target)
+        .await
+        .expect("move");
+    setup.cloud.put(
+        &contacts_of("ada"),
+        "eve.vcf",
+        &vcard("eve", "Eve (theirs)"),
+    );
+    setup.cloud.set_unavailable(false);
+    // One replay saves the copy, releases the deletion and parks it as a conflict.
+    setup.replay("cloud").await;
+    let conflicts = setup.conflicts().await;
+    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+    setup
+        .engine
+        .resolve_dav_conflict(conflicts[0].id, ConflictChoice::KeepMine)
+        .await
+        .expect("keep mine");
+    setup.replay("cloud").await;
+    assert_eq!(setup.cloud.data(&original), None);
+    assert!(setup.cloud.data(&format!("{}eve.vcf", friends())).is_some());
+    setup.sync().await;
+    assert_eq!(setup.contacts().await, vec![(target.0, "Eve".to_owned())]);
+    assert_eq!(setup.pending().await, 0);
+}
+
+#[tokio::test]
+async fn switching_contacts_off_waits_for_a_moves_deletion() {
+    let (setup, original) = with_eve().await;
+    let target = setup.book("office", "Contacts").await;
+    setup.office.set_unavailable(true);
+    setup
+        .engine
+        .move_contact(setup.contact("Eve").await, target)
+        .await
+        .expect("move");
+    let mut off = account("cloud", "ada", &setup.cloud);
+    off.contacts = false;
+    let refused = setup.engine.update_dav_account(off).await;
+    assert!(
+        matches!(refused, Err(Error::CollectionHasChanges { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(setup.pending().await, 2);
+    // The deletion still goes once the copy is saved.
+    setup.office.set_unavailable(false);
+    setup.replay("office").await;
+    setup.replay("cloud").await;
+    assert_eq!(setup.cloud.data(&original), None);
 }
 
 #[tokio::test]
@@ -510,6 +597,40 @@ async fn a_repeating_event_moves_as_a_whole_series_to_another_account() {
         text.contains("UID:series") && text.contains("RECURRENCE-ID"),
         "{text}"
     );
+    assert_eq!(setup.pending().await, 0);
+}
+
+/// A series without an ORGANIZER whose changed second occurrence has an attendee.
+fn attended_occurrence() -> String {
+    let year = year();
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n\
+         BEGIN:VEVENT\r\nUID:club\r\nDTSTAMP:20260101T000000Z\r\n\
+         DTSTART:{year}0501T090000Z\r\nDTEND:{year}0501T100000Z\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Club\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:club\r\nDTSTAMP:20260101T000000Z\r\n\
+         RECURRENCE-ID:{year}0508T090000Z\r\nDTSTART:{year}0508T110000Z\r\n\
+         DTEND:{year}0508T120000Z\r\nSUMMARY:Club with a guest\r\n\
+         ATTENDEE:mailto:guest@example.invalid\r\nEND:VEVENT\r\n\
+         END:VCALENDAR\r\n"
+    )
+}
+
+#[tokio::test]
+async fn attendees_of_one_occurrence_or_without_an_organizer_keep_the_event() {
+    let setup = Setup::new().await;
+    let personal = setup.cloud.calendar("personal");
+    setup
+        .cloud
+        .put(&personal, "club.ics", &attended_occurrence());
+    setup.sync().await;
+    let events = setup.events().await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    let moved = setup
+        .engine
+        .move_event(EventId(events[0].0), setup.calendar("cloud", "Work").await)
+        .await;
+    assert!(matches!(moved, Err(Error::DavChange(_))), "{moved:?}");
     assert_eq!(setup.pending().await, 0);
 }
 

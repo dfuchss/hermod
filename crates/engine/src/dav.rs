@@ -234,28 +234,31 @@ impl<C: Connector> Engine<C> {
     }
 
     /// After a move: the target's account replays (saving the copy), then the source's account
-    /// (whose deletion of the original waited for the copy), without waiting for either. If the
-    /// copy cannot be saved now, the deletion goes with a later replay of the source's account.
+    /// (whose deletion of the original waited for the copy), without waiting for either. An
+    /// actor that is paused or stopped is skipped (it replays when it starts again); the other
+    /// one is still asked. If the copy cannot be saved now, the deletion goes with a later
+    /// replay of the source's account.
     pub(crate) async fn nudge_after_move(&self, moved: &crate::dav_move::Moved) {
-        let Some(source) = &moved.source else {
-            return self.nudge_dav(&moved.target).await;
-        };
-        self.reminders.calendars_changed();
-        let (Ok(first), Ok(then)) = (
-            self.dav_commands(&moved.target).await,
-            self.dav_commands(source).await,
-        ) else {
-            // A paused or stopped actor replays when it starts again.
-            return;
+        if matches!(moved.copy, crate::dav_queue::Item::Event(_)) {
+            self.reminders.calendars_changed();
+        }
+        let first = self.dav_commands(&moved.target).await.ok();
+        let then = match &moved.source {
+            Some(source) => self.dav_commands(source).await.ok(),
+            None => None,
         };
         tokio::spawn(async move {
-            let (reply, response) = oneshot::channel();
-            if first
-                .send(DavCommand::Replay { reply: Some(reply) })
-                .await
-                .is_ok()
-                && matches!(response.await, Ok(Ok(_)))
-            {
+            if let Some(first) = first {
+                let (reply, response) = oneshot::channel();
+                let sent = first
+                    .send(DavCommand::Replay { reply: Some(reply) })
+                    .await
+                    .is_ok();
+                if !sent || !matches!(response.await, Ok(Ok(_))) {
+                    return;
+                }
+            }
+            if let Some(then) = then {
                 let _ = then.send(DavCommand::Replay { reply: None }).await;
             }
         });
@@ -378,18 +381,60 @@ impl<C: Connector> Engine<C> {
 
 /// Stores the DAV account and removes what it no longer syncs: its address books with their
 /// contacts if contacts are switched off, its calendars with their events if calendars are.
+/// One whose items have changes waiting for the server stays with them (a move's waiting
+/// deletion of its original, for one), so nothing is dropped silently; see also
+/// [`check_switched_off`].
 pub(crate) fn register(
     store: &mut Store,
     account: &DavAccountConfig,
 ) -> Result<(), hermod_store::Error> {
     store.upsert_account(&account.id)?;
+    // If the queue cannot be read, nothing is removed.
+    let Ok((books, calendars)) = dav_queue::collections_with_changes(store, &account.id) else {
+        return Ok(());
+    };
     if !account.contacts {
-        store.remove_address_books_except(&account.id, &[])?;
-        store.set_listed_collections(&account.id, CollectionKind::AddressBook, &[])?;
+        let kept: Vec<String> = store
+            .address_books(&account.id)?
+            .into_iter()
+            .filter(|book| books.contains(&book.id))
+            .map(|book| book.remote_id)
+            .collect();
+        store.remove_address_books_except(&account.id, &kept)?;
+        if kept.is_empty() {
+            store.set_listed_collections(&account.id, CollectionKind::AddressBook, &[])?;
+        }
     }
     if !account.calendars {
-        store.remove_calendars_except(&account.id, &[])?;
-        store.set_listed_collections(&account.id, CollectionKind::Calendar, &[])?;
+        let kept: Vec<String> = store
+            .calendars(&account.id)?
+            .into_iter()
+            .filter(|calendar| calendars.contains(&calendar.id))
+            .map(|calendar| calendar.remote_id)
+            .collect();
+        store.remove_calendars_except(&account.id, &kept)?;
+        if kept.is_empty() {
+            store.set_listed_collections(&account.id, CollectionKind::Calendar, &[])?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses switching off contacts or calendars of the account (`account` as it will be) while
+/// changes of their items wait for the server ([`Error::CollectionHasChanges`]).
+pub(crate) fn check_switched_off(store: &Store, account: &DavAccountConfig) -> Result<(), Error> {
+    let (books, calendars) = dav_queue::collections_with_changes(store, &account.id)?;
+    if !account.contacts && !books.is_empty() {
+        return Err(Error::CollectionHasChanges {
+            name: format!("An address book of {}", account.id),
+            settled_in: "Contacts",
+        });
+    }
+    if !account.calendars && !calendars.is_empty() {
+        return Err(Error::CollectionHasChanges {
+            name: format!("A calendar of {}", account.id),
+            settled_in: "Calendar",
+        });
     }
     Ok(())
 }
