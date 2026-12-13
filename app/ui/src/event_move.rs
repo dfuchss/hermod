@@ -47,6 +47,8 @@ pub(crate) fn MoveButton(
     target: MoveTarget,
     form: DraftForm,
     scope: Option<(RwSignal<Scope>, OccurrenceRef)>,
+    /// The editor is saving or moving: nothing else starts meanwhile.
+    busy: RwSignal<bool>,
 ) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let editor = expect_context::<EventEditor>();
@@ -74,10 +76,10 @@ pub(crate) fn MoveButton(
             Err(problem) => return ui.notify(NoticeKind::Error, problem),
         };
         if pristine.as_ref() == Some(&draft) {
-            return run(ui, editor, (event, calendar), Plan::Move);
+            return run(ui, editor, busy, (event, calendar), Plan::Move);
         }
         match scoped_occurrence(scope) {
-            None => run(ui, editor, (event, calendar), Plan::Series(draft)),
+            None => run(ui, editor, busy, (event, calendar), Plan::Series(draft)),
             Some(occurrence) => asked.set(Some(Asked {
                 calendar,
                 occurrence,
@@ -87,12 +89,12 @@ pub(crate) fn MoveButton(
     });
     view! {
         {move || (!destinations.with(Vec::is_empty)).then(|| view! {
-            <button type="button" class="ghost" on:click=open.clone()>
+            <button type="button" class="ghost" disabled=move || busy.get() on:click=open.clone()>
                 <Icon icon=icondata::LuFolderInput />"Move to…"
             </button>
         })}
         <MoveDialog request on_pick=pick />
-        <SaveFirst asked event />
+        <SaveFirst asked event busy />
     }
 }
 
@@ -114,7 +116,7 @@ fn hint(recurring: bool) -> &'static str {
 
 /// Changes to one occurrence and a move of the series: save them first, or move without them.
 #[component]
-fn SaveFirst(asked: RwSignal<Option<Asked>>, event: i64) -> impl IntoView {
+fn SaveFirst(asked: RwSignal<Option<Asked>>, event: i64, busy: RwSignal<bool>) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let editor = expect_context::<EventEditor>();
     let choose = move |save: bool| {
@@ -127,7 +129,7 @@ fn SaveFirst(asked: RwSignal<Option<Asked>>, event: i64) -> impl IntoView {
         } else {
             Plan::Move
         };
-        run(ui, editor, (event, chosen.calendar), plan);
+        run(ui, editor, busy, (event, chosen.calendar), plan);
     };
     view! {
         <Modal open=Signal::derive(move || asked.with(Option::is_some)) on_close=move || asked.set(None) class="save-first-dialog">
@@ -149,8 +151,19 @@ fn SaveFirst(asked: RwSignal<Option<Asked>>, event: i64) -> impl IntoView {
     }
 }
 
-/// Carries out the move of `event` into `calendar` (the pair) the way `plan` says.
-fn run(ui: Ui, editor: EventEditor, (event, calendar): (i64, i64), plan: Plan) {
+/// Carries out the move of `event` into `calendar` (the pair) the way `plan` says, unless the
+/// editor is `busy` saving or moving already.
+fn run(
+    ui: Ui,
+    editor: EventEditor,
+    busy: RwSignal<bool>,
+    (event, calendar): (i64, i64),
+    plan: Plan,
+) {
+    if busy.get_untracked() {
+        return;
+    }
+    busy.set(true);
     let place = ui.calendars().with_untracked(|calendars| {
         calendars
             .iter()
@@ -176,6 +189,7 @@ fn run(ui: Ui, editor: EventEditor, (event, calendar): (i64, i64), plan: Plan) {
                 }
             }
         };
+        busy.set(false);
         if ui.report(result).is_some() {
             ui.notify(NoticeKind::Success, format!("Event moved to {place}"));
             editor.close();

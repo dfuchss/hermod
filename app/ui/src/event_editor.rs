@@ -161,6 +161,9 @@ fn EventForm(
     let series = scope.is_none_or(|(scope, _)| scope.get_untracked() == Scope::Series);
     let save = move |submit: leptos::ev::SubmitEvent| {
         submit.prevent_default();
+        if saving.get_untracked() {
+            return;
+        }
         let draft = match form.draft() {
             Ok(draft) => draft,
             Err(problem) => return error.set(Some(problem)),
@@ -211,7 +214,7 @@ fn EventForm(
                 {event.map(|event| view! {
                     <div class="actions-start">
                         <DeleteButton event occurrence=scoped_occurrence(scope) />
-                        <MoveButton target=MoveTarget { event, calendar: draft.calendar, title: draft.summary.clone(), pristine: pristine.clone() } form scope />
+                        <MoveButton target=MoveTarget { event, calendar: draft.calendar, title: draft.summary.clone(), pristine: pristine.clone() } form scope busy=saving />
                     </div>
                 })}
                 <button type="button" on:click=move |_| editor.close()>"Cancel"</button>
