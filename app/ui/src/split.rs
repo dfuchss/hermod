@@ -1,8 +1,9 @@
 //! The mail panes: the message list beside the reader (the columns layout), or above it with
 //! a splitter between them (the stacked layout, Thunderbird's classic view). The splitter is
 //! dragged with the pointer or moved with the arrow keys; the height is saved when it is let
-//! go or the keys rest (`stacked_list_height`, saved on its own with the layout). The stylesheet keeps the height
-//! between the minimums of both panes, so a smaller window never hides either.
+//! go or the keys rest (`stacked_list_height`, saved on its own with the layout). The
+//! stylesheet keeps the height between the minimums of both panes, so a smaller window never
+//! hides either.
 
 use crate::settings::{Settings, save_layout};
 use crate::state::Ui;
@@ -231,6 +232,17 @@ impl Bar {
         self.refresh_later();
     }
 
+    /// The splitter goes (another screen, the columns layout): a height still moving or
+    /// waiting for the keys to rest is saved now, and the panes show the saved one.
+    fn flush(self) {
+        let _ = self.keys.try_update_value(|keys| *keys += 1);
+        let _ = self.drag.try_set_value(None);
+        if let Some(Some(height)) = self.split.dragged.try_get_untracked() {
+            save(self.ui, self.settings, Some(height));
+            let _ = self.split.dragged.try_set(None);
+        }
+    }
+
     fn reset(self) {
         // A key save still waiting would fix a height again.
         self.keys.update_value(|keys| *keys += 1);
@@ -260,7 +272,10 @@ pub(crate) fn Splitter() -> impl IntoView {
         bar.refresh_later();
     });
     let resize = window_event_listener(leptos::ev::resize, move |_| bar.refresh());
-    on_cleanup(move || resize.remove());
+    on_cleanup(move || {
+        resize.remove();
+        bar.flush();
+    });
     let dragged = bar.split.dragged;
     let value = bar.value;
     move || {
