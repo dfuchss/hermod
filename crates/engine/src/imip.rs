@@ -299,6 +299,20 @@ pub(crate) fn invited_copy(
     calendar_copy(&base, me, response)
 }
 
+/// The user's copy `copy` (an iCalendar object) with the user's (`me`, lowercase) answer
+/// taken back (PARTSTAT=NEEDS-ACTION): created first on a server that sends the answer, so
+/// that the answer reaches it as a change. None if it does not parse or `me` is not invited.
+pub(crate) fn unanswered(copy: &str, me: &str) -> Option<String> {
+    let mut calendar = ICalendar::parse(copy).ok()?;
+    set_partstat(
+        &mut calendar,
+        me,
+        &ICalendarParticipationStatus::NeedsAction,
+        None,
+    )
+    .then(|| calendar.to_string())
+}
+
 /// `calendar` without any VALARM.
 pub(crate) fn without_alarms(calendar: &ICalendar) -> ICalendar {
     let mut stripped = calendar.clone();

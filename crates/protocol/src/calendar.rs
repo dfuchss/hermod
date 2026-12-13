@@ -206,6 +206,12 @@ pub struct Invitation {
     /// be written: where a new event goes unless the user picks another (None: the default).
     #[serde(default)]
     pub target_calendar: Option<i64>,
+    /// The calendars (ids) whose server sends the user's answer itself (RFC 6638): for a
+    /// stored event at most its calendar (none if it is read-only), else each writable one a
+    /// new copy could go to. Hermod mails
+    /// the answer for any other, and a decline of an event that is not stored always.
+    #[serde(default)]
+    pub server_answers: Vec<i64>,
 }
 
 /// How often a repeating event repeats.
@@ -337,4 +343,21 @@ pub struct EventDetails {
     pub locked: Option<String>,
     /// A change waits to be saved on the server (offline, or a conflict to resolve).
     pub pending: bool,
+    /// Who sends the user's answer to this invitation.
+    #[serde(default)]
+    pub answered_by: AnswerSender,
+}
+
+/// Who sends the user's answer to an invitation to the organizer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnswerSender {
+    /// Hermod, by mail (iMIP).
+    #[default]
+    Hermod,
+    /// The calendar server (RFC 6638), from the user's copy in the calendar.
+    Server,
+    /// The event's calendar is read-only: only a decline can be sent, by Hermod (mail), and
+    /// the copy stays as it is.
+    DeclineOnly,
 }

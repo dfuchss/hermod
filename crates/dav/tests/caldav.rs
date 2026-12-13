@@ -225,6 +225,7 @@ async fn an_answer_puts_the_copy_and_leaves_the_reply_to_be_mailed() {
             item: None,
             name: "invited",
             copy: Some(&copy),
+            unanswered: None,
             reply,
         },
     )
@@ -246,6 +247,7 @@ async fn an_answer_puts_the_copy_and_leaves_the_reply_to_be_mailed() {
             item: Some(&stale),
             name: "invited",
             copy: Some(&event("invited", "Changed")),
+            unanswered: None,
             reply,
         },
     )
@@ -260,6 +262,7 @@ async fn an_answer_puts_the_copy_and_leaves_the_reply_to_be_mailed() {
             item: None,
             name: "other",
             copy: None,
+            unanswered: None,
             reply,
         },
     )
@@ -267,6 +270,34 @@ async fn an_answer_puts_the_copy_and_leaves_the_reply_to_be_mailed() {
     .expect("declined");
     assert_eq!(declined.item, None);
     assert_eq!(declined.reply_by_mail.as_deref(), Some(reply));
+}
+
+#[tokio::test]
+async fn a_new_copy_for_the_server_to_answer_from_is_created_unanswered_then_answered() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    let calendar = server.calendar("personal");
+    let mut backend = backend(&server.dav_url());
+    backend.calendars().await.expect("calendars");
+    let unanswered = event("invited", "Unanswered");
+    let copy = event("invited", "Answered");
+    let reply = "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nEND:VCALENDAR\r\n";
+    let responded = answer(
+        &mut backend,
+        &InvitationAnswer {
+            collection: &calendar,
+            item: None,
+            name: "invited",
+            copy: Some(&copy),
+            unanswered: Some(&unanswered),
+            reply,
+        },
+    )
+    .await
+    .expect("answered");
+    let item = responded.item.expect("the copy is kept");
+    assert_eq!(server.data(&item.id).as_deref(), Some(copy.as_str()));
+    let bodies: Vec<String> = server.puts().into_iter().map(|(_, body)| body).collect();
+    assert_eq!(bodies, [unanswered, copy]);
 }
 
 #[tokio::test]

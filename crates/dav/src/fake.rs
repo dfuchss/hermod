@@ -87,6 +87,8 @@ struct DavState {
     etags: u64,
     collections: BTreeMap<String, Collection>,
     requests: Vec<String>,
+    /// The body of every PUT so far, with its path, in order.
+    puts: Vec<(String, String)>,
     /// The compliance classes OPTIONS answers announce (the `DAV` header); None: OPTIONS is
     /// answered with 503.
     compliance: Option<&'static str>,
@@ -94,6 +96,8 @@ struct DavState {
     calendar_addresses: Vec<String>,
     /// How many of the next DELETE requests are answered with 503.
     failing_deletes: u32,
+    /// After this many more PUT requests, the next one is answered with 503.
+    failing_put: Option<u32>,
     /// Items a multiget answers with this status instead of their data, collections whose
     /// REPORTs answer it, and under [`EVERYTHING`] the status of every request.
     refused: BTreeMap<String, StatusCode>,
@@ -209,9 +213,11 @@ impl FakeDavServer {
                 etags: 0,
                 collections: BTreeMap::new(),
                 requests: Vec::new(),
+                puts: Vec::new(),
                 compliance: Some(COMPLIANCE),
                 calendar_addresses: Vec::new(),
                 failing_deletes: 0,
+                failing_put: None,
                 refused: BTreeMap::new(),
             })),
             address,
@@ -433,6 +439,12 @@ impl FakeDavServer {
         self.state().failing_deletes += 1;
     }
 
+    /// After `successes` more PUT requests, the next one is answered with 503, as if the
+    /// connection broke off.
+    pub fn fail_put_after(&self, successes: u32) {
+        self.state().failing_put = Some(successes);
+    }
+
     /// With it, every request is answered with 503, as by a server that is down.
     pub fn set_unavailable(&self, unavailable: bool) {
         let mut state = self.state();
@@ -477,6 +489,11 @@ impl FakeDavServer {
     /// The requests so far, as `METHOD path` (REPORTs with their report name).
     pub fn requests(&self) -> Vec<String> {
         self.state().requests.clone()
+    }
+
+    /// Every PUT so far as path and body, in order (refused ones too).
+    pub fn puts(&self) -> Vec<(String, String)> {
+        self.state().puts.clone()
     }
 
     fn state(&self) -> MutexGuard<'_, DavState> {
@@ -886,6 +903,15 @@ fn converted(data: &str, version: &str) -> String {
 }
 
 fn put(state: &mut DavState, call: &Call) -> Response<Full<Bytes>> {
+    state.puts.push((call.path.clone(), call.body.clone()));
+    match state.failing_put {
+        Some(0) => {
+            state.failing_put = None;
+            return status(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        Some(left) => state.failing_put = Some(left - 1),
+        None => {}
+    }
     match state.collection_of(&call.path) {
         None => return status(StatusCode::CONFLICT),
         Some(collection) if collection.read_only => return status(StatusCode::FORBIDDEN),

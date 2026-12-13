@@ -380,6 +380,7 @@ async fn answers_one_occurrence<B: CalendarBackend>(backend: &mut B, calendar: &
             item: Some(&item),
             name: &uid,
             copy: Some(&copy),
+            unanswered: None,
             reply,
         })
         .await

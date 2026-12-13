@@ -261,6 +261,9 @@ pub(crate) struct Respond {
     pub(crate) event: Option<StoredEvent>,
     pub(crate) uid: String,
     pub(crate) copy: Option<String>,
+    /// For a new copy the server answers from: `copy` unanswered, created first (see
+    /// [`InvitationAnswer::unanswered`]).
+    pub(crate) unanswered: Option<String>,
     pub(crate) reply: String,
 }
 
@@ -280,6 +283,7 @@ pub(crate) async fn respond<C: Connector>(
         item: item.as_ref(),
         name: &respond.uid,
         copy: respond.copy.as_deref(),
+        unanswered: respond.unanswered.as_deref(),
         reply: &respond.reply,
     };
     let backend = &mut discovered(slot, context).await?.backend;
@@ -296,6 +300,11 @@ pub(crate) async fn respond<C: Connector>(
                 None => store.insert_event(calendar, &stored).map(drop),
             })
             .await?;
+    }
+    if responded.unanswered_only {
+        return Err(Error::Invitation(
+            "The event is in your calendar, but your answer was not sent. Answer again.".to_owned(),
+        ));
     }
     Ok(responded.reply_by_mail)
 }

@@ -5,7 +5,7 @@ use crate::error::from_webdav;
 use hermod_core::calendar::{
     CalendarBackend, InvitationAnswer, RemoteCalendar, Responded, Scheduling,
 };
-use hermod_core::collections::{BackendError, CollectionBackend};
+use hermod_core::collections::{BackendError, CollectionBackend, ItemVersion};
 use http::Uri;
 use libdav::caldav::{CalendarComponent, FindCalendars, GetSupportedComponents, GetUserAddressSet};
 use libdav::names;
@@ -126,16 +126,41 @@ impl CalendarBackend for CalDavBackend {
     /// iTIP over iMIP: the user's copy is PUT (guarded like any change), and the reply is left
     /// to the caller to mail. A copy with SCHEDULE-AGENT=CLIENT on the organizer keeps a
     /// scheduling server (RFC 6638) from sending a reply of its own; without it, the server
-    /// sends the reply, and the caller mails none.
+    /// sends the reply, and the caller mails none. A new copy for the server to answer from is
+    /// created unanswered first, then answered (see [`InvitationAnswer::unanswered`]).
     async fn respond(&mut self, answer: &InvitationAnswer<'_>) -> Result<Responded, BackendError> {
         let item = match (answer.copy, answer.item) {
             (Some(copy), Some(item)) => Some(self.update(answer.collection, item, copy).await?),
-            (Some(copy), None) => Some(self.create(answer.collection, answer.name, copy).await?),
+            (Some(copy), None) => {
+                let first = answer.unanswered.unwrap_or(copy);
+                let created = self.create(answer.collection, answer.name, first).await?;
+                if answer.unanswered.is_none() {
+                    Some(created)
+                } else {
+                    let item = ItemVersion {
+                        id: created.id.clone(),
+                        version: created.version.clone(),
+                    };
+                    match self.update(answer.collection, &item, copy).await {
+                        Ok(answered) => Some(answered),
+                        // The copy is there, unanswered: the caller keeps it, so that answering
+                        // again simply answers it.
+                        Err(_) => {
+                            return Ok(Responded {
+                                item: Some(created),
+                                reply_by_mail: None,
+                                unanswered_only: true,
+                            });
+                        }
+                    }
+                }
+            }
             (None, _) => None,
         };
         Ok(Responded {
             item,
             reply_by_mail: Some(answer.reply.to_owned()),
+            unanswered_only: false,
         })
     }
 }

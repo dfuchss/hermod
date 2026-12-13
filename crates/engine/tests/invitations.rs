@@ -1531,6 +1531,175 @@ async fn on_a_scheduling_server_the_server_sends_my_answer() {
     assert_eq!(setup.mail.sent_mail(), Vec::new());
 }
 
+/// The PUTs of my copy of Olga's "Planning", in order.
+fn puts_of_planning(setup: &Setup) -> Vec<String> {
+    setup
+        .dav
+        .puts()
+        .into_iter()
+        .map(|(_, body)| body)
+        .filter(|body| body.contains("planning-1"))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_new_copy_for_the_server_goes_in_unanswered_first_so_that_it_replies_once() {
+    let setup = Setup::new().await;
+    setup.schedules_for(&["ada@example.invalid"]).await;
+    let message = setup.invited_by_olga().await;
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Tentative, None, false)
+        .await
+        .expect("tentative");
+    // Created unanswered (no reply from any server), then answered: the change is what a
+    // scheduling server replies to.
+    let puts = puts_of_planning(&setup);
+    assert_eq!(puts.len(), 2, "{puts:?}");
+    assert!(
+        puts[0].contains("PARTSTAT=NEEDS-ACTION:mailto:ada@"),
+        "{}",
+        puts[0]
+    );
+    assert!(puts[1].contains("PARTSTAT=TENTATIVE"), "{}", puts[1]);
+    assert!(puts.iter().all(|put| !put.contains("SCHEDULE-AGENT")));
+    setup.engine.sync(&work()).await.expect("send");
+    assert_eq!(setup.mail.sent_mail(), Vec::new());
+
+    // A copy that is there already is simply answered.
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
+        .await
+        .expect("accept");
+    let puts = puts_of_planning(&setup);
+    assert_eq!(puts.len(), 3, "{puts:?}");
+    assert!(puts[2].contains("PARTSTAT=ACCEPTED"), "{}", puts[2]);
+    setup.engine.sync(&work()).await.expect("send");
+    assert_eq!(setup.mail.sent_mail(), Vec::new());
+}
+
+/// Accepting Olga's invitation on a scheduling server whose second PUT (the answer on the new
+/// unanswered copy) breaks off: refused with a clear text, the unanswered copy kept.
+async fn accept_breaks_off_after_the_copy(setup: &Setup) -> MessageId {
+    setup.schedules_for(&["ada@example.invalid"]).await;
+    let message = setup.invited_by_olga().await;
+    setup.dav.fail_put_after(1);
+    let refused = setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
+        .await
+        .expect_err("the answer did not go");
+    assert_eq!(
+        refused.to_string(),
+        "The event is in your calendar, but your answer was not sent. Answer again."
+    );
+    assert!(
+        setup
+            .my_copy()
+            .contains("PARTSTAT=NEEDS-ACTION:mailto:ada@")
+    );
+    message
+}
+
+/// Answering again after the break: one more PUT, which answers the kept copy, and no mail.
+async fn answers_the_kept_copy_once(setup: &Setup, message: MessageId) {
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
+        .await
+        .expect("accept again");
+    let puts = puts_of_planning(setup);
+    assert_eq!(puts.len(), 3, "created, broke off, answered: {puts:?}");
+    assert!(puts[2].contains("PARTSTAT=ACCEPTED"), "{}", puts[2]);
+    assert!(setup.my_copy().contains("PARTSTAT=ACCEPTED"));
+    setup.engine.sync(&work()).await.expect("send");
+    assert_eq!(setup.mail.sent_mail(), Vec::new());
+}
+
+#[tokio::test]
+async fn an_answer_that_broke_off_after_the_copy_is_answered_again_before_a_sync() {
+    let setup = Setup::new().await;
+    let message = accept_breaks_off_after_the_copy(&setup).await;
+    answers_the_kept_copy_once(&setup, message).await;
+}
+
+#[tokio::test]
+async fn an_answer_that_broke_off_after_the_copy_is_answered_again_after_a_sync() {
+    let setup = Setup::new().await;
+    let message = accept_breaks_off_after_the_copy(&setup).await;
+    setup.sync().await;
+    answers_the_kept_copy_once(&setup, message).await;
+}
+
+#[tokio::test]
+async fn a_new_copy_hermod_answers_goes_in_once_with_the_answer() {
+    let setup = Setup::new().await;
+    setup.sync().await;
+    let message = setup.invited_by_olga().await;
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
+        .await
+        .expect("accept");
+    let puts = puts_of_planning(&setup);
+    assert_eq!(puts.len(), 1, "{puts:?}");
+    assert!(puts[0].contains("SCHEDULE-AGENT=CLIENT"), "{}", puts[0]);
+    setup.engine.sync(&work()).await.expect("send");
+    assert_eq!(setup.mail.sent_mail().len(), 1);
+}
+
+#[tokio::test]
+async fn an_invitation_in_a_read_only_calendar_can_only_be_declined_by_mail() {
+    let setup = Setup::new().await;
+    setup.schedules_for(&["ada@example.invalid"]).await;
+    let message = setup.invited_by_olga().await;
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
+        .await
+        .expect("accept");
+    setup.dav.set_read_only(&setup.calendar, true);
+    setup.sync().await;
+    let invitation = setup.invitation(message).await;
+    assert_eq!(invitation.server_answers, Vec::<i64>::new());
+    let event = EventId(invitation.stored.expect("stored").event);
+    let details = setup
+        .engine
+        .event_details(event, None)
+        .await
+        .expect("details");
+    assert_eq!(
+        details.answered_by,
+        hermod_protocol::AnswerSender::DeclineOnly
+    );
+    let puts = setup.dav.puts().len();
+    setup
+        .engine
+        .respond_to_event(event, None, InvitationResponse::Tentative)
+        .await
+        .expect_err("read-only");
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Decline, None, false)
+        .await
+        .expect("decline");
+    setup
+        .engine
+        .respond_to_event(event, None, InvitationResponse::Decline)
+        .await
+        .expect("decline from the calendar");
+    assert_eq!(setup.dav.puts().len(), puts, "the copy stays as it is");
+    assert!(setup.my_copy().contains("PARTSTAT=ACCEPTED"));
+    setup.engine.sync(&work()).await.expect("send");
+    let sent = setup.mail.sent_mail();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(
+        sent.iter()
+            .all(|mail| mail.raw.contains("Subject: Declined: Planning"))
+    );
+}
+
 #[tokio::test]
 async fn an_account_set_to_hermod_mails_on_a_scheduling_server() {
     let setup = Setup::new().await;
@@ -1628,6 +1797,34 @@ async fn declining_an_invitation_not_in_the_calendar_is_mailed_even_for_the_serv
     let sent = setup.mail.sent_mail();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert!(sent[0].raw.contains("Subject: Declined: Planning"));
+}
+
+#[tokio::test]
+async fn without_a_calendar_to_write_an_invitation_can_only_be_declined_by_mail() {
+    let setup = Setup::new().await;
+    setup.dav.set_read_only(&setup.calendar, true);
+    setup.sync().await;
+    let message = setup.invited_by_olga().await;
+    let invitation = setup.engine.invitation(message, 0).await.expect("read");
+    assert_eq!(
+        invitation.expect("invitation").server_answers,
+        Vec::<i64>::new()
+    );
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
+        .await
+        .expect_err("no calendar for it");
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Decline, None, false)
+        .await
+        .expect("decline");
+    setup.engine.sync(&work()).await.expect("send");
+    let sent = setup.mail.sent_mail();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].raw.contains("Subject: Declined: Planning"));
+    assert_eq!(setup.dav.puts(), Vec::new());
 }
 
 #[tokio::test]

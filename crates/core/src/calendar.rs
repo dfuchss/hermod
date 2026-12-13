@@ -53,6 +53,12 @@ pub struct InvitationAnswer<'a> {
     /// The user's copy with the answer (iCalendar); None: none is kept (a declined
     /// invitation that is not in the calendar).
     pub copy: Option<&'a str>,
+    /// For a new item on a server that sends the answer itself (RFC 6638): `copy` without the
+    /// answer (the user's PARTSTAT=NEEDS-ACTION), created first so that the answer reaches the
+    /// server as a change. sabre/vobject before 4.5.8 (Nextcloud before 33) replies only to a
+    /// changed copy, newer ones also to a new answered one, but none to a new unanswered one,
+    /// so either sends exactly one reply.
+    pub unanswered: Option<&'a str>,
     /// The iTIP REPLY for the organizer; with a RECURRENCE-ID if it answers one occurrence.
     pub reply: &'a str,
 }
@@ -65,6 +71,9 @@ pub struct Responded {
     /// The reply the caller still has to mail to the organizer (iMIP, RFC 6047); None if the
     /// backend delivered the answer itself (e.g. Microsoft Graph's accept and decline calls).
     pub reply_by_mail: Option<String>,
+    /// The copy was created unanswered (see [`InvitationAnswer::unanswered`]), but the
+    /// answer could not be saved on it: `item` is that unanswered copy, and nothing is sent.
+    pub unanswered_only: bool,
 }
 
 /// The calendars of an account; their items are iCalendar objects.

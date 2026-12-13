@@ -24,8 +24,8 @@ use hermod_core::AccountId;
 use hermod_core::calendar::{CalendarId, EventId, Scheduling};
 use hermod_mime::Mailbox;
 use hermod_protocol::{
-    Attendee, EventDetails, EventDraft, InvitationPlan, InvitationResponse, InvitationsBy,
-    OccurrenceRef, Person,
+    AnswerSender, Attendee, EventDetails, EventDraft, InvitationPlan, InvitationResponse,
+    InvitationsBy, OccurrenceRef, Person,
 };
 use hermod_store::{Store, StoredCalendar, StoredEvent};
 
@@ -77,6 +77,12 @@ impl<C: Connector> Engine<C> {
         let invited = organizer
             .as_ref()
             .is_some_and(|organizer| !me.contains(&organizer.email));
+        let by_server = invited
+            && imip::attendee(&loaded.object, &me)
+                .and_then(imip::person)
+                .is_some_and(|mine| {
+                    replies_by_server(&loaded.scheduling, &mine.email, Some(&loaded.object))
+                });
         Ok(EventDetails {
             event: event.0,
             calendar_name: loaded
@@ -96,6 +102,13 @@ impl<C: Connector> Engine<C> {
             attendees,
             draft,
             pending,
+            answered_by: if loaded.calendar.read_only {
+                AnswerSender::DeclineOnly
+            } else if by_server {
+                AnswerSender::Server
+            } else {
+                AnswerSender::Hermod
+            },
         })
     }
 
@@ -469,12 +482,28 @@ impl<C: Connector> Engine<C> {
         let (copy, reply) = answered(&loaded, instance.as_ref(), &me.email, response)?;
         let summary = ical_summary(&loaded.object);
         let sending = self.sending_account(&me.email)?;
+        let mail = ReplyMail {
+            account: &sending,
+            message: None,
+            summary: &summary,
+        };
+        if loaded.calendar.read_only && response == InvitationResponse::Decline {
+            // The copy in a read-only calendar stays as it is: only the reply goes, by mail.
+            let answer = Answer {
+                me,
+                organizer,
+                response,
+                reply,
+            };
+            return self.send_reply(&mail, &answer).await;
+        }
         let respond = Respond {
             me: me.email.clone(),
             uid: loaded.event.uid.clone().unwrap_or_default(),
             calendar: loaded.calendar,
             event: Some(loaded.event),
             copy: Some(copy),
+            unanswered: None,
             reply,
         };
         let Some(reply) = self.respond_through_backend(respond).await? else {
@@ -485,11 +514,6 @@ impl<C: Connector> Engine<C> {
             organizer,
             response,
             reply,
-        };
-        let mail = ReplyMail {
-            account: &sending,
-            message: None,
-            summary: &summary,
         };
         self.send_reply(&mail, &answer).await
     }

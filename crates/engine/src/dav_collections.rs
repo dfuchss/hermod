@@ -281,14 +281,12 @@ pub(crate) fn is_default(
 }
 
 /// The calendar an accepted invitation goes to when none is chosen: the default, else the
-/// first writable one, else the first (the server then refuses the change, which waits for
-/// the user like any refused change).
+/// first writable one; None if no calendar can be written.
 pub(crate) fn preferred_calendar(calendars: &[CalendarSummary]) -> Option<i64> {
     calendars
         .iter()
         .find(|calendar| calendar.default && !calendar.read_only)
         .or_else(|| calendars.iter().find(|calendar| !calendar.read_only))
-        .or_else(|| calendars.first())
         .map(|calendar| calendar.id)
 }
 
@@ -370,7 +368,7 @@ mod tests {
             Some(3)
         );
         assert_eq!(preferred_calendar(&[shared.clone(), home]), Some(2));
-        assert_eq!(preferred_calendar(&[shared]), Some(1));
+        assert_eq!(preferred_calendar(&[shared]), None);
     }
 
     #[test]

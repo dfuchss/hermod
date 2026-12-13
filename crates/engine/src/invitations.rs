@@ -104,7 +104,44 @@ impl<C: Connector> Engine<C> {
         if let Some(time) = invitation.time {
             invitation.conflicts = self.conflicts(&found.uid, time, utc_offset).await?;
         }
+        if found.scheduling.method == InvitationMethod::Request
+            && let Some(me) = &invitation.me
+        {
+            invitation.server_answers = self.server_answers(&me.email, stored.as_ref()).await?;
+        }
         Ok(Some(invitation))
+    }
+
+    /// The calendars whose server sends `me`'s answer (see [`Invitation::server_answers`]):
+    /// the stored copy's calendar if it does for that copy (never a read-only one), else
+    /// (nothing stored) each writable calendar of the DAV accounts whose server does.
+    async fn server_answers(&self, me: &str, stored: Option<&Stored>) -> Result<Vec<i64>, Error> {
+        let choices = self.invitation_choices();
+        let candidates: Vec<CalendarId> = match stored {
+            Some(stored) if stored.calendar.read_only => Vec::new(),
+            Some(stored) => vec![stored.calendar.id],
+            None => self
+                .calendars()
+                .await?
+                .iter()
+                .filter(|calendar| !calendar.read_only)
+                .map(|calendar| CalendarId(calendar.id))
+                .collect(),
+        };
+        let object = stored.map(|stored| stored.object.clone());
+        let me = me.to_owned();
+        self.store
+            .try_run(move |store| {
+                let mut answering = Vec::new();
+                for calendar in candidates {
+                    let mode = crate::events::scheduling_of(store, calendar, &choices)?;
+                    if crate::events::replies_by_server(&mode, &me, object.as_ref()) {
+                        answering.push(calendar.0);
+                    }
+                }
+                Ok(answering)
+            })
+            .await
     }
 
     /// Answers the invitation in the message: puts the user's copy with the answer into their
@@ -131,6 +168,21 @@ impl<C: Connector> Engine<C> {
         let reply = imip::reply(invitation, &me.email, response, now())
             .ok_or_else(|| refused("you are not among the attendees"))?;
         let stored = self.stored(&found.uid).await?;
+        let summary = summary_of(invitation);
+        let mail = ReplyMail {
+            account: &found.account,
+            message: Some(found.message),
+            summary: &summary,
+        };
+        if declined_by_mail_only(stored.as_ref(), response) {
+            let answer = Answer {
+                me,
+                organizer,
+                response,
+                reply,
+            };
+            return self.send_reply(&mail, &answer).await;
+        }
         let respond = if let Some(stored) = stored {
             let copy = updated_copy(&found, &stored, &me.email, response)?;
             if changes_stored(&found, &stored) {
@@ -142,6 +194,7 @@ impl<C: Connector> Engine<C> {
                 event: Some(stored.event),
                 uid: found.uid.clone(),
                 copy: Some(copy),
+                unanswered: None,
                 reply,
             }
         } else {
@@ -149,7 +202,6 @@ impl<C: Connector> Engine<C> {
             self.new_copy(&found, (&me.email, response), calendar, reply)
                 .await?
         };
-        let summary = summary_of(invitation);
         let Some(reply) = self.respond_through_backend(respond).await? else {
             return Ok(());
         };
@@ -158,11 +210,6 @@ impl<C: Connector> Engine<C> {
             organizer,
             response,
             reply,
-        };
-        let mail = ReplyMail {
-            account: &found.account,
-            message: Some(found.message),
-            summary: &summary,
         };
         self.send_reply(&mail, &answer).await
     }
@@ -191,6 +238,7 @@ impl<C: Connector> Engine<C> {
             event: None,
             uid: found.uid.clone(),
             copy,
+            unanswered: None,
             reply,
         })
     }
@@ -234,6 +282,13 @@ impl<C: Connector> Engine<C> {
             respond.copy = respond
                 .copy
                 .map(|copy| organizer::without_client_agent(&copy));
+            // A new copy goes in unanswered first: the server then replies to the change.
+            if respond.event.is_none() {
+                respond.unanswered = respond
+                    .copy
+                    .as_deref()
+                    .and_then(|copy| imip::unanswered(copy, &me.to_ascii_lowercase()));
+            }
         }
         let account = respond.calendar.account.clone();
         let (reply, response) = oneshot::channel();
@@ -625,6 +680,13 @@ fn changes_stored(found: &Found, stored: &Stored) -> bool {
     }
 }
 
+/// Whether answering `response` only mails the reply: a decline of an invitation that is not
+/// in the calendars (it stays out) or whose copy is in a read-only one (that stays as it is),
+/// also without a calendar Hermod can write to.
+fn declined_by_mail_only(stored: Option<&Stored>, response: InvitationResponse) -> bool {
+    response == InvitationResponse::Decline && stored.is_none_or(|stored| stored.calendar.read_only)
+}
+
 /// What the scheduling object says, before it is compared with the calendars.
 fn describe(found: &Found) -> Invitation {
     let calendar = &found.scheduling.calendar;
@@ -656,6 +718,7 @@ fn describe(found: &Found) -> Invitation {
         unverified: false,
         conflicts: Vec::new(),
         target_calendar: None,
+        server_answers: Vec::new(),
     }
 }
 
