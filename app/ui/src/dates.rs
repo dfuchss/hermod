@@ -20,6 +20,16 @@ enum Width {
     Numeric,
 }
 
+/// The calendar a date is written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Calendar {
+    /// The locale's own, e.g. the Persian calendar in `fa-IR`.
+    Locale,
+    /// Gregorian whatever the locale: for a day and month without a year, which another
+    /// calendar could only convert by inventing one.
+    Gregorian,
+}
+
 /// The parts of a date or time to show; the locale decides their order and punctuation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Style {
@@ -28,6 +38,7 @@ pub(crate) struct Style {
     month: Option<Width>,
     year: bool,
     time: bool,
+    calendar: Calendar,
 }
 
 impl Style {
@@ -37,6 +48,7 @@ impl Style {
         month: None,
         year: false,
         time: false,
+        calendar: Calendar::Locale,
     };
     /// `14:05`, or `2:05 PM`.
     pub(crate) const TIME: Self = Self {
@@ -57,6 +69,11 @@ impl Style {
     pub(crate) const DAY_MONTH_LONG: Self = Self {
         month: Some(Width::Long),
         ..Self::DAY
+    };
+    /// `8 December` of every year (a birthday), in the Gregorian calendar.
+    pub(crate) const YEARLESS_DAY_MONTH: Self = Self {
+        calendar: Calendar::Gregorian,
+        ..Self::DAY_MONTH_LONG
     };
     /// `08/12/2026`.
     pub(crate) const SHORT_DATE: Self = Self {
@@ -131,7 +148,7 @@ pub(crate) fn range(style: Style, first: i64, last: i64) -> String {
 /// The formatters of the web view's `Intl`.
 #[cfg(target_arch = "wasm32")]
 mod intl {
-    use super::{Style, Width};
+    use super::{Calendar, Style, Width};
     use hermod_protocol::{HourCycle, RegionalFormat};
     use js_sys::Intl::{
         DateTimeFormat, DateTimeFormatOptions, DayFormat, MonthFormat, NumericFormat,
@@ -188,6 +205,9 @@ mod intl {
         let options = DateTimeFormatOptions::new();
         // Local seconds are wall-clock time read as UTC.
         options.set_time_zone("UTC");
+        if style.calendar == Calendar::Gregorian {
+            options.set_calendar("gregory");
+        }
         match style.weekday {
             Some(Width::Long) => options.set_weekday(WeekdayFormat::Long),
             Some(_) => options.set_weekday(WeekdayFormat::Short),
@@ -325,6 +345,7 @@ mod tests {
             (Style::DAY, "8"),
             (Style::DAY_MONTH, "8 Dec"),
             (Style::DAY_MONTH_LONG, "8 December"),
+            (Style::YEARLESS_DAY_MONTH, "8 December"),
             (Style::SHORT_DATE, "08/12/2026"),
             (Style::MEDIUM_DATE, "8 Dec 2026"),
             (Style::LONG_DATE, "8 December 2026"),

@@ -516,7 +516,7 @@ fn ContactFields(card: ContactCard) -> impl IntoView {
 fn birthday_text(birthday: &str) -> String {
     let (year, style, rest) = match birthday.strip_prefix("--") {
         // Any leap year, so 29 February reads too.
-        Some(rest) => (Some(2000), Style::DAY_MONTH_LONG, rest),
+        Some(rest) => (Some(2000), Style::YEARLESS_DAY_MONTH, rest),
         None => match birthday.split_once('-') {
             Some((year, rest)) => (year.parse().ok(), Style::LONG_DATE, rest),
             None => (None, Style::LONG_DATE, birthday),
