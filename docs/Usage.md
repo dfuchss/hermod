@@ -196,6 +196,8 @@ Press `?` in the main window, or choose Help → Keyboard shortcuts, for the lis
 
 Hermod shows a desktop notification for new mail in an INBOX, from IDLE, a sync or a POP3 poll: sender and subject only, never body text. More than three new messages within a few seconds become one "N new messages". The first sync of an account, mail you already read, older mail moved into an INBOX and Hermod's own sent mail and drafts are never announced. Clicking a notification brings Hermod to the front; it does not open the message.
 
+Reminders of calendar events (their display and sound alarms, also those of other programs) are shown as notifications while Hermod runs: the event's title, then its time and location. A reminder missed while Hermod was closed or the computer slept comes later, until the event starts; reminders of events you declined, cancelled events and unanswered invitations do not come. Several at once become one "N event reminders", and at most one reminder notification comes per minute. Event reminders are switched off in Settings → General.
+
 The Dock icon (macOS) or the launcher (Linux desktops with a badge API) shows the unread count of all INBOXes, Windows a red dot on the taskbar icon. Notifications are switched off in Settings → General.
 
 ## Opening `mailto:` links

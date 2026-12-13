@@ -232,3 +232,60 @@ fn events_expanded_for_an_old_window_are_found_and_expanded_anew() {
     };
     assert_eq!(summaries(&store, window), vec!["new"]);
 }
+
+#[test]
+fn events_with_alarms_near_a_range_are_found_by_their_occurrences() {
+    let (_directory, mut store, calendar) = open_with_calendar();
+    let with_alarm = |remote_id: &str, uid: &str, occurrences| NewEvent {
+        ical: format!(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nBEGIN:VALARM\r\n\
+             ACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        ),
+        ..event(remote_id, uid, occurrences)
+    };
+    store_events(
+        &mut store,
+        calendar,
+        vec![
+            with_alarm(
+                "soon.ics",
+                "soon",
+                vec![occurrence(1_000, 2_000, false, "Soon")],
+            ),
+            with_alarm(
+                "late.ics",
+                "late",
+                vec![occurrence(9_000, 9_500, false, "Late")],
+            ),
+            // Wall-clock 1 500, in range by the local bounds only.
+            with_alarm(
+                "float.ics",
+                "float",
+                vec![occurrence(1_500, 1_600, true, "Float")],
+            ),
+            event(
+                "plain.ics",
+                "plain",
+                vec![occurrence(1_000, 2_000, false, "Plain")],
+            ),
+        ],
+    );
+    let found = store
+        .events_with_alarms(AgendaRange {
+            utc: (500, 3_000),
+            local: (1_400, 3_900),
+        })
+        .expect("events with alarms");
+    let uids: Vec<_> = found
+        .iter()
+        .filter_map(|event| event.uid.as_deref())
+        .collect();
+    assert_eq!(uids, ["soon", "float"]);
+    let none = store
+        .events_with_alarms(AgendaRange {
+            utc: (2_001, 3_000),
+            local: (1_601, 3_000),
+        })
+        .expect("events with alarms");
+    assert_eq!(none, Vec::<hermod_store::StoredEvent>::new());
+}

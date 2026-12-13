@@ -565,18 +565,22 @@ fn undo_seconds_by_default() -> u64 {
     10
 }
 
-/// The `[notifications]` table: desktop notifications of new mail.
+/// The `[notifications]` table: desktop notifications of new mail and of event reminders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notifications {
     /// Show a notification for new mail in an INBOX (default: yes).
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
+    /// Show a notification when an alarm of a calendar event is due (default: yes).
+    #[serde(default = "enabled_by_default")]
+    pub reminders: bool,
 }
 
 impl Default for Notifications {
     fn default() -> Self {
         Self {
             enabled: enabled_by_default(),
+            reminders: enabled_by_default(),
         }
     }
 }
@@ -911,7 +915,10 @@ mod tests {
                 insecure_plain_loopback: false,
                 collections: DavCollections::default(),
             }],
-            notifications: Notifications { enabled: false },
+            notifications: Notifications {
+                enabled: false,
+                reminders: false,
+            },
             undo: Undo { seconds: 25 },
             reading: crate::settings::Reading {
                 mark_read_seconds: 7,

@@ -562,6 +562,11 @@ pub enum EngineEvent {
         account: String,
         error: String,
     },
+    /// Reminders (alarms) of calendar events came due: one per occurrence, each only once,
+    /// also across restarts.
+    EventReminders {
+        reminders: Vec<crate::EventReminder>,
+    },
 }
 
 /// Outgoing mail the SMTP server refused; kept until the user retries or discards it.

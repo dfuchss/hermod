@@ -240,6 +240,10 @@ fn GeneralSection() -> impl IntoView {
                 <input type="checkbox" class="switch" prop:checked=move || general.with(|g| g.notifications)
                     on:change=move |event| { let on = event_target_checked(&event); save_general(ui, settings, |g| g.notifications = on); } />
             </SettingRow>
+            <SettingRow label="Event reminders" hint="A desktop notification when a reminder of a calendar event is due.">
+                <input type="checkbox" class="switch" prop:checked=move || general.with(|g| g.reminders)
+                    on:change=move |event| { let on = event_target_checked(&event); save_general(ui, settings, |g| g.reminders = on); } />
+            </SettingRow>
             <SettingRow label="Show HTML" hint="Open mail with an HTML part as HTML; a sender's own choice still wins.">
                 <input type="checkbox" class="switch" prop:checked=move || general.with(|g| g.html_by_default)
                     on:change=move |event| { let on = event_target_checked(&event); save_general(ui, settings, |g| g.html_by_default = on); } />

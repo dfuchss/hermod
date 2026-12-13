@@ -51,11 +51,18 @@ pub enum IntroState {
 
 /// The preferences of the General section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent switches, each a toggle of its own on the settings screen"
+)]
 pub struct GeneralSettings {
     /// How long moves, deletes and sent mail can be undone; 0: not at all.
     pub undo_seconds: u64,
     /// Desktop notifications of new mail.
     pub notifications: bool,
+    /// Desktop notifications of the reminders (alarms) of calendar events.
+    #[serde(default = "reminders_by_default")]
+    pub reminders: bool,
     /// Mail with an HTML part opens as HTML (unless a sender's own choice says otherwise).
     pub html_by_default: bool,
     /// How long an opened message stays unread; 0: read when opened.
@@ -78,11 +85,16 @@ fn provider_database_by_default() -> bool {
     true
 }
 
+fn reminders_by_default() -> bool {
+    true
+}
+
 impl Default for GeneralSettings {
     fn default() -> Self {
         Self {
             undo_seconds: 10,
             notifications: true,
+            reminders: reminders_by_default(),
             html_by_default: false,
             mark_read_seconds: 0,
             density: Density::default(),

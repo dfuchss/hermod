@@ -29,6 +29,7 @@ mod own_keys;
 mod passwords;
 mod printing;
 mod regional;
+mod reminders;
 mod remote_images;
 mod rules;
 mod settings;
@@ -286,6 +287,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let engine_events = state.engine.subscribe();
     let notify_events = state.engine.subscribe();
     let badge_events = state.engine.subscribe();
+    let reminder_events = state.engine.subscribe();
     app.manage(state);
     app.manage(compose::ComposeWindows::default());
     tauri::async_runtime::spawn(events::forward_engine_events(
@@ -294,6 +296,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     ));
     if !cfg!(feature = "ui-bridge") {
         tauri::async_runtime::spawn(notify::run(app.handle().clone(), notify_events));
+        tauri::async_runtime::spawn(reminders::run(app.handle().clone(), reminder_events));
+        reminders::schedule(app.handle());
     }
     tauri::async_runtime::spawn(badge::run(app.handle().clone(), badge_events));
     open_mailto_links(app);

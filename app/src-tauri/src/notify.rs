@@ -92,7 +92,7 @@ fn sender_name(from: &str) -> String {
 }
 
 /// One line without control characters, at most [`MAX_TEXT`] characters.
-fn shorten(text: &str) -> String {
+pub(crate) fn shorten(text: &str) -> String {
     let line: String = text
         .chars()
         .map(|character| {
@@ -154,7 +154,12 @@ fn show(app: &AppHandle, burst: &[NewMailItem]) {
     let enabled = app
         .try_state::<AppState>()
         .is_some_and(|state| state.engine.preferences().notifications.enabled);
-    for toast in plan(burst, enabled) {
+    show_toasts(app, plan(burst, enabled));
+}
+
+/// Shows the notifications; one the system refuses (denied in its settings, say) is dropped.
+pub(crate) fn show_toasts(app: &AppHandle, toasts: Vec<Toast>) {
+    for toast in toasts {
         // Linux notification servers (KDE's above all) read the text as markup, so a sender's
         // `<a href>` would become a link that opens without Hermod asking.
         #[cfg(all(unix, not(target_os = "macos")))]

@@ -114,7 +114,8 @@ pub(crate) fn apply(status: &mut SyncStatus, event: &EngineEvent) {
         | EngineEvent::DavChangesSaved { .. }
         | EngineEvent::DavConflict { .. }
         | EngineEvent::RuleDisabled { .. }
-        | EngineEvent::RulesFailed { .. } => {}
+        | EngineEvent::RulesFailed { .. }
+        | EngineEvent::EventReminders { .. } => {}
     }
 }
 

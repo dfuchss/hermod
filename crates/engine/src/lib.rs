@@ -64,6 +64,7 @@ mod own_markdown;
 mod pop;
 mod protect;
 mod reading;
+mod reminders;
 mod remote_fetch;
 mod remote_images;
 mod replay;
@@ -115,11 +116,11 @@ pub use hermod_protocol::{
     AccountSummary, AddressBookSummary, AgendaItem, AgendaQuery, Attendee, CalendarSummary,
     CancelAction, ConflictChoice, ConnectionState, ContactCard, ContactDetails, ContactListEntry,
     DavAccountSummary, DavCollection, DavCollectionKind, DavConflict, DavItemKind, DavProblem,
-    DisplayMessage, EngineEvent, EventDetails, EventDraft, EventStatus, EventTime, FailedMail,
-    Frequency, Invitation, InvitationMethod, InvitationResponse, ItemCounts, LabeledValue,
-    MailboxSummary, MessageSummary, OccurrenceRef, Participation, Person, PostalAddress,
-    ProtectionScheme, RecipientSuggestion, Recurrence, Repeat, RepeatEnd, SchemeChoice, StoredCopy,
-    SuggestionSource, SyncCounts,
+    DisplayMessage, EngineEvent, EventDetails, EventDraft, EventReminder, EventStatus, EventTime,
+    FailedMail, Frequency, Invitation, InvitationMethod, InvitationResponse, ItemCounts,
+    LabeledValue, MailboxSummary, MessageSummary, OccurrenceRef, Participation, Person,
+    PostalAddress, ProtectionScheme, RecipientSuggestion, Recurrence, Repeat, RepeatEnd,
+    SchemeChoice, StoredCopy, SuggestionSource, SyncCounts,
 };
 pub use hermod_protocol::{
     HeaderCondition, MailRule, RuleAction, RuleCondition, RuleMatch, RuleRun, TextCondition,
@@ -129,6 +130,7 @@ pub use hermod_store::{StoredContact, StoredEvent};
 pub use import::TransferControl;
 pub use manual::MAX_BY_HAND;
 pub use operations::OutgoingMail;
+pub use reminders::{ReminderClock, ReminderScheduler, SystemClock, instant_in, local_in};
 pub use settings::{Appearance, ComposeSettings, IdentityConfig, Reading};
 pub use settings_transfer::MAX_SETTINGS_BYTES;
 pub use triage::DeletePlan;
