@@ -56,6 +56,11 @@ impl fmt::Debug for Credentials {
     }
 }
 
+/// Put in a request's extensions to send it without the login (the well-known lookup, which
+/// needs none and may be answered by a redirect).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Anonymous;
+
 /// The client `libdav` sends its requests with.
 pub(crate) type DavHttpClient = BasicAuth<BodyLimit<Client<HttpsConnector<HttpConnector>, String>>>;
 
@@ -158,9 +163,11 @@ where
     }
 
     fn call(&mut self, mut request: Request<Body>) -> Self::Future {
-        request
-            .headers_mut()
-            .insert(AUTHORIZATION, self.header.clone());
+        if request.extensions().get::<Anonymous>().is_none() {
+            request
+                .headers_mut()
+                .insert(AUTHORIZATION, self.header.clone());
+        }
         self.inner.call(request)
     }
 }

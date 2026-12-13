@@ -54,21 +54,48 @@ async fn discovery_from_the_server_root_follows_the_well_known_redirect() {
 }
 
 #[tokio::test]
-async fn a_redirect_to_plain_http_on_another_host_is_refused_and_never_requested() {
+async fn a_redirect_to_another_host_is_refused_naming_it_and_never_requested() {
+    for target in [
+        "http://cloud.example.invalid/remote.php/dav/",
+        "https://dav.other.example/remote.php/dav/",
+    ] {
+        let server = FakeDavServer::start("ada", "secret").await;
+        server.set_well_known_redirect(target);
+        let mut backend = backend(&server.url());
+        let error = backend.address_books().await.expect_err("refused");
+        let BackendError::Configuration(message) = error else {
+            panic!("{error:?}");
+        };
+        let host = target.split('/').nth(2).expect("host");
+        assert!(message.contains(host), "{message}");
+        assert!(message.contains("enter that address"), "{message}");
+        // Only the well-known path was asked.
+        assert!(
+            server
+                .requests()
+                .iter()
+                .all(|request| !request.contains("/remote.php/dav")),
+            "{:?}",
+            server.requests()
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_well_known_hop_is_sent_without_the_login() {
     let server = FakeDavServer::start("ada", "secret").await;
-    server.set_well_known_redirect("http://cloud.example.invalid/remote.php/dav/");
     let mut backend = backend(&server.url());
-    let error = backend.address_books().await.expect_err("refused");
-    assert!(matches!(error, BackendError::Configuration(_)), "{error:?}");
-    // The only request that left is the well-known one (the principal lookups before it).
-    assert!(
-        server
-            .requests()
-            .iter()
-            .all(|request| !request.contains("/remote.php/dav")),
-        "{:?}",
-        server.requests()
-    );
+    assert_eq!(backend.address_books().await.expect("books").len(), 1);
+    assert_eq!(server.well_known_logins(), vec![false]);
+}
+
+#[tokio::test]
+async fn a_server_that_wants_the_login_at_the_well_known_path_gets_it_there() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    server.set_well_known_needs_login(true);
+    let mut backend = backend(&server.url());
+    assert_eq!(backend.address_books().await.expect("books").len(), 1);
+    assert_eq!(server.well_known_logins(), vec![false, true]);
 }
 
 #[tokio::test]

@@ -5,7 +5,7 @@
 //! Ids are hrefs, versions `ETag`s and tokens RFC 6578 sync tokens; above this crate they are
 //! opaque strings.
 
-use crate::client::{Credentials, DavHttpClient, Transport, checked_url, http_client};
+use crate::client::{Anonymous, Credentials, DavHttpClient, Transport, checked_url, http_client};
 use crate::error::{from_principal, from_request, from_status, from_webdav};
 use crate::wellknown;
 use hermod_core::collections::{
@@ -212,15 +212,12 @@ impl<K: Kind> DavBackend<K> {
             .path_and_query(self.service.well_known_path())
             .build()
             .map_err(|error| BackendError::Configuration(format!("invalid URL: {error}")))?;
+        let service = match K::PROTOCOL {
+            Protocol::CardDav => "CardDAV",
+            Protocol::CalDav => "CalDAV",
+        };
         for hop in 0..wellknown::MAX_REDIRECTS {
-            let request = Request::builder()
-                .method(Method::GET)
-                .uri(&uri)
-                .body(String::new())
-                .map_err(|error| BackendError::Configuration(format!("invalid URL: {error}")))?;
-            let (head, _) = timed(self.client.request_raw(request))
-                .await?
-                .map_err(from_request)?;
+            let head = self.well_known_get(&uri).await?;
             if !head.status.is_redirection() {
                 return Self::well_known_end(hop, &uri, head.status);
             }
@@ -228,11 +225,42 @@ impl<K: Kind> DavBackend<K> {
                 .headers
                 .get(LOCATION)
                 .ok_or_else(|| BackendError::Server("a redirect without a location".to_owned()))?;
-            uri = wellknown::vet(base, &wellknown::resolve(&uri, location.as_bytes())?)?;
+            let target = wellknown::resolve(&uri, location.as_bytes())?;
+            uri = wellknown::vet(base, &target, service)?;
         }
         Err(BackendError::Server(
             "service discovery failed: too many redirects".to_owned(),
         ))
+    }
+
+    /// A GET of a well-known URL (always on the account's host, see [`wellknown::vet`]),
+    /// without the login: a redirect needs none. A server that asks for one (401) gets the
+    /// same request again with it.
+    async fn well_known_get(&self, uri: &Uri) -> Result<http::response::Parts, BackendError> {
+        let head = self.get_once(uri, true).await?;
+        if head.status == StatusCode::UNAUTHORIZED {
+            return self.get_once(uri, false).await;
+        }
+        Ok(head)
+    }
+
+    async fn get_once(
+        &self,
+        uri: &Uri,
+        anonymous: bool,
+    ) -> Result<http::response::Parts, BackendError> {
+        let mut request = Request::builder()
+            .method(Method::GET)
+            .uri(uri)
+            .body(String::new())
+            .map_err(|error| BackendError::Configuration(format!("invalid URL: {error}")))?;
+        if anonymous {
+            request.extensions_mut().insert(Anonymous);
+        }
+        let (head, _) = timed(self.client.request_raw(request))
+            .await?
+            .map_err(from_request)?;
+        Ok(head)
     }
 
     /// The outcome of a well-known answer that is no redirect: the URL reached after at least

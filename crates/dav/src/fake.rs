@@ -38,6 +38,13 @@ enum WellKnown {
     Missing,
 }
 
+/// Whether the well-known paths ask for the login.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WellKnownLogin {
+    Ignored,
+    Required,
+}
+
 /// The key of [`DavState::refused`] that refuses every request.
 const EVERYTHING: &str = "*";
 
@@ -56,6 +63,10 @@ struct DavState {
     bare_token_refusal: bool,
     etag_on_put: bool,
     well_known: WellKnown,
+    /// The well-known paths answer 401 to requests without a login.
+    well_known_login: WellKnownLogin,
+    /// Whether each request to a well-known path carried an `Authorization` header.
+    well_known_logins: Vec<bool>,
     /// The vCard version multigets hand out unless they ask for 4.0 (sabre/dav, Nextcloud:
     /// 3.0); None: as stored.
     vcard_version: Option<&'static str>,
@@ -171,6 +182,8 @@ impl FakeDavServer {
                 bare_token_refusal: false,
                 etag_on_put: true,
                 well_known: WellKnown::Root,
+                well_known_login: WellKnownLogin::Ignored,
+                well_known_logins: Vec::new(),
                 vcard_version: None,
                 revision: 0,
                 oldest_valid: 0,
@@ -349,6 +362,20 @@ impl FakeDavServer {
         self.state().well_known = WellKnown::To(location.to_owned());
     }
 
+    /// From now on the well-known paths demand the login (401 without it), as some servers do.
+    pub fn set_well_known_needs_login(&self, needs: bool) {
+        self.state().well_known_login = if needs {
+            WellKnownLogin::Required
+        } else {
+            WellKnownLogin::Ignored
+        };
+    }
+
+    /// For each request to a well-known path so far, whether it carried a login.
+    pub fn well_known_logins(&self) -> Vec<bool> {
+        self.state().well_known_logins.clone()
+    }
+
     /// From now on the well-known paths answer 404.
     pub fn set_well_known_missing(&self) {
         self.state().well_known = WellKnown::Missing;
@@ -442,6 +469,13 @@ impl FakeDavServer {
             return status(*refused);
         }
         if call.path == "/.well-known/carddav" || call.path == "/.well-known/caldav" {
+            let has_login = authorization.is_some();
+            state.well_known_logins.push(has_login);
+            if state.well_known_login == WellKnownLogin::Required
+                && !authorized(&state, authorization.as_deref())
+            {
+                return unauthorized();
+            }
             return match &state.well_known {
                 WellKnown::Root => redirect(DAV_ROOT),
                 WellKnown::To(location) => redirect(location),

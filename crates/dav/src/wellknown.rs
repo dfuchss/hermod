@@ -24,29 +24,30 @@ pub(crate) fn resolve(from: &Uri, location: &[u8]) -> Result<Uri, BackendError> 
     Uri::from_parts(parts).map_err(|_| invalid())
 }
 
-/// Where the redirect to `target` may be followed, for an account at `base`; nothing is sent
-/// to a URL this refuses.
+/// Where the redirect to `target` may be followed, for an account at `base` (`service` names
+/// what it is looked up for, e.g. "CalDAV"); nothing is sent to a URL this refuses.
 ///
+/// Only the same host: moving to another one is for the user to say, by entering its address.
 /// A redirect from `https` to plain `http` on the same host (a reverse proxy that does not
 /// know it is behind TLS) is upgraded: the same host and port as `base`, the redirect's path,
-/// over `https`. Plain `http` to another host is refused, as is plain `http` from an `https`
-/// account to any other computer; an account at a loopback `http` URL (tests) may be
-/// redirected to loopback `http`.
-pub(crate) fn vet(base: &Uri, target: &Uri) -> Result<Uri, BackendError> {
-    if target.scheme_str() != Some("http") || base.scheme_str() == Some("http") {
-        return checked_url(&target.to_string(), Transport::PlainLoopback);
-    }
+/// over `https`. An account at a loopback `http` URL (tests) may be redirected to loopback
+/// `http`.
+pub(crate) fn vet(base: &Uri, target: &Uri, service: &str) -> Result<Uri, BackendError> {
     let same_host = matches!(
         (base.host(), target.host()),
         (Some(ours), Some(theirs)) if ours.eq_ignore_ascii_case(theirs)
     );
     if !same_host {
         return Err(BackendError::Configuration(format!(
-            "the server redirected to {target}, which is not https on the same server; \
-             contacts and calendars are only synced over TLS"
+            "{} sends {service} to {}; enter that address to use it",
+            base.host().unwrap_or_default(),
+            target.host().unwrap_or_default(),
         )));
     }
-    upgraded(base, target)
+    if target.scheme_str() == Some("http") && base.scheme_str() == Some("https") {
+        return upgraded(base, target);
+    }
+    checked_url(&target.to_string(), Transport::PlainLoopback)
 }
 
 /// `target` over `https` at the host and port of `base`.
@@ -84,7 +85,7 @@ mod tests {
         let base = uri("https://cloud.example.org");
         let target = uri("http://cloud.example.org/remote.php/dav/");
         assert_eq!(
-            vet(&base, &target).expect("upgraded"),
+            vet(&base, &target, "CalDAV").expect("upgraded"),
             uri("https://cloud.example.org/remote.php/dav/")
         );
     }
@@ -94,38 +95,47 @@ mod tests {
         let base = uri("https://Cloud.Example.org:8443/x");
         let target = uri("http://cloud.example.org:80/dav/?a=b");
         assert_eq!(
-            vet(&base, &target).expect("upgraded"),
+            vet(&base, &target, "CalDAV").expect("upgraded"),
             uri("https://Cloud.Example.org:8443/dav/?a=b")
         );
     }
 
     #[test]
-    fn a_redirect_to_http_on_another_host_is_refused() {
+    fn a_redirect_to_another_host_is_refused_naming_it() {
         let base = uri("https://cloud.example.org");
         for target in [
             "http://evil.example.net/remote.php/dav/",
+            "https://dav.other.example/dav/",
             "http://cloud.example.org.evil.net/",
             "http://127.0.0.1/remote.php/dav/",
             "http://localhost:8080/",
         ] {
-            let error = vet(&base, &uri(target)).expect_err(target);
-            assert!(matches!(error, BackendError::Configuration(_)), "{error:?}");
+            let target = uri(target);
+            let error = vet(&base, &target, "CalDAV").expect_err("refused");
+            let BackendError::Configuration(message) = error else {
+                panic!("{error:?}");
+            };
+            assert!(message.contains(target.host().expect("host")), "{message}");
+            assert!(
+                message.contains("cloud.example.org sends CalDAV"),
+                "{message}"
+            );
         }
     }
 
     #[test]
-    fn a_redirect_to_https_is_followed_as_it_is() {
+    fn a_redirect_to_https_on_the_same_host_is_followed_as_it_is() {
         let base = uri("https://cloud.example.org");
-        let target = uri("https://dav.example.org/dav/");
-        assert_eq!(vet(&base, &target).expect("https"), target);
+        let target = uri("https://cloud.example.org:8443/dav/");
+        assert_eq!(vet(&base, &target, "CalDAV").expect("https"), target);
     }
 
     #[test]
     fn loopback_http_stays_as_it_was() {
         let base = uri("http://127.0.0.1:8080/");
         let target = uri("http://127.0.0.1:8080/remote.php/dav/");
-        assert_eq!(vet(&base, &target).expect("loopback"), target);
-        assert!(vet(&base, &uri("http://cloud.example.org/dav/")).is_err());
+        assert_eq!(vet(&base, &target, "CalDAV").expect("loopback"), target);
+        assert!(vet(&base, &uri("http://cloud.example.org/dav/"), "CalDAV").is_err());
     }
 
     #[test]
