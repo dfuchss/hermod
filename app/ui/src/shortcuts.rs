@@ -272,6 +272,9 @@ fn screen_for_code(code: &str, command: bool, alt: bool, shift: bool) -> Option<
 /// Handles ⌘1/2/3 (not while a dialog is open): true if the key press was one. A screen
 /// without collections (no calendars, no address books: its switch is hidden) does nothing.
 fn switch_screen(ui: Ui, event: &web_sys::KeyboardEvent) -> bool {
+    if keys::is_composing(event) {
+        return false;
+    }
     let held = event.meta_key() || event.ctrl_key();
     let Some(screen) = screen_for_code(&event.code(), held, event.alt_key(), event.shift_key())
     else {

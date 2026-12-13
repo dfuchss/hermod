@@ -97,12 +97,15 @@ test('⌘1, ⌘2 and ⌘3 switch between mail, calendar and contacts', async ({ 
 
   // Shift or Alt make it another shortcut, a plain digit and the old letters do nothing.
   for (const key of ['Meta+Shift+2', 'Meta+Alt+2', '2', 'a', 'p']) await page.keyboard.press(key);
+  // Keys are handled in order: once `?` has opened its dialog, the keys above are done, and
+  // the mail is still shown.
+  await page.keyboard.press('?');
+  await expect(dialog(page)).toBeVisible();
+  await expect(messageList(page)).toBeVisible();
   await expect(calendar(page)).toBeHidden();
   await expect(contacts(page)).toBeHidden();
 
   // Not while a dialog is open.
-  await page.keyboard.press('?');
-  await expect(dialog(page)).toBeVisible();
   await page.keyboard.press('Meta+2');
   await expect(calendar(page)).toBeHidden();
   await page.keyboard.press('Escape');
