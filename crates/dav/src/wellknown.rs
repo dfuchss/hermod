@@ -142,9 +142,9 @@ pub(crate) fn vet(base: &Uri, target: &Uri, trust: Trust) -> Result<Uri, Backend
              are only synced over TLS"
         )));
     }
-    // Another port of the same host is another service: for the user to confirm, whatever
-    // `trust` says of the host.
-    if !same && trust(from, to) {
+    // Another port is another service: for the user to confirm, whatever `trust` says of the
+    // host, the same host or a sibling.
+    if !same && port_of(base) == port_of(target) && trust(from, to) {
         return Ok(target.clone());
     }
     Err(BackendError::Redirected {
@@ -272,6 +272,20 @@ mod tests {
         // The default port written out is the same server.
         let explicit = uri("https://cloud.example.org:443/dav/");
         assert_eq!(vet_all(&base, &explicit).expect("same"), explicit);
+        // A trusted sibling host on another port is no silent follow either.
+        let sibling = uri("https://files.example.org:8443/dav/");
+        assert_eq!(
+            vet(&base, &sibling, |_, _| true),
+            Err(BackendError::Redirected {
+                from: "cloud.example.org".to_owned(),
+                to: "https://files.example.org:8443/dav/".to_owned(),
+            })
+        );
+        let same_port = uri("https://files.example.org/dav/");
+        assert_eq!(
+            vet(&base, &same_port, |_, _| true).expect("trusted"),
+            same_port
+        );
         assert!(same_server(&uri("https://h"), &uri("https://h:443/x")));
         assert!(!same_server(&uri("https://h"), &uri("https://h:8443/x")));
     }
