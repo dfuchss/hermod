@@ -164,56 +164,130 @@ pub(crate) fn planned_far(text: &str, window: Window, me: &[String]) -> Vec<Plan
 
 /// How near to `window.now` (seconds; less is nearer) a shown (DISPLAY or AUDIO) alarm of the
 /// object `text` may come due that is further than [`MAX_LEAD`] from its occurrence; None if
-/// it has none. Such an alarm has an absolute trigger within `window` (a day around it for a
-/// time without a zone), or a duration a day less than [`MAX_LEAD`] or longer, or one that
-/// cannot be read (those count as a day off). A quick look at the (unfolded) text, generous
-/// rather than exact.
+/// it has none. Such an alarm has an absolute trigger within `window`, or a duration a day
+/// less than [`MAX_LEAD`] or longer, or one that cannot be read. A relative one of an event
+/// that does not repeat is placed by its start (or end) and counts within `window` only; one
+/// of a series, or unreadable, counts as a day off. A quick look at the (unfolded) text, a
+/// day around for times without a zone: generous rather than exact.
 pub(crate) fn far_alarm_nearness(text: &str, window: Window) -> Option<i64> {
     let unfolded = text
         .replace("\r\n ", "")
         .replace("\r\n\t", "")
         .replace("\n ", "")
         .replace("\n\t", "");
-    let mut nearest: Option<i64> = None;
-    let mut shown = false;
-    let mut triggers: Vec<String> = Vec::new();
-    for line in unfolded
-        .lines()
-        .map(|line| line.trim_end().to_ascii_uppercase())
-    {
-        if line == "BEGIN:VALARM" {
-            shown = false;
-            triggers.clear();
-        } else if line == "END:VALARM" {
-            let found = triggers.iter().filter_map(|line| far_trigger(line, window));
-            if let Some(near) = found.filter(|_| shown).min() {
-                nearest = Some(nearest.map_or(near, |known| known.min(near)));
-            }
-        } else if let Some(action) = line.strip_prefix("ACTION:") {
-            shown = matches!(action, "DISPLAY" | "AUDIO");
-        } else if line.starts_with("TRIGGER") {
-            triggers.push(line);
-        }
+    let mut scan = Scan::default();
+    for line in unfolded.lines() {
+        scan.line(line.trim_end().to_ascii_uppercase());
     }
-    nearest
+    scan.triggers
+        .iter()
+        .filter_map(|line| scan.nearness(line, window))
+        .min()
 }
 
-/// [`far_alarm_nearness`] of one (upper-case) TRIGGER line.
-fn far_trigger(line: &str, window: Window) -> Option<i64> {
-    let value = line.rsplit(':').next().unwrap_or_default().trim();
-    if line.contains("VALUE=DATE-TIME") {
-        let at = chrono::NaiveDateTime::parse_from_str(value.get(..15)?, "%Y%m%dT%H%M%S")
-            .ok()?
-            .and_utc()
-            .timestamp();
-        let slack = if value.ends_with('Z') { 0 } else { DAY };
-        let inside = at >= window.from - slack && at < window.to + slack;
-        return inside.then_some((at - window.now).abs());
+/// Where in an object a line is.
+#[derive(Default, PartialEq, Eq)]
+enum Within {
+    #[default]
+    Other,
+    Event,
+    Alarm,
+}
+
+/// What [`far_alarm_nearness`] reads of an object.
+#[derive(Default)]
+struct Scan {
+    within: Within,
+    /// The alarm read is a shown one.
+    shown: bool,
+    /// The TRIGGER lines of the alarm read.
+    pending: Vec<String>,
+    /// The TRIGGER lines of the shown alarms.
+    triggers: Vec<String>,
+    /// The first DTSTART and DTEND of an event, read as if UTC.
+    start: Option<i64>,
+    end: Option<i64>,
+    repeats: bool,
+}
+
+impl Scan {
+    fn line(&mut self, line: String) {
+        match line.as_str() {
+            "BEGIN:VEVENT" | "END:VALARM" => {
+                if self.within == Within::Alarm && self.shown {
+                    self.triggers.append(&mut self.pending);
+                }
+                self.within = Within::Event;
+            }
+            "END:VEVENT" => self.within = Within::Other,
+            "BEGIN:VALARM" => {
+                self.within = Within::Alarm;
+                self.shown = false;
+                self.pending.clear();
+            }
+            _ if self.within == Within::Alarm => {
+                if let Some(action) = line.strip_prefix("ACTION:") {
+                    self.shown = matches!(action, "DISPLAY" | "AUDIO");
+                } else if line.starts_with("TRIGGER") {
+                    self.pending.push(line);
+                }
+            }
+            _ if self.within == Within::Event => self.event_line(&line),
+            _ => {}
+        }
     }
-    match duration_seconds(value) {
-        Some(seconds) if seconds < MAX_LEAD - DAY => None,
-        _ => Some(DAY),
+
+    fn event_line(&mut self, line: &str) {
+        let value = || rough_time(line.rsplit(':').next().unwrap_or_default());
+        if line.starts_with("RRULE") || line.starts_with("RDATE") {
+            self.repeats = true;
+        } else if line.starts_with("DTSTART") && self.start.is_none() {
+            self.start = value();
+        } else if line.starts_with("DTEND") && self.end.is_none() {
+            self.end = value();
+        }
     }
+
+    /// [`far_alarm_nearness`] of one TRIGGER line.
+    fn nearness(&self, line: &str, window: Window) -> Option<i64> {
+        let value = line.rsplit(':').next().unwrap_or_default().trim();
+        let near = |at: i64, slack: i64| {
+            let inside = at >= window.from - slack && at < window.to + slack;
+            inside.then_some((at - window.now).abs())
+        };
+        if line.contains("VALUE=DATE-TIME") {
+            let slack = if value.ends_with('Z') { 0 } else { DAY };
+            return near(rough_time(value)?, slack);
+        }
+        let Some(seconds) = duration_seconds(value) else {
+            return Some(DAY);
+        };
+        if seconds < MAX_LEAD - DAY {
+            return None;
+        }
+        let anchor = if line.contains("RELATED=END") {
+            self.end.or(self.start)
+        } else {
+            self.start
+        };
+        match anchor {
+            Some(anchor) if !self.repeats => {
+                let sign = if value.starts_with('-') { -1 } else { 1 };
+                near(anchor + sign * seconds, DAY)
+            }
+            _ => Some(DAY),
+        }
+    }
+}
+
+/// A DATE or DATE-TIME value (`20260105`, `20260105T080000Z`) as seconds, read as if UTC.
+fn rough_time(value: &str) -> Option<i64> {
+    let value = value.trim();
+    let time = value.get(9..15).unwrap_or("000000");
+    let date_time = format!("{}{time}", value.get(..8)?);
+    chrono::NaiveDateTime::parse_from_str(&date_time, "%Y%m%d%H%M%S")
+        .ok()
+        .map(|date_time| date_time.and_utc().timestamp())
 }
 
 /// The length of a duration value (`-P1W`, `PT15M`, `P1DT2H`) in seconds, without its sign;

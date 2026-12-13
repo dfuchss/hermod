@@ -827,8 +827,10 @@ fn far_at(trigger: &str, action: &str) -> Option<i64> {
     alarms::far_alarm_nearness(&meeting(&alarm), window("2026-01-05 06:00"))
 }
 
+/// Whether the alarm of a weekly series (of which the start tells nothing) is far.
 fn far(trigger: &str) -> bool {
-    far_at(trigger, "ACTION:DISPLAY").is_some()
+    let weekly = meeting(&format!("RRULE:FREQ=WEEKLY\r\n{}", alarm(trigger)));
+    alarms::far_alarm_nearness(&weekly, window("2026-01-05 06:00")).is_some()
 }
 
 #[test]
@@ -1294,4 +1296,50 @@ async fn events_of_two_feeds_with_one_uid_are_both_shown() {
     let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
     scheduler.check().await;
     assert_eq!(summaries(&announced(&mut events)), ["Planning", "Other"]);
+}
+
+#[test]
+fn far_alarms_of_single_events_are_placed_by_their_start() {
+    // The meeting is on 10 March, 09:00 in Berlin (read as 09:00 UTC); at 06:00 on 5 January.
+    let near = |trigger: &str| far_at(trigger, "ACTION:DISPLAY");
+    // 63 days before: 6 January, 09:00, 27 hours off.
+    assert_eq!(near("TRIGGER:-P63D"), Some(27 * 3_600));
+    // 40 days before is in February: not now.
+    assert_eq!(near("TRIGGER:-P40D"), None);
+    // A series: somewhen.
+    let weekly = meeting(&format!("RRULE:FREQ=WEEKLY\r\n{}", alarm("TRIGGER:-P40D")));
+    assert_eq!(
+        alarms::far_alarm_nearness(&weekly, window("2026-01-05 06:00")),
+        Some(DAY)
+    );
+}
+
+#[tokio::test]
+async fn far_alarms_are_planned_until_those_due_soon_are_found() {
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    // 70 monthly series on the 20th, each reminded 40 days before: on the 11th of a month.
+    for index in 0..70 {
+        let series = meeting(&format!(
+            "RRULE:FREQ=MONTHLY;COUNT=24\r\n{}",
+            alarm("TRIGGER:-P40D")
+        ))
+        .replace("UID:meeting", &format!("UID:series{index}"))
+        .replace("20260310T", "20260120T");
+        setup.store(&format!("series{index}.ics"), &series).await;
+    }
+    // Another series, from 15 February, reminded 40 days before: first on 6 January, 08:00
+    // UTC. Its text tells no more than the others': it comes after all of them.
+    let soon = meeting(&format!(
+        "RRULE:FREQ=MONTHLY;COUNT=2\r\n{}",
+        alarm("TRIGGER:-P40D")
+    ))
+    .replace("20260310T", "20260215T");
+    setup.store("soon.ics", &soon).await;
+    let clock = TestClock::at("2026-01-06 07:59");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    clock.set("2026-01-06 08:00");
+    scheduler.check().await;
+    assert_eq!(summaries(&announced(&mut events)), ["Planning"]);
 }
