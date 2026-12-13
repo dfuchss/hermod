@@ -11,7 +11,7 @@
 
 use crate::calendar::{Respond, now};
 use crate::connector::Connector;
-use crate::dav_queue::{self, Invitations, Item};
+use crate::dav_queue::{self, Invitations, Item, Rebuild as _};
 use crate::engine::Engine;
 use crate::error::Error;
 use crate::event_edit;
@@ -124,6 +124,15 @@ impl<C: Connector> Engine<C> {
                 "one occurrence cannot move to another calendar; move the whole series".to_owned(),
             ));
         }
+        // Refused before anything is saved: a save first would tell the attendees of a change
+        // the user never confirmed, and the move would be refused anyway.
+        let me = self.all_own_addresses();
+        let changed = ICalendar::parse(&change.text).map_err(|_| {
+            Error::InvalidEvent("the event is no valid iCalendar object".to_owned())
+        })?;
+        if shared(&loaded.object, &me) || shared(&changed, &me) {
+            return Err(Error::DavChange(NOT_MOVABLE.to_owned()));
+        }
         self.save_change(change).await?;
         self.move_event(event, CalendarId(draft.calendar))
             .await
@@ -166,19 +175,21 @@ impl<C: Connector> Engine<C> {
             return Ok(InvitationPlan::default());
         };
         let from = organizing.sender.as_ref().map(Sender::person);
-        let planned = self
+        let prepared = self
             .store
             .try_run(move |store| {
-                organizing
-                    .prepare(store, change.event, change.text, false)
-                    .map(|prepared| prepared.plan)
+                organizing.prepare(store, (change.calendar, change.event), change.text, false)
             })
             .await?;
+        let planned = prepared.plan;
         Ok(InvitationPlan {
-            from: planned.significant.then_some(from).flatten(),
+            from: (planned.significant && !prepared.server)
+                .then_some(from)
+                .flatten(),
             invited: planned.invited,
             updated: planned.updated,
             cancelled: planned.removed,
+            by_server: prepared.server,
         })
     }
 
@@ -189,20 +200,23 @@ impl<C: Connector> Engine<C> {
         };
         let from = organizing.sender.as_ref().map(Sender::person);
         let event = loaded.event.id;
-        let whom = self
+        let (whom, by_server) = self
             .store
             .try_run(move |store| {
                 let stored = store.event(event)?;
                 if stored.remote_id.starts_with(dav_queue::PENDING) {
                     // The server never had it: nobody heard of it.
-                    return Ok(Vec::new());
+                    return Ok((Vec::new(), false));
                 }
-                Ok(organizing.told(store, &stored)?.1)
+                let (base, whom) = organizing.told(store, &stored)?;
+                let by_server = !Organizing::mails_cancellation(store, &stored, base.as_ref())?;
+                Ok((whom, by_server))
             })
             .await?;
         Ok(InvitationPlan {
-            from: (!whom.is_empty()).then_some(from).flatten(),
+            from: (!whom.is_empty() && !by_server).then_some(from).flatten(),
             cancelled: whom,
+            by_server,
             ..InvitationPlan::default()
         })
     }
@@ -309,6 +323,7 @@ impl<C: Connector> Engine<C> {
             sender: self.sender_with(&organizer.email),
             me,
             now: now(),
+            least_sequence: 0,
         })
     }
 
@@ -353,7 +368,7 @@ impl<C: Connector> Engine<C> {
     /// the server could tell the attendees it was cancelled. Returns the event's new id.
     pub async fn move_event(&self, event: EventId, calendar: CalendarId) -> Result<EventId, Error> {
         let loaded = self.load_event(event).await?;
-        if !loaded.calendar.read_only && shared(&loaded, &self.all_own_addresses()) {
+        if !loaded.calendar.read_only && shared(&loaded.object, &self.all_own_addresses()) {
             return Err(Error::DavChange(NOT_MOVABLE.to_owned()));
         }
         let accounts = self.dav_account_ids();
@@ -556,6 +571,9 @@ pub(crate) struct Organizing {
     me: Vec<String>,
     sender: Option<Sender>,
     now: i64,
+    /// The least SEQUENCE the event gets (a version kept over a newer one of the server, see
+    /// `dav_queue::keep_mine`); 0 otherwise.
+    least_sequence: i64,
 }
 
 /// A change of the user's own event made ready to save: its text and the mail that waits with
@@ -564,22 +582,26 @@ pub(crate) struct Prepared {
     pub(crate) text: String,
     pub(crate) invitations: Option<Invitations>,
     pub(crate) plan: Plan,
+    /// The calendar's server tells the attendees itself (RFC 6638), so no mail waits.
+    pub(crate) server: bool,
 }
 
 impl Organizing {
-    /// Readies `text` (the event after the user's change) to replace `event` (None: new):
-    /// if others take part now or did before, it is compared with what they last heard
-    /// (the base waiting with the queued save, else the stored copy), gets its SEQUENCE
-    /// (raised once per significant change) and SCHEDULE-AGENT=CLIENT, and the mail of the
-    /// change is written (with `compose`; else only planned). Runs on the store's writer
-    /// thread, in the transaction that saves it.
+    /// Readies `text` (the event after the user's change) to replace `event` (None: new) in
+    /// `calendar`: if others take part now or did before, it is compared with what they last
+    /// heard (the base waiting with the queued save, else the stored copy) and gets its
+    /// SEQUENCE (raised once per significant change). If the calendar's server schedules, it
+    /// tells them, and SCHEDULE-AGENT=CLIENT goes; else the event gets SCHEDULE-AGENT=CLIENT
+    /// and the mail of the change is written (with `compose`; else only planned). Runs on the
+    /// store's writer thread, in the transaction that saves it.
     pub(crate) fn prepare(
         &self,
         store: &Store,
-        event: Option<EventId>,
+        (calendar, event): (CalendarId, Option<EventId>),
         text: String,
         compose: bool,
     ) -> Result<Prepared, Error> {
+        let server = server_schedules(store, calendar)?;
         let waiting = match event {
             Some(id) => dav_queue::waiting_invitations(store, Item::Event(id))?,
             None => None,
@@ -604,13 +626,24 @@ impl Organizing {
                 text,
                 invitations: None,
                 plan: Plan::default(),
+                server,
             });
         }
         let plan = organizer::plan(base.as_ref(), &new, &self.me);
-        organizer::set_sequence(
-            &mut new,
-            organizer::sequence_after(base.as_ref(), plan.significant),
-        );
+        let sequence =
+            organizer::sequence_after(base.as_ref(), plan.significant).max(self.least_sequence);
+        organizer::set_sequence(&mut new, sequence);
+        if server {
+            // The server tells the attendees once it has the change; mail still waiting from
+            // before is dropped, the server's message covers it.
+            organizer::server_schedules(&mut new);
+            return Ok(Prepared {
+                text: new.to_string(),
+                invitations: None,
+                plan,
+                server,
+            });
+        }
         organizer::client_schedules(&mut new);
         let mail = if compose && plan.significant {
             organizer::change_mail(self.sender()?, &plan, &new, self.now)?
@@ -624,7 +657,23 @@ impl Organizing {
                 mail,
             }),
             plan,
+            server,
         })
+    }
+
+    /// Writes the waiting mail of the stored `event` anew after its SEQUENCE went up (kept at
+    /// least as high), with the event as it now is.
+    pub(crate) fn renew(mut self, store: &Store, event: EventId) -> Result<(), Error> {
+        let stored = store.event(event)?;
+        self.least_sequence =
+            ICalendar::parse(&stored.ical).map_or(0, |object| imip::sequence(&object));
+        let prepared = self.prepare(store, (stored.calendar, Some(event)), stored.ical, true)?;
+        let renewed = dav_queue::Readers {
+            window: ical::window_around(now()),
+        }
+        .event(stored.remote_id, stored.version, prepared.text);
+        store.update_event(event, &renewed)?;
+        dav_queue::set_invitations(store, Item::Event(event), prepared.invitations)
     }
 
     /// The event as its attendees last heard of it and who of them (not the user) are told
@@ -657,12 +706,28 @@ impl Organizing {
             return Ok(Vec::new());
         }
         let (base, whom) = self.told(store, stored)?;
+        if !Self::mails_cancellation(store, stored, base.as_ref())? {
+            return Ok(Vec::new());
+        }
         match base {
             Some(base) if !whom.is_empty() => {
                 organizer::deletion_mail(self.sender()?, &whom, &base, self.now)
             }
             _ => Ok(Vec::new()),
         }
+    }
+
+    /// Whether Hermod mails the cancellations of deleting `stored`, whose attendees last heard
+    /// of `base`: if its server does not schedule, or the copy it has says the client tells
+    /// them (SCHEDULE-AGENT=CLIENT, written when the server did not schedule yet), as the
+    /// server then sends none.
+    fn mails_cancellation(
+        store: &Store,
+        stored: &StoredEvent,
+        base: Option<&ICalendar>,
+    ) -> Result<bool, Error> {
+        Ok(!server_schedules(store, stored.calendar)?
+            || base.is_some_and(organizer::client_scheduled))
     }
 
     /// The mail account that sends the event's mail, if one can.
@@ -678,6 +743,13 @@ impl Organizing {
             )
         })
     }
+}
+
+/// Whether the server of `calendar`'s DAV account delivers the invitations itself (RFC 6638,
+/// or Google), as its last discovery found out; not known yet counts as no.
+fn server_schedules(store: &Store, calendar: CalendarId) -> Result<bool, Error> {
+    let account = store.calendar(calendar)?.account;
+    Ok(store.server_schedules(&account)?.unwrap_or(false))
 }
 
 /// The account's sender, if it has one.
@@ -719,9 +791,9 @@ fn with_attendees(text: &str, attendees: &[Person], organizer: &Person) -> Resul
 /// Whether others take part in the event, so that deleting it in one calendar could tell
 /// them it was cancelled: an organizer that is not the user, or an attendee in the series or
 /// in any changed occurrence, with or without an organizer.
-fn shared(loaded: &Loaded, me: &[String]) -> bool {
-    imip::organizer(&loaded.object).is_some_and(|organizer| !me.contains(&organizer.email))
-        || imip::events(&loaded.object)
+fn shared(object: &ICalendar, me: &[String]) -> bool {
+    imip::organizer(object).is_some_and(|organizer| !me.contains(&organizer.email))
+        || imip::events(object)
             .flat_map(|event| event.properties(&ICalendarProperty::Attendee))
             .filter_map(imip::person)
             .any(|attendee| !me.contains(&attendee.email))

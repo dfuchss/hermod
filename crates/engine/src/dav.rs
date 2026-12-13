@@ -305,6 +305,20 @@ impl<C: Connector> Engine<C> {
     /// Settles a waiting change the user's way (see [`ConflictChoice`]), then replays.
     pub async fn resolve_dav_conflict(&self, id: i64, choice: ConflictChoice) -> Result<(), Error> {
         let accounts = self.dav_account_ids();
+        // The user's own event kept over the server's copy: its waiting mail is written anew,
+        // as its SEQUENCE may have gone up (see `dav_queue::keep_mine`).
+        let mut renewing = None;
+        if choice == ConflictChoice::KeepMine
+            && let Some(event) = self
+                .store
+                .try_run(move |store| dav_queue::mailing_event(store, id))
+                .await?
+        {
+            renewing = self
+                .organizing_event(event)
+                .await?
+                .map(|organizing| (event, organizing));
+        }
         let account = self
             .store
             .try_run(move |store| {
@@ -320,7 +334,10 @@ impl<C: Connector> Engine<C> {
                 let readers = dav_queue::Readers {
                     window: crate::ical::window_around(crate::calendar::now()),
                 };
-                dav_queue::resolve(store, id, choice, &readers)?;
+                dav_queue::resolve(store, id, choice, &readers, |store| match renewing {
+                    Some((event, organizing)) => organizing.renew(store, event),
+                    None => Ok(()),
+                })?;
                 Ok(account)
             })
             .await?;

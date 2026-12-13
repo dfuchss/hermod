@@ -354,7 +354,7 @@ pub(crate) fn waiting_invitations(store: &Store, item: Item) -> Result<Option<In
 pub(crate) fn set_invitations(
     store: &Store,
     item: Item,
-    invitations: Invitations,
+    invitations: Option<Invitations>,
 ) -> Result<(), Error> {
     let queued = store
         .latest_operation_of(&item.target(), item.save_kind())?
@@ -362,7 +362,7 @@ pub(crate) fn set_invitations(
             Error::DavChange("the change to send the invitations with is gone".to_owned())
         })?;
     let mut payload = payload(&queued)?;
-    payload.invitations = Some(invitations);
+    payload.invitations = invitations;
     store.replace_operation(queued.id, &queued.kind, &json(&payload)?)?;
     Ok(())
 }
@@ -553,6 +553,18 @@ pub(crate) async fn push_save<B: CollectionBackend>(
         },
         Err(BackendError::Conflict) => {
             let theirs = their_copy(backend, &sending.collection, &sending.remote_id).await?;
+            // An earlier try reached the server and only its answer was lost (a crash, a
+            // timeout): the server's copy is what was sent, so the change is done.
+            if let Some(theirs) = theirs
+                .as_ref()
+                .filter(|theirs| same_content(&theirs.data, &sending.data))
+            {
+                return Ok(Pushed::Saved(RemoteItem {
+                    id: sending.remote_id.clone(),
+                    version: theirs.version.clone(),
+                    data: theirs.data.clone(),
+                }));
+            }
             Ok(Pushed::Problem(Problem::Conflict { theirs }))
         }
         Err(BackendError::NotFound) if !creating => {
@@ -578,16 +590,103 @@ async fn already_created<B: CollectionBackend>(
     {
         Ok(found) => Ok(found
             .into_iter()
-            .find(|item| item.id == id && same_text(&item.data, &sending.data))),
+            .find(|item| item.id == id && same_content(&item.data, &sending.data))),
         // Offline or the like ends the replay: the change is tried again later. A definite
         // answer (no such item, refused) counts as not created, so the user sees the refusal.
         Err(error) => settle(error).map(|_| None),
     }
 }
 
-/// Whether two texts are the same but for line endings and trailing white space.
-fn same_text(left: &str, right: &str) -> bool {
-    left.replace("\r\n", "\n").trim_end() == right.replace("\r\n", "\n").trim_end()
+/// Properties a server may write into an item it stores (time stamps, its product id, its
+/// own extensions): they do not tell whether it has what was sent.
+const STAMPED: [&str; 5] = ["DTSTAMP", "LAST-MODIFIED", "CREATED", "PRODID", "REV"];
+
+/// Whether two iCalendar or vCard texts say the same, as a server may store what was sent:
+/// but for line endings and folding, the order of properties and parameters, the
+/// [`STAMPED`] and `X-` properties and the SCHEDULE-STATUS a scheduling server adds.
+pub(crate) fn same_content(left: &str, right: &str) -> bool {
+    canonical(left) == canonical(right)
+}
+
+/// The text's content lines, unfolded and normalised (see [`canonical_line`]), each component
+/// as one entry with its lines (and inner components) sorted.
+fn canonical(text: &str) -> Vec<String> {
+    let unfolded = text
+        .replace("\r\n", "\n")
+        .replace("\n ", "")
+        .replace("\n\t", "");
+    let mut open: Vec<Vec<String>> = vec![Vec::new()];
+    for line in unfolded.lines().filter_map(canonical_line) {
+        if line.starts_with("BEGIN:") {
+            open.push(vec![line]);
+        } else if line.starts_with("END:") && open.len() > 1 {
+            let Some(mut component) = open.pop() else {
+                break;
+            };
+            let begin = component.remove(0);
+            component.sort();
+            let closed = format!("{begin}\n{}\n{line}", component.join("\n"));
+            if let Some(outer) = open.last_mut() {
+                outer.push(closed);
+            }
+        } else if let Some(current) = open.last_mut() {
+            current.push(line);
+        }
+    }
+    let mut lines = open.concat();
+    lines.sort();
+    lines
+}
+
+/// One content line as `NAME;PARAM=value…:value` with the name and the parameter names in
+/// upper case and the parameters sorted; None for an empty line and for what [`same_content`]
+/// leaves out.
+fn canonical_line(line: &str) -> Option<String> {
+    let line = line.trim_end();
+    let mut quoted = false;
+    let mut parts: Vec<String> = vec![String::new()];
+    let mut value = None;
+    for (index, character) in line.char_indices() {
+        match character {
+            '"' => {
+                quoted = !quoted;
+                parts.last_mut()?.push(character);
+            }
+            ';' if !quoted => parts.push(String::new()),
+            ':' if !quoted => {
+                value = Some(&line[index + 1..]);
+                break;
+            }
+            _ => parts.last_mut()?.push(character),
+        }
+    }
+    let value = value?;
+    let name = parts.remove(0).to_ascii_uppercase();
+    if name.is_empty() || name.starts_with("X-") || STAMPED.contains(&name.as_str()) {
+        return None;
+    }
+    let mut parameters: Vec<String> = parts
+        .into_iter()
+        .filter_map(|parameter| {
+            let (key, rest) = parameter.split_once('=')?;
+            let key = key.to_ascii_uppercase();
+            (key != "SCHEDULE-STATUS").then(|| format!("{key}={rest}"))
+        })
+        .collect();
+    parameters.sort();
+    let value = if matches!(name.as_str(), "BEGIN" | "END") {
+        value.to_ascii_uppercase()
+    } else {
+        value.to_owned()
+    };
+    let mut canonical = name;
+    for parameter in parameters {
+        canonical.push(';');
+        canonical.push_str(&parameter);
+    }
+    canonical.push(':');
+    canonical.push_str(&value);
+    Some(canonical)
 }
 
 /// Sends a deletion; gone already counts as done.
@@ -769,12 +868,28 @@ impl Rebuild for Readers {
     }
 }
 
-/// Settles the parked change `id` the user's way, in one transaction.
+/// The user's event whose parked save `id` carries mail to its attendees, if it is one.
+pub(crate) fn mailing_event(store: &Store, id: i64) -> Result<Option<EventId>, Error> {
+    let Some(operation) = store.operation(id)? else {
+        return Ok(None);
+    };
+    let Some(Change::Save(Item::Event(event))) = Change::of(&operation) else {
+        return Ok(None);
+    };
+    let mails = payload(&operation)?
+        .invitations
+        .is_some_and(|invitations| !invitations.mail.is_empty());
+    Ok(mails.then_some(event))
+}
+
+/// Settles the parked change `id` the user's way, in one transaction; `kept` runs in it after
+/// the user's change was kept.
 pub(crate) fn resolve(
     store: &Store,
     id: i64,
     choice: ConflictChoice,
     rebuild: &impl Rebuild,
+    kept: impl FnOnce(&Store) -> Result<(), Error>,
 ) -> Result<(), Error> {
     store.atomically(|store| {
         let operation = store
@@ -793,7 +908,10 @@ pub(crate) fn resolve(
             Error::DavChange("this change waits for the server, not for you".to_owned())
         })?;
         match choice {
-            ConflictChoice::KeepMine => keep_mine(store, &operation, change, payload, problem),
+            ConflictChoice::KeepMine => {
+                keep_mine(store, &operation, change, payload, problem)?;
+                kept(store)
+            }
             ConflictChoice::TakeTheirs => {
                 store.remove_operation(operation.id)?;
                 take_theirs(store, change, &payload, problem, rebuild)
@@ -844,6 +962,11 @@ fn keep_mine(
             store.replace_operation(operation.id, &operation.kind, &json(&payload)?)?;
         }
         (Change::Save(item), theirs) => {
+            if let (Item::Event(id), Some(theirs), Some(invitations)) =
+                (item, theirs.as_ref(), payload.invitations.as_ref())
+            {
+                raise_sequence(store, id, sequence_over(&theirs.data, invitations))?;
+            }
             let (remote_id, version) = match theirs {
                 Some(theirs) => (None, theirs.version),
                 None => (Some(pending_id(store)?), String::new()),
@@ -852,6 +975,40 @@ fn keep_mine(
             store.replace_operation(operation.id, &operation.kind, &json(&payload)?)?;
         }
     }
+    Ok(())
+}
+
+/// The least SEQUENCE the user's own event may go to the server with over `theirs` (another
+/// client changed it meanwhile): above theirs and above what the attendees last heard if mail
+/// waits to tell them, so that they take the change (RFC 5546, 2.1.4); else not below theirs.
+fn sequence_over(theirs: &str, invitations: &Invitations) -> i64 {
+    let sequence = |text: &str| {
+        calcard::icalendar::ICalendar::parse(text)
+            .map_or(0, |object| crate::imip::sequence(&object))
+    };
+    let theirs = sequence(theirs);
+    if invitations.mail.is_empty() {
+        return theirs;
+    }
+    let heard = invitations.base.as_deref().map_or(0, sequence);
+    theirs.max(heard) + 1
+}
+
+/// Raises the SEQUENCE of the stored event to `least`, if it is lower.
+fn raise_sequence(store: &Store, id: EventId, least: i64) -> Result<(), Error> {
+    let stored = store.event(id)?;
+    let Ok(mut object) = calcard::icalendar::ICalendar::parse(&stored.ical) else {
+        return Ok(());
+    };
+    if crate::imip::sequence(&object) >= least {
+        return Ok(());
+    }
+    crate::organizer::set_sequence(&mut object, least);
+    let event = Readers {
+        window: ical::window_around(crate::calendar::now()),
+    }
+    .event(stored.remote_id, stored.version, object.to_string());
+    store.update_event(id, &event)?;
     Ok(())
 }
 
@@ -1202,6 +1359,32 @@ mod tests {
     use super::*;
 
     const CARD: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:eve\r\nFN:Eve\r\nEND:VCARD\r\n";
+
+    #[test]
+    fn what_a_server_stamps_on_an_item_does_not_make_it_another() {
+        let sent = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Hermod//EN\r\nBEGIN:VEVENT\r\n\
+                    UID:a\r\nDTSTAMP:20260101T000000Z\r\nSEQUENCE:1\r\nSUMMARY:Planning\r\n\
+                    ATTENDEE;CN=Bob;RSVP=TRUE:mailto:bob@example.invalid\r\n\
+                    END:VEVENT\r\nEND:VCALENDAR\r\n";
+        // Its own stamps, a scheduling status, another order, folded lines, LF endings.
+        let kept = "BEGIN:VCALENDAR\nPRODID:-//Server//EN\nVERSION:2.0\nBEGIN:VEVENT\n\
+                    SUMMARY:Planning\nUID:a\nDTSTAMP:20991231T000000Z\nLAST-MODIFIED:20991231T0\
+                    00000Z\nX-SERVER-ID:7\nSEQUENCE:1\nATTENDEE;rsvp=TRUE;SCHEDULE-STATUS=1.2;CN\
+                    =Bob:mailto:bob@exam\n ple.invalid\nEND:VEVENT\nEND:VCALENDAR\n";
+        assert!(same_content(sent, kept));
+        assert!(!same_content(
+            sent,
+            &sent.replace("SEQUENCE:1", "SEQUENCE:2")
+        ));
+        assert!(!same_content(
+            sent,
+            &sent.replace("Planning", "Their title")
+        ));
+        assert!(!same_content(
+            sent,
+            &sent.replace("RSVP=TRUE", "RSVP=TRUE;PARTSTAT=ACCEPTED")
+        ));
+    }
 
     /// A store with a contact made here and its queued save, as the replay took it.
     fn created() -> (

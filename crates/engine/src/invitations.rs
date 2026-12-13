@@ -235,6 +235,13 @@ impl<C: Connector> Engine<C> {
                 "the cancellation does not come from the organizer of the event in your calendar",
             ));
         }
+        // The user's own event (say, the Sent copy of a cancellation Hermod mailed, or one
+        // forged in the user's name): applying it would cancel the event for every attendee.
+        if organizer.is_some_and(|organizer| found.me.contains(&organizer)) {
+            return Err(refused(
+                "you organize this event; delete or change it in your calendar instead",
+            ));
+        }
         if imip::sequence(cancellation) < imip::sequence(&stored.object) {
             return Err(refused("the event was updated after this cancellation"));
         }

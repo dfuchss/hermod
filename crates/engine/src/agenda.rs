@@ -184,10 +184,12 @@ fn store_and_queue(
         }
         None => (dav_queue::pending_id(store)?, String::new(), None),
     };
+    // The user's own event: the mail that waits with the change (None: none, also none from
+    // an earlier change); someone else's: what waits is left alone.
     let (ical, invitations) = match saving.organizing {
         Some(organizing) => {
-            let prepared = organizing.prepare(store, existing, ical, true)?;
-            (prepared.text, prepared.invitations)
+            let prepared = organizing.prepare(store, (calendar.id, existing), ical, true)?;
+            (prepared.text, Some(prepared.invitations))
         }
         None => (ical, None),
     };
@@ -210,6 +212,7 @@ fn store_and_queue(
     dav_queue::queue_save(store, &calendar.account, Item::Event(id), &title, None)?;
     let mailed = invitations
         .as_ref()
+        .and_then(Option::as_ref)
         .is_some_and(|invitations| !invitations.mail.is_empty());
     if let Some(invitations) = invitations {
         dav_queue::set_invitations(store, Item::Event(id), invitations)?;

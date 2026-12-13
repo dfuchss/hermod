@@ -267,10 +267,14 @@ pub struct InvitationPlan {
     pub updated: Vec<Person>,
     /// Attendees removed (or all of them, when the event is deleted) who get a cancellation.
     pub cancelled: Vec<Person>,
+    /// The calendar server delivers them (it schedules itself, RFC 6638); else Hermod mails
+    /// them from `from`.
+    #[serde(default)]
+    pub by_server: bool,
 }
 
 impl InvitationPlan {
-    /// Whether any mail is sent.
+    /// Whether anyone is told (by Hermod's mail or by the server).
     #[must_use]
     pub fn sends(&self) -> bool {
         !(self.invited.is_empty() && self.updated.is_empty() && self.cancelled.is_empty())

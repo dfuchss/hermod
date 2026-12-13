@@ -315,13 +315,45 @@ pub(crate) fn client_schedules(calendar: &mut ICalendar) {
                 ICalendarProperty::Organizer | ICalendarProperty::Attendee
             )
         }) {
-            set_parameter(
-                entry,
-                ICalendarParameter::new(
-                    ICalendarParameterName::ScheduleAgent,
-                    ICalendarScheduleAgentValue::Client,
-                ),
-            );
+            set_parameter(entry, client_agent());
+        }
+    }
+}
+
+/// SCHEDULE-AGENT=CLIENT, which [`client_schedules`] writes.
+fn client_agent() -> ICalendarParameter {
+    ICalendarParameter::new(
+        ICalendarParameterName::ScheduleAgent,
+        ICalendarScheduleAgentValue::Client,
+    )
+}
+
+/// Whether the ORGANIZER or an ATTENDEE of an event has SCHEDULE-AGENT=CLIENT: whoever wrote
+/// it tells the attendees, the server does not (RFC 6638, 7.1).
+pub(crate) fn client_scheduled(calendar: &ICalendar) -> bool {
+    let agent = client_agent();
+    imip::events(calendar).any(|event| {
+        event.entries.iter().any(|entry| {
+            matches!(
+                entry.name,
+                ICalendarProperty::Organizer | ICalendarProperty::Attendee
+            ) && entry.params.contains(&agent)
+        })
+    })
+}
+
+/// Drops SCHEDULE-AGENT=CLIENT from the ORGANIZER and every ATTENDEE: the server delivers the
+/// invitations (RFC 6638 scheduling).
+pub(crate) fn server_schedules(calendar: &mut ICalendar) {
+    let agent = client_agent();
+    for event in events_mut(calendar) {
+        for entry in event.entries.iter_mut().filter(|entry| {
+            matches!(
+                entry.name,
+                ICalendarProperty::Organizer | ICalendarProperty::Attendee
+            )
+        }) {
+            entry.params.retain(|parameter| *parameter != agent);
         }
     }
 }
@@ -768,6 +800,11 @@ mod tests {
         assert!(request.contains("METHOD:REQUEST"), "{request}");
         assert!(!request.contains("SCHEDULE-AGENT"), "{request}");
         assert!(!request.contains("VALARM"), "{request}");
+        // On a server that schedules, the stamp goes again.
+        assert!(client_scheduled(&event));
+        server_schedules(&mut event);
+        assert!(!client_scheduled(&event));
+        assert!(!event.to_string().contains("SCHEDULE-AGENT"));
     }
 
     #[test]
