@@ -468,7 +468,10 @@ async fn an_address_book_is_switched_off_and_on_by_name_or_url() {
     );
     let config = std::fs::read_to_string(setup.directory.path().join("accounts.toml")).unwrap();
     assert!(
-        config.contains(&format!("unsynced_address_books = [\"{club}\"]")),
+        config.contains(&format!(
+            "unsynced_address_books = [\"{}\"]",
+            hermod_engine::collection_key(&club)
+        )),
         "{config}"
     );
 

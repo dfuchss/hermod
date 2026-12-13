@@ -46,18 +46,14 @@ pub(crate) async fn update_dav_account<C: Connector>(
         .into_iter()
         .find(|known| known.id == id)
         .ok_or_else(|| format!("no DAV account {id}"))?;
-    let mut account = if new.url.trim() == current.url {
+    let account = if new.url.trim() == current.url {
         dav_config_with(&new, current.url.clone(), current.insecure_plain_loopback)?
     } else {
         dav_config(&new)?
     };
-    let elsewhere =
-        url_host(&account.url) != url_host(&current.url) || account.username != current.username;
-    // The choice of address books and calendars stays (the form does not have it), unless
-    // the account is another one now: its collections are others.
-    if !elsewhere {
-        account.collections = current.collections.clone();
-    }
+    // The engine keeps the choice of address books and calendars (the form has none), and
+    // starts it afresh on another server by the same rule.
+    let elsewhere = !account.same_server(&current);
     if new.password.is_empty() && elsewhere {
         return Err(crate::mail::PASSWORD_AGAIN.to_owned());
     }
@@ -75,12 +71,6 @@ pub(crate) async fn update_dav_account<C: Connector>(
         return Err(error.to_string());
     }
     dav_account_added(engine, &account, keyring_error).await
-}
-
-/// The host a URL names, in lower case; None if it names none.
-fn url_host(url: &str) -> Option<String> {
-    let parsed = tauri::Url::parse(url).ok()?;
-    parsed.host_str().map(str::to_ascii_lowercase)
 }
 
 async fn dav_account_added<C: Connector>(
@@ -249,8 +239,8 @@ mod tests {
             calendars: true,
             insecure_plain_loopback: true,
             collections: hermod_engine::DavCollections {
-                unsynced_calendars: vec!["/calendars/ada/holidays/".to_owned()],
-                default_address_book: Some("/addressbooks/ada/work/".to_owned()),
+                unsynced_calendars: vec!["/calendars/ada/holidays".to_owned()],
+                default_address_book: Some("/addressbooks/ada/work".to_owned()),
                 ..hermod_engine::DavCollections::default()
             },
         };

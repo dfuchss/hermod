@@ -3,6 +3,7 @@
 
 use crate::error::Error;
 use hermod_core::AccountId;
+use hermod_dav::collection_key;
 use hermod_imap::{Security, ServerAddress};
 use hermod_protocol::DavCollectionKind as CollectionKind;
 use serde::{Deserialize, Serialize};
@@ -338,8 +339,35 @@ pub struct DavAccountConfig {
     pub collections: DavCollections,
 }
 
+impl DavAccountConfig {
+    /// Whether `other` reaches the same data: the same server (host, in any case and with or
+    /// without its final dot, and port) and the same user. Another path on that server (the
+    /// root, the DAV root or a home set) is the same: it finds the same collections. Unreadable
+    /// URLs are compared as written.
+    pub fn same_server(&self, other: &Self) -> bool {
+        self.username == other.username && server_of(&self.url) == server_of(&other.url)
+    }
+}
+
+/// The host and port of a URL, or the URL itself if it names none.
+fn server_of(url: &str) -> (String, Option<u16>) {
+    match url::Url::parse(url.trim()) {
+        Ok(parsed) if parsed.host_str().is_some() => (
+            parsed
+                .host_str()
+                .unwrap_or_default()
+                .trim_end_matches('.')
+                .to_ascii_lowercase(),
+            parsed.port_or_known_default(),
+        ),
+        _ => (url.trim().to_owned(), None),
+    }
+}
+
 /// The user's choices among the address books and calendars of a DAV account, by their URL as
-/// the server lists them (the href, stable while the collection exists; names change). A
+/// the server lists them (the href, stable while the collection exists; names change), kept
+/// and compared as [`collection_key`]s: the path, percent-encoding normalised, without a
+/// trailing `/`. A
 /// collection not named here is synced: a new one is synced as before there was a choice.
 /// The choices live with the account (not in the store, which is a copy of the server's data
 /// that can be rebuilt), so they survive a new store and travel with exported settings.
@@ -365,9 +393,34 @@ impl DavCollections {
         self == &Self::default()
     }
 
+    /// The choices with every href as its [`collection_key`], each once (as written by hand
+    /// or by an older Hermod, or imported).
+    pub(crate) fn normalise(&mut self) {
+        for unsynced in [
+            &mut self.unsynced_address_books,
+            &mut self.unsynced_calendars,
+        ] {
+            let mut keys: Vec<String> = Vec::with_capacity(unsynced.len());
+            for href in unsynced.iter() {
+                let key = collection_key(href);
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+            *unsynced = keys;
+        }
+        for default in [&mut self.default_address_book, &mut self.default_calendar] {
+            *default = default.as_deref().map(collection_key);
+        }
+    }
+
     /// Whether the collection `href` of `kind` is synced.
     pub fn syncs(&self, kind: CollectionKind, href: &str) -> bool {
-        !self.unsynced(kind).iter().any(|unsynced| unsynced == href)
+        let key = collection_key(href);
+        !self
+            .unsynced(kind)
+            .iter()
+            .any(|unsynced| collection_key(unsynced) == key)
     }
 
     /// The unsynced collections of `kind`.
@@ -384,9 +437,10 @@ impl DavCollections {
             CollectionKind::AddressBook => &mut self.unsynced_address_books,
             CollectionKind::Calendar => &mut self.unsynced_calendars,
         };
-        unsynced.retain(|known| known != href);
+        let key = collection_key(href);
+        unsynced.retain(|known| collection_key(known) != key);
         if !synced {
-            unsynced.push(href.to_owned());
+            unsynced.push(key);
         }
     }
 
@@ -398,13 +452,19 @@ impl DavCollections {
         }
     }
 
+    /// Whether `href` is the chosen default of `kind` (whatever state it is in).
+    pub fn is_chosen_default(&self, kind: CollectionKind, href: &str) -> bool {
+        self.default_of(kind)
+            .is_some_and(|chosen| collection_key(chosen) == collection_key(href))
+    }
+
     /// Chooses the default of `kind` (None: no default).
     pub fn set_default(&mut self, kind: CollectionKind, href: Option<&str>) {
         let slot = match kind {
             CollectionKind::AddressBook => &mut self.default_address_book,
             CollectionKind::Calendar => &mut self.default_calendar,
         };
-        *slot = href.map(str::to_owned);
+        *slot = href.map(collection_key);
     }
 }
 
@@ -1118,6 +1178,76 @@ mod tests {
     }
 
     #[test]
+    fn the_same_server_is_its_host_port_and_user() {
+        let account = |url: &str, username: &str| DavAccountConfig {
+            id: AccountId::new("cloud").unwrap(),
+            url: url.to_owned(),
+            username: username.to_owned(),
+            contacts: true,
+            calendars: true,
+            insecure_plain_loopback: false,
+            collections: DavCollections::default(),
+        };
+        let cloud = account("https://cloud.example.org", "ada");
+        for same in [
+            "https://cloud.example.org/remote.php/dav",
+            "https://CLOUD.example.org./",
+            "https://cloud.example.org:443/remote.php/dav/calendars/ada/",
+        ] {
+            assert!(cloud.same_server(&account(same, "ada")), "{same}");
+        }
+        for other in [
+            account("https://cloud.example.org", "grace"),
+            account("https://other.example.org", "ada"),
+            account("https://cloud.example.org:8443", "ada"),
+            account("http://cloud.example.org", "ada"),
+        ] {
+            assert!(!cloud.same_server(&other), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn hrefs_are_kept_and_compared_as_keys() {
+        let mut choices = DavCollections::default();
+        choices.set_synced(
+            CollectionKind::Calendar,
+            "https://cloud.example.org/dav/calendars/ada/caf%c3%a9/",
+            false,
+        );
+        assert_eq!(choices.unsynced_calendars, ["/dav/calendars/ada/café"]);
+        assert!(!choices.syncs(CollectionKind::Calendar, "/dav/calendars/ada/caf%C3%A9/"));
+        choices.set_synced(
+            CollectionKind::Calendar,
+            "/dav/calendars/ada/caf%c3%a9",
+            true,
+        );
+        assert_eq!(choices, DavCollections::default());
+        choices.set_default(CollectionKind::AddressBook, Some("/dav/books/ada/work/"));
+        assert_eq!(
+            choices.default_address_book.as_deref(),
+            Some("/dav/books/ada/work")
+        );
+        assert!(choices.is_chosen_default(CollectionKind::AddressBook, "/dav/books/ada/work/"));
+        assert!(!choices.is_chosen_default(CollectionKind::Calendar, "/dav/books/ada/work/"));
+
+        // Written by hand or imported: kept as keys, each once.
+        let mut written = DavCollections {
+            unsynced_address_books: vec![
+                "/dav/books/ada/club/".to_owned(),
+                "https://cloud.example.org/dav/books/ada/club".to_owned(),
+            ],
+            default_calendar: Some("/dav/calendars/ada/%7Eteam/".to_owned()),
+            ..DavCollections::default()
+        };
+        written.normalise();
+        assert_eq!(written.unsynced_address_books, ["/dav/books/ada/club"]);
+        assert_eq!(
+            written.default_calendar.as_deref(),
+            Some("/dav/calendars/ada/~team")
+        );
+    }
+
+    #[test]
     fn the_choice_of_collections_is_kept_by_url_with_the_account() {
         let mut config = Config::default();
         let mut cloud: Config = toml::from_str(
@@ -1138,11 +1268,11 @@ mod tests {
         let text = toml::to_string(&config).unwrap();
         assert!(text.contains("[dav.collections]"), "{text}");
         assert!(
-            text.contains("unsynced_calendars = [\"/dav/calendars/ada/holidays/\"]"),
+            text.contains("unsynced_calendars = [\"/dav/calendars/ada/holidays\"]"),
             "{text}"
         );
         assert!(
-            text.contains("default_address_book = \"/dav/addressbooks/ada/work/\""),
+            text.contains("default_address_book = \"/dav/addressbooks/ada/work\""),
             "{text}"
         );
         assert!(!text.contains("unsynced_address_books"), "{text}");
@@ -1153,7 +1283,7 @@ mod tests {
         assert!(choices.syncs(CollectionKind::Calendar, "/dav/calendars/ada/work/"));
         assert_eq!(
             choices.default_of(CollectionKind::AddressBook),
-            Some("/dav/addressbooks/ada/work/")
+            Some("/dav/addressbooks/ada/work")
         );
     }
 

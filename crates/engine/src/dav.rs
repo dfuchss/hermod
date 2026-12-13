@@ -45,22 +45,17 @@ impl<C: Connector> Engine<C> {
         self.store
             .run(move |store| register(store, &registered))
             .await?;
-        let id = account.id.clone();
-        {
-            let mut accounts = self
-                .dav_accounts
-                .write()
-                .unwrap_or_else(PoisonError::into_inner);
+        // One default of a kind: an account added with one (imported settings) takes it over.
+        self.commit_dav_accounts(|accounts| {
             if accounts.iter().any(|known| known.id == account.id) {
                 return Err(Error::DuplicateAccount(account.id.to_string()));
             }
+            let id = account.id.clone();
             accounts.push(account);
-        }
-        if let Err(error) = self.save_config().await {
-            self.forget_dav_account(&id);
-            return Err(error);
-        }
-        Ok(())
+            crate::dav_collections::one_default(accounts, &id);
+            Ok(())
+        })
+        .await
     }
 
     /// Drops the DAV account from the running list (not from the store or the file).

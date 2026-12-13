@@ -14,9 +14,9 @@ use crate::dav_queue;
 use crate::engine::Engine;
 use crate::error::Error;
 use hermod_core::AccountId;
+use hermod_dav::collection_key;
 use hermod_protocol::{CalendarSummary, DavCollection, DavCollectionKind};
 use hermod_store::{CollectionKind, ListedCollection, Store};
-use std::sync::PoisonError;
 use tokio::sync::oneshot;
 
 /// A collection the user switches off, for the account's actor.
@@ -52,14 +52,20 @@ impl<C: Connector> Engine<C> {
         choices.set_synced(kind, href, synced);
         let switched_off = (!synced).then(|| SwitchedOff {
             kind,
-            href: href.to_owned(),
             name: collection_name(&listed),
+            href: listed.remote_id,
         });
         self.send_choices(account, choices.clone(), switched_off)
             .await?;
-        let mut updated = config.clone();
-        updated.collections = choices;
-        if let Err(error) = self.keep_dav_configs(&[(config.clone(), updated)]).await {
+        let saved = self
+            .commit_dav_accounts(|accounts| {
+                for known in accounts.iter_mut().filter(|known| known.id == *account) {
+                    known.collections.set_synced(kind, href, synced);
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(error) = saved {
             // The actor goes back to the old choices; what it deleted is synced again.
             let _ = self.send_choices(account, config.collections, None).await;
             return Err(error);
@@ -99,24 +105,14 @@ impl<C: Connector> Engine<C> {
                 )));
             }
         }
-        let accounts = self
-            .dav_accounts
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let changes: Vec<(DavAccountConfig, DavAccountConfig)> = accounts
-            .into_iter()
-            .filter_map(|old| {
-                let mut new = old.clone();
-                if old.id == *account {
-                    new.collections.set_default(kind, href);
-                } else if href.is_some() {
-                    new.collections.set_default(kind, None);
-                }
-                (new != old).then_some((old, new))
-            })
-            .collect();
-        self.keep_dav_configs(&changes).await
+        self.commit_dav_accounts(|accounts| {
+            for known in accounts.iter_mut().filter(|known| known.id == *account) {
+                known.collections.set_default(kind, href);
+            }
+            one_default(accounts, account);
+            Ok(())
+        })
+        .await
     }
 
     /// The collection `href` as the account's server last listed it.
@@ -133,7 +129,7 @@ impl<C: Connector> Engine<C> {
             .await?;
         listed
             .into_iter()
-            .find(|collection| collection.remote_id == href)
+            .find(|collection| collection_key(&collection.remote_id) == collection_key(href))
             .ok_or_else(|| Error::UnknownCollection {
                 account: account.to_string(),
                 kind: kind_name(kind),
@@ -162,31 +158,31 @@ impl<C: Connector> Engine<C> {
             .await
             .map_err(|_| Error::ActorStopped(account.to_string()))?
     }
+}
 
-    /// Puts the new configurations of DAV accounts in place (`(old, new)`) and saves the
-    /// accounts file; if that fails, the old ones are put back.
-    async fn keep_dav_configs(
-        &self,
-        changes: &[(DavAccountConfig, DavAccountConfig)],
-    ) -> Result<(), Error> {
-        let replace = |pick: fn(&(DavAccountConfig, DavAccountConfig)) -> &DavAccountConfig| {
-            let mut accounts = self
-                .dav_accounts
-                .write()
-                .unwrap_or_else(PoisonError::into_inner);
-            for change in changes {
-                let account = pick(change);
-                if let Some(slot) = accounts.iter_mut().find(|known| known.id == account.id) {
-                    *slot = account.clone();
-                }
-            }
-        };
-        replace(|(_, new)| new);
-        let saved = self.save_config().await;
-        if saved.is_err() {
-            replace(|(old, _)| old);
+/// Whether two hrefs name the same collection ([`collection_key`]).
+fn same_href(one: &str, other: &str) -> bool {
+    collection_key(one) == collection_key(other)
+}
+
+/// Keeps one default of each kind across the DAV accounts: the defaults `owner` has clear
+/// those of the others (an account added, updated or imported with a default, or a default
+/// chosen in Settings).
+pub(crate) fn one_default(accounts: &mut [DavAccountConfig], owner: &AccountId) {
+    let Some(chosen) = accounts
+        .iter()
+        .find(|account| account.id == *owner)
+        .map(|account| account.collections.clone())
+    else {
+        return;
+    };
+    for kind in [DavCollectionKind::AddressBook, DavCollectionKind::Calendar] {
+        if chosen.default_of(kind).is_none() {
+            continue;
         }
-        saved
+        for other in accounts.iter_mut().filter(|other| other.id != *owner) {
+            other.collections.set_default(kind, None);
+        }
     }
 }
 
@@ -226,11 +222,10 @@ pub(crate) fn remove_unless_changed(
         DavCollectionKind::AddressBook => store
             .address_books(account)?
             .into_iter()
-            .any(|book| book.remote_id == off.href && books.contains(&book.id)),
-        DavCollectionKind::Calendar => store
-            .calendars(account)?
-            .into_iter()
-            .any(|calendar| calendar.remote_id == off.href && calendars.contains(&calendar.id)),
+            .any(|book| same_href(&book.remote_id, &off.href) && books.contains(&book.id)),
+        DavCollectionKind::Calendar => store.calendars(account)?.into_iter().any(|calendar| {
+            same_href(&calendar.remote_id, &off.href) && calendars.contains(&calendar.id)
+        }),
     };
     if waiting {
         return Err(Error::CollectionHasChanges {
@@ -252,7 +247,7 @@ pub(crate) fn is_default(
     href: &str,
     read_only: bool,
 ) -> bool {
-    !read_only && choices.syncs(kind, href) && choices.default_of(kind) == Some(href)
+    !read_only && choices.syncs(kind, href) && choices.is_chosen_default(kind, href)
 }
 
 /// The calendar an accepted invitation goes to when none is chosen: the default, else the
@@ -354,7 +349,7 @@ mod tests {
         let kind = DavCollectionKind::AddressBook;
         choices.set_synced(kind, "/club/", false);
         choices.set_synced(kind, "/club/", false);
-        assert_eq!(choices.unsynced_address_books, ["/club/"]);
+        assert_eq!(choices.unsynced_address_books, ["/club"]);
         assert!(!choices.syncs(kind, "/club/"));
         assert!(choices.syncs(DavCollectionKind::Calendar, "/club/"));
         choices.set_synced(kind, "/club/", true);

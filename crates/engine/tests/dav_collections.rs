@@ -9,8 +9,9 @@ use chrono::Datelike;
 use hermod_engine::fake::{FakeConnector, FakeDavServer, FakeServer, QRESYNC};
 use hermod_engine::{
     AccountId, AgendaQuery, CalendarId, Config, DavAccountConfig, DavCollection, DavCollectionKind,
-    DavCollections, Engine, EngineSettings, Error, PasswordSource,
+    DavCollections, Engine, EngineSettings, Error, PasswordSource, collection_key,
 };
+use hermod_protocol::SettingsImport;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -301,7 +302,7 @@ async fn an_address_book_switched_off_leaves_contacts_search_and_suggestions() {
     assert_eq!(club.name, "Rowing club");
     assert_eq!(
         setup.saved(&cloud()).unsynced_address_books,
-        std::slice::from_ref(&setup.club)
+        [collection_key(&setup.club)]
     );
 
     // A sync leaves it alone.
@@ -349,7 +350,7 @@ async fn a_calendar_switched_off_leaves_the_agenda_and_the_calendar_list() {
     assert_eq!(setup.calendar_names().await, ["Personal", "Team"]);
     assert_eq!(
         setup.saved(&cloud()).unsynced_calendars,
-        std::slice::from_ref(&setup.holidays)
+        [collection_key(&setup.holidays)]
     );
 
     // Switched on and synced again after the engine starts anew from the accounts file.
@@ -458,7 +459,7 @@ async fn only_a_synced_writable_collection_can_be_the_default() {
     assert!(setup.collection(&setup.holidays).await.default);
     assert_eq!(
         setup.saved(&cloud()).default_calendar.as_deref(),
-        Some(setup.holidays.as_str())
+        Some(collection_key(&setup.holidays).as_str())
     );
 
     let read_only = setup
@@ -531,7 +532,7 @@ async fn there_is_one_default_and_none_once_it_is_off_or_gone() {
     assert_eq!(setup.saved(&cloud()).default_calendar, None);
     assert_eq!(
         setup.saved(&other).default_calendar.as_deref(),
-        Some(setup.holidays.as_str())
+        Some(collection_key(&setup.holidays).as_str())
     );
 
     // Switched off, it is no default (the UI takes the first writable calendar); on again,
@@ -596,5 +597,133 @@ async fn an_unknown_collection_cannot_be_switched() {
         .await
         .expect("already on");
     assert_eq!(setup.saved(&cloud()), DavCollections::default());
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_account_edit_keeps_the_choices_unless_it_is_another_server() {
+    let setup = Setup::new(&[]).await;
+    setup.sync(&cloud()).await;
+    setup
+        .switch(DavCollectionKind::AddressBook, &setup.club, false)
+        .await
+        .expect("off");
+    setup
+        .engine
+        .set_default_collection(&cloud(), DavCollectionKind::Calendar, Some(&setup.holidays))
+        .await
+        .expect("default");
+    let chosen = setup.saved(&cloud());
+
+    // The form has no choices: they stay as the engine has them.
+    let mut edited = account(cloud(), setup.dav.url());
+    edited.calendars = false;
+    setup
+        .engine
+        .update_dav_account(edited.clone())
+        .await
+        .expect("update");
+    assert_eq!(setup.saved(&cloud()), chosen);
+    edited.calendars = true;
+    // Another path on the same server is the same account.
+    edited.url = format!("{}/dav/", setup.dav.url().trim_end_matches('/'));
+    setup
+        .engine
+        .update_dav_account(edited.clone())
+        .await
+        .expect("update");
+    assert_eq!(setup.saved(&cloud()), chosen);
+
+    // Another user has other collections.
+    edited.username = "grace".to_owned();
+    setup
+        .engine
+        .update_dav_account(edited)
+        .await
+        .expect("update");
+    assert_eq!(setup.saved(&cloud()), DavCollections::default());
+    setup.engine.shutdown().await;
+}
+
+/// A DAV account no test reaches (nothing listens on port 9), with `choices`.
+fn unreachable(id: &str, choices: DavCollections) -> DavAccountConfig {
+    DavAccountConfig {
+        collections: choices,
+        ..account(
+            AccountId::new(id).expect("id"),
+            "https://127.0.0.1:9/".to_owned(),
+        )
+    }
+}
+
+/// Imports the DAV account `account` from a settings file.
+async fn import(
+    engine: &Engine<FakeConnector>,
+    account: DavAccountConfig,
+) -> hermod_protocol::SettingsImported {
+    let choice = SettingsImport {
+        token: 0,
+        accounts: vec![account.id.to_string()],
+        signatures: false,
+        preferences: false,
+    };
+    let mut config = Config::default();
+    config.dav.push(account);
+    engine
+        .import_settings(config, &choice)
+        .await
+        .expect("import")
+}
+
+#[tokio::test]
+async fn an_account_added_or_imported_with_a_default_takes_it_over() {
+    let setup = Setup::new(&[]).await;
+    setup.sync(&cloud()).await;
+    let engine = &setup.engine;
+    engine
+        .set_default_collection(&cloud(), DavCollectionKind::Calendar, Some(&setup.holidays))
+        .await
+        .expect("default");
+    engine
+        .set_default_collection(&cloud(), DavCollectionKind::AddressBook, Some(&setup.club))
+        .await
+        .expect("default");
+
+    // Added with a default calendar: the other account's is cleared, its address book stays.
+    let calendar = DavCollections {
+        default_calendar: Some("/calendars/ada/work/".to_owned()),
+        ..DavCollections::default()
+    };
+    engine
+        .add_dav_account(unreachable("third", calendar))
+        .await
+        .expect("add");
+    let cloud_choices = setup.saved(&cloud());
+    assert_eq!(cloud_choices.default_calendar, None);
+    assert_eq!(
+        cloud_choices.default_address_book,
+        Some(collection_key(&setup.club))
+    );
+    let third = AccountId::new("third").expect("id");
+    assert_eq!(
+        setup.saved(&third).default_calendar.as_deref(),
+        Some("/calendars/ada/work")
+    );
+
+    // Imported: a new account and an update, each with a default address book.
+    let book = |href: &str| DavCollections {
+        default_address_book: Some(href.to_owned()),
+        ..DavCollections::default()
+    };
+    let imported = import(engine, unreachable("fourth", book("/books/ada/family/"))).await;
+    assert_eq!(imported.created, ["fourth"]);
+    assert_eq!(setup.saved(&cloud()), DavCollections::default());
+    let fourth = AccountId::new("fourth").expect("id");
+    assert_eq!(setup.saved(&fourth), book("/books/ada/family"));
+
+    let imported = import(engine, unreachable("third", book("/books/ada/friends/"))).await;
+    assert_eq!(imported.updated, ["third"]);
+    assert_eq!(setup.saved(&third), book("/books/ada/friends"));
+    assert_eq!(setup.saved(&fourth), DavCollections::default());
     setup.engine.shutdown().await;
 }
