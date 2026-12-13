@@ -45,6 +45,11 @@ glib.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 xattr.workspace = true
+objc2-foundation.workspace = true
+
+# The regional format of dates and times (src/regional.rs).
+[target.'cfg(windows)'.dependencies]
+winreg.workspace = true
 
 [dev-dependencies]
 tauri = { workspace = true, features = ["test"] }

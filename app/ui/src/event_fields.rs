@@ -1,6 +1,7 @@
 //! The fields of the event editor and the draft they make: start and end (date and time in a
 //! time zone, or whole days), the repetition, the reminder.
 
+use crate::dates::{self, Style};
 use hermod_protocol::{EventDraft, Frequency, Repeat, RepeatEnd};
 use jiff::civil::{Date, DateTime, Time};
 use leptos::prelude::*;
@@ -260,19 +261,27 @@ fn check_span(all_day: bool, start: &str, end: &str) -> Result<(), String> {
         .ok_or_else(|| "The event ends before it starts.".to_owned())
 }
 
-/// When the event is, in words (`Tue 3 Mar 2026, 18:00–19:30`).
+/// When the event is, in words (`Tue 3 March 2026, 18:00–19:30`).
 pub(crate) fn draft_summary(draft: &EventDraft) -> String {
     let day = |text: &str| {
         text.get(..10)
             .and_then(|date| date.parse::<Date>().ok())
+            .and_then(|date| date.to_zoned_datetime(jiff::tz::TimeZone::UTC).ok())
             .map_or_else(
                 || text.to_owned(),
-                |date| date.strftime("%a %-d %b %Y").to_string(),
+                |date| dates::format(Style::WEEKDAY_DATE, date.timestamp().as_second()),
             )
     };
     let time = |text: &str| {
-        text.split_once('T')
-            .map_or_else(String::new, |(_, time)| time.to_owned())
+        text.split_once('T').map_or_else(String::new, |(_, time)| {
+            time.parse::<Time>().map_or_else(
+                |_| time.to_owned(),
+                |time| {
+                    let seconds = i64::from(time.hour()) * 3_600 + i64::from(time.minute()) * 60;
+                    dates::format(Style::TIME, seconds)
+                },
+            )
+        })
     };
     if draft.all_day {
         return if draft.start == draft.end {
@@ -539,7 +548,18 @@ mod tests {
         };
         assert_eq!(
             draft_summary(&draft),
-            "Tue 3 Mar 2026, 18:00–19:30 (Europe/Berlin)"
+            "Tue 3 March 2026, 18:00–19:30 (Europe/Berlin)"
+        );
+        // The times are parsed and formatted, not copied from the fields.
+        let with_seconds = EventDraft {
+            start: "2026-03-03T09:05:00".to_owned(),
+            end: "2026-03-04T10:00:30".to_owned(),
+            time_zone: None,
+            ..draft
+        };
+        assert_eq!(
+            draft_summary(&with_seconds),
+            "Tue 3 March 2026, 09:05 – Wed 4 March 2026, 10:00"
         );
     }
 }

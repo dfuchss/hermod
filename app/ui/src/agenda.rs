@@ -12,6 +12,7 @@ use crate::calendar_time::{
     month_label, month_start, query_for, range_label, safe_color, time_label, week_start,
 };
 use crate::conflicts::ConflictBanner;
+use crate::dates::{self, Style};
 use crate::event_editor::{EventEditor, EventEditorDialog, Target};
 use crate::format;
 use crate::icon::Icon;
@@ -429,11 +430,10 @@ fn WeekGrid(placed: Vec<Placed>, first: i64) -> impl IntoView {
             <div class="week-head">
                 <span class="week-gutter" />
                 {days.into_iter().map(|day| {
-                    let (name, _) = day_label(day, i64::MIN);
                     view! {
                         <div class="week-day-head" class:today=day == today>
-                            <span>{name.chars().take(3).collect::<String>()}</span>
-                            <span class="week-day-number tabular">{crate::calendar_time::format_local(day * DAY, "%-d")}</span>
+                            <span>{dates::format(Style::WEEKDAY_SHORT, day * DAY)}</span>
+                            <span class="week-day-number tabular">{dates::format(Style::DAY, day * DAY)}</span>
                         </div>
                     }
                 }).collect_view()}
@@ -586,8 +586,8 @@ struct DayState {
 fn MonthDay(day: i64, items: Vec<Placed>, state: DayState, view: View) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let (shown, hidden) = chips_shown(items.len(), MONTH_CHIPS);
-    let number = crate::calendar_time::format_local(day * DAY, "%-d");
-    let name = crate::calendar_time::format_local(day * DAY, "%A, %-d %B %Y");
+    let number = dates::format(Style::DAY, day * DAY);
+    let name = dates::format(Style::WEEKDAY_DATE, day * DAY);
     let more = format!("+{hidden} more, {name}");
     view! {
         <div class="month-day" role="cell" class:today=state.today class:outside=state.outside

@@ -2595,6 +2595,7 @@ dependencies = [
  "jiff 1.1.1",
  "keyring-core",
  "mail-builder 2.0.1",
+ "objc2-foundation",
  "percent-encoding",
  "serde_json",
  "tauri",
@@ -2607,6 +2608,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "winreg",
  "xattr",
 ]
 

@@ -146,10 +146,16 @@ export const test = base.extend({
    * clock alike, so no test depends on the day or the hour it runs: a Wednesday morning.
    */
   now: [lastWednesdayMorning(), { option: true }],
-  bridge: async ({ view, demoEnv, now, timezoneId }, use, testInfo) => {
+  bridge: async ({ view, demoEnv, now, timezoneId, locale }, use, testInfo) => {
     const dir = join(outputDir, 'run', testInfo.testId);
-    // The demo places events in its local time zone: the browser's.
-    const env = { HERMOD_DEMO_NOW: now, ...(timezoneId ? { TZ: timezoneId } : {}), ...demoEnv };
+    // The demo places events in its local time zone: the browser's. Dates are written in the
+    // browser's locale, not the test machine's regional format.
+    const env = {
+      HERMOD_DEMO_NOW: now,
+      ...(timezoneId ? { TZ: timezoneId } : {}),
+      ...(locale ? { HERMOD_LOCALE: locale } : {}),
+      ...demoEnv,
+    };
     const bridge = await Bridge.start({ dir, view, env });
     await use(bridge);
     await bridge.stop();

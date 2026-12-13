@@ -86,6 +86,9 @@ url = "2"
 # Extended attributes, to mark saved and opened attachments with macOS' quarantine (Steven
 # Allen's crate, also used by tar).
 xattr = "1"
+# The macOS user defaults of the regional format, read in-process (Foundation's
+# NSUserDefaults through objc2, which Tauri already uses).
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSUserDefaults"] }
 # IDNA (UTS 46) domain names, to compare addresses with international domains (Servo's, also
 # used by url and mail-auth).
 idna = "1"

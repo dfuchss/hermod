@@ -28,6 +28,7 @@ mod notify;
 mod own_keys;
 mod passwords;
 mod printing;
+mod regional;
 mod remote_images;
 mod rules;
 mod settings;
@@ -394,6 +395,7 @@ mod tests {
 
     /// Every command a compose window calls; its capability grants these and nothing else.
     const COMPOSE: &[&str] = &[
+        "app_info",
         "autocrypt_advice",
         "close_compose",
         "compose_start",
