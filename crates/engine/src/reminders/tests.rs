@@ -1024,3 +1024,46 @@ async fn the_time_of_the_last_check_stays_while_alarms_are_not_all_planned() {
         Some(utc("2026-03-10 05:00"))
     );
 }
+
+#[test]
+fn far_alarms_are_looked_for_in_the_users_calendars_first_then_in_turn() {
+    let event = |id: i64, calendar: i64| StoredEvent {
+        id: EventId(id),
+        calendar: CalendarId(calendar),
+        remote_id: String::new(),
+        version: String::new(),
+        ical: String::new(),
+        uid: None,
+    };
+    let events = vec![
+        event(1, 1),
+        event(2, 1),
+        event(3, 1),
+        event(4, 2),
+        event(5, 3),
+        event(6, 3),
+    ];
+    let ids: Vec<i64> = in_turn(events, &HashSet::from([CalendarId(1)]))
+        .iter()
+        .map(|event| event.id.0)
+        .collect();
+    assert_eq!(ids, [4, 5, 6, 1, 2, 3]);
+}
+
+#[tokio::test]
+async fn far_alarms_are_looked_for_again_a_while_after_a_change() {
+    let setup = Setup::new();
+    let clock = TestClock::at("2026-01-05 06:00");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    let far = meeting(&alarm("TRIGGER;VALUE=DATE-TIME:20260105T080000Z"));
+    let event = setup.store("meeting.ics", &far).await;
+    // Right after the last search, a change waits for the next.
+    clock.set("2026-01-05 06:05");
+    scheduler.changed();
+    scheduler.check().await;
+    assert!(!scheduler.far.contains(&event));
+    clock.set("2026-01-05 06:15");
+    scheduler.check().await;
+    assert!(scheduler.far.contains(&event));
+}
