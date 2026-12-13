@@ -67,10 +67,10 @@ const REFRESH: i64 = 5 * 60;
 /// The longest wait between two checks.
 const MAX_WAIT: i64 = 60;
 
-/// The plans of one reading of the store hold at most this many due times: shared out among
-/// the events of the user's own calendars first, then among those of read-only ones; to each
-/// event in turn its next time nearest to now.
-const MAX_PLANNED_IN_ALL: usize = 4_096;
+/// The plans of the events of one calendar hold at most this many due times, shared out
+/// among its events: to each in turn its time nearest to now. Whoever can write to a calendar
+/// can crowd out its reminders, not those of another one.
+const MAX_PLANNED_PER_CALENDAR: usize = 1_024;
 
 /// Seconds between two announcements at least.
 const ANNOUNCE_EVERY: i64 = 60;
@@ -176,9 +176,10 @@ struct Plan {
     made: i64,
     /// Made for alarms far from their occurrences ([`alarms::planned_far`]).
     far: bool,
+    calendar: CalendarId,
     /// Of a calendar the user can change, not a read-only (subscribed or shared) one.
     own: bool,
-    /// Cut short by [`MAX_PLANNED_IN_ALL`]: made anew at the next reading.
+    /// Cut short by [`MAX_PLANNED_PER_CALENDAR`]: made anew at the next reading.
     truncated: bool,
     planned: Vec<Planned>,
 }
@@ -189,6 +190,7 @@ struct Due {
     event: EventId,
     /// The occurrence's start as a UTC instant.
     start: i64,
+    calendar: CalendarId,
     /// Of the user's own calendar ([`Plan::own`]).
     own: bool,
     occurrence: hermod_store::Occurrence,
@@ -334,9 +336,9 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             self.complete = false;
             return false;
         };
-        let own: HashMap<EventId, bool> = events
+        let calendars: HashMap<EventId, CalendarId> = events
             .iter()
-            .map(|event| (event.id, !read_only.contains(&event.calendar)))
+            .map(|event| (event.id, event.calendar))
             .collect();
         let mut kept = HashMap::new();
         let mut stale = Vec::new();
@@ -361,7 +363,10 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             .unwrap_or_default();
         kept.extend(made);
         for (id, plan) in &mut kept {
-            plan.own = own.get(id).copied().unwrap_or_default();
+            if let Some(calendar) = calendars.get(id) {
+                plan.calendar = *calendar;
+                plan.own = !read_only.contains(calendar);
+            }
         }
         self.complete = !limit(&mut kept, now);
         self.plans = kept;
@@ -486,6 +491,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
                         key,
                         event: *event,
                         start,
+                        calendar: plan.calendar,
                         own: plan.own,
                         occurrence: occurrence.clone(),
                     });
@@ -497,8 +503,8 @@ impl<C: Connector> ReminderScheduler<'_, C> {
 
     /// Announces the due alarms, the latest of each occurrence, unless the last announcement
     /// was less than [`ANNOUNCE_EVERY`] ago: at most [`MAX_SHOWN`] occurrences, those of the
-    /// user's own calendars first, then by start. Only the announced ones are remembered; the
-    /// last check's time stays before those left.
+    /// user's own calendars first, then one of each calendar in turn, by start. Only the
+    /// announced ones are remembered; the last check's time stays before those left.
     fn handle(&mut self, now: i64, due: Vec<Due>) {
         let mut occurrences: HashMap<(String, Option<i64>), Vec<Due>> = HashMap::new();
         for alarm in due {
@@ -509,10 +515,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         for alarms in &mut occurrences {
             alarms.sort_by_key(|alarm| alarm.key.due);
         }
-        occurrences.sort_by_key(|alarms| {
-            let last = alarms.last();
-            last.map(|alarm| (!alarm.own, alarm.start, alarm.event.0))
-        });
+        let mut occurrences = in_turn_by_calendar(occurrences);
         let recent = self
             .announced
             .is_some_and(|at| now >= at && now - at < ANNOUNCE_EVERY);
@@ -636,6 +639,7 @@ fn make_plans(
                 uid: event.uid.unwrap_or_else(|| format!("#{}", event.id.0)),
                 made: window.now,
                 far: is_far,
+                calendar: event.calendar,
                 own: false,
                 truncated: false,
                 planned,
@@ -697,27 +701,58 @@ fn range_around(window: Window, lead: i64) -> AgendaRange {
     }
 }
 
-/// Cuts the plans down to [`MAX_PLANNED_IN_ALL`] due times: those of the user's own
-/// calendars first, then those of read-only ones; within each, a time to each event in turn,
-/// its nearest to `now` first, from the event whose nearest time is nearest. True if any plan
-/// was cut short.
+/// Where an occurrence comes in [`in_turn_by_calendar`]: not of the user's own calendar, its
+/// place within its calendar, its start and event.
+type Turn = (bool, usize, i64, i64);
+
+/// Orders the due alarms of `occurrences` (each sorted by due time) for announcing: those of
+/// the user's own calendars first; within those and the others, the first (by start) of each
+/// calendar, then the second of each, and so on.
+fn in_turn_by_calendar(mut occurrences: Vec<Vec<Due>>) -> Vec<Vec<Due>> {
+    occurrences.sort_by_key(|alarms| {
+        alarms
+            .last()
+            .map(|alarm| (alarm.calendar.0, alarm.start, alarm.event.0))
+    });
+    let mut places: HashMap<CalendarId, usize> = HashMap::new();
+    let mut ranked: Vec<(Turn, Vec<Due>)> = occurrences
+        .into_iter()
+        .filter_map(|alarms| {
+            let rank = {
+                let alarm = alarms.last()?;
+                let place = places.entry(alarm.calendar).or_default();
+                *place += 1;
+                (!alarm.own, *place, alarm.start, alarm.event.0)
+            };
+            Some((rank, alarms))
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    ranked.into_iter().map(|(_, alarms)| alarms).collect()
+}
+
+/// Cuts the plans of each calendar down to [`MAX_PLANNED_PER_CALENDAR`] due times: a time to
+/// each of its events in turn, its nearest to `now` first, from the event whose nearest time
+/// is nearest. True if any plan was cut short.
 fn limit(plans: &mut HashMap<EventId, Plan>, now: i64) -> bool {
     for plan in plans.values_mut() {
         alarms::nearest_first(&mut plan.planned, now);
     }
-    let mut budget = MAX_PLANNED_IN_ALL;
+    let mut calendars: HashMap<CalendarId, Vec<(EventId, usize)>> = HashMap::new();
+    for (id, plan) in plans.iter() {
+        calendars
+            .entry(plan.calendar)
+            .or_default()
+            .push((*id, plan.planned.len()));
+    }
     let mut shares: HashMap<EventId, usize> = HashMap::new();
-    for own in [true, false] {
-        let mut group: Vec<(EventId, usize)> = plans
-            .iter()
-            .filter(|(_, plan)| plan.own == own)
-            .map(|(id, plan)| (*id, plan.planned.len()))
-            .collect();
+    for group in calendars.values_mut() {
         group.sort_by_key(|(id, _)| {
             let nearest = plans[id].planned.first();
             (nearest.map(|planned| alarms::nearness(planned, now)), id.0)
         });
-        share_out(&group, &mut budget, &mut shares);
+        let mut budget = MAX_PLANNED_PER_CALENDAR;
+        share_out(group, &mut budget, &mut shares);
     }
     let mut truncated = false;
     for (id, plan) in plans.iter_mut() {

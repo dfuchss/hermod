@@ -754,37 +754,38 @@ async fn reminders_are_announced_at_most_once_a_minute() {
 }
 
 #[test]
-fn one_reading_shares_its_plans_out_fairly_and_the_users_calendars_first() {
+fn each_calendar_plans_a_bounded_number_of_times_shared_out_among_its_events() {
     let entry = planned(
         &meeting(&alarm("TRIGGER:-PT15M")),
         window("2026-03-10 06:00"),
         &[],
     )
     .remove(0);
-    let plan = |count: usize, own: bool| Plan {
+    let plan = |count: usize, calendar: i64| Plan {
         hash: 0,
         uid: "x".to_owned(),
         made: 0,
         far: false,
-        own,
+        calendar: CalendarId(calendar),
+        own: true,
         truncated: false,
         planned: vec![entry.clone(); count],
     };
     let mut plans = HashMap::from([
-        (EventId(1), plan(MAX_PLANNED_IN_ALL, false)),
-        (EventId(2), plan(MAX_PLANNED_IN_ALL, false)),
-        (EventId(3), plan(100, false)),
-        (EventId(4), plan(MAX_PLANNED_IN_ALL - 10, true)),
+        (EventId(1), plan(MAX_PLANNED_PER_CALENDAR, 1)),
+        (EventId(2), plan(MAX_PLANNED_PER_CALENDAR, 1)),
+        (EventId(3), plan(100, 1)),
+        (EventId(4), plan(100, 2)),
     ]);
     assert!(limit(&mut plans, utc("2026-03-10 06:00")));
     let kept = |id: i64| plans[&EventId(id)].planned.len();
-    // The user's calendar first; the 10 left go round the others, the lowest id no better.
-    assert_eq!(kept(4), MAX_PLANNED_IN_ALL - 10);
+    // The other calendar keeps all; within the crowded one each event has its turn.
+    assert_eq!(kept(4), 100);
     assert!(!plans[&EventId(4)].truncated);
-    assert_eq!([kept(1), kept(2), kept(3)].iter().sum::<usize>(), 10);
-    assert!((3..=4).contains(&kept(1)) && (3..=4).contains(&kept(2)));
-    assert!((3..=4).contains(&kept(3)));
-    assert!(plans[&EventId(1)].truncated && plans[&EventId(3)].truncated);
+    assert_eq!(kept(3), 100);
+    assert_eq!(kept(1) + kept(2), MAX_PLANNED_PER_CALENDAR - 100);
+    assert_eq!(kept(1), kept(2));
+    assert!(plans[&EventId(1)].truncated && plans[&EventId(2)].truncated);
 }
 
 #[tokio::test]
@@ -1076,4 +1077,31 @@ fn of_too_many_alarm_times_the_coming_ones_are_kept_before_those_just_past() {
     let dues = dues(&planned(&crowded(1), window("2026-03-10 00:05"), &[]));
     assert_eq!(dues.len(), MAX_PLANNED);
     assert_eq!(dues[0], utc("2026-03-10 00:05"));
+}
+
+#[tokio::test]
+async fn a_writable_calendar_full_of_reminders_leaves_those_of_another() {
+    let setup = Setup::new();
+    let mut events = setup.engine().subscribe();
+    // 70 events of a calendar shared with write access, all reminded at 07:45 for 08:00.
+    for index in 0..70 {
+        let team = meeting(&alarm("TRIGGER:-PT15M"))
+            .replace("UID:meeting", &format!("UID:team{index}"))
+            .replace("Planning", "Team");
+        setup
+            .store_in("team", false, &format!("team{index}.ics"), &team)
+            .await;
+    }
+    // The user's own, also at 07:45, for 08:30: later than all the others.
+    let own = meeting(&alarm("TRIGGER:-PT45M"))
+        .replace("UID:meeting", "UID:own")
+        .replace("Planning", "Own")
+        .replace("20260310T090000", "20260310T093000");
+    setup.store_in("personal", false, "own.ics", &own).await;
+    let clock = TestClock::at("2026-03-10 07:45");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    let first = announced(&mut events);
+    assert_eq!(first.len(), 64);
+    assert!(summaries(&first).contains(&"Own"));
 }
