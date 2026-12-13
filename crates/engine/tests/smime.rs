@@ -2,7 +2,6 @@
 //! verify and decrypt, with real gpgsm and the fictional test PKI of hermod-gpg's fixtures, in a
 //! throwaway `GNUPGHOME` (never the user's keybox; its agent is stopped on drop). Skipped when
 //! gpgsm is not installed.
-#![cfg(unix)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

@@ -2,7 +2,6 @@
 //! `tests/fixtures/smime`, each in a throwaway `GNUPGHOME` (never the user's keybox) from
 //! [`hermod_gpg::testing`], whose pinentry answers with the fixtures' passphrase and never
 //! shows anything. Skipped without gpgsm.
-#![cfg(unix)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

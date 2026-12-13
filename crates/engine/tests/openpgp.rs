@@ -849,7 +849,6 @@ async fn sigil_test_mails_get_the_expected_verdicts() {
 /// list would raise a prompt, and mail sent to provoke prompts would flood the user): the
 /// message stays locked and says that only the passphrase is missing. Asking happens when the
 /// user requests the decryption, and a cancelled prompt leaves the request repeatable.
-#[cfg(unix)]
 #[tokio::test]
 async fn selecting_encrypted_mail_never_asks_for_the_passphrase() {
     let Some(setup) = Setup::new().await else {

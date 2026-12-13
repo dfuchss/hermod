@@ -1,6 +1,5 @@
 //! `smime import`, `smime list` and `verify` with real gpgsm in a throwaway `GnuPG` home (never
 //! the user's) and hermod-gpg's fictional test PKI. Skipped without gpgsm.
-#![cfg(unix)]
 
 use std::path::{Path, PathBuf};
 
