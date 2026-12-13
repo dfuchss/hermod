@@ -1,6 +1,8 @@
-//! Display texts of dates, addresses and sizes. Everything except [`local_offset_seconds`] and
-//! [`now_seconds`] is pure.
+//! Display texts of dates, addresses and sizes. Everything except [`local_offset_seconds`],
+//! [`now_seconds`] and [`day`] is pure (natively, the offset is UTC); dates are spelled out in the system's regional format
+//! by [`crate::dates`].
 
+use crate::dates::{self, Style};
 use jiff::tz::{Offset, TimeZone};
 use jiff::{Timestamp, ZonedDateTime};
 
@@ -16,6 +18,7 @@ pub(crate) fn now_seconds() -> i64 {
 }
 
 /// The local UTC offset at `timestamp` (it changes with daylight saving time), from the browser.
+#[cfg(target_arch = "wasm32")]
 pub(crate) fn local_offset_seconds(timestamp: i64) -> i32 {
     #[expect(clippy::cast_precision_loss, reason = "Unix milliseconds fit an f64")]
     let date = js_sys::Date::new(&(timestamp as f64 * 1000.0).into());
@@ -25,37 +28,46 @@ pub(crate) fn local_offset_seconds(timestamp: i64) -> i32 {
     -minutes_west * 60
 }
 
+/// Native builds (the unit tests) have no browser: UTC.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const fn local_offset_seconds(_timestamp: i64) -> i32 {
+    0
+}
+
 fn local(timestamp: i64, offset_seconds: i32) -> Option<ZonedDateTime> {
     let offset = Offset::from_seconds(offset_seconds).ok()?;
     let instant = Timestamp::from_second(timestamp).ok()?;
     Some(instant.to_zoned_datetime(TimeZone::fixed(offset)))
 }
 
-/// A date in the message list: the time today, day and month this year, else the full date.
-pub(crate) fn list_date(timestamp: i64, now: i64, offset_seconds: i32) -> String {
-    let (Some(date), Some(today)) = (local(timestamp, offset_seconds), local(now, offset_seconds))
-    else {
-        return String::new();
-    };
-    let pattern = if date.date() == today.date() {
-        "%H:%M"
+/// Which form a date takes in the message list: the time today, day and month this year, else
+/// a short date (all in the viewer's local time).
+fn list_style(timestamp: i64, now: i64, offset_seconds: i32) -> Option<Style> {
+    let date = local(timestamp, offset_seconds)?;
+    let today = local(now, offset_seconds)?;
+    Some(if date.date() == today.date() {
+        Style::TIME
     } else if date.year() == today.year() {
-        "%-d %b"
+        Style::DAY_MONTH
     } else {
-        "%Y-%m-%d"
-    };
-    date.strftime(pattern).to_string()
-}
-
-/// A date in the reader, e.g. `Tue, 8 Dec 2026 14:05`.
-pub(crate) fn full_date(timestamp: i64, offset_seconds: i32) -> String {
-    local(timestamp, offset_seconds).map_or_else(String::new, |date| {
-        date.strftime("%a, %-d %b %Y %H:%M").to_string()
+        Style::SHORT_DATE
     })
 }
 
-/// The name of the first sender in a `Name <address>, ...` list (the address if it has no
-/// name), for the message list.
+/// A date in the message list: the time today, day and month this year, else a short date.
+pub(crate) fn list_date(timestamp: i64, now: i64, offset_seconds: i32) -> String {
+    list_style(timestamp, now, offset_seconds).map_or_else(String::new, |style| {
+        dates::format(style, timestamp + i64::from(offset_seconds))
+    })
+}
+
+/// A date in the reader, with weekday and time, e.g. `Tue 8 Dec 2026, 14:05`.
+pub(crate) fn full_date(timestamp: i64, offset_seconds: i32) -> String {
+    local(timestamp, offset_seconds).map_or_else(String::new, |_| {
+        dates::format(Style::FULL, timestamp + i64::from(offset_seconds))
+    })
+}
+
 /// A fingerprint in groups of four, e.g. `ABCD 1234 …`, as gpg shows it.
 pub(crate) fn fingerprint(fingerprint: &str) -> String {
     let characters: Vec<char> = fingerprint.chars().collect();
@@ -66,14 +78,19 @@ pub(crate) fn fingerprint(fingerprint: &str) -> String {
         .join(" ")
 }
 
-/// A day as `2026-12-09`, for key creation dates.
+/// The local day of `timestamp`, e.g. `9 Dec 2026`, for the dates of keys.
 pub(crate) fn day(timestamp: i64) -> String {
-    Timestamp::from_second(timestamp).map_or_else(
-        |_| String::new(),
-        |date| date.strftime("%Y-%m-%d").to_string(),
-    )
+    day_at(timestamp, local_offset_seconds(timestamp))
 }
 
+fn day_at(timestamp: i64, offset_seconds: i32) -> String {
+    local(timestamp, offset_seconds).map_or_else(String::new, |_| {
+        dates::format(Style::MEDIUM_DATE, timestamp + i64::from(offset_seconds))
+    })
+}
+
+/// The name of the first sender in a `Name <address>, ...` list (the address if it has no
+/// name), for the message list.
 pub(crate) fn sender_name(from: &str) -> String {
     let first = first_address(from.trim());
     if let Some(quoted) = first.strip_prefix('"') {
@@ -148,7 +165,12 @@ mod tests {
     #[test]
     fn fingerprints_come_in_groups_of_four() {
         assert_eq!(fingerprint("01B77AC750683"), "01B7 7AC7 5068 3");
-        assert_eq!(day(1_796_731_200), "2026-12-08");
+    }
+
+    #[test]
+    fn days_of_keys_are_local() {
+        assert_eq!(day_at(NOON, 0), "8 Dec 2026");
+        assert_eq!(day_at(NOON + 11 * 3600, HOUR), "9 Dec 2026");
     }
 
     /// Tue, 8 Dec 2026 12:00:00 UTC.
@@ -157,22 +179,44 @@ mod tests {
 
     #[test]
     fn list_dates_get_shorter_the_more_recent() {
+        assert_eq!(list_style(NOON - 3600, NOON, HOUR), Some(Style::TIME));
+        assert_eq!(
+            list_style(NOON - 86_400 * 3, NOON, 0),
+            Some(Style::DAY_MONTH)
+        );
+        assert_eq!(
+            list_style(NOON - 86_400 * 400, NOON, 0),
+            Some(Style::SHORT_DATE)
+        );
+        // Spelled out by the stand-in of `Intl` (en-GB) natively.
         assert_eq!(list_date(NOON - 3600, NOON, HOUR), "12:00");
         assert_eq!(list_date(NOON - 86_400 * 3, NOON, 0), "5 Dec");
-        assert_eq!(list_date(NOON - 86_400 * 400, NOON, 0), "2025-11-03");
+        assert_eq!(list_date(NOON - 86_400 * 400, NOON, 0), "03/11/2025");
     }
 
     #[test]
     fn list_dates_use_the_local_day() {
         // 23:30 UTC on the 7th is already the 8th at UTC+1.
         let late_evening = NOON - 12 * 3600 - 1800;
+        assert_eq!(list_style(late_evening, NOON, HOUR), Some(Style::TIME));
         assert_eq!(list_date(late_evening, NOON, HOUR), "00:30");
+        assert_eq!(list_style(late_evening, NOON, 0), Some(Style::DAY_MONTH));
         assert_eq!(list_date(late_evening, NOON, 0), "7 Dec");
+        // The new year starts at local midnight too.
+        let new_year = 1_798_761_600 - 1800;
+        assert_eq!(
+            list_style(new_year, new_year + 7200, HOUR),
+            Some(Style::TIME)
+        );
+        assert_eq!(
+            list_style(new_year, new_year + 7200, 0),
+            Some(Style::SHORT_DATE)
+        );
     }
 
     #[test]
     fn full_date_names_the_weekday() {
-        assert_eq!(full_date(NOON, HOUR), "Tue, 8 Dec 2026 13:00");
+        assert_eq!(full_date(NOON, HOUR), "Tue 8 Dec 2026, 13:00");
     }
 
     #[test]

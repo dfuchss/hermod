@@ -3,6 +3,7 @@
 //! "Local seconds" are the viewer's wall-clock time read as if it were UTC; days count from
 //! 1970-01-01 in that clock.
 
+use crate::dates::{self, Style};
 use hermod_protocol::{AgendaItem, AgendaQuery, EventTime};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -115,7 +116,8 @@ pub(crate) fn lanes(spans: &[(i64, i64)]) -> (Vec<usize>, usize) {
     (assigned, lane_ends.len().max(1))
 }
 
-/// Local seconds formatted with a `strftime` pattern.
+/// Local seconds formatted with a `strftime` pattern, for values of form fields (shown dates
+/// go through [`dates`]).
 pub(crate) fn format_local(local: i64, pattern: &str) -> String {
     Timestamp::from_second(local).map_or_else(
         |_| String::new(),
@@ -129,14 +131,13 @@ pub(crate) fn format_local(local: i64, pattern: &str) -> String {
 
 /// The heading of a day: `Today`, `Tomorrow`, `Yesterday` or the weekday; then the date.
 pub(crate) fn day_label(day: i64, today: i64) -> (String, String) {
-    // Saturating: the week grid passes `i64::MIN` for no relative names at all.
     let name = match day.saturating_sub(today) {
         0 => "Today".to_owned(),
         1 => "Tomorrow".to_owned(),
         -1 => "Yesterday".to_owned(),
-        _ => format_local(day * DAY, "%A"),
+        _ => dates::format(Style::WEEKDAY, day * DAY),
     };
-    (name, format_local(day * DAY, "%-d %B %Y"))
+    (name, dates::format(Style::LONG_DATE, day * DAY))
 }
 
 /// The time of an item on `day`: `All day`, `09:00 – 10:00`, or for one continuing from or into
@@ -148,8 +149,8 @@ pub(crate) fn time_label(placed: &Placed, day: i64) -> String {
     let (day_start, day_end) = (day * DAY, (day + 1) * DAY);
     let starts = placed.start >= day_start;
     let ends = placed.end <= day_end;
-    let start = format_local(placed.start, "%H:%M");
-    let end = format_local(placed.end, "%H:%M");
+    let start = dates::format(Style::TIME, placed.start);
+    let end = dates::format(Style::TIME, placed.end);
     match (starts, ends) {
         (true, true) if placed.start == placed.end => start,
         (true, true) => format!("{start} – {end}"),
@@ -161,45 +162,40 @@ pub(crate) fn time_label(placed: &Placed, day: i64) -> String {
 
 /// The title of a range of days, e.g. `9 – 15 March 2027` or `30 March – 5 April 2027`.
 pub(crate) fn range_label(first_day: i64, days: i64) -> String {
-    let last = (first_day + days - 1) * DAY;
-    let first = first_day * DAY;
-    let same_month = format_local(first, "%Y-%m") == format_local(last, "%Y-%m");
-    let same_year = format_local(first, "%Y") == format_local(last, "%Y");
-    let start = match (same_month, same_year) {
-        (true, _) => format_local(first, "%-d"),
-        (false, true) => format_local(first, "%-d %B"),
-        (false, false) => format_local(first, "%-d %B %Y"),
-    };
-    format!("{start} – {}", format_local(last, "%-d %B %Y"))
+    dates::range(
+        Style::LONG_DATE,
+        first_day * DAY,
+        (first_day + days - 1) * DAY,
+    )
 }
 
-/// When an invitation's event takes place, in the viewer's time: `Wed, 10 March 2027, 10:00 –
+/// When an invitation's event takes place, in the viewer's time: `Wed 10 March 2027, 10:00 –
 /// 11:00`, or for all-day events the dates.
 pub(crate) fn event_time_label(time: EventTime, offset_at: impl Fn(i64) -> i32) -> String {
     let (start, end) = local_span(time.start, time.end, time.floating, offset_at);
     if time.all_day {
         let last = (end - DAY).max(start);
         if last.div_euclid(DAY) == start.div_euclid(DAY) {
-            return format!("{}, all day", format_local(start, "%a, %-d %B %Y"));
+            return format!("{}, all day", dates::format(Style::WEEKDAY_DATE, start));
         }
         return format!(
             "{} – {}, all day",
-            format_local(start, "%a, %-d %B"),
-            format_local(last, "%a, %-d %B %Y")
+            dates::format(Style::WEEKDAY_DAY_MONTH, start),
+            dates::format(Style::WEEKDAY_DATE, last)
         );
     }
     if start.div_euclid(DAY) == end.div_euclid(DAY) || end == start {
         return format!(
             "{}, {} – {}",
-            format_local(start, "%a, %-d %B %Y"),
-            format_local(start, "%H:%M"),
-            format_local(end, "%H:%M")
+            dates::format(Style::WEEKDAY_DATE, start),
+            dates::format(Style::TIME, start),
+            dates::format(Style::TIME, end)
         );
     }
     format!(
         "{} – {}",
-        format_local(start, "%a, %-d %B %Y %H:%M"),
-        format_local(end, "%a, %-d %B %Y %H:%M")
+        dates::format(Style::WEEKDAY_DATE_TIME, start),
+        dates::format(Style::WEEKDAY_DATE_TIME, end)
     )
 }
 
@@ -304,11 +300,6 @@ mod tests {
         assert_eq!(day_label(WEDNESDAY, WEDNESDAY).0, "Today");
         assert_eq!(day_label(WEDNESDAY + 2, WEDNESDAY).0, "Friday");
         assert_eq!(day_label(WEDNESDAY, 0).1, "10 March 2027");
-        assert_eq!(
-            day_label(WEDNESDAY, i64::MIN).0,
-            "Wednesday",
-            "the week grid asks for the plain weekday"
-        );
         assert_eq!(range_label(WEDNESDAY - 2, 7), "8 – 14 March 2027");
         assert_eq!(range_label(WEDNESDAY + 19, 7), "29 March – 4 April 2027");
     }
@@ -339,7 +330,7 @@ mod tests {
         };
         assert_eq!(
             event_time_label(time, east),
-            "Wed, 10 March 2027, 11:00 – 12:00"
+            "Wed 10 March 2027, 11:00 – 12:00"
         );
         let holiday = EventTime {
             start: WEDNESDAY * DAY,
@@ -349,7 +340,7 @@ mod tests {
         };
         assert_eq!(
             event_time_label(holiday, east),
-            "Wed, 10 March 2027, all day"
+            "Wed 10 March 2027, all day"
         );
     }
 }

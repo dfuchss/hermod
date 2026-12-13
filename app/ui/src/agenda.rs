@@ -10,6 +10,7 @@ use crate::calendar_time::{
     time_label, week_start,
 };
 use crate::conflicts::ConflictBanner;
+use crate::dates::{self, Style};
 use crate::event_editor::{EventEditor, EventEditorDialog, Target};
 use crate::format;
 use crate::icon::Icon;
@@ -347,11 +348,10 @@ fn WeekGrid(placed: Vec<Placed>, first: i64) -> impl IntoView {
             <div class="week-head">
                 <span class="week-gutter" />
                 {days.into_iter().map(|day| {
-                    let (name, _) = day_label(day, i64::MIN);
                     view! {
                         <div class="week-day-head" class:today=day == today>
-                            <span>{name.chars().take(3).collect::<String>()}</span>
-                            <span class="week-day-number tabular">{crate::calendar_time::format_local(day * DAY, "%-d")}</span>
+                            <span>{dates::format(Style::WEEKDAY_SHORT, day * DAY)}</span>
+                            <span class="week-day-number tabular">{dates::format(Style::DAY, day * DAY)}</span>
                         </div>
                     }
                 }).collect_view()}

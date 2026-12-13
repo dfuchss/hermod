@@ -18,6 +18,7 @@ mod compose_api;
 mod conflicts;
 mod contact_editor;
 mod contacts;
+mod dates;
 mod dav_api;
 mod dav_dialog;
 mod demo;
@@ -109,6 +110,10 @@ fn connect(ui: Ui) {
             compose::listen(ui).await
         };
         ui.report(listening.await);
+        // Before anything shows a date: the system's regional format for them.
+        if let Some(info) = ui.report(api::app_info().await) {
+            dates::set_regional(&info.regional);
+        }
         if let Some(requests) = ui.report(api::password_requests().await) {
             for account in requests {
                 ui.request_password(account);

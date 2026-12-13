@@ -570,7 +570,7 @@ mod tests {
     fn keys_are_summed_up_with_their_expiry() {
         assert_eq!(
             key_summary(&key("AA")),
-            "Ada <ada@example.org> · expires 2029-01-14"
+            "Ada <ada@example.org> · expires 14 Jan 2029"
         );
         let never = OwnKey {
             expires: None,

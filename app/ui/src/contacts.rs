@@ -5,6 +5,7 @@
 
 use crate::conflicts::ConflictBanner;
 use crate::contact_editor::{ContactEditor, Editing};
+use crate::dates::{self, Style};
 use crate::dav_api;
 use crate::dialog::Modal;
 use crate::format;
@@ -510,39 +511,27 @@ fn ContactFields(card: ContactCard) -> impl IntoView {
     }
 }
 
-/// `1988-06-14` as `14 June 1988`, `--04-12` as `12 April`.
+/// `1988-06-14` as `14 June 1988`, `--04-12` as `12 April` (in the regional format); anything
+/// else as it is.
 fn birthday_text(birthday: &str) -> String {
-    const MONTHS: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
-    let (year, rest) = match birthday.strip_prefix("--") {
-        Some(rest) => (None, rest),
+    let (year, style, rest) = match birthday.strip_prefix("--") {
+        // Any leap year, so 29 February reads too.
+        Some(rest) => (Some(2000), Style::DAY_MONTH_LONG, rest),
         None => match birthday.split_once('-') {
-            Some((year, rest)) => (Some(year), rest),
-            None => return birthday.to_owned(),
+            Some((year, rest)) => (year.parse().ok(), Style::LONG_DATE, rest),
+            None => (None, Style::LONG_DATE, birthday),
         },
     };
-    let parsed = rest.split_once('-').and_then(|(month, day)| {
-        let month: usize = month.parse().ok()?;
-        let day: u32 = day.parse().ok()?;
-        Some((MONTHS.get(month.checked_sub(1)?)?, day))
-    });
-    match (parsed, year) {
-        (Some((month, day)), Some(year)) => format!("{day} {month} {year}"),
-        (Some((month, day)), None) => format!("{day} {month}"),
-        (None, _) => birthday.to_owned(),
-    }
+    let date = year
+        .zip(rest.split_once('-'))
+        .and_then(|(year, (month, day))| {
+            jiff::civil::Date::new(year, month.parse().ok()?, day.parse().ok()?).ok()
+        });
+    let local = date.and_then(|date| date.to_zoned_datetime(jiff::tz::TimeZone::UTC).ok());
+    local.map_or_else(
+        || birthday.to_owned(),
+        |local| dates::format(style, local.timestamp().as_second()),
+    )
 }
 
 #[component]
@@ -746,6 +735,8 @@ mod tests {
     fn birthdays_read_with_and_without_a_year() {
         assert_eq!(birthday_text("1988-06-14"), "14 June 1988");
         assert_eq!(birthday_text("--04-12"), "12 April");
+        assert_eq!(birthday_text("--02-29"), "29 February");
+        assert_eq!(birthday_text("1990-02-30"), "1990-02-30");
         assert_eq!(birthday_text("sometime"), "sometime");
     }
 }
