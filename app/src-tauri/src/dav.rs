@@ -39,7 +39,6 @@ pub(crate) async fn update_dav_account<C: Connector>(
 ) -> CommandResult<AddedDavAccount> {
     let _editing = ACCOUNT_EDIT.lock().await;
     let id = account_id(new.id.trim())?;
-    forget_declined(Some(&id.to_string()));
     // Checked before the password is stored under the id: it may name a mail account.
     let current = engine
         .config()
@@ -72,6 +71,8 @@ pub(crate) async fn update_dav_account<C: Connector>(
         }
         return Err(error.to_string());
     }
+    // Only an edit that took effect starts what was declined for the account afresh.
+    forget_declined(Some(&id.to_string()));
     dav_account_added(engine, &account, keyring_error).await
 }
 

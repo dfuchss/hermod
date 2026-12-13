@@ -227,6 +227,10 @@ pub(crate) async fn apply_settings_import(
         .import_settings(config, &choice)
         .await
         .map_err(text)?;
+    // An updated DAV account settled its waiting redirect, as an edit does.
+    for account in &imported.updated {
+        crate::dav::forget_declined(Some(account));
+    }
     for account in imported.created.iter().chain(&imported.updated) {
         if account_id(account).is_ok() {
             crate::commands::watch_later(app.clone(), account.clone());
