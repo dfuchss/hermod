@@ -976,3 +976,129 @@ async fn contacts_account_ids_must_be_unique_in_the_accounts_file() {
         opened.err()
     );
 }
+
+#[tokio::test]
+async fn the_list_marks_photos_and_only_an_inline_image_is_handed_out() {
+    let setup = Setup::new().await;
+    let work = setup.dav.add_address_book("work", "Work");
+    let card = |uid: &str, name: &str, photo: &str| {
+        format!("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:{name}\r\n{photo}\r\nEND:VCARD\r\n")
+    };
+    setup.dav.put(
+        &work,
+        "ann.vcf",
+        &card("ann", "Ann", "PHOTO;ENCODING=b;TYPE=PNG:iVBORw0KGgo="),
+    );
+    setup.dav.put(
+        &work,
+        "bob.vcf",
+        &card(
+            "bob",
+            "Bob",
+            "PHOTO;VALUE=uri:https://tracker.example.invalid/b.png",
+        ),
+    );
+    setup.dav.put(
+        &work,
+        "cy.vcf",
+        &vcard("cy", "Cy", "cy@work.example.invalid"),
+    );
+    setup.sync().await;
+    let entries = setup.engine.contact_list().await.expect("list");
+    let marked = |name: &str| {
+        entries
+            .iter()
+            .find(|entry| entry.name.as_deref() == Some(name))
+            .map(|entry| entry.has_photo)
+    };
+    assert_eq!(marked("Ann"), Some(true));
+    assert_eq!(marked("Bob"), Some(false));
+    assert_eq!(marked("Cy"), Some(false));
+    let ann = setup
+        .engine
+        .contact_photo(setup.contact_named("Ann").await)
+        .await;
+    assert_eq!(
+        ann.expect("photo").as_deref(),
+        Some("data:image/png;base64,iVBORw0KGgo=")
+    );
+    // A linked photo is never fetched, and a contact without one has none.
+    let bob = setup
+        .engine
+        .contact_photo(setup.contact_named("Bob").await)
+        .await;
+    assert_eq!(bob.expect("photo"), None);
+    let cy = setup
+        .engine
+        .contact_photo(setup.contact_named("Cy").await)
+        .await;
+    assert_eq!(cy.expect("photo"), None);
+}
+
+#[tokio::test]
+async fn a_photo_is_in_the_list_up_to_256_kib_of_image() {
+    use base64::Engine as _;
+    let setup = Setup::new().await;
+    let work = setup.dav.add_address_book("work", "Work");
+    for (uid, size) in [("at", 256 * 1024), ("over", 256 * 1024 + 1)] {
+        let mut image = b"\x89PNG\r\n\x1a\n".to_vec();
+        image.resize(size, 0);
+        let photo = base64::engine::general_purpose::STANDARD.encode(image);
+        setup.dav.put(
+            &work,
+            &format!("{uid}.vcf"),
+            &format!(
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:{uid}\r\n\
+                 PHOTO;ENCODING=b;TYPE=PNG:{photo}\r\nEND:VCARD\r\n"
+            ),
+        );
+    }
+    setup.sync().await;
+    let at = setup
+        .engine
+        .contact_photo(setup.contact_named("at").await)
+        .await;
+    assert!(at.expect("photo").is_some());
+    let over = setup
+        .engine
+        .contact_photo(setup.contact_named("over").await)
+        .await;
+    assert_eq!(over.expect("photo"), None);
+}
+
+#[tokio::test]
+async fn a_photo_that_is_no_raster_image_is_neither_marked_nor_handed_out() {
+    let setup = Setup::new().await;
+    let work = setup.dav.add_address_book("work", "Work");
+    let svg = "PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==";
+    for (uid, line) in [
+        ("mislabelled", format!("PHOTO;ENCODING=b;TYPE=PNG:{svg}")),
+        ("svg", format!("PHOTO:data:image/svg+xml;base64,{svg}")),
+        (
+            "upper",
+            "PHOTO:data:IMAGE/PNG;base64,iVBORw0KGgo=".to_owned(),
+        ),
+    ] {
+        setup.dav.put(
+            &work,
+            &format!("{uid}.vcf"),
+            &format!(
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:{uid}\r\n{line}\r\nEND:VCARD\r\n"
+            ),
+        );
+    }
+    setup.sync().await;
+    let entries = setup.engine.contact_list().await.expect("list");
+    for (name, shown) in [("mislabelled", false), ("svg", false), ("upper", true)] {
+        let entry = entries
+            .iter()
+            .find(|entry| entry.name.as_deref() == Some(name));
+        assert_eq!(entry.map(|entry| entry.has_photo), Some(shown), "{name}");
+        let photo = setup
+            .engine
+            .contact_photo(setup.contact_named(name).await)
+            .await;
+        let expected = shown.then(|| "data:image/png;base64,iVBORw0KGgo=".to_owned());
+        assert_eq!(photo.expect("photo"), expected, "{name}");
+    }
+}

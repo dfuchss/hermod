@@ -78,6 +78,20 @@ test('with Settings open, a folder, Calendar or Contacts closes them', async ({ 
   await expect(messageList(page)).toBeVisible();
 });
 
+/** A `Label  Key` hint as its label and its key (null: no key), split at the last two spaces. */
+const parts = (hint) => {
+  const at = hint.lastIndexOf('  ');
+  return at < 0 ? [hint, null] : [hint.slice(0, at), hint.slice(at + 2)];
+};
+
+/** The tooltip shows the label as text and the key, if any, as a key chip of its own. */
+async function expectHint(tooltip, hint) {
+  const [label, key] = parts(hint);
+  expect(await tooltip.evaluate((element) => element.firstChild.textContent), hint).toBe(label);
+  if (key === null) await expect(tooltip.locator('kbd')).toHaveCount(0);
+  else await expect(tooltip.locator('kbd')).toHaveText(key);
+}
+
 test('every footer tooltip stays inside the window', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
@@ -90,7 +104,7 @@ test('every footer tooltip stays inside the window', async ({ app }) => {
     const button = buttons.nth(index);
     const text = await button.getAttribute('data-tooltip');
     await button.hover();
-    await expect(tooltip).toHaveText(text);
+    await expectHint(tooltip, text);
     await expect(tooltip).toHaveCSS('opacity', '1');
     const box = await tooltip.boundingBox();
     expect(box.x, text).toBeGreaterThanOrEqual(0);
@@ -103,7 +117,7 @@ test('every footer tooltip stays inside the window', async ({ app }) => {
   await openMessage(page, /revised floor plan/);
   const print = reader(page).getByRole('button', { name: 'Print' }).first();
   await print.hover();
-  await expect(tooltip).toHaveText(await print.getAttribute('data-tooltip'));
+  await expectHint(tooltip, await print.getAttribute('data-tooltip'));
   await expect(tooltip).toHaveCSS('opacity', '1');
   const edge = await tooltip.boundingBox();
   expect(edge.x + edge.width).toBeLessThanOrEqual(viewport.width);
@@ -130,15 +144,27 @@ test('a tooltip shows on keyboard focus, describes its control and goes on a key
   await expect(sync).not.toHaveAttribute('aria-describedby');
   // The gear's adds the shortcut to the name: it is the gear's description.
   await gear.hover();
-  await expect(tooltip).toHaveText(await gear.getAttribute('data-tooltip'));
-  await expect(gear).toHaveAttribute('aria-describedby', 'hermod-tooltip');
-  await expect(gear).toHaveAccessibleDescription(await gear.getAttribute('data-tooltip'));
+  const hint = await gear.getAttribute('data-tooltip');
+  const [, key] = parts(hint);
+  expect(key).not.toBeNull();
+  await expectHint(tooltip, hint);
+  // The name is not read twice: the description is the shortcut alone.
+  await expect(gear).toHaveAttribute('aria-describedby', 'hermod-tooltip-spoken');
+  await expect(gear).toHaveAccessibleDescription(`Shortcut ${key}`);
   await expect(gear).toHaveAccessibleName('Settings');
+
+  // A hint without a shortcut that tells more than the name is described as it is.
+  await page.keyboard.press('Shift');
+  await sync.evaluate((element) => element.setAttribute('data-tooltip', 'Fetch new mail from every account'));
+  await sync.hover();
+  await expectHint(tooltip, 'Fetch new mail from every account');
+  await expect(sync).toHaveAttribute('aria-describedby', 'hermod-tooltip');
+  await expect(sync).toHaveAccessibleDescription('Fetch new mail from every account');
 
   // A key press hides it (and drops the description) ...
   await page.keyboard.press('Shift');
   await expect(tooltip).toHaveCount(0);
-  await expect(gear).not.toHaveAttribute('aria-describedby');
+  await expect(sync).not.toHaveAttribute('aria-describedby');
 
   // ... and so does a scroll of any element: the hint would stay behind.
   await page.mouse.move(1, 1);
