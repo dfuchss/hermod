@@ -1121,3 +1121,34 @@ async fn a_writable_calendar_full_of_reminders_leaves_those_of_another() {
     assert_eq!(first.len(), 64);
     assert!(summaries(&first).contains(&"Own"));
 }
+
+#[tokio::test]
+async fn plans_cut_short_are_kept_for_a_while_in_a_flood() {
+    let setup = Setup::new();
+    // More times than a calendar plans, coming due every minute from 05:00.
+    let mut ids = Vec::new();
+    for index in 0..17 {
+        let crowded = crowded(1).replace("UID:meeting", &format!("UID:spam{index}"));
+        ids.push(setup.store(&format!("spam{index}.ics"), &crowded).await);
+    }
+    let clock = TestClock::at("2026-03-10 05:00");
+    let mut scheduler = setup.engine().reminder_scheduler(clock.clone());
+    scheduler.check().await;
+    let truncated: Vec<EventId> = ids
+        .into_iter()
+        .filter(|id| scheduler.plans[id].truncated)
+        .collect();
+    assert_ne!(truncated, Vec::<EventId>::new());
+    // Due again a minute later: the store is read before announcing, the plans stay.
+    clock.set("2026-03-10 05:01");
+    scheduler.check().await;
+    for id in &truncated {
+        assert_eq!(scheduler.plans[id].made, utc("2026-03-10 05:00"));
+    }
+    // Five minutes after they were made they are made anew.
+    clock.set("2026-03-10 05:05");
+    scheduler.check().await;
+    for id in &truncated {
+        assert_eq!(scheduler.plans[id].made, utc("2026-03-10 05:05"));
+    }
+}

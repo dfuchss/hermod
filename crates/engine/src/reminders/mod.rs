@@ -180,7 +180,7 @@ struct Plan {
     calendar: CalendarId,
     /// Of a calendar the user can change, not a read-only (subscribed or shared) one.
     own: bool,
-    /// Cut short by [`MAX_PLANNED_PER_CALENDAR`]: made anew at the next reading.
+    /// Cut short by [`MAX_PLANNED_PER_CALENDAR`]: made anew after [`REFRESH`].
     truncated: bool,
     planned: Vec<Planned>,
 }
@@ -214,8 +214,6 @@ pub struct ReminderScheduler<'engine, C: Connector> {
     far_found: Option<i64>,
     /// The calendars changed since [`Self::far`] was found.
     far_changed: bool,
-    /// Alarms were due that the last check could not announce.
-    waiting: bool,
     /// The last reading of the store succeeded: only then do the checks count as having looked
     /// at the alarms. (Alarms a calendar's budget cut off count as looked at: those to come
     /// cannot have been missed, and the past ones are its own flood's loss.)
@@ -244,7 +242,6 @@ impl<C: Connector> Engine<C> {
             far: HashSet::new(),
             far_found: None,
             far_changed: false,
-            waiting: false,
             read: false,
             announced: None,
         }
@@ -311,6 +308,14 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         {
             fresh = self.refresh(now).await;
         }
+        let recent = self
+            .announced
+            .is_some_and(|at| now >= at && now - at < ANNOUNCE_EVERY);
+        if recent {
+            // Nothing can be announced yet: no need to look.
+            self.save(now).await;
+            return self.wait(now);
+        }
         let mut due = self.due(now);
         if !due.is_empty() && !fresh {
             // Nothing for an event deleted or changed since the plans were made.
@@ -349,7 +354,6 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             match self.plans.remove(&event.id) {
                 Some(plan)
                     if plan.hash == hash
-                        && !plan.truncated
                         && plan.far == self.far.contains(&event.id)
                         && !self.outdated(&plan, now) =>
                 {
@@ -377,12 +381,14 @@ impl<C: Connector> ReminderScheduler<'_, C> {
         true
     }
 
-    /// Whether a plan must be made anew: after a day, and when it holds the most due times
-    /// an object plans ([`alarms::MAX_PLANNED`]) and all have passed, as there may be more.
+    /// Whether a plan must be made anew: after a day; after [`REFRESH`] if its calendar's
+    /// budget cut it short; and when it holds the most due times an object plans
+    /// ([`alarms::MAX_PLANNED`]) and all have passed, as there may be more.
     fn outdated(&self, plan: &Plan, now: i64) -> bool {
         let capped = plan.planned.len() >= alarms::MAX_PLANNED;
         now - plan.made >= DAY
             || now < plan.made
+            || plan.truncated && now - plan.made >= REFRESH
             || capped
                 && plan
                     .planned
@@ -519,12 +525,7 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             alarms.sort_by_key(|alarm| alarm.key.due);
         }
         let mut occurrences = in_turn_by_calendar(occurrences);
-        let recent = self
-            .announced
-            .is_some_and(|at| now >= at && now - at < ANNOUNCE_EVERY);
-        let shown = if recent { 0 } else { MAX_SHOWN };
-        let left: Vec<Vec<Due>> = occurrences.split_off(shown.min(occurrences.len()));
-        self.waiting = !left.is_empty();
+        let left: Vec<Vec<Due>> = occurrences.split_off(MAX_SHOWN.min(occurrences.len()));
         // Only the user's own calendars hold the time back: another one could flood for ever.
         let first_left = left
             .iter()
@@ -613,11 +614,8 @@ impl<C: Connector> ReminderScheduler<'_, C> {
             .values()
             .flat_map(|plan| plan.planned.iter())
             .map(|planned| self.instant(planned.due))
-            .chain(
-                self.announced
-                    .filter(|_| self.waiting)
-                    .map(|at| at + ANNOUNCE_EVERY),
-            )
+            // Alarms may wait for the next announcement.
+            .chain(self.announced.map(|at| at + ANNOUNCE_EVERY))
             .filter(|at| *at > now)
             .min()
             .map_or(MAX_WAIT, |at| at - now);
