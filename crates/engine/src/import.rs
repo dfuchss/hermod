@@ -49,14 +49,14 @@ pub(crate) const IMPORT: &str = "import";
     clippy::cast_possible_truncation,
     reason = "64 MiB fits the address space of every platform Hermod runs on"
 )]
-const LIMIT: usize = MAX_MESSAGE_BYTES as usize - IMPORTED.len();
+pub(crate) const LIMIT: usize = MAX_MESSAGE_BYTES as usize - IMPORTED.len();
 
 /// How often progress is reported at most.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
 
 /// The field put on top of every imported message: it says no server checked it, and its
 /// authserv-id (a reserved `.invalid` name) is no account's own server.
-const IMPORTED: &[u8] = b"Authentication-Results: import.hermod.invalid; none\r\n";
+pub(crate) const IMPORTED: &[u8] = b"Authentication-Results: import.hermod.invalid; none\r\n";
 
 /// The longest subject an issue repeats.
 const MAX_SUBJECT_CHARS: usize = 200;
@@ -89,7 +89,7 @@ pub(crate) struct SentAppend {
 /// [`TransferControl::cancel`] stops it after the current message.
 #[derive(Clone)]
 pub struct TransferControl {
-    cancel: Arc<AtomicBool>,
+    pub(crate) cancel: Arc<AtomicBool>,
     progress: Arc<dyn Fn(TransferProgress) + Send + Sync>,
 }
 
@@ -287,16 +287,16 @@ struct Checked {
 }
 
 /// The state of one import.
-struct Run {
-    report: ImportReport,
+pub(crate) struct Run {
+    pub(crate) report: ImportReport,
     known: HashSet<String>,
-    progress: TransferProgress,
-    position: u64,
+    pub(crate) progress: TransferProgress,
+    pub(crate) position: u64,
     told: Option<Instant>,
 }
 
 impl Run {
-    fn new(known: HashSet<String>, total: u64) -> Self {
+    pub(crate) fn new(known: HashSet<String>, total: u64) -> Self {
         Self {
             report: ImportReport::default(),
             known,
@@ -310,7 +310,7 @@ impl Run {
     }
 
     /// Reports progress now and then (`last`: now).
-    fn tell(&mut self, control: &TransferControl, last: bool) {
+    pub(crate) fn tell(&mut self, control: &TransferControl, last: bool) {
         if !last
             && self
                 .told
@@ -389,7 +389,7 @@ impl Run {
         })
     }
 
-    fn issue(&mut self, issue: ImportIssue) {
+    pub(crate) fn issue(&mut self, issue: ImportIssue) {
         let count = match issue.kind {
             ImportIssueKind::Duplicate => &mut self.report.duplicates,
             ImportIssueKind::Skipped => &mut self.report.skipped,
@@ -403,7 +403,7 @@ impl Run {
 }
 
 /// An issue with message `message` (from 1; 0: the whole file) of `file`.
-fn issue_at(
+pub(crate) fn issue_at(
     (file, message): (&str, u32),
     subject: Option<String>,
     kind: ImportIssueKind,
@@ -439,7 +439,7 @@ fn shortened(subject: &str) -> String {
 }
 
 /// Whether `bytes` start with a header field (`Name: value`) and parse as a message.
-fn looks_like_mail(bytes: &[u8]) -> bool {
+pub(crate) fn looks_like_mail(bytes: &[u8]) -> bool {
     let first_line = bytes
         .split(|&byte| byte == b'\n')
         .next()

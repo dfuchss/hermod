@@ -44,6 +44,9 @@ pub struct ImportReport {
     pub duplicates: u32,
     pub skipped: u32,
     pub failed: u32,
+    /// Folders the import created (a folder tree import).
+    #[serde(default)]
+    pub folders: u32,
     /// The first issues (at most [`ImportReport::MAX_ISSUES`]), in file order.
     pub issues: Vec<ImportIssue>,
     /// Stopped by the user; what was imported until then stays.

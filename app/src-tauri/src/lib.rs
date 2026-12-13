@@ -107,6 +107,8 @@ pub fn run() {
             own_keys::import_smime_certificate,
             transfer::import_mail,
             transfer::export_folder,
+            transfer::import_eml_tree,
+            transfer::export_eml_tree,
             transfer::transfer_progress,
             transfer::cancel_transfer,
             transfer::save_message_eml,

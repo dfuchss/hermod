@@ -586,6 +586,10 @@ impl LocalMessage {
         }
     }
 
+    pub(crate) fn subject(&self) -> Option<String> {
+        self.envelope.subject.clone()
+    }
+
     /// The stand-in of a message too large to download by itself, from its `header`: not
     /// indexed as a body, and with attachments if the header announces them.
     fn stand_in(header: &[u8], size: u64) -> Self {

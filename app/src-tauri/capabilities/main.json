@@ -128,6 +128,8 @@
     "allow-run-rules",
     "allow-import-mail",
     "allow-export-folder",
+    "allow-import-eml-tree",
+    "allow-export-eml-tree",
     "allow-transfer-progress",
     "allow-cancel-transfer",
     "allow-save-message-eml",

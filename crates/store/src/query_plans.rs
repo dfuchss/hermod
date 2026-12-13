@@ -110,6 +110,11 @@ const HOT: &[(&str, &str)] = &[
         "WHERE NOT EXISTS (SELECT 1 FROM messages WHERE blob_hash = hash)",
         "messages_by_blob",
     ),
+    // An import's duplicate check, per message: by the blob, not the account's mail.
+    (
+        "FROM messages INDEXED BY messages_by_blob",
+        "messages_by_blob",
+    ),
     (
         "WHERE mailbox_id = ?1 AND internal_date >= ?2 AND size <= ?3",
         "sqlite_autoindex_messages_1",
@@ -548,6 +553,13 @@ fn local(store: &mut Store) {
         .fill_body_from_file(listed, file, &crate::FileBody::default(), Some(5))
         .unwrap();
     store.purge_message(listed).unwrap();
+    let known_as = [crate::blob_hash(b"imported")];
+    let imported = crate::NewLocalMail {
+        mailbox: local,
+        message: message(13, "imported"),
+        known_as: &known_as,
+    };
+    store.insert_new_local_mail(&account, &[imported]).unwrap();
     store.move_local_message(popped, sent).unwrap();
     store
         .forget_pop_records(&account, &["uidl-1".to_owned()])

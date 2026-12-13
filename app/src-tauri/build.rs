@@ -132,6 +132,8 @@ const COMMANDS: &[&str] = &[
     "run_rules",
     "import_mail",
     "export_folder",
+    "import_eml_tree",
+    "export_eml_tree",
     "transfer_progress",
     "cancel_transfer",
     "save_message_eml",

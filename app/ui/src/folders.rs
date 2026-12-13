@@ -289,15 +289,43 @@ fn MenuItems() -> impl IntoView {
         expect_context::<Ui>(),
         expect_context::<crate::transfer::Transfers>(),
     );
+    // An .eml folder tree is imported into a POP3 account only: its folders are local.
+    let pop3 = ui.accounts.with_untracked(|accounts| {
+        accounts
+            .iter()
+            .any(|account| account.id == menu.account && account.pop3)
+    });
+    let tree_account = menu.account.clone();
     let transfer_items = menu.mailbox.clone().map(|mailbox| {
-        let export = mailbox.clone();
+        let (export, tree_export, tree_parent) = (mailbox.clone(), mailbox.clone(), mailbox.clone());
+        let tree_import = pop3.then(|| {
+            let account = tree_account.clone();
+            view! {
+                <button role="menuitem" on:click=move |_| { actions.close_menu(false); crate::transfer::import_tree(ui, transfers, account.clone(), Some(&tree_parent)); }>
+                    <Icon icon=icondata::LuFolderTree />"Import .eml folder tree here…"
+                </button>
+            }
+        });
         view! {
             <hr class="menu-separator" />
             <button role="menuitem" on:click=move |_| { actions.close_menu(false); crate::transfer::import_into(ui, transfers, &mailbox); }>
                 <Icon icon=icondata::LuFolderInput />"Import mail…"
             </button>
+            {tree_import}
             <button role="menuitem" on:click=move |_| { actions.close_menu(false); crate::transfer::export_folder(ui, transfers, &export); }>
                 <Icon icon=icondata::LuFolderOutput />"Export folder…"
+            </button>
+            <button role="menuitem" on:click=move |_| { actions.close_menu(false); crate::transfer::export_tree(ui, transfers, &tree_export); }>
+                <Icon icon=icondata::LuFolderTree />"Export as .eml folder tree…"
+            </button>
+        }
+    });
+    let account_tree_import = (menu.mailbox.is_none() && pop3).then(|| {
+        let account = tree_account.clone();
+        view! {
+            <hr class="menu-separator" />
+            <button role="menuitem" on:click=move |_| { actions.close_menu(false); crate::transfer::import_tree(ui, transfers, account.clone(), None); }>
+                <Icon icon=icondata::LuFolderTree />"Import .eml folder tree…"
             </button>
         }
     });
@@ -331,6 +359,7 @@ fn MenuItems() -> impl IntoView {
             {run_rules}
             {mark_read}
             {transfer_items}
+            {account_tree_import}
             {changes}
         </div>
     }

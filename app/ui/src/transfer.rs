@@ -1,5 +1,5 @@
-//! Import and export: mail files into a folder and a folder into an mbox file (from the folder
-//! menu), a message as an `.eml` file (from the reader), and the settings (from Settings >
+//! Import and export: mail files into a folder and a folder into an mbox file, an `.eml` folder
+//! tree into a POP3 account and a folder into one (from the folder menu), a message as an `.eml` file (from the reader), and the settings (from Settings >
 //! Accounts). The backend asks for the files; while an import or export runs, a dialog shows
 //! its progress with Cancel, and an import ends with what it did per message.
 
@@ -36,6 +36,8 @@ enum Shown {
     Imported {
         folder: String,
         report: ImportReport,
+        /// An `.eml` folder tree: duplicates are mail the account has anywhere.
+        tree: bool,
     },
     Settings(SettingsPreview),
 }
@@ -150,13 +152,79 @@ pub(crate) fn import_into(ui: Ui, transfers: Transfers, mailbox: &MailboxSummary
         match result {
             Ok(Some(report)) => {
                 ui.changed_locally(account);
-                transfers
-                    .shown
-                    .set(Some(Shown::Imported { folder, report }));
+                transfers.shown.set(Some(Shown::Imported {
+                    folder,
+                    report,
+                    tree: false,
+                }));
             }
             Ok(None) => {}
             Err(error) => ui.error(&error),
         }
+    });
+}
+
+#[derive(Serialize)]
+struct TreeImportArguments<'a> {
+    account: &'a str,
+    parent: Option<i64>,
+    transfer: u64,
+}
+
+/// Asks for an `.eml` folder tree and imports it into the POP3 account `account`, inside
+/// `parent` (None: at the top).
+pub(crate) fn import_tree(
+    ui: Ui,
+    transfers: Transfers,
+    account: String,
+    parent: Option<&MailboxSummary>,
+) {
+    let place = parent.map_or_else(|| account.clone(), |mailbox| mailbox.display_name.clone());
+    let parent = parent.map(|mailbox| mailbox.id);
+    let transfer = new_transfer();
+    let done = Rc::new(Cell::new(false));
+    let title = format!("Importing a folder tree into {place}");
+    leptos::task::spawn_local(follow(transfers, transfer, title, true, Rc::clone(&done)));
+    leptos::task::spawn_local(async move {
+        let arguments = TreeImportArguments {
+            account: &account,
+            parent,
+            transfer,
+        };
+        let result = call::<Option<ImportReport>>("import_eml_tree", arguments).await;
+        done.set(true);
+        transfers.close();
+        match result {
+            Ok(Some(report)) => {
+                ui.changed_locally(account);
+                transfers.shown.set(Some(Shown::Imported {
+                    folder: place,
+                    report,
+                    tree: true,
+                }));
+            }
+            Ok(None) => {}
+            Err(error) => ui.error(&error),
+        }
+    });
+}
+
+/// Asks for a directory and writes `mailbox` with its folders there as an `.eml` folder tree.
+pub(crate) fn export_tree(ui: Ui, transfers: Transfers, mailbox: &MailboxSummary) {
+    let (id, folder) = (mailbox.id, mailbox.display_name.clone());
+    let transfer = new_transfer();
+    let done = Rc::new(Cell::new(false));
+    let title = format!("Exporting {folder} as a folder tree");
+    leptos::task::spawn_local(follow(transfers, transfer, title, false, Rc::clone(&done)));
+    leptos::task::spawn_local(async move {
+        let arguments = ImportArguments {
+            mailbox: id,
+            transfer,
+        };
+        let result = call::<Option<ExportReport>>("export_eml_tree", arguments).await;
+        done.set(true);
+        transfers.close();
+        report_export(ui, &folder, result);
     });
 }
 
@@ -176,27 +244,32 @@ pub(crate) fn export_folder(ui: Ui, transfers: Transfers, mailbox: &MailboxSumma
         let result = call::<Option<ExportReport>>("export_folder", arguments).await;
         done.set(true);
         transfers.close();
-        match result {
-            Ok(Some(report)) if report.cancelled => {
-                ui.notify(NoticeKind::Info, "Export cancelled.");
-            }
-            Ok(Some(report)) if report.skipped > 0 => ui.notify(
-                NoticeKind::Info,
-                format!(
-                    "Exported {} from {folder}; {} stored by the header only, skipped: {}.",
-                    messages(report.messages),
-                    messages(report.skipped),
-                    report.skipped_subjects.join(", "),
-                ),
-            ),
-            Ok(Some(report)) => ui.notify(
-                NoticeKind::Success,
-                format!("Exported {} from {folder}.", messages(report.messages)),
-            ),
-            Ok(None) => {}
-            Err(error) => ui.error(&error),
-        }
+        report_export(ui, &folder, result);
     });
+}
+
+/// Tells how an export went.
+fn report_export(ui: Ui, folder: &str, result: Result<Option<ExportReport>, String>) {
+    match result {
+        Ok(Some(report)) if report.cancelled => {
+            ui.notify(NoticeKind::Info, "Export cancelled.");
+        }
+        Ok(Some(report)) if report.skipped > 0 => ui.notify(
+            NoticeKind::Info,
+            format!(
+                "Exported {} from {folder}; {} stored by the header only, skipped: {}.",
+                messages(report.messages),
+                messages(report.skipped),
+                report.skipped_subjects.join(", "),
+            ),
+        ),
+        Ok(Some(report)) => ui.notify(
+            NoticeKind::Success,
+            format!("Exported {} from {folder}.", messages(report.messages)),
+        ),
+        Ok(None) => {}
+        Err(error) => ui.error(&error),
+    }
 }
 
 /// Asks where to save the message and writes it as an `.eml` file.
@@ -266,7 +339,7 @@ pub(crate) fn TransferDialog() -> impl IntoView {
                 Some(Shown::Running { title, transfer, progress, bytes }) => {
                     view! { <Running title transfer progress bytes /> }.into_any()
                 }
-                Some(Shown::Imported { folder, report }) => view! { <Imported folder report /> }.into_any(),
+                Some(Shown::Imported { folder, report, tree }) => view! { <Imported folder report tree /> }.into_any(),
                 Some(Shown::Settings(preview)) => view! { <SettingsChoice preview /> }.into_any(),
                 None => ().into_any(),
             }}
@@ -317,18 +390,35 @@ fn Running(title: String, transfer: u64, progress: TransferProgress, bytes: bool
 }
 
 #[component]
-fn Imported(folder: String, report: ImportReport) -> impl IntoView {
+fn Imported(folder: String, report: ImportReport, tree: bool) -> impl IntoView {
     let transfers = expect_context::<Transfers>();
     let mut lines = vec![format!(
         "{} imported into {folder}.",
         messages(report.imported)
     )];
+    if report.folders > 0 {
+        lines.push(if report.folders == 1 {
+            "1 folder created.".to_owned()
+        } else {
+            format!("{} folders created.", report.folders)
+        });
+    }
     if report.uploading {
         lines.push("They go up to the server in the background.".to_owned());
     }
+    let duplicates = if tree {
+        "left out: the account has them already"
+    } else {
+        "left out: the folder has them already"
+    };
+    let skipped = if tree {
+        "skipped: not .eml files"
+    } else {
+        "skipped: marked deleted in the file"
+    };
     for (count, what) in [
-        (report.duplicates, "left out: the folder has them already"),
-        (report.skipped, "skipped: marked deleted in the file"),
+        (report.duplicates, duplicates),
+        (report.skipped, skipped),
         (report.failed, "could not be imported"),
     ] {
         if count > 0 {

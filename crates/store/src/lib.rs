@@ -41,7 +41,7 @@ mod transfer;
 
 pub use autocrypt::{AutocryptKey, AutocryptPeer};
 use blobs::BlobStore;
-pub use blobs::{DOWNLOAD_SPACE_MARGIN, MAX_WHOLE_READ};
+pub use blobs::{DOWNLOAD_SPACE_MARGIN, MAX_WHOLE_READ, blob_hash};
 pub use calendar::{
     AgendaEntry, AgendaRange, EventChanges, NewEvent, Occurrence, StoredCalendar, StoredEvent,
 };
@@ -51,7 +51,7 @@ pub use contacts::{
 };
 pub use dav_collections::{CollectionKind, ListedCollection};
 use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
-pub use local::{PopOrigin, PopRecord, PopSkip};
+pub use local::{NewLocalMail, PopOrigin, PopRecord, PopSkip};
 pub use outbox::{
     DurableBlob, NewOutgoing, OutboxState, OutgoingEntry, ServerCopy, StoredDraft, TakenOutgoing,
 };

@@ -40,6 +40,7 @@ mod discovery;
 mod download;
 mod drafts;
 mod dto;
+mod eml_tree;
 mod engine;
 mod error;
 mod event_edit;

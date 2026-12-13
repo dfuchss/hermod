@@ -6,6 +6,12 @@ use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+/// The hash a blob of `bytes` is stored under (BLAKE3, lowercase hex).
+#[must_use]
+pub fn blob_hash(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
 pub(crate) struct BlobStore {
     root: PathBuf,
 }
@@ -121,19 +127,36 @@ impl BlobStore {
     /// synced): for mail that may exist nowhere else, such as POP3 mail about to be deleted on
     /// the server. An existing blob is checked against its hash and synced, or rewritten.
     pub(crate) fn write_durable(&self, bytes: &[u8]) -> Result<String, Error> {
-        let hash = blake3::hash(bytes).to_hex().to_string();
-        let (shard_dir, path) = self.locate(&hash)?;
-        if self.read(&hash).is_ok() {
-            open_for_sync(&path)
-                .and_then(|file| file.sync_all())
-                .map_err(io_error(&path))?;
-        } else {
-            self.write_file_synced(&hash, bytes)?;
+        let mut hashes = self.write_durable_all(&[bytes])?;
+        hashes.pop().ok_or_else(|| Error::MissingBlob(String::new()))
+    }
+
+    /// [`BlobStore::write_durable`] for several blobs at once (their hashes in order): each
+    /// file is synced, each shard directory and the root once at the end.
+    pub(crate) fn write_durable_all(&self, all: &[&[u8]]) -> Result<Vec<String>, Error> {
+        let mut shards = std::collections::BTreeSet::new();
+        let mut hashes = Vec::with_capacity(all.len());
+        for bytes in all {
+            let hash = blob_hash(bytes);
+            let (shard_dir, path) = self.locate(&hash)?;
+            if self.read(&hash).is_ok() {
+                open_for_sync(&path)
+                    .and_then(|file| file.sync_all())
+                    .map_err(io_error(&path))?;
+            } else {
+                self.write_file_synced(&hash, bytes)?;
+            }
+            shards.insert(shard_dir);
+            hashes.push(hash);
         }
-        sync_directory(&shard_dir)?;
-        // The shard directory may be new: its entry in the root must be on disk too.
-        sync_directory(&self.root)?;
-        Ok(hash)
+        for shard_dir in &shards {
+            sync_directory(shard_dir)?;
+        }
+        if !shards.is_empty() {
+            // A shard directory may be new: its entry in the root must be on disk too.
+            sync_directory(&self.root)?;
+        }
+        Ok(hashes)
     }
 
     /// Writes and syncs a blob before it is renamed into place.

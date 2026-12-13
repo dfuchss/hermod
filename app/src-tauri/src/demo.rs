@@ -1244,6 +1244,40 @@ Message-ID: <won@example.invalid>
 Deleted long ago.
 ";
 
+/// The directory "Import .eml folder tree…" reads in the demo (see [`write_import_tree`]).
+pub(crate) const IMPORT_TREE_NAME: &str = "Club archive";
+
+/// Writes the demo's `.eml` tree afresh into `root`: four mails in three nested folders (the
+/// top one holds mail and a folder), one of them twice, and a file that is not mail. Importing
+/// it again finds duplicates only.
+pub(crate) fn write_import_tree(root: &std::path::Path) -> std::io::Result<()> {
+    let tree_mail = |subject: &str, id: &str| {
+        format!(
+            "From: Club Secretary <secretary@heathermail.example>\r\n\
+             To: robin.vale@heathermail.example\r\nSubject: {subject}\r\n\
+             Date: Sat, 4 Apr 2015 10:00:00 +0000\r\nMessage-ID: <{id}@heathermail.example>\r\n\
+             \r\nFrom the club's old archive.\r\n"
+        )
+    };
+    if root.exists() {
+        std::fs::remove_dir_all(root)?;
+    }
+    let regatta = root.join("Regattas").join("2015");
+    std::fs::create_dir_all(&regatta)?;
+    let files = [
+        (root.join("0001.eml"), tree_mail("Membership renewal 2015", "renewal")),
+        (root.join("0002.eml"), tree_mail("Spring cleaning at the boathouse", "cleaning")),
+        (root.join("Regattas").join("0003.eml"), tree_mail("Regatta calendar", "calendar")),
+        (regatta.join("0004.eml"), tree_mail("Results of the autumn regatta", "results")),
+        (regatta.join("0005.eml"), tree_mail("Results of the autumn regatta", "results")),
+        (root.join("0006.eml"), "not a mail at all".to_owned()),
+    ];
+    for (path, contents) in files {
+        std::fs::write(path, contents)?;
+    }
+    Ok(())
+}
+
 /// The settings file "Import settings…" reads in the demo: one new account.
 pub(crate) const IMPORT_SETTINGS: &str = r#"# Hermod settings, exported without passwords.
 
