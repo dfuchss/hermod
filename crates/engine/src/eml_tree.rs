@@ -47,7 +47,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use walkdir::{DirEntry, WalkDir};
 
 /// Messages stored in one transaction at most.
@@ -56,8 +56,16 @@ const BATCH_MESSAGES: usize = 200;
 /// Bytes of messages stored in one transaction at most.
 const BATCH_BYTES: usize = 16 * 1024 * 1024;
 
-/// Prepared messages waiting for the store at most.
-const CHANNEL: usize = 64;
+/// Items waiting for the store at most.
+const CHANNEL: usize = 8;
+
+/// The bytes of prepared messages held at once at most (waiting and in the batch), in KiB:
+/// messages are up to [`LIMIT`] each, so a count alone would not bound the memory.
+const BUDGET_KIB: usize = 64 * 1024;
+
+/// The most one message takes of [`BUDGET_KIB`]: what a batch below [`BATCH_BYTES`] (16 MiB)
+/// leaves free, so the reader never waits for room only a batch could make.
+const MESSAGE_KIB: u32 = 48 * 1024;
 
 /// The deepest directory an import reads (the tree's top is 0).
 const MAX_DEPTH: usize = 64;
@@ -97,6 +105,25 @@ struct Prepared {
     /// the hash of its bytes with CRLF line ends, without [`IMPORTED`]: the same mail.
     known_as: Vec<String>,
     size: usize,
+    /// Its share of the memory budget, given back when it is stored or dropped.
+    _budget: Option<OwnedSemaphorePermit>,
+}
+
+/// The memory budget of an import ([`BUDGET_KIB`]), which the reader thread waits for.
+#[derive(Clone)]
+struct Budget {
+    permits: Arc<Semaphore>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl Budget {
+    /// Waits for room for a message of `size` bytes; None once the import stopped.
+    fn take(&self, size: usize) -> Option<OwnedSemaphorePermit> {
+        let kib = u32::try_from(size / 1024 + 1).map_or(MESSAGE_KIB, |kib| kib.min(MESSAGE_KIB));
+        self.runtime
+            .block_on(Arc::clone(&self.permits).acquire_many_owned(kib))
+            .ok()
+    }
 }
 
 /// A message waiting for its batch.
@@ -134,7 +161,13 @@ impl<C: Connector> Engine<C> {
         let (names, parent_name) = self.tree_target(account, parent).await?;
         let (sender, mut receiver) = mpsc::channel(CHANNEL);
         let cancel = Arc::clone(&control.cancel);
-        let reading = tokio::task::spawn_blocking(move || read_tree(&root, &sender, &cancel));
+        let budget = Budget {
+            permits: Arc::new(Semaphore::new(BUDGET_KIB)),
+            runtime: tokio::runtime::Handle::current(),
+        };
+        let permits = Arc::clone(&budget.permits);
+        let reading =
+            tokio::task::spawn_blocking(move || read_tree(&root, &sender, &cancel, &budget));
         let mut tree = TreeImport {
             account: account.clone(),
             run: Run::new(HashSet::new(), 0),
@@ -154,9 +187,19 @@ impl<C: Connector> Engine<C> {
             }
         }
         drop(receiver);
+        // A reader waiting for room stops.
+        permits.close();
         let _ = reading.await;
-        result?;
-        self.store_pending(&mut tree).await?;
+        if result.is_ok() {
+            result = self.store_pending(&mut tree).await;
+        }
+        if let Err(error) = result {
+            // Batches stored before stay: the report says what they were.
+            if tree.run.report.imported == 0 {
+                return Err(error);
+            }
+            tree.run.report.error = Some(error.to_string());
+        }
         tree.run.report.cancelled = control.cancelled();
         tree.run.tell(&control, true);
         Ok(tree.run.report)
@@ -468,22 +511,23 @@ struct TreeImport {
 
 /// Walks the tree, first for its size, then for its files, until done, cancelled or the import
 /// stopped (the receiver is gone).
-fn read_tree(root: &Path, sender: &mpsc::Sender<Item>, cancel: &AtomicBool) {
+fn read_tree(root: &Path, sender: &mpsc::Sender<Item>, cancel: &AtomicBool, budget: &Budget) {
     let total = walker(root)
         .into_iter()
+        .take_while(|_| !cancel.load(Ordering::Relaxed))
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_file() && is_eml(entry))
         .filter_map(|entry| entry.metadata().ok())
         .map(|metadata| metadata.len())
         .sum();
-    if sender.blocking_send(Item::Total(total)).is_err() {
+    if cancel.load(Ordering::Relaxed) || sender.blocking_send(Item::Total(total)).is_err() {
         return;
     }
     let mut folders: HashMap<PathBuf, usize> = HashMap::new();
     let mut position = 0;
     let mut entries = walker(root).into_iter();
     while let Some(entry) = entries.next() {
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) || budget.permits.is_closed() {
             return;
         }
         let item = match entry {
@@ -507,7 +551,7 @@ fn read_tree(root: &Path, sender: &mpsc::Sender<Item>, cancel: &AtomicBool) {
                     position,
                 }
             }
-            Ok(entry) => match tree_item(root, &entry, &mut folders, &mut position) {
+            Ok(entry) => match tree_item(root, &entry, &mut folders, (&mut position, budget)) {
                 Some(item) => item,
                 None => continue,
             },
@@ -535,7 +579,7 @@ fn tree_item(
     root: &Path,
     entry: &DirEntry,
     folders: &mut HashMap<PathBuf, usize>,
-    position: &mut u64,
+    (position, budget): (&mut u64, &Budget),
 ) -> Option<Item> {
     let file = relative(root, entry.path());
     let kind = entry.file_type();
@@ -573,12 +617,15 @@ fn tree_item(
     *position += metadata.as_ref().map_or(0, std::fs::Metadata::len);
     Some(
         match prepare(entry.path(), modified_at(metadata.as_ref())) {
-            Ok(mail) => Item::Mail {
-                folder,
-                file,
-                mail: Box::new(mail),
-                position: *position,
-            },
+            Ok(mut mail) => {
+                mail._budget = Some(budget.take(mail.size)?);
+                Item::Mail {
+                    folder,
+                    file,
+                    mail: Box::new(mail),
+                    position: *position,
+                }
+            }
             Err(reason) => Item::Issue {
                 file,
                 kind: ImportIssueKind::Failed,
@@ -676,6 +723,7 @@ fn prepare(path: &Path, modified: i64) -> Result<Prepared, String> {
         message,
         known_as,
         size,
+        _budget: None,
     })
 }
 
@@ -745,6 +793,10 @@ fn file_name_of(folder: &str) -> String {
     let trimmed = cleaned.trim().trim_end_matches(['.', ' ']);
     if trimmed.is_empty() || trimmed.starts_with('.') {
         return format!("_{trimmed}");
+    }
+    // Message files are `.eml`: a folder's directory never looks like one.
+    if trimmed.to_ascii_lowercase().ends_with(".eml") {
+        return format!("{trimmed}_");
     }
     let upper = trimmed.to_ascii_uppercase();
     let stem = upper.split('.').next().unwrap_or_default();
@@ -844,6 +896,7 @@ mod tests {
         assert_eq!(file_name_of("Notes. "), "Notes");
         assert_eq!(file_name_of(".hidden"), "_.hidden");
         assert_eq!(file_name_of(""), "_");
+        assert_eq!(file_name_of("000001.EML"), "000001.EML_");
     }
 
     #[test]

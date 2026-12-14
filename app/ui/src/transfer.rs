@@ -194,9 +194,10 @@ pub(crate) fn import_tree(
         let result = call::<Option<ImportReport>>("import_eml_tree", arguments).await;
         done.set(true);
         transfers.close();
+        // Batches stored before an error stay: show them either way.
+        ui.changed_locally(account);
         match result {
             Ok(Some(report)) => {
-                ui.changed_locally(account);
                 transfers.shown.set(Some(Shown::Imported {
                     folder: place,
                     report,
@@ -427,6 +428,11 @@ fn Imported(folder: String, report: ImportReport, tree: bool) -> impl IntoView {
     }
     if report.cancelled {
         lines.push("You cancelled the import; what was imported until then stays.".to_owned());
+    }
+    if let Some(error) = &report.error {
+        lines.push(format!(
+            "The import stopped early ({error}); what was imported until then stays."
+        ));
     }
     let issues = report
         .issues

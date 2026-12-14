@@ -53,6 +53,9 @@ pub struct ImportReport {
     pub cancelled: bool,
     /// The messages are queued for the IMAP server and go up in the background.
     pub uploading: bool,
+    /// Why the import stopped early; what it imported before stays (a folder tree import).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 impl ImportReport {

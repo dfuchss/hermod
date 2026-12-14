@@ -681,6 +681,25 @@ async fn a_generated_tree_imports_every_mail_once() {
     setup.engine.shutdown().await;
 }
 
+/// An import cancelled before it started (while it sizes the tree) stores nothing.
+#[tokio::test]
+async fn a_cancelled_import_stops_while_it_sizes_the_tree() {
+    let setup = Setup::new(vec![pop_account("home")]).await;
+    let root = setup.path("Export");
+    write(&root.join("a/b.eml"), simple("One", Some("one"), "x").as_bytes());
+    let control = quiet();
+    control.cancel();
+    let report = setup
+        .engine
+        .import_eml_tree(&id("home"), None, root, control)
+        .await
+        .unwrap();
+    assert!(report.cancelled);
+    assert_eq!((report.imported, report.folders), (0, 0));
+    assert_eq!(setup.total("home").await, 0);
+    setup.engine.shutdown().await;
+}
+
 /// The files of a tree by directory: their contents, sorted.
 fn tree_files(root: &Path) -> BTreeMap<String, Vec<Vec<u8>>> {
     let mut files: BTreeMap<String, Vec<Vec<u8>>> = BTreeMap::new();
