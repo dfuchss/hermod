@@ -171,13 +171,13 @@ impl<C: Connector> Engine<C> {
 
 /// The messages an export left out.
 #[derive(Default)]
-struct Skipped {
-    count: u32,
-    subjects: Vec<String>,
+pub(crate) struct Skipped {
+    pub(crate) count: u32,
+    pub(crate) subjects: Vec<String>,
 }
 
 impl Skipped {
-    fn add(&mut self, subject: Option<String>) {
+    pub(crate) fn add(&mut self, subject: Option<String>) {
         self.count += 1;
         if self.subjects.len() < ExportReport::MAX_SKIPPED {
             self.subjects

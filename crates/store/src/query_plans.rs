@@ -110,6 +110,11 @@ const HOT: &[(&str, &str)] = &[
         "WHERE NOT EXISTS (SELECT 1 FROM messages WHERE blob_hash = hash)",
         "messages_by_blob",
     ),
+    // An import's duplicate check, per message: by the blob, not the account's mail.
+    (
+        "FROM messages INDEXED BY messages_by_blob",
+        "messages_by_blob",
+    ),
     (
         "WHERE mailbox_id = ?1 AND internal_date >= ?2 AND size <= ?3",
         "sqlite_autoindex_messages_1",
@@ -575,6 +580,22 @@ fn local(store: &mut Store) {
     store.purge_message(popped).unwrap();
 }
 
+/// An import into a local mailbox, which looks for the mail in the account first.
+fn import(store: &mut Store) {
+    let local = store
+        .upsert_mailbox(&account(), "Imported", Some('/'))
+        .unwrap();
+    let known_as = [crate::blob_hash(b"imported")];
+    let imported = crate::NewLocalMail {
+        mailbox: local,
+        message: message(13, "imported"),
+        known_as: &known_as,
+    };
+    store
+        .insert_new_local_mail(&account(), &[imported])
+        .unwrap();
+}
+
 /// A DAV sync of an address book and editing its contacts.
 fn address_books(store: &mut Store) {
     let account = account();
@@ -696,6 +717,7 @@ fn hot_path_plans(store: &mut Store) -> Vec<(String, Vec<String>)> {
         lookups(store, message);
         sync(store, inbox, message);
         local(store);
+        import(store);
         address_books(store);
         calendars(store);
         // Last: they delete everything.

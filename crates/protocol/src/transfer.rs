@@ -44,12 +44,18 @@ pub struct ImportReport {
     pub duplicates: u32,
     pub skipped: u32,
     pub failed: u32,
+    /// Folders the import created (a folder tree import).
+    #[serde(default)]
+    pub folders: u32,
     /// The first issues (at most [`ImportReport::MAX_ISSUES`]), in file order.
     pub issues: Vec<ImportIssue>,
     /// Stopped by the user; what was imported until then stays.
     pub cancelled: bool,
     /// The messages are queued for the IMAP server and go up in the background.
     pub uploading: bool,
+    /// Why the import stopped early; what it imported before stays (a folder tree import).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 impl ImportReport {

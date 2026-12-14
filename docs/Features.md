@@ -8,7 +8,7 @@
   - Folders: create, rename and delete, also offline; drag a message onto a folder.
   - [Mail rules](Usage.md#mail-rules): conditions on sender, recipients, subject, headers, size or attachments; actions move, copy, mark read, flag, delete or junk. They sort new INBOX mail before it is announced, and run on a folder on demand.
   - [Download options and storage](Usage.md#download-options-and-storage): per account and folder, sync on or off, headers only, full bodies only for recent or small mail, the body when you open it, a search on the server, and Free space.
-  - [Import and export](Usage.md#import-and-export): `.eml` and mbox files into a folder, a folder out as mbox, a message as `.eml`, and your settings without passwords.
+  - [Import and export](Usage.md#import-and-export): `.eml` and mbox files into a folder, a folder out as mbox, an `.eml` folder tree (such as a MailStore Home export) into a POP3 account and any folder out as such a tree, a message as `.eml`, and your settings without passwords.
   - Print the open message with `⌘P` (Ctrl+P).
   - Full-text search over all stored mail with filters (`from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `is:flagged`, `after:`, `before:`), per folder, account or everywhere.
   - Desktop notifications for new mail and the unread count on the Dock or taskbar icon.

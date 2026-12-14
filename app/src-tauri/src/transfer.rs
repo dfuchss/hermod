@@ -1,5 +1,6 @@
-//! Import and export: mail files into a folder, a folder into an mbox file, a message into an
-//! `.eml` file, and the settings; and downloading a message too large to download by itself.
+//! Import and export: mail files into a folder, a folder into an mbox file, an `.eml` folder
+//! tree into a POP3 account and a folder into such a tree, a message into an `.eml` file, and
+//! the settings; and downloading a message too large to download by itself.
 //! Every path comes from the system's file dialog (never from the page); the demo answers the
 //! dialogs with files of its own directory instead.
 //!
@@ -101,6 +102,52 @@ pub(crate) async fn export_folder(
         .export_mailbox(MailboxId(mailbox), path, control)
         .await?;
     Ok(Some(exported))
+}
+
+/// Asks for a directory and imports it as an `.eml` folder tree into the POP3 account
+/// `account`: the directory becomes a folder inside `parent` (None: at the top). None if no
+/// directory was chosen.
+#[tauri::command]
+pub(crate) async fn import_eml_tree(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account: String,
+    parent: Option<i64>,
+    transfer: u64,
+) -> CommandResult<Option<ImportReport>> {
+    let account = account_id(&account)?;
+    let Some(root) = dialogs::pick_folder(&app, "Import an .eml folder tree").await? else {
+        return Ok(None);
+    };
+    let (control, _finished) = start(transfer)?;
+    state
+        .engine
+        .import_eml_tree(&account, parent.map(MailboxId), root, control)
+        .await
+        .map(Some)
+        .map_err(text)
+}
+
+/// Asks for a directory and writes `mailbox` with the folders inside it there as an `.eml`
+/// folder tree; None if no directory was chosen.
+#[tauri::command]
+pub(crate) async fn export_eml_tree(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mailbox: i64,
+    transfer: u64,
+) -> CommandResult<Option<ExportReport>> {
+    let title = "Export as an .eml folder tree: choose where it goes";
+    let Some(directory) = dialogs::pick_folder(&app, title).await? else {
+        return Ok(None);
+    };
+    let (control, _finished) = start(transfer)?;
+    state
+        .engine
+        .export_eml_tree(MailboxId(mailbox), directory, control)
+        .await
+        .map(Some)
+        .map_err(text)
 }
 
 /// How far the import or export `transfer` is; None if it is not running.
@@ -281,6 +328,19 @@ mod dialogs {
             .transpose()
     }
 
+    pub(super) async fn pick_folder(
+        app: &AppHandle,
+        title: &str,
+    ) -> CommandResult<Option<PathBuf>> {
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        crate::window::file_dialog(app)
+            .set_title(title)
+            .pick_folder(move |path| {
+                let _ = answer.send(path);
+            });
+        answered.await.ok().flatten().map(local_path).transpose()
+    }
+
     pub(super) async fn pick_settings_file(app: &AppHandle) -> CommandResult<Option<PathBuf>> {
         let (answer, answered) = tokio::sync::oneshot::channel();
         crate::window::file_dialog(app)
@@ -328,6 +388,19 @@ mod dialogs {
 
     pub(super) fn pick_mail_files(_: &AppHandle) -> Ready<CommandResult<Option<Vec<PathBuf>>>> {
         ready(write("old-mail.mbox", crate::demo::IMPORT_MBOX).map(|path| Some(vec![path])))
+    }
+
+    /// An import gets the demo's small `.eml` tree (written afresh); an export goes into the
+    /// demo's directory.
+    pub(super) fn pick_folder(_: &AppHandle, title: &str) -> Ready<CommandResult<Option<PathBuf>>> {
+        if title.starts_with("Export") {
+            return ready(folder().map(Some));
+        }
+        ready(folder().and_then(|folder| {
+            let root = folder.join(crate::demo::IMPORT_TREE_NAME);
+            crate::demo::write_import_tree(&root).map_err(|error| error.to_string())?;
+            Ok(Some(root))
+        }))
     }
 
     pub(super) fn pick_settings_file(_: &AppHandle) -> Ready<CommandResult<Option<PathBuf>>> {

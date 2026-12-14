@@ -30,7 +30,7 @@ pub(crate) const DELETE_MAILBOX: &str = "delete-mailbox";
 const FOLDER_KINDS: [&str; 3] = [CREATE_MAILBOX, RENAME_MAILBOX, DELETE_MAILBOX];
 
 /// The delimiter of local (POP3) folders.
-const LOCAL_DELIMITER: char = '/';
+pub(crate) const LOCAL_DELIMITER: char = '/';
 
 /// Messages a folder delete moves to Trash at most in one go; more is refused (the user
 /// empties the folder first) rather than queueing an unbounded batch.
@@ -374,6 +374,87 @@ impl Folders {
         }
         Ok(())
     }
+}
+
+/// The name of the local (POP3) folder for the directory `leaf` inside the folder named
+/// `parent` (None: at the top), as an import of a folder tree creates or finds it: what a
+/// folder name cannot hold (the delimiter, IMAP's LIST wildcards, control characters) becomes
+/// `_`, and an `Inbox` at the top is the Inbox.
+pub(crate) fn local_folder_name(parent: Option<&str>, leaf: &str) -> String {
+    let cleaned: String = leaf
+        .trim()
+        .chars()
+        .map(|character| {
+            if character == LOCAL_DELIMITER
+                || matches!(character, '%' | '*')
+                || character.is_control()
+            {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect();
+    let cleaned = if cleaned.is_empty() {
+        "_".to_owned()
+    } else {
+        cleaned
+    };
+    match parent {
+        None if cleaned.eq_ignore_ascii_case("INBOX") => "INBOX".to_owned(),
+        None => hermod_imap::encode_mailbox_name(&cleaned),
+        Some(parent) => format!(
+            "{parent}{LOCAL_DELIMITER}{}",
+            hermod_imap::encode_mailbox_name(&cleaned)
+        ),
+    }
+}
+
+/// `root` and the mailboxes inside it (at any depth) among the account's `mailboxes`, each
+/// with its decoded path from `root` on (`root`'s own last name part first), parents before
+/// their children. `local`: a POP3 account, whose folders nest by `/`.
+pub(crate) fn subtree(
+    mailboxes: &[StoredMailbox],
+    root: MailboxId,
+    local: bool,
+) -> Option<Vec<(StoredMailbox, Vec<String>)>> {
+    let outer = mailboxes.iter().find(|mailbox| mailbox.id == root)?;
+    let delimiter = if local {
+        Some(LOCAL_DELIMITER)
+    } else {
+        outer
+            .delimiter
+            .as_deref()
+            .and_then(|text| text.chars().next())
+            .or_else(|| account_delimiter(mailboxes))
+    };
+    let leaf = delimiter
+        .and_then(|delimiter| outer.name.rsplit(delimiter).next())
+        .unwrap_or(&outer.name);
+    let leaf = if outer.name.eq_ignore_ascii_case("INBOX") {
+        "Inbox".to_owned()
+    } else {
+        hermod_imap::display_mailbox_name(leaf)
+    };
+    let mut found: Vec<(StoredMailbox, Vec<String>)> = mailboxes
+        .iter()
+        .filter_map(|mailbox| {
+            if mailbox.id == root {
+                return Some((mailbox.clone(), vec![leaf.clone()]));
+            }
+            let delimiter = delimiter?;
+            let rest = mailbox
+                .name
+                .strip_prefix(outer.name.as_str())?
+                .strip_prefix(delimiter)?;
+            let parts = std::iter::once(leaf.clone())
+                .chain(rest.split(delimiter).map(hermod_imap::display_mailbox_name))
+                .collect();
+            Some((mailbox.clone(), parts))
+        })
+        .collect();
+    found.sort_by(|a, b| a.1.cmp(&b.1));
+    Some(found)
 }
 
 /// The typed name of one folder level, trimmed; refused if empty, with control characters,

@@ -10,6 +10,7 @@ use crate::{
 };
 use hermod_core::{AccountId, MailboxId, MessageId, Uid};
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashSet;
 
 /// A message Hermod downloaded from a POP3 server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +68,81 @@ pub struct PopSkip<'a> {
     pub server_size: u64,
 }
 
+/// A message to store in a local mailbox unless its account holds it already (an import).
+#[derive(Debug, Clone)]
+pub struct NewLocalMail<'a> {
+    pub mailbox: MailboxId,
+    /// `message.uid` is ignored.
+    pub message: NewMessage<'a>,
+    /// The blob hashes under which the account would hold this message already (that of
+    /// `message.raw`, and of the same mail in other forms): a message stored under any of
+    /// them, or an earlier mail of the same call that shares one, makes it a duplicate.
+    pub known_as: &'a [String],
+}
+
 impl Store {
+    /// Stores the messages that their account does not hold yet in their local mailboxes,
+    /// durably and in one transaction (see [`NewLocalMail::known_as`]); the id of each stored
+    /// one, None for a duplicate. Each lookup goes by the blob index, so it does not grow with
+    /// the account's mail.
+    pub fn insert_new_local_mail(
+        &mut self,
+        account: &AccountId,
+        mails: &[NewLocalMail<'_>],
+    ) -> Result<Vec<Option<MessageId>>, Error> {
+        let mut taken: HashSet<&str> = HashSet::new();
+        let mut fresh = Vec::with_capacity(mails.len());
+        for mail in mails {
+            let known = mail
+                .known_as
+                .iter()
+                .any(|hash| taken.contains(hash.as_str()))
+                || self.account_holds_any(account, mail.known_as)?;
+            if !known {
+                taken.extend(mail.known_as.iter().map(String::as_str));
+            }
+            fresh.push(!known);
+        }
+        let raws: Vec<&[u8]> = mails
+            .iter()
+            .zip(&fresh)
+            .filter(|(_, fresh)| **fresh)
+            .map(|(mail, _)| mail.message.raw)
+            .collect();
+        let mut hashes = self.blobs.write_durable_all(&raws)?.into_iter();
+        self.durably(|store| {
+            let mut stored = Vec::with_capacity(mails.len());
+            for (mail, fresh) in mails.iter().zip(fresh) {
+                let Some(hash) = fresh.then(|| hashes.next()).flatten() else {
+                    stored.push(None);
+                    continue;
+                };
+                // A blob collection must not take it between its write and this row.
+                store
+                    .connection
+                    .execute("DELETE FROM blob_candidates WHERE hash = ?1", [&hash])?;
+                let id = insert_local_row(&store.connection, mail.mailbox, &mail.message, &hash)?;
+                stored.push(Some(id));
+            }
+            Ok(stored)
+        })
+    }
+
+    /// Whether a message of `account` is stored under one of the blob hashes.
+    fn account_holds_any(&self, account: &AccountId, hashes: &[String]) -> Result<bool, Error> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT 1 FROM messages INDEXED BY messages_by_blob
+             JOIN mailboxes ON mailboxes.id = messages.mailbox_id
+             WHERE messages.blob_hash = ?1 AND mailboxes.account_id = ?2 LIMIT 1",
+        )?;
+        for hash in hashes {
+            if statement.exists(params![hash, account.to_string()])? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Every message downloaded from the POP3 server of `account`, also those deleted here.
     pub fn pop_records(&self, account: &AccountId) -> Result<Vec<PopRecord>, Error> {
         let mut statement = self.connection.prepare_cached(
@@ -531,6 +606,56 @@ mod tests {
         assert_eq!(record.downloaded_at, 50);
         assert!(!record.is_skipped());
         assert_eq!(store.search("whole", 10).unwrap(), [listed]);
+    }
+
+    /// An import stores what its account holds nowhere yet: not mail in another of its
+    /// folders, not one stored under another form's hash, not twice in one call, and nothing
+    /// on a second run; another account's mail does not count.
+    #[test]
+    fn an_import_skips_what_the_account_holds_anywhere() {
+        let (_directory, mut store, account, inbox, trash) = setup();
+        let other = AccountId::new("other").unwrap();
+        store.upsert_account(&other).unwrap();
+        let elsewhere = store.upsert_mailbox(&other, "INBOX", None).unwrap();
+        store
+            .insert_local_message(trash, &message(b"held"))
+            .unwrap();
+        store
+            .insert_local_message(elsewhere, &message(b"theirs"))
+            .unwrap();
+        let hashes = |forms: &[&[u8]]| -> Vec<String> {
+            forms.iter().map(|form| crate::blob_hash(form)).collect()
+        };
+        let held = hashes(&[b"held"]);
+        let fresh = hashes(&[b"fresh"]);
+        let theirs = hashes(&[b"theirs"]);
+        let other_form = hashes(&[b"held in another form", b"held"]);
+        let batch = [
+            (&b"held"[..], &held),
+            (&b"fresh"[..], &fresh),
+            (&b"fresh"[..], &fresh),
+            (&b"theirs"[..], &theirs),
+            (&b"held in another form"[..], &other_form),
+        ];
+        let mails: Vec<NewLocalMail<'_>> = batch
+            .iter()
+            .map(|(raw, known_as)| NewLocalMail {
+                mailbox: inbox,
+                message: message(raw),
+                known_as,
+            })
+            .collect();
+        let stored = store.insert_new_local_mail(&account, &mails).unwrap();
+        let kept: Vec<bool> = stored.iter().map(Option::is_some).collect();
+        assert_eq!(kept, [false, true, false, true, false]);
+        assert_eq!(store.list_messages(inbox, 0, 10).unwrap().len(), 2);
+        assert_eq!(
+            store.raw_message(stored[1].unwrap()).unwrap(),
+            b"fresh".as_slice()
+        );
+        assert_eq!(store.search("greetings", 10).unwrap().len(), 4);
+        let again = store.insert_new_local_mail(&account, &mails).unwrap();
+        assert!(again.iter().all(Option::is_none));
     }
 
     #[test]
