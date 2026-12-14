@@ -347,13 +347,7 @@ impl<C: Connector> Engine<C> {
             ..TransferProgress::default()
         };
         let target = directory.clone();
-        let staging = blocking(move || {
-            tempfile::Builder::new()
-                .prefix(".hermod-export-")
-                .tempdir_in(&target)
-                .map_err(|error| cannot_write(&target, &error))
-        })
-        .await?;
+        let staging = blocking(move || staging_directory(&target)).await?;
         let mut places = Places::default();
         let mut export = TreeExport {
             control,
@@ -384,15 +378,7 @@ impl<C: Connector> Engine<C> {
             .first()
             .and_then(|(_, path)| path.first())
             .map_or_else(|| "Folder".to_owned(), |leaf| file_name_of(leaf));
-        blocking(move || {
-            let final_path = free_path(&directory, &root_name);
-            let kept = staging.keep();
-            std::fs::rename(&kept, &final_path).map_err(|error| {
-                let _ = std::fs::remove_dir_all(&kept);
-                cannot_write(&final_path, &error)
-            })
-        })
-        .await?;
+        blocking(move || put_in_place(staging, &directory, &root_name)).await?;
         control.report(progress);
         Ok(ExportReport {
             messages: progress.messages,
@@ -554,19 +540,7 @@ fn tree_item(
     let file = relative(root, entry.path());
     let kind = entry.file_type();
     if kind.is_dir() {
-        let parent = if entry.depth() == 0 {
-            None
-        } else {
-            entry
-                .path()
-                .parent()
-                .and_then(|parent| folders.get(parent))
-                .copied()
-        };
-        let number = folders.len();
-        folders.insert(entry.path().to_owned(), number);
-        let name = entry.file_name().to_string_lossy().into_owned();
-        return Some(Item::Folder { parent, name });
+        return Some(folder_item(entry, folders));
     }
     let name = entry.file_name().to_string_lossy();
     if name.starts_with('.')
@@ -597,12 +571,7 @@ fn tree_item(
     };
     let metadata = entry.metadata().ok();
     *position += metadata.as_ref().map_or(0, std::fs::Metadata::len);
-    let modified = metadata
-        .and_then(|metadata| metadata.modified().ok())
-        .and_then(|modified| modified.duration_since(SystemTime::UNIX_EPOCH).ok())
-        .and_then(|since| i64::try_from(since.as_secs()).ok())
-        .unwrap_or_else(crate::sync::unix_now);
-    Some(match prepare(entry.path(), modified) {
+    Some(match prepare(entry.path(), modified_at(metadata.as_ref())) {
         Ok(mail) => Item::Mail {
             folder,
             file,
@@ -616,6 +585,32 @@ fn tree_item(
             position: *position,
         },
     })
+}
+
+/// A directory, numbered in the order they come.
+fn folder_item(entry: &DirEntry, folders: &mut HashMap<PathBuf, usize>) -> Item {
+    let parent = if entry.depth() == 0 {
+        None
+    } else {
+        entry
+            .path()
+            .parent()
+            .and_then(|parent| folders.get(parent))
+            .copied()
+    };
+    let number = folders.len();
+    folders.insert(entry.path().to_owned(), number);
+    let name = entry.file_name().to_string_lossy().into_owned();
+    Item::Folder { parent, name }
+}
+
+/// A file's modification time in Unix seconds; now if unknown.
+fn modified_at(metadata: Option<&std::fs::Metadata>) -> i64 {
+    metadata
+        .and_then(|metadata| metadata.modified().ok())
+        .and_then(|modified| modified.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .and_then(|since| i64::try_from(since.as_secs()).ok())
+        .unwrap_or_else(crate::sync::unix_now)
 }
 
 fn is_eml(entry: &DirEntry) -> bool {
@@ -760,6 +755,24 @@ fn file_name_of(folder: &str) -> String {
     } else {
         trimmed.to_owned()
     }
+}
+
+/// A new hidden directory in `directory` to write an export into, removed when dropped.
+fn staging_directory(directory: &Path) -> Result<tempfile::TempDir, Error> {
+    tempfile::Builder::new()
+        .prefix(".hermod-export-")
+        .tempdir_in(directory)
+        .map_err(|error| cannot_write(directory, &error))
+}
+
+/// Renames the written export to `name` in `directory` (with a number if that is taken).
+fn put_in_place(staging: tempfile::TempDir, directory: &Path, name: &str) -> Result<(), Error> {
+    let final_path = free_path(directory, name);
+    let kept = staging.keep();
+    std::fs::rename(&kept, &final_path).map_err(|error| {
+        let _ = std::fs::remove_dir_all(&kept);
+        cannot_write(&final_path, &error)
+    })
 }
 
 /// `directory/name`, or `directory/name (2)` and so on if that is taken.
