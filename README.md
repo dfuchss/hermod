@@ -66,9 +66,9 @@ The screenshots show the demo mode with made-up people. Each one also exists in 
 
 Hermod is a personal project and still in development. Its author uses it every day on macOS and Windows, and it has been tried on Linux with KDE Plasma.
 
-There are no downloads yet, so for now you build it yourself; see [Building](docs/Building.md). Once releases exist, Hermod updates itself from GitHub. You can turn that off in **About Hermod**.
+**Download** Hermod for macOS, Windows or Linux from the [Releases page](https://github.com/dfuchss/hermod/releases). Open the app and add your first account with your email address. You only download it once: Hermod checks GitHub for new versions, shows a dot on the Help button when one is out, and installs it from **About Hermod**, where you can also turn the automatic check off.
 
-Want to look around first? The demo mode and the local test servers let you try Hermod with made-up accounts: [Trying Hermod](docs/try-it.md).
+The first release is still being prepared. Until it is published, Hermod has to be built from source; see [For developers](#for-developers).
 
 Not there yet: sign-in with OAuth2 (needed for Gmail and Microsoft 365 when app passwords are off) and a few other things, listed on [Known limitations](docs/Known-Limitations.md) and the [Roadmap](docs/Roadmap.md).
 
@@ -115,6 +115,7 @@ More for developers:
 - [Building](docs/Building.md)
 - [Architecture](docs/Architecture.md)
 - [Checks](docs/Checks.md)
+- [Trying Hermod](docs/try-it.md) (demo mode and local test servers)
 - [Screenshots](docs/Screenshots.md)
 - [Releasing](docs/Releasing.md)
 
