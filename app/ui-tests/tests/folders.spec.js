@@ -176,3 +176,24 @@ test('Mark all as read: every message of the folder, its count at once', async (
   await expect(folderMenu(page).getByRole('menuitem', { name: 'Mark all as read' })).toBeDisabled();
   await page.keyboard.press('Escape');
 });
+
+test('account header: the dot and the name line up with the folder icons and names', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  const header = page.locator('.account-header').first();
+  const x = async (locator) => (await locator.boundingBox()).x;
+  const entry = page.locator('.mailboxes .entry').first();
+  const dot = header.locator('.connection-dot');
+  const dotCentre = (await x(dot)) + (await dot.boundingBox()).width / 2;
+  const iconBox = await entry.locator('svg').first().boundingBox();
+  expect(Math.abs(dotCentre - (iconBox.x + iconBox.width / 2))).toBeLessThanOrEqual(0.5);
+  expect(Math.abs((await x(header.locator('.ellipsis'))) - (await x(entry.locator('.label'))))).toBeLessThanOrEqual(0.5);
+  // The chevron closes the row; collapsing keeps the behaviour.
+  const chevron = header.locator(':scope > svg');
+  expect((await chevron.boundingBox()).x).toBeGreaterThan((await x(header.locator('.ellipsis'))));
+  await expect(header).toHaveAttribute('aria-expanded', 'true');
+  await header.click();
+  await expect(header).toHaveAttribute('aria-expanded', 'false');
+  await header.click();
+  await expect(header).toHaveAttribute('aria-expanded', 'true');
+});
