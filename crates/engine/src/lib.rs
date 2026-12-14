@@ -101,6 +101,7 @@ pub use discovery::Discoverer;
 #[cfg(any(test, feature = "test-dns"))]
 pub use discovery::PlantedDns;
 pub use drafts::SavedDraft;
+pub use dto::{compose_draft, draft_of, send_options};
 pub use engine::{
     ActionId, DownloadLimits, Engine, EngineSettings, FailedDraft, MessagePlace, SendOptions,
     UndoneSend,
