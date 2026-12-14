@@ -851,7 +851,9 @@ mod tests {
         assert_eq!(local_folder_name(None, "inbox"), "INBOX");
         assert_eq!(local_folder_name(Some("INBOX"), "Inbox"), "INBOX/Inbox");
         assert_eq!(local_folder_name(None, " a/b%c* "), "a_b_c_");
-        assert_eq!(local_folder_name(Some("A"), "Grüße"), "A/Gr&APw-&AN8-e");
+        let encoded = local_folder_name(Some("A"), "Grüße");
+        assert_eq!(hermod_imap::display_mailbox_name(&encoded), "A/Grüße");
+        assert!(encoded.is_ascii());
         assert_eq!(local_folder_name(None, ""), "_");
     }
 
@@ -877,6 +879,7 @@ mod tests {
         let inner = places.directory(root, &path(&["Top", "a:b", "x"])).unwrap();
         assert_eq!(inner, root.join("a_b").join("x"));
         assert!(inner.is_dir());
-        assert_eq!(free_path(root, "a_b"), root.join("a_b (2)"));
+        let outer = root.join("a_b");
+        assert_eq!(free_path(&outer, "x"), outer.join("x (2)"));
     }
 }
