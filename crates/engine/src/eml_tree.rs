@@ -106,7 +106,6 @@ struct Prepared {
     known_as: Vec<String>,
     size: usize,
     /// Its share of the memory budget, given back when it is stored or dropped.
-    #[expect(dead_code, reason = "held, never read: dropping it gives the room back")]
     budget: Option<OwnedSemaphorePermit>,
 }
 
