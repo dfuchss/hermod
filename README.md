@@ -4,7 +4,7 @@
 
 <h1 align="center">Hermod</h1>
 
-<p align="center"><em>A personal mail client: offline first, private, with OpenPGP and S/MIME.</em></p>
+<p align="center"><em>Your mail, calendar and contacts in one calm app. It works offline, keeps your data private and encrypts mail when you need it.</em></p>
 
 <p align="center">
   <picture>
@@ -13,60 +13,110 @@
   </picture>
 </p>
 
-Hermod is a mail client for macOS, Linux and Windows. It reads and sends mail over IMAP, POP3 and SMTP, syncs contacts and calendars over CardDAV and CalDAV, and signs and encrypts with OpenPGP and S/MIME through your own GnuPG. Every message is stored locally, so it is readable and searchable without a connection, and changes made offline are sent once the server is back. You write in Markdown.
+Hermod is a mail client for macOS, Windows and Linux. It works with the mail accounts you already have (IMAP or POP3), and with your calendars and address books (CalDAV and CardDAV, such as Nextcloud, iCloud, Fastmail or Google). Every message is kept on your computer, so you can read, search and answer mail on a train without a connection. Hermod sends your changes once you are back online.
 
-It is written in Rust: a headless engine over SQLite with FTS5, a [Tauri v2](https://v2.tauri.app/) app with a [Leptos](https://leptos.dev/) UI, and a command-line client on the same engine.
+## What you get
 
-## Features
+**Mail that is always there**
+- Add an account with just your email address; Hermod finds the server settings itself.
+- Read, search and sort all your mail offline. Moves, deletes and replies wait in an outbox until there is a connection.
+- Undo for moving, deleting and even sending.
+- Full-text search with filters, and a search on the server when you need older mail.
+- Open messages in their own windows, and use keyboard shortcuts and right-click menus for everything.
+- You choose per account and folder how much is downloaded: only headers, recent mail whole, or everything up to a size limit.
 
-- IMAP (with IDLE, QRESYNC and CONDSTORE) and POP3 accounts with SMTP, set up from the email address by autodiscovery.
-- Offline first: local store, queued changes, an outbox, and Undo for moves, deletes and sending.
-- Archive, Junk, folders, multi-select, keyboard shortcuts, and full-text search with filters.
-- Markdown compose in its own window, drafts that save themselves, identities with named signatures; `Enter` never sends, and recipients are chips.
-- Mail rules that sort new mail before it is announced; printing; import of `.eml` and mbox files, export of folders to mbox, export of a folder as a tree of `.eml` files and import of such a tree (e.g. a MailStore export) into a POP3 account, and settings export without passwords.
-- Download options per account and folder (headers only, recent mail whole, a size limit), a storage view and Free space, and a search on the server.
-- HTML mail sanitised and sandboxed; remote images blocked unless you allow them for a verified sender.
-- Contacts and calendars over CardDAV and CalDAV, editable offline, plus a local address book; invitations (iMIP) sent for your own events and answered from the message, by Hermod or by the calendar server, set per calendar account.
-- OpenPGP and S/MIME with pinned recipient keys, Autocrypt, protected headers, encrypted drafts, and DKIM/DMARC checks of received mail; create, import and back up your own OpenPGP key in the app.
-- Everything is edited in the Settings screen; `accounts.toml` holds the same.
-- Notifications, an unread badge, and `mailto:` links.
-- No server of its own and no telemetry; passwords in the system keychain.
+**Writing**
+- Write in Markdown in a separate compose window. Hermod sends it as normal formatted mail.
+- Drafts save themselves. Pressing `Enter` never sends by accident.
+- Recipients complete from your address books and appear as chips. Pick identities and named signatures.
 
-All features: [Features](docs/Features.md).
+**Staying organised**
+- Archive, Junk, folders, multi-select and Mark all as read.
+- Mail rules sort new mail before you are notified about it.
+- Import `.eml` and mbox files. Export folders as mbox or as a folder tree of `.eml` files. Move a whole MailStore archive into a POP3 account; mails you already have are skipped.
 
-| Signed and encrypted mail | Compose |
+**Calendar and contacts**
+- A week view of your calendars and contact cards for your address books, synced with your server and editable offline.
+- A Local address book for contacts that live only on your computer.
+- Invite people to your events, and accept, tentatively accept or decline invitations right from the message. For each calendar account you choose whether Hermod or your calendar server sends the invitations and replies.
+
+**Private and secure**
+- No Hermod server, no account with us, and no telemetry. Passwords are kept in your system's keychain.
+- Remote images are blocked unless you allow them for a sender you trust. HTML mail is cleaned and isolated.
+- Sign and encrypt with OpenPGP or S/MIME, using your own GnuPG. Hermod can create, import and back up your OpenPGP key for you. Drafts of encrypted mail stay encrypted.
+- Hermod checks whether received mail really comes from the sender's domain (DKIM and DMARC) and shows you the result.
+
+**Fits your desktop**
+- Notifications, an unread badge, `mailto:` links and printing.
+- Light and dark theme. Every option is in the Settings screen, with no config files needed.
+
+The full list is on [Features](docs/Features.md).
+
+| Signed and encrypted mail | Writing with Markdown |
 |---|---|
 | ![An encrypted message with its security chips](docs/screenshots/security-light.png) | ![The compose window with Markdown](docs/screenshots/compose-light.png) |
-| **Calendar** | **Adding an account** |
+| **Your calendar** | **Adding an account** |
 | ![The calendar's week](docs/screenshots/calendar-light.png) | ![The add-account dialog with discovered settings](docs/screenshots/add-account-light.png) |
-| **Mail rules** | **Storage** |
+| **Mail rules** | **What is stored offline** |
 | ![The rule editor](docs/screenshots/rule-editor-light.png) | ![Settings → Storage](docs/screenshots/settings-storage-light.png) |
 
-The screenshots show the demo mode with made-up people; each also exists in dark mode.
+The screenshots show the demo mode with made-up people. Each one also exists in dark mode.
 
-## Status
+## Getting Hermod
 
-Hermod is a personal project in development. It is used on macOS and Windows; Linux has been tried on a KDE Plasma desktop. There are no prebuilt downloads yet; release builds update themselves from the GitHub Releases (About Hermod: check, install, switch automatic checks off) once there are any, see [Releasing](docs/Releasing.md). What is still missing, such as OAuth2 sign-in, is on [Known limitations](docs/Known-Limitations.md) and the [Roadmap](docs/Roadmap.md).
+Hermod is a personal project and still in development. Its author uses it every day on macOS and Windows, and it has been tried on Linux with KDE Plasma.
 
-## Installation
+There are no downloads yet, so for now you build it yourself; see [Building](docs/Building.md). Once releases exist, Hermod updates itself from GitHub. You can turn that off in **About Hermod**.
 
-Build it from source. You need Rust through rustup (the toolchain is pinned in `rust-toolchain.toml`), [Trunk](https://trunkrs.dev/), the Tauri CLI (`cargo install tauri-cli --version "^2"`) and, for encryption, GnuPG 2.4 or newer.
+Want to look around first? The demo mode and the local test servers let you try Hermod with made-up accounts: [Trying Hermod](docs/try-it.md).
+
+Not there yet: sign-in with OAuth2 (needed for Gmail and Microsoft 365 when app passwords are off) and a few other things, listed on [Known limitations](docs/Known-Limitations.md) and the [Roadmap](docs/Roadmap.md).
+
+## Your privacy
+
+Hermod connects only to your own mail and calendar servers, and otherwise only when there is a reason:
+- to find server settings when you add an account;
+- to check DKIM in DNS;
+- to load remote images you allowed;
+- to look up keys when you ask;
+- to check certificate revocation, if you turn that on;
+- to look for a new version, which you can switch off.
+
+Your mail is stored in your user's data folder. The store itself is not encrypted, but encrypted mail stays encrypted in it, and its decrypted text is never written to disk or indexed. Details: [Privacy and security](docs/Privacy-and-Security.md).
+
+## Help
+
+- [Using Hermod](docs/Usage.md)
+- [Contacts and calendar](docs/Contacts-and-Calendar.md)
+- [Encryption](docs/Encryption.md)
+- [All settings](docs/Settings.md)
+- [Troubleshooting](docs/Troubleshooting.md)
+- Platform notes: [macOS](docs/macOS.md), [Windows](docs/Windows.md), [Linux](docs/Linux.md)
+
+## For developers
+
+Hermod is written in Rust. A headless engine stores mail in SQLite with full-text search, and both the desktop app ([Tauri v2](https://v2.tauri.app/) with a [Leptos](https://leptos.dev/) UI) and a command-line client run on that engine.
+
+You need:
+- Rust through rustup (the version is pinned in `rust-toolchain.toml`);
+- [Trunk](https://trunkrs.dev/);
+- the Tauri CLI (`cargo install tauri-cli --version "^2"`);
+- for encryption, GnuPG 2.4 or newer.
 
 ```sh
-scripts/check.sh                                        # fmt, UI build, clippy (native and wasm), tests
+scripts/check.sh                                        # formatting, lints and tests
 (cd app/src-tauri && cargo tauri dev)                   # run with a live-reloading UI
-(cd app/src-tauri && cargo tauri build --bundles app)   # → target/release/bundle/macos/Hermod.app
+(cd app/src-tauri && cargo tauri build --bundles app)   # build the macOS app
 ```
 
-Details per platform: [Building](docs/Building.md), [macOS](docs/macOS.md), [Linux](docs/Linux.md), [Windows](docs/Windows.md). To try it without a real account, run the demo mode or the local test servers in Docker: [docs/try-it.md](docs/try-it.md).
+To build the Linux AppImage, run `cargo tauri build --bundles appimage` in `app/src-tauri`.
 
-## Privacy
-
-Hermod talks to your mail and DAV servers, and otherwise only when needed: to find server settings when you add an account (your domain's autoconfig, DNS, and optionally Thunderbird's provider database), to check DKIM in DNS, to load remote images you allowed, to look up keys when you ask, and to fetch certificate revocation lists if you turn that on, and (release builds) to check GitHub for a newer version, which About Hermod can switch off. The local store in your user's data directory is not encrypted; encrypted mail stays encrypted in it, and its decrypted text is never written or indexed. Details: [Privacy and security](docs/Privacy-and-Security.md).
-
-## Documentation
-
-The documentation is in [`docs/`](docs/Home.md): [usage](docs/Usage.md), [contacts and calendar](docs/Contacts-and-Calendar.md), [encryption](docs/Encryption.md), the [settings reference](docs/Settings.md), [troubleshooting](docs/Troubleshooting.md), and for development the [architecture](docs/Architecture.md), the [checks](docs/Checks.md) and the [screenshots](docs/Screenshots.md).
+More for developers:
+- [Building](docs/Building.md)
+- [Architecture](docs/Architecture.md)
+- [Checks](docs/Checks.md)
+- [Screenshots](docs/Screenshots.md)
+- [Releasing](docs/Releasing.md)
 
 ## License
 
