@@ -1,31 +1,29 @@
 //! The mail rules: listed and saved by the settings screen, run on a folder from its context
 //! menu. Running them on new mail is the engine's own work.
 
-use crate::mail::CommandResult;
+use crate::error::CommandResult;
 use crate::state::AppState;
 use hermod_engine::{Connector, Engine, MailboxId};
 use hermod_protocol::{MailRule, RuleRun};
 use tauri::{AppHandle, State};
 
 pub(crate) async fn list<C: Connector>(engine: &Engine<C>) -> CommandResult<Vec<MailRule>> {
-    engine.mail_rules().await.map_err(|error| error.to_string())
+    Ok(engine.mail_rules().await?)
 }
 
 pub(crate) async fn save<C: Connector>(
     engine: &Engine<C>,
     rules: Vec<MailRule>,
 ) -> CommandResult<Vec<MailRule>> {
-    engine
+    Ok(engine
         .set_mail_rules(rules)
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 pub(crate) async fn run<C: Connector>(engine: &Engine<C>, folder: i64) -> CommandResult<RuleRun> {
-    engine
+    Ok(engine
         .run_rules(MailboxId(folder))
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 /// The mail rules, in the order they run.

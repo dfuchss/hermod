@@ -13,7 +13,7 @@
 //! target goes through [`open_url`]'s confirmation, with a warning when the text shows
 //! another address than the target.
 
-use crate::mail::CommandResult;
+use crate::error::{CommandError, CommandResult};
 use hermod_protocol::DisplayMessage;
 use std::sync::OnceLock;
 use tauri::http::{Request, Response, StatusCode};
@@ -236,8 +236,7 @@ async fn open_web_url(app: &AppHandle, url: &Url, shown: Option<&str>) -> Comman
     let open = answered.await.unwrap_or(false);
     if open {
         app.opener()
-            .open_url(url.as_str(), None::<&str>)
-            .map_err(|error| error.to_string())?;
+            .open_url(url.as_str(), None::<&str>)?;
     }
     Ok(open)
 }
@@ -271,7 +270,8 @@ enum Target {
 /// a user name or password (`https://bank.example@evil.example/`) is refused: it only serves to
 /// hide the real host.
 fn allowed_url(text: &str) -> CommandResult<Target> {
-    let refused = || format!("Hermod only opens http, https and mailto addresses: {text:.80}");
+    let refused =
+        || CommandError::from(format!("Hermod only opens http, https and mailto addresses: {text:.80}"));
     if text.len() > MAX_URL_LENGTH {
         return Err(refused());
     }

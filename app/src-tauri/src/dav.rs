@@ -2,8 +2,9 @@
 //! suggestions of the compose window. Generic over the connector, so tests run against the
 //! fake servers.
 
+use crate::error::CommandResult;
 use crate::mail::{
-    ACCOUNT_EDIT, CommandResult, account_id, keep_new_password, keep_password, restore_password,
+    ACCOUNT_EDIT, account_id, keep_new_password, keep_password, restore_password,
 };
 use crate::passwords::SessionPasswords;
 use hermod_engine::{Connector, DavAccountConfig, Engine};
@@ -22,8 +23,7 @@ pub(crate) async fn add_dav_account<C: Connector>(
     let account = dav_config(&new)?;
     engine
         .add_dav_account(account.clone())
-        .await
-        .map_err(|error| error.to_string())?;
+        .await?;
     let keyring_error = keep_password(passwords, &account.id, new.password);
     dav_account_added(engine, &account, keyring_error).await
 }
@@ -68,7 +68,7 @@ pub(crate) async fn update_dav_account_as<C: Connector>(
     // starts it afresh on another server by the same rule.
     let elsewhere = !account.same_server(&current);
     if new.password.is_empty() && elsewhere {
-        return Err(crate::mail::PASSWORD_AGAIN.to_owned());
+        return Err(crate::mail::PASSWORD_AGAIN.into());
     }
     let (keyring_error, backup) = keep_new_password(passwords, &account.id, new.password);
     let updated = if discard {
@@ -84,9 +84,10 @@ pub(crate) async fn update_dav_account_as<C: Connector>(
                 &account.id,
                 backup,
                 error.to_string(),
-            ));
+            )
+            .into());
         }
-        return Err(error.to_string());
+        return Err(error.into());
     }
     // Only an edit that took effect starts what was declined for the account afresh.
     forget_declined(Some(&id.to_string()));
@@ -135,7 +136,7 @@ impl Asking {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if open.iter().any(|asking| asking == account) {
-            return Err("The question about this address is open already.".to_owned());
+            return Err("The question about this address is open already.".into());
         }
         open.push(account.to_owned());
         Ok(Self(account.to_owned()))
@@ -182,14 +183,14 @@ where
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((key, hermod_engine::normalized_url(&asked.target)));
-        return Err("The address was not changed.".to_owned());
+        return Err("The address was not changed.".into());
     }
     let _editing = ACCOUNT_EDIT.lock().await;
     // The page and the account may have changed while the question was open: the same checks
     // again, and the same address and URL as the user was asked about.
     let again = redirect_question(engine, &id, expected, &password)?;
     if (&again.target, &again.synced) != (&asked.target, &asked.synced) {
-        return Err("the address changed, check again".to_owned());
+        return Err("the address changed, check again".into());
     }
     let current = engine
         .config()
@@ -203,9 +204,9 @@ where
         .await
     {
         if engine.config().dav_account(&id) == Some(&current) {
-            return Err(restore_password(passwords, &id, backup, error.to_string()));
+            return Err(restore_password(passwords, &id, backup, error.to_string()).into());
         }
-        return Err(error.to_string());
+        return Err(error.into());
     }
     Ok(())
 }
@@ -229,7 +230,7 @@ fn redirect_question<C: Connector>(
         .ok_or_else(|| "no redirect waits for your confirmation".to_owned())?;
     let normal = hermod_engine::normalized_url(&target);
     if hermod_engine::normalized_url(expected) != normal {
-        return Err("the address changed, check again".to_owned());
+        return Err("the address changed, check again".into());
     }
     if DECLINED
         .lock()
@@ -239,11 +240,11 @@ fn redirect_question<C: Connector>(
     {
         return Err(
             "You declined this address; it is offered again when the server sends you there anew."
-                .to_owned(),
+                .into(),
         );
     }
     if password.is_empty() && other_server(&current, &target) {
-        return Err(crate::mail::PASSWORD_AGAIN.to_owned());
+        return Err(crate::mail::PASSWORD_AGAIN.into());
     }
     // An address that cannot be shown is not agreed to.
     let origin = origin_of(&target).ok_or_else(|| "The address cannot be shown.".to_owned())?;
@@ -285,8 +286,7 @@ async fn dav_account_added<C: Connector>(
 ) -> CommandResult<AddedDavAccount> {
     let summary = engine
         .dav_accounts()
-        .await
-        .map_err(|error| error.to_string())?
+        .await?
         .into_iter()
         .find(|summary| summary.id == account.id.to_string())
         .ok_or_else(|| format!("account {} vanished", account.id))?;
@@ -298,11 +298,11 @@ async fn dav_account_added<C: Connector>(
 
 fn dav_config(new: &NewDavAccount) -> CommandResult<DavAccountConfig> {
     if new.url.trim().is_empty() {
-        return Err("server address and user name are required".to_owned());
+        return Err("server address and user name are required".into());
     }
     let url = hermod_engine::normalized_url(&new.url);
     if !hermod_engine::is_https(&url) {
-        return Err("Hermod syncs contacts and calendars over https:// only".to_owned());
+        return Err("Hermod syncs contacts and calendars over https:// only".into());
     }
     dav_config_with(new, url, false)
 }
@@ -315,10 +315,10 @@ fn dav_config_with(
 ) -> CommandResult<DavAccountConfig> {
     let username = new.username.trim();
     if username.is_empty() {
-        return Err("server address and user name are required".to_owned());
+        return Err("server address and user name are required".into());
     }
     if !new.contacts && !new.calendars {
-        return Err("choose contacts, calendars or both".to_owned());
+        return Err("choose contacts, calendars or both".into());
     }
     Ok(DavAccountConfig {
         id: account_id(new.id.trim())?,
@@ -340,10 +340,9 @@ pub(crate) async fn suggest_recipients<C: Connector>(
     if query.trim().is_empty() {
         return Ok(Vec::new());
     }
-    engine
+    Ok(engine
         .recipient_suggestions(query, MAX_SUGGESTIONS)
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 #[cfg(test)]

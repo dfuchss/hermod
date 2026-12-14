@@ -20,14 +20,11 @@
 )]
 
 use crate::events::MAIN_WINDOW;
-use crate::mail::{CommandResult, account_id};
+use crate::error::CommandResult;
+use crate::mail::account_id;
 use crate::state::AppState;
-use hermod_engine::{MessageId, Protection, SavedDraft, SendOptions};
-use hermod_mime::format_mailboxes;
-use hermod_protocol::{
-    ComposeDraft, ComposeOpen, DraftAttachment, DraftOrigin, DraftSaved, DraftSummary, ReplyKind,
-    event,
-};
+use hermod_engine::{MessageId, SavedDraft};
+use hermod_protocol::{ComposeDraft, ComposeOpen, DraftSaved, DraftSummary, event};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -259,7 +256,7 @@ pub(crate) fn blocked<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
 pub(crate) fn open(app: &AppHandle, open: ComposeOpen) -> CommandResult<()> {
     // A draft written now would wait for the held store and be lost with the restart.
     if blocked(app) {
-        return Err(WHILE_MOVING.to_owned());
+        return Err(WHILE_MOVING.into());
     }
     let windows = app.state::<ComposeWindows>();
     match windows.with(|registry| registry.place(open)) {
@@ -273,10 +270,10 @@ pub(crate) fn open(app: &AppHandle, open: ComposeOpen) -> CommandResult<()> {
         }
         Placement::Full => Err(format!(
             "{MAX_WINDOWS} messages are open already: send, save or close one first"
-        )),
+        ).into()),
         Placement::New(label) => build(app, &label).map_err(|error| {
             let _ = windows.with(|registry| registry.remove(&label));
-            format!("the compose window did not open: {error}")
+            format!("the compose window did not open: {error}").into()
         }),
     }
 }
@@ -351,8 +348,7 @@ pub(crate) async fn compose_start(
             let id = state
                 .engine
                 .adopt_draft(MessageId(message))
-                .await
-                .map_err(|error| error.to_string())?;
+                .await?;
             windows.with(|registry| registry.saved(&label, id));
             let _ = window.emit_to(MAIN_WINDOW, event::DRAFTS_CHANGED, ());
             id
@@ -361,8 +357,7 @@ pub(crate) async fn compose_start(
     let saved = state
         .engine
         .draft(id)
-        .await
-        .map_err(|error| error.to_string())?;
+        .await?;
     Ok(compose_draft(saved))
 }
 
@@ -377,19 +372,17 @@ pub(crate) async fn save_draft(
 ) -> CommandResult<DraftSaved> {
     let account = account_id(&draft.account)?;
     let id = draft.draft;
-    let options = crate::mail::send_options(&draft);
+    let options = hermod_engine::send_options(&draft);
     let saved = state
         .engine
-        .save_draft(&account, id, crate::mail::draft_of(draft), options)
-        .await
-        .map_err(|error| error.to_string())?;
+        .save_draft(&account, id, hermod_engine::draft_of(draft), options)
+        .await?;
     windows.with(|registry| registry.saved(window.label(), saved));
     let _ = window.emit_to(MAIN_WINDOW, event::DRAFTS_CHANGED, ());
     let encrypted = state
         .engine
         .draft_sealed(saved)
-        .await
-        .map_err(|error| error.to_string())?;
+        .await?;
     Ok(DraftSaved {
         draft: saved,
         saved_at: hermod_protocol::unix_now(),
@@ -421,8 +414,7 @@ pub(crate) async fn discard_draft(
     state
         .engine
         .discard_draft(id)
-        .await
-        .map_err(|error| error.to_string())?;
+        .await?;
     let _ = app.emit_to(MAIN_WINDOW, event::DRAFTS_CHANGED, ());
     Ok(())
 }
@@ -433,11 +425,10 @@ pub(crate) async fn list_drafts(
     state: State<'_, AppState>,
     account: String,
 ) -> CommandResult<Vec<DraftSummary>> {
-    state
+    Ok(state
         .engine
         .drafts(&account_id(&account)?)
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 /// Shows the subject as the title of the calling window.
@@ -449,7 +440,7 @@ pub(crate) fn compose_title(window: WebviewWindow, title: String) -> CommandResu
     } else {
         title
     };
-    window.set_title(title).map_err(|error| error.to_string())
+    Ok(window.set_title(title)?)
 }
 
 /// Closes the calling window once its page saved or sent the draft; `close` false: the page
@@ -542,7 +533,8 @@ pub(crate) async fn close_all(app: &AppHandle) -> bool {
     all_closed
 }
 
-/// The compose fields of a saved draft.
+/// The compose fields of a saved draft: it is the draft `id`, its original encrypted as it
+/// was, and its signature block where the window saved it (older drafts: looked for).
 fn compose_draft(saved: SavedDraft) -> ComposeDraft {
     let SavedDraft {
         id,
@@ -552,56 +544,12 @@ fn compose_draft(saved: SavedDraft) -> ComposeDraft {
         original_encrypted,
         ..
     } = saved;
-    let SendOptions {
-        original,
-        protection:
-            Protection {
-                scheme,
-                sign,
-                encrypt,
-            },
-        unencrypted_chosen,
-        signature,
-        ..
-    } = options;
-    ComposeDraft {
-        account: account.to_string(),
-        from: draft.from.as_ref().map(|from| from.email.clone()),
-        to: format_mailboxes(&draft.to),
-        cc: format_mailboxes(&draft.cc),
-        bcc: format_mailboxes(&draft.bcc),
-        subject: draft.subject,
-        body_markdown: draft.body_markdown,
-        html_alternative: draft.html_alternative,
-        in_reply_to: draft.in_reply_to,
-        references: draft.references,
-        attachments: draft
-            .attachments
-            .into_iter()
-            .map(|attachment| DraftAttachment {
-                filename: attachment.filename,
-                mime_type: attachment.mime_type,
-                data: attachment.data,
-            })
-            .collect(),
-        original: original.map(|(message, kind)| DraftOrigin {
-            message: message.0,
-            kind: match kind {
-                hermod_mime::ReplyKind::Reply => ReplyKind::Reply,
-                hermod_mime::ReplyKind::ReplyAll => ReplyKind::ReplyAll,
-                hermod_mime::ReplyKind::Forward => ReplyKind::Forward,
-            },
-            encrypted: original_encrypted,
-        }),
-        replaces_failed: None,
-        scheme,
-        sign,
-        encrypt,
-        encryption_choice: hermod_protocol::EncryptionChoice::of(unencrypted_chosen),
-        draft: Some(id),
-        // Which block is the user's own, as the window saved it (older drafts: looked for).
-        signed: signature,
+    let mut fields = hermod_engine::compose_draft(account.to_string(), draft, options);
+    fields.draft = Some(id);
+    if let Some(original) = &mut fields.original {
+        original.encrypted = original_encrypted;
     }
+    fields
 }
 
 #[cfg(test)]
@@ -610,6 +558,51 @@ mod tests {
 
     fn new_message() -> ComposeOpen {
         ComposeOpen::New(Box::default())
+    }
+
+    /// Unlike a fresh answer, a saved draft keeps Bcc and the HTML alternative; unlike
+    /// refused mail, it is the draft `id` whatever its options say, keeps its signature block
+    /// and knows whether its original was encrypted.
+    #[test]
+    fn a_saved_draft_opens_as_it_was_saved() {
+        use hermod_engine::{AccountId, SendOptions};
+        use hermod_mime::{Draft, Mailbox};
+        use hermod_protocol::{DraftOrigin, DraftSigned, ReplyKind};
+        let saved = SavedDraft {
+            id: 4,
+            account: AccountId::new("work").unwrap(),
+            draft: Draft {
+                bcc: vec![Mailbox {
+                    name: None,
+                    email: "bob@example.org".to_owned(),
+                }],
+                html_alternative: true,
+                ..Draft::default()
+            },
+            options: SendOptions {
+                original: Some((MessageId(7), ReplyKind::Reply)),
+                draft: Some(3),
+                signature: DraftSigned::OwnBlock(1),
+                ..SendOptions::default()
+            },
+            saved_at: 0,
+            original_encrypted: true,
+        };
+        let fields = compose_draft(saved);
+        assert_eq!(
+            (fields.bcc.as_str(), fields.html_alternative),
+            ("bob@example.org", true)
+        );
+        assert_eq!((fields.draft, fields.replaces_failed), (Some(4), None));
+        assert_eq!(fields.signed, DraftSigned::OwnBlock(1));
+        assert_eq!(
+            fields.original,
+            Some(DraftOrigin {
+                message: 7,
+                kind: ReplyKind::Reply,
+                encrypted: true,
+            })
+        );
     }
 
     #[test]

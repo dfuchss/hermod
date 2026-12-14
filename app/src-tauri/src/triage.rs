@@ -2,17 +2,14 @@
 //! action, take an action or a sent message back while the undo window holds it, and count
 //! what waits for the server. Generic over the connector so tests run on the fake server.
 
-use crate::mail::{CommandResult, account_id, compose_draft_of};
+use crate::error::CommandResult;
+use crate::mail::{account_id, compose_draft_of};
 use hermod_engine::{ActionId, Connector, Engine, MailboxId, MessageId, UndoneSend};
 use hermod_protocol::ComposeOpen;
 use std::collections::BTreeMap;
 
 fn ids(messages: &[i64]) -> Vec<MessageId> {
     messages.iter().copied().map(MessageId).collect()
-}
-
-fn plain(error: &hermod_engine::Error) -> String {
-    error.to_string()
 }
 
 /// Sets (`set`) or clears `flag` on every message; undone by setting it back.
@@ -22,11 +19,10 @@ pub(crate) async fn set_flags<C: Connector>(
     flag: &str,
     set: bool,
 ) -> CommandResult<i64> {
-    engine
+    Ok(engine
         .set_flags(&ids(messages), flag, set)
-        .await
-        .map(|action| action.0)
-        .map_err(|error| plain(&error))
+        .await?
+        .0)
 }
 
 pub(crate) async fn move_messages<C: Connector>(
@@ -34,11 +30,10 @@ pub(crate) async fn move_messages<C: Connector>(
     messages: &[i64],
     mailbox: i64,
 ) -> CommandResult<i64> {
-    engine
+    Ok(engine
         .move_messages(&ids(messages), MailboxId(mailbox))
-        .await
-        .map(|action| action.0)
-        .map_err(|error| plain(&error))
+        .await?
+        .0)
 }
 
 /// Moves the messages to Trash, or deletes those already in there for good.
@@ -46,11 +41,10 @@ pub(crate) async fn delete_messages<C: Connector>(
     engine: &Engine<C>,
     messages: &[i64],
 ) -> CommandResult<i64> {
-    engine
+    Ok(engine
         .delete_messages(&ids(messages))
-        .await
-        .map(|action| action.0)
-        .map_err(|error| plain(&error))
+        .await?
+        .0)
 }
 
 /// What deleting the messages would do: how many go for good, and how many of those no undo
@@ -59,40 +53,34 @@ pub(crate) async fn delete_plan<C: Connector>(
     engine: &Engine<C>,
     messages: &[i64],
 ) -> CommandResult<(usize, usize)> {
-    engine
-        .delete_plan(&ids(messages))
-        .await
-        .map(|plan| (plan.for_good, plan.irreversible))
-        .map_err(|error| plain(&error))
+    let plan = engine.delete_plan(&ids(messages)).await?;
+    Ok((plan.for_good, plan.irreversible))
 }
 
 pub(crate) async fn archive_messages<C: Connector>(
     engine: &Engine<C>,
     messages: &[i64],
 ) -> CommandResult<i64> {
-    engine
+    Ok(engine
         .archive_messages(&ids(messages))
-        .await
-        .map(|action| action.0)
-        .map_err(|error| plain(&error))
+        .await?
+        .0)
 }
 
 pub(crate) async fn junk_messages<C: Connector>(
     engine: &Engine<C>,
     messages: &[i64],
 ) -> CommandResult<i64> {
-    engine
+    Ok(engine
         .junk_messages(&ids(messages))
-        .await
-        .map(|action| action.0)
-        .map_err(|error| plain(&error))
+        .await?
+        .0)
 }
 
 pub(crate) async fn undo<C: Connector>(engine: &Engine<C>, action: i64) -> CommandResult<()> {
-    engine
+    Ok(engine
         .undo(ActionId(action))
-        .await
-        .map_err(|error| plain(&error))
+        .await?)
 }
 
 /// Takes sent mail back; it comes back as what the compose window opens: its fields, or for
@@ -103,8 +91,7 @@ pub(crate) async fn undo_send<C: Connector>(
 ) -> CommandResult<ComposeOpen> {
     let undone = engine
         .undo_send(ActionId(action))
-        .await
-        .map_err(|error| plain(&error))?;
+        .await?;
     Ok(match undone {
         UndoneSend::Fields(draft) => ComposeOpen::New(Box::new(compose_draft_of(*draft, None))),
         UndoneSend::Sealed(draft) => ComposeOpen::Saved(draft),
@@ -117,11 +104,8 @@ pub(crate) async fn message_ids<C: Connector>(
     mailbox: i64,
 ) -> CommandResult<Vec<i64>> {
     let all = usize::try_from(i64::MAX).unwrap_or(usize::MAX);
-    engine
-        .messages(MailboxId(mailbox), 0, all)
-        .await
-        .map(|messages| messages.into_iter().map(|message| message.id).collect())
-        .map_err(|error| plain(&error))
+    let messages = engine.messages(MailboxId(mailbox), 0, all).await?;
+    Ok(messages.into_iter().map(|message| message.id).collect())
 }
 
 /// Local changes and outgoing mail waiting for the server, by mail account (only the accounts
@@ -133,8 +117,7 @@ pub(crate) async fn pending_changes<C: Connector>(
     for account in engine.accounts() {
         let count = engine
             .pending_operations(&account_id(&account.id)?)
-            .await
-            .map_err(|error| plain(&error))?;
+            .await?;
         if count > 0 {
             pending.insert(account.id, count);
         }

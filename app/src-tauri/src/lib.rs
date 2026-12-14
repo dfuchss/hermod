@@ -21,6 +21,7 @@ mod demo_discovery;
 #[cfg(feature = "demo")]
 mod demo_pgp;
 mod discovery;
+mod error;
 mod events;
 mod links;
 mod mail;

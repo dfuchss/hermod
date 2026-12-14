@@ -1,16 +1,18 @@
 //! Commands the UI can invoke. Arguments are camelCase on the JS side; errors are plain
-//! messages. The work happens in [`crate::mail`].
+//! messages ([`CommandError`](crate::error::CommandError)). They call the engine, or
+//! [`crate::mail`] where there is more to do.
 
 #![expect(
     clippy::needless_pass_by_value,
     reason = "Tauri injects `State` and deserializes arguments by value; commands cannot take references"
 )]
 
-use crate::mail::{self, CommandResult, Page, account_id};
+use crate::error::CommandResult;
+use crate::mail::{self, account_id};
 use crate::settings;
 use crate::state::AppState;
 use crate::triage;
-use hermod_engine::{CalendarId, MessageId};
+use hermod_engine::{CalendarId, MailboxId, MessageId, PassphrasePrompt};
 use hermod_protocol::{
     AccountSecurity, AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery,
     AppInfo, AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, ComposeOpen,
@@ -79,11 +81,10 @@ pub(crate) async fn remove_account(
 pub(crate) async fn list_dav_accounts(
     state: State<'_, AppState>,
 ) -> CommandResult<Vec<DavAccountSummary>> {
-    state
+    Ok(state
         .engine
         .dav_accounts()
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 /// Adds the DAV account, then syncs and watches it in the background.
@@ -119,11 +120,10 @@ pub(crate) async fn set_dav_collection_sync(
     change: DavCollectionSync,
 ) -> CommandResult<()> {
     let account = account_id(&change.account)?;
-    state
+    Ok(state
         .engine
         .set_collection_sync(&account, change.kind, &change.href, change.synced)
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 /// Chooses the address book or calendar new contacts or events go to (or none).
@@ -133,11 +133,10 @@ pub(crate) async fn set_default_dav_collection(
     change: DavCollectionDefault,
 ) -> CommandResult<()> {
     let account = account_id(&change.account)?;
-    state
+    Ok(state
         .engine
         .set_default_collection(&account, change.kind, change.href.as_deref())
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 /// Uses the address a DAV account's discovery was last redirected to as its URL, if it is
@@ -182,11 +181,10 @@ pub(crate) async fn confirm_dav_redirect(
 pub(crate) async fn list_calendars(
     state: State<'_, AppState>,
 ) -> CommandResult<Vec<CalendarSummary>> {
-    state
+    Ok(state
         .engine
         .calendars()
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 /// The event occurrences in the query's range, by start.
@@ -195,11 +193,10 @@ pub(crate) async fn agenda(
     state: State<'_, AppState>,
     query: AgendaQuery,
 ) -> CommandResult<Vec<AgendaItem>> {
-    state
+    Ok(state
         .engine
         .agenda(query)
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 /// The invitation, cancellation or reply in a message, if it has one.
@@ -209,11 +206,10 @@ pub(crate) async fn get_invitation(
     id: i64,
     utc_offset: i32,
 ) -> CommandResult<Option<Invitation>> {
-    state
+    Ok(state
         .engine
         .invitation(MessageId(id), utc_offset)
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 /// Answers the invitation in a message (only on the user's click).
@@ -225,7 +221,7 @@ pub(crate) async fn respond_to_invitation(
     calendar: Option<i64>,
     allow_unverified: bool,
 ) -> CommandResult<()> {
-    state
+    Ok(state
         .engine
         .respond_to_invitation(
             MessageId(id),
@@ -233,8 +229,7 @@ pub(crate) async fn respond_to_invitation(
             calendar.map(CalendarId),
             allow_unverified,
         )
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 /// Applies the cancellation in a message to the user's calendar (only on the user's click).
@@ -245,11 +240,10 @@ pub(crate) async fn apply_cancellation(
     action: CancelAction,
     allow_unverified: bool,
 ) -> CommandResult<()> {
-    state
+    Ok(state
         .engine
         .apply_cancellation(MessageId(id), action, allow_unverified)
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 /// Applies an attendee's reply in a message to the user's event (only on the user's click).
@@ -259,11 +253,10 @@ pub(crate) async fn apply_reply(
     id: i64,
     allow_unverified: bool,
 ) -> CommandResult<()> {
-    state
+    Ok(state
         .engine
         .apply_reply(MessageId(id), allow_unverified)
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 /// Recipients for what was typed into To, Cc or Bcc.
@@ -280,7 +273,7 @@ pub(crate) async fn list_mailboxes(
     state: State<'_, AppState>,
     account: String,
 ) -> CommandResult<Vec<MailboxSummary>> {
-    mail::mailboxes(&state.engine, &account).await
+    Ok(state.engine.mailboxes(&account_id(&account)?).await?)
 }
 
 /// Creates a folder in `parent` (or at the top); its id.
@@ -291,7 +284,12 @@ pub(crate) async fn create_mailbox(
     parent: Option<i64>,
     name: String,
 ) -> CommandResult<i64> {
-    mail::create_mailbox(&state.engine, &account, parent, &name).await
+    let parent = parent.map(MailboxId);
+    let created = state
+        .engine
+        .create_mailbox(&account_id(&account)?, parent, &name)
+        .await?;
+    Ok(created.0)
 }
 
 /// Renames a folder and puts it into `parent` (or at the top); folders inside it move along.
@@ -302,13 +300,17 @@ pub(crate) async fn rename_mailbox(
     parent: Option<i64>,
     name: String,
 ) -> CommandResult<()> {
-    mail::rename_mailbox(&state.engine, mailbox, parent, &name).await
+    let parent = parent.map(MailboxId);
+    Ok(state
+        .engine
+        .rename_mailbox(MailboxId(mailbox), parent, &name)
+        .await?)
 }
 
 /// Deletes a folder after moving its messages to Trash.
 #[tauri::command]
 pub(crate) async fn delete_mailbox(state: State<'_, AppState>, mailbox: i64) -> CommandResult<()> {
-    mail::delete_mailbox(&state.engine, mailbox).await
+    Ok(state.engine.delete_mailbox(MailboxId(mailbox)).await?)
 }
 
 /// A page of a mailbox, newest first.
@@ -319,15 +321,26 @@ pub(crate) async fn list_messages(
     offset: usize,
     limit: usize,
 ) -> CommandResult<Vec<MessageSummary>> {
-    mail::messages(&state.engine, mailbox, Page { offset, limit }).await
+    Ok(state
+        .engine
+        .messages(MailboxId(mailbox), offset, limit)
+        .await?)
 }
 
+/// The message for the reader. Selecting a message never makes gpg ask for a passphrase
+/// (stepping through the list, or mail sent to provoke it, would raise one prompt after the
+/// other): encrypted mail whose key is locked comes back locked, to be decrypted on request
+/// with [`decrypt_message`].
 #[tauri::command]
 pub(crate) async fn get_message(
     state: State<'_, AppState>,
     id: i64,
 ) -> CommandResult<DisplayMessage> {
-    mail::message(&state.engine, id).await
+    let message = state
+        .engine
+        .open_message(MessageId(id), PassphrasePrompt::Never)
+        .await?;
+    Ok(crate::links::route_message(message))
 }
 
 /// Checks the DKIM signatures and DMARC of a message's sending domain with DNS (the reader
@@ -337,7 +350,7 @@ pub(crate) async fn check_message_authentication(
     state: State<'_, AppState>,
     id: i64,
 ) -> CommandResult<MessageAuthentication> {
-    mail::check_message_authentication(&state.engine, id).await
+    Ok(state.engine.verify_domain(MessageId(id)).await?)
 }
 
 /// Decrypts a message the user asked to decrypt; gpg may ask for the passphrase.
@@ -346,7 +359,11 @@ pub(crate) async fn decrypt_message(
     state: State<'_, AppState>,
     id: i64,
 ) -> CommandResult<DisplayMessage> {
-    mail::decrypt_message(&state.engine, id).await
+    let message = state
+        .engine
+        .open_message(MessageId(id), PassphrasePrompt::Allow)
+        .await?;
+    Ok(crate::links::route_message(message))
 }
 
 /// Sets (`set`) or clears a flag such as `\\Seen` on the messages at once; the server
@@ -373,14 +390,10 @@ pub(crate) async fn mark_mailbox_read(
     state: State<'_, AppState>,
     mailbox: i64,
 ) -> CommandResult<usize> {
-    let result = state
-        .engine
-        .mark_mailbox_read(hermod_engine::MailboxId(mailbox))
-        .await
-        .map_err(|error| error.to_string());
+    let result = state.engine.mark_mailbox_read(MailboxId(mailbox)).await;
     crate::badge::refresh_later(window.app_handle());
     crate::message_window::changed(window.app_handle(), window.label());
-    result
+    Ok(result?)
 }
 
 /// Moves messages to another mailbox of their account as one action, held for the undo window.
@@ -519,7 +532,10 @@ pub(crate) async fn sender_crypto(
     account: String,
     scheme: ProtectionScheme,
 ) -> CommandResult<SenderCrypto> {
-    mail::sender_crypto(&state.engine, &account, scheme).await
+    Ok(state
+        .engine
+        .sender_crypto(&account_id(&account)?, scheme)
+        .await?)
 }
 
 /// The encryption key or certificate in `scheme` of every recipient in the address lists
@@ -563,7 +579,10 @@ pub(crate) async fn pin_recipient_key(
     address: String,
     fingerprint: String,
 ) -> CommandResult<()> {
-    mail::pin_recipient_key(&state.engine, scheme, &address, &fingerprint).await
+    Ok(state
+        .engine
+        .pin_recipient_key(scheme, &address, &fingerprint)
+        .await?)
 }
 
 /// Looks up keys for the address on the network; nothing is imported yet.
@@ -572,7 +591,7 @@ pub(crate) async fn locate_recipient_key(
     state: State<'_, AppState>,
     address: String,
 ) -> CommandResult<Vec<FoundKey>> {
-    mail::locate_recipient_key(&state.engine, &address).await
+    Ok(state.engine.locate_recipient_key(&address).await?)
 }
 
 /// Imports a key found by `locate_recipient_key` after the user confirmed it, and pins it.
@@ -582,7 +601,10 @@ pub(crate) async fn import_recipient_key(
     address: String,
     fingerprint: String,
 ) -> CommandResult<()> {
-    mail::import_recipient_key(&state.engine, &address, &fingerprint).await
+    Ok(state
+        .engine
+        .import_recipient_key(&address, &fingerprint)
+        .await?)
 }
 
 /// Outgoing mail the SMTP server refused, to retry, edit or discard; not the mail being edited
@@ -592,7 +614,7 @@ pub(crate) async fn failed_mail(
     state: State<'_, AppState>,
     windows: State<'_, crate::compose::ComposeWindows>,
 ) -> CommandResult<Vec<FailedMail>> {
-    let mut failed = mail::failed_mail(&state.engine).await?;
+    let mut failed = state.engine.failed_mail().await?;
     let editing = windows.failed_being_edited();
     failed.retain(|mail| !editing.contains(&mail.id));
     Ok(failed)
@@ -600,12 +622,12 @@ pub(crate) async fn failed_mail(
 
 #[tauri::command]
 pub(crate) async fn retry_failed_mail(state: State<'_, AppState>, id: i64) -> CommandResult<()> {
-    mail::retry_failed_mail(&state.engine, id).await
+    Ok(state.engine.retry_failed_mail(id).await?)
 }
 
 #[tauri::command]
 pub(crate) async fn discard_failed_mail(state: State<'_, AppState>, id: i64) -> CommandResult<()> {
-    mail::discard_failed_mail(&state.engine, id).await
+    Ok(state.engine.discard_failed_mail(id).await?)
 }
 
 /// The compose window's fields of refused mail, to edit it.
@@ -663,11 +685,10 @@ pub(crate) async fn html_preference(
     state: State<'_, AppState>,
     sender: String,
 ) -> CommandResult<HtmlPreference> {
-    state
+    Ok(state
         .engine
         .html_preference(&sender)
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 /// Remembers (or with `show` None forgets) whether mail from `sender`, its domain or all mail
@@ -679,11 +700,10 @@ pub(crate) async fn set_html_preference(
     scope: HtmlScope,
     show: Option<bool>,
 ) -> CommandResult<()> {
-    state
+    Ok(state
         .engine
         .set_html_preference(&sender, scope, show)
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 /// A page of the search (filters, scope, order), continuing after `request.after`.
@@ -692,7 +712,7 @@ pub(crate) async fn search(
     state: State<'_, AppState>,
     request: SearchRequest,
 ) -> CommandResult<SearchPage> {
-    mail::search(&state.engine, &request).await
+    Ok(state.engine.search_page(&request).await?)
 }
 
 /// Syncs every account in the background; progress and errors arrive as engine events.
@@ -865,7 +885,7 @@ pub(crate) async fn set_signatures(
 /// stylesheet shows.
 #[tauri::command]
 pub(crate) fn print_message(window: tauri::WebviewWindow) -> CommandResult<()> {
-    crate::printing::print(&window)
+    Ok(crate::printing::print(&window)?)
 }
 
 /// The security settings of an account.

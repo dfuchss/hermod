@@ -6,7 +6,7 @@
 //! - `hosted.example`: settings whose servers lie outside the domain (the warning);
 //! - any other: the domain's own settings, with a contacts and calendars server.
 
-use crate::mail::CommandResult;
+use crate::error::CommandResult;
 use hermod_protocol::{
     Attempt, Discovery, DiscoveryStep, FoundDav, FoundServer, FoundSettings, MailProtocol,
     SettingsSource, SignIn, StepOutcome,
@@ -95,7 +95,7 @@ pub(crate) async fn discover(
         .rsplit_once('@')
         .filter(|(local, domain)| !local.is_empty() && domain.contains('.'))
     else {
-        return Err(format!("{address} is not a mail address"));
+        return Err(format!("{address} is not a mail address").into());
     };
     let domain = domain.to_ascii_lowercase();
     let mut found = settings(&domain, &address);

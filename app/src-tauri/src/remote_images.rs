@@ -2,7 +2,7 @@
 //! iframe sandbox stay as they are) and hands them over inside the message's HTML as `data:`
 //! URLs. The list of senders whose mail loads them on its own is managed here too.
 
-use crate::mail::CommandResult;
+use crate::error::CommandResult;
 use crate::state::AppState;
 use hermod_engine::MessageId;
 use hermod_protocol::{
@@ -18,12 +18,11 @@ pub(crate) async fn load_remote_images(
     id: i64,
     load: RemoteImageLoad,
 ) -> CommandResult<DisplayMessage> {
-    state
+    let message = state
         .engine
         .load_remote_images(MessageId(id), load)
-        .await
-        .map(crate::links::route_message)
-        .map_err(|error| error.to_string())
+        .await?;
+    Ok(crate::links::route_message(message))
 }
 
 /// Puts `sender` (an address), or its whole domain, on the list.
@@ -33,11 +32,10 @@ pub(crate) async fn allow_remote_images(
     sender: String,
     scope: RemoteImageScope,
 ) -> CommandResult<()> {
-    state
+    Ok(state
         .engine
         .allow_remote_images(&sender, scope)
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 /// The senders and domains on the list.
@@ -45,11 +43,10 @@ pub(crate) async fn allow_remote_images(
 pub(crate) async fn remote_image_rules(
     state: State<'_, AppState>,
 ) -> CommandResult<Vec<RemoteImageRule>> {
-    state
+    Ok(state
         .engine
         .remote_image_rules()
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 /// Adds `rule` to the list (`allow`) or takes it off.
@@ -59,22 +56,20 @@ pub(crate) async fn set_remote_image_rule(
     rule: RemoteImageRule,
     allow: bool,
 ) -> CommandResult<()> {
-    state
+    Ok(state
         .engine
         .set_remote_image_rule(&rule, allow)
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 #[tauri::command]
 pub(crate) async fn remote_image_settings(
     state: State<'_, AppState>,
 ) -> CommandResult<RemoteImageSettings> {
-    state
+    Ok(state
         .engine
         .remote_image_settings()
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 #[tauri::command]
@@ -82,9 +77,8 @@ pub(crate) async fn set_remote_image_settings(
     state: State<'_, AppState>,
     settings: RemoteImageSettings,
 ) -> CommandResult<()> {
-    state
+    Ok(state
         .engine
         .set_remote_image_settings(settings)
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }

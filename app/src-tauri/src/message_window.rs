@@ -24,7 +24,7 @@
 )]
 
 use crate::events::MAIN_WINDOW;
-use crate::mail::CommandResult;
+use crate::error::CommandResult;
 use crate::state::AppState;
 use hermod_engine::{MailboxId, MessageId, MessagePlace};
 use hermod_protocol::{ComposeOpen, MessageWindowNotice, MessageWindowStart, WindowAction, event};
@@ -249,8 +249,7 @@ pub(crate) async fn open_message_window(
     let draft = state
         .engine
         .draft_of_message(message)
-        .await
-        .map_err(|error| error.to_string())?;
+        .await?;
     if let Some(owner) = draft {
         let open = owner.map_or(ComposeOpen::OnServer(id), ComposeOpen::Saved);
         return crate::compose::open(&app, open);
@@ -258,8 +257,7 @@ pub(crate) async fn open_message_window(
     let place = state
         .engine
         .message_place(message)
-        .await
-        .map_err(|error| error.to_string())?
+        .await?
         .ok_or("the message is no longer there")?;
     match windows.with(|registry| registry.place(id, &place)) {
         Placement::Open(label) => {
@@ -274,10 +272,10 @@ pub(crate) async fn open_message_window(
         }
         Placement::Full => Err(format!(
             "{MAX_WINDOWS} messages are open in windows already: close one first"
-        )),
+        ).into()),
         Placement::New(label) => build(&app, &label).map_err(|error| {
             windows.with(|registry| registry.open.remove(&label));
-            format!("the message window did not open: {error}")
+            format!("the message window did not open: {error}").into()
         }),
     }
 }
@@ -331,7 +329,7 @@ pub(crate) fn message_window_title(window: WebviewWindow, title: String) -> Comm
     } else {
         title
     };
-    window.set_title(title).map_err(|error| error.to_string())
+    Ok(window.set_title(title)?)
 }
 
 /// Closes the calling message window; `done`, the move or delete it made, is confirmed in the
@@ -343,12 +341,12 @@ pub(crate) fn close_message_window(
     done: Option<WindowAction>,
 ) -> CommandResult<()> {
     if !window.label().starts_with(LABEL_PREFIX) {
-        return Err("not a message window".to_owned());
+        return Err("not a message window".into());
     }
     if let Some(done) = done {
         let _ = app.emit_to(MAIN_WINDOW, event::WINDOW_ACTION, done);
     }
-    window.destroy().map_err(|error| error.to_string())
+    Ok(window.destroy()?)
 }
 
 /// Closes every message window (the mail data moves: the store goes away under them).
@@ -501,7 +499,7 @@ fn admits(command: &str, arguments: Option<&Value>, own: i64) -> Result<(), Stri
     if admitted {
         Ok(())
     } else {
-        Err(REFUSED.to_owned())
+        Err(REFUSED.into())
     }
 }
 

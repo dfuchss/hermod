@@ -1,152 +1,21 @@
-//! What the commands do, generic over the engine's connector so tests can run it against the
-//! fake server. Errors become plain messages for the UI.
+//! What the commands do beyond calling the engine, generic over the engine's connector so
+//! tests can run it against the fake server.
 
+use crate::error::{CommandError, CommandResult};
 use crate::passwords::SessionPasswords;
 use hermod_engine::{
     AccountConfig, AccountId, ConnectionSecurity, Connector, Engine, FailedDraft, ImapServer,
-    Incoming, MailboxId, MessageId, PassphrasePrompt, PopServer, Protection, SendOptions, Sender,
-    SmtpServer, secrets,
+    Incoming, MessageId, PopServer, Protection, SendOptions, Sender, SmtpServer, compose_draft,
+    draft_of, secrets, send_options,
 };
-use hermod_mime::{Draft, Mailbox, OutgoingAttachment, format_mailboxes, parse_mailboxes};
+use hermod_mime::{Draft, parse_mailboxes};
 use hermod_protocol::{
-    AddedAccount, AutocryptAdvice, ComposeDraft, DisplayMessage, DraftAttachment, DraftOrigin,
-    EncryptionChoice, EncryptionSummary, FailedMail, FoundKey, MailboxSummary,
-    MessageAuthentication, MessageSummary, NewAccount, ProtectionScheme, RecipientKeyStatus,
-    ReplyKind, SchemeChoice, SearchPage, SearchRequest, SenderCrypto,
+    AddedAccount, AutocryptAdvice, ComposeDraft, DraftSigned, EncryptionSummary, NewAccount,
+    ProtectionScheme, RecipientKeyStatus, ReplyKind, SchemeChoice,
 };
-
-pub(crate) type CommandResult<T> = Result<T, String>;
 
 pub(crate) fn account_id(id: &str) -> CommandResult<AccountId> {
-    AccountId::new(id).map_err(|error| error.to_string())
-}
-
-pub(crate) async fn mailboxes<C: Connector>(
-    engine: &Engine<C>,
-    account: &str,
-) -> CommandResult<Vec<MailboxSummary>> {
-    engine
-        .mailboxes(&account_id(account)?)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-/// Creates the folder `name` in `parent` (None: at the top) of `account`; its id.
-pub(crate) async fn create_mailbox<C: Connector>(
-    engine: &Engine<C>,
-    account: &str,
-    parent: Option<i64>,
-    name: &str,
-) -> CommandResult<i64> {
-    engine
-        .create_mailbox(&account_id(account)?, parent.map(MailboxId), name)
-        .await
-        .map(|mailbox| mailbox.0)
-        .map_err(|error| error.to_string())
-}
-
-/// Renames the folder to `name` in `parent` (None: at the top).
-pub(crate) async fn rename_mailbox<C: Connector>(
-    engine: &Engine<C>,
-    mailbox: i64,
-    parent: Option<i64>,
-    name: &str,
-) -> CommandResult<()> {
-    engine
-        .rename_mailbox(MailboxId(mailbox), parent.map(MailboxId), name)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-/// Deletes the folder, its messages going to Trash first.
-pub(crate) async fn delete_mailbox<C: Connector>(
-    engine: &Engine<C>,
-    mailbox: i64,
-) -> CommandResult<()> {
-    engine
-        .delete_mailbox(MailboxId(mailbox))
-        .await
-        .map_err(|error| error.to_string())
-}
-
-/// Where a page of a message list starts and how long it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Page {
-    pub offset: usize,
-    pub limit: usize,
-}
-
-pub(crate) async fn messages<C: Connector>(
-    engine: &Engine<C>,
-    mailbox: i64,
-    page: Page,
-) -> CommandResult<Vec<MessageSummary>> {
-    engine
-        .messages(MailboxId(mailbox), page.offset, page.limit)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-/// A keyset page of the search hits (see [`hermod_engine::Engine::search_page`]).
-pub(crate) async fn search<C: Connector>(
-    engine: &Engine<C>,
-    request: &SearchRequest,
-) -> CommandResult<SearchPage> {
-    engine
-        .search_page(request)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-/// The message for the reader. Selecting a message never makes gpg ask for a passphrase
-/// (stepping through the list, or mail sent to provoke it, would raise one prompt after the
-/// other): encrypted mail whose key is locked comes back locked, to be decrypted on request
-/// with [`decrypt_message`].
-pub(crate) async fn message<C: Connector>(
-    engine: &Engine<C>,
-    id: i64,
-) -> CommandResult<DisplayMessage> {
-    engine
-        .open_message(MessageId(id), PassphrasePrompt::Never)
-        .await
-        .map(crate::links::route_message)
-        .map_err(|error| error.to_string())
-}
-
-/// The DKIM/DMARC check of a message, made now if it was not made before.
-pub(crate) async fn check_message_authentication<C: Connector>(
-    engine: &Engine<C>,
-    id: i64,
-) -> CommandResult<MessageAuthentication> {
-    engine
-        .verify_domain(MessageId(id))
-        .await
-        .map_err(|error| error.to_string())
-}
-
-/// The message decrypted because the user asked for it: gpg may ask for the passphrase.
-pub(crate) async fn decrypt_message<C: Connector>(
-    engine: &Engine<C>,
-    id: i64,
-) -> CommandResult<DisplayMessage> {
-    engine
-        .open_message(MessageId(id), PassphrasePrompt::Allow)
-        .await
-        .map(crate::links::route_message)
-        .map_err(|error| error.to_string())
-}
-
-/// The account's own key or certificate of `scheme` and its signing and encryption defaults
-/// for the compose window.
-pub(crate) async fn sender_crypto<C: Connector>(
-    engine: &Engine<C>,
-    account: &str,
-    scheme: ProtectionScheme,
-) -> CommandResult<SenderCrypto> {
-    engine
-        .sender_crypto(&account_id(account)?, scheme)
-        .await
-        .map_err(|error| error.to_string())
+    AccountId::new(id).map_err(|error| CommandError::from(error.to_string()))
 }
 
 /// The addresses in the address lists (as typed in the compose window).
@@ -170,10 +39,9 @@ pub(crate) async fn recipient_keys<C: Connector>(
     if addresses.is_empty() {
         return Ok(Vec::new());
     }
-    engine
+    Ok(engine
         .recipient_keys(&account_id(account)?, scheme, &addresses)
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 /// What Autocrypt suggests for a message from `account` to the address lists.
@@ -186,10 +54,9 @@ pub(crate) async fn autocrypt_advice<C: Connector>(
     if addresses.is_empty() {
         return Ok(AutocryptAdvice::default());
     }
-    engine
+    Ok(engine
         .autocrypt_advice(&account_id(account)?, &addresses)
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 /// Which scheme a message from `account` to the address lists uses, or that the user chooses.
@@ -198,43 +65,9 @@ pub(crate) async fn scheme_choice<C: Connector>(
     account: &str,
     address_lists: &[String],
 ) -> CommandResult<SchemeChoice> {
-    engine
+    Ok(engine
         .scheme_choice(&account_id(account)?, &addresses_of(address_lists))
-        .await
-        .map_err(|error| error.to_string())
-}
-
-pub(crate) async fn pin_recipient_key<C: Connector>(
-    engine: &Engine<C>,
-    scheme: ProtectionScheme,
-    address: &str,
-    fingerprint: &str,
-) -> CommandResult<()> {
-    engine
-        .pin_recipient_key(scheme, address, fingerprint)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-pub(crate) async fn locate_recipient_key<C: Connector>(
-    engine: &Engine<C>,
-    address: &str,
-) -> CommandResult<Vec<FoundKey>> {
-    engine
-        .locate_recipient_key(address)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-pub(crate) async fn import_recipient_key<C: Connector>(
-    engine: &Engine<C>,
-    address: &str,
-    fingerprint: &str,
-) -> CommandResult<()> {
-    engine
-        .import_recipient_key(address, fingerprint)
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 /// The compose window's fields for answering or forwarding the message. It starts signed and
@@ -245,90 +78,44 @@ pub(crate) async fn reply_draft<C: Connector>(
     kind: ReplyKind,
 ) -> CommandResult<ComposeDraft> {
     let message = MessageId(id);
-    let shown = engine
-        .message(message)
-        .await
-        .map_err(|error| error.to_string())?;
-    let defaults = engine
-        .default_protection(&account_id(&shown.account)?)
-        .map_err(|error| error.to_string())?;
+    let shown = engine.message(message).await?;
+    let defaults = engine.default_protection(&account_id(&shown.account)?)?;
     let was_encrypted = matches!(
         shown.security.encryption,
         EncryptionSummary::Decrypted | EncryptionSummary::Locked { .. }
     );
-    let original = DraftOrigin {
-        message: id,
-        kind,
-        encrypted: was_encrypted,
-    };
-    let draft = engine
-        .reply_draft(message, mime_reply_kind(kind))
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(ComposeDraft {
-        account: shown.account,
-        // The identity the mail was sent to.
-        from: draft.from.map(|from| from.email),
-        to: format_mailboxes(&draft.to),
-        cc: format_mailboxes(&draft.cc),
-        bcc: String::new(),
-        subject: draft.subject,
-        body_markdown: draft.body_markdown,
-        html_alternative: false,
-        in_reply_to: draft.in_reply_to,
-        references: draft.references,
-        // A forward keeps the files (of the decrypted content for encrypted mail).
-        attachments: draft
-            .attachments
-            .into_iter()
-            .map(|attachment| DraftAttachment {
-                filename: attachment.filename,
-                mime_type: attachment.mime_type,
-                data: attachment.data,
-            })
-            .collect(),
-        original: Some(original),
-        replaces_failed: None,
-        // Answered in the scheme the message was encrypted with.
-        scheme: shown.security.encryption_scheme.unwrap_or(defaults.scheme),
-        sign: defaults.sign,
-        encrypt: defaults.encrypt || was_encrypted,
-        encryption_choice: EncryptionChoice::Automatic,
+    let draft = engine.reply_draft(message, kind).await?;
+    let options = SendOptions {
+        original: Some((message, kind)),
+        protection: Protection {
+            // Answered in the scheme the message was encrypted with.
+            scheme: shown.security.encryption_scheme.unwrap_or(defaults.scheme),
+            sign: defaults.sign,
+            encrypt: defaults.encrypt || was_encrypted,
+        },
         draft: None,
-        signed: hermod_protocol::DraftSigned::AsAnswer,
-    })
+        unencrypted_chosen: false,
+        signature: DraftSigned::AsAnswer,
+    };
+    Ok(answer_fields(shown.account, draft, options, was_encrypted))
 }
 
-/// Outgoing mail the SMTP server refused, of every account.
-pub(crate) async fn failed_mail<C: Connector>(
-    engine: &Engine<C>,
-) -> CommandResult<Vec<FailedMail>> {
-    engine
-        .failed_mail()
-        .await
-        .map_err(|error| error.to_string())
-}
-
-/// Queues refused mail for sending again.
-pub(crate) async fn retry_failed_mail<C: Connector>(
-    engine: &Engine<C>,
-    id: i64,
-) -> CommandResult<()> {
-    engine
-        .retry_failed_mail(id)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-/// Drops refused mail for good.
-pub(crate) async fn discard_failed_mail<C: Connector>(
-    engine: &Engine<C>,
-    id: i64,
-) -> CommandResult<()> {
-    engine
-        .discard_failed_mail(id)
-        .await
-        .map_err(|error| error.to_string())
+/// The compose window's fields of a fresh answer or forward (`options` name the original):
+/// from the identity the mail was sent to, as plain text without Bcc whatever the draft
+/// says, and a forward keeps the files (of the decrypted content for encrypted mail).
+fn answer_fields(
+    account: String,
+    draft: Draft,
+    options: SendOptions,
+    original_encrypted: bool,
+) -> ComposeDraft {
+    let mut fields = compose_draft(account, draft, options);
+    fields.bcc = String::new();
+    fields.html_alternative = false;
+    if let Some(original) = &mut fields.original {
+        original.encrypted = original_encrypted;
+    }
+    fields
 }
 
 /// The compose window's fields of refused mail, to edit and send it again.
@@ -336,15 +123,13 @@ pub(crate) async fn failed_mail_draft<C: Connector>(
     engine: &Engine<C>,
     id: i64,
 ) -> CommandResult<ComposeDraft> {
-    let draft = engine
-        .failed_mail_draft(id)
-        .await
-        .map_err(|error| error.to_string())?;
+    let draft = engine.failed_mail_draft(id).await?;
     Ok(compose_draft_of(draft, Some(id)))
 }
 
 /// The compose window's fields of mail taken back from the outbox; `replaces_failed` names
-/// the refused mail it is an edit of.
+/// the refused mail it is an edit of. Its signature is looked for in the text, and its
+/// original counts as unencrypted (encrypted mail cannot be edited).
 pub(crate) fn compose_draft_of(failed: FailedDraft, replaces_failed: Option<i64>) -> ComposeDraft {
     let FailedDraft {
         account,
@@ -352,41 +137,9 @@ pub(crate) fn compose_draft_of(failed: FailedDraft, replaces_failed: Option<i64>
         options,
     } = failed;
     ComposeDraft {
-        account: account.to_string(),
-        from: draft.from.as_ref().map(|from| from.email.clone()),
-        to: format_mailboxes(&draft.to),
-        cc: format_mailboxes(&draft.cc),
-        bcc: format_mailboxes(&draft.bcc),
-        subject: draft.subject,
-        body_markdown: draft.body_markdown,
-        html_alternative: draft.html_alternative,
-        in_reply_to: draft.in_reply_to,
-        references: draft.references,
-        attachments: draft
-            .attachments
-            .into_iter()
-            .map(|attachment| DraftAttachment {
-                filename: attachment.filename,
-                mime_type: attachment.mime_type,
-                data: attachment.data,
-            })
-            .collect(),
-        original: options.original.map(|(message, kind)| DraftOrigin {
-            message: message.0,
-            kind: match kind {
-                hermod_mime::ReplyKind::Reply => ReplyKind::Reply,
-                hermod_mime::ReplyKind::ReplyAll => ReplyKind::ReplyAll,
-                hermod_mime::ReplyKind::Forward => ReplyKind::Forward,
-            },
-            encrypted: false,
-        }),
         replaces_failed,
-        scheme: options.protection.scheme,
-        sign: options.protection.sign,
-        encrypt: options.protection.encrypt,
-        encryption_choice: EncryptionChoice::of(options.unencrypted_chosen),
-        draft: options.draft,
-        signed: hermod_protocol::DraftSigned::InText,
+        signed: DraftSigned::InText,
+        ..compose_draft(account.to_string(), draft, options)
     }
 }
 
@@ -423,14 +176,6 @@ fn add_protection_defaults(draft: &mut ComposeDraft, defaults: Protection, fresh
     draft.encrypt |= defaults.encrypt && draft.encryption_choice.is_automatic();
 }
 
-fn mime_reply_kind(kind: ReplyKind) -> hermod_mime::ReplyKind {
-    match kind {
-        ReplyKind::Reply => hermod_mime::ReplyKind::Reply,
-        ReplyKind::ReplyAll => hermod_mime::ReplyKind::ReplyAll,
-        ReplyKind::Forward => hermod_mime::ReplyKind::Forward,
-    }
-}
-
 /// Queues the message for sending (it goes out at once when online, after the undo window); a
 /// reply or forward marks its original once sent. Returns the action for `undo_send`.
 pub(crate) async fn send<C: Connector>(
@@ -447,48 +192,7 @@ pub(crate) async fn send<C: Connector>(
         }
         None => engine.send(&account, draft_of(compose), options).await,
     };
-    sent.map(|action| action.0)
-        .map_err(|error| error.to_string())
-}
-
-/// How the compose window's draft is sent; its saved draft goes once it is.
-pub(crate) fn send_options(compose: &ComposeDraft) -> SendOptions {
-    SendOptions {
-        original: compose
-            .original
-            .map(|origin| (MessageId(origin.message), mime_reply_kind(origin.kind))),
-        protection: Protection {
-            scheme: compose.scheme,
-            sign: compose.sign,
-            encrypt: compose.encrypt,
-        },
-        draft: compose.draft,
-        unencrypted_chosen: !(compose.encrypt || compose.encryption_choice.is_automatic()),
-        signature: compose.signed,
-    }
-}
-
-pub(crate) fn draft_of(compose: ComposeDraft) -> Draft {
-    Draft {
-        from: compose.from.map(|email| Mailbox { name: None, email }),
-        to: parse_mailboxes(&compose.to),
-        cc: parse_mailboxes(&compose.cc),
-        bcc: parse_mailboxes(&compose.bcc),
-        subject: compose.subject,
-        body_markdown: compose.body_markdown,
-        html_alternative: compose.html_alternative,
-        attachments: compose
-            .attachments
-            .into_iter()
-            .map(|attachment| OutgoingAttachment {
-                filename: attachment.filename,
-                mime_type: attachment.mime_type,
-                data: attachment.data,
-            })
-            .collect(),
-        in_reply_to: compose.in_reply_to,
-        references: compose.references,
-    }
+    Ok(sent?.0)
 }
 
 /// Adds the account to the running engine (which saves the accounts file) and its password to
@@ -499,10 +203,7 @@ pub(crate) async fn add_account<C: Connector>(
     new: NewAccount,
 ) -> CommandResult<AddedAccount> {
     let account = account_config(&new)?;
-    engine
-        .add_account(account.clone())
-        .await
-        .map_err(|error| error.to_string())?;
+    engine.add_account(account.clone()).await?;
     let keyring_error = keep_password(passwords, &account.id, new.password);
     account_added(engine, &account, keyring_error)
 }
@@ -525,7 +226,7 @@ pub(crate) async fn update_account<C: Connector>(
         .ok_or_else(|| format!("no account {}", account.id))?;
     keep_unshown_settings(&mut account, &current);
     if new.password.is_empty() && password_goes_elsewhere(&current, &account) {
-        return Err(PASSWORD_AGAIN.to_owned());
+        return Err(PASSWORD_AGAIN.into());
     }
     let (keyring_error, backup) = keep_new_password(passwords, &account.id, new.password);
     if let Err(error) = engine.update_account(account.clone()).await {
@@ -536,9 +237,10 @@ pub(crate) async fn update_account<C: Connector>(
                 &account.id,
                 backup,
                 error.to_string(),
-            ));
+            )
+            .into());
         }
-        return Err(error.to_string());
+        return Err(error.into());
     }
     account_added(engine, &account, keyring_error)
 }
@@ -667,7 +369,7 @@ pub(crate) async fn remove_account<C: Connector>(
     let id = account_id(id)?;
     let removed = engine.remove_account(&id).await;
     passwords.forget(&id);
-    removed.map_err(|error| error.to_string())
+    Ok(removed?)
 }
 
 /// Stores the password in the keyring and for this session; the keyring's error, if any.
@@ -703,7 +405,7 @@ fn account_config(new: &NewAccount) -> CommandResult<AccountConfig> {
     let host = new.host.trim();
     let username = new.username.trim();
     if host.is_empty() || username.is_empty() {
-        return Err("server and user name are required".to_owned());
+        return Err("server and user name are required".into());
     }
     let incoming = match new.pop3 {
         None => Incoming::Imap(ImapServer {
@@ -763,7 +465,9 @@ fn non_empty(text: &str) -> Option<String> {
 mod tests {
     use super::*;
     use hermod_engine::fake::{FakeConnector, FakeServer, PLAIN};
-    use hermod_engine::{Config, EngineSettings};
+    use hermod_engine::{Config, EngineSettings, MailboxId, PassphrasePrompt};
+    use hermod_mime::Mailbox;
+    use hermod_protocol::{DisplayMessage, DraftOrigin, EncryptionChoice};
     use hermod_protocol::{SearchScope, SearchSort};
     use tempfile::TempDir;
 
@@ -911,19 +615,12 @@ mod tests {
         let home = account_id("home").unwrap();
         setup.engine.sync(&home).await.unwrap();
         let home_inbox = setup.engine.mailbox_named(&home, "INBOX").await.unwrap();
-        let listed = messages(
-            &setup.engine,
-            home_inbox.0,
-            Page {
-                offset: 0,
-                limit: 5,
-            },
-        )
-        .await
-        .unwrap();
+        let listed = setup.engine.messages(home_inbox, 0, 5).await.unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(setup.server.pop().uidls().len(), 0);
-        let names: Vec<String> = mailboxes(&setup.engine, "home")
+        let names: Vec<String> = setup
+            .engine
+            .mailboxes(&home)
             .await
             .unwrap()
             .into_iter()
@@ -935,10 +632,18 @@ mod tests {
         );
     }
 
-    /// The stored id of the work account's INBOX.
-    async fn work_inbox<C: Connector>(engine: &Engine<C>) -> i64 {
+    /// The work account's INBOX.
+    async fn work_inbox<C: Connector>(engine: &Engine<C>) -> MailboxId {
         let work = account_id("work").unwrap();
-        engine.mailbox_named(&work, "INBOX").await.unwrap().0
+        engine.mailbox_named(&work, "INBOX").await.unwrap()
+    }
+
+    /// The message for the reader.
+    async fn message<C: Connector>(engine: &Engine<C>, id: i64) -> DisplayMessage {
+        engine
+            .open_message(MessageId(id), PassphrasePrompt::Never)
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -1157,17 +862,13 @@ mod tests {
         assert!(setup.add(new_account()).await.is_err());
 
         setup.engine.sync(&work).await.unwrap();
-        let inbox = mailboxes(&setup.engine, "work").await.unwrap();
+        let inbox = setup.engine.mailboxes(&work).await.unwrap();
         assert_eq!(inbox[0].message_count, 3);
-        let page = Page {
-            offset: 1,
-            limit: 5,
-        };
-        let listed = messages(&setup.engine, work_inbox(&setup.engine).await, page)
+        let listed = setup.engine.messages(work_inbox(&setup.engine).await, 1, 5)
             .await
             .unwrap();
         assert_eq!(listed.len(), 2);
-        let shown = message(&setup.engine, listed[0].id).await.unwrap();
+        let shown = message(&setup.engine, listed[0].id).await;
         assert!(shown.body_text.contains("about"), "{}", shown.body_text);
         setup.engine.shutdown().await;
     }
@@ -1192,16 +893,16 @@ mod tests {
             after: None,
             limit: 10,
         };
-        let hits = search(&setup.engine, &request).await.unwrap();
+        let hits = setup.engine.search_page(&request).await.unwrap();
         assert_eq!(hits.messages.len(), 3);
         assert_eq!(hits.next, None);
         request.limit = 1;
-        let first = search(&setup.engine, &request).await.unwrap();
+        let first = setup.engine.search_page(&request).await.unwrap();
         request.after = first.next;
-        let second = search(&setup.engine, &request).await.unwrap();
+        let second = setup.engine.search_page(&request).await.unwrap();
         assert_eq!(second.messages, hits.messages[1..2]);
         request.after = Some("not a cursor".to_owned());
-        assert!(search(&setup.engine, &request).await.is_err());
+        assert!(setup.engine.search_page(&request).await.is_err());
         setup.engine.shutdown().await;
     }
 
@@ -1213,11 +914,7 @@ mod tests {
         setup.add(new_account()).await.unwrap();
         let work = account_id("work").unwrap();
         setup.engine.sync(&work).await.unwrap();
-        let page = Page {
-            offset: 0,
-            limit: 5,
-        };
-        let id = messages(&setup.engine, work_inbox(&setup.engine).await, page)
+        let id = setup.engine.messages(work_inbox(&setup.engine).await, 0, 5)
             .await
             .unwrap()[0]
             .id;
@@ -1225,7 +922,7 @@ mod tests {
         crate::triage::set_flags(&setup.engine, &[id], "\\Seen", true)
             .await
             .unwrap();
-        assert_eq!(message(&setup.engine, id).await.unwrap().flags, ["\\Seen"]);
+        assert_eq!(message(&setup.engine, id).await.flags, ["\\Seen"]);
 
         let mut draft = reply_draft(&setup.engine, id, ReplyKind::Reply)
             .await
@@ -1242,7 +939,7 @@ mod tests {
         );
         assert!(sent[0].raw.contains("In-Reply-To: <question@example.org>"));
         assert_eq!(
-            message(&setup.engine, id).await.unwrap().flags,
+            message(&setup.engine, id).await.flags,
             ["\\Answered", "\\Seen"]
         );
 
@@ -1250,7 +947,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            messages(&setup.engine, work_inbox(&setup.engine).await, page)
+            setup.engine.messages(work_inbox(&setup.engine).await, 0, 5)
                 .await
                 .unwrap(),
             []
@@ -1315,11 +1012,7 @@ mod tests {
         )
         .unwrap();
         engine.sync(&account_id("work").unwrap()).await.unwrap();
-        let page = Page {
-            offset: 0,
-            limit: 5,
-        };
-        let id = messages(&engine, work_inbox(&engine).await, page)
+        let id = engine.messages(work_inbox(&engine).await, 0, 5)
             .await
             .unwrap()[0]
             .id;
@@ -1362,11 +1055,7 @@ mod tests {
         )
         .unwrap();
         engine.sync(&account_id("work").unwrap()).await.unwrap();
-        let page = Page {
-            offset: 0,
-            limit: 5,
-        };
-        let listed = messages(&engine, work_inbox(&engine).await, page)
+        let listed = engine.messages(work_inbox(&engine).await, 0, 5)
             .await
             .unwrap();
         let id_of = |subject: &str| {
@@ -1396,6 +1085,105 @@ mod tests {
         assert!(!secret.body_markdown.contains("PGP MESSAGE"));
         assert_eq!(secret.attachments, []);
         engine.shutdown().await;
+    }
+
+    /// A draft with every field set, Bcc and the HTML alternative too.
+    fn full_draft() -> Draft {
+        let mailbox = |email: &str| Mailbox {
+            name: None,
+            email: email.to_owned(),
+        };
+        Draft {
+            from: Some(Mailbox {
+                name: Some("Me".to_owned()),
+                email: "me@example.org".to_owned(),
+            }),
+            to: vec![mailbox("ann@example.org")],
+            cc: vec![mailbox("carol@example.org")],
+            bcc: vec![mailbox("bob@example.org")],
+            subject: "Plan".to_owned(),
+            body_markdown: "Text".to_owned(),
+            html_alternative: true,
+            attachments: Vec::new(),
+            in_reply_to: Some("plan@example.org".to_owned()),
+            references: vec!["plan@example.org".to_owned()],
+        }
+    }
+
+    /// Options of a saved or sent forward, every one away from its default.
+    fn forward_options() -> SendOptions {
+        SendOptions {
+            original: Some((MessageId(7), ReplyKind::Forward)),
+            protection: Protection {
+                scheme: ProtectionScheme::Smime,
+                sign: true,
+                encrypt: false,
+            },
+            draft: Some(3),
+            unencrypted_chosen: true,
+            signature: DraftSigned::OwnBlock(1),
+        }
+    }
+
+    /// Unlike refused or saved mail, a fresh answer starts without Bcc and as plain text
+    /// whatever the draft says, and its original's encryption is the message's.
+    #[test]
+    fn an_answer_starts_without_bcc_as_plain_text() {
+        let options = SendOptions {
+            original: Some((MessageId(7), ReplyKind::Reply)),
+            draft: None,
+            unencrypted_chosen: false,
+            signature: DraftSigned::AsAnswer,
+            ..forward_options()
+        };
+        let fields = answer_fields("work".to_owned(), full_draft(), options, true);
+        assert_eq!((fields.bcc.as_str(), fields.html_alternative), ("", false));
+        assert_eq!(
+            fields.original,
+            Some(DraftOrigin {
+                message: 7,
+                kind: ReplyKind::Reply,
+                encrypted: true,
+            })
+        );
+        assert_eq!(fields.from.as_deref(), Some("me@example.org"));
+        assert_eq!(fields.to, "ann@example.org");
+        assert_eq!(fields.signed, DraftSigned::AsAnswer);
+        assert_eq!((fields.draft, fields.replaces_failed), (None, None));
+        assert_eq!(fields.encryption_choice, EncryptionChoice::Automatic);
+        assert_eq!(fields.scheme, ProtectionScheme::Smime);
+    }
+
+    /// Refused mail keeps Bcc, the HTML alternative and its saved draft, names the mail it
+    /// replaces, counts its original as unencrypted and looks for its signature in the text.
+    #[test]
+    fn refused_mail_keeps_its_fields_and_looks_for_its_signature() {
+        let failed = FailedDraft {
+            account: account_id("work").unwrap(),
+            draft: full_draft(),
+            options: forward_options(),
+        };
+        let fields = compose_draft_of(failed, Some(9));
+        assert_eq!(fields.account, "work");
+        assert_eq!(
+            (fields.bcc.as_str(), fields.html_alternative),
+            ("bob@example.org", true)
+        );
+        assert_eq!((fields.draft, fields.replaces_failed), (Some(3), Some(9)));
+        assert_eq!(fields.signed, DraftSigned::InText);
+        assert_eq!(
+            fields.original,
+            Some(DraftOrigin {
+                message: 7,
+                kind: ReplyKind::Forward,
+                encrypted: false,
+            })
+        );
+        assert_eq!(fields.encryption_choice, EncryptionChoice::Unencrypted);
+        assert_eq!(
+            (fields.scheme, fields.sign, fields.encrypt),
+            (ProtectionScheme::Smime, true, false)
+        );
     }
 
     #[tokio::test]

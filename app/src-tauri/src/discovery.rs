@@ -4,7 +4,7 @@
 //!
 //! The demo answers from made-up settings instead and never touches the network.
 
-use crate::mail::CommandResult;
+use crate::error::CommandResult;
 use crate::state::AppState;
 use hermod_protocol::{Discovery, DiscoveryProgress, DiscoveryStep, event};
 use std::sync::{Mutex, PoisonError};
@@ -105,7 +105,7 @@ pub(crate) async fn discover_settings(
     discoveries.start(request, task);
     let result = receiver
         .await
-        .unwrap_or_else(|_| Err("the search was cancelled".to_owned()));
+        .unwrap_or_else(|_| Err("the search was cancelled".into()));
     discoveries.finished(request);
     result
 }
@@ -126,11 +126,10 @@ async fn search(
     provider_database: bool,
     progress: &(dyn Fn(&DiscoveryStep) + Send + Sync),
 ) -> CommandResult<Discovery> {
-    let discoverer = hermod_engine::Discoverer::system().map_err(|error| error.to_string())?;
-    discoverer
+    let discoverer = hermod_engine::Discoverer::system()?;
+    Ok(discoverer
         .discover(address, provider_database, progress)
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 #[cfg(feature = "demo")]

@@ -8,7 +8,7 @@
     reason = "Tauri injects `State` and deserializes arguments by value; commands cannot take references"
 )]
 
-use crate::mail::CommandResult;
+use crate::error::CommandResult;
 use crate::state::AppState;
 use hermod_engine::{AddressBookId, CalendarId, ContactId, EventId};
 use hermod_protocol::{
@@ -17,10 +17,6 @@ use hermod_protocol::{
 };
 use tauri::State;
 
-fn message(error: hermod_engine::Error) -> String {
-    error.to_string()
-}
-
 /// The contacts of every address book, or (`query`) those whose name or address has words
 /// starting with its words.
 #[tauri::command]
@@ -28,11 +24,10 @@ pub(crate) async fn list_contacts(
     state: State<'_, AppState>,
     query: Option<String>,
 ) -> CommandResult<Vec<ContactListEntry>> {
-    match query.as_deref().map(str::trim) {
+    Ok(match query.as_deref().map(str::trim) {
         Some(query) if !query.is_empty() => state.engine.find_contacts(query).await,
         _ => state.engine.contact_list().await,
-    }
-    .map_err(message)
+    }?)
 }
 
 /// The Local address book (on this device only), with whether new contacts go there.
@@ -40,7 +35,7 @@ pub(crate) async fn list_contacts(
 pub(crate) async fn local_address_book(
     state: State<'_, AppState>,
 ) -> CommandResult<AddressBookSummary> {
-    state.engine.local_address_book().await.map_err(message)
+    Ok(state.engine.local_address_book().await?)
 }
 
 /// The contact that has `address` among its addresses, if any.
@@ -49,12 +44,8 @@ pub(crate) async fn contact_by_address(
     state: State<'_, AppState>,
     address: String,
 ) -> CommandResult<Option<i64>> {
-    state
-        .engine
-        .contact_by_address(&address)
-        .await
-        .map(|found| found.map(|id| id.0))
-        .map_err(message)
+    let found = state.engine.contact_by_address(&address).await?;
+    Ok(found.map(|id| id.0))
 }
 
 /// The contact with the fields the editor shows.
@@ -63,11 +54,10 @@ pub(crate) async fn contact_details(
     state: State<'_, AppState>,
     id: i64,
 ) -> CommandResult<ContactDetails> {
-    state
+    Ok(state
         .engine
         .contact_details(ContactId(id))
-        .await
-        .map_err(message)
+        .await?)
 }
 
 /// The contact's inline photo (a `data:` URL), for its row of the list.
@@ -76,11 +66,10 @@ pub(crate) async fn contact_photo(
     state: State<'_, AppState>,
     id: i64,
 ) -> CommandResult<Option<String>> {
-    state
+    Ok(state
         .engine
         .contact_photo(ContactId(id))
-        .await
-        .map_err(message)
+        .await?)
 }
 
 /// Creates a contact in the address book; returns its id.
@@ -90,12 +79,11 @@ pub(crate) async fn create_contact(
     address_book: i64,
     card: ContactCard,
 ) -> CommandResult<i64> {
-    state
+    Ok(state
         .engine
         .create_contact(AddressBookId(address_book), &card)
-        .await
-        .map(|id| id.0)
-        .map_err(message)
+        .await?
+        .0)
 }
 
 /// Writes the editor's fields into the contact.
@@ -105,21 +93,19 @@ pub(crate) async fn update_contact(
     id: i64,
     card: ContactCard,
 ) -> CommandResult<()> {
-    state
+    Ok(state
         .engine
         .update_contact(ContactId(id), &card)
-        .await
-        .map_err(message)
+        .await?)
 }
 
 /// Deletes the contact (after the user confirmed it).
 #[tauri::command]
 pub(crate) async fn delete_contact(state: State<'_, AppState>, id: i64) -> CommandResult<()> {
-    state
+    Ok(state
         .engine
         .delete_contact(ContactId(id))
-        .await
-        .map_err(message)
+        .await?)
 }
 
 /// Moves the contact into another address book, also one of another account; returns its new
@@ -130,12 +116,11 @@ pub(crate) async fn move_contact(
     id: i64,
     address_book: i64,
 ) -> CommandResult<i64> {
-    state
+    Ok(state
         .engine
         .move_contact(ContactId(id), AddressBookId(address_book))
-        .await
-        .map(|id| id.0)
-        .map_err(message)
+        .await?
+        .0)
 }
 
 /// The event, or one occurrence of it, with the fields the editor shows.
@@ -145,11 +130,10 @@ pub(crate) async fn event_details(
     event: i64,
     occurrence: Option<OccurrenceRef>,
 ) -> CommandResult<EventDetails> {
-    state
+    Ok(state
         .engine
         .event_details(EventId(event), occurrence)
-        .await
-        .map_err(message)
+        .await?)
 }
 
 /// Creates an event from the editor's fields; returns its id.
@@ -158,12 +142,11 @@ pub(crate) async fn create_event(
     state: State<'_, AppState>,
     draft: EventDraft,
 ) -> CommandResult<i64> {
-    state
+    Ok(state
         .engine
         .create_event(&draft)
-        .await
-        .map(|id| id.0)
-        .map_err(message)
+        .await?
+        .0)
 }
 
 /// Changes the whole event (`occurrence` None) or one occurrence of it.
@@ -174,11 +157,10 @@ pub(crate) async fn update_event(
     occurrence: Option<OccurrenceRef>,
     draft: EventDraft,
 ) -> CommandResult<()> {
-    state
+    Ok(state
         .engine
         .update_event(EventId(event), occurrence, &draft)
-        .await
-        .map_err(message)
+        .await?)
 }
 
 /// The mail saving the editor's fields (`draft`), deleting one occurrence (`draft` None) or
@@ -191,11 +173,10 @@ pub(crate) async fn event_invitation_plan(
     occurrence: Option<OccurrenceRef>,
     draft: Option<EventDraft>,
 ) -> CommandResult<InvitationPlan> {
-    state
+    Ok(state
         .engine
         .invitation_plan(event.map(EventId), occurrence, draft.as_ref())
-        .await
-        .map_err(message)
+        .await?)
 }
 
 /// Deletes the whole event (`occurrence` None) or one occurrence of it.
@@ -206,7 +187,7 @@ pub(crate) async fn delete_event(
     occurrence: Option<OccurrenceRef>,
 ) -> CommandResult<()> {
     let event = EventId(event);
-    match occurrence {
+    Ok(match occurrence {
         Some(occurrence) => {
             state
                 .engine
@@ -214,8 +195,7 @@ pub(crate) async fn delete_event(
                 .await
         }
         None => state.engine.delete_event(event).await,
-    }
-    .map_err(message)
+    }?)
 }
 
 /// Moves the event (a repeating one as the whole series) into another calendar, also one of
@@ -226,12 +206,11 @@ pub(crate) async fn move_event(
     event: i64,
     calendar: i64,
 ) -> CommandResult<i64> {
-    state
+    Ok(state
         .engine
         .move_event(EventId(event), CalendarId(calendar))
-        .await
-        .map(|id| id.0)
-        .map_err(message)
+        .await?
+        .0)
 }
 
 /// Answers the invitation in the calendar, for the series or one occurrence.
@@ -242,17 +221,16 @@ pub(crate) async fn respond_to_event(
     occurrence: Option<OccurrenceRef>,
     response: InvitationResponse,
 ) -> CommandResult<()> {
-    state
+    Ok(state
         .engine
         .respond_to_event(EventId(event), occurrence, response)
-        .await
-        .map_err(message)
+        .await?)
 }
 
 /// The changes to contacts and events the servers did not take.
 #[tauri::command]
 pub(crate) async fn dav_conflicts(state: State<'_, AppState>) -> CommandResult<Vec<DavConflict>> {
-    state.engine.dav_conflicts().await.map_err(message)
+    Ok(state.engine.dav_conflicts().await?)
 }
 
 /// Settles a change the server did not take the user's way.
@@ -262,9 +240,8 @@ pub(crate) async fn resolve_dav_conflict(
     id: i64,
     choice: ConflictChoice,
 ) -> CommandResult<()> {
-    state
+    Ok(state
         .engine
         .resolve_dav_conflict(id, choice)
-        .await
-        .map_err(message)
+        .await?)
 }

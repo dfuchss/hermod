@@ -8,7 +8,7 @@
 //! programs, scripts, installers, web pages and mail messages above all, is only saved after a
 //! warning. Opened files are deleted when Hermod starts and quits.
 
-use crate::mail::CommandResult;
+use crate::error::CommandResult;
 use hermod_engine::{Connector, Engine, MessageId, PassphrasePrompt};
 use hermod_mime::Attachment;
 use std::path::{Path, PathBuf};
@@ -102,8 +102,7 @@ pub(crate) async fn save_all<C: Connector>(
 ) -> CommandResult<usize> {
     let attachments = engine
         .attachments(MessageId(id), PassphrasePrompt::Allow)
-        .await
-        .map_err(|error| error.to_string())?;
+        .await?;
     if attachments.is_empty() {
         return Ok(0);
     }
@@ -163,10 +162,9 @@ pub(crate) fn delete_opened(app: &AppHandle) {
 }
 
 async fn fetch<C: Connector>(engine: &Engine<C>, id: i64, part: u32) -> CommandResult<Attachment> {
-    engine
+    Ok(engine
         .attachment(MessageId(id), part, PassphrasePrompt::Allow)
-        .await
-        .map_err(|error| error.to_string())
+        .await?)
 }
 
 /// Asks where to save `attachment` (its safe name proposed) and writes it there; true if
@@ -221,8 +219,9 @@ async fn confirm_save_instead(app: &AppHandle, name: &str) -> bool {
 }
 
 fn local_path(path: FilePath) -> CommandResult<PathBuf> {
-    path.into_path()
-        .map_err(|error| format!("Hermod can only save to a folder on this computer: {error}"))
+    Ok(path
+        .into_path()
+        .map_err(|error| format!("Hermod can only save to a folder on this computer: {error}"))?)
 }
 
 fn cannot_write(path: &Path, error: &std::io::Error) -> String {
@@ -233,16 +232,12 @@ async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> CommandResult<T> + Send + 'static,
 ) -> CommandResult<T> {
     tauri::async_runtime::spawn_blocking(work)
-        .await
-        .map_err(|error| error.to_string())?
+        .await?
 }
 
 /// The private folder opened attachments are written to (only the user may enter it).
 fn opened_folder(app: &AppHandle) -> CommandResult<PathBuf> {
-    app.path()
-        .app_cache_dir()
-        .map(|cache| cache.join(OPENED_FOLDER))
-        .map_err(|error| error.to_string())
+    Ok(app.path().app_cache_dir()?.join(OPENED_FOLDER))
 }
 
 /// Writes `data` as `name` into a new folder of its own below `folder` (both readable by
@@ -333,9 +328,9 @@ fn new_private_folder(path: &Path) -> CommandResult<()> {
     let builder = &mut std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
-    builder
+    Ok(builder
         .create(path)
-        .map_err(|error| cannot_write(path, &error))
+        .map_err(|error| cannot_write(path, &error))?)
 }
 
 fn private_folder(path: &Path) -> CommandResult<()> {
@@ -385,7 +380,7 @@ fn write_new(folder: &Path, name: &str, data: &[u8]) -> CommandResult<PathBuf> {
     }
     Err(format!(
         "{name} could not be saved: too many files of that name"
-    ))
+    ).into())
 }
 
 /// `name` split before its extension's dot (the extension with the dot; empty if none).

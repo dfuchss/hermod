@@ -6,7 +6,8 @@
 //! An import, export or download runs while its command waits; the page polls its progress
 //! with [`transfer_progress`] under an id it chose, and [`cancel_transfer`] stops it.
 
-use crate::mail::{CommandResult, account_id};
+use crate::error::CommandResult;
+use crate::mail::account_id;
 use crate::state::AppState;
 use hermod_engine::{Config, MailboxId, MessageId, TransferControl};
 use hermod_protocol::{
@@ -38,7 +39,7 @@ fn start(id: u64) -> CommandResult<(TransferControl, Finished)> {
     });
     let mut transfers = TRANSFERS.lock().unwrap_or_else(PoisonError::into_inner);
     if transfers.contains_key(&id) {
-        return Err("This import or export is running already.".to_owned());
+        return Err("This import or export is running already.".into());
     }
     let running = Running {
         control: control.clone(),
@@ -73,12 +74,11 @@ pub(crate) async fn import_mail(
         return Ok(None);
     };
     let (control, _finished) = start(transfer)?;
-    state
+    let imported = state
         .engine
         .import_files(MailboxId(mailbox), files, control)
-        .await
-        .map(Some)
-        .map_err(text)
+        .await?;
+    Ok(Some(imported))
 }
 
 /// Asks where to save `mailbox` as an mbox file (`name` proposed) and writes it; None if no
@@ -96,12 +96,11 @@ pub(crate) async fn export_folder(
         return Ok(None);
     };
     let (control, _finished) = start(transfer)?;
-    state
+    let exported = state
         .engine
         .export_mailbox(MailboxId(mailbox), path, control)
-        .await
-        .map(Some)
-        .map_err(text)
+        .await?;
+    Ok(Some(exported))
 }
 
 /// How far the import or export `transfer` is; None if it is not running.
@@ -152,8 +151,7 @@ pub(crate) async fn save_message_eml(
     state
         .engine
         .save_message(MessageId(id), path)
-        .await
-        .map_err(text)?;
+        .await?;
     Ok(true)
 }
 
@@ -167,11 +165,10 @@ pub(crate) async fn download_message(
     transfer: u64,
 ) -> CommandResult<()> {
     let (control, _finished) = start(transfer)?;
-    state
+    Ok(state
         .engine
         .download_message(MessageId(id), control)
-        .await
-        .map_err(text)
+        .await?)
 }
 
 /// Asks where to save the settings (without passwords) and writes them; false if no file was
@@ -185,7 +182,7 @@ pub(crate) async fn export_settings(
     let Some(path) = dialogs::save_file(&app, proposed, ("Settings", "toml")).await? else {
         return Ok(false);
     };
-    state.engine.export_settings(path).await.map_err(text)?;
+    state.engine.export_settings(path).await?;
     Ok(true)
 }
 
@@ -199,7 +196,7 @@ pub(crate) async fn preview_settings_import(
         return Ok(None);
     };
     let contents = read_settings_file(path).await?;
-    let (config, mut preview) = state.engine.preview_settings(&contents).map_err(text)?;
+    let (config, mut preview) = state.engine.preview_settings(&contents)?;
     preview.token = next_token();
     *PREVIEWED.lock().unwrap_or_else(PoisonError::into_inner) = Some((preview.token, config));
     Ok(Some(preview))
@@ -219,14 +216,13 @@ pub(crate) async fn apply_settings_import(
         .take()
     {
         Some((token, config)) if token == choice.token => config,
-        _ => return Err("Choose the settings file again.".to_owned()),
+        _ => return Err("Choose the settings file again.".into()),
     };
     let _editing = crate::mail::ACCOUNT_EDIT.lock().await;
     let imported = state
         .engine
         .import_settings(config, &choice)
-        .await
-        .map_err(text)?;
+        .await?;
     // An updated DAV account settled its waiting redirect, as an edit does.
     for account in &imported.updated {
         crate::dav::forget_declined(Some(account));
@@ -240,7 +236,7 @@ pub(crate) async fn apply_settings_import(
 }
 
 async fn read_settings_file(path: PathBuf) -> CommandResult<String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let read = tauri::async_runtime::spawn_blocking(move || {
         let cannot_read =
             |error: std::io::Error| format!("{} could not be read: {error}", path.display());
         // Read up to the limit, whatever size the file had a moment before.
@@ -255,12 +251,11 @@ async fn read_settings_file(path: PathBuf) -> CommandResult<String> {
             return Err(format!(
                 "{} is too large for a settings file",
                 path.display()
-            ));
+            ).into());
         }
         String::from_utf8(bytes).map_err(|_| format!("{} is not a text file", path.display()))
-    })
-    .await
-    .map_err(text)?
+    });
+    Ok(read.await??)
 }
 
 fn next_token() -> u64 {
@@ -268,14 +263,10 @@ fn next_token() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-fn text(error: impl std::fmt::Display) -> String {
-    error.to_string()
-}
-
 /// The system's file dialogs.
 #[cfg(not(feature = "demo"))]
 mod dialogs {
-    use crate::mail::CommandResult;
+    use crate::error::CommandResult;
     use std::path::PathBuf;
     use tauri::{AppHandle, Manager};
     use tauri_plugin_dialog::FilePath;
@@ -326,8 +317,9 @@ mod dialogs {
     }
 
     fn local_path(path: FilePath) -> CommandResult<PathBuf> {
-        path.into_path()
-            .map_err(|error| format!("Hermod can only use a file on this computer: {error}"))
+        Ok(path
+            .into_path()
+            .map_err(|error| format!("Hermod can only use a file on this computer: {error}"))?)
     }
 }
 
@@ -335,7 +327,7 @@ mod dialogs {
 /// screenshots never show a native dialog.
 #[cfg(feature = "demo")]
 mod dialogs {
-    use crate::mail::CommandResult;
+    use crate::error::CommandResult;
     use std::future::{Ready, ready};
     use std::path::PathBuf;
     use tauri::AppHandle;
@@ -358,14 +350,14 @@ mod dialogs {
 
     fn write(name: &str, contents: &str) -> CommandResult<PathBuf> {
         let path = folder()?.join(name);
-        std::fs::write(&path, contents).map_err(|error| error.to_string())?;
+        std::fs::write(&path, contents)?;
         Ok(path)
     }
 
     /// `files` in the demo's directory.
     fn folder() -> CommandResult<PathBuf> {
         let folder = std::env::temp_dir().join("hermod-demo").join("files");
-        std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(&folder)?;
         Ok(folder)
     }
 }

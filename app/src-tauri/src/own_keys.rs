@@ -5,7 +5,8 @@
 //! Files are picked in native dialogs here, in the backend, so the UI never names a path. A
 //! backup is written readable by the user only (mode 0600).
 
-use crate::mail::{CommandResult, account_id};
+use crate::error::CommandResult;
+use crate::mail::account_id;
 use crate::state::{AppConnector, AppState};
 use hermod_engine::{AccountId, Engine};
 use hermod_protocol::{
@@ -18,21 +19,16 @@ use tauri_plugin_dialog::FilePath;
 /// The largest key or PKCS#12 file Hermod reads; real ones have a few kilobytes.
 const MAX_KEY_FILE_BYTES: u64 = 1024 * 1024;
 
-fn text<E: std::fmt::Display>(error: E) -> String {
-    error.to_string()
-}
-
 /// The account's addresses and the usable secret keys for them.
 #[tauri::command]
 pub(crate) async fn own_keys(
     state: State<'_, AppState>,
     account: String,
 ) -> CommandResult<OwnKeys> {
-    state
+    Ok(state
         .engine
         .own_keys(&account_id(&account)?)
-        .await
-        .map_err(text)
+        .await?)
 }
 
 /// Makes a new key for one of the account's addresses (not chosen yet).
@@ -51,7 +47,7 @@ async fn make_key(
     account: &AccountId,
     key: NewOwnKey,
 ) -> CommandResult<OwnKey> {
-    engine.create_own_key(account, key).await.map_err(text)
+    Ok(engine.create_own_key(account, key).await?)
 }
 
 /// The demo has no pinentry to ask: its keys are made with the demo passphrase.
@@ -72,11 +68,10 @@ pub(crate) async fn use_own_key(
     choice: OwnKeyChoice,
 ) -> CommandResult<()> {
     let _editing = crate::mail::ACCOUNT_EDIT.lock().await;
-    state
+    Ok(state
         .engine
         .use_own_key(&account_id(&account)?, choice)
-        .await
-        .map_err(text)
+        .await?)
 }
 
 /// Asks for a key file and imports the account's own key from it; `None` if no file was
@@ -93,12 +88,7 @@ pub(crate) async fn import_own_key(
         return Ok(None);
     };
     let data = read_key_file(&path)?;
-    state
-        .engine
-        .import_own_key(&id, &data)
-        .await
-        .map(Some)
-        .map_err(text)
+    Ok(Some(state.engine.import_own_key(&id, &data).await?))
 }
 
 /// Asks where to save a backup of the account's key `fingerprint` and writes it there (mode
@@ -117,8 +107,7 @@ pub(crate) async fn export_own_key(
     state
         .engine
         .own_key_of(&id, &fingerprint)
-        .await
-        .map_err(text)?;
+        .await?;
     let name = backup_file_name(&fingerprint, secret);
     let Some(path) = save_file(&app, &name).await? else {
         return Ok(false);
@@ -126,11 +115,9 @@ pub(crate) async fn export_own_key(
     let exported = state
         .engine
         .export_own_key(&id, &fingerprint, secret)
-        .await
-        .map_err(text)?;
+        .await?;
     tauri::async_runtime::spawn_blocking(move || write_private_file(&path, &exported))
-        .await
-        .map_err(text)??;
+        .await??;
     Ok(true)
 }
 
@@ -139,7 +126,7 @@ pub(crate) async fn export_own_key(
 pub(crate) async fn own_key_warnings(
     state: State<'_, AppState>,
 ) -> CommandResult<Vec<KeyExpiryWarning>> {
-    state.engine.own_key_warnings().await.map_err(text)
+    Ok(state.engine.own_key_warnings().await?)
 }
 
 /// Asks for a PKCS#12 file and imports its certificate and secret key into gpgsm (gpg-agent
@@ -154,12 +141,7 @@ pub(crate) async fn import_smime_certificate(
         return Ok(None);
     };
     let data = read_key_file(&path)?;
-    state
-        .engine
-        .import_smime_certificate(&data)
-        .await
-        .map(Some)
-        .map_err(text)
+    Ok(Some(state.engine.import_smime_certificate(&data).await?))
 }
 
 async fn pick_file(
@@ -189,8 +171,9 @@ async fn save_file(app: &AppHandle, name: &str) -> CommandResult<Option<PathBuf>
 }
 
 fn local_path(path: FilePath) -> CommandResult<PathBuf> {
-    path.into_path()
-        .map_err(|error| format!("Hermod can only use a file on this computer: {error}"))
+    Ok(path
+        .into_path()
+        .map_err(|error| format!("Hermod can only use a file on this computer: {error}"))?)
 }
 
 /// The proposed name of a backup: `openpgp-ABCD1234-public.asc` or `...-secret.asc`.
@@ -217,9 +200,9 @@ fn read_key_file(path: &Path) -> CommandResult<Vec<u8>> {
         return Err(format!(
             "{} is too large for a key file ({size} bytes)",
             path.display()
-        ));
+        ).into());
     }
-    std::fs::read(path).map_err(cannot_read)
+    Ok(std::fs::read(path).map_err(cannot_read)?)
 }
 
 /// Writes `data` to `path`, readable and writable by the user only (mode 0600): into a new

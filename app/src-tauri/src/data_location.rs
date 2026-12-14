@@ -9,7 +9,7 @@
 //! and the accounts start again on the folder they had. The demo answers the folder dialog with
 //! a folder of its own directory and does not restart.
 
-use crate::mail::CommandResult;
+use crate::error::{CommandError, CommandResult};
 use crate::state::AppState;
 use hermod_engine::{MoveRequest, StorageLocation};
 use hermod_protocol::{
@@ -71,10 +71,6 @@ const REVEAL_LABEL: &str = "Show in Explorer";
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 const REVEAL_LABEL: &str = "Show in file manager";
 
-fn text(error: impl std::fmt::Display) -> String {
-    error.to_string()
-}
-
 /// The reason of a refusal as a sentence, without the path it names: the page shows the
 /// folder already, and words with a path read as an internal error there.
 fn reason(error: hermod_engine::Error) -> String {
@@ -108,7 +104,7 @@ fn next_folder(state: &AppState) -> CommandResult<Option<PathBuf>> {
     if overridden() {
         return Ok(None);
     }
-    let location = StorageLocation::load(&state.paths.config_file).map_err(text)?;
+    let location = StorageLocation::load(&state.paths.config_file)?;
     let next = location
         .data_dir
         .unwrap_or_else(|| state.default_data_dir.clone());
@@ -118,7 +114,7 @@ fn next_folder(state: &AppState) -> CommandResult<Option<PathBuf>> {
 /// Where the mail data is, where it goes at the next start, and the old copy.
 #[tauri::command]
 pub(crate) async fn data_location(state: State<'_, AppState>) -> CommandResult<DataLocation> {
-    let location = StorageLocation::load(&state.paths.config_file).map_err(text)?;
+    let location = StorageLocation::load(&state.paths.config_file)?;
     Ok(DataLocation {
         path: shown(&state.paths.data_dir),
         default_path: shown(&state.default_data_dir),
@@ -145,7 +141,7 @@ pub(crate) async fn choose_data_dir(
         );
     }
     if next_folder(&state)?.is_some() {
-        return Err("Hermod uses another folder from its next start; restart it first.".to_owned());
+        return Err("Hermod uses another folder from its next start; restart it first.".into());
     }
     let target = if default {
         state.default_data_dir.clone()
@@ -159,8 +155,7 @@ pub(crate) async fn choose_data_dir(
     let checked = tauri::async_runtime::spawn_blocking(move || {
         hermod_engine::inspect_target(&current, &target)
     })
-    .await
-    .map_err(text)?
+    .await?
     .map_err(reason)?;
     let token = next_token();
     *CHOSEN.lock().unwrap_or_else(PoisonError::into_inner) = Some((token, checked.path.clone()));
@@ -194,7 +189,7 @@ pub(crate) async fn move_data_dir(
         .as_ref()
         .is_none_or(|(chosen, _)| *chosen != token)
     {
-        return Err("Choose the folder again.".to_owned());
+        return Err("Choose the folder again.".into());
     }
     let mut moving = Moving::start(&app).ok_or("The mail data is being moved already.")?;
     // No compose window opens from now on; the open ones save their drafts and close while
@@ -241,8 +236,8 @@ async fn copy_and_restart(
     match started {
         Ok(_) => answered
             .await
-            .unwrap_or_else(|_| Err("The move stopped unexpectedly.".to_owned())),
-        Err(error) => Err(text(error)),
+            .unwrap_or_else(|_| Err("The move stopped unexpectedly.".into())),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -290,10 +285,10 @@ fn relocate(
             }
             restart_holding_store(app)
         });
-    let failed = match frozen {
+    let failed: CommandError = match frozen {
         Ok(Ok(never)) => match never {},
-        Ok(Err(error)) => error,
-        Err(error) => text(error),
+        Ok(Err(error)) => error.into(),
+        Err(error) => error.into(),
     };
     if let Some(answer) = answer {
         let _ = answer.send(Err(failed));
@@ -326,9 +321,8 @@ pub(crate) async fn reveal_data_dir(
     state: State<'_, AppState>,
 ) -> CommandResult<()> {
     use tauri_plugin_opener::OpenerExt;
-    app.opener()
-        .reveal_item_in_dir(&state.paths.data_dir)
-        .map_err(text)
+    Ok(app.opener()
+        .reveal_item_in_dir(&state.paths.data_dir)?)
 }
 
 /// Removes the copy the last move left behind; returns what to tell the user.
@@ -344,13 +338,12 @@ pub(crate) async fn remove_old_data_dir(state: State<'_, AppState>) -> CommandRe
     let config_file = state.paths.config_file.clone();
     let running = state.paths.data_dir.clone();
     let default = state.default_data_dir.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let removed = tauri::async_runtime::spawn_blocking(move || {
         hermod_engine::remove_previous(&config_file, &running, &default)
     })
-    .await
-    .map_err(text)?
-    .map(|removed| removal_notice(&removed))
-    .map_err(reason)
+    .await?
+    .map_err(reason)?;
+    Ok(removal_notice(&removed))
 }
 
 /// What the user hears after removing the old copy.
@@ -377,7 +370,7 @@ fn next_token() -> u64 {
 /// The system's folder dialog.
 #[cfg(not(feature = "demo"))]
 mod dialogs {
-    use crate::mail::CommandResult;
+    use crate::error::CommandResult;
     use std::path::PathBuf;
     use tauri::AppHandle;
 
@@ -405,7 +398,7 @@ mod dialogs {
 /// screenshots never show a native dialog or touch a real folder.
 #[cfg(feature = "demo")]
 mod dialogs {
-    use crate::mail::CommandResult;
+    use crate::error::CommandResult;
     use std::future::{Ready, ready};
     use std::path::PathBuf;
     use tauri::AppHandle;

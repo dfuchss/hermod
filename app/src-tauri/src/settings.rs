@@ -2,28 +2,25 @@
 //! its sender identities and security settings, the named signatures and the pinned recipient
 //! keys.
 
-use crate::mail::{CommandResult, account_id};
+use crate::error::CommandResult;
+use crate::mail::account_id;
 use hermod_engine::{ConnectionSecurity, Connector, Engine, Incoming};
 use hermod_protocol::{
     AccountSecurity, GeneralSettings, Identity, MailLayout, NewAccount, PinnedKey, PopOptions,
     ProtectionScheme, Signature,
 };
 
-fn text<E: std::fmt::Display>(error: E) -> String {
-    error.to_string()
-}
-
 pub(crate) async fn general_settings<C: Connector>(
     engine: &Engine<C>,
 ) -> CommandResult<GeneralSettings> {
-    engine.general_settings().await.map_err(text)
+    Ok(engine.general_settings().await?)
 }
 
 pub(crate) async fn set_general_settings<C: Connector>(
     engine: &Engine<C>,
     settings: GeneralSettings,
 ) -> CommandResult<()> {
-    engine.set_general_settings(settings).await.map_err(text)
+    Ok(engine.set_general_settings(settings).await?)
 }
 
 pub(crate) async fn set_mail_layout<C: Connector>(
@@ -31,10 +28,9 @@ pub(crate) async fn set_mail_layout<C: Connector>(
     layout: MailLayout,
     list_height: Option<u32>,
 ) -> CommandResult<()> {
-    engine
+    Ok(engine
         .set_mail_layout(layout, list_height)
-        .await
-        .map_err(text)
+        .await?)
 }
 
 /// The edit form of a mail account as it is configured, with an empty password (sending
@@ -107,10 +103,9 @@ pub(crate) async fn set_identities<C: Connector>(
     account: &str,
     identities: Vec<Identity>,
 ) -> CommandResult<()> {
-    engine
+    Ok(engine
         .set_identities(&account_id(account)?, identities)
-        .await
-        .map_err(text)
+        .await?)
 }
 
 pub(crate) fn signatures<C: Connector>(engine: &Engine<C>) -> Vec<Signature> {
@@ -122,14 +117,14 @@ pub(crate) async fn set_signatures<C: Connector>(
     engine: &Engine<C>,
     signatures: Vec<Signature>,
 ) -> CommandResult<Vec<Signature>> {
-    engine.set_signatures(signatures).await.map_err(text)
+    Ok(engine.set_signatures(signatures).await?)
 }
 
 pub(crate) fn account_security<C: Connector>(
     engine: &Engine<C>,
     account: &str,
 ) -> CommandResult<AccountSecurity> {
-    engine.account_security(&account_id(account)?).map_err(text)
+    Ok(engine.account_security(&account_id(account)?)?)
 }
 
 pub(crate) async fn set_account_security<C: Connector>(
@@ -138,10 +133,9 @@ pub(crate) async fn set_account_security<C: Connector>(
     security: AccountSecurity,
 ) -> CommandResult<()> {
     let _editing = crate::mail::ACCOUNT_EDIT.lock().await;
-    engine
+    Ok(engine
         .set_account_security(&account_id(account)?, security)
-        .await
-        .map_err(text)
+        .await?)
 }
 
 pub(crate) async fn move_account<C: Connector>(
@@ -150,20 +144,18 @@ pub(crate) async fn move_account<C: Connector>(
     direction: hermod_protocol::MoveDirection,
 ) -> CommandResult<()> {
     let _editing = crate::mail::ACCOUNT_EDIT.lock().await;
-    engine
+    Ok(engine
         .move_account(&account_id(account)?, direction)
-        .await
-        .map_err(text)
+        .await?)
 }
 
 pub(crate) async fn invitation_calendar<C: Connector>(
     engine: &Engine<C>,
     account: &str,
 ) -> CommandResult<Option<hermod_protocol::AccountCalendar>> {
-    engine
+    Ok(engine
         .invitation_calendar(&account_id(account)?)
-        .await
-        .map_err(text)
+        .await?)
 }
 
 pub(crate) async fn set_invitation_calendar<C: Connector>(
@@ -172,14 +164,13 @@ pub(crate) async fn set_invitation_calendar<C: Connector>(
     calendar: Option<hermod_protocol::AccountCalendar>,
 ) -> CommandResult<()> {
     let _editing = crate::mail::ACCOUNT_EDIT.lock().await;
-    engine
+    Ok(engine
         .set_invitation_calendar(&account_id(account)?, calendar)
-        .await
-        .map_err(text)
+        .await?)
 }
 
 pub(crate) async fn pinned_keys<C: Connector>(engine: &Engine<C>) -> CommandResult<Vec<PinnedKey>> {
-    engine.pinned_keys().await.map_err(text)
+    Ok(engine.pinned_keys().await?)
 }
 
 pub(crate) async fn forget_pinned_key<C: Connector>(
@@ -187,10 +178,9 @@ pub(crate) async fn forget_pinned_key<C: Connector>(
     scheme: ProtectionScheme,
     address: &str,
 ) -> CommandResult<()> {
-    engine
+    Ok(engine
         .forget_pinned_key(scheme, address)
-        .await
-        .map_err(text)
+        .await?)
 }
 
 #[cfg(test)]

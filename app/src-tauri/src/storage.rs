@@ -1,7 +1,8 @@
 //! What the IMAP accounts download (Settings > Storage), opening a folder that is not synced,
 //! the storage view with Free space, and searching on the servers.
 
-use crate::mail::{CommandResult, account_id};
+use crate::error::CommandResult;
+use crate::mail::account_id;
 use crate::state::AppState;
 use hermod_engine::{
     AccountStorage, Connector, DownloadOptions, Engine, FreeSpace, FreeSpaceRequest, MailboxId,
@@ -9,17 +10,12 @@ use hermod_engine::{
 };
 use tauri::{AppHandle, State};
 
-fn text(error: &hermod_engine::Error) -> String {
-    error.to_string()
-}
-
 pub(crate) fn options<C: Connector>(
     engine: &Engine<C>,
     account: &str,
 ) -> CommandResult<DownloadOptions> {
-    engine
-        .download_options(&account_id(account)?)
-        .map_err(|error| text(&error))
+    Ok(engine
+        .download_options(&account_id(account)?)?)
 }
 
 pub(crate) async fn save_options<C: Connector>(
@@ -29,11 +25,9 @@ pub(crate) async fn save_options<C: Connector>(
     let account = account_id(&options.account)?;
     engine
         .set_download_options(options)
-        .await
-        .map_err(|error| text(&error))?;
-    engine
-        .download_options(&account)
-        .map_err(|error| text(&error))
+        .await?;
+    Ok(engine
+        .download_options(&account)?)
 }
 
 /// The download options of an IMAP account.
@@ -64,7 +58,7 @@ pub(crate) async fn sync_folder(
 ) -> CommandResult<()> {
     let result = state.engine.sync_folder(MailboxId(mailbox)).await;
     crate::badge::refresh_later(&app);
-    result.map_err(|error| text(&error))
+    Ok(result?)
 }
 
 /// What the mail of each account takes on disk.
@@ -72,7 +66,7 @@ pub(crate) async fn sync_folder(
 pub(crate) async fn storage_usage(
     state: State<'_, AppState>,
 ) -> CommandResult<Vec<AccountStorage>> {
-    state.engine.storage().await.map_err(|error| text(&error))
+    Ok(state.engine.storage().await?)
 }
 
 /// What Free space would drop for the request, without dropping anything.
@@ -81,11 +75,10 @@ pub(crate) async fn free_space_preview(
     state: State<'_, AppState>,
     request: FreeSpaceRequest,
 ) -> CommandResult<FreeSpace> {
-    state
+    Ok(state
         .engine
         .free_space_preview(&request)
-        .await
-        .map_err(|error| text(&error))
+        .await?)
 }
 
 /// Drops the bodies of old or large mail the server still has (kept by their headers).
@@ -94,11 +87,10 @@ pub(crate) async fn free_space(
     state: State<'_, AppState>,
     request: FreeSpaceRequest,
 ) -> CommandResult<FreeSpace> {
-    state
+    Ok(state
         .engine
         .free_space(&request)
-        .await
-        .map_err(|error| text(&error))
+        .await?)
 }
 
 /// Searches the IMAP servers (for mail whose body is not stored).
@@ -107,11 +99,10 @@ pub(crate) async fn search_on_server(
     state: State<'_, AppState>,
     request: ServerSearchRequest,
 ) -> CommandResult<ServerSearchResult> {
-    state
+    Ok(state
         .engine
         .search_on_server(&request)
-        .await
-        .map_err(|error| text(&error))
+        .await?)
 }
 
 #[cfg(test)]
