@@ -72,6 +72,10 @@ crate::tauri::commands! {
     fn export_mbox(mailbox: i64, name: &str, transfer: u64) -> Option<ExportReport>
         = "export_folder";
 
+    fn import_eml_tree(account: &str, parent: Option<i64>, transfer: u64) -> Option<ImportReport>;
+
+    fn export_eml_tree(mailbox: i64, transfer: u64) -> Option<ExportReport>;
+
     fn save_message_eml(id: i64, subject: &str) -> bool;
 
     fn apply_settings_import(choice: &SettingsImport) -> SettingsImported;
@@ -144,13 +148,6 @@ pub(crate) fn import_into(ui: Ui, transfers: Transfers, mailbox: &MailboxSummary
     });
 }
 
-#[derive(Serialize)]
-struct TreeImportArguments<'a> {
-    account: &'a str,
-    parent: Option<i64>,
-    transfer: u64,
-}
-
 /// Asks for an `.eml` folder tree and imports it into the POP3 account `account`, inside
 /// `parent` (None: at the top).
 pub(crate) fn import_tree(
@@ -166,12 +163,7 @@ pub(crate) fn import_tree(
     let title = format!("Importing a folder tree into {place}");
     leptos::task::spawn_local(follow(transfers, transfer, title, true, Rc::clone(&done)));
     leptos::task::spawn_local(async move {
-        let arguments = TreeImportArguments {
-            account: &account,
-            parent,
-            transfer,
-        };
-        let result = call::<Option<ImportReport>>("import_eml_tree", arguments).await;
+        let result = import_eml_tree(&account, parent, transfer).await;
         done.set(true);
         transfers.close();
         // Batches stored before an error stay: show them either way.
@@ -198,11 +190,7 @@ pub(crate) fn export_tree(ui: Ui, transfers: Transfers, mailbox: &MailboxSummary
     let title = format!("Exporting {folder} as a folder tree");
     leptos::task::spawn_local(follow(transfers, transfer, title, false, Rc::clone(&done)));
     leptos::task::spawn_local(async move {
-        let arguments = ImportArguments {
-            mailbox: id,
-            transfer,
-        };
-        let result = call::<Option<ExportReport>>("export_eml_tree", arguments).await;
+        let result = export_eml_tree(id, transfer).await;
         done.set(true);
         transfers.close();
         report_export(ui, &folder, result);

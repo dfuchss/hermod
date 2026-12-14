@@ -659,7 +659,7 @@ fn modified_at(metadata: Option<&std::fs::Metadata>) -> i64 {
         .and_then(|metadata| metadata.modified().ok())
         .and_then(|modified| modified.duration_since(SystemTime::UNIX_EPOCH).ok())
         .and_then(|since| i64::try_from(since.as_secs()).ok())
-        .unwrap_or_else(crate::sync::unix_now)
+        .unwrap_or_else(hermod_protocol::unix_now)
 }
 
 fn is_eml(entry: &DirEntry) -> bool {

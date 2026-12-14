@@ -32,7 +32,8 @@ impl Random {
     }
 
     fn below(&mut self, bound: usize) -> usize {
-        usize::try_from(self.next() % u64::try_from(bound.max(1)).expect("a test step")).expect("a test step")
+        usize::try_from(self.next() % u64::try_from(bound.max(1)).expect("a test step"))
+            .expect("a test step")
     }
 
     /// True with `percent` percent.
@@ -406,7 +407,12 @@ impl Setup {
     /// The account's folders by display name, each with the subjects in it.
     async fn folders(&self, account: &str) -> BTreeMap<String, Vec<String>> {
         let mut folders = BTreeMap::new();
-        for mailbox in self.engine.mailboxes(&id(account)).await.expect("a test step") {
+        for mailbox in self
+            .engine
+            .mailboxes(&id(account))
+            .await
+            .expect("a test step")
+        {
             let mut subjects: Vec<String> = self
                 .messages(&mailbox)
                 .await
@@ -686,7 +692,10 @@ async fn a_generated_tree_imports_every_mail_once() {
 async fn a_cancelled_import_stops_while_it_sizes_the_tree() {
     let setup = Setup::new(vec![pop_account("home")]).await;
     let root = setup.path("Export");
-    write(&root.join("a/b.eml"), simple("One", Some("one"), "x").as_bytes());
+    write(
+        &root.join("a/b.eml"),
+        simple("One", Some("one"), "x").as_bytes(),
+    );
     let control = quiet();
     control.cancel();
     let report = setup
@@ -829,7 +838,12 @@ fn strip_imported(file: &[u8]) -> &[u8] {
 /// The dates of an account's messages by subject, sorted.
 async fn dates(setup: &Setup, account: &str) -> Vec<(String, i64)> {
     let mut dates = Vec::new();
-    for mailbox in setup.engine.mailboxes(&id(account)).await.expect("a test step") {
+    for mailbox in setup
+        .engine
+        .mailboxes(&id(account))
+        .await
+        .expect("a test step")
+    {
         for message in setup.messages(&mailbox).await {
             dates.push((message.subject.unwrap_or_default(), message.date));
         }

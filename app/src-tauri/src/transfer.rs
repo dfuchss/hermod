@@ -120,12 +120,11 @@ pub(crate) async fn import_eml_tree(
         return Ok(None);
     };
     let (control, _finished) = start(transfer)?;
-    state
+    let imported = state
         .engine
         .import_eml_tree(&account, parent.map(MailboxId), root, control)
-        .await
-        .map(Some)
-        .map_err(text)
+        .await?;
+    Ok(Some(imported))
 }
 
 /// Asks for a directory and writes `mailbox` with the folders inside it there as an `.eml`
@@ -142,12 +141,11 @@ pub(crate) async fn export_eml_tree(
         return Ok(None);
     };
     let (control, _finished) = start(transfer)?;
-    state
+    let exported = state
         .engine
         .export_eml_tree(MailboxId(mailbox), directory, control)
-        .await
-        .map(Some)
-        .map_err(text)
+        .await?;
+    Ok(Some(exported))
 }
 
 /// How far the import or export `transfer` is; None if it is not running.
@@ -398,7 +396,7 @@ mod dialogs {
         }
         ready(folder().and_then(|folder| {
             let root = folder.join(crate::demo::IMPORT_TREE_NAME);
-            crate::demo::write_import_tree(&root).map_err(|error| error.to_string())?;
+            crate::demo::write_import_tree(&root)?;
             Ok(Some(root))
         }))
     }
