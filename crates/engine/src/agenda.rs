@@ -2,7 +2,6 @@
 //! events (here at once, on the server through the account's op queue, guarded by the stored
 //! version).
 
-use crate::calendar::now;
 use crate::connector::Connector;
 use crate::dav_queue::{self, Deletion, Item};
 use crate::engine::Engine;
@@ -12,7 +11,7 @@ use crate::{ical, imip};
 use calcard::icalendar::{ICalendar, ICalendarProperty};
 use hermod_core::AccountId;
 use hermod_core::calendar::{CalendarId, EventId};
-use hermod_protocol::{AgendaItem, AgendaQuery, CalendarSummary, EventStatus};
+use hermod_protocol::{AgendaItem, AgendaQuery, CalendarSummary, EventStatus, unix_now};
 use hermod_store::{AgendaEntry, AgendaRange, NewEvent, Store, StoredCalendar, StoredEvent};
 
 /// Occurrences one agenda query returns at most.
@@ -84,7 +83,7 @@ impl<C: Connector> Engine<C> {
         organizing: Option<Organizing>,
     ) -> Result<EventId, Error> {
         let sending = organizing.as_ref().and_then(Organizing::sending_account);
-        let window = ical::window_around(now());
+        let window = ical::window_around(unix_now());
         let read = ical::read(&ical, window);
         if read.unreadable || read.uid.is_none() {
             return Err(Error::InvalidEvent(

@@ -31,10 +31,10 @@ use crate::import::TransferControl;
 use crate::news;
 use crate::operations::{MailboxRole, mailbox_named};
 use crate::store_handle::StoreHandle;
-use crate::sync::{Synced, unix_now};
+use crate::sync::Synced;
 use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid};
 use hermod_pop::{MAX_MESSAGE, PopError};
-use hermod_protocol::{EngineEvent, SyncCounts, TransferProgress};
+use hermod_protocol::{EngineEvent, SyncCounts, TransferProgress, unix_now};
 use hermod_store::{
     Envelope, NewMessage, OutboxState, PopOrigin, PopRecord, PopSkip, Store, SyncState,
 };

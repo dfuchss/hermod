@@ -469,7 +469,7 @@ struct Placement<'text> {
 /// Stores a new item of the kind of `kind`.
 fn insert(store: &Store, kind: Item, placement: Placement<'_>) -> Result<Item, Error> {
     let readers = Readers {
-        window: ical::window_around(crate::calendar::now()),
+        window: ical::window_around(hermod_protocol::unix_now()),
     };
     let text = placement.text.to_owned();
     Ok(match kind {

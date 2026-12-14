@@ -112,7 +112,7 @@ pub struct SystemClock;
 
 impl ReminderClock for SystemClock {
     fn now(&self) -> i64 {
-        crate::calendar::now()
+        hermod_protocol::unix_now()
     }
 
     fn instant_of_local(&self, local: i64) -> i64 {

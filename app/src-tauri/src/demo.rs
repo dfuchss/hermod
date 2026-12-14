@@ -48,7 +48,6 @@ use mail_builder::headers::content_type::ContentType;
 use mail_builder::mime::MimePart;
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The demo downloads mail of up to 4 MB by itself (more than its attachments take), so that
 /// its large mail (about 7 MB) shows downloading by hand without making the demo slow.
@@ -173,7 +172,7 @@ pub(crate) fn setup() -> Result<DemoSetup, Error> {
     let mut config = Config::default();
     let mut dav_server = None;
     if view() != "welcome" {
-        let now = unix_now();
+        let now = demo_now();
         let dav = crate::demo_dav::start(now)?;
         config.dav.push(dav.account);
         dav_server = Some(dav.server);
@@ -225,17 +224,10 @@ pub(crate) fn arrange_window(app: &tauri::AppHandle) {
 }
 
 /// The demo's "now": `HERMOD_DEMO_NOW` if set and valid, else the current time.
-fn unix_now() -> i64 {
-    if let Some(pinned) =
-        env("HERMOD_DEMO_NOW").and_then(|text| text.parse::<jiff::Timestamp>().ok())
-    {
-        return pinned.as_second();
-    }
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
-        })
+fn demo_now() -> i64 {
+    env("HERMOD_DEMO_NOW")
+        .and_then(|text| text.parse::<jiff::Timestamp>().ok())
+        .map_or_else(hermod_protocol::unix_now, |pinned| pinned.as_second())
 }
 
 fn demo_accounts() -> Vec<AccountConfig> {

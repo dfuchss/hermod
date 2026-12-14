@@ -9,7 +9,8 @@
 //! and goes to the outbox once the server has the change. Someone else's invitation cannot be
 //! changed here, and nothing is ever sent for it but the user's answer.
 
-use crate::calendar::{Respond, now};
+use crate::calendar::Respond;
+use hermod_protocol::unix_now;
 use crate::connector::Connector;
 use crate::dav_queue::{self, Invitations, Item, Rebuild as _};
 use crate::engine::Engine;
@@ -244,7 +245,7 @@ impl<C: Connector> Engine<C> {
     /// that sends for its calendar.
     async fn created(&self, draft: &EventDraft) -> Result<Change, Error> {
         let draft = with_weekday(draft);
-        let mut text = event_edit::new_event(&draft, now()).map_err(Error::InvalidEvent)?;
+        let mut text = event_edit::new_event(&draft, unix_now()).map_err(Error::InvalidEvent)?;
         let calendar = CalendarId(draft.calendar);
         let me = self.all_own_addresses();
         if draft
@@ -288,9 +289,9 @@ impl<C: Connector> Engine<C> {
             .is_some_and(|instance| instance.recurrence_id.is_some());
         let mut changed = match &instance {
             Some(instance) if instance.recurrence_id.is_some() => {
-                event_edit::edit_occurrence(text, instance, &draft, now())
+                event_edit::edit_occurrence(text, instance, &draft, unix_now())
             }
-            _ => event_edit::edit_series(text, &draft, now()),
+            _ => event_edit::edit_series(text, &draft, unix_now()),
         }
         .map_err(Error::InvalidEvent)?;
         // The attendees are written only if the user changed them: an untouched list keeps
@@ -360,7 +361,7 @@ impl<C: Connector> Engine<C> {
         Some(Organizing {
             sender: self.sender_with(&organizer.email),
             me,
-            now: now(),
+            now: unix_now(),
             least_sequence: 0,
             choices: self.invitation_choices(),
         })
@@ -612,7 +613,7 @@ fn without_occurrence(loaded: &Loaded, occurrence: Option<OccurrenceRef>) -> Res
     let instance = instance(loaded, occurrence)?
         .filter(|instance| instance.recurrence_id.is_some())
         .ok_or_else(|| Error::InvalidEvent("the event does not repeat".to_owned()))?;
-    let text = event_edit::delete_occurrence(&loaded.event.ical, &instance, now())
+    let text = event_edit::delete_occurrence(&loaded.event.ical, &instance, unix_now())
         .map_err(Error::InvalidEvent)?;
     Ok(Change {
         calendar: loaded.calendar.id,
@@ -756,7 +757,7 @@ impl Organizing {
             ICalendar::parse(&stored.ical).map_or(0, |object| imip::sequence(&object));
         let prepared = self.prepare(store, (stored.calendar, Some(event)), stored.ical, true)?;
         let renewed = dav_queue::Readers {
-            window: ical::window_around(now()),
+            window: ical::window_around(unix_now()),
         }
         .event(stored.remote_id, stored.version, prepared.text);
         store.update_event(event, &renewed)?;
@@ -1033,7 +1034,7 @@ fn answered(
     let not_invited = || refused("you are not among the attendees");
     let Some(instance) = instance else {
         let copy = imip::calendar_copy(&loaded.object, me, response).ok_or_else(not_invited)?;
-        let reply = imip::reply(&loaded.object, me, response, now()).ok_or_else(not_invited)?;
+        let reply = imip::reply(&loaded.object, me, response, unix_now()).ok_or_else(not_invited)?;
         return Ok((copy, reply));
     };
     let (with_override, occurrence) =
@@ -1041,7 +1042,7 @@ fn answered(
     let copy =
         imip::occurrence_copy(&with_override, me, response, &occurrence).ok_or_else(not_invited)?;
     let single = event_edit::only_occurrence(&with_override, &occurrence);
-    let reply = imip::reply(&single, me, response, now()).ok_or_else(not_invited)?;
+    let reply = imip::reply(&single, me, response, unix_now()).ok_or_else(not_invited)?;
     Ok((copy, reply))
 }
 

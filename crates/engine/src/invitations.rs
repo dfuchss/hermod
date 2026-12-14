@@ -13,7 +13,8 @@
 //! stored and works as before, with the sender mismatch warning.
 
 use crate::agenda::writable_calendar;
-use crate::calendar::{Respond, now};
+use crate::calendar::Respond;
+use hermod_protocol::unix_now;
 use crate::connector::Connector;
 use crate::dav_actor::DavCommand;
 use crate::dav_queue::{self, Item};
@@ -165,7 +166,7 @@ impl<C: Connector> Engine<C> {
             })?;
         let organizer = imip::organizer(invitation)
             .ok_or_else(|| refused("the invitation names no organizer to answer"))?;
-        let reply = imip::reply(invitation, &me.email, response, now())
+        let reply = imip::reply(invitation, &me.email, response, unix_now())
             .ok_or_else(|| refused("you are not among the attendees"))?;
         let stored = self.stored(&found.uid).await?;
         let summary = summary_of(invitation);

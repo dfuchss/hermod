@@ -382,7 +382,7 @@ impl Run {
             date: message
                 .internal_date
                 .or(envelope.date)
-                .unwrap_or_else(crate::sync::unix_now),
+                .unwrap_or_else(hermod_protocol::unix_now),
             flags: marks.flags.into_iter().collect(),
             message_id: envelope.message_id,
             bytes: marked(&message.bytes),

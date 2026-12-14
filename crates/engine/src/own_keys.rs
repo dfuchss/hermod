@@ -20,7 +20,7 @@ use crate::config::AccountConfig;
 use crate::connector::Connector;
 use crate::engine::Engine;
 use crate::error::Error;
-use crate::sync::unix_now;
+use hermod_protocol::unix_now;
 
 const DAY: i64 = 86_400;
 

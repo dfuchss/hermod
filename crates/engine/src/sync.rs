@@ -18,10 +18,9 @@ use hermod_imap::{
     ChangeDetection, ImapSession, KnownMailboxState, MailboxInfo, MailboxStatus, MessageSize,
     RawMessage, SpecialUse, UidSet,
 };
-use hermod_protocol::{DownloadPolicy, NewMailItem, SyncCounts};
+use hermod_protocol::{DownloadPolicy, NewMailItem, SyncCounts, unix_now};
 use hermod_store::{Envelope, MessageLocation, MissingBody, NewMessage, SyncState};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The most message bytes (by `RFC822.SIZE`) per `UID FETCH` of full bodies: one batch is one
 /// step of the sync, so commands of the user wait at most for one batch. A larger message
@@ -861,14 +860,6 @@ impl PreparedMessage {
             has_attachments: self.has_attachments,
         }
     }
-}
-
-pub(crate) fn unix_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
-        })
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@
 use std::borrow::Cow;
 
 use base64::Engine as _;
+use hermod_protocol::unix_now;
 use mail_builder::MessageBuilder;
 use mail_builder::headers::address::Address;
 use mail_builder::headers::content_type::ContentType;
@@ -162,14 +163,6 @@ pub fn compose_copy(
 }
 
 /// Now, Unix seconds.
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
-        })
-}
-
 /// The bytes of a draft as kept in a Drafts mailbox: like [`compose`], but recipients may still
 /// be missing and Bcc is written (only the user's own mailbox sees it), with a stable
 /// `message_id` across saves.

@@ -137,7 +137,7 @@ impl<C: Connector> Engine<C> {
         let criteria = BodyCriteria {
             arrived_before: request
                 .older_than_days
-                .map(|days| crate::sync::unix_now() - i64::from(days) * DAY),
+                .map(|days| hermod_protocol::unix_now() - i64::from(days) * DAY),
             larger_than: request
                 .larger_than_kb
                 .map(|kilobytes| u64::from(kilobytes) * 1024),

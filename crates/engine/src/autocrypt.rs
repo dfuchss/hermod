@@ -85,7 +85,7 @@ fn sighting_date(sighting: &AutocryptSighting, arrived: i64) -> i64 {
 
 /// A message's date for Autocrypt: never later than now.
 pub(crate) fn effective_date(date: i64) -> i64 {
-    date.min(crate::sync::unix_now())
+    date.min(hermod_protocol::unix_now())
 }
 
 /// The key Autocrypt offers for a peer: its own header's, else gossip.

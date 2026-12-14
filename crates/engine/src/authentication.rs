@@ -251,7 +251,7 @@ fn signature_result(output: &DkimOutput<'_>, from_domain: &str) -> DkimSignature
     let domain = output
         .signature()
         .map_or_else(String::new, |signature| signature.d.to_ascii_lowercase());
-    let now = u64::try_from(crate::sync::unix_now()).unwrap_or_default();
+    let now = u64::try_from(hermod_protocol::unix_now()).unwrap_or_default();
     let expired_on = output
         .signature()
         .filter(|_| expired)

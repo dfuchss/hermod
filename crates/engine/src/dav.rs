@@ -347,7 +347,7 @@ impl<C: Connector> Engine<C> {
                         Error::DavChange("this change is no longer waiting".to_owned())
                     })?;
                 let readers = dav_queue::Readers {
-                    window: crate::ical::window_around(crate::calendar::now()),
+                    window: crate::ical::window_around(hermod_protocol::unix_now()),
                 };
                 dav_queue::resolve(store, id, choice, &readers, |store| match renewing {
                     Some((event, organizing)) => organizing.renew(store, event),

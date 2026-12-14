@@ -1,4 +1,5 @@
-//! Wire types shared by the backend and the UI. Must compile for wasm: serde only.
+//! Wire types shared by the backend and the UI. Must compile for wasm: serde only (and
+//! [`unix_now`] for the backend).
 
 use serde::{Deserialize, Serialize};
 
@@ -145,6 +146,17 @@ pub enum HourCycle {
     H23,
 }
 
+
+/// Now, as Unix seconds (0 if the clock is before 1970). For the backend crates only: the
+/// UI's wasm has no system clock.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
+}
 #[cfg(test)]
 mod tests {
     use super::*;

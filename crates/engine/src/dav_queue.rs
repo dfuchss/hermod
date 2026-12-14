@@ -1042,7 +1042,7 @@ fn raise_sequence(store: &Store, id: EventId, least: i64) -> Result<(), Error> {
     }
     crate::organizer::set_sequence(&mut object, least);
     let event = Readers {
-        window: ical::window_around(crate::calendar::now()),
+        window: ical::window_around(hermod_protocol::unix_now()),
     }
     .event(stored.remote_id, stored.version, object.to_string());
     store.update_event(id, &event)?;
@@ -1070,7 +1070,7 @@ fn rebase(
         Item::Event(id) => {
             let stored = store.event(id)?;
             let event = Readers {
-                window: ical::window_around(crate::calendar::now()),
+                window: ical::window_around(hermod_protocol::unix_now()),
             }
             .event(remote_id.unwrap_or(stored.remote_id), version, stored.ical);
             store.update_event(id, &event)?;
@@ -1164,7 +1164,7 @@ pub(crate) fn forget_version(
             }
             store.set_calendar_sync_token(stored.calendar, None)?;
             let mut event = Readers {
-                window: ical::window_around(crate::calendar::now()),
+                window: ical::window_around(hermod_protocol::unix_now()),
             }
             .event(stored.remote_id, String::new(), stored.ical);
             event.version = String::new();
@@ -1198,7 +1198,7 @@ pub(crate) fn finish_save(
     saved: RemoteItem,
 ) -> Result<(), Error> {
     let readers = Readers {
-        window: ical::window_around(crate::calendar::now()),
+        window: ical::window_around(hermod_protocol::unix_now()),
     };
     // The invitation mail goes once the server has exactly what it tells of: not if the item
     // changed meanwhile (its mail then waits with the change still queued) or is gone.

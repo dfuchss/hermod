@@ -392,7 +392,7 @@ pub(crate) async fn save_draft(
         .map_err(|error| error.to_string())?;
     Ok(DraftSaved {
         draft: saved,
-        saved_at: unix_now(),
+        saved_at: hermod_protocol::unix_now(),
         encrypted,
     })
 }
@@ -540,15 +540,6 @@ pub(crate) async fn close_all(app: &AppHandle) -> bool {
         }
     }
     all_closed
-}
-
-/// Now, Unix seconds.
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
-        })
 }
 
 /// The compose fields of a saved draft.

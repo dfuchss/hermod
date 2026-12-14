@@ -14,11 +14,10 @@ use crate::ical;
 use hermod_core::AccountId;
 use hermod_core::calendar::{CalendarBackend, CalendarId, InvitationAnswer, RemoteCalendar};
 use hermod_core::collections::{CollectionBackend, ItemVersion, RemoteItem};
-use hermod_protocol::{DavCollectionKind, EngineEvent, ItemCounts};
+use hermod_protocol::{DavCollectionKind, EngineEvent, ItemCounts, unix_now};
 use hermod_store::{
     CollectionKind, EventChanges, ListedCollection, NewEvent, Store, StoredCalendar, StoredEvent,
 };
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A calendar backend and the calendars with events it found.
 pub(crate) struct DiscoveredCalendars<Backend> {
@@ -52,15 +51,6 @@ pub(crate) async fn discovered<'slot, C: Connector>(
     Ok(slot.insert(DiscoveredCalendars { backend, calendars }))
 }
 
-/// Now as Unix seconds.
-pub(crate) fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
-        .unwrap_or_default()
-}
-
 /// Syncs every calendar of the account: one that fails is reported and the others go on,
 /// unless the failure ends the sync (see [`ends_the_sync`]). Events expanded for a window that
 /// is about to end are expanded anew first.
@@ -68,7 +58,7 @@ pub(crate) async fn sync_calendars<C: Connector>(
     slot: &mut Option<DiscoveredCalendars<C::Calendars>>,
     context: &DavContext<C>,
 ) -> Result<(), Error> {
-    let window = ical::window_around(now());
+    let window = ical::window_around(unix_now());
     context
         .store
         .run(move |store| renew_occurrences(store, window))
@@ -289,7 +279,7 @@ pub(crate) async fn respond<C: Connector>(
     let backend = &mut discovered(slot, context).await?.backend;
     let responded = backend.respond(&answer).await?;
     if let Some(saved) = responded.item {
-        let window = ical::window_around(now());
+        let window = ical::window_around(unix_now());
         let stored = new_event(saved, window).0;
         let calendar = respond.calendar.id;
         let existing = respond.event.as_ref().map(|event| event.id);

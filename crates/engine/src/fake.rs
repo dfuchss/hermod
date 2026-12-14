@@ -22,7 +22,7 @@ use crate::connector::{CheckedLogin, Connector, PasswordSource, checked_dav_back
 use crate::error::Error;
 pub use crate::fake_pop::{FakePopServer, FakePopSession, Stall};
 use crate::operations::OutgoingMail;
-use crate::sync::unix_now;
+use hermod_protocol::unix_now;
 pub use hermod_dav::fake::FakeDavServer;
 use hermod_dav::{CalDavBackend, CardDavBackend, Transport};
 use hermod_imap::{
