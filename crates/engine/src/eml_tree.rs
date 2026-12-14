@@ -106,7 +106,8 @@ struct Prepared {
     known_as: Vec<String>,
     size: usize,
     /// Its share of the memory budget, given back when it is stored or dropped.
-    _budget: Option<OwnedSemaphorePermit>,
+    #[expect(dead_code, reason = "held, never read: dropping it gives the room back")]
+    budget: Option<OwnedSemaphorePermit>,
 }
 
 /// The memory budget of an import ([`BUDGET_KIB`]), which the reader thread waits for.
@@ -618,7 +619,7 @@ fn tree_item(
     Some(
         match prepare(entry.path(), modified_at(metadata.as_ref())) {
             Ok(mut mail) => {
-                mail._budget = Some(budget.take(mail.size)?);
+                mail.budget = Some(budget.take(mail.size)?);
                 Item::Mail {
                     folder,
                     file,
@@ -723,7 +724,7 @@ fn prepare(path: &Path, modified: i64) -> Result<Prepared, String> {
         message,
         known_as,
         size,
-        _budget: None,
+        budget: None,
     })
 }
 
