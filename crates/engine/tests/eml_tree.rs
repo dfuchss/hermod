@@ -478,19 +478,9 @@ fn simple(subject: &str, id: Option<&str>, body: &str) -> String {
 
 // -- the reported cases --
 
-/// A tree with one case each: duplicates within a folder and across folders, a mail the Inbox
-/// has, the same Message-ID with other content, LF and CRLF copies, a mail without Message-ID
-/// twice, a mail without Date, broken files and a file that is not .eml; a folder with mail and
-/// folders. A second run adds nothing.
-#[tokio::test]
-async fn an_eml_tree_becomes_folders_without_duplicates() {
-    let setup = Setup::new(vec![pop_account("home")]).await;
-    let in_inbox = simple("Already downloaded", Some("downloaded"), "from the server");
-    setup.server.pop().deliver(in_inbox.as_bytes());
-    setup.engine.sync(&id("home")).await.unwrap();
-    assert_eq!(setup.total("home").await, 1);
-
-    let root = setup.path("Mailbox");
+/// The tree of `an_eml_tree_becomes_folders_without_duplicates` in `root`; `in_inbox` is
+/// the mail the Inbox has.
+fn write_cases(root: &Path, in_inbox: &str) {
     let twice = simple("Twice in one folder", Some("twice"), "same");
     let shared = simple("In two folders", Some("shared"), "same everywhere");
     let anonymous = simple("No Message-ID", None, "only the hash tells");
@@ -517,9 +507,9 @@ async fn an_eml_tree_becomes_folders_without_duplicates() {
     std::fs::File::options()
         .write(true)
         .open(root.join("Other/Deep/er/j.eml"))
-        .unwrap()
+        .expect("a test step")
         .set_modified(modified)
-        .unwrap();
+        .expect("a test step");
     write(&root.join("Other/empty.eml"), b"");
     write(&root.join("Other/binary.eml"), &[0xff, 0xfe, 0x00, 0x01]);
     write(
@@ -527,7 +517,23 @@ async fn an_eml_tree_becomes_folders_without_duplicates() {
         b"Subject: not an eml\r\n\r\nx\r\n",
     );
     write(&root.join("Other/.DS_Store"), b"\0\0");
-    std::fs::create_dir_all(root.join("Empty")).unwrap();
+    std::fs::create_dir_all(root.join("Empty")).expect("a test step");
+}
+
+/// A tree with one case each: duplicates within a folder and across folders, a mail the Inbox
+/// has, the same Message-ID with other content, LF and CRLF copies, a mail without Message-ID
+/// twice, a mail without Date, broken files and a file that is not .eml; a folder with mail and
+/// folders. A second run adds nothing.
+#[tokio::test]
+async fn an_eml_tree_becomes_folders_without_duplicates() {
+    let setup = Setup::new(vec![pop_account("home")]).await;
+    let in_inbox = simple("Already downloaded", Some("downloaded"), "from the server");
+    setup.server.pop().deliver(in_inbox.as_bytes());
+    setup.engine.sync(&id("home")).await.unwrap();
+    assert_eq!(setup.total("home").await, 1);
+
+    let root = setup.path("Mailbox");
+    write_cases(&root, &in_inbox);
 
     let report = setup.import("home", &root).await;
     assert_eq!(report.imported, 6, "{report:#?}");
@@ -703,8 +709,7 @@ fn tree_files(root: &Path) -> BTreeMap<String, Vec<Vec<u8>>> {
 
 /// A folder exported as a tree reads back into another account as the same folders with the
 /// same mail, which exports as the same tree; importing the export where it came from adds
-/// nothing. Dates survive (a mail without Date by its file's time). Folders of an IMAP account
-/// export too.
+/// nothing. Dates survive (a mail without Date by its file's time).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_exported_tree_reads_back_the_same() {
     let setup = Setup::new(vec![
@@ -771,7 +776,13 @@ async fn an_exported_tree_reads_back_the_same() {
         .unwrap();
     assert!(out.join("Export (2)").is_dir());
 
-    // An IMAP folder exports too, and imports into a POP3 account.
+    setup.engine.shutdown().await;
+}
+
+/// A folder of an IMAP account exports as a tree too, which imports into a POP3 account.
+#[tokio::test]
+async fn an_imap_folder_exports_into_a_pop3_account() {
+    let setup = Setup::new(vec![pop_account("copy"), imap_account()]).await;
     setup.server.deliver(
         "INBOX",
         simple("From the server", Some("imap"), "synced").as_bytes(),
