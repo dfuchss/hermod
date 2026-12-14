@@ -162,7 +162,6 @@ pub fn compose_copy(
     })
 }
 
-/// Now, Unix seconds.
 /// The bytes of a draft as kept in a Drafts mailbox: like [`compose`], but recipients may still
 /// be missing and Bcc is written (only the user's own mailbox sees it), with a stable
 /// `message_id` across saves.
