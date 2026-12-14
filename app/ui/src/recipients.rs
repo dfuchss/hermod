@@ -8,7 +8,7 @@ use crate::api;
 use crate::format;
 use crate::icon::Icon;
 use crate::technical_text::technical_text;
-use hermod_protocol::{RecipientSuggestion, SuggestionSource};
+use hermod_protocol::{Person, RecipientSuggestion, SuggestionSource};
 use leptos::prelude::*;
 use leptos::web_sys::KeyboardEvent;
 
@@ -623,10 +623,60 @@ fn finish(text: &str) -> Option<String> {
     Some(format!("{}, ", text.trim_end()))
 }
 
+/// The people in an address field (its finished entries and the one being typed), as name
+/// and address: `Name <address>` or a bare address.
+pub(crate) fn people(text: &str) -> Vec<Person> {
+    let mut found: Vec<Person> = entries(text).into_iter().map(person).collect();
+    let typed = text[entry_start(text)..].trim();
+    if !typed.is_empty() {
+        found.push(person(typed));
+    }
+    found
+}
+
+fn person(entry: &str) -> Person {
+    let entry = entry.trim();
+    match entry.rfind('<') {
+        Some(open) if entry.ends_with('>') => {
+            let name = entry[..open].trim();
+            let name = name
+                .strip_prefix('"')
+                .and_then(|name| name.strip_suffix('"'))
+                .map_or_else(
+                    || name.to_owned(),
+                    |quoted| quoted.replace("\\\"", "\"").replace("\\\\", "\\"),
+                );
+            Person {
+                name: (!name.trim().is_empty()).then(|| name.trim().to_owned()),
+                email: entry[open + 1..entry.len() - 1].trim().to_owned(),
+            }
+        }
+        _ => Person {
+            name: None,
+            email: entry.trim_matches('"').to_owned(),
+        },
+    }
+}
+
+/// The text of an address field holding `people`, each a finished entry.
+pub(crate) fn people_text(people: &[Person]) -> String {
+    people.iter().fold(String::new(), |mut text, person| {
+        text.push_str(&mailbox_text(person.name.as_deref(), &person.email));
+        text.push_str(", ");
+        text
+    })
+}
+
 /// `Name <address>`, the name quoted when it holds characters with a meaning in addresses.
 fn mailbox(suggestion: &RecipientSuggestion) -> String {
+    mailbox_text(suggestion.name.as_deref(), &suggestion.email)
+}
+
+/// `Name <address>` for `name` and `email`, the name quoted when it holds characters with a
+/// meaning in addresses.
+fn mailbox_text(name: Option<&str>, email: &str) -> String {
     // Line breaks or other control characters (from a vCard or a header) become spaces.
-    let name = suggestion.name.as_deref().map(|name| {
+    let name = name.map(|name| {
         name.chars()
             .map(|character| {
                 if character.is_control() {
@@ -644,12 +694,12 @@ fn mailbox(suggestion: &RecipientSuggestion) -> String {
                 .any(|character| "()<>[]:;@\\,.\"".contains(character));
             if special {
                 let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
-                format!("\"{escaped}\" <{}>", suggestion.email)
+                format!("\"{escaped}\" <{email}>")
             } else {
-                format!("{name} <{}>", suggestion.email)
+                format!("{name} <{email}>")
             }
         }
-        _ => suggestion.email.clone(),
+        _ => email.to_owned(),
     }
 }
 
@@ -663,6 +713,30 @@ mod tests {
             email: email.to_owned(),
             source: SuggestionSource::Contact,
         }
+    }
+
+    #[test]
+    fn people_survive_the_field_and_back() {
+        let invited = vec![
+            Person {
+                name: Some("Doe, Jane \"JD\"".to_owned()),
+                email: "jane@example.org".to_owned(),
+            },
+            Person {
+                name: None,
+                email: "bob@example.org".to_owned(),
+            },
+            Person {
+                name: Some("Ann".to_owned()),
+                email: "ann@example.org".to_owned(),
+            },
+        ];
+        let text = people_text(&invited);
+        assert_eq!(people(&text), invited);
+        // The entry being typed counts too.
+        let typed = format!("{text}cleo@example.org");
+        assert_eq!(people(&typed).len(), 4);
+        assert_eq!(people("").len(), 0);
     }
 
     #[test]

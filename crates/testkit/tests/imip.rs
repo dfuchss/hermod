@@ -1,15 +1,17 @@
 //! Invitations (iMIP) end to end through real servers: an organizer's REQUEST arrives over IMAP
 //! (Dovecot), the answer is PUT into the calendar on Nextcloud or Radicale and the REPLY goes
 //! out through SMTP (Postfix) into the organizer's INBOX; then one occurrence of a recurring
-//! series is declined from the calendar, its REPLY naming that occurrence.
+//! series is declined from the calendar, its REPLY naming that occurrence. The organizer's
+//! side: on Radicale (no scheduling) Hermod mails the invitation, update and cancellation
+//! through Postfix; Nextcloud schedules itself, so Hermod mails nothing there.
 //!
 //! `scripts/integration.sh imip` (it removes the containers afterwards)
 #![cfg(feature = "it")]
 
 use hermod_engine::{
-    AccountId, AgendaQuery, CalendarId, DavAccountConfig, Engine, EngineSettings, Error, EventId,
-    InvitationMethod, InvitationResponse, MessageId, OccurrenceRef, Participation, PasswordSource,
-    TlsConnector,
+    AccountId, AgendaQuery, CalendarId, DavAccountConfig, Engine, EngineSettings, Error,
+    EventDraft, EventId, InvitationMethod, InvitationResponse, InvitationsBy, MessageId,
+    OccurrenceRef, Participation, PasswordSource, Person, TlsConnector,
 };
 use hermod_testkit::accounts::{account_id, eventually, imap_account, message};
 use hermod_testkit::dav::{self, DavServer, USER};
@@ -111,6 +113,7 @@ impl<'a> Setup<'a> {
             contacts: false,
             calendars: true,
             insecure_plain_loopback: true,
+            invitations_by: hermod_engine::InvitationsBy::default(),
             collections: hermod_engine::DavCollections::default(),
         };
         let engine = Engine::open(
@@ -359,4 +362,309 @@ async fn invitations_are_answered_through_radicale_and_postfix() {
         organizer: "quinn",
     };
     answers_invitations(&*dav::radicale().await, people).await;
+}
+
+impl Setup<'_> {
+    /// My new event `summary` on 12 May next year, 10:00 to 11:00 UTC, with `attendee` (a
+    /// user of the mail server) invited.
+    async fn draft(&self, summary: &str, attendee: &str) -> EventDraft {
+        let year = year();
+        EventDraft {
+            calendar: self.calendar().await.0,
+            summary: summary.to_owned(),
+            location: String::new(),
+            description: String::new(),
+            all_day: false,
+            start: format!("{year}-05-12T10:00"),
+            end: format!("{year}-05-12T11:00"),
+            time_zone: Some("UTC".to_owned()),
+            repeat: None,
+            custom_repeat: false,
+            reminder_minutes: None,
+            attendees: vec![Person {
+                name: Some("Attendee".to_owned()),
+                email: mail::address(attendee),
+            }],
+        }
+    }
+
+    /// The change reaches the calendar server, then the outbox goes out.
+    async fn land(&self) {
+        self.engine.sync_dav(&cloud()).await.expect("DAV sync");
+        self.engine.sync(&account_id()).await.expect("mail sync");
+    }
+
+    /// The calendar part of the mail `subject` once it is in `user`'s INBOX.
+    async fn mailed_to(&self, user: &str, subject: &str) -> String {
+        eventually(
+            &format!("{subject:?} in {user}'s INBOX"),
+            Duration::from_secs(30),
+            || async {
+                self.mail
+                    .doveadm(user, &["search"], &["mailbox", "INBOX", "subject", subject])
+                    .await
+                    .lines()
+                    .count()
+                    == 1
+            },
+        )
+        .await;
+        let arguments = ["text", "mailbox", "INBOX", "subject", subject];
+        let fetched = self.mail.doveadm(user, &["fetch"], &arguments).await;
+        let raw = fetched
+            .strip_prefix("text:")
+            .unwrap_or(&fetched)
+            .trim_start();
+        let parts = hermod_mime::calendar_parts(raw.as_bytes());
+        assert_eq!(parts.len(), 1, "{fetched}");
+        parts[0].text.replace("\r\n ", "").replace("\n ", "")
+    }
+
+    /// How many messages about `summary` `user` has in the INBOX.
+    async fn told(&self, user: &str, summary: &str) -> usize {
+        self.mail.count(user, "INBOX", &["subject", summary]).await
+    }
+}
+
+/// Radicale does not schedule: Hermod mails the invitation, the update and the cancellation
+/// itself once the server has each change, and the copy there tells a server to keep out.
+async fn invites_by_mail(setup: &Setup<'_>, attendee: &str) {
+    let me = mail::address(setup.people.me);
+    let draft = setup.draft("Site visit", attendee).await;
+    let plan = setup
+        .engine
+        .invitation_plan(None, None, Some(&draft))
+        .await
+        .expect("plan");
+    assert!(!plan.by_server && plan.invited.len() == 1, "{plan:?}");
+    let event = setup.engine.create_event(&draft).await.expect("create");
+    setup.land().await;
+    let request = setup.mailed_to(attendee, "Invitation: Site visit").await;
+    assert_has(
+        &request,
+        &[
+            "METHOD:REQUEST",
+            "SEQUENCE:0",
+            &me,
+            &mail::address(attendee),
+        ],
+    );
+    let copy = setup.stored(event).await;
+    assert_eq!(copy.matches("SCHEDULE-AGENT=CLIENT").count(), 2, "{copy}");
+
+    let mut moved = draft.clone();
+    moved.start = moved.start.replace("T10:00", "T14:00");
+    moved.end = moved.end.replace("T11:00", "T15:00");
+    setup
+        .engine
+        .update_event(event, None, &moved)
+        .await
+        .expect("move");
+    setup.land().await;
+    let update = setup
+        .mailed_to(attendee, "Updated invitation: Site visit")
+        .await;
+    assert_has(&update, &["METHOD:REQUEST", "SEQUENCE:1", "T140000"]);
+
+    setup.engine.delete_event(event).await.expect("delete");
+    setup.land().await;
+    let cancel = setup.mailed_to(attendee, "Cancelled: Site visit").await;
+    assert_has(
+        &cancel,
+        &["METHOD:CANCEL", "SEQUENCE:2", "STATUS:CANCELLED"],
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn my_event_on_radicale_invites_its_attendee_by_mail() {
+    let dav = dav::radicale().await;
+    let people = People {
+        me: "rita",
+        organizer: "rita",
+    };
+    let setup = Setup::new(mail::shared().await, &dav, people);
+    setup.sync().await;
+    invites_by_mail(&setup, "sam").await;
+    setup.engine.shutdown().await;
+}
+
+/// Left to Hermod, deleting `event`, which Nextcloud scheduled: Hermod marks Nextcloud's copy
+/// SCHEDULE-AGENT=CLIENT first (Nextcloud takes it), then deletes it and mails the only
+/// cancellation.
+async fn deletes_with_a_mark(setup: &Setup<'_>, event: EventId) {
+    choose(setup, InvitationsBy::Hermod).await;
+    setup.engine.delete_event(event).await.expect("delete");
+    setup.land().await;
+    let cancel = setup.mailed_to("leo", "Cancelled: Budget review").await;
+    assert_has(&cancel, &["METHOD:CANCEL", "STATUS:CANCELLED"]);
+    let conflicts = setup.engine.dav_conflicts().await.expect("conflicts");
+    assert!(
+        conflicts.is_empty(),
+        "Nextcloud took the marked copy: {conflicts:?}"
+    );
+    assert_eq!(setup.told("leo", "Cancelled: Budget review").await, 1);
+}
+
+/// From now on the calendar account's invitations are sent `by`.
+async fn choose(setup: &Setup<'_>, by: InvitationsBy) {
+    let mut account = setup.engine.config().dav[0].clone();
+    account.invitations_by = by;
+    setup
+        .engine
+        .update_dav_account(account)
+        .await
+        .expect("choose who sends");
+}
+
+/// Whether Nextcloud scheduled the event: it writes SCHEDULE-STATUS on the attendees it
+/// delivered to (or tried to).
+fn scheduled(copy: &str) -> bool {
+    copy.replace("\r\n ", "")
+        .replace("\n ", "")
+        .contains("SCHEDULE-STATUS=")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn my_event_on_nextcloud_is_left_to_its_scheduling_for_my_address() {
+    let dav = dav::nextcloud().await;
+    let people = People {
+        me: "tom",
+        organizer: "tom",
+    };
+    let setup = Setup::new(mail::shared().await, &dav, people);
+    setup.sync().await;
+
+    // Nextcloud schedules, but the user there has no address of mine: Hermod mails.
+    let draft = setup.draft("Design review", "leo").await;
+    let plan = setup
+        .engine
+        .invitation_plan(None, None, Some(&draft))
+        .await
+        .expect("plan");
+    assert!(!plan.by_server && plan.organizer_unknown, "{plan:?}");
+    let unknown = setup.engine.create_event(&draft).await.expect("create");
+    setup.land().await;
+    setup.mailed_to("leo", "Invitation: Design review").await;
+    let copy = setup.stored(unknown).await;
+    assert!(copy.contains("SCHEDULE-AGENT=CLIENT"), "{copy}");
+    assert!(!scheduled(&copy), "Nextcloud left it alone: {copy}");
+
+    // Left to Nextcloud anyway (the account set to the server), it tells nobody: it takes the
+    // user for an attendee of someone else's event. That is why Automatic checks the address.
+    choose(&setup, InvitationsBy::Server).await;
+    let silent = setup.draft("Silent review", "leo").await;
+    let silent = setup.engine.create_event(&silent).await.expect("create");
+    setup.land().await;
+    let copy = setup.stored(silent).await;
+    eprintln!("organizer unknown to Nextcloud, its copy:\n{copy}");
+    assert!(
+        !copy.contains("SCHEDULE-AGENT") && !scheduled(&copy),
+        "{copy}"
+    );
+    choose(&setup, InvitationsBy::Automatic).await;
+
+    // Once the user's address on Nextcloud is mine, it schedules for it, and Hermod mails
+    // nothing.
+    dav.set_email(&mail::address(setup.people.me)).await;
+    setup.sync().await;
+    let known_draft = setup.draft("Budget review", "leo").await;
+    let plan = setup
+        .engine
+        .invitation_plan(None, None, Some(&known_draft))
+        .await
+        .expect("plan");
+    assert!(plan.by_server && plan.from.is_none(), "{plan:?}");
+    let known = setup
+        .engine
+        .create_event(&known_draft)
+        .await
+        .expect("create");
+    setup.land().await;
+    let copy = setup.stored(known).await;
+    eprintln!("scheduled by Nextcloud, its copy:\n{copy}");
+    assert!(!copy.contains("SCHEDULE-AGENT"), "{copy}");
+    assert!(scheduled(&copy), "Nextcloud scheduled it: {copy}");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(setup.told("leo", "Budget review").await, 0);
+
+    deletes_with_a_mark(&setup, known).await;
+    choose(&setup, InvitationsBy::Automatic).await;
+    setup.engine.shutdown().await;
+}
+
+/// Whether Nextcloud sent (or tried to send, without a mail server of its own) my answer: it
+/// writes SCHEDULE-STATUS on the ORGANIZER of my copy for the REPLY it delivered.
+fn answered_by_server(copy: &str) -> bool {
+    copy.replace("\r\n ", "")
+        .replace("\n ", "")
+        .lines()
+        .any(|line| line.starts_with("ORGANIZER") && line.contains("SCHEDULE-STATUS="))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker (scripts/integration.sh)"]
+async fn on_nextcloud_the_server_sends_my_answer_to_a_new_invitation() {
+    let dav = dav::nextcloud().await;
+    let people = People {
+        me: "mia",
+        organizer: "ken",
+    };
+    let setup = Setup::new(mail::shared().await, &dav, people);
+    dav.set_email(&mail::address(people.me)).await;
+    setup.sync().await;
+
+    // A new copy sends no reply while it is unanswered (on every sabre/dav server), so the
+    // reply Hermod's answer gets is the only one. Nextcloud 33 and later (sabre/vobject patched
+    // as 4.5.8) reply to a new copy that is answered already; older ones never do.
+    let control = |uid: &str, partstat: &str| {
+        request(people, uid, "Control", "")
+            .replace("METHOD:REQUEST\r\n", "")
+            .replace("PARTSTAT=NEEDS-ACTION;RSVP=TRUE", partstat)
+    };
+    dav.put_event("control-1", &control("control-1", "PARTSTAT=NEEDS-ACTION"))
+        .await;
+    let unanswered = dav.get(&dav.event_path("control-1")).await;
+    assert!(!answered_by_server(&unanswered), "{unanswered}");
+    dav.put_event("control-2", &control("control-2", "PARTSTAT=ACCEPTED"))
+        .await;
+    let answered = dav.get(&dav.event_path("control-2")).await;
+    eprintln!("created with an answer, Nextcloud's copy:\n{answered}");
+    assert!(answered_by_server(&answered), "{answered}");
+
+    // Hermod creates the copy unanswered, then answers it: Nextcloud replies to the change,
+    // and Hermod mails nothing.
+    let message = setup
+        .receive(
+            "Invitation: Roadmap",
+            &request(people, "roadmap-1", "Roadmap", ""),
+        )
+        .await;
+    let calendar = setup.calendar().await;
+    let invitation = setup.engine.invitation(message, 0).await.expect("read");
+    let invitation = invitation.expect("an invitation");
+    assert!(
+        invitation.server_answers.contains(&calendar.0),
+        "{invitation:?}"
+    );
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, Some(calendar), false)
+        .await
+        .expect("accept");
+    setup.sync().await;
+    let items = setup.may().await;
+    let roadmap = items
+        .iter()
+        .find(|item| item.summary.as_deref() == Some("Roadmap"))
+        .expect("Roadmap in the calendar");
+    let copy = setup.stored(EventId(roadmap.event)).await;
+    eprintln!("answered by Nextcloud, its copy:\n{copy}");
+    assert_has(&copy, &["UID:roadmap-1", "PARTSTAT=ACCEPTED"]);
+    assert!(!copy.contains("SCHEDULE-AGENT"), "{copy}");
+    assert!(answered_by_server(&copy), "Nextcloud replied: {copy}");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(setup.told(people.organizer, "Roadmap").await, 0);
+    setup.engine.shutdown().await;
 }

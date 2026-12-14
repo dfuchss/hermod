@@ -39,6 +39,14 @@ pub(crate) async fn discovered<'slot, C: Connector>(
         .connect_calendars(&context.account)
         .await?;
     let mut calendars = backend.calendars().await?;
+    // Kept for the events the user organizes, saved also offline: who tells the attendees.
+    if let Some(scheduling) = backend.scheduling() {
+        let account = context.account.id.clone();
+        context
+            .store
+            .run(move |store| store.set_scheduling(&account, &scheduling))
+            .await?;
+    }
     // Task lists and journals are not shown.
     calendars.retain(|calendar| calendar.has_events);
     Ok(slot.insert(DiscoveredCalendars { backend, calendars }))
@@ -247,10 +255,15 @@ fn new_event(item: RemoteItem, window: (i64, i64)) -> (NewEvent, bool) {
 /// An answer to an invitation for [`respond`]: the stored copy to replace (or None), the
 /// user's copy and the iTIP reply.
 pub(crate) struct Respond {
+    /// The user's address among the attendees.
+    pub(crate) me: String,
     pub(crate) calendar: StoredCalendar,
     pub(crate) event: Option<StoredEvent>,
     pub(crate) uid: String,
     pub(crate) copy: Option<String>,
+    /// For a new copy the server answers from: `copy` unanswered, created first (see
+    /// [`InvitationAnswer::unanswered`]).
+    pub(crate) unanswered: Option<String>,
     pub(crate) reply: String,
 }
 
@@ -270,6 +283,7 @@ pub(crate) async fn respond<C: Connector>(
         item: item.as_ref(),
         name: &respond.uid,
         copy: respond.copy.as_deref(),
+        unanswered: respond.unanswered.as_deref(),
         reply: &respond.reply,
     };
     let backend = &mut discovered(slot, context).await?.backend;
@@ -286,6 +300,11 @@ pub(crate) async fn respond<C: Connector>(
                 None => store.insert_event(calendar, &stored).map(drop),
             })
             .await?;
+    }
+    if responded.unanswered_only {
+        return Err(Error::Invitation(
+            "The event is in your calendar, but your answer was not sent. Answer again.".to_owned(),
+        ));
     }
     Ok(responded.reply_by_mail)
 }

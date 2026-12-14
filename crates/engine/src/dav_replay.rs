@@ -105,7 +105,9 @@ async fn replay_one<C: Connector>(
         Some(Pushed::Problem(problem)) => Ok(Some(problem)),
         // Saved: `replay_save` has settled it.
         Some(Pushed::Saved(_)) => Ok(None),
-        Some(Pushed::Deleted) | None => drop_change(&backends.context.store, operation).await,
+        Some(Pushed::Deleted) | None => {
+            drop_change(&backends.context.store, operation, change).await
+        }
     }
 }
 
@@ -174,12 +176,16 @@ async fn replay_delete<C: Connector>(
     Ok(Some(pushed))
 }
 
-/// Removes a change that is done (or about something that is gone).
+/// Removes a change that is done (or about something that is gone); a deletion's
+/// cancellations go to the outbox with it.
 async fn drop_change(
     store: &StoreHandle,
     operation: &QueuedOperation,
+    change: Change,
 ) -> Result<Option<dav_queue::Problem>, Error> {
     let id = operation.id;
-    store.run(move |store| store.remove_operation(id)).await?;
+    store
+        .try_run(move |store| dav_queue::finish_change(store, id, change))
+        .await?;
     Ok(None)
 }

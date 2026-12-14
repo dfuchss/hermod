@@ -136,7 +136,7 @@ pub(crate) fn time(text: &str) -> Option<EventTime> {
 }
 
 /// The address of an ORGANIZER or ATTENDEE, lowercase; None if it is no email address.
-fn address(entry: &ICalendarEntry) -> Option<String> {
+pub(crate) fn address(entry: &ICalendarEntry) -> Option<String> {
     let address = entry.calendar_address()?.trim();
     address.contains('@').then(|| address.to_ascii_lowercase())
 }
@@ -297,6 +297,20 @@ pub(crate) fn invited_copy(
         keep_alarms(&mut base, own);
     }
     calendar_copy(&base, me, response)
+}
+
+/// The user's copy `copy` (an iCalendar object) with the user's (`me`, lowercase) answer
+/// taken back (PARTSTAT=NEEDS-ACTION): created first on a server that sends the answer, so
+/// that the answer reaches it as a change. None if it does not parse or `me` is not invited.
+pub(crate) fn unanswered(copy: &str, me: &str) -> Option<String> {
+    let mut calendar = ICalendar::parse(copy).ok()?;
+    set_partstat(
+        &mut calendar,
+        me,
+        &ICalendarParticipationStatus::NeedsAction,
+        None,
+    )
+    .then(|| calendar.to_string())
 }
 
 /// `calendar` without any VALARM.

@@ -118,6 +118,7 @@ pub(crate) async fn add<C: Connector>(
         contacts: !new.no_contacts,
         calendars: !new.no_calendars,
         insecure_plain_loopback: false,
+        invitations_by: hermod_engine::InvitationsBy::default(),
         collections: hermod_engine::DavCollections::default(),
     };
     // A taken id is refused before the password is asked for (and checked again when added).

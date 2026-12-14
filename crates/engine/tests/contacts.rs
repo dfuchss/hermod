@@ -76,6 +76,7 @@ impl Setup {
             contacts: true,
             calendars: false,
             insecure_plain_loopback: false,
+            invitations_by: hermod_engine::InvitationsBy::default(),
             collections: hermod_engine::DavCollections::default(),
         };
         let engine = Engine::open(
@@ -416,6 +417,7 @@ async fn contacts_are_switched_off_only_once_a_waiting_change_is_settled() {
         contacts: false,
         calendars: false,
         insecure_plain_loopback: false,
+        invitations_by: hermod_engine::InvitationsBy::default(),
         collections: hermod_engine::DavCollections::default(),
     };
     let refused = setup.engine.update_dav_account(account.clone()).await;
@@ -968,6 +970,7 @@ async fn contacts_account_ids_must_be_unique_in_the_accounts_file() {
         contacts: true,
         calendars: true,
         insecure_plain_loopback: false,
+        invitations_by: hermod_engine::InvitationsBy::default(),
         collections: hermod_engine::DavCollections::default(),
     };
     let opened = Engine::open(
@@ -1322,15 +1325,7 @@ async fn waiting_changes_are_parked_before_the_new_address_is_saved() {
     )
     .expect("open engine");
     engine
-        .add_dav_account(DavAccountConfig {
-            id: cloud(),
-            url: dav.url(),
-            username: "ada".to_owned(),
-            contacts: true,
-            calendars: false,
-            insecure_plain_loopback: false,
-            collections: hermod_engine::DavCollections::default(),
-        })
+        .add_dav_account(contacts_only(dav.url()))
         .await
         .expect("added");
     engine.sync_dav(&cloud()).await.expect("sync");
@@ -1390,4 +1385,18 @@ async fn a_redirect_is_confirmed_only_for_the_url_that_was_synced() {
         setup.engine.pending_dav_redirect(&cloud()).as_deref(),
         Some(MOVED)
     );
+}
+
+/// The account `cloud` at `url`, syncing its address books only.
+fn contacts_only(url: String) -> DavAccountConfig {
+    DavAccountConfig {
+        id: cloud(),
+        url,
+        username: "ada".to_owned(),
+        contacts: true,
+        calendars: false,
+        insecure_plain_loopback: false,
+        invitations_by: hermod_engine::InvitationsBy::default(),
+        collections: hermod_engine::DavCollections::default(),
+    }
 }

@@ -23,10 +23,10 @@ pub use authentication::{
     DomainVerification, MessageAuthentication, ServerAuthentication,
 };
 pub use calendar::{
-    AccountCalendar, AgendaItem, AgendaQuery, Attendee, CalendarSummary, CancelAction,
-    EventDetails, EventDraft, EventReminder, EventStatus, EventTime, Frequency, Invitation,
-    InvitationMethod, InvitationResponse, OccurrenceRef, Participation, Person, Recurrence, Repeat,
-    RepeatEnd, StoredCopy,
+    AccountCalendar, AgendaItem, AgendaQuery, AnswerSender, Attendee, CalendarSummary,
+    CancelAction, EventDetails, EventDraft, EventReminder, EventStatus, EventTime, Frequency,
+    Invitation, InvitationMethod, InvitationPlan, InvitationResponse, OccurrenceRef, Participation,
+    Person, Recurrence, Repeat, RepeatEnd, StoredCopy,
 };
 pub use contacts::{
     AddressBookSummary, ContactCard, ContactDetails, ContactListEntry, LOCAL_ACCOUNT,
@@ -40,8 +40,8 @@ pub use crypto::{
 };
 pub use dav::{
     AddedDavAccount, ConflictChoice, DavAccountSummary, DavCollection, DavCollectionDefault,
-    DavCollectionKind, DavCollectionSync, DavConflict, DavItemKind, DavProblem, ItemCounts,
-    NewDavAccount, WAITING_CHANGES,
+    DavCollectionKind, DavCollectionSync, DavConflict, DavItemKind, DavProblem, InvitationsBy,
+    ItemCounts, NewDavAccount, WAITING_CHANGES,
 };
 pub use discovery::{
     Attempt, Discovery, DiscoveryProgress, DiscoveryStep, FoundDav, FoundServer, FoundSettings,

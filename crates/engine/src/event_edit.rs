@@ -896,6 +896,10 @@ fn draft_of(calendar: &ICalendar, index: usize, calendar_id: i64) -> Option<Even
         repeat,
         custom_repeat,
         reminder_minutes: reminder_of(calendar, index),
+        attendees: event
+            .properties(&ICalendarProperty::Attendee)
+            .filter_map(imip::person)
+            .collect(),
     })
 }
 
@@ -1021,6 +1025,7 @@ mod tests {
             repeat: None,
             custom_repeat: false,
             reminder_minutes: Some(15),
+            attendees: Vec::new(),
         }
     }
 

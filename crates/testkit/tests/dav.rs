@@ -380,6 +380,7 @@ async fn answers_one_occurrence<B: CalendarBackend>(backend: &mut B, calendar: &
             item: Some(&item),
             name: &uid,
             copy: Some(&copy),
+            unanswered: None,
             reply,
         })
         .await
@@ -485,6 +486,7 @@ fn contacts_engine(server: &DavServer, data: &TempDir) -> Engine<FakeConnector> 
         contacts: true,
         calendars: false,
         insecure_plain_loopback: false,
+        invitations_by: hermod_engine::InvitationsBy::default(),
         collections: hermod_engine::DavCollections::default(),
     };
     Engine::open(

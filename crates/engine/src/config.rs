@@ -6,6 +6,7 @@ use hermod_core::AccountId;
 use hermod_dav::collection_key;
 use hermod_imap::{Security, ServerAddress};
 use hermod_protocol::DavCollectionKind as CollectionKind;
+use hermod_protocol::InvitationsBy;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -342,6 +343,10 @@ pub struct DavAccountConfig {
     /// and events (`[dav.collections]`).
     #[serde(default, skip_serializing_if = "DavCollections::is_empty")]
     pub collections: DavCollections,
+    /// Who sends the invitations and answers of its calendars (`invitations_by = "hermod"` or
+    /// `"server"`); by default the server if it schedules, else Hermod.
+    #[serde(default, skip_serializing_if = "InvitationsBy::is_automatic")]
+    pub invitations_by: InvitationsBy,
 }
 
 impl DavAccountConfig {
@@ -970,6 +975,7 @@ mod tests {
             contacts: false,
             calendars: true,
             insecure_plain_loopback: false,
+            invitations_by: InvitationsBy::default(),
             collections: DavCollections::default(),
         }
     }
@@ -1283,6 +1289,7 @@ mod tests {
             contacts: true,
             calendars: false,
             insecure_plain_loopback: false,
+            invitations_by: InvitationsBy::default(),
             collections: DavCollections::default(),
         };
         config.add_dav_account(cloud.clone()).unwrap();
@@ -1313,6 +1320,30 @@ mod tests {
     }
 
     #[test]
+    fn who_sends_invitations_is_automatic_unless_chosen_and_round_trips() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("accounts.toml");
+        let mut config: Config = toml::from_str(
+            "[[dav]]\nid = \"cloud\"\nurl = \"https://cloud.example.org\"\nusername = \"ada\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.dav[0].invitations_by, InvitationsBy::Automatic);
+        config.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("invitations_by"), "{text}");
+        for (choice, written) in [
+            (InvitationsBy::Hermod, "invitations_by = \"hermod\""),
+            (InvitationsBy::Server, "invitations_by = \"server\""),
+        ] {
+            config.dav[0].invitations_by = choice;
+            config.save(&path).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains(written), "{text}");
+            assert_eq!(Config::load(&path).unwrap(), config);
+        }
+    }
+
+    #[test]
     fn the_same_server_is_its_host_port_and_user() {
         let account = |url: &str, username: &str| DavAccountConfig {
             id: AccountId::new("cloud").unwrap(),
@@ -1321,6 +1352,7 @@ mod tests {
             contacts: true,
             calendars: true,
             insecure_plain_loopback: false,
+            invitations_by: InvitationsBy::default(),
             collections: DavCollections::default(),
         };
         let cloud = account("https://cloud.example.org", "ada");

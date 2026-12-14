@@ -7,6 +7,7 @@ use crate::connector::Connector;
 use crate::dav_queue::{self, Deletion, Item};
 use crate::engine::Engine;
 use crate::error::Error;
+use crate::events::Organizing;
 use crate::{ical, imip};
 use calcard::icalendar::{ICalendar, ICalendarProperty};
 use hermod_core::AccountId;
@@ -69,6 +70,20 @@ impl<C: Connector> Engine<C> {
         event: Option<EventId>,
         ical: String,
     ) -> Result<EventId, Error> {
+        self.store_event(calendar, event, ical, None).await
+    }
+
+    /// [`Self::save_event`]; the user's own event (`organizing`) is readied in the same
+    /// transaction, with the mail to its attendees waiting with the queued save (see
+    /// [`Organizing::prepare`]).
+    pub(crate) async fn store_event(
+        &self,
+        calendar: CalendarId,
+        event: Option<EventId>,
+        ical: String,
+        organizing: Option<Organizing>,
+    ) -> Result<EventId, Error> {
+        let sending = organizing.as_ref().and_then(Organizing::sending_account);
         let window = ical::window_around(now());
         let read = ical::read(&ical, window);
         if read.unreadable || read.uid.is_none() {
@@ -77,53 +92,35 @@ impl<C: Connector> Engine<C> {
             ));
         }
         let accounts = self.dav_account_ids();
-        let title = summary_of(&ical);
-        let (account, id) = self
+        let (account, id, mailed) = self
             .store
             .try_run(move |store| {
                 let calendar = writable_calendar(store, calendar, &accounts)?;
-                store.atomically(|store| {
-                    let (remote_id, version, existing) = match event {
-                        Some(id) => {
-                            let stored = store.event(id)?;
-                            if stored.calendar != calendar.id {
-                                return Err(Error::InvalidEvent(
-                                    "the event is in another calendar".to_owned(),
-                                ));
-                            }
-                            (stored.remote_id, stored.version, Some(id))
-                        }
-                        None => (dav_queue::pending_id(store)?, String::new(), None),
-                    };
-                    let new = NewEvent {
-                        remote_id,
-                        version,
-                        ical,
-                        uid: read.uid,
-                        window,
-                        occurrences: read.occurrences,
-                    };
-                    let id = match existing {
-                        Some(id) => {
-                            store.update_event(id, &new)?;
-                            id
-                        }
-                        None => store.insert_event(calendar.id, &new)?,
-                    };
-                    dav_queue::queue_save(store, &calendar.account, Item::Event(id), &title, None)?;
-                    Ok((calendar.account.clone(), id))
-                })
+                let saving = Saving {
+                    calendar: &calendar,
+                    event,
+                    read,
+                    window,
+                    organizing: organizing.as_ref(),
+                };
+                let (id, mailed) =
+                    store.atomically(|store| store_and_queue(store, saving, ical))?;
+                Ok((calendar.account, id, mailed))
             })
             .await?;
-        self.nudge_dav(&account).await;
+        match sending.filter(|_| mailed) {
+            Some(sending) => self.nudge_dav_then_outbox(&account, &sending).await,
+            None => self.nudge_dav(&account).await,
+        }
         Ok(id)
     }
 
     /// Deletes the event here at once and on the server when the account's waiting changes
     /// are replayed (if the server still has the stored version; else the user chooses).
-    /// The user's own event with other attendees is refused: Hermod cannot tell them.
+    /// The attendees of the user's own event get a cancellation once the server deleted it.
     pub async fn delete_event(&self, event: EventId) -> Result<(), Error> {
-        self.check_deletable(event).await?;
+        let organizing = self.organizing_event(event).await?;
+        let sending = organizing.as_ref().and_then(Organizing::sending_account);
         let accounts = self.dav_account_ids();
         let account = self
             .store
@@ -131,6 +128,10 @@ impl<C: Connector> Engine<C> {
                 let stored = store.event(event)?;
                 let calendar = writable_calendar(store, stored.calendar, &accounts)?;
                 let title = summary_of(&stored.ical);
+                let (mail, marked) = match &organizing {
+                    Some(organizing) => organizing.cancellations(store, &stored)?,
+                    None => (Vec::new(), None),
+                };
                 let deletion = Deletion {
                     account: &calendar.account,
                     item: Item::Event(event),
@@ -138,14 +139,86 @@ impl<C: Connector> Engine<C> {
                     remote_id: &stored.remote_id,
                     version: &stored.version,
                     title: &title,
+                    mail,
+                    marked,
                 };
                 dav_queue::queue_delete(store, &deletion)?;
                 Ok(calendar.account)
             })
             .await?;
-        self.nudge_dav(&account).await;
+        match sending {
+            Some(sending) => self.nudge_dav_then_outbox(&account, &sending).await,
+            None => self.nudge_dav(&account).await,
+        }
         Ok(())
     }
+}
+
+/// An event to store: where, replacing which, as read for the agenda, and (the user's own
+/// event) who organizes it.
+struct Saving<'a> {
+    calendar: &'a StoredCalendar,
+    event: Option<EventId>,
+    read: ical::ReadObject,
+    window: (i64, i64),
+    organizing: Option<&'a Organizing>,
+}
+
+/// Stores `ical` and queues its save (call inside a transaction); the user's own event is
+/// readied first, with the mail to its attendees waiting with the save. Returns the event and
+/// whether mail waits with it.
+fn store_and_queue(
+    store: &Store,
+    saving: Saving<'_>,
+    ical: String,
+) -> Result<(EventId, bool), Error> {
+    let calendar = saving.calendar;
+    let (remote_id, version, existing) = match saving.event {
+        Some(id) => {
+            let stored = store.event(id)?;
+            if stored.calendar != calendar.id {
+                return Err(Error::InvalidEvent(
+                    "the event is in another calendar".to_owned(),
+                ));
+            }
+            (stored.remote_id, stored.version, Some(id))
+        }
+        None => (dav_queue::pending_id(store)?, String::new(), None),
+    };
+    // The user's own event: the mail that waits with the change (None: none, also none from
+    // an earlier change); someone else's: what waits is left alone.
+    let (ical, invitations) = match saving.organizing {
+        Some(organizing) => {
+            let prepared = organizing.prepare(store, (calendar.id, existing), ical, true)?;
+            (prepared.text, Some(prepared.invitations))
+        }
+        None => (ical, None),
+    };
+    let title = summary_of(&ical);
+    let new = NewEvent {
+        remote_id,
+        version,
+        ical,
+        uid: saving.read.uid,
+        window: saving.window,
+        occurrences: saving.read.occurrences,
+    };
+    let id = match existing {
+        Some(id) => {
+            store.update_event(id, &new)?;
+            id
+        }
+        None => store.insert_event(calendar.id, &new)?,
+    };
+    dav_queue::queue_save(store, &calendar.account, Item::Event(id), &title, None)?;
+    let mailed = invitations
+        .as_ref()
+        .and_then(Option::as_ref)
+        .is_some_and(|invitations| !invitations.mail.is_empty());
+    if let Some(invitations) = invitations {
+        dav_queue::set_invitations(store, Item::Event(id), invitations)?;
+    }
+    Ok((id, mailed))
 }
 
 /// The calendar of a DAV account, if the server lets the user change it.

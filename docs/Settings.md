@@ -156,6 +156,7 @@ Contacts (CardDAV) and calendars (CalDAV) of one server, with one login.
 | `username` | string | Login name (HTTP Basic; for Nextcloud with an app password). |
 | `contacts` | bool, `true` | Sync the address books. |
 | `calendars` | bool, `true` | Sync the calendars. |
+| `invitations_by` | `"automatic"`, `"hermod"` or `"server"`; `"automatic"` | Who sends the invitations of your events and your answers to invitations: the calendar server if it schedules for your address, Hermod by mail, or the server always (see Contacts and Calendar, Inviting people). |
 | `insecure_plain_loopback` | bool, `false` | Test only: also plain `http://` to this computer, for the local test servers. Set only in the file; the app marks such accounts. |
 
 `[dav.collections]` (under its `[[dav]]`) keeps which address books and calendars are synced and which are the defaults, set in Settings → Accounts. A collection is named by its URL as the server lists it (e.g. `/remote.php/dav/calendars/ada/holidays`), not by its name, which can change. Hermod writes the path only, without a final `/` and with percent-encoding decoded where a path allows it; it reads a full URL or another spelling of the same path as the same collection. Editing the account keeps these choices; another server or user starts them afresh.

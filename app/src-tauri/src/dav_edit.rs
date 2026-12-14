@@ -13,7 +13,7 @@ use crate::state::AppState;
 use hermod_engine::{AddressBookId, CalendarId, ContactId, EventId};
 use hermod_protocol::{
     AddressBookSummary, ConflictChoice, ContactCard, ContactDetails, ContactListEntry, DavConflict,
-    EventDetails, EventDraft, InvitationResponse, OccurrenceRef,
+    EventDetails, EventDraft, InvitationPlan, InvitationResponse, OccurrenceRef,
 };
 use tauri::State;
 
@@ -177,6 +177,23 @@ pub(crate) async fn update_event(
     state
         .engine
         .update_event(EventId(event), occurrence, &draft)
+        .await
+        .map_err(message)
+}
+
+/// The mail saving the editor's fields (`draft`), deleting one occurrence (`draft` None) or
+/// deleting the event (both None) would send to the attendees of the user's own event, for
+/// the user to confirm first.
+#[tauri::command]
+pub(crate) async fn event_invitation_plan(
+    state: State<'_, AppState>,
+    event: Option<i64>,
+    occurrence: Option<OccurrenceRef>,
+    draft: Option<EventDraft>,
+) -> CommandResult<InvitationPlan> {
+    state
+        .engine
+        .invitation_plan(event.map(EventId), occurrence, draft.as_ref())
         .await
         .map_err(message)
 }

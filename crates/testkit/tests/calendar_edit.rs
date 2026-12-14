@@ -82,6 +82,7 @@ impl<'a> Setup<'a> {
             contacts: false,
             calendars: true,
             insecure_plain_loopback: false,
+            invitations_by: hermod_engine::InvitationsBy::default(),
             collections: hermod_engine::DavCollections::default(),
         };
         let engine = Engine::open(
@@ -192,6 +193,7 @@ fn draft(calendar: CalendarId, summary: &str, start: &str, end: &str) -> EventDr
         repeat: None,
         custom_repeat: false,
         reminder_minutes: Some(10),
+        attendees: Vec::new(),
     }
 }
 

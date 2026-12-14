@@ -33,6 +33,7 @@ const COMMANDS: &[&str] = &[
     "event_details",
     "create_event",
     "update_event",
+    "event_invitation_plan",
     "delete_event",
     "move_event",
     "respond_to_event",

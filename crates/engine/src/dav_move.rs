@@ -84,6 +84,19 @@ pub(crate) fn move_item(
                 "A change of this item waits for your choice. Settle it first.".to_owned(),
             ));
         }
+        if waiting.as_ref().is_some_and(|(_, payload)| {
+            payload
+                .invitations
+                .as_ref()
+                .is_some_and(|invitations| !invitations.mail.is_empty())
+        }) {
+            // The mail would get lost with the change it waits for.
+            return Err(Error::DavChange(
+                "Mail to the attendees waits to go out with a change of this event. Move it \
+                 once the server has that change."
+                    .to_owned(),
+            ));
+        }
         if let Some((operation, _)) = &waiting {
             store.remove_operation(operation.id)?;
         }
@@ -148,6 +161,7 @@ fn move_to_local(
             collection: original.collection,
             id: original.remote_id.clone(),
             version: original.version.clone(),
+            marked: None,
         }),
         moved_to_local: true,
         ..titled(original)
@@ -243,6 +257,7 @@ fn move_stored(
             collection: original.collection,
             id: original.remote_id.clone(),
             version: original.version.clone(),
+            marked: None,
         }),
         waits_for: Some(save),
         ..titled(original)
@@ -573,6 +588,7 @@ mod tests {
             contacts: true,
             calendars: false,
             insecure_plain_loopback: false,
+            invitations_by: crate::InvitationsBy::default(),
             collections: DavCollections::default(),
         }
     }

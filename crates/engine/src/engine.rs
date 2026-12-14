@@ -1141,7 +1141,10 @@ impl<C: Connector> Engine<C> {
     }
 
     /// The command channel of the account's actor, starting the actor first if needed.
-    async fn actor_commands(&self, account: &AccountId) -> Result<mpsc::Sender<Command>, Error> {
+    pub(crate) async fn actor_commands(
+        &self,
+        account: &AccountId,
+    ) -> Result<mpsc::Sender<Command>, Error> {
         let mut actors = self.actors.lock().await;
         if self.is_relocating() {
             return Err(Error::Relocating);

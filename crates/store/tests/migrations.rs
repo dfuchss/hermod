@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 /// The schema version this code builds (the number of `M::up` steps).
-const CURRENT_VERSION: u32 = 7;
+const CURRENT_VERSION: u32 = 8;
 
 fn fixture(version: u32) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/v{version}/index.sqlite"))
@@ -288,6 +288,11 @@ fn write_current_fixture() {
         has_attachments: false,
     };
     store.insert_messages(inbox, &[message]).unwrap();
+    let scheduling = hermod_core::calendar::Scheduling {
+        server: true,
+        addresses: vec!["fixture@example.invalid".to_owned()],
+    };
+    store.set_scheduling(&account, &scheduling).unwrap();
     drop(store);
     std::fs::create_dir_all(target.parent().unwrap()).unwrap();
     // Closing checkpointed the WAL into the main file.

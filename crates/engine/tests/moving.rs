@@ -82,6 +82,7 @@ fn account(name: &str, user: &str, server: &FakeDavServer) -> DavAccountConfig {
         contacts: true,
         calendars: true,
         insecure_plain_loopback: false,
+        invitations_by: hermod_engine::InvitationsBy::default(),
         collections: hermod_engine::DavCollections::default(),
     }
 }

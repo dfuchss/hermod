@@ -3,7 +3,8 @@
 use crate::tauri::call;
 use hermod_protocol::{
     AddressBookSummary, ConflictChoice, ContactCard, ContactDetails, ContactListEntry,
-    DavAccountSummary, DavConflict, EventDetails, EventDraft, InvitationResponse, OccurrenceRef,
+    DavAccountSummary, DavConflict, EventDetails, EventDraft, InvitationPlan, InvitationResponse,
+    OccurrenceRef,
 };
 use serde::Serialize;
 
@@ -159,6 +160,28 @@ pub(crate) async fn update_event(
         draft,
     };
     call("update_event", arguments).await
+}
+
+#[derive(Serialize)]
+struct PlanArguments<'a> {
+    event: Option<i64>,
+    occurrence: Option<OccurrenceRef>,
+    draft: Option<&'a EventDraft>,
+}
+
+/// The mail saving `draft` (or, without it, deleting the occurrence or the event) would send
+/// to the attendees of the user's own event.
+pub(crate) async fn invitation_plan(
+    event: Option<i64>,
+    occurrence: Option<OccurrenceRef>,
+    draft: Option<&EventDraft>,
+) -> Result<InvitationPlan, String> {
+    let arguments = PlanArguments {
+        event,
+        occurrence,
+        draft,
+    };
+    call("event_invitation_plan", arguments).await
 }
 
 /// Deletes the whole event (`occurrence` None) or one occurrence.

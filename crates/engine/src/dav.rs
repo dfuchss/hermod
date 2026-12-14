@@ -9,6 +9,7 @@ use crate::dav_queue;
 use crate::engine::Engine;
 use crate::error::Error;
 use hermod_core::AccountId;
+use hermod_core::calendar::Scheduling;
 use hermod_protocol::{
     AddressBookSummary, ConflictChoice, DavAccountSummary, DavCollectionKind, DavConflict,
 };
@@ -198,6 +199,7 @@ impl<C: Connector> Engine<C> {
                     .map(|calendar| calendar_summary(calendar, choices))
                     .collect(),
                 insecure_local_test: account.insecure_plain_loopback,
+                invitations_by: account.invitations_by,
                 collections,
             });
         }
@@ -244,6 +246,30 @@ impl<C: Connector> Engine<C> {
         let _ = self
             .send_dav_command(account, DavCommand::Replay { reply: None })
             .await;
+    }
+
+    /// Like [`Self::nudge_dav`]; once that replay is done, the mail account `sending` sends
+    /// its outbox, where the replay put the invitation mail of the changes the server took.
+    /// Without waiting; a paused or stopped actor is skipped (its next run sends the mail).
+    pub(crate) async fn nudge_dav_then_outbox(&self, account: &AccountId, sending: &AccountId) {
+        self.reminders.calendars_changed();
+        let dav = self.dav_commands(account).await.ok();
+        let mail = self.actor_commands(sending).await.ok();
+        tokio::spawn(async move {
+            if let Some(dav) = dav {
+                let (reply, response) = oneshot::channel();
+                let sent = dav
+                    .send(DavCommand::Replay { reply: Some(reply) })
+                    .await
+                    .is_ok();
+                if !sent || !matches!(response.await, Ok(Ok(_))) {
+                    return;
+                }
+            }
+            if let Some(mail) = mail {
+                let _ = mail.try_send(crate::actor::Command::Replay);
+            }
+        });
     }
 
     /// After a move: the target's account replays (saving the copy), then the source's account
@@ -294,6 +320,20 @@ impl<C: Connector> Engine<C> {
     /// Settles a waiting change the user's way (see [`ConflictChoice`]), then replays.
     pub async fn resolve_dav_conflict(&self, id: i64, choice: ConflictChoice) -> Result<(), Error> {
         let accounts = self.dav_account_ids();
+        // The user's own event kept over the server's copy: its waiting mail is written anew,
+        // as its SEQUENCE may have gone up (see `dav_queue::keep_mine`).
+        let mut renewing = None;
+        if choice == ConflictChoice::KeepMine
+            && let Some(event) = self
+                .store
+                .try_run(move |store| dav_queue::mailing_event(store, id))
+                .await?
+        {
+            renewing = self
+                .organizing_event(event)
+                .await?
+                .map(|organizing| (event, organizing));
+        }
         let account = self
             .store
             .try_run(move |store| {
@@ -309,7 +349,10 @@ impl<C: Connector> Engine<C> {
                 let readers = dav_queue::Readers {
                     window: crate::ical::window_around(crate::calendar::now()),
                 };
-                dav_queue::resolve(store, id, choice, &readers)?;
+                dav_queue::resolve(store, id, choice, &readers, |store| match renewing {
+                    Some((event, organizing)) => organizing.renew(store, event),
+                    None => Ok(()),
+                })?;
                 Ok(account)
             })
             .await?;
@@ -405,6 +448,16 @@ pub(crate) fn register(
     account: &DavAccountConfig,
 ) -> Result<(), hermod_store::Error> {
     store.upsert_account(&account.id)?;
+    // Google always schedules, for the account's address: so taken until the first discovery
+    // says more, also offline.
+    if hermod_dav::is_google_url(&account.url) && store.scheduling(&account.id)?.is_none() {
+        let login = account.username.trim().to_ascii_lowercase();
+        let scheduling = Scheduling {
+            server: true,
+            addresses: login.contains('@').then_some(login).into_iter().collect(),
+        };
+        store.set_scheduling(&account.id, &scheduling)?;
+    }
     // If the queue cannot be read, nothing is removed.
     let Ok((books, calendars)) = dav_queue::collections_with_changes(store, &account.id) else {
         return Ok(());

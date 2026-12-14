@@ -2,7 +2,7 @@
 //! calendars with their colors, sync with and without `sync-collection`, `calendar-multiget`,
 //! and changes guarded by `ETag`s.
 
-use hermod_core::calendar::{CalendarBackend, InvitationAnswer, Responded};
+use hermod_core::calendar::{CalendarBackend, InvitationAnswer, Responded, Scheduling};
 use hermod_core::collections::{BackendError, Changes, CollectionBackend, ItemVersion};
 use hermod_dav::fake::FakeDavServer;
 use hermod_dav::{CalDavBackend, Credentials, Transport};
@@ -120,6 +120,41 @@ async fn events_sync_through_sync_collection_and_calendar_multiget() {
     assert!(matches!(listing.changes, Changes::Complete(items) if items.len() == 1));
 }
 
+#[tokio::test]
+async fn the_listing_finds_out_whether_the_server_schedules_itself() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    let mut listing = backend(&server.dav_url());
+    assert_eq!(listing.scheduling(), None);
+    listing.calendars().await.expect("calendars");
+    assert_eq!(listing.scheduling(), Some(Scheduling::default()));
+    assert!(
+        server
+            .requests()
+            .iter()
+            .any(|request| request.starts_with("OPTIONS ")),
+        "{:?}",
+        server.requests()
+    );
+
+    server.set_auto_schedule(true);
+    server.set_calendar_addresses(&["Ada@Example.invalid"]);
+    listing.calendars().await.expect("calendars");
+    assert_eq!(
+        listing.scheduling(),
+        Some(Scheduling {
+            server: true,
+            addresses: vec!["ada@example.invalid".to_owned()],
+        })
+    );
+
+    // A server that does not answer OPTIONS for a moment says nothing about it: the listing
+    // goes on, and what was found before is not overwritten.
+    server.refuse_options();
+    let mut later = backend(&server.dav_url());
+    assert_eq!(later.calendars().await.expect("calendars").len(), 1);
+    assert_eq!(later.scheduling(), None);
+}
+
 async fn backend_without_sync(server: &FakeDavServer) -> CalDavBackend {
     let mut backend = backend(&server.dav_url());
     backend.calendars().await.expect("calendars");
@@ -190,6 +225,7 @@ async fn an_answer_puts_the_copy_and_leaves_the_reply_to_be_mailed() {
             item: None,
             name: "invited",
             copy: Some(&copy),
+            unanswered: None,
             reply,
         },
     )
@@ -211,6 +247,7 @@ async fn an_answer_puts_the_copy_and_leaves_the_reply_to_be_mailed() {
             item: Some(&stale),
             name: "invited",
             copy: Some(&event("invited", "Changed")),
+            unanswered: None,
             reply,
         },
     )
@@ -225,6 +262,7 @@ async fn an_answer_puts_the_copy_and_leaves_the_reply_to_be_mailed() {
             item: None,
             name: "other",
             copy: None,
+            unanswered: None,
             reply,
         },
     )
@@ -232,6 +270,34 @@ async fn an_answer_puts_the_copy_and_leaves_the_reply_to_be_mailed() {
     .expect("declined");
     assert_eq!(declined.item, None);
     assert_eq!(declined.reply_by_mail.as_deref(), Some(reply));
+}
+
+#[tokio::test]
+async fn a_new_copy_for_the_server_to_answer_from_is_created_unanswered_then_answered() {
+    let server = FakeDavServer::start("ada", "secret").await;
+    let calendar = server.calendar("personal");
+    let mut backend = backend(&server.dav_url());
+    backend.calendars().await.expect("calendars");
+    let unanswered = event("invited", "Unanswered");
+    let copy = event("invited", "Answered");
+    let reply = "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nEND:VCALENDAR\r\n";
+    let responded = answer(
+        &mut backend,
+        &InvitationAnswer {
+            collection: &calendar,
+            item: None,
+            name: "invited",
+            copy: Some(&copy),
+            unanswered: Some(&unanswered),
+            reply,
+        },
+    )
+    .await
+    .expect("answered");
+    let item = responded.item.expect("the copy is kept");
+    assert_eq!(server.data(&item.id).as_deref(), Some(copy.as_str()));
+    let bodies: Vec<String> = server.puts().into_iter().map(|(_, body)| body).collect();
+    assert_eq!(bodies, [unanswered, copy]);
 }
 
 #[tokio::test]

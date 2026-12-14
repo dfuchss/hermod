@@ -112,6 +112,7 @@ impl Setup {
             contacts: false,
             calendars: true,
             insecure_plain_loopback: false,
+            invitations_by: hermod_engine::InvitationsBy::default(),
             collections: DavCollections::default(),
         });
         let file = directory.path().join("accounts.toml");

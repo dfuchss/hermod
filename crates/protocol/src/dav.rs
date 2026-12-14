@@ -4,6 +4,29 @@ use crate::{AddressBookSummary, CalendarSummary};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+/// Who sends the invitations, updates and cancellations of the user's own events and the
+/// user's answers to invitations, for the calendars of a DAV account.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InvitationsBy {
+    /// The calendar server if it schedules (RFC 6638 `calendar-auto-schedule`, or Google)
+    /// for the user's address, else Hermod.
+    #[default]
+    Automatic,
+    /// Hermod, by mail (iMIP); the server is told to keep out (SCHEDULE-AGENT=CLIENT).
+    Hermod,
+    /// The calendar server; Hermod mails nothing.
+    Server,
+}
+
+impl InvitationsBy {
+    /// Whether it is the default, [`Self::Automatic`].
+    #[must_use]
+    pub fn is_automatic(&self) -> bool {
+        *self == Self::Automatic
+    }
+}
+
 /// A configured DAV account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DavAccountSummary {
@@ -22,6 +45,9 @@ pub struct DavAccountSummary {
     /// servers): the UI marks the account as an insecure local test connection.
     #[serde(default)]
     pub insecure_local_test: bool,
+    /// Who sends invitations and answers for its calendars.
+    #[serde(default)]
+    pub invitations_by: InvitationsBy,
     /// Every address book and calendar the server listed (for the kinds the account syncs),
     /// synced or not, so that one switched off can be switched on again.
     #[serde(default)]
@@ -88,6 +114,9 @@ pub struct NewDavAccount {
     pub contacts: bool,
     /// Sync the calendars.
     pub calendars: bool,
+    /// Who sends invitations and answers for its calendars.
+    #[serde(default)]
+    pub invitations_by: InvitationsBy,
 }
 
 impl fmt::Debug for NewDavAccount {
@@ -100,6 +129,7 @@ impl fmt::Debug for NewDavAccount {
             .field("password", &"<redacted>")
             .field("contacts", &self.contacts)
             .field("calendars", &self.calendars)
+            .field("invitations_by", &self.invitations_by)
             .finish()
     }
 }

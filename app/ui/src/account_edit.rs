@@ -15,7 +15,7 @@ use crate::settings::{DialogHeading, FormFooter};
 use crate::state::{NoticeKind, Ui};
 use crate::tauri::call;
 use crate::technical_text::technical_text;
-use hermod_protocol::{NewAccount, NewDavAccount, WAITING_CHANGES};
+use hermod_protocol::{InvitationsBy, NewAccount, NewDavAccount, WAITING_CHANGES};
 use leptos::prelude::*;
 use serde::Serialize;
 
@@ -182,16 +182,12 @@ pub(crate) fn EditDavAccount(
     let password = RwSignal::new(String::new());
     let contacts = RwSignal::new(form.contacts);
     let calendars = RwSignal::new(form.calendars);
+    let invitations_by = RwSignal::new(form.invitations_by);
     let old_host = [url_host(&form.url)];
     let foreign =
         Memo::new(move |_| changed_hosts_to_confirm(&old_host, &[url_host(&url.get())], ""));
     let trusted = confirmation(foreign);
-    let needed = Signal::derive(move || {
-        original.with_value(|old| {
-            url_host(&old.url) != url_host(&url.get())
-                || old.username.trim() != username.get().trim()
-        })
-    });
+    let needed = password_needed(original, url, username);
     let blocked = Signal::derive(move || !foreign.with(Vec::is_empty) && !trusted.get());
     let save = move |discard_waiting: bool| {
         let account = NewDavAccount {
@@ -200,6 +196,7 @@ pub(crate) fn EditDavAccount(
             password: password.get_untracked(),
             contacts: contacts.get_untracked(),
             calendars: calendars.get_untracked(),
+            invitations_by: offered(&url.get_untracked(), invitations_by.get_untracked()),
             ..original.get_value()
         };
         run_account_change(ui, error, done, update_dav(ui, account, discard_waiting));
@@ -223,6 +220,7 @@ pub(crate) fn EditDavAccount(
             <PasswordAgain needed />
             <label class="check"><input type="checkbox" bind:checked=contacts />"Sync address books"</label>
             <label class="check"><input type="checkbox" bind:checked=calendars />"Sync calendars"</label>
+            <InvitationsChoice invitations_by google=Signal::derive(move || is_google(&url.get())) />
             <DiscardOffer
                 error
                 blocked
@@ -231,6 +229,80 @@ pub(crate) fn EditDavAccount(
             />
             <FormFooter error done action="Save" disabled=blocked />
         </form>
+    }
+}
+
+/// Whether the password must be typed again: the form goes to another server or user than
+/// the `original` one.
+fn password_needed(
+    original: StoredValue<NewDavAccount>,
+    url: RwSignal<String>,
+    username: RwSignal<String>,
+) -> Signal<bool> {
+    Signal::derive(move || {
+        original.with_value(|old| {
+            url_host(&old.url) != url_host(&url.get())
+                || old.username.trim() != username.get().trim()
+        })
+    })
+}
+
+/// The choices of who sends invitations and answers: the value in the form, and its label.
+const INVITATIONS_BY: [(InvitationsBy, &str, &str); 3] = [
+    (InvitationsBy::Automatic, "automatic", "Automatic"),
+    (InvitationsBy::Hermod, "hermod", "Hermod, by mail"),
+    (InvitationsBy::Server, "server", "Calendar server"),
+];
+
+/// Who sends the invitations, updates and cancellations of the user's events and the answers
+/// to invitations, for this account's calendars.
+#[component]
+fn InvitationsChoice(
+    invitations_by: RwSignal<InvitationsBy>,
+    google: Signal<bool>,
+) -> impl IntoView {
+    let shown = move || match invitations_by.get() {
+        InvitationsBy::Hermod if google.get() => InvitationsBy::Automatic,
+        choice => choice,
+    };
+    let change = move |event: leptos::ev::Event| {
+        let value = event_target_value(&event);
+        if let Some((choice, _, _)) = INVITATIONS_BY.iter().find(|(_, key, _)| *key == value) {
+            invitations_by.set(*choice);
+        }
+    };
+    view! {
+        <label>"Invitations and replies sent by"
+            <select on:change=change>
+                {INVITATIONS_BY.map(|(choice, key, label)| view! {
+                    <option
+                        value=key
+                        selected=move || shown() == choice
+                        disabled=move || google.get() && choice == InvitationsBy::Hermod
+                    >{label}</option>
+                }).collect_view()}
+            </select>
+        </label>
+        <Show when=move || google.get()>
+            <p class="hint">"Google always sends the invitations and replies of its calendars itself, as the calendar's owner, and ignores a request to leave them to Hermod; so Hermod does not send them by mail here."</p>
+        </Show>
+        <p class="hint">"Automatic: your calendar server if it sends them itself for your address (Google, Nextcloud, iCloud, Fastmail), else Hermod by mail. A change applies to new events and new replies; events Hermod already sent invitations or replies for stay with Hermod."</p>
+    }
+}
+
+/// Whether the server at `url` is Google's, which always sends invitations and replies itself.
+fn is_google(url: &str) -> bool {
+    let host = url_host(url);
+    ["google.com", "googleusercontent.com"]
+        .iter()
+        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+}
+
+/// What is saved of `choice` for the server at `url`: never Hermod for Google.
+fn offered(url: &str, choice: InvitationsBy) -> InvitationsBy {
+    match choice {
+        InvitationsBy::Hermod if is_google(url) => InvitationsBy::Automatic,
+        choice => choice,
     }
 }
 
@@ -302,6 +374,22 @@ fn DiscardOffer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn google_is_never_left_to_hermod() {
+        let google = "https://apidata.googleusercontent.com/caldav/v2/";
+        assert!(is_google(google));
+        assert!(is_google("calendar.google.com"));
+        assert!(!is_google("https://notgoogle.com/dav"));
+        assert_eq!(
+            offered(google, InvitationsBy::Hermod),
+            InvitationsBy::Automatic
+        );
+        assert_eq!(
+            offered("https://cloud.example.org", InvitationsBy::Hermod),
+            InvitationsBy::Hermod
+        );
+    }
 
     #[test]
     fn only_a_refusal_for_waiting_changes_offers_to_discard_them() {

@@ -71,6 +71,7 @@ impl Setup {
                 contacts: true,
                 calendars: false,
                 insecure_plain_loopback: false,
+                invitations_by: hermod_engine::InvitationsBy::default(),
                 collections: hermod_engine::DavCollections::default(),
             })
             .collect();
@@ -376,6 +377,7 @@ async fn a_dav_account_added_with_a_default_address_book_takes_it_from_local() {
         contacts: true,
         calendars: false,
         insecure_plain_loopback: false,
+        invitations_by: hermod_engine::InvitationsBy::default(),
         collections,
     };
     setup.engine.add_dav_account(account).await.expect("add");
@@ -392,6 +394,7 @@ async fn no_account_can_take_the_local_account_id() {
         contacts: true,
         calendars: false,
         insecure_plain_loopback: false,
+        invitations_by: hermod_engine::InvitationsBy::default(),
         collections: hermod_engine::DavCollections::default(),
     };
     assert!(matches!(

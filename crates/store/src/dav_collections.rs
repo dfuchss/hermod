@@ -4,7 +4,8 @@
 
 use crate::{Error, Store};
 use hermod_core::AccountId;
-use rusqlite::params;
+use hermod_core::calendar::Scheduling;
+use rusqlite::{OptionalExtension, params};
 
 /// Address book or calendar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -35,6 +36,43 @@ pub struct ListedCollection {
 }
 
 impl Store {
+    /// How `account`'s server schedules (see `schema_v8.sql`); None if not found out yet.
+    pub fn scheduling(&self, account: &AccountId) -> Result<Option<Scheduling>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT server_schedules, addresses FROM dav_scheduling WHERE account_id = ?1",
+                params![account.as_str()],
+                |row| {
+                    let addresses: String = row.get(1)?;
+                    Ok(Scheduling {
+                        server: row.get(0)?,
+                        addresses: addresses.lines().map(str::to_owned).collect(),
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Keeps what the discovery of `account` found out about its server's scheduling.
+    pub fn set_scheduling(
+        &self,
+        account: &AccountId,
+        scheduling: &Scheduling,
+    ) -> Result<(), Error> {
+        self.connection.execute(
+            "INSERT INTO dav_scheduling (account_id, server_schedules, addresses) VALUES (?1, ?2, ?3)
+             ON CONFLICT (account_id) DO UPDATE SET server_schedules = excluded.server_schedules,
+                 addresses = excluded.addresses",
+            params![
+                account.as_str(),
+                scheduling.server,
+                scheduling.addresses.join("\n")
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Replaces what `account` lists of `kind` with `listed` (what the server listed now).
     pub fn set_listed_collections(
         &mut self,

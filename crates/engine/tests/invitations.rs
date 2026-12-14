@@ -2,15 +2,18 @@
 //! with conflicts, accepting it (the copy PUT into the calendar, the REPLY queued in the
 //! outbox), a conflict when the server's copy changed, a CANCEL applied (and refused from
 //! someone else), an attendee's REPLY applied to the user's own event, and a sender that is not
-//! the organizer.
+//! the organizer. The organizer's side: the user's own event with attendees sends a REQUEST
+//! once the server has it, an update with SEQUENCE raised, a CANCEL to removed attendees and
+//! on deletion; offline changes send one mail once they land, and a change that never lands
+//! sends none.
 
 use chrono::Datelike;
 use hermod_engine::fake::{FakeConnector, FakeDavServer, FakeServer, QRESYNC};
 use hermod_engine::{
-    AccountConfig, AccountId, AgendaQuery, BackendError, CancelAction, ConnectionSecurity,
-    DavAccountConfig, Engine, EngineSettings, Error, EventId, ImapServer, Incoming, Invitation,
-    InvitationMethod, InvitationResponse, MessageId, OccurrenceRef, Participation, PasswordSource,
-    Sender, SmtpServer,
+    AccountConfig, AccountId, AgendaQuery, BackendError, CancelAction, ConflictChoice,
+    ConnectionSecurity, DavAccountConfig, Engine, EngineSettings, Error, EventDraft, EventId,
+    ImapServer, Incoming, Invitation, InvitationMethod, InvitationResponse, InvitationsBy,
+    MessageId, OccurrenceRef, Participation, PasswordSource, Person, Sender, SmtpServer,
 };
 use hermod_imap::SpecialUse;
 use std::sync::Arc;
@@ -122,6 +125,7 @@ impl Setup {
             contacts: false,
             calendars: true,
             insecure_plain_loopback: false,
+            invitations_by: hermod_engine::InvitationsBy::default(),
             collections: hermod_engine::DavCollections::default(),
         };
         let engine = Engine::open(
@@ -714,13 +718,329 @@ async fn an_invitation_to_one_occurrence_of_a_stored_series_becomes_its_override
     assert!(copy.contains("PARTSTAT=ACCEPTED"), "{copy}");
 }
 
+/// A person to invite.
+fn invitee(name: &str, email: &str) -> Person {
+    Person {
+        name: Some(name.to_owned()),
+        email: email.to_owned(),
+    }
+}
+
+/// The calendar part of sent mail: its method and text.
+fn calendar_of(mail: &hermod_engine::OutgoingMail) -> (String, String) {
+    let parts = hermod_mime::calendar_parts(mail.raw.as_bytes());
+    assert_eq!(parts.len(), 1, "{}", mail.raw);
+    (
+        parts[0].method.clone().unwrap_or_default(),
+        parts[0].text.clone(),
+    )
+}
+
+impl Setup {
+    /// A new event's fields on 10 March next year, 10:00 to 11:00 in Berlin.
+    async fn new_draft(&self, summary: &str, attendees: Vec<Person>) -> EventDraft {
+        let calendar = self.engine.calendars().await.expect("calendars")[0].id;
+        let year = chrono::Utc::now().year() + 1;
+        EventDraft {
+            calendar,
+            summary: summary.to_owned(),
+            location: String::new(),
+            description: String::new(),
+            all_day: false,
+            start: format!("{year}-03-10T10:00"),
+            end: format!("{year}-03-10T11:00"),
+            time_zone: Some("Europe/Berlin".to_owned()),
+            repeat: None,
+            custom_repeat: false,
+            reminder_minutes: Some(15),
+            attendees,
+        }
+    }
+
+    /// Replays the calendar changes, then sends the outbox; returns the mail sent by that.
+    async fn land_and_send(&self) -> Vec<hermod_engine::OutgoingMail> {
+        let before = self.mail.sent_mail().len();
+        self.replay().await;
+        self.engine.sync(&work()).await.expect("send");
+        self.mail.sent_mail().split_off(before)
+    }
+
+    async fn draft_of(&self, event: EventId) -> EventDraft {
+        self.engine
+            .event_details(event, None)
+            .await
+            .expect("details")
+            .draft
+    }
+}
+
+impl Setup {
+    /// Ada's event "Planning" with Bob invited, on the server and his invitation sent.
+    async fn invited(&self) -> (EventId, Vec<hermod_engine::OutgoingMail>) {
+        self.sync().await;
+        let draft = self
+            .new_draft("Planning", vec![invitee("Bob", "bob@example.invalid")])
+            .await;
+        let event = self.engine.create_event(&draft).await.expect("create");
+        (event, self.land_and_send().await)
+    }
+
+    /// Bob's REPLY to SEQUENCE `sequence` of the event, received and applied.
+    async fn bob_accepts(&self, event: EventId, sequence: u32) {
+        let day = day();
+        let uid = self.engine.event(event).await.expect("event").uid;
+        let reply = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Bob//EN\r\nMETHOD:REPLY\r\n\
+             BEGIN:VEVENT\r\nUID:{}\r\nSEQUENCE:{sequence}\r\n\
+             DTSTAMP:20260102T000000Z\r\nDTSTART:{day}T090000Z\r\n\
+             ORGANIZER:mailto:ada@example.invalid\r\n\
+             ATTENDEE;CN=Bob;PARTSTAT=ACCEPTED:mailto:bob@example.invalid\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n",
+            uid.expect("uid")
+        );
+        let message = self
+            .receive_authenticated_imip(
+                "Bob <bob@example.invalid>",
+                "Accepted: Planning",
+                "REPLY",
+                &reply,
+            )
+            .await;
+        self.engine
+            .apply_reply(message, false)
+            .await
+            .expect("apply");
+    }
+}
+
 #[tokio::test]
-async fn my_event_with_attendees_is_locked_until_hermod_can_notify_them() {
+async fn my_new_event_with_attendees_invites_them_once_the_server_has_it() {
+    let setup = Setup::new().await;
+    setup.sync().await;
+    let draft = setup
+        .new_draft("Planning", vec![invitee("Bob", "bob@example.invalid")])
+        .await;
+    let plan = setup
+        .engine
+        .invitation_plan(None, None, Some(&draft))
+        .await
+        .expect("plan");
+    assert_eq!(plan.invited.len(), 1);
+    assert_eq!(
+        plan.from.map(|from| from.email).as_deref(),
+        Some("ada@example.invalid")
+    );
+    let (_, sent) = setup.invited().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].recipients, ["bob@example.invalid"]);
+    assert_eq!(sent[0].envelope_from, "ada@example.invalid");
+    assert!(
+        sent[0].raw.contains("Subject: Invitation: Planning"),
+        "{}",
+        sent[0].raw
+    );
+    let (method, request) = calendar_of(&sent[0]);
+    assert_eq!(method, "REQUEST");
+    assert!(request.contains("METHOD:REQUEST"), "{request}");
+    assert!(request.contains("SEQUENCE:0"), "{request}");
+    assert!(request.contains("mailto:ada@example.invalid"), "{request}");
+    assert!(request.contains("RSVP=TRUE"), "{request}");
+    assert!(
+        !request.contains("VALARM"),
+        "my reminder stays mine: {request}"
+    );
+    assert!(!request.contains("SCHEDULE-AGENT"), "{request}");
+    // The server's copy keeps a scheduling server from inviting Bob a second time.
+    let stored = setup.objects().pop().expect("on the server");
+    assert_eq!(
+        stored.matches("SCHEDULE-AGENT=CLIENT").count(),
+        2,
+        "{stored}"
+    );
+}
+
+#[tokio::test]
+async fn a_new_time_updates_everyone_and_a_new_reminder_tells_nobody() {
+    let setup = Setup::new().await;
+    let (event, _) = setup.invited().await;
+    let mut moved = setup.draft_of(event).await;
+    assert_eq!(moved.attendees.len(), 1);
+    moved.start = moved.start.replace("T10:00", "T12:00");
+    moved.end = moved.end.replace("T11:00", "T13:00");
+    setup
+        .engine
+        .update_event(event, None, &moved)
+        .await
+        .expect("move");
+    let sent = setup.land_and_send().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        sent[0]
+            .raw
+            .contains("Subject: Updated invitation: Planning")
+    );
+    assert!(calendar_of(&sent[0]).1.contains("SEQUENCE:1"));
+
+    // Only the reminder: nothing to tell, and SEQUENCE stays, so answers still apply.
+    let mut reminder = setup.draft_of(event).await;
+    reminder.reminder_minutes = Some(60);
+    let plan = setup
+        .engine
+        .invitation_plan(Some(event), None, Some(&reminder))
+        .await
+        .expect("plan");
+    assert!(!plan.sends(), "{plan:?}");
+    setup
+        .engine
+        .update_event(event, None, &reminder)
+        .await
+        .expect("reminder");
+    assert_eq!(setup.land_and_send().await, Vec::new());
+    let stored = setup.objects().pop().expect("stored");
+    assert!(stored.contains("SEQUENCE:1"), "{stored}");
+    setup.bob_accepts(event, 1).await;
+    let details = setup
+        .engine
+        .event_details(event, None)
+        .await
+        .expect("details");
+    assert_eq!(details.attendees[0].participation, Participation::Accepted);
+}
+
+#[tokio::test]
+async fn a_reply_sends_nothing_and_a_removed_attendee_gets_a_cancellation() {
+    let setup = Setup::new().await;
+    let (event, _) = setup.invited().await;
+    setup.bob_accepts(event, 0).await;
+    assert_eq!(setup.land_and_send().await, Vec::new());
+    let details = setup
+        .engine
+        .event_details(event, None)
+        .await
+        .expect("details");
+    assert_eq!(details.attendees[0].participation, Participation::Accepted);
+    assert_eq!(details.locked, None);
+
+    // Cleo instead of Bob: an invitation to her, a cancellation to him.
+    let mut swapped = details.draft.clone();
+    swapped.attendees = vec![invitee("Cleo", "cleo@example.invalid")];
+    let plan = setup
+        .engine
+        .invitation_plan(Some(event), None, Some(&swapped))
+        .await
+        .expect("plan");
+    assert_eq!(
+        (plan.invited.len(), plan.updated.len(), plan.cancelled.len()),
+        (1, 0, 1)
+    );
+    setup
+        .engine
+        .update_event(event, None, &swapped)
+        .await
+        .expect("swap");
+    let sent = setup.land_and_send().await;
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[0].recipients, ["cleo@example.invalid"]);
+    assert_eq!(sent[1].recipients, ["bob@example.invalid"]);
+    let (method, cancel) = calendar_of(&sent[1]);
+    assert_eq!(method, "CANCEL");
+    assert!(
+        cancel.contains("SEQUENCE:1") && !cancel.contains("cleo@"),
+        "{cancel}"
+    );
+    assert!(!cancel.contains("STATUS:CANCELLED"), "{cancel}");
+}
+
+#[tokio::test]
+async fn deleting_my_event_cancels_it_for_its_attendees_once_the_server_deleted_it() {
+    let setup = Setup::new().await;
+    let (event, _) = setup.invited().await;
+    let plan = setup
+        .engine
+        .invitation_plan(Some(event), None, None)
+        .await
+        .expect("plan");
+    assert_eq!(plan.cancelled.len(), 1);
+    setup.engine.delete_event(event).await.expect("delete");
+    let sent = setup.land_and_send().await;
+    assert_eq!(setup.objects(), Vec::<String>::new());
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].recipients, ["bob@example.invalid"]);
+    let (method, cancel) = calendar_of(&sent[0]);
+    assert_eq!(method, "CANCEL");
+    assert!(cancel.contains("STATUS:CANCELLED"), "{cancel}");
+    assert!(cancel.contains("SEQUENCE:1"), "{cancel}");
+}
+
+#[tokio::test]
+async fn offline_changes_send_one_mail_once_they_land_and_a_dropped_change_sends_none() {
+    let setup = Setup::new().await;
+    setup.sync().await;
+    setup.dav.set_unavailable(true);
+    let draft = setup
+        .new_draft("Draft title", vec![invitee("Bob", "bob@example.invalid")])
+        .await;
+    let event = setup.engine.create_event(&draft).await.expect("create");
+    let mut renamed = setup.draft_of(event).await;
+    renamed.summary = "Planning".to_owned();
+    setup
+        .engine
+        .update_event(event, None, &renamed)
+        .await
+        .expect("rename");
+    // Offline the change waits, and so does its mail.
+    let _ = setup.engine.replay_dav(&cloud()).await;
+    setup.engine.sync(&work()).await.expect("mail sync");
+    assert_eq!(setup.mail.sent_mail(), Vec::new());
+
+    setup.dav.set_unavailable(false);
+    let sent = setup.land_and_send().await;
+    assert_eq!(sent.len(), 1, "one mail for both changes: {sent:?}");
+    assert!(
+        sent[0].raw.contains("Subject: Invitation: Planning"),
+        "{}",
+        sent[0].raw
+    );
+    assert!(calendar_of(&sent[0]).1.contains("SEQUENCE:0"));
+
+    // Someone changed it on the server meanwhile: the change does not land, and taking the
+    // server's copy drops its mail.
+    let href = setup.dav.hrefs(&setup.calendar).pop().expect("href");
+    let name = href
+        .strip_prefix(&setup.calendar)
+        .expect("in the calendar")
+        .to_owned();
+    let theirs = setup
+        .dav
+        .data(&href)
+        .expect("data")
+        .replace("SUMMARY:Planning", "SUMMARY:Their title");
+    setup.dav.put(&setup.calendar, &name, &theirs);
+    let mut moved = setup.draft_of(event).await;
+    moved.start = moved.start.replace("T10:00", "T09:00");
+    setup
+        .engine
+        .update_event(event, None, &moved)
+        .await
+        .expect("move");
+    assert_eq!(setup.land_and_send().await, Vec::new());
+    let conflicts = setup.engine.dav_conflicts().await.expect("conflicts");
+    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+    setup
+        .engine
+        .resolve_dav_conflict(conflicts[0].id, ConflictChoice::TakeTheirs)
+        .await
+        .expect("take theirs");
+    assert_eq!(setup.land_and_send().await, Vec::new());
+}
+
+#[tokio::test]
+async fn an_event_i_was_invited_to_never_sends_requests_or_cancellations() {
     let setup = Setup::new().await;
     setup.dav.put(
         &setup.calendar,
-        "mine.ics",
-        &event(None, 0, "ada@example.invalid", ""),
+        "theirs.ics",
+        &event(None, 0, "olga@example.invalid", ""),
     );
     setup.sync().await;
     let (event, _) = setup.occurrence(0).await;
@@ -729,27 +1049,22 @@ async fn my_event_with_attendees_is_locked_until_hermod_can_notify_them() {
         .event_details(event, None)
         .await
         .expect("details");
-    assert!(
-        details
-            .locked
-            .as_deref()
-            .is_some_and(|reason| reason.contains("attendees")),
-        "{details:?}"
-    );
-    assert_eq!(details.attendees.len(), 2);
+    assert!(details.locked.is_some());
     let refused = setup
         .engine
         .update_event(event, None, &details.draft)
         .await
         .unwrap_err();
     assert!(matches!(refused, Error::DavChange(_)), "{refused}");
-    // Deleting it would not tell them either.
-    let refused = setup.engine.delete_event(event).await.unwrap_err();
-    assert!(
-        matches!(&refused, Error::DavChange(reason) if reason.contains("cancellation")),
-        "{refused}"
-    );
-    assert!(setup.engine.event(event).await.is_ok());
+    let plan = setup
+        .engine
+        .invitation_plan(Some(event), None, None)
+        .await
+        .expect("plan");
+    assert!(!plan.sends(), "{plan:?}");
+    setup.engine.delete_event(event).await.expect("delete");
+    assert_eq!(setup.land_and_send().await, Vec::new());
+    assert_eq!(setup.objects(), Vec::<String>::new());
 }
 
 /// ORGANIZER and ATTENDEE are the sender's word, and so is `From`: a cancellation, an update or
@@ -841,4 +1156,792 @@ async fn a_forged_reply_does_not_change_an_attendees_answer_on_its_own() {
     setup.replay().await;
     let kept = setup.dav.data(&href).expect("still there");
     assert!(!kept.contains("DECLINED"), "{kept}");
+}
+
+impl Setup {
+    /// From now on the server schedules for the calendar `addresses`; the next sync finds
+    /// that out.
+    async fn schedules_for(&self, addresses: &[&str]) {
+        self.dav.set_auto_schedule(true);
+        self.dav.set_calendar_addresses(addresses);
+        self.sync().await;
+    }
+
+    /// From now on invitations and answers of the calendar account are sent `by`.
+    async fn choose(&self, by: InvitationsBy) {
+        let mut account = self.engine.config().dav[0].clone();
+        account.invitations_by = by;
+        self.engine
+            .update_dav_account(account)
+            .await
+            .expect("choose who sends");
+    }
+
+    /// Olga's invitation to "Planning" in the inbox.
+    async fn invited_by_olga(&self) -> MessageId {
+        self.receive_imip(
+            "olga@example.invalid",
+            "Invitation",
+            "REQUEST",
+            &event(Some("REQUEST"), 0, "olga@example.invalid", ""),
+        )
+        .await
+    }
+
+    /// My copy of Olga's "Planning" on the server.
+    fn my_copy(&self) -> String {
+        self.objects()
+            .into_iter()
+            .find(|object| object.contains("planning-1"))
+            .expect("my copy in the calendar")
+    }
+
+    /// The server's name of the stored event (its href in the calendar).
+    async fn name_of(&self, event: EventId) -> String {
+        let href = self.engine.event(event).await.expect("event").remote_id;
+        href.strip_prefix(&self.calendar)
+            .expect("in the calendar")
+            .to_owned()
+    }
+
+    /// The event's object on the server.
+    async fn server_copy(&self, event: EventId) -> String {
+        let href = self.engine.event(event).await.expect("event").remote_id;
+        self.dav.data(&href).expect("on the server")
+    }
+}
+
+#[tokio::test]
+async fn changes_to_an_event_with_attendees_never_go_along_with_a_move() {
+    let setup = Setup::new().await;
+    setup.dav.add_calendar("work", "Work", None, &["VEVENT"]);
+    let (event, _) = setup.invited().await;
+    let mut moved = setup.draft_of(event).await;
+    let other = setup
+        .engine
+        .calendars()
+        .await
+        .expect("calendars")
+        .into_iter()
+        .find(|calendar| calendar.id != moved.calendar)
+        .expect("the other calendar")
+        .id;
+    moved.summary = "Planning, moved".to_owned();
+    moved.calendar = other;
+    let refused = setup
+        .engine
+        .update_event(event, None, &moved)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, Error::DavChange(_)), "{refused}");
+    assert_eq!(setup.land_and_send().await, Vec::new());
+    assert!(
+        setup
+            .server_copy(event)
+            .await
+            .contains("SUMMARY:Planning\r\n")
+    );
+
+    // Adding someone on the way is refused just the same, before anything is saved.
+    let plain = setup
+        .engine
+        .create_event(&setup.new_draft("Alone", Vec::new()).await)
+        .await
+        .expect("create");
+    setup.land_and_send().await;
+    let mut invited = setup.draft_of(plain).await;
+    invited.attendees = vec![invitee("Dora", "dora@example.invalid")];
+    invited.calendar = other;
+    let refused = setup
+        .engine
+        .update_event(plain, None, &invited)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, Error::DavChange(_)), "{refused}");
+    assert_eq!(setup.land_and_send().await, Vec::new());
+    assert!(!setup.server_copy(plain).await.contains("dora@"));
+}
+
+#[tokio::test]
+async fn a_cancellation_of_my_own_event_is_never_applied() {
+    let setup = Setup::new().await;
+    let (event, _) = setup.invited().await;
+    let uid = setup.engine.event(event).await.expect("event").uid;
+    let day = day();
+    // What the Sent folder keeps of a cancellation Hermod mailed to a removed attendee (or one
+    // forged in my name).
+    let cancel = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Hermod//EN\r\nMETHOD:CANCEL\r\n\
+         BEGIN:VEVENT\r\nUID:{}\r\nSEQUENCE:1\r\nDTSTAMP:20260102T000000Z\r\n\
+         DTSTART:{day}T090000Z\r\nORGANIZER:mailto:ada@example.invalid\r\n\
+         ATTENDEE:mailto:bob@example.invalid\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        uid.expect("uid")
+    );
+    let message = setup
+        .receive_authenticated_imip(
+            "Ada Lovelace <ada@example.invalid>",
+            "Cancelled: Planning",
+            "CANCEL",
+            &cancel,
+        )
+        .await;
+    for action in [CancelAction::Remove, CancelAction::MarkCancelled] {
+        let refused = setup.engine.apply_cancellation(message, action, true).await;
+        assert!(matches!(refused, Err(Error::Invitation(_))), "{refused:?}");
+    }
+    assert_eq!(setup.land_and_send().await, Vec::new());
+    assert!(!setup.server_copy(event).await.contains("CANCELLED"));
+}
+
+#[tokio::test]
+async fn a_change_whose_answer_was_lost_counts_as_done_and_its_mail_goes() {
+    let setup = Setup::new().await;
+    let (event, _) = setup.invited().await;
+    let mut moved = setup.draft_of(event).await;
+    moved.start = moved.start.replace("T10:00", "T12:00");
+    moved.end = moved.end.replace("T11:00", "T13:00");
+    setup
+        .engine
+        .update_event(event, None, &moved)
+        .await
+        .expect("move");
+    // The server took the change, but the answer never came: it has the text (with its own
+    // time stamp and scheduling status, folded its way) under a new ETag.
+    let sent = setup.engine.event(event).await.expect("event").ical;
+    let kept = sent
+        .replace("DTSTAMP:", "DTSTAMP:20991231T000000Z\r\nX-OLD-DTSTAMP:")
+        .replace("ATTENDEE;", "ATTENDEE;SCHEDULE-STATUS=1.2;");
+    let name = setup.name_of(event).await;
+    setup.dav.put(&setup.calendar, &name, &kept);
+    let mail = setup.land_and_send().await;
+    assert_eq!(
+        setup.engine.dav_conflicts().await.expect("conflicts"),
+        Vec::new()
+    );
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    assert!(calendar_of(&mail[0]).1.contains("SEQUENCE:1"));
+}
+
+#[tokio::test]
+async fn keeping_my_change_over_a_newer_server_copy_raises_the_sequence_past_it() {
+    let setup = Setup::new().await;
+    let (event, _) = setup.invited().await;
+    let mut moved = setup.draft_of(event).await;
+    moved.start = moved.start.replace("T10:00", "T12:00");
+    moved.end = moved.end.replace("T11:00", "T13:00");
+    setup
+        .engine
+        .update_event(event, None, &moved)
+        .await
+        .expect("move");
+    // Another app changed it meanwhile and raised its SEQUENCE to 5.
+    let theirs = setup
+        .server_copy(event)
+        .await
+        .replace("SEQUENCE:0", "SEQUENCE:5")
+        .replace("SUMMARY:Planning", "SUMMARY:Their title");
+    let name = setup.name_of(event).await;
+    setup.dav.put(&setup.calendar, &name, &theirs);
+    assert_eq!(setup.land_and_send().await, Vec::new());
+    let conflicts = setup.engine.dav_conflicts().await.expect("conflicts");
+    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+    setup
+        .engine
+        .resolve_dav_conflict(conflicts[0].id, ConflictChoice::KeepMine)
+        .await
+        .expect("keep mine");
+    let mail = setup.land_and_send().await;
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    let (_, update) = calendar_of(&mail[0]);
+    assert!(update.contains("SEQUENCE:6"), "{update}");
+    assert!(setup.server_copy(event).await.contains("SEQUENCE:6"));
+}
+
+#[tokio::test]
+async fn a_scheduling_server_tells_the_attendees_and_hermod_mails_nothing() {
+    let setup = Setup::new().await;
+    setup.schedules_for(&["ada@example.invalid"]).await;
+    let draft = setup
+        .new_draft("Planning", vec![invitee("Bob", "bob@example.invalid")])
+        .await;
+    let plan = setup
+        .engine
+        .invitation_plan(None, None, Some(&draft))
+        .await
+        .expect("plan");
+    assert!(plan.by_server && plan.sends(), "{plan:?}");
+    assert_eq!(plan.from, None);
+    let event = setup.engine.create_event(&draft).await.expect("create");
+    assert_eq!(setup.land_and_send().await, Vec::new());
+    let stored = setup.server_copy(event).await;
+    assert!(stored.contains("mailto:bob@example.invalid"), "{stored}");
+    assert!(
+        !stored.contains("SCHEDULE-AGENT"),
+        "the server schedules: {stored}"
+    );
+
+    let mut moved = setup.draft_of(event).await;
+    moved.start = moved.start.replace("T10:00", "T12:00");
+    moved.end = moved.end.replace("T11:00", "T13:00");
+    setup
+        .engine
+        .update_event(event, None, &moved)
+        .await
+        .expect("move");
+    assert_eq!(setup.land_and_send().await, Vec::new());
+    assert!(setup.server_copy(event).await.contains("SEQUENCE:1"));
+
+    let plan = setup
+        .engine
+        .invitation_plan(Some(event), None, None)
+        .await
+        .expect("plan");
+    assert!(plan.by_server && plan.cancelled.len() == 1, "{plan:?}");
+    setup.engine.delete_event(event).await.expect("delete");
+    assert_eq!(setup.land_and_send().await, Vec::new());
+}
+
+#[tokio::test]
+async fn an_event_hermod_mailed_for_stays_hermods_once_the_server_schedules() {
+    let setup = Setup::new().await;
+    let (event, sent) = setup.invited().await;
+    assert_eq!(sent.len(), 1);
+    setup.schedules_for(&["ada@example.invalid"]).await;
+    // Its copy on the server says SCHEDULE-AGENT=CLIENT: the server would tell nobody of a
+    // change or a removal, so Hermod still does.
+    let mut swapped = setup.draft_of(event).await;
+    swapped.attendees = vec![invitee("Cleo", "cleo@example.invalid")];
+    let plan = setup
+        .engine
+        .invitation_plan(Some(event), None, Some(&swapped))
+        .await
+        .expect("plan");
+    assert!(!plan.by_server, "{plan:?}");
+    setup
+        .engine
+        .update_event(event, None, &swapped)
+        .await
+        .expect("swap");
+    let sent = setup.land_and_send().await;
+    assert_eq!(sent.len(), 2, "Cleo invited, Bob told he is out: {sent:?}");
+    assert_eq!(calendar_of(&sent[1]).0, "CANCEL");
+    let copy = setup.server_copy(event).await;
+    assert_eq!(copy.matches("SCHEDULE-AGENT=CLIENT").count(), 2, "{copy}");
+
+    // A change still waiting (offline) when the event is deleted: the cancellation goes.
+    setup.dav.set_unavailable(true);
+    let mut renamed = setup.draft_of(event).await;
+    renamed.summary = "Planning, renamed".to_owned();
+    setup
+        .engine
+        .update_event(event, None, &renamed)
+        .await
+        .expect("rename");
+    let plan = setup
+        .engine
+        .invitation_plan(Some(event), None, None)
+        .await
+        .expect("plan");
+    assert!(!plan.by_server && plan.cancelled.len() == 1, "{plan:?}");
+    setup.engine.delete_event(event).await.expect("delete");
+    setup.dav.set_unavailable(false);
+    let sent = setup.land_and_send().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].recipients, ["cleo@example.invalid"]);
+    assert_eq!(calendar_of(&sent[0]).0, "CANCEL");
+}
+
+#[tokio::test]
+async fn a_scheduling_server_that_does_not_know_my_address_leaves_it_to_hermod() {
+    let setup = Setup::new().await;
+    setup.schedules_for(&["someone-else@example.invalid"]).await;
+    let draft = setup
+        .new_draft("Planning", vec![invitee("Bob", "bob@example.invalid")])
+        .await;
+    let plan = setup
+        .engine
+        .invitation_plan(None, None, Some(&draft))
+        .await
+        .expect("plan");
+    assert!(!plan.by_server && plan.organizer_unknown, "{plan:?}");
+    let event = setup.engine.create_event(&draft).await.expect("create");
+    let sent = setup.land_and_send().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        setup
+            .server_copy(event)
+            .await
+            .contains("SCHEDULE-AGENT=CLIENT")
+    );
+}
+
+#[tokio::test]
+async fn keeping_my_change_on_a_scheduling_server_raises_the_sequence_too() {
+    let setup = Setup::new().await;
+    setup.schedules_for(&["ada@example.invalid"]).await;
+    let draft = setup
+        .new_draft("Planning", vec![invitee("Bob", "bob@example.invalid")])
+        .await;
+    let event = setup.engine.create_event(&draft).await.expect("create");
+    setup.land_and_send().await;
+    let mut moved = setup.draft_of(event).await;
+    moved.start = moved.start.replace("T10:00", "T12:00");
+    moved.end = moved.end.replace("T11:00", "T13:00");
+    setup
+        .engine
+        .update_event(event, None, &moved)
+        .await
+        .expect("move");
+    let theirs = setup
+        .server_copy(event)
+        .await
+        .replace("SEQUENCE:0", "SEQUENCE:5")
+        .replace("SUMMARY:Planning", "SUMMARY:Their title");
+    let name = setup.name_of(event).await;
+    setup.dav.put(&setup.calendar, &name, &theirs);
+    assert_eq!(setup.land_and_send().await, Vec::new());
+    let conflicts = setup.engine.dav_conflicts().await.expect("conflicts");
+    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+    setup
+        .engine
+        .resolve_dav_conflict(conflicts[0].id, ConflictChoice::KeepMine)
+        .await
+        .expect("keep mine");
+    assert_eq!(setup.land_and_send().await, Vec::new());
+    assert!(setup.server_copy(event).await.contains("SEQUENCE:6"));
+}
+
+#[tokio::test]
+async fn on_a_scheduling_server_the_server_sends_my_answer() {
+    let setup = Setup::new().await;
+    setup.schedules_for(&["ada@example.invalid"]).await;
+    let message = setup.invited_by_olga().await;
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
+        .await
+        .expect("accept");
+    let copy = setup.my_copy();
+    assert!(copy.contains("PARTSTAT=ACCEPTED"), "{copy}");
+    assert!(
+        !copy.contains("SCHEDULE-AGENT"),
+        "the server replies: {copy}"
+    );
+    setup.engine.sync(&work()).await.expect("send");
+    assert_eq!(setup.mail.sent_mail(), Vec::new());
+}
+
+/// The PUTs of my copy of Olga's "Planning", in order.
+fn puts_of_planning(setup: &Setup) -> Vec<String> {
+    setup
+        .dav
+        .puts()
+        .into_iter()
+        .map(|(_, body)| body)
+        .filter(|body| body.contains("planning-1"))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_new_copy_for_the_server_goes_in_unanswered_first_so_that_it_replies_once() {
+    let setup = Setup::new().await;
+    setup.schedules_for(&["ada@example.invalid"]).await;
+    let message = setup.invited_by_olga().await;
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Tentative, None, false)
+        .await
+        .expect("tentative");
+    // Created unanswered (no reply from any server), then answered: the change is what a
+    // scheduling server replies to.
+    let puts = puts_of_planning(&setup);
+    assert_eq!(puts.len(), 2, "{puts:?}");
+    assert!(
+        puts[0].contains("PARTSTAT=NEEDS-ACTION:mailto:ada@"),
+        "{}",
+        puts[0]
+    );
+    assert!(puts[1].contains("PARTSTAT=TENTATIVE"), "{}", puts[1]);
+    assert!(puts.iter().all(|put| !put.contains("SCHEDULE-AGENT")));
+    setup.engine.sync(&work()).await.expect("send");
+    assert_eq!(setup.mail.sent_mail(), Vec::new());
+
+    // A copy that is there already is simply answered.
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
+        .await
+        .expect("accept");
+    let puts = puts_of_planning(&setup);
+    assert_eq!(puts.len(), 3, "{puts:?}");
+    assert!(puts[2].contains("PARTSTAT=ACCEPTED"), "{}", puts[2]);
+    setup.engine.sync(&work()).await.expect("send");
+    assert_eq!(setup.mail.sent_mail(), Vec::new());
+}
+
+/// Accepting Olga's invitation on a scheduling server whose second PUT (the answer on the new
+/// unanswered copy) breaks off: refused with a clear text, the unanswered copy kept.
+async fn accept_breaks_off_after_the_copy(setup: &Setup) -> MessageId {
+    setup.schedules_for(&["ada@example.invalid"]).await;
+    let message = setup.invited_by_olga().await;
+    setup.dav.fail_put_after(1);
+    let refused = setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
+        .await
+        .expect_err("the answer did not go");
+    assert_eq!(
+        refused.to_string(),
+        "The event is in your calendar, but your answer was not sent. Answer again."
+    );
+    assert!(
+        setup
+            .my_copy()
+            .contains("PARTSTAT=NEEDS-ACTION:mailto:ada@")
+    );
+    message
+}
+
+/// Answering again after the break: one more PUT, which answers the kept copy, and no mail.
+async fn answers_the_kept_copy_once(setup: &Setup, message: MessageId) {
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
+        .await
+        .expect("accept again");
+    let puts = puts_of_planning(setup);
+    assert_eq!(puts.len(), 3, "created, broke off, answered: {puts:?}");
+    assert!(puts[2].contains("PARTSTAT=ACCEPTED"), "{}", puts[2]);
+    assert!(setup.my_copy().contains("PARTSTAT=ACCEPTED"));
+    setup.engine.sync(&work()).await.expect("send");
+    assert_eq!(setup.mail.sent_mail(), Vec::new());
+}
+
+#[tokio::test]
+async fn an_answer_that_broke_off_after_the_copy_is_answered_again_before_a_sync() {
+    let setup = Setup::new().await;
+    let message = accept_breaks_off_after_the_copy(&setup).await;
+    answers_the_kept_copy_once(&setup, message).await;
+}
+
+#[tokio::test]
+async fn an_answer_that_broke_off_after_the_copy_is_answered_again_after_a_sync() {
+    let setup = Setup::new().await;
+    let message = accept_breaks_off_after_the_copy(&setup).await;
+    setup.sync().await;
+    answers_the_kept_copy_once(&setup, message).await;
+}
+
+#[tokio::test]
+async fn a_new_copy_hermod_answers_goes_in_once_with_the_answer() {
+    let setup = Setup::new().await;
+    setup.sync().await;
+    let message = setup.invited_by_olga().await;
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
+        .await
+        .expect("accept");
+    let puts = puts_of_planning(&setup);
+    assert_eq!(puts.len(), 1, "{puts:?}");
+    assert!(puts[0].contains("SCHEDULE-AGENT=CLIENT"), "{}", puts[0]);
+    setup.engine.sync(&work()).await.expect("send");
+    assert_eq!(setup.mail.sent_mail().len(), 1);
+}
+
+#[tokio::test]
+async fn an_invitation_in_a_read_only_calendar_can_only_be_declined_by_mail() {
+    let setup = Setup::new().await;
+    setup.schedules_for(&["ada@example.invalid"]).await;
+    let message = setup.invited_by_olga().await;
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
+        .await
+        .expect("accept");
+    setup.dav.set_read_only(&setup.calendar, true);
+    setup.sync().await;
+    let invitation = setup.invitation(message).await;
+    assert_eq!(invitation.server_answers, Vec::<i64>::new());
+    let event = EventId(invitation.stored.expect("stored").event);
+    let details = setup
+        .engine
+        .event_details(event, None)
+        .await
+        .expect("details");
+    assert_eq!(
+        details.answered_by,
+        hermod_protocol::AnswerSender::DeclineOnly
+    );
+    let puts = setup.dav.puts().len();
+    setup
+        .engine
+        .respond_to_event(event, None, InvitationResponse::Tentative)
+        .await
+        .expect_err("read-only");
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Decline, None, false)
+        .await
+        .expect("decline");
+    setup
+        .engine
+        .respond_to_event(event, None, InvitationResponse::Decline)
+        .await
+        .expect("decline from the calendar");
+    assert_eq!(setup.dav.puts().len(), puts, "the copy stays as it is");
+    assert!(setup.my_copy().contains("PARTSTAT=ACCEPTED"));
+    setup.engine.sync(&work()).await.expect("send");
+    let sent = setup.mail.sent_mail();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(
+        sent.iter()
+            .all(|mail| mail.raw.contains("Subject: Declined: Planning"))
+    );
+}
+
+#[tokio::test]
+async fn an_account_set_to_hermod_mails_on_a_scheduling_server() {
+    let setup = Setup::new().await;
+    setup.schedules_for(&["ada@example.invalid"]).await;
+    setup.choose(InvitationsBy::Hermod).await;
+    let draft = setup
+        .new_draft("Review", vec![invitee("Bob", "bob@example.invalid")])
+        .await;
+    let plan = setup
+        .engine
+        .invitation_plan(None, None, Some(&draft))
+        .await
+        .expect("plan");
+    assert!(!plan.by_server && !plan.organizer_unknown, "{plan:?}");
+    let event = setup.engine.create_event(&draft).await.expect("create");
+    assert_eq!(setup.land_and_send().await.len(), 1);
+    assert!(
+        setup
+            .server_copy(event)
+            .await
+            .contains("SCHEDULE-AGENT=CLIENT")
+    );
+
+    let message = setup.invited_by_olga().await;
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
+        .await
+        .expect("accept");
+    assert!(setup.my_copy().contains("SCHEDULE-AGENT=CLIENT"));
+    let before = setup.mail.sent_mail().len();
+    setup.engine.sync(&work()).await.expect("send");
+    let sent = setup.mail.sent_mail().split_off(before);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].recipients, ["olga@example.invalid"]);
+    assert!(sent[0].raw.contains("Subject: Accepted: Planning"));
+}
+
+#[tokio::test]
+async fn an_account_set_to_the_server_leaves_everything_to_it() {
+    let setup = Setup::new().await;
+    setup.sync().await;
+    setup.choose(InvitationsBy::Server).await;
+    let draft = setup
+        .new_draft("Review", vec![invitee("Bob", "bob@example.invalid")])
+        .await;
+    let plan = setup
+        .engine
+        .invitation_plan(None, None, Some(&draft))
+        .await
+        .expect("plan");
+    assert!(plan.by_server && plan.from.is_none(), "{plan:?}");
+    let event = setup.engine.create_event(&draft).await.expect("create");
+    assert_eq!(setup.land_and_send().await, Vec::new());
+    assert!(!setup.server_copy(event).await.contains("SCHEDULE-AGENT"));
+
+    let message = setup.invited_by_olga().await;
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
+        .await
+        .expect("accept");
+    assert!(!setup.my_copy().contains("SCHEDULE-AGENT"));
+    setup.engine.sync(&work()).await.expect("send");
+    assert_eq!(setup.mail.sent_mail(), Vec::new());
+
+    // Declining it once it is in the calendar: the server tells Olga.
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Decline, None, false)
+        .await
+        .expect("decline");
+    assert!(setup.my_copy().contains("PARTSTAT=DECLINED"));
+    setup.engine.sync(&work()).await.expect("send");
+    assert_eq!(setup.mail.sent_mail(), Vec::new());
+}
+
+#[tokio::test]
+async fn declining_an_invitation_not_in_the_calendar_is_mailed_even_for_the_server() {
+    let setup = Setup::new().await;
+    setup.schedules_for(&["ada@example.invalid"]).await;
+    let message = setup.invited_by_olga().await;
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Decline, None, false)
+        .await
+        .expect("decline");
+    assert!(
+        !setup
+            .objects()
+            .iter()
+            .any(|object| object.contains("planning-1"))
+    );
+    setup.engine.sync(&work()).await.expect("send");
+    let sent = setup.mail.sent_mail();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].raw.contains("Subject: Declined: Planning"));
+}
+
+#[tokio::test]
+async fn without_a_calendar_to_write_an_invitation_can_only_be_declined_by_mail() {
+    let setup = Setup::new().await;
+    setup.dav.set_read_only(&setup.calendar, true);
+    setup.sync().await;
+    let message = setup.invited_by_olga().await;
+    let invitation = setup.engine.invitation(message, 0).await.expect("read");
+    assert_eq!(
+        invitation.expect("invitation").server_answers,
+        Vec::<i64>::new()
+    );
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
+        .await
+        .expect_err("no calendar for it");
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Decline, None, false)
+        .await
+        .expect("decline");
+    setup.engine.sync(&work()).await.expect("send");
+    let sent = setup.mail.sent_mail();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].raw.contains("Subject: Declined: Planning"));
+    assert_eq!(setup.dav.puts(), Vec::new());
+}
+
+#[tokio::test]
+async fn an_invitation_hermod_answered_stays_hermods_to_answer() {
+    let setup = Setup::new().await;
+    setup.sync().await;
+    let message = setup.invited_by_olga().await;
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Accept, None, false)
+        .await
+        .expect("accept");
+    setup.engine.sync(&work()).await.expect("send");
+    assert_eq!(setup.mail.sent_mail().len(), 1);
+
+    setup.schedules_for(&["ada@example.invalid"]).await;
+    setup
+        .engine
+        .respond_to_invitation(message, InvitationResponse::Decline, None, false)
+        .await
+        .expect("decline");
+    assert!(setup.my_copy().contains("SCHEDULE-AGENT=CLIENT"));
+    setup.engine.sync(&work()).await.expect("send");
+    let sent = setup.mail.sent_mail();
+    assert_eq!(sent.len(), 2, "the server would send no reply: {sent:?}");
+    assert!(sent[1].raw.contains("Subject: Declined: Planning"));
+}
+
+#[tokio::test]
+async fn deleting_an_event_the_server_scheduled_marks_it_first_so_only_hermod_cancels() {
+    let setup = Setup::new().await;
+    setup.schedules_for(&["ada@example.invalid"]).await;
+    let draft = setup
+        .new_draft("Review", vec![invitee("Bob", "bob@example.invalid")])
+        .await;
+    let event = setup.engine.create_event(&draft).await.expect("create");
+    assert_eq!(setup.land_and_send().await, Vec::new());
+    let name = setup.name_of(event).await;
+    assert!(!setup.server_copy(event).await.contains("SCHEDULE-AGENT"));
+
+    setup.choose(InvitationsBy::Hermod).await;
+    let before = setup.dav.requests().len();
+    setup.engine.delete_event(event).await.expect("delete");
+    let sent = setup.land_and_send().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(calendar_of(&sent[0]).0, "CANCEL");
+    // The server got the marked copy before the deletion, so it sends no CANCEL of its own.
+    let requests: Vec<String> = setup.dav.requests()[before..]
+        .iter()
+        .filter(|request| request.contains(&name))
+        .cloned()
+        .collect();
+    let put = requests
+        .iter()
+        .position(|request| request.starts_with("PUT "));
+    let delete = requests
+        .iter()
+        .position(|request| request.starts_with("DELETE "));
+    assert!(
+        matches!((put, delete), (Some(put), Some(delete)) if put < delete),
+        "{requests:?}"
+    );
+}
+
+#[tokio::test]
+async fn deleting_on_a_server_known_not_to_schedule_needs_no_mark() {
+    let setup = Setup::new().await;
+    setup.sync().await;
+    setup.choose(InvitationsBy::Server).await;
+    let draft = setup
+        .new_draft("Review", vec![invitee("Bob", "bob@example.invalid")])
+        .await;
+    let event = setup.engine.create_event(&draft).await.expect("create");
+    setup.land_and_send().await;
+    setup.choose(InvitationsBy::Automatic).await;
+    let name = setup.name_of(event).await;
+    let before = setup.dav.requests().len();
+    setup.engine.delete_event(event).await.expect("delete");
+    assert_eq!(setup.land_and_send().await.len(), 1);
+    assert!(
+        !setup.dav.requests()[before..]
+            .iter()
+            .any(|request| request.starts_with("PUT ") && request.contains(&name))
+    );
+}
+
+#[tokio::test]
+async fn a_deletion_cut_off_after_the_marked_copy_went_finishes_without_a_conflict() {
+    let setup = Setup::new().await;
+    setup.schedules_for(&["ada@example.invalid"]).await;
+    let draft = setup
+        .new_draft("Review", vec![invitee("Bob", "bob@example.invalid")])
+        .await;
+    let event = setup.engine.create_event(&draft).await.expect("create");
+    assert_eq!(setup.land_and_send().await, Vec::new());
+    setup.choose(InvitationsBy::Hermod).await;
+    setup.dav.fail_next_delete();
+    setup.engine.delete_event(event).await.expect("delete");
+    // The marked copy is on the server; the deletion broke off (the replay ends there).
+    drop(setup.engine.replay_dav(&cloud()).await);
+    let sent = setup.land_and_send().await;
+    assert_eq!(
+        setup.engine.dav_conflicts().await.expect("conflicts"),
+        Vec::new()
+    );
+    let all: Vec<_> = setup.mail.sent_mail();
+    assert_eq!(
+        all.iter()
+            .filter(|mail| calendar_of(mail).0 == "CANCEL")
+            .count(),
+        1,
+        "{sent:?}"
+    );
+    assert!(
+        !setup
+            .objects()
+            .iter()
+            .any(|object| object.contains("Review"))
+    );
 }

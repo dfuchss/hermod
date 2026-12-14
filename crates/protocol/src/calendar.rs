@@ -206,6 +206,12 @@ pub struct Invitation {
     /// be written: where a new event goes unless the user picks another (None: the default).
     #[serde(default)]
     pub target_calendar: Option<i64>,
+    /// The calendars (ids) whose server sends the user's answer itself (RFC 6638): for a
+    /// stored event at most its calendar (none if it is read-only), else each writable one a
+    /// new copy could go to. Hermod mails
+    /// the answer for any other, and a decline of an event that is not stored always.
+    #[serde(default)]
+    pub server_answers: Vec<i64>,
 }
 
 /// How often a repeating event repeats.
@@ -263,6 +269,44 @@ pub struct EventDraft {
     /// A display alarm this many minutes before the start; None: no alarm (other alarms are
     /// kept).
     pub reminder_minutes: Option<u32>,
+    /// The people invited (ATTENDEE), the same for every event of a series; the user's own
+    /// event with others here gets them invitations by mail. Their answers are kept.
+    #[serde(default)]
+    pub attendees: Vec<Person>,
+}
+
+/// The mail a change of the user's own event with attendees sends once the server has it
+/// (iTIP over iMIP: RFC 5546, RFC 6047), for the user to confirm first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvitationPlan {
+    /// Who the mail comes from (the organizer); None if nothing is sent.
+    pub from: Option<Person>,
+    /// Attendees who get their first invitation.
+    pub invited: Vec<Person>,
+    /// Attendees invited before who get the changed event.
+    pub updated: Vec<Person>,
+    /// Attendees removed (or all of them, when the event is deleted) who get a cancellation.
+    pub cancelled: Vec<Person>,
+    /// The calendar server delivers them (it schedules itself, RFC 6638); else Hermod mails
+    /// them from `from`.
+    #[serde(default)]
+    pub by_server: bool,
+    /// The calendar server schedules, but not for `from` (not one of the user's addresses
+    /// there), so Hermod mails them.
+    #[serde(default)]
+    pub organizer_unknown: bool,
+    /// The calendar is on Google, which sends them itself as the calendar's owner (whoever
+    /// `from` would be) and cannot leave them to Hermod.
+    #[serde(default)]
+    pub as_calendar_owner: bool,
+}
+
+impl InvitationPlan {
+    /// Whether anyone is told (by Hermod's mail or by the server).
+    #[must_use]
+    pub fn sends(&self) -> bool {
+        !(self.invited.is_empty() && self.updated.is_empty() && self.cancelled.is_empty())
+    }
 }
 
 /// One occurrence of an event, as the agenda lists it (`AgendaItem::start` and `floating`).
@@ -299,4 +343,21 @@ pub struct EventDetails {
     pub locked: Option<String>,
     /// A change waits to be saved on the server (offline, or a conflict to resolve).
     pub pending: bool,
+    /// Who sends the user's answer to this invitation.
+    #[serde(default)]
+    pub answered_by: AnswerSender,
+}
+
+/// Who sends the user's answer to an invitation to the organizer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnswerSender {
+    /// Hermod, by mail (iMIP).
+    #[default]
+    Hermod,
+    /// The calendar server (RFC 6638), from the user's copy in the calendar.
+    Server,
+    /// The event's calendar is read-only: only a decline can be sent, by Hermod (mail), and
+    /// the copy stays as it is.
+    DeclineOnly,
 }

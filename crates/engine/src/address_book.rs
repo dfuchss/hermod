@@ -168,6 +168,8 @@ impl<C: Connector> Engine<C> {
                     remote_id: &stored.remote_id,
                     version: &stored.version,
                     title: stored.display_name.as_deref().unwrap_or("Contact"),
+                    mail: Vec::new(),
+                    marked: None,
                 };
                 dav_queue::queue_delete(store, &deletion)?;
                 Ok(Some(book.account))
