@@ -200,7 +200,7 @@ mod tests {
     use crate::passwords::SessionPasswords;
     use hermod_engine::fake::{FakeConnector, FakeServer, PLAIN};
     use hermod_engine::{Config, EngineSettings};
-    use hermod_protocol::{AutocryptChoice, CalendarView, Density, MailLayout, SignaturePosition};
+    use hermod_protocol::{AutocryptMode, CalendarView, Density, MailLayout, SignaturePosition};
     use tempfile::TempDir;
 
     struct Setup {
@@ -385,7 +385,7 @@ mod tests {
 
         let security = AccountSecurity {
             scheme: ProtectionScheme::Smime,
-            autocrypt: AutocryptChoice::Mutual,
+            autocrypt: AutocryptMode::Mutual,
             check_dkim: false,
             ..account_security(&setup.engine, "work").unwrap()
         };
@@ -401,7 +401,7 @@ mod tests {
     async fn a_security_save_and_an_account_edit_do_not_overwrite_each_other() {
         let setup = Setup::with_account("racing-edits").await;
         let security = AccountSecurity {
-            autocrypt: AutocryptChoice::Mutual,
+            autocrypt: AutocryptMode::Mutual,
             check_dkim: false,
             ..account_security(&setup.engine, "racing-edits").unwrap()
         };

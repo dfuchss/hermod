@@ -3,14 +3,14 @@
 //! account (`[[identity]]`, with the signatures they use) and an account's security settings.
 //! All are saved to the accounts file at once.
 
-use crate::config::{AccountConfig, AutocryptMode, Preferences, Undo};
+use crate::config::{AccountConfig, Preferences, Undo};
 use crate::connector::Connector;
 use crate::engine::Engine;
 use crate::error::Error;
 use hermod_core::AccountId;
 use hermod_mime::{Draft, Mailbox};
 use hermod_protocol::{
-    AccountSecurity, AutocryptChoice, CalendarView, Density, GeneralSettings, Identity, IntroState,
+    AccountSecurity, CalendarView, Density, GeneralSettings, Identity, IntroState,
     MailLayout, PinnedKey, ProtectionScheme, RevocationChoice, SchemeDefaults, Signature,
     SignaturePosition,
 };
@@ -360,11 +360,7 @@ impl<C: Connector> Engine<C> {
                 sign: config.smime.sign_by_default,
                 encrypt: config.smime.encrypt_by_default,
             },
-            autocrypt: match config.openpgp.autocrypt {
-                AutocryptMode::Off => AutocryptChoice::Off,
-                AutocryptMode::On => AutocryptChoice::On,
-                AutocryptMode::Mutual => AutocryptChoice::Mutual,
-            },
+            autocrypt: config.openpgp.autocrypt,
             check_dkim: config.authentication.check_dkim,
             revocation: match config.smime.revocation {
                 hermod_gpg::RevocationChecks::Offline => RevocationChoice::Offline,
@@ -414,11 +410,7 @@ fn apply_security(config: &mut AccountConfig, security: AccountSecurity) -> Resu
     openpgp.signing_key = fingerprint_setting(security.signing_key, "OpenPGP key")?;
     openpgp.sign_by_default = security.openpgp.sign;
     openpgp.encrypt_by_default = security.openpgp.encrypt;
-    openpgp.autocrypt = match security.autocrypt {
-        AutocryptChoice::Off => AutocryptMode::Off,
-        AutocryptChoice::On => AutocryptMode::On,
-        AutocryptChoice::Mutual => AutocryptMode::Mutual,
-    };
+    openpgp.autocrypt = security.autocrypt;
     let smime = &mut config.smime;
     smime.certificate = fingerprint_setting(security.smime_certificate, "S/MIME certificate")?;
     smime.preferred = security.scheme == ProtectionScheme::Smime;
@@ -650,6 +642,7 @@ fn untagged(address: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hermod_protocol::AutocryptMode;
 
     fn identity(email: &str, signature: Option<&str>, default: bool) -> Identity {
         Identity {
@@ -817,7 +810,7 @@ mod tests {
                 sign: false,
                 encrypt: true,
             },
-            autocrypt: AutocryptChoice::Off,
+            autocrypt: AutocryptMode::Off,
             check_dkim: false,
             revocation: RevocationChoice::Online,
             signing_key: Some(key.to_owned()),

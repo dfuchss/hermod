@@ -7,6 +7,7 @@ use hermod_dav::collection_key;
 use hermod_imap::{Security, ServerAddress};
 use hermod_protocol::DavCollectionKind as CollectionKind;
 use hermod_protocol::InvitationsBy;
+pub use hermod_protocol::AutocryptMode;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -154,35 +155,6 @@ pub struct OpenPgpSettings {
     /// Autocrypt (`autocrypt = "off" | "on" | "mutual"`, default on).
     #[serde(default)]
     pub autocrypt: AutocryptMode,
-}
-
-/// Whether an account takes part in Autocrypt.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AutocryptMode {
-    /// No `Autocrypt` header in outgoing mail.
-    Off,
-    /// Outgoing mail carries the own key in an `Autocrypt` header, and the keys in other
-    /// people's headers are used (opportunistically, never verified) for addresses without a
-    /// key in the keyring.
-    #[default]
-    On,
-    /// As `On`, and tells others to encrypt to this account by default
-    /// (`prefer-encrypt=mutual`); the compose window then suggests encryption when every
-    /// recipient says so too.
-    Mutual,
-}
-
-impl AutocryptMode {
-    /// Autocrypt is on.
-    pub fn enabled(self) -> bool {
-        self != Self::Off
-    }
-
-    /// The account prefers encrypted mail (`prefer-encrypt=mutual`).
-    pub fn mutual(self) -> bool {
-        self == Self::Mutual
-    }
 }
 
 /// How received mail's sending domain is checked (`[account.authentication]`).
@@ -978,6 +950,28 @@ mod tests {
             invitations_by: InvitationsBy::default(),
             collections: DavCollections::default(),
         }
+    }
+
+    /// An accounts file as Hermod wrote it (Autocrypt off, on by default and mutual) is read
+    /// and written again to the byte.
+    #[test]
+    fn an_existing_accounts_file_is_written_back_unchanged() {
+        let text = include_str!("../tests/fixtures/accounts.toml");
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("accounts.toml");
+        fs::write(&path, text).unwrap();
+        let config = Config::load(&path).unwrap();
+        let modes: Vec<AutocryptMode> = config
+            .accounts
+            .iter()
+            .map(|account| account.openpgp.autocrypt)
+            .collect();
+        assert_eq!(
+            modes,
+            [AutocryptMode::Off, AutocryptMode::On, AutocryptMode::Mutual]
+        );
+        config.save(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
     }
 
     #[test]

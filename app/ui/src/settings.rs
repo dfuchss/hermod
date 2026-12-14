@@ -12,7 +12,7 @@ use crate::state::{NoticeKind, Ui};
 use crate::tauri::call;
 use crate::technical_text::technical_text;
 use hermod_protocol::{
-    AccountSecurity, AccountSummary, AutocryptChoice, CalendarView, DavAccountSummary, Density,
+    AccountSecurity, AccountSummary, AutocryptMode, CalendarView, DavAccountSummary, Density,
     GeneralSettings, Identity, MailLayout, MoveDirection, NewAccount, NewDavAccount, OwnKey,
     OwnKeys, PinnedKey, ProtectionScheme, RevocationChoice, Signature, SignaturePosition,
 };
@@ -1111,13 +1111,13 @@ fn SecurityControls(
 fn OpenPgpControls(state: SecurityState) -> impl IntoView {
     let autocrypt = move |event| {
         let choice = match event_target_value(&event).as_str() {
-            "off" => AutocryptChoice::Off,
-            "mutual" => AutocryptChoice::Mutual,
-            _ => AutocryptChoice::On,
+            "off" => AutocryptMode::Off,
+            "mutual" => AutocryptMode::Mutual,
+            _ => AutocryptMode::On,
         };
         state.save(|s| s.autocrypt = choice);
     };
-    let is_autocrypt = move |choice: AutocryptChoice| {
+    let is_autocrypt = move |choice: AutocryptMode| {
         state
             .security
             .with(|s| s.as_ref().is_some_and(|s| s.autocrypt == choice))
@@ -1134,9 +1134,9 @@ fn OpenPgpControls(state: SecurityState) -> impl IntoView {
             </SettingRow>
             <SettingRow label="Autocrypt" hint="Send your key along and use the keys others send.">
                 <select on:change=autocrypt>
-                    <option value="off" selected=move || is_autocrypt(AutocryptChoice::Off)>"Off"</option>
-                    <option value="on" selected=move || is_autocrypt(AutocryptChoice::On)>"On"</option>
-                    <option value="mutual" selected=move || is_autocrypt(AutocryptChoice::Mutual)>"On, prefer encryption"</option>
+                    <option value="off" selected=move || is_autocrypt(AutocryptMode::Off)>"Off"</option>
+                    <option value="on" selected=move || is_autocrypt(AutocryptMode::On)>"On"</option>
+                    <option value="mutual" selected=move || is_autocrypt(AutocryptMode::Mutual)>"On, prefer encryption"</option>
                 </select>
             </SettingRow>
         </div>

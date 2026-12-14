@@ -155,15 +155,34 @@ impl Identity {
     }
 }
 
-/// Whether an account takes part in Autocrypt.
+/// Whether an account takes part in Autocrypt (`autocrypt = "off" | "on" | "mutual"` in the
+/// accounts file, default on).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum AutocryptChoice {
+#[serde(rename_all = "lowercase")]
+pub enum AutocryptMode {
+    /// No `Autocrypt` header in outgoing mail.
     Off,
+    /// Outgoing mail carries the own key in an `Autocrypt` header, and the keys in other
+    /// people's headers are used (opportunistically, never verified) for addresses without a
+    /// key in the keyring.
     #[default]
     On,
-    /// Also asks others to encrypt by default.
+    /// As `On`, and tells others to encrypt to this account by default
+    /// (`prefer-encrypt=mutual`); the compose window then suggests encryption when every
+    /// recipient says so too.
     Mutual,
+}
+
+impl AutocryptMode {
+    /// Autocrypt is on.
+    pub fn enabled(self) -> bool {
+        self != Self::Off
+    }
+
+    /// The account prefers encrypted mail (`prefer-encrypt=mutual`).
+    pub fn mutual(self) -> bool {
+        self == Self::Mutual
+    }
 }
 
 /// Whether S/MIME certificates are checked for revocation online.
@@ -192,7 +211,7 @@ pub struct AccountSecurity {
     pub openpgp: SchemeDefaults,
     /// How new S/MIME mail starts.
     pub smime: SchemeDefaults,
-    pub autocrypt: AutocryptChoice,
+    pub autocrypt: AutocryptMode,
     pub check_dkim: bool,
     pub revocation: RevocationChoice,
     /// Fingerprint of the own `OpenPGP` key; None: the only secret key for the sender address.

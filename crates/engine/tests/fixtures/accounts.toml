@@ -1,0 +1,78 @@
+[[account]]
+id = "off"
+
+[account.imap]
+host = "imap.example.org"
+port = 993
+security = "tls"
+username = "me@example.org"
+
+[account.openpgp]
+autocrypt = "off"
+
+[[account]]
+id = "on"
+
+[account.imap]
+host = "imap.example.org"
+port = 993
+security = "tls"
+username = "me@example.org"
+
+[[account]]
+id = "full"
+
+[account.pop3]
+host = "pop.example.org"
+port = 110
+security = "starttls"
+username = "me"
+leave_on_server = true
+delete_after_days = 30
+delete_when_deleted_locally = true
+
+[account.smtp]
+host = "smtp.example.org"
+port = 465
+security = "tls"
+username = "sender@example.org"
+
+[account.sender]
+name = "Ada"
+email = "ada@example.org"
+
+[account.openpgp]
+signing_key = "ABCD1234ABCD1234ABCD1234ABCD1234ABCD1234"
+sign_by_default = true
+encrypt_by_default = true
+autocrypt = "mutual"
+
+[account.smime]
+certificate = "0123456789ABCDEF0123456789ABCDEF01234567"
+preferred = true
+sign_by_default = true
+revocation = "online"
+
+[account.authentication]
+check_dkim = false
+authserv_id = "mx.example.org"
+
+[notifications]
+enabled = true
+reminders = true
+
+[undo]
+seconds = 10
+
+[reading]
+mark_read_seconds = 0
+
+[appearance]
+density = "comfortable"
+mail_layout = "stacked"
+
+[compose]
+signature_position = "below-quote"
+
+[discovery]
+provider_database = true
