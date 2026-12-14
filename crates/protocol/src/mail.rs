@@ -243,12 +243,15 @@ pub struct DisplayMessage {
     pub own_markdown: bool,
 }
 
-/// What a new draft is based on.
+/// What a new draft is based on, and how it refers to that message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReplyKind {
+    /// To the sender (or `Reply-To`).
     Reply,
+    /// To the sender and every recipient except the user.
     ReplyAll,
+    /// The message text below a header block, to new recipients.
     Forward,
 }
 

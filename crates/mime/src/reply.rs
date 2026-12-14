@@ -5,16 +5,7 @@ use crate::compose::{Draft, Mailbox, OutgoingAttachment};
 use crate::{body, encrypted, parse};
 use mail_parser::{AddressList, Message, PartKind};
 
-/// How a draft refers to the message it is based on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReplyKind {
-    /// To the sender (or `Reply-To`).
-    Reply,
-    /// To the sender and every recipient except the user.
-    ReplyAll,
-    /// The message text below a header block, to new recipients.
-    Forward,
-}
+pub use hermod_protocol::ReplyKind;
 
 /// The draft answering `raw` (or forwarding it). Replies quote the body with `> ` and set
 /// `In-Reply-To` and `References`; the user's own addresses (`own_addresses`) are left out of
