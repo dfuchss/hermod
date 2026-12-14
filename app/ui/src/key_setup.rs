@@ -15,7 +15,6 @@ use hermod_protocol::{
     ImportedCertificate, KeyExpiryWarning, NewOwnKey, OwnKey, OwnKeyChoice, OwnKeys,
 };
 use leptos::prelude::*;
-use serde::Serialize;
 
 /// The expiries a new key can get; the second (two years) is preselected.
 const EXPIRY_CHOICES: [(&str, Option<u32>); 4] = [
@@ -123,9 +122,16 @@ pub(crate) async fn notify_expiring_keys(ui: Ui) {
     }
 }
 
-#[derive(Serialize)]
-struct AccountArgument<'a> {
-    account: &'a str,
+crate::tauri::commands! {
+    fn own_keys(account: &str) -> OwnKeys;
+
+    fn import_own_key(account: &str) -> Option<Vec<OwnKey>>;
+
+    fn create_own_key(account: &str, key: NewOwnKey) -> OwnKey;
+
+    fn use_own_key(account: &str, choice: OwnKeyChoice) -> ();
+
+    fn export_own_key(account: &str, fingerprint: &str, secret: bool) -> bool;
 }
 
 /// The setup's state, shared by its steps.
@@ -156,7 +162,7 @@ impl Setup {
     fn load(self) {
         leptos::task::spawn_local(async move {
             let account = self.account.get_value();
-            match call::<OwnKeys>("own_keys", AccountArgument { account: &account }).await {
+            match own_keys(&account).await {
                 Ok(own) => {
                     let _ = self.chosen.try_set(preselected(&own));
                     let _ = self.step.try_set(first_step(&own));
@@ -184,14 +190,8 @@ impl Setup {
 
     fn import(self) {
         self.run(async move {
-            #[derive(Serialize)]
-            struct Arguments {
-                account: String,
-            }
             let account = self.account.get_value();
-            let imported =
-                call::<Option<Vec<OwnKey>>>("import_own_key", Arguments { account }).await?;
-            match imported {
+            match import_own_key(&account).await? {
                 None => Ok(()),
                 Some(keys) if keys.is_empty() => Err(
                     "The key was imported, but it is expired, revoked or cannot sign.".to_owned(),
@@ -333,13 +333,8 @@ fn CreateStep(setup: Setup) -> impl IntoView {
                 .and_then(|choice| choice.1),
         };
         setup.run(async move {
-            #[derive(Serialize)]
-            struct Arguments {
-                account: String,
-                key: NewOwnKey,
-            }
             let account = setup.account.get_value();
-            let created = call::<OwnKey>("create_own_key", Arguments { account, key }).await?;
+            let created = create_own_key(&account, key).await?;
             let _ = setup.step.try_set(Step::Finish(created));
             Ok(())
         });
@@ -394,13 +389,8 @@ fn FinishStep(
             encrypt_by_default: encrypt.get_untracked(),
         };
         setup.run(async move {
-            #[derive(Serialize)]
-            struct Arguments {
-                account: String,
-                choice: OwnKeyChoice,
-            }
             let account = setup.account.get_value();
-            call::<()>("use_own_key", Arguments { account, choice }).await?;
+            use_own_key(&account, choice).await?;
             setup
                 .ui
                 .notify(NoticeKind::Success, "Your OpenPGP key is set up.");
@@ -441,16 +431,8 @@ pub(crate) fn KeySetupDialog(
     }
 }
 
-#[derive(Serialize)]
-struct ExportArguments {
-    account: String,
-    fingerprint: String,
-    secret: bool,
-}
-
-async fn export(ui: Ui, arguments: ExportArguments) {
-    let secret = arguments.secret;
-    if let Some(true) = ui.report(call::<bool>("export_own_key", arguments).await) {
+async fn export(ui: Ui, account: String, fingerprint: String, secret: bool) {
+    if let Some(true) = ui.report(export_own_key(&account, &fingerprint, secret).await) {
         let what = if secret { "secret key" } else { "public key" };
         ui.notify(NoticeKind::Success, format!("Saved your {what}."));
     }
@@ -468,12 +450,7 @@ pub(crate) fn KeyBackup(
         let Some(fingerprint) = fingerprint.get_untracked() else {
             return;
         };
-        let arguments = ExportArguments {
-            account: account.get_untracked(),
-            fingerprint,
-            secret,
-        };
-        leptos::task::spawn_local(export(ui, arguments));
+        leptos::task::spawn_local(export(ui, account.get_untracked(), fingerprint, secret));
     };
     view! {
         <div class="key-backup">

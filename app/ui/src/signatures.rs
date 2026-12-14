@@ -13,20 +13,15 @@ use hermod_protocol::{
     AccountSummary, ComposeDraft, DraftSigned, Identity, Signature, SignaturePosition,
 };
 use leptos::prelude::*;
-use serde::Serialize;
 
 /// The named signatures, from the backend.
 pub(crate) async fn load() -> Result<Vec<Signature>, String> {
     call("signatures", ()).await
 }
 
-/// Saves the signatures; answers them as saved (new ones with their ids).
-async fn save(signatures: &[Signature]) -> Result<Vec<Signature>, String> {
-    #[derive(Serialize)]
-    struct Arguments<'a> {
-        signatures: &'a [Signature],
-    }
-    call("set_signatures", Arguments { signatures }).await
+crate::tauri::commands! {
+    /// Saves the signatures; answers them as saved (new ones with their ids).
+    fn save(signatures: &[Signature]) -> Vec<Signature> = "set_signatures";
 }
 
 /// The settings section listing the signatures, each with its name and text.

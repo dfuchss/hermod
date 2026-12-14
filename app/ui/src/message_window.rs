@@ -12,7 +12,6 @@ use crate::state::{ListData, NoticeKind, OpenMailbox, Ui};
 use crate::toasts::{NewToast, ToastAction};
 use hermod_protocol::{MessageSummary, MessageWindowNotice, MessageWindowStart, WindowAction};
 use leptos::prelude::*;
-use serde::Serialize;
 use wasm_bindgen::JsValue;
 
 /// Labels of message windows start with this (the backend's `message_window::LABEL_PREFIX`).
@@ -23,40 +22,25 @@ pub(crate) fn is_message_window() -> bool {
     crate::tauri::window_label().is_some_and(|label| label.starts_with(LABEL_PREFIX))
 }
 
-#[derive(Serialize)]
-struct IdArgument {
-    id: i64,
+crate::tauri::commands! {
+    fn open_message_window(id: i64) -> ();
+
+    fn set_title(title: &str) -> () = "message_window_title";
+
+    /// Closes this window; `done`, the move or delete it made, is confirmed in the main window.
+    fn close(done: Option<&WindowAction>) -> () = "close_message_window";
 }
 
 /// Opens message `id` in a window of its own (a draft: in a compose window), or brings the
 /// window that shows it forward.
 pub(crate) fn open(ui: Ui, id: i64) {
     leptos::task::spawn_local(async move {
-        ui.report(crate::tauri::call::<()>("open_message_window", IdArgument { id }).await);
+        ui.report(open_message_window(id).await);
     });
 }
 
 async fn start(notices: &JsValue) -> Result<MessageWindowStart, String> {
     crate::tauri::call_with_channel("message_window_start", "notices", notices).await
-}
-
-#[derive(Serialize)]
-struct TitleArgument<'a> {
-    title: &'a str,
-}
-
-async fn set_title(title: &str) -> Result<(), String> {
-    crate::tauri::call("message_window_title", TitleArgument { title }).await
-}
-
-#[derive(Serialize)]
-struct CloseArgument<'a> {
-    done: Option<&'a WindowAction>,
-}
-
-/// Closes this window; `done`, the move or delete it made, is confirmed in the main window.
-async fn close(done: Option<&WindowAction>) -> Result<(), String> {
-    crate::tauri::call("close_message_window", CloseArgument { done }).await
 }
 
 /// The message of this window was moved or deleted here: the window closes, the main window

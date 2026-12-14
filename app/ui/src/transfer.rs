@@ -13,7 +13,6 @@ use hermod_protocol::{
     SettingsImported, SettingsPreview, TransferProgress,
 };
 use leptos::prelude::*;
-use serde::Serialize;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -60,33 +59,20 @@ impl Transfers {
     }
 }
 
-#[derive(Serialize)]
-pub(crate) struct TransferArgument {
-    pub(crate) transfer: u64,
-}
+crate::tauri::commands! {
+    /// How far the transfer got (None once it is over).
+    pub(crate) fn transfer_progress(transfer: u64) -> Option<TransferProgress>;
 
-#[derive(Serialize)]
-struct ImportArguments {
-    mailbox: i64,
-    transfer: u64,
-}
+    pub(crate) fn cancel_transfer(transfer: u64) -> ();
 
-#[derive(Serialize)]
-struct ExportArguments<'a> {
-    mailbox: i64,
-    name: &'a str,
-    transfer: u64,
-}
+    fn import_mail(mailbox: i64, transfer: u64) -> Option<ImportReport>;
 
-#[derive(Serialize)]
-struct SaveArguments<'a> {
-    id: i64,
-    subject: &'a str,
-}
+    fn export_mbox(mailbox: i64, name: &str, transfer: u64) -> Option<ExportReport>
+        = "export_folder";
 
-#[derive(Serialize)]
-struct ChoiceArgument<'a> {
-    choice: &'a SettingsImport,
+    fn save_message_eml(id: i64, subject: &str) -> bool;
+
+    fn apply_settings_import(choice: &SettingsImport) -> SettingsImported;
 }
 
 /// A new id for a transfer, to ask for its progress.
@@ -113,9 +99,7 @@ async fn follow(
         if done.get() {
             break;
         }
-        if let Ok(Some(progress)) =
-            call::<Option<TransferProgress>>("transfer_progress", TransferArgument { transfer })
-                .await
+        if let Ok(Some(progress)) = transfer_progress(transfer).await
             && !done.get()
         {
             transfers.shown.set(Some(Shown::Running {
@@ -140,11 +124,7 @@ pub(crate) fn import_into(ui: Ui, transfers: Transfers, mailbox: &MailboxSummary
     let title = format!("Importing into {folder}");
     leptos::task::spawn_local(follow(transfers, transfer, title, true, Rc::clone(&done)));
     leptos::task::spawn_local(async move {
-        let arguments = ImportArguments {
-            mailbox: id,
-            transfer,
-        };
-        let result = call::<Option<ImportReport>>("import_mail", arguments).await;
+        let result = import_mail(id, transfer).await;
         done.set(true);
         transfers.close();
         match result {
@@ -168,12 +148,7 @@ pub(crate) fn export_folder(ui: Ui, transfers: Transfers, mailbox: &MailboxSumma
     let title = format!("Exporting {folder}");
     leptos::task::spawn_local(follow(transfers, transfer, title, false, Rc::clone(&done)));
     leptos::task::spawn_local(async move {
-        let arguments = ExportArguments {
-            mailbox: id,
-            name: &folder,
-            transfer,
-        };
-        let result = call::<Option<ExportReport>>("export_folder", arguments).await;
+        let result = export_mbox(id, &folder, transfer).await;
         done.set(true);
         transfers.close();
         match result {
@@ -202,15 +177,7 @@ pub(crate) fn export_folder(ui: Ui, transfers: Transfers, mailbox: &MailboxSumma
 /// Asks where to save the message and writes it as an `.eml` file.
 pub(crate) fn save_message(ui: Ui, id: i64, subject: String) {
     leptos::task::spawn_local(async move {
-        let saved = call::<bool>(
-            "save_message_eml",
-            SaveArguments {
-                id,
-                subject: &subject,
-            },
-        )
-        .await;
-        if ui.report(saved) == Some(true) {
+        if ui.report(save_message_eml(id, &subject).await) == Some(true) {
             ui.notify(NoticeKind::Success, "Saved the message.");
         }
     });
@@ -280,7 +247,7 @@ fn Running(title: String, transfer: u64, progress: TransferProgress, bytes: bool
     let cancel = move |_| {
         cancelling.set(true);
         leptos::task::spawn_local(async move {
-            let _ = call::<()>("cancel_transfer", TransferArgument { transfer }).await;
+            let _ = cancel_transfer(transfer).await;
         });
     };
     let detail = if bytes {
@@ -490,9 +457,7 @@ fn AccountChoice(
 
 /// Imports the chosen settings, then asks for the new accounts' passwords.
 async fn apply_settings(ui: Ui, choice: SettingsImport) {
-    let imported =
-        call::<SettingsImported>("apply_settings_import", ChoiceArgument { choice: &choice }).await;
-    let Some(imported) = ui.report(imported) else {
+    let Some(imported) = ui.report(apply_settings_import(&choice).await) else {
         return;
     };
     ui.load_accounts().await;

@@ -4,53 +4,20 @@
 use crate::format;
 use crate::icon::Icon;
 use crate::state::Ui;
-use crate::tauri::call;
 use hermod_protocol::{AttachmentSummary, HtmlPreference, HtmlScope};
 use leptos::prelude::*;
-use serde::Serialize;
 
-#[derive(Clone, Copy, Serialize)]
-struct PartArguments {
-    id: i64,
-    part: u32,
-}
+crate::tauri::commands! {
+    /// The remembered HTML choices for mail from `sender`.
+    pub(crate) fn html_preference(sender: &str) -> HtmlPreference;
 
-#[derive(Serialize)]
-struct IdArgument {
-    id: i64,
-}
+    fn set_html_preference(sender: &str, scope: HtmlScope, show: Option<bool>) -> ();
 
-#[derive(Serialize)]
-struct SenderArgument<'a> {
-    sender: &'a str,
-}
+    fn save_all_attachments(id: i64) -> usize;
 
-#[derive(Serialize)]
-struct PreferenceArguments<'a> {
-    sender: &'a str,
-    scope: HtmlScope,
-    show: Option<bool>,
-}
+    fn open_attachment(id: i64, part: u32) -> bool;
 
-/// The remembered HTML choices for mail from `sender`.
-pub(crate) async fn html_preference(sender: &str) -> Result<HtmlPreference, String> {
-    call("html_preference", SenderArgument { sender }).await
-}
-
-async fn set_html_preference(
-    sender: &str,
-    scope: HtmlScope,
-    show: Option<bool>,
-) -> Result<(), String> {
-    call(
-        "set_html_preference",
-        PreferenceArguments {
-            sender,
-            scope,
-            show,
-        },
-    )
-    .await
+    fn save_attachment(id: i64, part: u32) -> bool;
 }
 
 /// The files of the open message as chips: a click opens one with the system's app (the
@@ -72,7 +39,7 @@ pub(crate) fn Attachments(message: i64, attachments: Vec<AttachmentSummary>) -> 
     );
     let save_all = move |_| {
         leptos::task::spawn_local(async move {
-            ui.report(call::<usize>("save_all_attachments", IdArgument { id: message }).await);
+            ui.report(save_all_attachments(message).await);
         });
     };
     (count > 0).then(|| {
@@ -111,18 +78,21 @@ fn AttachmentChip(message: i64, attachment: AttachmentSummary) -> impl IntoView 
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| "(unnamed)".to_owned());
     let icon = file_icon(&attachment.mime_type, &name);
-    let arguments = PartArguments {
-        id: message,
-        part: attachment.part,
-    };
+    let part = attachment.part;
     let busy = RwSignal::new(false);
-    let run = move |command: &'static str| {
+    // Opens the attachment, or with `save` saves it.
+    let run = move |save: bool| {
         if busy.get_untracked() {
             return;
         }
         busy.set(true);
         leptos::task::spawn_local(async move {
-            ui.report(call::<bool>(command, arguments).await);
+            let done = if save {
+                save_attachment(message, part).await
+            } else {
+                open_attachment(message, part).await
+            };
+            ui.report(done);
             busy.set(false);
         });
     };
@@ -130,7 +100,7 @@ fn AttachmentChip(message: i64, attachment: AttachmentSummary) -> impl IntoView 
     let save_label = format!("Save {name}");
     view! {
         <li class="attachment-chip" class:busy=move || busy.get()>
-            <button class="attachment-open" title=details on:click=move |_| run("open_attachment")>
+            <button class="attachment-open" title=details on:click=move |_| run(false)>
                 <span class="file-icon"><Icon icon /></span>
                 <span class="file-text">
                     <span class="file-name ellipsis">{name}</span>
@@ -141,7 +111,7 @@ fn AttachmentChip(message: i64, attachment: AttachmentSummary) -> impl IntoView 
                 class="icon-button attachment-save"
                 aria-label=save_label
                 data-tooltip="Save…"
-                on:click=move |_| run("save_attachment")
+                on:click=move |_| run(true)
             >
                 <Icon icon=icondata::LuDownload />
             </button>

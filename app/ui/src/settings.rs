@@ -17,7 +17,6 @@ use hermod_protocol::{
     OwnKeys, PinnedKey, ProtectionScheme, RevocationChoice, Signature, SignaturePosition,
 };
 use leptos::prelude::*;
-use serde::Serialize;
 use std::cell::Cell;
 use wasm_bindgen::JsCast;
 
@@ -212,17 +211,12 @@ pub(crate) fn save_general(ui: Ui, settings: Settings, change: impl FnOnce(&mut 
     change(&mut general);
     settings.general.set(general);
     leptos::task::spawn_local(async move {
-        #[derive(Serialize)]
-        struct Arguments {
-            settings: GeneralSettings,
-        }
-        ui.report(call::<()>("set_general_settings", Arguments { settings: general }).await);
+        ui.report(set_general_settings(general).await);
     });
 }
 
 /// The mail layout and the list height above the reader, as `set_mail_layout` saves them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MailLayoutSave {
     layout: MailLayout,
     list_height: Option<u32>,
@@ -305,7 +299,7 @@ pub(crate) fn save_layout(ui: Ui, settings: Settings, change: impl FnOnce(&mut G
         let mut next = Some(wanted);
         while let Some(save) = next {
             let ok = ui
-                .report(call::<()>("set_mail_layout", save).await)
+                .report(set_mail_layout(save.layout, save.list_height).await)
                 .is_some();
             let (following, restore) = LAYOUT_SAVES.with(|saves| saves.borrow_mut().done(save, ok));
             if let Some(restore) = restore {
@@ -493,14 +487,26 @@ pub(crate) fn SettingRow(
     }
 }
 
-#[derive(Serialize)]
-struct AccountArgument<'a> {
-    account: &'a str,
-}
+crate::tauri::commands! {
+    fn set_general_settings(settings: GeneralSettings) -> ();
 
-#[derive(Serialize)]
-struct IdArgument<'a> {
-    id: &'a str,
+    fn set_mail_layout(layout: MailLayout, list_height: Option<u32>) -> ();
+
+    fn account_form(account: &str) -> NewAccount;
+
+    fn remove_account(id: &str) -> ();
+
+    fn save_account_place(account: &str, direction: MoveDirection) -> () = "move_account";
+
+    fn set_identities(account: &str, identities: &[Identity]) -> ();
+
+    fn account_security(account: &str) -> AccountSecurity;
+
+    fn set_account_security(account: &str, security: AccountSecurity) -> ();
+
+    fn own_keys(account: &str) -> OwnKeys;
+
+    fn forget_pinned_key(scheme: ProtectionScheme, address: &str) -> ();
 }
 
 /// What the accounts section edits or removes.
@@ -520,9 +526,7 @@ fn AccountsSection() -> impl IntoView {
     let dav = LocalResource::new(|| call::<Vec<DavAccountSummary>>("list_dav_accounts", ()));
     let edit = move |account: String| {
         leptos::task::spawn_local(async move {
-            let form =
-                call::<NewAccount>("account_form", AccountArgument { account: &account }).await;
-            if let Some(form) = ui.report(form) {
+            if let Some(form) = ui.report(account_form(&account).await) {
                 task.set(Some(AccountTask::Edit(form)));
             }
         });
@@ -605,12 +609,6 @@ fn AccountLookup() -> impl IntoView {
     }
 }
 
-#[derive(Serialize)]
-struct MoveArguments<'a> {
-    account: &'a str,
-    direction: MoveDirection,
-}
-
 fn move_button_id(account: &str, direction: MoveDirection) -> String {
     let way = if direction == MoveDirection::Up {
         "up"
@@ -626,12 +624,8 @@ fn move_button_id(account: &str, direction: MoveDirection) -> String {
 /// an end of the list and is disabled.
 fn move_account(ui: Ui, account: String, direction: MoveDirection) {
     leptos::task::spawn_local(async move {
-        let arguments = MoveArguments {
-            account: &account,
-            direction,
-        };
         if ui
-            .report(call::<()>("move_account", arguments).await)
+            .report(save_account_place(&account, direction).await)
             .is_none()
         {
             return;
@@ -720,7 +714,7 @@ fn RemoveAccount(id: String, done: impl Fn() + Copy + Send + Sync + 'static) -> 
     let confirm = move |_| {
         run_account_change(ui, error, done, async move {
             let id = target.get_value();
-            let removed = call::<()>("remove_account", IdArgument { id: &id }).await;
+            let removed = remove_account(&id).await;
             ui.load_calendars().await;
             removed
         });
@@ -831,20 +825,7 @@ fn IdentitiesSection() -> impl IntoView {
     let save = move |_| {
         let (id, identities) = (account.get_untracked(), rows.get_untracked());
         leptos::task::spawn_local(async move {
-            #[derive(Serialize)]
-            struct Arguments<'a> {
-                account: &'a str,
-                identities: &'a [Identity],
-            }
-            match call::<()>(
-                "set_identities",
-                Arguments {
-                    account: &id,
-                    identities: &identities,
-                },
-            )
-            .await
-            {
+            match set_identities(&id, &identities).await {
                 Ok(()) => {
                     error.set(None);
                     ui.load_accounts().await;
@@ -944,9 +925,7 @@ fn SecuritySection() -> impl IntoView {
             return;
         }
         leptos::task::spawn_local(async move {
-            let loaded =
-                call::<AccountSecurity>("account_security", AccountArgument { account: &id }).await;
-            security.set(ui.report(loaded));
+            security.set(ui.report(account_security(&id).await));
         });
     });
     view! {
@@ -961,13 +940,7 @@ fn SecuritySection() -> impl IntoView {
 
 /// Saves the security settings `security` of `account`; false if the backend refused them.
 async fn send_security(ui: Ui, account: &str, security: AccountSecurity) -> bool {
-    #[derive(Serialize)]
-    struct Arguments<'a> {
-        account: &'a str,
-        security: AccountSecurity,
-    }
-    let arguments = Arguments { account, security };
-    ui.report(call::<()>("set_account_security", arguments).await)
+    ui.report(set_account_security(account, security).await)
         .is_some()
 }
 
@@ -1033,9 +1006,7 @@ impl SecurityState {
 
     /// Shows the saved settings of `id` again, if it is still the chosen account.
     async fn show_saved(self, id: &str) {
-        let saved =
-            call::<AccountSecurity>("account_security", AccountArgument { account: id }).await;
-        if let Ok(saved) = saved
+        if let Ok(saved) = account_security(id).await
             && self.account.try_get_untracked().as_deref() == Some(id)
         {
             let _ = self.security.try_set(Some(saved));
@@ -1162,9 +1133,7 @@ fn OwnKeyRows(state: SecurityState) -> impl IntoView {
     let own = LocalResource::new(move || {
         let account = state.account.get();
         async move {
-            call::<OwnKeys>("own_keys", AccountArgument { account: &account })
-                .await
-                .ok()
+            own_keys(&account).await.ok()
         }
     });
     let keys = move || own.get().flatten().map_or_default(|own| own.keys);
@@ -1294,21 +1263,7 @@ fn PinnedKeys() -> impl IntoView {
             return;
         };
         leptos::task::spawn_local(async move {
-            #[derive(Serialize)]
-            struct Arguments<'a> {
-                scheme: ProtectionScheme,
-                address: &'a str,
-            }
-            ui.report(
-                call::<()>(
-                    "forget_pinned_key",
-                    Arguments {
-                        scheme: pin.scheme,
-                        address: &pin.address,
-                    },
-                )
-                .await,
-            );
+            ui.report(forget_pinned_key(pin.scheme, &pin.address).await);
             forgetting.set(None);
             pins.refetch();
         });

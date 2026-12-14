@@ -7,7 +7,6 @@
 use crate::tauri::call;
 use hermod_protocol::{AccountCalendar, DavAccountSummary, DavCollection, DavCollectionKind};
 use leptos::prelude::*;
-use serde::Serialize;
 
 /// The choice in an account form.
 #[derive(Clone, Copy)]
@@ -16,15 +15,10 @@ pub(crate) struct InvitationCalendar {
     changed: RwSignal<bool>,
 }
 
-#[derive(Serialize)]
-struct ChooseArguments<'a> {
-    account: &'a str,
-    calendar: Option<AccountCalendar>,
-}
+crate::tauri::commands! {
+    fn set_invitation_calendar(account: &str, calendar: Option<AccountCalendar>) -> ();
 
-#[derive(Serialize)]
-struct AccountArgument<'a> {
-    account: &'a str,
+    fn invitation_calendar(account: &str) -> Option<AccountCalendar>;
 }
 
 impl InvitationCalendar {
@@ -40,12 +34,7 @@ impl InvitationCalendar {
         if !self.changed.get_untracked() {
             return Ok(());
         }
-        let calendar = self.chosen.get_untracked();
-        call(
-            "set_invitation_calendar",
-            ChooseArguments { account, calendar },
-        )
-        .await
+        set_invitation_calendar(account, self.chosen.get_untracked()).await
     }
 }
 
@@ -84,11 +73,7 @@ pub(crate) fn InvitationCalendarField(account: String, state: InvitationCalendar
         let account = account.clone();
         async move {
             let dav = call::<Vec<DavAccountSummary>>("list_dav_accounts", ()).await?;
-            let saved = call::<Option<AccountCalendar>>(
-                "invitation_calendar",
-                AccountArgument { account: &account },
-            )
-            .await?;
+            let saved = invitation_calendar(&account).await?;
             Ok::<_, String>((dav, saved))
         }
     });

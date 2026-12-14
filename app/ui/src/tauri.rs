@@ -38,6 +38,90 @@ pub(crate) async fn call<R: DeserializeOwned>(
     call_with(command, arguments).await
 }
 
+/// The arguments of a command: an object with each one under its camelCase name, as Tauri
+/// names the command's snake_case parameters.
+pub(crate) struct Arguments(Object);
+
+impl Arguments {
+    pub(crate) fn new() -> Self {
+        Self(Object::new())
+    }
+
+    /// Adds the argument `name` (snake_case, as the parameter is called).
+    pub(crate) fn with(self, name: &str, value: impl Serialize) -> Result<Self, String> {
+        let serializer = serde_wasm_bindgen::Serializer::json_compatible();
+        let value = value
+            .serialize(&serializer)
+            .map_err(|error| error.to_string())?;
+        Reflect::set(&self.0, &JsValue::from_str(&camel_case(name)), &value)
+            .map_err(|error| format!("{name}: {error:?}"))?;
+        Ok(self)
+    }
+}
+
+/// `name` in camelCase, as serde's `rename_all = "camelCase"` writes a snake_case field.
+fn camel_case(name: &str) -> String {
+    let mut camel = String::with_capacity(name.len());
+    let mut upper = false;
+    for character in name.chars() {
+        if character == '_' {
+            upper = true;
+        } else if upper {
+            camel.push(character.to_ascii_uppercase());
+            upper = false;
+        } else {
+            camel.push(character);
+        }
+    }
+    camel
+}
+
+/// Calls a request/response command with `arguments`.
+pub(crate) async fn call_with_arguments<R: DeserializeOwned>(
+    command: &str,
+    arguments: Arguments,
+) -> Result<R, String> {
+    call_with(command, arguments.0.into()).await
+}
+
+/// Typed wrappers of request/response commands. Each item
+/// `fn name(argument: Type, ...) -> Output;` becomes an `async fn` with these parameters that
+/// calls the command `name` (or the one named after `=`) with each argument under its
+/// camelCase name, and returns `Result<Output, String>`.
+macro_rules! commands {
+    (@command $name:ident) => {
+        stringify!($name)
+    };
+    (@command $name:ident $command:literal) => {
+        $command
+    };
+    (@call $command:expr;) => {
+        $crate::tauri::call($command, ()).await
+    };
+    (@call $command:expr; $($argument:ident)+) => {
+        $crate::tauri::call_with_arguments(
+            $command,
+            $crate::tauri::Arguments::new()
+                $(.with(stringify!($argument), $argument)?)+,
+        )
+        .await
+    };
+    ($(
+        $(#[$attribute:meta])*
+        $visibility:vis fn $name:ident($($argument:ident: $type:ty),* $(,)?) -> $output:ty
+            $(= $command:literal)?;
+    )*) => {$(
+        $(#[$attribute])*
+        $visibility async fn $name($($argument: $type),*) -> Result<$output, String> {
+            $crate::tauri::commands!(
+                @call $crate::tauri::commands!(@command $name $($command)?); $($argument)*
+            )
+        }
+    )*};
+}
+
+pub(crate) use commands;
+
 /// Calls `command` with a channel ([`channel`]) as its only argument, named `name`.
 pub(crate) async fn call_with_channel<R: DeserializeOwned>(
     command: &str,
@@ -144,4 +228,17 @@ pub(crate) fn window_label() -> Option<String> {
     Reflect::get(&handle, &JsValue::from_str("label"))
         .ok()?
         .as_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::camel_case;
+
+    #[test]
+    fn arguments_are_named_as_tauri_expects() {
+        assert_eq!(camel_case("id"), "id");
+        assert_eq!(camel_case("utc_offset"), "utcOffset");
+        assert_eq!(camel_case("allow_unverified"), "allowUnverified");
+        assert_eq!(camel_case("discard_waiting"), "discardWaiting");
+    }
 }

@@ -5,59 +5,25 @@
 
 use crate::icon::Icon;
 use crate::state::Ui;
-use crate::tauri::call;
 use hermod_protocol::{
     DisplayMessage, RemoteImageLoad, RemoteImageRule, RemoteImageScope, RemoteImageSettings,
     RemoteImageState, RemoteImages,
 };
 use leptos::prelude::*;
-use serde::Serialize;
 
-#[derive(Serialize)]
-struct LoadArguments {
-    id: i64,
-    load: RemoteImageLoad,
-}
+crate::tauri::commands! {
+    fn load(id: i64, load: RemoteImageLoad) -> DisplayMessage = "load_remote_images";
 
-#[derive(Serialize)]
-struct AllowArguments<'a> {
-    sender: &'a str,
-    scope: RemoteImageScope,
-}
+    fn allow(sender: &str, scope: RemoteImageScope) -> () = "allow_remote_images";
 
-#[derive(Serialize)]
-struct RuleArguments<'a> {
-    rule: &'a RemoteImageRule,
-    allow: bool,
-}
+    pub(crate) fn rules() -> Vec<RemoteImageRule> = "remote_image_rules";
 
-#[derive(Serialize)]
-struct SettingsArguments {
-    settings: RemoteImageSettings,
-}
+    pub(crate) fn set_rule(rule: &RemoteImageRule, allow: bool) -> () = "set_remote_image_rule";
 
-async fn load(id: i64, load: RemoteImageLoad) -> Result<DisplayMessage, String> {
-    call("load_remote_images", LoadArguments { id, load }).await
-}
+    pub(crate) fn settings() -> RemoteImageSettings = "remote_image_settings";
 
-async fn allow(sender: &str, scope: RemoteImageScope) -> Result<(), String> {
-    call("allow_remote_images", AllowArguments { sender, scope }).await
-}
-
-pub(crate) async fn rules() -> Result<Vec<RemoteImageRule>, String> {
-    call("remote_image_rules", ()).await
-}
-
-pub(crate) async fn set_rule(rule: &RemoteImageRule, allow: bool) -> Result<(), String> {
-    call("set_remote_image_rule", RuleArguments { rule, allow }).await
-}
-
-pub(crate) async fn settings() -> Result<RemoteImageSettings, String> {
-    call("remote_image_settings", ()).await
-}
-
-pub(crate) async fn set_settings(settings: RemoteImageSettings) -> Result<(), String> {
-    call("set_remote_image_settings", SettingsArguments { settings }).await
+    pub(crate) fn set_settings(settings: RemoteImageSettings) -> ()
+        = "set_remote_image_settings";
 }
 
 /// The HTML of the open message and its remote images, replaced when they load.

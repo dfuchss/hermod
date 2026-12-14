@@ -8,13 +8,11 @@
 //! device only) is listed after them and can be the default address book too.
 
 use crate::state::Ui;
-use crate::tauri::call;
 use hermod_protocol::{
     AddressBookSummary, CalendarSummary, DavAccountSummary, DavCollection, DavCollectionDefault,
     DavCollectionKind, DavCollectionSync,
 };
 use leptos::prelude::*;
-use serde::Serialize;
 
 /// The collections of `account` in the order shown: address books, then calendars, each by
 /// name (as the server lists them).
@@ -142,14 +140,10 @@ fn contact_count(count: u64) -> String {
     }
 }
 
-#[derive(Serialize)]
-struct SyncArgument<'a> {
-    change: &'a DavCollectionSync,
-}
+crate::tauri::commands! {
+    fn set_dav_collection_sync(change: &DavCollectionSync) -> ();
 
-#[derive(Serialize)]
-struct DefaultArgument<'a> {
-    change: &'a DavCollectionDefault,
+    fn set_default_dav_collection(change: &DavCollectionDefault) -> ();
 }
 
 /// What a row changes: its sync, or whether it is the default.
@@ -164,12 +158,8 @@ fn apply(ui: Ui, busy: RwSignal<bool>, changed: impl Fn() + 'static, change: Cha
     busy.set(true);
     leptos::task::spawn_local(async move {
         let result = match &change {
-            Change::Sync(change) => {
-                call::<()>("set_dav_collection_sync", SyncArgument { change }).await
-            }
-            Change::Default(change) => {
-                call::<()>("set_default_dav_collection", DefaultArgument { change }).await
-            }
+            Change::Sync(change) => set_dav_collection_sync(change).await,
+            Change::Default(change) => set_default_dav_collection(change).await,
         };
         ui.report(result);
         busy.set(false);

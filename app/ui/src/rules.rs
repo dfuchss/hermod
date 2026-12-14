@@ -10,7 +10,6 @@ use crate::tauri::call;
 use crate::toasts::{NewToast, ToastAction};
 use hermod_protocol::{EngineEvent, MailRule, MailboxSummary, RuleRun};
 use leptos::prelude::*;
-use serde::Serialize;
 use std::cell::Cell;
 
 thread_local! {
@@ -32,9 +31,10 @@ pub(crate) struct Rules {
     pub editing: RwSignal<Option<Editing>>,
 }
 
-#[derive(Serialize)]
-struct RulesArgument<'a> {
-    rules: &'a [MailRule],
+crate::tauri::commands! {
+    fn set_rules(rules: &[MailRule]) -> Vec<MailRule>;
+
+    fn run_rules(folder: i64) -> RuleRun;
 }
 
 impl Rules {
@@ -64,7 +64,7 @@ impl Rules {
 
     /// Saves `list` as the rules; the list shows them as saved.
     pub(crate) async fn save(self, list: Vec<MailRule>) -> Result<(), String> {
-        let saved = call::<Vec<MailRule>>("set_rules", RulesArgument { rules: &list }).await?;
+        let saved = set_rules(&list).await?;
         self.list.set(saved);
         Ok(())
     }
@@ -106,14 +106,8 @@ pub(crate) fn engine_problem(ui: Ui, event: &EngineEvent) {
 
 /// Runs the rules on every message in `mailbox` and says what they did.
 pub(crate) fn run_on(ui: Ui, mailbox: MailboxSummary) {
-    #[derive(Serialize)]
-    struct Arguments {
-        folder: i64,
-    }
     leptos::task::spawn_local(async move {
-        let Some(run) =
-            ui.report(call::<RuleRun>("run_rules", Arguments { folder: mailbox.id }).await)
-        else {
+        let Some(run) = ui.report(run_rules(mailbox.id).await) else {
             return;
         };
         let toast = NewToast::new(NoticeKind::Success, run_text(&run, &mailbox.display_name));

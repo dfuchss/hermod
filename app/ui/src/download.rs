@@ -4,12 +4,10 @@
 
 use crate::icon::Icon;
 use crate::state::{NoticeKind, Ui};
-use crate::tauri::call;
-use crate::transfer::{TransferArgument, new_transfer};
+use crate::transfer::{cancel_transfer, new_transfer, transfer_progress};
 use gloo_timers::future::TimeoutFuture;
 use hermod_protocol::TransferProgress;
 use leptos::prelude::*;
-use serde::Serialize;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -20,10 +18,8 @@ const POLL_MILLISECONDS: u32 = 250;
 #[derive(Clone, Copy)]
 pub(crate) struct ReaderReload(pub RwSignal<u32>);
 
-#[derive(Serialize)]
-struct DownloadArguments {
-    id: i64,
-    transfer: u64,
+crate::tauri::commands! {
+    fn download_message(id: i64, transfer: u64) -> ();
 }
 
 /// `size` bytes in whole megabytes, rounded up (as the backend counts them).
@@ -42,9 +38,7 @@ struct Running {
 async fn follow(running: RwSignal<Option<Running>>, transfer: u64, done: Rc<Cell<bool>>) {
     while !done.get() {
         TimeoutFuture::new(POLL_MILLISECONDS).await;
-        let progress =
-            call::<Option<TransferProgress>>("transfer_progress", TransferArgument { transfer })
-                .await;
+        let progress = transfer_progress(transfer).await;
         if let Ok(Some(progress)) = progress
             && !done.get()
         {
@@ -77,7 +71,7 @@ pub(crate) fn DownloadByHand(id: i64, account: String, size: u64) -> impl IntoVi
         leptos::task::spawn_local(follow(running, transfer, Rc::clone(&done)));
         let account = account.clone();
         leptos::task::spawn_local(async move {
-            let result = call::<()>("download_message", DownloadArguments { id, transfer }).await;
+            let result = download_message(id, transfer).await;
             done.set(true);
             running.try_set(None);
             match result {
@@ -131,7 +125,7 @@ fn DownloadProgress(
         };
         cancelling.set(true);
         leptos::task::spawn_local(async move {
-            let _ = call::<()>("cancel_transfer", TransferArgument { transfer }).await;
+            let _ = cancel_transfer(transfer).await;
         });
     };
     view! {

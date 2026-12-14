@@ -14,7 +14,6 @@ use hermod_protocol::{
     DataDirMoveMode, DataDirMoveProgress, DataDirMoved, DataDirTarget, DataLocation,
 };
 use leptos::prelude::*;
-use serde::Serialize;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -35,15 +34,10 @@ enum Step {
     RemoveOld(String),
 }
 
-#[derive(Serialize)]
-struct ChooseArgument {
-    default: bool,
-}
+crate::tauri::commands! {
+    fn choose_data_dir(default: bool) -> Option<DataDirTarget>;
 
-#[derive(Serialize)]
-struct MoveArguments {
-    token: u64,
-    mode: DataDirMoveMode,
+    fn move_data_dir(token: u64, mode: DataDirMoveMode) -> DataDirMoved;
 }
 
 /// The location, the dialog and their actions.
@@ -94,9 +88,7 @@ impl Location {
     /// Asks the backend for a folder (or the default one) and shows what it found.
     fn choose(self, default: bool) {
         leptos::task::spawn_local(async move {
-            let chosen =
-                call::<Option<DataDirTarget>>("choose_data_dir", ChooseArgument { default });
-            if let Some(Some(target)) = self.ui.report(chosen.await) {
+            if let Some(Some(target)) = self.ui.report(choose_data_dir(default).await) {
                 let step = if target.existing {
                     Step::UseExisting(target)
                 } else {
@@ -108,15 +100,12 @@ impl Location {
     }
 
     fn start_move(self, target: &DataDirTarget, mode: DataDirMoveMode) {
-        let arguments = MoveArguments {
-            token: target.token,
-            mode,
-        };
+        let token = target.token;
         self.step.set(Step::Moving(DataDirMoveProgress::default()));
         let done = Rc::new(Cell::new(false));
         leptos::task::spawn_local(self.follow(Rc::clone(&done)));
         leptos::task::spawn_local(async move {
-            let result = call::<DataDirMoved>("move_data_dir", arguments).await;
+            let result = move_data_dir(token, mode).await;
             done.set(true);
             match result {
                 Ok(moved) => {

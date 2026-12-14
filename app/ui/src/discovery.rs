@@ -4,14 +4,12 @@
 //! confirms the form; a server outside the address's domain must be confirmed explicitly.
 
 use crate::state::Ui;
-use crate::tauri::call;
 use crate::technical_text::technical_text;
 use hermod_protocol::{
     Discovery, DiscoveryStep, FoundSettings, MailProtocol, SettingsSource, SignIn, StepOutcome,
 };
 use leptos::prelude::*;
 use leptos_icons::Icon;
-use serde::Serialize;
 use std::cell::Cell;
 
 thread_local! {
@@ -27,15 +25,10 @@ fn next_request() -> u64 {
     })
 }
 
-#[derive(Serialize)]
-struct SearchArguments<'a> {
-    request: u64,
-    address: &'a str,
-}
+crate::tauri::commands! {
+    fn discover_settings(request: u64, address: &str) -> Discovery;
 
-#[derive(Serialize)]
-struct RequestArgument {
-    request: u64,
+    fn cancel_discovery(request: u64) -> ();
 }
 
 /// The values the account form starts with.
@@ -291,11 +284,7 @@ impl Search {
         self.steps.set(Vec::new());
         self.error.set(None);
         leptos::task::spawn_local(async move {
-            let arguments = SearchArguments {
-                request,
-                address: &address,
-            };
-            let result = call::<Discovery>("discover_settings", arguments).await;
+            let result = discover_settings(request, &address).await;
             if !self.answers(request) {
                 return;
             }
@@ -319,7 +308,7 @@ impl Search {
         if let Some(request) = self.running.try_get_untracked().flatten() {
             let _ = self.running.try_set(None);
             leptos::task::spawn_local(async move {
-                let _ = call::<()>("cancel_discovery", RequestArgument { request }).await;
+                let _ = cancel_discovery(request).await;
             });
         }
     }

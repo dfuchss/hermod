@@ -13,23 +13,18 @@ use crate::icon::Icon;
 use crate::invitation_calendar::{InvitationCalendar, InvitationCalendarField};
 use crate::settings::{DialogHeading, FormFooter};
 use crate::state::{NoticeKind, Ui};
-use crate::tauri::call;
 use crate::technical_text::technical_text;
-use hermod_protocol::{InvitationsBy, NewAccount, NewDavAccount, WAITING_CHANGES};
+use hermod_protocol::{
+    AddedAccount, AddedDavAccount, InvitationsBy, NewAccount, NewDavAccount, WAITING_CHANGES,
+};
 use leptos::prelude::*;
-use serde::Serialize;
 
-#[derive(Serialize)]
-struct NewAccountArgument<'a> {
-    account: &'a NewAccount,
-}
+crate::tauri::commands! {
+    fn update_account(account: &NewAccount) -> AddedAccount;
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DavUpdateArgument<'a> {
-    account: &'a NewDavAccount,
-    /// Discard the waiting changes of the contacts or calendars switched off.
-    discard_waiting: bool,
+    /// `discard_waiting`: discard the waiting changes of the contacts or calendars switched
+    /// off.
+    fn update_dav_account(account: &NewDavAccount, discard_waiting: bool) -> AddedDavAccount;
 }
 
 /// Runs an account change; reloads the accounts and closes the dialog, or shows the error.
@@ -130,10 +125,7 @@ pub(crate) fn EditAccount(
         };
         let account_name = account_name.clone();
         run_account_change(ui, error, done, async move {
-            let arguments = NewAccountArgument { account: &account };
-            call::<hermod_protocol::AddedAccount>("update_account", arguments)
-                .await
-                .map(drop)?;
+            update_account(&account).await.map(drop)?;
             invitations.save(&account_name).await
         });
     };
@@ -306,18 +298,10 @@ fn offered(url: &str, choice: InvitationsBy) -> InvitationsBy {
     }
 }
 
-/// Saves the DAV account's settings (see [`DavUpdateArgument`]), then reads the calendars
+/// Saves the DAV account's settings (see [`update_dav_account`]), then reads the calendars
 /// again.
 async fn update_dav(ui: Ui, account: NewDavAccount, discard_waiting: bool) -> Result<(), String> {
-    let saved = call::<hermod_protocol::AddedDavAccount>(
-        "update_dav_account",
-        DavUpdateArgument {
-            account: &account,
-            discard_waiting,
-        },
-    )
-    .await
-    .map(drop);
+    let saved = update_dav_account(&account, discard_waiting).await.map(drop);
     ui.load_calendars().await;
     saved
 }
