@@ -23,10 +23,10 @@ It is written in Rust: a headless engine over SQLite with FTS5, a [Tauri v2](htt
 - Offline first: local store, queued changes, an outbox, and Undo for moves, deletes and sending.
 - Archive, Junk, folders, multi-select, keyboard shortcuts, and full-text search with filters.
 - Markdown compose in its own window, drafts that save themselves, identities with named signatures; `Enter` never sends, and recipients are chips.
-- Mail rules that sort new mail before it is announced; printing; import of `.eml` and mbox files, export of folders to mbox, and settings export without passwords.
+- Mail rules that sort new mail before it is announced; printing; import of `.eml` and mbox files, export of folders to mbox, export of a folder as a tree of `.eml` files and import of such a tree (e.g. a MailStore export) into a POP3 account, and settings export without passwords.
 - Download options per account and folder (headers only, recent mail whole, a size limit), a storage view and Free space, and a search on the server.
 - HTML mail sanitised and sandboxed; remote images blocked unless you allow them for a verified sender.
-- Contacts and calendars over CardDAV and CalDAV, editable offline; invitations (iMIP) answered from the message.
+- Contacts and calendars over CardDAV and CalDAV, editable offline, plus a local address book; invitations (iMIP) sent for your own events and answered from the message, by Hermod or by the calendar server, set per calendar account.
 - OpenPGP and S/MIME with pinned recipient keys, Autocrypt, protected headers, encrypted drafts, and DKIM/DMARC checks of received mail; create, import and back up your own OpenPGP key in the app.
 - Everything is edited in the Settings screen; `accounts.toml` holds the same.
 - Notifications, an unread badge, and `mailto:` links.
@@ -46,7 +46,7 @@ The screenshots show the demo mode with made-up people; each also exists in dark
 
 ## Status
 
-Hermod is a personal project in development. It is used on macOS; Linux has been tried on a KDE Plasma desktop, and Windows is meant to work but has not been tried. There are no prebuilt downloads yet; release builds update themselves from the GitHub Releases (About Hermod: check, install, switch automatic checks off) once there are any, see [Releasing](docs/Releasing.md). What is still missing, such as OAuth2 sign-in, is on [Known limitations](docs/Known-Limitations.md) and the [Roadmap](docs/Roadmap.md).
+Hermod is a personal project in development. It is used on macOS and Windows; Linux has been tried on a KDE Plasma desktop. There are no prebuilt downloads yet; release builds update themselves from the GitHub Releases (About Hermod: check, install, switch automatic checks off) once there are any, see [Releasing](docs/Releasing.md). What is still missing, such as OAuth2 sign-in, is on [Known limitations](docs/Known-Limitations.md) and the [Roadmap](docs/Roadmap.md).
 
 ## Installation
 
