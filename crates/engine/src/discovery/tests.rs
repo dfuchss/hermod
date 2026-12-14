@@ -943,3 +943,45 @@ async fn only_the_first_mail_exchangers_are_probed() {
     assert_eq!(probe::MAX_EXCHANGERS, 2);
     assert_eq!(discover(dns, false).await.settings, None);
 }
+
+/// An IPv6 loopback address whose connections never complete, as on a network with IPv6
+/// addresses but no IPv6 route: its listener accepts nothing and its queue is full, so Linux
+/// drops further connection requests (macOS and Windows refuse them, which cannot stand in for
+/// a dead route).
+#[cfg(target_os = "linux")]
+async fn unreachable_v6() -> SocketAddr {
+    let socket = tokio::net::TcpSocket::new_v6().unwrap();
+    socket.bind("[::1]:0".parse().unwrap()).unwrap();
+    let address = socket.local_addr().unwrap();
+    let listener = socket.listen(0).unwrap();
+    let mut queued = Vec::new();
+    while let Ok(connected) = tokio::time::timeout(
+        Duration::from_millis(200),
+        tokio::net::TcpStream::connect(address),
+    )
+    .await
+    {
+        queued.push(connected.unwrap());
+    }
+    tokio::spawn(async move {
+        let _kept = (listener, queued);
+        std::future::pending::<()>().await;
+    });
+    address
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_unreachable_ipv6_address_does_not_hide_the_ipv4_one() {
+    let server = HttpsServer::start(|_, _| missing()).await;
+    let unreachable = unreachable_v6().await;
+    let dns = server
+        .dns()
+        .mx("example.com", 10, "mx1.hosting.example.")
+        .endpoint("mx1.hosting.example", 993, unreachable)
+        .endpoint("mx1.hosting.example", 465, unreachable);
+    let dns = hoster_machine(dns, &["mx1.hosting.example"]).await;
+    let settings = discover(dns, false).await.settings.unwrap();
+    assert_eq!(settings.incoming.unwrap().host, "mx1.hosting.example");
+    assert_eq!(settings.smtp.unwrap().host, "mx1.hosting.example");
+}

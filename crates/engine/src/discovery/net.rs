@@ -11,9 +11,11 @@
 use super::srv::SrvRecord;
 use crate::remote_fetch::is_public;
 use http::header::{ACCEPT, HOST, LOCATION, USER_AGENT};
-use http::{Request, StatusCode};
+use http::{Request, StatusCode, Uri};
 use http_body_util::{BodyExt, Empty};
 use hyper::body::Bytes;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::client::legacy::connect::dns::Name as HostName;
 use hyper_util::rt::TokioIo;
 use mail_auth::hickory_resolver::TokioResolver;
 use mail_auth::hickory_resolver::net::runtime::TokioRuntimeProvider;
@@ -21,12 +23,14 @@ use mail_auth::hickory_resolver::net::{DnsError, NetError};
 use mail_auth::hickory_resolver::proto::rr::{Name, RData};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::ClientConfig;
 use tokio_rustls::rustls::pki_types::ServerName;
+use tower_service::Service;
 use url::{Host, Position, Url};
 
 /// The largest autoconfig file read.
@@ -210,8 +214,8 @@ impl Network {
         is_public(ip) || (self.allow_loopback && ip.is_loopback())
     }
 
-    /// A TCP connection to `host` on `port`, at an allowed address; the addresses are tried
-    /// in order.
+    /// A TCP connection to `host` on `port`, at an allowed address: those of the first
+    /// address family in turn, the other family joining in after a short wait.
     pub(crate) async fn connect(&self, host: &Host<&str>, port: u16) -> Result<TcpStream, Failure> {
         let candidates = match host {
             Host::Domain(name) => self.dns.socket_addresses(name, port).await?,
@@ -228,14 +232,20 @@ impl Network {
         if allowed.is_empty() {
             return Err(Failure::NotPublic(host.to_string()));
         }
-        let mut last = Failure::NoAddress(host.to_string());
-        for address in allowed {
-            match TcpStream::connect(address).await {
-                Ok(stream) => return Ok(stream),
-                Err(error) => last = Failure::Network(error.to_string()),
-            }
-        }
-        Err(last)
+        // Happy Eyeballs (RFC 8305) through hyper's connector: a network that has IPv6
+        // addresses but no IPv6 route would otherwise hang on the first address beyond every
+        // time limit. It connects to exactly the checked addresses with their ports (the URI's
+        // host is never resolved and its missing port changes none of them).
+        let mut connector = HttpConnector::new_with_resolver(Checked(allowed));
+        connector.set_connect_timeout(Some(self.limits.request));
+        connector
+            .call(Uri::from_static("http://checked.invalid/"))
+            .await
+            .map(TokioIo::into_inner)
+            .map_err(|error| match std::error::Error::source(&error) {
+                Some(cause) => Failure::Network(format!("{error}: {cause}")),
+                None => Failure::Network(error.to_string()),
+            })
     }
 
     /// TLS over `stream` to `host`, with the certificate checked.
@@ -327,6 +337,24 @@ impl Network {
         }
         let body = read_body(response.into_body()).await?;
         Ok(Answer::Done(Fetched::Body(body)))
+    }
+}
+
+/// The addresses [`Network::connect`] checked, as the connector's resolver.
+#[derive(Clone)]
+struct Checked(Vec<SocketAddr>);
+
+impl Service<HostName> for Checked {
+    type Response = std::vec::IntoIter<SocketAddr>;
+    type Error = std::io::Error;
+    type Future = std::future::Ready<Result<Self::Response, Self::Error>>;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, _: HostName) -> Self::Future {
+        std::future::ready(Ok(self.0.clone().into_iter()))
     }
 }
 
