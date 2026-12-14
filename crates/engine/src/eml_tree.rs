@@ -571,20 +571,22 @@ fn tree_item(
     };
     let metadata = entry.metadata().ok();
     *position += metadata.as_ref().map_or(0, std::fs::Metadata::len);
-    Some(match prepare(entry.path(), modified_at(metadata.as_ref())) {
-        Ok(mail) => Item::Mail {
-            folder,
-            file,
-            mail: Box::new(mail),
-            position: *position,
+    Some(
+        match prepare(entry.path(), modified_at(metadata.as_ref())) {
+            Ok(mail) => Item::Mail {
+                folder,
+                file,
+                mail: Box::new(mail),
+                position: *position,
+            },
+            Err(reason) => Item::Issue {
+                file,
+                kind: ImportIssueKind::Failed,
+                reason,
+                position: *position,
+            },
         },
-        Err(reason) => Item::Issue {
-            file,
-            kind: ImportIssueKind::Failed,
-            reason,
-            position: *position,
-        },
-    })
+    )
 }
 
 /// A directory, numbered in the order they come.

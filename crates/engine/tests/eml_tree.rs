@@ -1,4 +1,4 @@
-//! Importing `.eml` folder trees (as MailStore Home exports a mailbox) into POP3 accounts and
+//! Importing `.eml` folder trees (as `MailStore` Home exports a mailbox) into POP3 accounts and
 //! exporting folders as such trees, on generated data only: a generator writes trees of the
 //! same shape as a real export (deep, folders with mail and folders at once, duplicates within
 //! and across folders, mail without Message-ID or Date, 8-bit and encoded headers, LF and CRLF,
@@ -32,7 +32,7 @@ impl Random {
     }
 
     fn below(&mut self, bound: usize) -> usize {
-        usize::try_from(self.next() % u64::try_from(bound.max(1)).unwrap()).unwrap()
+        usize::try_from(self.next() % u64::try_from(bound.max(1)).expect("a test step")).expect("a test step")
     }
 
     /// True with `percent` percent.
@@ -108,9 +108,9 @@ struct Folder {
     names: HashSet<String>,
 }
 
-/// Writes a tree of `shape` into `root` (which must not exist).
-fn generate(root: &Path, shape: Shape) -> Manifest {
-    let mut random = Random(shape.seed);
+/// The directories of a tree of `shape` below `root`: one chain to the deepest level, then
+/// folders anywhere above it; leaves and `shape.mixed` others hold mail.
+fn folders_of(root: &Path, shape: Shape, random: &mut Random) -> Vec<Folder> {
     let mut folders = vec![Folder {
         path: root.to_owned(),
         relative: String::new(),
@@ -143,18 +143,14 @@ fn generate(root: &Path, shape: Shape) -> Manifest {
         };
         folders.push(folder);
     };
-    // One chain to the deepest level, then folders anywhere above it.
     for level in 1..shape.levels.min(shape.folders) {
-        add(&mut folders, level - 1, &mut random);
+        add(&mut folders, level - 1, random);
     }
     while folders.len() < shape.folders {
-        let parent = loop {
-            let candidate = random.below(folders.len());
-            if folders[candidate].depth + 1 < shape.levels {
-                break candidate;
-            }
-        };
-        add(&mut folders, parent, &mut random);
+        let candidate = random.below(folders.len());
+        if folders[candidate].depth + 1 < shape.levels {
+            add(&mut folders, candidate, random);
+        }
     }
     let mut mixed = 0;
     for (index, folder) in folders.iter_mut().enumerate() {
@@ -165,17 +161,22 @@ fn generate(root: &Path, shape: Shape) -> Manifest {
             mixed += 1;
         }
     }
+    folders
+}
+
+/// Writes a tree of `shape` into `root` (which must not exist).
+fn generate(root: &Path, shape: Shape) -> Manifest {
+    let mut random = Random(shape.seed);
+    let folders = folders_of(root, shape, &mut random);
     let mut manifest = Manifest::default();
     for folder in &folders {
-        std::fs::create_dir_all(&folder.path).unwrap();
+        std::fs::create_dir_all(&folder.path).expect("a directory of the tree");
         manifest.directories.insert(folder.relative.clone());
     }
-    let holders: Vec<usize> = (0..folders.len())
-        .filter(|index| folders[*index].holds_mail)
-        .collect();
+    let holders: Vec<&Folder> = folders.iter().filter(|folder| folder.holds_mail).collect();
     let mut recent: Vec<Vec<u8>> = Vec::new();
     for index in 0..shape.mails {
-        let folder = &folders[holders[random.below(holders.len())]];
+        let folder = holders[random.below(holders.len())];
         let roll = random.below(100);
         let (bytes, kind) = if roll < 3 {
             (broken(index, &mut random), Kind::Broken)
@@ -193,19 +194,8 @@ fn generate(root: &Path, shape: Shape) -> Manifest {
                 .then(|| index - 1 - random.below(recent.len().min(index)));
             (mail(index, shape, same_id_as, &mut random), Kind::Unique)
         };
-        let file = folder.path.join(format!(
-            "{:08X}-{index:06}.eml",
-            random.next() & 0xFFFF_FFFF
-        ));
-        std::fs::write(&file, &bytes).unwrap();
-        let modified = SystemTime::UNIX_EPOCH
-            + Duration::from_secs(1_400_000_000 + u64::try_from(index).unwrap());
-        std::fs::File::options()
-            .write(true)
-            .open(&file)
-            .unwrap()
-            .set_modified(modified)
-            .unwrap();
+        let name = format!("{:08X}-{index:06}.eml", random.next() & 0xFFFF_FFFF);
+        write_dated(&folder.path.join(name), &bytes, index);
         manifest.files += 1;
         match kind {
             Kind::Broken => manifest.broken += 1,
@@ -223,6 +213,17 @@ fn generate(root: &Path, shape: Shape) -> Manifest {
     manifest
 }
 
+/// Writes a generated file, modified at a time of its own.
+fn write_dated(file: &Path, bytes: &[u8], index: usize) {
+    std::fs::write(file, bytes).expect("a generated file");
+    let seconds = 1_400_000_000 + u64::try_from(index).expect("a small index");
+    std::fs::File::options()
+        .write(true)
+        .open(file)
+        .and_then(|file| file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)))
+        .expect("the file's time");
+}
+
 enum Kind {
     Unique,
     Duplicate,
@@ -234,7 +235,7 @@ fn broken(index: usize, random: &mut Random) -> Vec<u8> {
     match random.below(3) {
         0 => Vec::new(),
         1 => (0..64)
-            .map(|_| u8::try_from(random.next() & 0x7F).unwrap() | 0x80)
+            .map(|_| u8::try_from(random.next() & 0x7F).expect("a test step") | 0x80)
             .collect(),
         _ => format!("Hello, this is note {index} and not a mail.\n").into_bytes(),
     }
@@ -261,10 +262,9 @@ fn token(index: usize) -> String {
     format!("zq{index:x}tok")
 }
 
-/// Mail `index`: odd senders and subjects (8-bit, encoded), sometimes without Message-ID or
-/// Date, sometimes with an attachment, LF or CRLF. `same_id_as`: the Message-ID of that
-/// earlier mail, with other content.
-fn mail(index: usize, shape: Shape, same_id_as: Option<usize>, random: &mut Random) -> Vec<u8> {
+/// The header of mail `index`: odd senders and subjects (8-bit, encoded), sometimes without
+/// Message-ID or Date. `same_id_as`: the Message-ID of that earlier mail.
+fn header(index: usize, same_id_as: Option<usize>, random: &mut Random) -> Vec<u8> {
     let mut head: Vec<u8> = Vec::new();
     let from: &[u8] = match random.below(4) {
         0 => b"From: Ada Lovelace <ada@example.invalid>",
@@ -273,69 +273,66 @@ fn mail(index: usize, shape: Shape, same_id_as: Option<usize>, random: &mut Rand
         _ => "From: Zoë Ünal <zoe@example.invalid>".as_bytes(),
     };
     head.extend_from_slice(from);
-    head.extend_from_slice(b"\nTo: me@example.invalid\n");
-    match random.below(5) {
-        0 => head.extend_from_slice(format!("Subject: Report {index}\n").as_bytes()),
-        1 => head
-            .extend_from_slice(format!("Subject: =?ISO-8859-1?Q?Gr=FC=DFe_{index}?=\n").as_bytes()),
-        2 => head.extend_from_slice(
-            format!("Subject: =?UTF-8?B?w5xiZXJzaWNodA==?= {index}\n").as_bytes(),
-        ),
-        3 => {
-            head.extend_from_slice(b"Subject: Gr\xfc\xdfe aus K\xf6ln ");
-            head.extend_from_slice(format!("{index}\n").as_bytes());
-        }
-        _ => head.extend_from_slice(format!("Subject: Grüße {index}\n").as_bytes()),
-    }
+    head.extend_from_slice(b"\nTo: me@example.invalid\nSubject: ");
+    let subject: &[u8] = match random.below(5) {
+        0 => b"Report",
+        1 => b"=?ISO-8859-1?Q?Gr=FC=DFe?=",
+        2 => b"=?UTF-8?B?w5xiZXJzaWNodA==?=",
+        3 => b"Gr\xfc\xdfe aus K\xf6ln",
+        _ => "Grüße".as_bytes(),
+    };
+    head.extend_from_slice(subject);
+    head.extend_from_slice(format!(" {index}\n").as_bytes());
     if !random.chance(5) {
-        let minutes = index % 60;
-        let day = 1 + index % 28;
+        let (day, minutes) = (1 + index % 28, index % 60);
         head.extend_from_slice(
             format!("Date: Tue, {day:02} Mar 2015 10:{minutes:02}:00 +0100\n").as_bytes(),
         );
     }
-    let id = same_id_as.unwrap_or(index);
     if same_id_as.is_some() || !random.chance(5) {
+        let id = same_id_as.unwrap_or(index);
         head.extend_from_slice(format!("Message-ID: <gen.{id}@example.invalid>\n").as_bytes());
     }
     head.extend_from_slice(b"MIME-Version: 1.0\n");
+    head
+}
+
+/// Mail `index` ([`header`]), sometimes with an attachment or an 8-bit body, LF or CRLF.
+fn mail(index: usize, shape: Shape, same_id_as: Option<usize>, random: &mut Random) -> Vec<u8> {
+    let mut mail = header(index, same_id_as, random);
     let mut body = format!("Mail {index} with the word {} in it.\n", token(index));
     while body.len() < shape.body {
         body.push_str("The quick brown fox jumps over the lazy dog, again and again.\n");
     }
-    if random.chance(10) {
-        head.extend_from_slice(
+    let (before, after): (&[u8], &[u8]) = match random.below(10) {
+        0 => (
             b"Content-Type: multipart/mixed; boundary=\"part\"\n\n--part\n\
               Content-Type: text/plain; charset=utf-8\n\n",
-        );
-        head.extend_from_slice(body.as_bytes());
-        head.extend_from_slice(
             b"\n--part\nContent-Type: application/octet-stream; name=\"data.bin\"\n\
               Content-Disposition: attachment; filename=\"data.bin\"\n\
               Content-Transfer-Encoding: base64\n\nAAECAwQFBgcICQoLDA0ODw==\n--part--\n",
-        );
-    } else if random.chance(10) {
-        head.extend_from_slice(
+        ),
+        1 => (
             b"Content-Type: text/plain; charset=iso-8859-1\n\
               Content-Transfer-Encoding: 8bit\n\n\xc4rger mit \xd6l\n",
-        );
-        head.extend_from_slice(body.as_bytes());
-    } else {
-        head.extend_from_slice(b"Content-Type: text/plain; charset=utf-8\n\n");
-        head.extend_from_slice(body.as_bytes());
-    }
+            b"",
+        ),
+        _ => (b"Content-Type: text/plain; charset=utf-8\n\n", b""),
+    };
+    mail.extend_from_slice(before);
+    mail.extend_from_slice(body.as_bytes());
+    mail.extend_from_slice(after);
     if random.chance(50) {
-        hermod_mime::to_crlf(&head).into_owned()
-    } else {
-        head
+        mail = hermod_mime::to_crlf(&mail).into_owned();
     }
+    mail
 }
 
 // -- the engine --
 
 fn pop_account(id: &str) -> AccountConfig {
     AccountConfig {
-        id: AccountId::new(id).unwrap(),
+        id: AccountId::new(id).expect("a test step"),
         incoming: Incoming::Pop3(PopServer {
             host: "pop.example.org".to_owned(),
             port: 995,
@@ -356,7 +353,7 @@ fn pop_account(id: &str) -> AccountConfig {
 
 fn imap_account() -> AccountConfig {
     AccountConfig {
-        id: AccountId::new("work").unwrap(),
+        id: AccountId::new("work").expect("a test step"),
         incoming: Incoming::Imap(ImapServer {
             host: "imap.example.org".to_owned(),
             port: 993,
@@ -375,7 +372,7 @@ struct Setup {
 
 impl Setup {
     async fn new(accounts: Vec<AccountConfig>) -> Self {
-        let directory = TempDir::new().unwrap();
+        let directory = TempDir::new().expect("a test step");
         let server = FakeServer::new(PLAIN_UIDPLUS);
         let ids: Vec<AccountId> = accounts.iter().map(|account| account.id.clone()).collect();
         let engine = Engine::open(
@@ -384,9 +381,9 @@ impl Setup {
             FakeConnector(server.clone()),
             EngineSettings::default(),
         )
-        .unwrap();
+        .expect("a test step");
         for id in &ids {
-            engine.sync(id).await.unwrap();
+            engine.sync(id).await.expect("a test step");
         }
         Self {
             directory,
@@ -403,13 +400,13 @@ impl Setup {
         self.engine
             .import_eml_tree(&id(account), None, root.to_owned(), quiet())
             .await
-            .unwrap()
+            .expect("a test step")
     }
 
     /// The account's folders by display name, each with the subjects in it.
     async fn folders(&self, account: &str) -> BTreeMap<String, Vec<String>> {
         let mut folders = BTreeMap::new();
-        for mailbox in self.engine.mailboxes(&id(account)).await.unwrap() {
+        for mailbox in self.engine.mailboxes(&id(account)).await.expect("a test step") {
             let mut subjects: Vec<String> = self
                 .messages(&mailbox)
                 .await
@@ -426,7 +423,7 @@ impl Setup {
         self.engine
             .messages(MailboxId(mailbox.id), 0, 100_000)
             .await
-            .unwrap()
+            .expect("a test step")
     }
 
     async fn total(&self, account: &str) -> usize {
@@ -434,18 +431,18 @@ impl Setup {
             .engine
             .mailboxes(&id(account))
             .await
-            .unwrap()
+            .expect("a test step")
             .iter()
             .map(|mailbox| mailbox.message_count)
             .sum();
-        usize::try_from(total).unwrap()
+        usize::try_from(total).expect("a test step")
     }
 
     async fn mailbox(&self, account: &str, display_name: &str) -> MailboxSummary {
         self.engine
             .mailboxes(&id(account))
             .await
-            .unwrap()
+            .expect("a test step")
             .into_iter()
             .find(|mailbox| mailbox.display_name == display_name)
             .unwrap_or_else(|| panic!("no folder {display_name}"))
@@ -453,11 +450,11 @@ impl Setup {
 }
 
 fn count(number: u32) -> usize {
-    usize::try_from(number).unwrap()
+    usize::try_from(number).expect("a test step")
 }
 
 fn id(account: &str) -> AccountId {
-    AccountId::new(account).unwrap()
+    AccountId::new(account).expect("a test step")
 }
 
 fn quiet() -> TransferControl {
@@ -465,8 +462,8 @@ fn quiet() -> TransferControl {
 }
 
 fn write(path: &Path, contents: &[u8]) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, contents).unwrap();
+    std::fs::create_dir_all(path.parent().expect("a test step")).expect("a test step");
+    std::fs::write(path, contents).expect("a test step");
 }
 
 fn simple(subject: &str, id: Option<&str>, body: &str) -> String {
@@ -685,18 +682,18 @@ fn tree_files(root: &Path) -> BTreeMap<String, Vec<Vec<u8>>> {
     while let Some(directory) = stack.pop() {
         let relative = directory
             .strip_prefix(root)
-            .unwrap()
+            .expect("a test step")
             .components()
             .map(|part| part.as_os_str().to_string_lossy().into_owned())
             .collect::<Vec<_>>()
             .join("/");
         let entry = files.entry(relative).or_default();
-        for item in std::fs::read_dir(&directory).unwrap() {
-            let path = item.unwrap().path();
+        for item in std::fs::read_dir(&directory).expect("a test step") {
+            let path = item.expect("a test step").path();
             if path.is_dir() {
                 stack.push(path);
             } else {
-                entry.push(std::fs::read(&path).unwrap());
+                entry.push(std::fs::read(&path).expect("a test step"));
             }
         }
         entry.sort();
@@ -802,7 +799,7 @@ fn strip_imported(file: &[u8]) -> &[u8] {
 /// The dates of an account's messages by subject, sorted.
 async fn dates(setup: &Setup, account: &str) -> Vec<(String, i64)> {
     let mut dates = Vec::new();
-    for mailbox in setup.engine.mailboxes(&id(account)).await.unwrap() {
+    for mailbox in setup.engine.mailboxes(&id(account)).await.expect("a test step") {
         for message in setup.messages(&mailbox).await {
             dates.push((message.subject.unwrap_or_default(), message.date));
         }
