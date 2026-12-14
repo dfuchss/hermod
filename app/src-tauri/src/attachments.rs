@@ -231,8 +231,7 @@ fn cannot_write(path: &Path, error: &std::io::Error) -> String {
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> CommandResult<T> + Send + 'static,
 ) -> CommandResult<T> {
-    tauri::async_runtime::spawn_blocking(work)
-        .await?
+    tauri::async_runtime::spawn_blocking(work).await?
 }
 
 /// The private folder opened attachments are written to (only the user may enter it).
@@ -375,12 +374,10 @@ fn write_new(folder: &Path, name: &str, data: &[u8]) -> CommandResult<PathBuf> {
                 return Ok(path);
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(cannot_write(&path, &error)),
+            Err(error) => return Err(cannot_write(&path, &error).into()),
         }
     }
-    Err(format!(
-        "{name} could not be saved: too many files of that name"
-    ).into())
+    Err(format!("{name} could not be saved: too many files of that name").into())
 }
 
 /// `name` split before its extension's dot (the extension with the dot; empty if none).

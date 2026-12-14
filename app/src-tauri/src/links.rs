@@ -66,7 +66,7 @@ pub(crate) fn start(app: &AppHandle) {
             // One dialog per click; a link waiting for an answer does not hold up the next.
             tauri::async_runtime::spawn(async move {
                 if let Err(reason) = open_link(&app, &link.target, Some(&link.text)).await {
-                    crate::window::message_dialog(&app, reason)
+                    crate::window::message_dialog(&app, reason.to_string())
                         .title("Link not opened")
                         .kind(MessageDialogKind::Warning)
                         .show(|_| {});
@@ -235,8 +235,7 @@ async fn open_web_url(app: &AppHandle, url: &Url, shown: Option<&str>) -> Comman
         });
     let open = answered.await.unwrap_or(false);
     if open {
-        app.opener()
-            .open_url(url.as_str(), None::<&str>)?;
+        app.opener().open_url(url.as_str(), None::<&str>)?;
     }
     Ok(open)
 }
@@ -270,8 +269,11 @@ enum Target {
 /// a user name or password (`https://bank.example@evil.example/`) is refused: it only serves to
 /// hide the real host.
 fn allowed_url(text: &str) -> CommandResult<Target> {
-    let refused =
-        || CommandError::from(format!("Hermod only opens http, https and mailto addresses: {text:.80}"));
+    let refused = || {
+        CommandError::from(format!(
+            "Hermod only opens http, https and mailto addresses: {text:.80}"
+        ))
+    };
     if text.len() > MAX_URL_LENGTH {
         return Err(refused());
     }

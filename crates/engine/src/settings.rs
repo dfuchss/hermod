@@ -10,9 +10,8 @@ use crate::error::Error;
 use hermod_core::AccountId;
 use hermod_mime::{Draft, Mailbox};
 use hermod_protocol::{
-    AccountSecurity, CalendarView, Density, GeneralSettings, Identity, IntroState,
-    MailLayout, PinnedKey, ProtectionScheme, RevocationChoice, SchemeDefaults, Signature,
-    SignaturePosition,
+    AccountSecurity, CalendarView, Density, GeneralSettings, Identity, IntroState, MailLayout,
+    PinnedKey, ProtectionScheme, RevocationChoice, SchemeDefaults, Signature, SignaturePosition,
 };
 use hermod_store::HtmlScope;
 use serde::{Deserialize, Serialize};

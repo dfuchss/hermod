@@ -39,7 +39,7 @@ pub(crate) async fn call<R: DeserializeOwned>(
 }
 
 /// The arguments of a command: an object with each one under its camelCase name, as Tauri
-/// names the command's snake_case parameters.
+/// names the command's `snake_case` parameters.
 pub(crate) struct Arguments(Object);
 
 impl Arguments {
@@ -47,7 +47,7 @@ impl Arguments {
         Self(Object::new())
     }
 
-    /// Adds the argument `name` (snake_case, as the parameter is called).
+    /// Adds the argument `name` (`snake_case`, as the parameter is called).
     pub(crate) fn with(self, name: &str, value: impl Serialize) -> Result<Self, String> {
         let serializer = serde_wasm_bindgen::Serializer::json_compatible();
         let value = value
@@ -59,7 +59,7 @@ impl Arguments {
     }
 }
 
-/// `name` in camelCase, as serde's `rename_all = "camelCase"` writes a snake_case field.
+/// `name` in camelCase, as serde's `rename_all = "camelCase"` writes a `snake_case` field.
 fn camel_case(name: &str) -> String {
     let mut camel = String::with_capacity(name.len());
     let mut upper = false;

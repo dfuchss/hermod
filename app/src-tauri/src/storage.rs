@@ -14,8 +14,7 @@ pub(crate) fn options<C: Connector>(
     engine: &Engine<C>,
     account: &str,
 ) -> CommandResult<DownloadOptions> {
-    Ok(engine
-        .download_options(&account_id(account)?)?)
+    Ok(engine.download_options(&account_id(account)?)?)
 }
 
 pub(crate) async fn save_options<C: Connector>(
@@ -23,11 +22,8 @@ pub(crate) async fn save_options<C: Connector>(
     options: DownloadOptions,
 ) -> CommandResult<DownloadOptions> {
     let account = account_id(&options.account)?;
-    engine
-        .set_download_options(options)
-        .await?;
-    Ok(engine
-        .download_options(&account)?)
+    engine.set_download_options(options).await?;
+    Ok(engine.download_options(&account)?)
 }
 
 /// The download options of an IMAP account.
@@ -75,10 +71,7 @@ pub(crate) async fn free_space_preview(
     state: State<'_, AppState>,
     request: FreeSpaceRequest,
 ) -> CommandResult<FreeSpace> {
-    Ok(state
-        .engine
-        .free_space_preview(&request)
-        .await?)
+    Ok(state.engine.free_space_preview(&request).await?)
 }
 
 /// Drops the bodies of old or large mail the server still has (kept by their headers).
@@ -87,10 +80,7 @@ pub(crate) async fn free_space(
     state: State<'_, AppState>,
     request: FreeSpaceRequest,
 ) -> CommandResult<FreeSpace> {
-    Ok(state
-        .engine
-        .free_space(&request)
-        .await?)
+    Ok(state.engine.free_space(&request).await?)
 }
 
 /// Searches the IMAP servers (for mail whose body is not stored).
@@ -99,10 +89,7 @@ pub(crate) async fn search_on_server(
     state: State<'_, AppState>,
     request: ServerSearchRequest,
 ) -> CommandResult<ServerSearchResult> {
-    Ok(state
-        .engine
-        .search_on_server(&request)
-        .await?)
+    Ok(state.engine.search_on_server(&request).await?)
 }
 
 #[cfg(test)]

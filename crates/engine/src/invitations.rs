@@ -14,7 +14,6 @@
 
 use crate::agenda::writable_calendar;
 use crate::calendar::Respond;
-use hermod_protocol::unix_now;
 use crate::connector::Connector;
 use crate::dav_actor::DavCommand;
 use crate::dav_queue::{self, Item};
@@ -27,6 +26,7 @@ use calcard::icalendar::{ICalendar, ICalendarProperty};
 use hermod_core::calendar::CalendarId;
 use hermod_core::{AccountId, MessageId};
 use hermod_mime::{Draft, Mailbox, ReplyKind};
+use hermod_protocol::unix_now;
 use hermod_protocol::{
     AgendaItem, AgendaQuery, CancelAction, EventStatus, Invitation, InvitationMethod,
     InvitationResponse, Participation, Person, Recurrence, StoredCopy,

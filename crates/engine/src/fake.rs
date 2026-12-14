@@ -22,7 +22,6 @@ use crate::connector::{CheckedLogin, Connector, PasswordSource, checked_dav_back
 use crate::error::Error;
 pub use crate::fake_pop::{FakePopServer, FakePopSession, Stall};
 use crate::operations::OutgoingMail;
-use hermod_protocol::unix_now;
 pub use hermod_dav::fake::FakeDavServer;
 use hermod_dav::{CalDavBackend, CardDavBackend, Transport};
 use hermod_imap::{
@@ -30,6 +29,7 @@ use hermod_imap::{
     KnownMailboxState, MailboxInfo, MailboxStatus, MessageFlags, MessageSize, ModSeq, RawMessage,
     SearchKey, ServerCapabilities, SpecialUse, StoreOutcome, Uid, UidSet, UidValidity,
 };
+use hermod_protocol::unix_now;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;

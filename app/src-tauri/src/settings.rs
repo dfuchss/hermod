@@ -28,9 +28,7 @@ pub(crate) async fn set_mail_layout<C: Connector>(
     layout: MailLayout,
     list_height: Option<u32>,
 ) -> CommandResult<()> {
-    Ok(engine
-        .set_mail_layout(layout, list_height)
-        .await?)
+    Ok(engine.set_mail_layout(layout, list_height).await?)
 }
 
 /// The edit form of a mail account as it is configured, with an empty password (sending
@@ -153,9 +151,7 @@ pub(crate) async fn invitation_calendar<C: Connector>(
     engine: &Engine<C>,
     account: &str,
 ) -> CommandResult<Option<hermod_protocol::AccountCalendar>> {
-    Ok(engine
-        .invitation_calendar(&account_id(account)?)
-        .await?)
+    Ok(engine.invitation_calendar(&account_id(account)?).await?)
 }
 
 pub(crate) async fn set_invitation_calendar<C: Connector>(
@@ -178,9 +174,7 @@ pub(crate) async fn forget_pinned_key<C: Connector>(
     scheme: ProtectionScheme,
     address: &str,
 ) -> CommandResult<()> {
-    Ok(engine
-        .forget_pinned_key(scheme, address)
-        .await?)
+    Ok(engine.forget_pinned_key(scheme, address).await?)
 }
 
 #[cfg(test)]

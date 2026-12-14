@@ -1132,9 +1132,7 @@ fn OwnKeyRows(state: SecurityState) -> impl IntoView {
     let setting_up = RwSignal::new(false);
     let own = LocalResource::new(move || {
         let account = state.account.get();
-        async move {
-            own_keys(&account).await.ok()
-        }
+        async move { own_keys(&account).await.ok() }
     });
     let keys = move || own.get().flatten().map_or_default(|own| own.keys);
     let configured = move || {

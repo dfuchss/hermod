@@ -148,10 +148,7 @@ pub(crate) async fn save_message_eml(
     let Some(path) = dialogs::save_file(&app, &proposed, ("Mail messages", "eml")).await? else {
         return Ok(false);
     };
-    state
-        .engine
-        .save_message(MessageId(id), path)
-        .await?;
+    state.engine.save_message(MessageId(id), path).await?;
     Ok(true)
 }
 
@@ -219,10 +216,7 @@ pub(crate) async fn apply_settings_import(
         _ => return Err("Choose the settings file again.".into()),
     };
     let _editing = crate::mail::ACCOUNT_EDIT.lock().await;
-    let imported = state
-        .engine
-        .import_settings(config, &choice)
-        .await?;
+    let imported = state.engine.import_settings(config, &choice).await?;
     // An updated DAV account settled its waiting redirect, as an edit does.
     for account in &imported.updated {
         crate::dav::forget_declined(Some(account));
@@ -251,7 +245,7 @@ async fn read_settings_file(path: PathBuf) -> CommandResult<String> {
             return Err(format!(
                 "{} is too large for a settings file",
                 path.display()
-            ).into());
+            ));
         }
         String::from_utf8(bytes).map_err(|_| format!("{} is not a text file", path.display()))
     });

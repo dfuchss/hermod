@@ -319,7 +319,10 @@ impl<C: Connector> Engine<C> {
         protected: Option<&ProtectedHeaders>,
         origin: &Origin<'_>,
     ) {
-        let Some(date) = origin.date.filter(|date| *date <= hermod_protocol::unix_now()) else {
+        let Some(date) = origin
+            .date
+            .filter(|date| *date <= hermod_protocol::unix_now())
+        else {
             return;
         };
         if !origin.stored {

@@ -81,10 +81,7 @@ pub(crate) async fn remove_account(
 pub(crate) async fn list_dav_accounts(
     state: State<'_, AppState>,
 ) -> CommandResult<Vec<DavAccountSummary>> {
-    Ok(state
-        .engine
-        .dav_accounts()
-        .await?)
+    Ok(state.engine.dav_accounts().await?)
 }
 
 /// Adds the DAV account, then syncs and watches it in the background.
@@ -181,10 +178,7 @@ pub(crate) async fn confirm_dav_redirect(
 pub(crate) async fn list_calendars(
     state: State<'_, AppState>,
 ) -> CommandResult<Vec<CalendarSummary>> {
-    Ok(state
-        .engine
-        .calendars()
-        .await?)
+    Ok(state.engine.calendars().await?)
 }
 
 /// The event occurrences in the query's range, by start.
@@ -193,10 +187,7 @@ pub(crate) async fn agenda(
     state: State<'_, AppState>,
     query: AgendaQuery,
 ) -> CommandResult<Vec<AgendaItem>> {
-    Ok(state
-        .engine
-        .agenda(query)
-        .await?)
+    Ok(state.engine.agenda(query).await?)
 }
 
 /// The invitation, cancellation or reply in a message, if it has one.
@@ -206,10 +197,7 @@ pub(crate) async fn get_invitation(
     id: i64,
     utc_offset: i32,
 ) -> CommandResult<Option<Invitation>> {
-    Ok(state
-        .engine
-        .invitation(MessageId(id), utc_offset)
-        .await?)
+    Ok(state.engine.invitation(MessageId(id), utc_offset).await?)
 }
 
 /// Answers the invitation in a message (only on the user's click).
@@ -685,10 +673,7 @@ pub(crate) async fn html_preference(
     state: State<'_, AppState>,
     sender: String,
 ) -> CommandResult<HtmlPreference> {
-    Ok(state
-        .engine
-        .html_preference(&sender)
-        .await?)
+    Ok(state.engine.html_preference(&sender).await?)
 }
 
 /// Remembers (or with `show` None forgets) whether mail from `sender`, its domain or all mail

@@ -15,15 +15,11 @@ pub(crate) async fn save<C: Connector>(
     engine: &Engine<C>,
     rules: Vec<MailRule>,
 ) -> CommandResult<Vec<MailRule>> {
-    Ok(engine
-        .set_mail_rules(rules)
-        .await?)
+    Ok(engine.set_mail_rules(rules).await?)
 }
 
 pub(crate) async fn run<C: Connector>(engine: &Engine<C>, folder: i64) -> CommandResult<RuleRun> {
-    Ok(engine
-        .run_rules(MailboxId(folder))
-        .await?)
+    Ok(engine.run_rules(MailboxId(folder)).await?)
 }
 
 /// The mail rules, in the order they run.

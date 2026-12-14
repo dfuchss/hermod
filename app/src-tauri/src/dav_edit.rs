@@ -3,11 +3,6 @@
 //! account's queue), answering an invitation from the calendar, and settling the changes the
 //! server did not take.
 
-#![expect(
-    clippy::needless_pass_by_value,
-    reason = "Tauri injects `State` and deserializes arguments by value; commands cannot take references"
-)]
-
 use crate::error::CommandResult;
 use crate::state::AppState;
 use hermod_engine::{AddressBookId, CalendarId, ContactId, EventId};
@@ -54,10 +49,7 @@ pub(crate) async fn contact_details(
     state: State<'_, AppState>,
     id: i64,
 ) -> CommandResult<ContactDetails> {
-    Ok(state
-        .engine
-        .contact_details(ContactId(id))
-        .await?)
+    Ok(state.engine.contact_details(ContactId(id)).await?)
 }
 
 /// The contact's inline photo (a `data:` URL), for its row of the list.
@@ -66,10 +58,7 @@ pub(crate) async fn contact_photo(
     state: State<'_, AppState>,
     id: i64,
 ) -> CommandResult<Option<String>> {
-    Ok(state
-        .engine
-        .contact_photo(ContactId(id))
-        .await?)
+    Ok(state.engine.contact_photo(ContactId(id)).await?)
 }
 
 /// Creates a contact in the address book; returns its id.
@@ -93,19 +82,13 @@ pub(crate) async fn update_contact(
     id: i64,
     card: ContactCard,
 ) -> CommandResult<()> {
-    Ok(state
-        .engine
-        .update_contact(ContactId(id), &card)
-        .await?)
+    Ok(state.engine.update_contact(ContactId(id), &card).await?)
 }
 
 /// Deletes the contact (after the user confirmed it).
 #[tauri::command]
 pub(crate) async fn delete_contact(state: State<'_, AppState>, id: i64) -> CommandResult<()> {
-    Ok(state
-        .engine
-        .delete_contact(ContactId(id))
-        .await?)
+    Ok(state.engine.delete_contact(ContactId(id)).await?)
 }
 
 /// Moves the contact into another address book, also one of another account; returns its new
@@ -142,11 +125,7 @@ pub(crate) async fn create_event(
     state: State<'_, AppState>,
     draft: EventDraft,
 ) -> CommandResult<i64> {
-    Ok(state
-        .engine
-        .create_event(&draft)
-        .await?
-        .0)
+    Ok(state.engine.create_event(&draft).await?.0)
 }
 
 /// Changes the whole event (`occurrence` None) or one occurrence of it.
@@ -240,8 +219,5 @@ pub(crate) async fn resolve_dav_conflict(
     id: i64,
     choice: ConflictChoice,
 ) -> CommandResult<()> {
-    Ok(state
-        .engine
-        .resolve_dav_conflict(id, choice)
-        .await?)
+    Ok(state.engine.resolve_dav_conflict(id, choice).await?)
 }

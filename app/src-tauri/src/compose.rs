@@ -19,8 +19,8 @@
     reason = "Tauri injects windows and `State` and deserializes arguments by value"
 )]
 
-use crate::events::MAIN_WINDOW;
 use crate::error::CommandResult;
+use crate::events::MAIN_WINDOW;
 use crate::mail::account_id;
 use crate::state::AppState;
 use hermod_engine::{MessageId, SavedDraft};
@@ -270,7 +270,8 @@ pub(crate) fn open(app: &AppHandle, open: ComposeOpen) -> CommandResult<()> {
         }
         Placement::Full => Err(format!(
             "{MAX_WINDOWS} messages are open already: send, save or close one first"
-        ).into()),
+        )
+        .into()),
         Placement::New(label) => build(app, &label).map_err(|error| {
             let _ = windows.with(|registry| registry.remove(&label));
             format!("the compose window did not open: {error}").into()
@@ -345,19 +346,13 @@ pub(crate) async fn compose_start(
         }
         ComposeOpen::Saved(id) => id,
         ComposeOpen::OnServer(message) => {
-            let id = state
-                .engine
-                .adopt_draft(MessageId(message))
-                .await?;
+            let id = state.engine.adopt_draft(MessageId(message)).await?;
             windows.with(|registry| registry.saved(&label, id));
             let _ = window.emit_to(MAIN_WINDOW, event::DRAFTS_CHANGED, ());
             id
         }
     };
-    let saved = state
-        .engine
-        .draft(id)
-        .await?;
+    let saved = state.engine.draft(id).await?;
     Ok(compose_draft(saved))
 }
 
@@ -379,10 +374,7 @@ pub(crate) async fn save_draft(
         .await?;
     windows.with(|registry| registry.saved(window.label(), saved));
     let _ = window.emit_to(MAIN_WINDOW, event::DRAFTS_CHANGED, ());
-    let encrypted = state
-        .engine
-        .draft_sealed(saved)
-        .await?;
+    let encrypted = state.engine.draft_sealed(saved).await?;
     Ok(DraftSaved {
         draft: saved,
         saved_at: hermod_protocol::unix_now(),
@@ -411,10 +403,7 @@ pub(crate) async fn discard_draft(
     state: State<'_, AppState>,
     id: i64,
 ) -> CommandResult<()> {
-    state
-        .engine
-        .discard_draft(id)
-        .await?;
+    state.engine.discard_draft(id).await?;
     let _ = app.emit_to(MAIN_WINDOW, event::DRAFTS_CHANGED, ());
     Ok(())
 }
@@ -425,10 +414,7 @@ pub(crate) async fn list_drafts(
     state: State<'_, AppState>,
     account: String,
 ) -> CommandResult<Vec<DraftSummary>> {
-    Ok(state
-        .engine
-        .drafts(&account_id(&account)?)
-        .await?)
+    Ok(state.engine.drafts(&account_id(&account)?).await?)
 }
 
 /// Shows the subject as the title of the calling window.
@@ -452,7 +438,7 @@ pub(crate) fn close_compose(
     close: bool,
 ) -> CommandResult<()> {
     if close {
-        window.destroy().map_err(|error| error.to_string())
+        Ok(window.destroy()?)
     } else {
         if windows.with(|registry| registry.keep_open(window.label())) {
             windows.finish_close_all(false);

@@ -18,10 +18,7 @@ pub(crate) async fn load_remote_images(
     id: i64,
     load: RemoteImageLoad,
 ) -> CommandResult<DisplayMessage> {
-    let message = state
-        .engine
-        .load_remote_images(MessageId(id), load)
-        .await?;
+    let message = state.engine.load_remote_images(MessageId(id), load).await?;
     Ok(crate::links::route_message(message))
 }
 
@@ -32,10 +29,7 @@ pub(crate) async fn allow_remote_images(
     sender: String,
     scope: RemoteImageScope,
 ) -> CommandResult<()> {
-    Ok(state
-        .engine
-        .allow_remote_images(&sender, scope)
-        .await?)
+    Ok(state.engine.allow_remote_images(&sender, scope).await?)
 }
 
 /// The senders and domains on the list.
@@ -43,10 +37,7 @@ pub(crate) async fn allow_remote_images(
 pub(crate) async fn remote_image_rules(
     state: State<'_, AppState>,
 ) -> CommandResult<Vec<RemoteImageRule>> {
-    Ok(state
-        .engine
-        .remote_image_rules()
-        .await?)
+    Ok(state.engine.remote_image_rules().await?)
 }
 
 /// Adds `rule` to the list (`allow`) or takes it off.
@@ -56,20 +47,14 @@ pub(crate) async fn set_remote_image_rule(
     rule: RemoteImageRule,
     allow: bool,
 ) -> CommandResult<()> {
-    Ok(state
-        .engine
-        .set_remote_image_rule(&rule, allow)
-        .await?)
+    Ok(state.engine.set_remote_image_rule(&rule, allow).await?)
 }
 
 #[tauri::command]
 pub(crate) async fn remote_image_settings(
     state: State<'_, AppState>,
 ) -> CommandResult<RemoteImageSettings> {
-    Ok(state
-        .engine
-        .remote_image_settings()
-        .await?)
+    Ok(state.engine.remote_image_settings().await?)
 }
 
 #[tauri::command]
@@ -77,8 +62,5 @@ pub(crate) async fn set_remote_image_settings(
     state: State<'_, AppState>,
     settings: RemoteImageSettings,
 ) -> CommandResult<()> {
-    Ok(state
-        .engine
-        .set_remote_image_settings(settings)
-        .await?)
+    Ok(state.engine.set_remote_image_settings(settings).await?)
 }

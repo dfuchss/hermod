@@ -4,11 +4,11 @@ use crate::tauri::call;
 use hermod_protocol::{
     AccountStorage, AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery,
     AppInfo, AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, ComposeOpen,
-    ConnectionState, DisplayMessage,
-    DownloadOptions, FailedMail, FoundKey, FreeSpace, FreeSpaceRequest, Invitation,
-    InvitationResponse, MailboxSummary, MessageAuthentication, MessageSummary, NewAccount,
-    NewDavAccount, ProtectionScheme, RecipientKeyStatus, RecipientSuggestion, ReplyKind,
-    SchemeChoice, SearchPage, SearchRequest, SenderCrypto, ServerSearchRequest, ServerSearchResult,
+    ConnectionState, DisplayMessage, DownloadOptions, FailedMail, FoundKey, FreeSpace,
+    FreeSpaceRequest, Invitation, InvitationResponse, MailboxSummary, MessageAuthentication,
+    MessageSummary, NewAccount, NewDavAccount, ProtectionScheme, RecipientKeyStatus,
+    RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage, SearchRequest, SenderCrypto,
+    ServerSearchRequest, ServerSearchResult,
 };
 use std::collections::BTreeMap;
 

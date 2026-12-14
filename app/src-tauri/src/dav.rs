@@ -3,9 +3,7 @@
 //! fake servers.
 
 use crate::error::CommandResult;
-use crate::mail::{
-    ACCOUNT_EDIT, account_id, keep_new_password, keep_password, restore_password,
-};
+use crate::mail::{ACCOUNT_EDIT, account_id, keep_new_password, keep_password, restore_password};
 use crate::passwords::SessionPasswords;
 use hermod_engine::{Connector, DavAccountConfig, Engine};
 use hermod_protocol::{AddedDavAccount, NewDavAccount, RecipientSuggestion};
@@ -21,9 +19,7 @@ pub(crate) async fn add_dav_account<C: Connector>(
     new: NewDavAccount,
 ) -> CommandResult<AddedDavAccount> {
     let account = dav_config(&new)?;
-    engine
-        .add_dav_account(account.clone())
-        .await?;
+    engine.add_dav_account(account.clone()).await?;
     let keyring_error = keep_password(passwords, &account.id, new.password);
     dav_account_added(engine, &account, keyring_error).await
 }
@@ -79,13 +75,7 @@ pub(crate) async fn update_dav_account_as<C: Connector>(
     if let Err(error) = updated {
         // An error after the new settings took effect (the store, watching) leaves them on.
         if engine.config().dav_account(&account.id) == Some(&current) {
-            return Err(restore_password(
-                passwords,
-                &account.id,
-                backup,
-                error.to_string(),
-            )
-            .into());
+            return Err(restore_password(passwords, &account.id, backup, error.to_string()).into());
         }
         return Err(error.into());
     }
@@ -340,9 +330,7 @@ pub(crate) async fn suggest_recipients<C: Connector>(
     if query.trim().is_empty() {
         return Ok(Vec::new());
     }
-    Ok(engine
-        .recipient_suggestions(query, MAX_SUGGESTIONS)
-        .await?)
+    Ok(engine.recipient_suggestions(query, MAX_SUGGESTIONS).await?)
 }
 
 #[cfg(test)]

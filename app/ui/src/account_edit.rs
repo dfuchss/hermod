@@ -301,7 +301,9 @@ fn offered(url: &str, choice: InvitationsBy) -> InvitationsBy {
 /// Saves the DAV account's settings (see [`update_dav_account`]), then reads the calendars
 /// again.
 async fn update_dav(ui: Ui, account: NewDavAccount, discard_waiting: bool) -> Result<(), String> {
-    let saved = update_dav_account(&account, discard_waiting).await.map(drop);
+    let saved = update_dav_account(&account, discard_waiting)
+        .await
+        .map(drop);
     ui.load_calendars().await;
     saved
 }

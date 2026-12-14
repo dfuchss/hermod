@@ -23,8 +23,8 @@
     reason = "Tauri injects windows and `State` and deserializes arguments by value"
 )]
 
-use crate::events::MAIN_WINDOW;
 use crate::error::CommandResult;
+use crate::events::MAIN_WINDOW;
 use crate::state::AppState;
 use hermod_engine::{MailboxId, MessageId, MessagePlace};
 use hermod_protocol::{ComposeOpen, MessageWindowNotice, MessageWindowStart, WindowAction, event};
@@ -246,10 +246,7 @@ pub(crate) async fn open_message_window(
     id: i64,
 ) -> CommandResult<()> {
     let message = MessageId(id);
-    let draft = state
-        .engine
-        .draft_of_message(message)
-        .await?;
+    let draft = state.engine.draft_of_message(message).await?;
     if let Some(owner) = draft {
         let open = owner.map_or(ComposeOpen::OnServer(id), ComposeOpen::Saved);
         return crate::compose::open(&app, open);
@@ -272,7 +269,8 @@ pub(crate) async fn open_message_window(
         }
         Placement::Full => Err(format!(
             "{MAX_WINDOWS} messages are open in windows already: close one first"
-        ).into()),
+        )
+        .into()),
         Placement::New(label) => build(&app, &label).map_err(|error| {
             windows.with(|registry| registry.open.remove(&label));
             format!("the message window did not open: {error}").into()

@@ -10,7 +10,6 @@
 //! changed here, and nothing is ever sent for it but the user's answer.
 
 use crate::calendar::Respond;
-use hermod_protocol::unix_now;
 use crate::connector::Connector;
 use crate::dav_queue::{self, Invitations, Item, Rebuild as _};
 use crate::engine::Engine;
@@ -24,6 +23,7 @@ use calcard::icalendar::{ICalendar, ICalendarProperty};
 use hermod_core::AccountId;
 use hermod_core::calendar::{CalendarId, EventId, Scheduling};
 use hermod_mime::Mailbox;
+use hermod_protocol::unix_now;
 use hermod_protocol::{
     AnswerSender, Attendee, EventDetails, EventDraft, InvitationPlan, InvitationResponse,
     InvitationsBy, OccurrenceRef, Person,
@@ -1034,7 +1034,8 @@ fn answered(
     let not_invited = || refused("you are not among the attendees");
     let Some(instance) = instance else {
         let copy = imip::calendar_copy(&loaded.object, me, response).ok_or_else(not_invited)?;
-        let reply = imip::reply(&loaded.object, me, response, unix_now()).ok_or_else(not_invited)?;
+        let reply =
+            imip::reply(&loaded.object, me, response, unix_now()).ok_or_else(not_invited)?;
         return Ok((copy, reply));
     };
     let (with_override, occurrence) =

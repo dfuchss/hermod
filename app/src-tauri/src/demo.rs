@@ -227,7 +227,7 @@ pub(crate) fn arrange_window(app: &tauri::AppHandle) {
 fn demo_now() -> i64 {
     env("HERMOD_DEMO_NOW")
         .and_then(|text| text.parse::<jiff::Timestamp>().ok())
-        .map_or_else(hermod_protocol::unix_now, |pinned| pinned.as_second())
+        .map_or_else(hermod_protocol::unix_now, jiff::Timestamp::as_second)
 }
 
 fn demo_accounts() -> Vec<AccountConfig> {

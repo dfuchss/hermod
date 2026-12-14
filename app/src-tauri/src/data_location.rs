@@ -137,7 +137,7 @@ pub(crate) async fn choose_data_dir(
         return Err(
             "HERMOD_DATA_DIR names the mail data folder, and it wins over one chosen here; \
              unset it to move the data in Hermod."
-                .to_owned(),
+                .into(),
         );
     }
     if next_folder(&state)?.is_some() {
@@ -199,7 +199,7 @@ pub(crate) async fn move_data_dir(
         return Err(
             "A draft could not be saved, so its window stayed open. Save or close it, then \
              move the data again."
-                .to_owned(),
+                .into(),
         );
     }
     crate::message_window::close_all(&app);
@@ -321,8 +321,7 @@ pub(crate) async fn reveal_data_dir(
     state: State<'_, AppState>,
 ) -> CommandResult<()> {
     use tauri_plugin_opener::OpenerExt;
-    Ok(app.opener()
-        .reveal_item_in_dir(&state.paths.data_dir)?)
+    Ok(app.opener().reveal_item_in_dir(&state.paths.data_dir)?)
 }
 
 /// Removes the copy the last move left behind; returns what to tell the user.
@@ -332,7 +331,7 @@ pub(crate) async fn remove_old_data_dir(state: State<'_, AppState>) -> CommandRe
         return Err(
             "HERMOD_DATA_DIR names the mail data folder; unset it to remove the old copy in \
              Hermod."
-                .to_owned(),
+                .into(),
         );
     }
     let config_file = state.paths.config_file.clone();
@@ -387,7 +386,7 @@ mod dialogs {
             .flatten()
             .map(|folder| {
                 folder.into_path().map_err(|error| {
-                    format!("Hermod can only use a folder on this computer: {error}")
+                    format!("Hermod can only use a folder on this computer: {error}").into()
                 })
             })
             .transpose()

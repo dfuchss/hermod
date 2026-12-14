@@ -232,13 +232,7 @@ pub(crate) async fn update_account<C: Connector>(
     if let Err(error) = engine.update_account(account.clone()).await {
         // An error after the new settings took effect (the store, watching) leaves them on.
         if engine.config().account(&account.id) == Some(&current) {
-            return Err(restore_password(
-                passwords,
-                &account.id,
-                backup,
-                error.to_string(),
-            )
-            .into());
+            return Err(restore_password(passwords, &account.id, backup, error.to_string()).into());
         }
         return Err(error.into());
     }
@@ -467,7 +461,7 @@ mod tests {
     use hermod_engine::fake::{FakeConnector, FakeServer, PLAIN};
     use hermod_engine::{Config, EngineSettings, MailboxId, PassphrasePrompt};
     use hermod_mime::Mailbox;
-    use hermod_protocol::{DisplayMessage, DraftOrigin, EncryptionChoice};
+    use hermod_protocol::{DisplayMessage, DraftOrigin, EncryptionChoice, SearchRequest};
     use hermod_protocol::{SearchScope, SearchSort};
     use tempfile::TempDir;
 
@@ -864,7 +858,9 @@ mod tests {
         setup.engine.sync(&work).await.unwrap();
         let inbox = setup.engine.mailboxes(&work).await.unwrap();
         assert_eq!(inbox[0].message_count, 3);
-        let listed = setup.engine.messages(work_inbox(&setup.engine).await, 1, 5)
+        let listed = setup
+            .engine
+            .messages(work_inbox(&setup.engine).await, 1, 5)
             .await
             .unwrap();
         assert_eq!(listed.len(), 2);
@@ -914,7 +910,9 @@ mod tests {
         setup.add(new_account()).await.unwrap();
         let work = account_id("work").unwrap();
         setup.engine.sync(&work).await.unwrap();
-        let id = setup.engine.messages(work_inbox(&setup.engine).await, 0, 5)
+        let id = setup
+            .engine
+            .messages(work_inbox(&setup.engine).await, 0, 5)
             .await
             .unwrap()[0]
             .id;
@@ -947,7 +945,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            setup.engine.messages(work_inbox(&setup.engine).await, 0, 5)
+            setup
+                .engine
+                .messages(work_inbox(&setup.engine).await, 0, 5)
                 .await
                 .unwrap(),
             []
@@ -1012,7 +1012,8 @@ mod tests {
         )
         .unwrap();
         engine.sync(&account_id("work").unwrap()).await.unwrap();
-        let id = engine.messages(work_inbox(&engine).await, 0, 5)
+        let id = engine
+            .messages(work_inbox(&engine).await, 0, 5)
             .await
             .unwrap()[0]
             .id;
@@ -1055,7 +1056,8 @@ mod tests {
         )
         .unwrap();
         engine.sync(&account_id("work").unwrap()).await.unwrap();
-        let listed = engine.messages(work_inbox(&engine).await, 0, 5)
+        let listed = engine
+            .messages(work_inbox(&engine).await, 0, 5)
             .await
             .unwrap();
         let id_of = |subject: &str| {

@@ -78,10 +78,11 @@ mod tests {
             serde_json::to_string(&error).unwrap(),
             serde_json::to_string("server and user name are required").unwrap()
         );
-        let failed: CommandResult<()> = Err(error);
+        let engine = hermod_engine::Error::UnknownAccount("work".to_owned());
+        let text = engine.to_string();
         assert_eq!(
-            serde_json::to_value(failed.unwrap_err()).unwrap(),
-            serde_json::Value::String("server and user name are required".to_owned())
+            serde_json::to_value(CommandError::from(engine)).unwrap(),
+            serde_json::Value::String(text)
         );
     }
 }

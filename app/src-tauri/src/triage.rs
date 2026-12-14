@@ -19,10 +19,7 @@ pub(crate) async fn set_flags<C: Connector>(
     flag: &str,
     set: bool,
 ) -> CommandResult<i64> {
-    Ok(engine
-        .set_flags(&ids(messages), flag, set)
-        .await?
-        .0)
+    Ok(engine.set_flags(&ids(messages), flag, set).await?.0)
 }
 
 pub(crate) async fn move_messages<C: Connector>(
@@ -41,10 +38,7 @@ pub(crate) async fn delete_messages<C: Connector>(
     engine: &Engine<C>,
     messages: &[i64],
 ) -> CommandResult<i64> {
-    Ok(engine
-        .delete_messages(&ids(messages))
-        .await?
-        .0)
+    Ok(engine.delete_messages(&ids(messages)).await?.0)
 }
 
 /// What deleting the messages would do: how many go for good, and how many of those no undo
@@ -61,26 +55,18 @@ pub(crate) async fn archive_messages<C: Connector>(
     engine: &Engine<C>,
     messages: &[i64],
 ) -> CommandResult<i64> {
-    Ok(engine
-        .archive_messages(&ids(messages))
-        .await?
-        .0)
+    Ok(engine.archive_messages(&ids(messages)).await?.0)
 }
 
 pub(crate) async fn junk_messages<C: Connector>(
     engine: &Engine<C>,
     messages: &[i64],
 ) -> CommandResult<i64> {
-    Ok(engine
-        .junk_messages(&ids(messages))
-        .await?
-        .0)
+    Ok(engine.junk_messages(&ids(messages)).await?.0)
 }
 
 pub(crate) async fn undo<C: Connector>(engine: &Engine<C>, action: i64) -> CommandResult<()> {
-    Ok(engine
-        .undo(ActionId(action))
-        .await?)
+    Ok(engine.undo(ActionId(action)).await?)
 }
 
 /// Takes sent mail back; it comes back as what the compose window opens: its fields, or for
@@ -89,9 +75,7 @@ pub(crate) async fn undo_send<C: Connector>(
     engine: &Engine<C>,
     action: i64,
 ) -> CommandResult<ComposeOpen> {
-    let undone = engine
-        .undo_send(ActionId(action))
-        .await?;
+    let undone = engine.undo_send(ActionId(action)).await?;
     Ok(match undone {
         UndoneSend::Fields(draft) => ComposeOpen::New(Box::new(compose_draft_of(*draft, None))),
         UndoneSend::Sealed(draft) => ComposeOpen::Saved(draft),
@@ -115,9 +99,7 @@ pub(crate) async fn pending_changes<C: Connector>(
 ) -> CommandResult<BTreeMap<String, usize>> {
     let mut pending = BTreeMap::new();
     for account in engine.accounts() {
-        let count = engine
-            .pending_operations(&account_id(&account.id)?)
-            .await?;
+        let count = engine.pending_operations(&account_id(&account.id)?).await?;
         if count > 0 {
             pending.insert(account.id, count);
         }
@@ -215,6 +197,7 @@ mod tests {
             undo(&engine, archived)
                 .await
                 .unwrap_err()
+                .to_string()
                 .starts_with("too late")
         );
         engine.shutdown().await;

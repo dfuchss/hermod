@@ -25,10 +25,7 @@ pub(crate) async fn own_keys(
     state: State<'_, AppState>,
     account: String,
 ) -> CommandResult<OwnKeys> {
-    Ok(state
-        .engine
-        .own_keys(&account_id(&account)?)
-        .await?)
+    Ok(state.engine.own_keys(&account_id(&account)?).await?)
 }
 
 /// Makes a new key for one of the account's addresses (not chosen yet).
@@ -57,7 +54,7 @@ async fn make_key(
     account: &AccountId,
     key: NewOwnKey,
 ) -> CommandResult<OwnKey> {
-    crate::demo_pgp::create_own_key(engine, account, key).await
+    Ok(crate::demo_pgp::create_own_key(engine, account, key).await?)
 }
 
 /// Makes a key the account's own, with how new `OpenPGP` mail starts.
@@ -104,10 +101,7 @@ pub(crate) async fn export_own_key(
 ) -> CommandResult<bool> {
     let id = account_id(&account)?;
     // The key must be the account's before anything is asked.
-    state
-        .engine
-        .own_key_of(&id, &fingerprint)
-        .await?;
+    state.engine.own_key_of(&id, &fingerprint).await?;
     let name = backup_file_name(&fingerprint, secret);
     let Some(path) = save_file(&app, &name).await? else {
         return Ok(false);
@@ -116,8 +110,7 @@ pub(crate) async fn export_own_key(
         .engine
         .export_own_key(&id, &fingerprint, secret)
         .await?;
-    tauri::async_runtime::spawn_blocking(move || write_private_file(&path, &exported))
-        .await??;
+    tauri::async_runtime::spawn_blocking(move || write_private_file(&path, &exported)).await??;
     Ok(true)
 }
 
@@ -200,7 +193,8 @@ fn read_key_file(path: &Path) -> CommandResult<Vec<u8>> {
         return Err(format!(
             "{} is too large for a key file ({size} bytes)",
             path.display()
-        ).into());
+        )
+        .into());
     }
     Ok(std::fs::read(path).map_err(cannot_read)?)
 }

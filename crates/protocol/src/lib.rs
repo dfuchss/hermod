@@ -146,7 +146,6 @@ pub enum HourCycle {
     H23,
 }
 
-
 /// Now, as Unix seconds (0 if the clock is before 1970). For the backend crates only: the
 /// UI's wasm has no system clock.
 #[cfg(not(target_arch = "wasm32"))]
