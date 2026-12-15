@@ -21,6 +21,11 @@ use crate::ical;
 use crate::operations::OutboxEnvelope;
 use crate::organizer::InvitationMail;
 use crate::vcard;
+use calcard::Entry;
+use calcard::icalendar::{
+    ICalendar, ICalendarComponentType, ICalendarEntry, ICalendarParameterName, ICalendarProperty,
+};
+use calcard::vcard::{VCardEntry, VCardParameterName, VCardProperty};
 use hermod_core::AccountId;
 use hermod_core::calendar::{CalendarId, EventId};
 use hermod_core::collections::{BackendError, CollectionBackend, ItemVersion, RemoteItem};
@@ -617,96 +622,145 @@ async fn already_created<B: CollectionBackend>(
     }
 }
 
-/// Properties a server may write into an item it stores (time stamps, its product id, its
-/// own extensions): they do not tell whether it has what was sent.
+/// Properties a server may write into an item it stores (time stamps, its product id): they do
+/// not tell whether it has what was sent.
 const STAMPED: [&str; 5] = ["DTSTAMP", "LAST-MODIFIED", "CREATED", "PRODID", "REV"];
 
+/// The parameter a scheduling server adds to the attendees of an event it delivered.
+const SCHEDULE_STATUS: &str = "SCHEDULE-STATUS";
+
 /// Whether two iCalendar or vCard texts say the same, as a server may store what was sent:
-/// but for line endings and folding, the order of properties and parameters, the
-/// [`STAMPED`] and `X-` properties and the SCHEDULE-STATUS a scheduling server adds.
+/// read by calcard, so line endings, folding, escapes and the case of names do not count, nor
+/// do the order of properties, parameters and components, the [`STAMPED`] and `X-` properties
+/// (of a vCard: those not in a group) and the [`SCHEDULE_STATUS`] parameter. Text that calcard
+/// cannot read as either is the same only if it is exactly equal.
 pub(crate) fn same_content(left: &str, right: &str) -> bool {
-    canonical(left) == canonical(right)
+    match (content(left), content(right)) {
+        (Some(Content::Calendar(mine)), Some(Content::Calendar(theirs))) => mine == theirs,
+        (Some(Content::Card(mine)), Some(Content::Card(theirs))) => same_entries(&mine, &theirs),
+        _ => left == right,
+    }
 }
 
-/// The text's content lines, unfolded and normalised (see [`canonical_line`]), each component
-/// as one entry with its lines (and inner components) sorted.
-fn canonical(text: &str) -> Vec<String> {
-    let unfolded = text
-        .replace("\r\n", "\n")
-        .replace("\n ", "")
-        .replace("\n\t", "");
-    let mut open: Vec<Vec<String>> = vec![Vec::new()];
-    for line in unfolded.lines().filter_map(canonical_line) {
-        if line.starts_with("BEGIN:") {
-            open.push(vec![line]);
-        } else if line.starts_with("END:") && open.len() > 1 {
-            let Some(mut component) = open.pop() else {
-                break;
-            };
-            let begin = component.remove(0);
-            component.sort();
-            let closed = format!("{begin}\n{}\n{line}", component.join("\n"));
-            if let Some(outer) = open.last_mut() {
-                outer.push(closed);
-            }
-        } else if let Some(current) = open.last_mut() {
-            current.push(line);
-        }
-    }
-    let mut lines = open.concat();
-    lines.sort();
-    lines
+/// An item's content as [`same_content`] compares it.
+enum Content {
+    Calendar(Component),
+    Card(Vec<VCardEntry>),
 }
 
-/// One content line as `NAME;PARAM=value…:value` with the name and the parameter names in
-/// upper case and the parameters sorted; None for an empty line and for what [`same_content`]
-/// leaves out.
-fn canonical_line(line: &str) -> Option<String> {
-    let line = line.trim_end();
-    let mut quoted = false;
-    let mut parts: Vec<String> = vec![String::new()];
-    let mut value = None;
-    for (index, character) in line.char_indices() {
-        match character {
-            '"' => {
-                quoted = !quoted;
-                parts.last_mut()?.push(character);
-            }
-            ';' if !quoted => parts.push(String::new()),
-            ':' if !quoted => {
-                value = Some(&line[index + 1..]);
-                break;
-            }
-            _ => parts.last_mut()?.push(character),
-        }
+/// An iCalendar component as [`same_content`] compares it: its kept properties and its inner
+/// components, each sorted.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Component {
+    kind: ICalendarComponentType,
+    entries: Vec<ICalendarEntry>,
+    inner: Vec<Component>,
+}
+
+/// The text read as an iCalendar or vCard object; None for what calcard cannot read.
+fn content(text: &str) -> Option<Content> {
+    match calcard::Parser::new(text).entry() {
+        Entry::ICalendar(calendar) => component(&calendar, 0).map(Content::Calendar),
+        Entry::VCard(card) => Some(Content::Card(
+            card.entries.iter().filter_map(card_entry).collect(),
+        )),
+        _ => None,
     }
-    let value = value?;
-    let name = parts.remove(0).to_ascii_uppercase();
-    if name.is_empty() || name.starts_with("X-") || STAMPED.contains(&name.as_str()) {
+}
+
+/// The component at `index` of the calendar with its inner ones, normalised.
+fn component(calendar: &ICalendar, index: u32) -> Option<Component> {
+    let node = calendar.components.get(usize::try_from(index).ok()?)?;
+    let mut kind = node.component_type.clone();
+    if let ICalendarComponentType::Other(name) = &mut kind {
+        name.make_ascii_uppercase();
+    }
+    let mut entries: Vec<ICalendarEntry> = node.entries.iter().filter_map(calendar_entry).collect();
+    entries.sort();
+    let mut inner: Vec<Component> = node
+        .component_ids
+        .iter()
+        .filter_map(|id| component(calendar, *id))
+        .collect();
+    inner.sort();
+    Some(Component {
+        kind,
+        entries,
+        inner,
+    })
+}
+
+/// An iCalendar property with its names in upper case and its parameters sorted, without the
+/// [`SCHEDULE_STATUS`]; None for one [`left_out`].
+fn calendar_entry(entry: &ICalendarEntry) -> Option<ICalendarEntry> {
+    if left_out(entry.name.as_str()) {
         return None;
     }
-    let mut parameters: Vec<String> = parts
-        .into_iter()
-        .filter_map(|parameter| {
-            let (key, rest) = parameter.split_once('=')?;
-            let key = key.to_ascii_uppercase();
-            (key != "SCHEDULE-STATUS").then(|| format!("{key}={rest}"))
-        })
-        .collect();
-    parameters.sort();
-    let value = if matches!(name.as_str(), "BEGIN" | "END") {
-        value.to_ascii_uppercase()
-    } else {
-        value.to_owned()
-    };
-    let mut canonical = name;
-    for parameter in parameters {
-        canonical.push(';');
-        canonical.push_str(&parameter);
+    let mut entry = entry.clone();
+    if let ICalendarProperty::Other(name) = &mut entry.name {
+        name.make_ascii_uppercase();
     }
-    canonical.push(':');
-    canonical.push_str(&value);
-    Some(canonical)
+    entry.params.retain(|parameter| {
+        !parameter
+            .name
+            .as_str()
+            .eq_ignore_ascii_case(SCHEDULE_STATUS)
+    });
+    for parameter in &mut entry.params {
+        if let ICalendarParameterName::Other(name) = &mut parameter.name {
+            name.make_ascii_uppercase();
+        }
+    }
+    entry.params.sort();
+    Some(entry)
+}
+
+/// A vCard property with its group and names in upper case and its parameters sorted,
+/// without the [`SCHEDULE_STATUS`]; None for one [`left_out`] that is in no group.
+fn card_entry(entry: &VCardEntry) -> Option<VCardEntry> {
+    if entry.group.is_none() && left_out(entry.name.as_str()) {
+        return None;
+    }
+    let mut entry = entry.clone();
+    if let Some(group) = &mut entry.group {
+        group.make_ascii_uppercase();
+    }
+    if let VCardProperty::Other(name) = &mut entry.name {
+        name.make_ascii_uppercase();
+    }
+    entry.params.retain(|parameter| {
+        !parameter
+            .name
+            .as_str()
+            .eq_ignore_ascii_case(SCHEDULE_STATUS)
+    });
+    for parameter in &mut entry.params {
+        if let VCardParameterName::Other(name) = &mut parameter.name {
+            name.make_ascii_uppercase();
+        }
+    }
+    entry.params.sort();
+    Some(entry)
+}
+
+/// Whether [`same_content`] leaves out a property of this name: the [`STAMPED`] and `X-` ones.
+fn left_out(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    name.starts_with("X-") || STAMPED.contains(&name.as_str())
+}
+
+/// Whether two lists of vCard properties hold the same ones, in any order (calcard's vCard
+/// values cannot be sorted).
+fn same_entries(left: &[VCardEntry], right: &[VCardEntry]) -> bool {
+    let mut unmatched: Vec<&VCardEntry> = right.iter().collect();
+    left.len() == right.len()
+        && left.iter().all(|entry| {
+            unmatched
+                .iter()
+                .position(|other| *other == entry)
+                .map(|index| unmatched.swap_remove(index))
+                .is_some()
+        })
 }
 
 /// Sends a deletion; gone already counts as done.
@@ -1422,6 +1476,56 @@ mod tests {
             sent,
             &sent.replace("RSVP=TRUE", "RSVP=TRUE;PARTSTAT=ACCEPTED")
         ));
+    }
+
+    #[test]
+    fn the_components_of_an_event_count_in_any_order_and_spelling() {
+        let sent = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\n\
+                    END:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:a\r\nSUMMARY:Planning\r\n\
+                    BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n\
+                    END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let kept = "begin:vcalendar\nbegin:vevent\nbegin:valarm\ntrigger:-PT15M\n\
+                    action:DISPLAY\nend:valarm\nsummary:Plan\n ning\nuid:a\nend:vevent\n\
+                    begin:vtimezone\ntzid:Europe/Berlin\nend:vtimezone\nversion:2.0\n\
+                    end:vcalendar\n";
+        assert!(same_content(sent, kept));
+        assert!(!same_content(sent, &sent.replace("-PT15M", "-PT30M")));
+        assert!(!same_content(
+            sent,
+            &sent.replace(
+                "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n",
+                ""
+            )
+        ));
+        assert!(!same_content(sent, &sent.replace("Planning", "planning")));
+    }
+
+    #[test]
+    fn what_a_server_writes_into_a_card_does_not_make_it_another() {
+        let sent = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:eve\r\nFN:Eve\r\n\
+                    EMAIL;TYPE=work;PREF=1:eve@example.invalid\r\n\
+                    item1.X-ABLabel:Home\r\nEND:VCARD\r\n";
+        // Its stamps and extensions, another order and case, a folded line, LF endings.
+        let kept = "BEGIN:VCARD\nVERSION:3.0\nPRODID:-//Server//EN\nREV:20991231T000000Z\n\
+                    X-SERVER-ID:7\nITEM1.x-ablabel:Home\nemail;pref=1;type=WORK:eve@exam\n \
+                    ple.invalid\nfn:E\n ve\nuid:eve\nEND:VCARD\n";
+        assert!(same_content(sent, kept));
+        assert!(!same_content(sent, &sent.replace("FN:Eve", "FN:Eva")));
+        assert!(!same_content(sent, &sent.replace("TYPE=work", "TYPE=home")));
+        // A labelled property is the user's own, extension or not.
+        assert!(!same_content(sent, &sent.replace(":Home", ":Work")));
+        assert!(!same_content(
+            sent,
+            &sent.replace("FN:Eve\r\n", "FN:Eve\r\nFN:Eve\r\n")
+        ));
+        assert!(!same_content(sent, CARD));
+    }
+
+    #[test]
+    fn text_neither_a_card_nor_a_calendar_is_the_same_only_as_itself() {
+        assert!(same_content("not a card", "not a card"));
+        assert!(!same_content("not a card", "not a card either"));
+        assert!(!same_content("not a card", CARD));
     }
 
     /// A store with a contact made here and its queued save, as the replay took it.
