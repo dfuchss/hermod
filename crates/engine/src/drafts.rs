@@ -537,15 +537,13 @@ fn sender_mailbox(config: &AccountConfig) -> Result<Mailbox, Error> {
     })
 }
 
-/// A Message-ID for a new draft: unique enough by time and process, in the sender's domain.
+/// A Message-ID for a new draft: a random UUID, which tells nothing of when or where it was
+/// made, in the sender's domain.
 fn new_message_id(sender: &str) -> String {
     let domain = sender
         .rsplit_once('@')
         .map_or("localhost", |(_, domain)| domain);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos());
-    format!("draft.{nanos}.{}@{domain}", std::process::id())
+    format!("{}@{domain}", uuid::Uuid::new_v4().simple())
 }
 
 /// What a saved draft keeps of where its signature is known from: a fresh answer is no longer
@@ -953,5 +951,17 @@ mod tests {
         );
         assert_eq!(kept_signature(DraftSigned::AsAnswer), DraftSigned::InText);
         assert_eq!(kept_signature(DraftSigned::Unsigned), DraftSigned::Unsigned);
+    }
+
+    /// A new draft's Message-ID is random, in the sender's domain (`localhost` without one).
+    #[test]
+    fn a_new_message_id_is_random_in_the_senders_domain() {
+        let id = new_message_id("eve@example.org");
+        let (local, domain) = id.split_once('@').expect("an @");
+        assert_eq!(domain, "example.org");
+        assert_eq!(local.len(), 32, "{id}");
+        assert!(local.chars().all(|c| c.is_ascii_hexdigit()), "{id}");
+        assert_ne!(new_message_id("eve@example.org"), id);
+        assert!(new_message_id("eve").ends_with("@localhost"));
     }
 }
