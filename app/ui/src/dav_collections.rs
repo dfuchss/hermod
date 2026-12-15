@@ -269,6 +269,13 @@ pub(crate) fn new_event_calendar(calendars: &[CalendarSummary]) -> Option<i64> {
         .map(|calendar| calendar.id)
 }
 
+/// Whether `id` names a calendar new events can be written to (an invitation's "Add to").
+pub(crate) fn writable_calendar(calendars: &[CalendarSummary], id: i64) -> bool {
+    calendars
+        .iter()
+        .any(|calendar| calendar.id == id && !calendar.read_only)
+}
+
 /// The calendar an invitation's event goes to unless the user picks another: the default,
 /// else the first writable one; None if no calendar can be written.
 pub(crate) fn invitation_calendar(calendars: &[CalendarSummary]) -> Option<i64> {
@@ -349,6 +356,9 @@ mod tests {
         let read_only_default = [calendar(4, true, true), calendar(5, false, false)];
         assert_eq!(new_event_calendar(&read_only_default), Some(5));
         assert_eq!(invitation_calendar(&read_only_default), Some(5));
+        assert!(!writable_calendar(&read_only_default, 4));
+        assert!(writable_calendar(&read_only_default, 5));
+        assert!(!writable_calendar(&read_only_default, 6));
         assert_eq!(new_event_calendar(std::slice::from_ref(&shared)), None);
         // Only read-only calendars: no calendar to put an invitation in.
         assert_eq!(invitation_calendar(&[shared]), None);
