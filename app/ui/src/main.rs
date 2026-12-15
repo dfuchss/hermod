@@ -106,41 +106,7 @@ fn connect(ui: Ui) {
         return;
     }
     leptos::task::spawn_local(async move {
-        let listening = async {
-            tauri::listen(event::ENGINE, move |engine_event: EngineEvent| {
-                ui.on_engine_event(engine_event);
-            })
-            .await?;
-            tauri::listen(event::PASSWORD_NEEDED, move |account: String| {
-                ui.request_password(account);
-            })
-            .await?;
-            tauri::listen(event::RESYNC, move |(): ()| {
-                leptos::task::spawn_local(ui.resync());
-            })
-            .await?;
-            tauri::listen(event::DISCOVERY, move |progress: DiscoveryProgress| {
-                ui.discovery_progress().set(Some(progress));
-            })
-            .await?;
-            tauri::listen(event::MAIL_CHANGED, move |(): ()| ui.changed_anywhere()).await?;
-            tauri::listen(
-                event::WINDOW_ACTION,
-                move |done: hermod_protocol::WindowAction| {
-                    message_window::confirm(ui, done);
-                },
-            )
-            .await?;
-            tauri::listen(
-                event::WINDOW_CONTACT,
-                move |contact: hermod_protocol::WindowContact| {
-                    address_menu::show_contact(ui, contact);
-                },
-            )
-            .await?;
-            compose::listen(ui).await
-        };
-        ui.report(listening.await);
+        ui.report(listen(ui).await);
         if let Some(requests) = ui.report(api::password_requests().await) {
             for account in requests {
                 ui.request_password(account);
@@ -159,6 +125,42 @@ fn connect(ui: Ui) {
         key_setup::notify_expiring_keys(ui).await;
         demo::open_view(ui).await;
     });
+}
+
+/// Registers the listeners for the backend events.
+async fn listen(ui: Ui) -> Result<(), String> {
+    tauri::listen(event::ENGINE, move |engine_event: EngineEvent| {
+        ui.on_engine_event(engine_event);
+    })
+    .await?;
+    tauri::listen(event::PASSWORD_NEEDED, move |account: String| {
+        ui.request_password(account);
+    })
+    .await?;
+    tauri::listen(event::RESYNC, move |(): ()| {
+        leptos::task::spawn_local(ui.resync());
+    })
+    .await?;
+    tauri::listen(event::DISCOVERY, move |progress: DiscoveryProgress| {
+        ui.discovery_progress().set(Some(progress));
+    })
+    .await?;
+    tauri::listen(event::MAIL_CHANGED, move |(): ()| ui.changed_anywhere()).await?;
+    tauri::listen(
+        event::WINDOW_ACTION,
+        move |done: hermod_protocol::WindowAction| {
+            message_window::confirm(ui, done);
+        },
+    )
+    .await?;
+    tauri::listen(
+        event::WINDOW_CONTACT,
+        move |contact: hermod_protocol::WindowContact| {
+            address_menu::show_contact(ui, contact);
+        },
+    )
+    .await?;
+    compose::listen(ui).await
 }
 
 /// While changes wait for the server, checks every few seconds whether they went out (a
