@@ -657,10 +657,15 @@ struct Component {
     inner: Vec<Component>,
 }
 
+/// How deep components may nest in an item [`same_content`] reads: a calendar needs three
+/// (VCALENDAR, VEVENT, VALARM); deeper text from a server is compared as text, not followed
+/// down until the stack runs out.
+const MAX_DEPTH: usize = 8;
+
 /// The text read as an iCalendar or vCard object; None for what calcard cannot read.
 fn content(text: &str) -> Option<Content> {
     match calcard::Parser::new(text).entry() {
-        Entry::ICalendar(calendar) => component(&calendar, 0).map(Content::Calendar),
+        Entry::ICalendar(calendar) => component(&calendar, 0, 0).map(Content::Calendar),
         Entry::VCard(card) => Some(Content::Card(
             card.entries.iter().filter_map(card_entry).collect(),
         )),
@@ -668,8 +673,12 @@ fn content(text: &str) -> Option<Content> {
     }
 }
 
-/// The component at `index` of the calendar with its inner ones, normalised.
-fn component(calendar: &ICalendar, index: u32) -> Option<Component> {
+/// The component at `index` of the calendar, `depth` deep, with its inner ones, normalised;
+/// None if it nests deeper than [`MAX_DEPTH`].
+fn component(calendar: &ICalendar, index: u32, depth: usize) -> Option<Component> {
+    if depth >= MAX_DEPTH {
+        return None;
+    }
     let node = calendar.components.get(usize::try_from(index).ok()?)?;
     let mut kind = node.component_type.clone();
     if let ICalendarComponentType::Other(name) = &mut kind {
@@ -680,8 +689,8 @@ fn component(calendar: &ICalendar, index: u32) -> Option<Component> {
     let mut inner: Vec<Component> = node
         .component_ids
         .iter()
-        .filter_map(|id| component(calendar, *id))
-        .collect();
+        .map(|id| component(calendar, *id, depth + 1))
+        .collect::<Option<_>>()?;
     inner.sort();
     Some(Component {
         kind,
@@ -1526,6 +1535,20 @@ mod tests {
         assert!(same_content("not a card", "not a card"));
         assert!(!same_content("not a card", "not a card either"));
         assert!(!same_content("not a card", CARD));
+    }
+
+    #[test]
+    fn components_nested_too_deep_are_compared_as_text() {
+        let deep = format!(
+            "BEGIN:VCALENDAR\r\n{}{}END:VCALENDAR\r\n",
+            "BEGIN:X\r\n".repeat(100_000),
+            "END:X\r\n".repeat(100_000)
+        );
+        assert!(same_content(&deep, &deep));
+        assert!(!same_content(
+            &deep,
+            &deep.replacen("BEGIN:X", "BEGIN:x", 1)
+        ));
     }
 
     /// A store with a contact made here and its queued save, as the replay took it.
