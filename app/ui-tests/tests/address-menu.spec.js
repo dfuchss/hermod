@@ -2,11 +2,13 @@
 // editor prefilled, in the default address book or Local), Edit contact for an address of a
 // contact, New message to… and Copy address; with the keyboard too. The Local address book
 // (on this device) is listed in Settings → Accounts and can be the default for new contacts.
+// In a message window the menu is the same; its contact entries open the card in the main
+// window's Contacts.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect, shoot } from '../support/fixtures.js';
 import { outputDir } from '../support/paths.js';
-import { dialog, openMessage, reader, waitForInbox } from '../support/ui.js';
+import { dialog, openMessage, reader, row, waitForInbox } from '../support/ui.js';
 
 const contacts = (page) => page.getByRole('region', { name: 'Contacts' });
 const contactList = (page) => contacts(page).getByRole('navigation', { name: 'Contact list' });
@@ -70,6 +72,41 @@ test('address menu: add a sender to the Local address book, then edit it', async
   await expect(page.getByText('The contact is deleted from this device.')).toBeVisible();
   await dialog(page).getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(contactList(page).getByRole('button', { name: /Mara Lindqvist/ })).toHaveCount(0);
+});
+
+test('address menu in a message window: add and edit the contact in the main window', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await row(page, /revised floor plan/).getByRole('gridcell').first().dblclick();
+  const window = await app.message();
+  const sender = reader(window).getByRole('button', { name: /Mara Lindqvist/ });
+  await sender.click();
+  const menu = window.getByRole('menu', { name: 'mara@larkspur.example' });
+  await expect(menu.getByRole('menuitem')).toHaveText(['Add to contacts…', 'New message to…', 'Copy address']);
+  await expect(menu.getByRole('menuitem', { name: 'Add to contacts…' })).toBeFocused();
+  await shoot(window, 'address-menu-message-window');
+
+  // The main window opens the editor, prefilled; the message window stays.
+  await menu.getByRole('menuitem', { name: 'Add to contacts…' }).click();
+  await expect(menu).toHaveCount(0);
+  const view = contacts(page);
+  await expect(view.getByRole('heading', { name: 'New contact' })).toBeVisible();
+  expect(app.bridge.callsOf('contact_from_window').at(-1).error).toBeUndefined();
+  await expect(view.getByRole('textbox', { name: 'Email' })).toHaveValue('mara@larkspur.example');
+  await expect(view.getByRole('textbox', { name: 'Display name' })).toHaveValue('Mara Lindqvist');
+  await view.getByRole('combobox', { name: 'Address book' }).selectOption({ label: 'Local' });
+  await view.getByRole('button', { name: 'Save' }).click();
+  expect(app.bridge.callsOf('create_contact').at(-1).error).toBeUndefined();
+  await expect(view.getByRole('heading', { name: 'Mara Lindqvist' })).toBeVisible();
+  await expect(reader(window).getByRole('heading', { level: 2 })).toContainText('revised floor plan');
+
+  // Now a contact: the message window's menu offers Edit contact, which opens it in the main window.
+  await sender.click();
+  await expect(menu.getByRole('menuitem')).toHaveText(['Edit contact', 'New message to…', 'Copy address']);
+  await menu.getByRole('menuitem', { name: 'Edit contact' }).click();
+  await expect(view.getByRole('heading', { name: 'Edit contact' })).toBeVisible();
+  await expect(view.getByRole('textbox', { name: 'Display name' })).toHaveValue('Mara Lindqvist');
+  await view.getByRole('button', { name: 'Cancel' }).click();
 });
 
 test('address menu: the keyboard, a recipient, copy and a new message', async ({ app }) => {

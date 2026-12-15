@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "message",
-  "description": "Message windows: one message read by itself, with what the reader and its actions need (the message, its parts, signature and authentication facts, invitations, remote images as allowed, printing, replying through a compose window and the triage commands). They cannot list mailboxes' mail, search or change settings beyond the reader's choices, nor listen to events (changes to their message come through the channel message_window_start takes). Plugins get no permission.",
+  "description": "Message windows: one message read by itself, with what the reader and its actions need (the message, its parts, signature and authentication facts, invitations, remote images as allowed, printing, replying through a compose window and the triage commands, looking up the contact of an address and asking the main window to open it in its contacts view). They cannot list mailboxes' mail, search or change settings beyond the reader's choices, nor listen to events (changes to their message come through the channel message_window_start takes). Plugins get no permission.",
   "windows": [
     "message-*"
   ],
@@ -16,6 +16,8 @@
     "allow-message-window-start",
     "allow-message-window-title",
     "allow-close-message-window",
+    "allow-contact-from-window",
+    "allow-contact-by-address",
     "allow-get-message",
     "allow-decrypt-message",
     "allow-check-message-authentication",

@@ -418,6 +418,20 @@ pub struct WindowAction {
     pub undoable: bool,
 }
 
+/// A contact a message window's address menu opens in the main window ("Add to contacts…",
+/// "Edit contact"): a message window has no contacts view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
+pub enum WindowContact {
+    /// A new contact with the name (if any) and the address, in the editor.
+    Add {
+        name: Option<String>,
+        address: String,
+    },
+    /// The contact with this id, in the editor.
+    Edit(i64),
+}
+
 /// The state of a compose window's draft after a save.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftSaved {
