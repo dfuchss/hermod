@@ -8,13 +8,14 @@
 //! first or the last; in the menu the arrows, Home and End move, Escape closes it and gives the
 //! focus back to the address, Tab closes it.
 //!
-//! A message window has no contacts view: its menu offers "New message to…" and "Copy
-//! address" only.
+//! A message window has no contacts view: there "Add to contacts…" and "Edit contact" open the
+//! contact in the main window, which comes forward ([`show_contact`] on its event).
 
 use crate::dav_api;
 use crate::folders::{focus_first, keep_in_window, menu_key};
 use crate::icon::Icon;
 use crate::state::{NoticeKind, Screen, Ui};
+use hermod_protocol::WindowContact;
 use leptos::html;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
@@ -131,10 +132,7 @@ fn AddressActions(
             target.with_value(|(name, address)| action(ui, name.as_deref(), address, at.contact));
         }
     };
-    // A message window has no contacts view to add or edit a contact in.
-    let contact_entry = if crate::message_window::is_message_window() {
-        ().into_any()
-    } else if at.contact.is_some() {
+    let contact_entry = if at.contact.is_some() {
         view! {
             <button role="menuitem" on:click=then(edit_contact)>
                 <Icon icon=icondata::LuPencil />"Edit contact"
@@ -180,17 +178,48 @@ fn focus_last(menu: &HtmlElement) {
 
 /// Opens the contact editor with the name and the address, in the default address book.
 fn add_contact(ui: Ui, name: Option<&str>, address: &str, _: Option<i64>) {
-    let card = crate::contacts::sender_card(name.unwrap_or(address), Some(address));
-    ui.contact_prefill().set(Some(card));
-    ui.show(Screen::Contacts);
+    open_contact(
+        ui,
+        WindowContact::Add {
+            name: name.map(str::to_owned),
+            address: address.to_owned(),
+        },
+    );
 }
 
 /// Opens the contact the address belongs to in the editor.
 fn edit_contact(ui: Ui, _: Option<&str>, _: &str, contact: Option<i64>) {
     if let Some(id) = contact {
-        ui.contact_edit().set(Some(id));
-        ui.show(Screen::Contacts);
+        open_contact(ui, WindowContact::Edit(id));
     }
+}
+
+/// Opens `contact` in the contacts view; a message window has none, so there the main window
+/// opens it (and comes forward).
+fn open_contact(ui: Ui, contact: WindowContact) {
+    if crate::message_window::is_message_window() {
+        leptos::task::spawn_local(async move {
+            ui.report(crate::message_window::contact_in_main(&contact).await);
+        });
+    } else {
+        show_contact(ui, contact);
+    }
+}
+
+/// Shows Contacts with `contact` in the editor: a new one prefilled with the name and the
+/// address, or an existing one. In the main window, for its own address menu and for a
+/// message window's.
+pub(crate) fn show_contact(ui: Ui, contact: WindowContact) {
+    match contact {
+        WindowContact::Add { name, address } => {
+            let address = address.as_str();
+            let card =
+                crate::contacts::sender_card(name.as_deref().unwrap_or(address), Some(address));
+            ui.contact_prefill().set(Some(card));
+        }
+        WindowContact::Edit(id) => ui.contact_edit().set(Some(id)),
+    }
+    ui.show(Screen::Contacts);
 }
 
 fn new_message(ui: Ui, _: Option<&str>, address: &str, _: Option<i64>) {

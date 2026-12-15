@@ -58,7 +58,7 @@ pub use mail::{
     ConnectionState, DisplayMessage, DraftAttachment, DraftOrigin, DraftSaved, DraftSigned,
     DraftSummary, EncryptionChoice, EngineEvent, FailedMail, HeaderMailbox, MailboxSummary,
     MessageSummary, MessageWindowNotice, MessageWindowStart, MoveDirection, NewAccount,
-    NewMailItem, OBSCURED_SUBJECT, PopOptions, ReplyKind, SyncCounts, WindowAction,
+    NewMailItem, OBSCURED_SUBJECT, PopOptions, ReplyKind, SyncCounts, WindowAction, WindowContact,
 };
 pub use own_keys::{
     EXPIRY_WARNING_DAYS, ImportedCertificate, KeyExpiryWarning, NewOwnKey, OwnKey, OwnKeyChoice,
@@ -111,6 +111,9 @@ pub mod event {
     /// To the main window: a message window moved or deleted its message and closed (payload:
     /// a [`WindowAction`](crate::WindowAction)); the main window confirms it, with Undo.
     pub const WINDOW_ACTION: &str = "window-action";
+    /// To the main window: a message window's address menu asked for a contact in the editor
+    /// (payload: a [`WindowContact`](crate::WindowContact)); the main window shows Contacts.
+    pub const WINDOW_CONTACT: &str = "window-contact";
     /// Engine events were dropped (the UI fell behind): the UI reloads what it shows.
     pub const RESYNC: &str = "resync";
     /// A search for server settings went on to its next step (payload: a

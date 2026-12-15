@@ -131,6 +131,13 @@ fn connect(ui: Ui) {
                 },
             )
             .await?;
+            tauri::listen(
+                event::WINDOW_CONTACT,
+                move |contact: hermod_protocol::WindowContact| {
+                    address_menu::show_contact(ui, contact);
+                },
+            )
+            .await?;
             compose::listen(ui).await
         };
         ui.report(listening.await);

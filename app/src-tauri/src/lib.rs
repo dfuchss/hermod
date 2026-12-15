@@ -230,6 +230,7 @@ pub fn run() {
             message_window::message_window_start,
             message_window::message_window_title,
             message_window::close_message_window,
+            message_window::contact_from_window,
         ]))
         .build(tauri::generate_context!())
         .unwrap_or_else(|error| panic!("error while building Hermod: {error}"))
@@ -439,6 +440,7 @@ mod tests {
     /// Commands only a message window calls.
     const MESSAGE_ONLY: &[&str] = &[
         "close_message_window",
+        "contact_from_window",
         "message_window_start",
         "message_window_title",
     ];
@@ -453,6 +455,8 @@ mod tests {
         "cancel_transfer",
         "check_message_authentication",
         "close_message_window",
+        "contact_by_address",
+        "contact_from_window",
         "decrypt_message",
         "delete_messages",
         "delete_plan",

@@ -102,6 +102,7 @@ const COMMANDS: &[&str] = &[
     "message_window_start",
     "message_window_title",
     "close_message_window",
+    "contact_from_window",
     "update_account",
     "general_settings",
     "set_general_settings",

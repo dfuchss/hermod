@@ -10,7 +10,9 @@ use crate::icon::Icon;
 use crate::reader::Reader;
 use crate::state::{ListData, NoticeKind, OpenMailbox, Ui};
 use crate::toasts::{NewToast, ToastAction};
-use hermod_protocol::{MessageSummary, MessageWindowNotice, MessageWindowStart, WindowAction};
+use hermod_protocol::{
+    MessageSummary, MessageWindowNotice, MessageWindowStart, WindowAction, WindowContact,
+};
 use leptos::prelude::*;
 use wasm_bindgen::JsValue;
 
@@ -29,6 +31,10 @@ crate::tauri::commands! {
 
     /// Closes this window; `done`, the move or delete it made, is confirmed in the main window.
     fn close(done: Option<&WindowAction>) -> () = "close_message_window";
+
+    /// Opens `contact` in the main window's contacts view and brings that window forward
+    /// (this window's address menu: "Add to contacts…", "Edit contact").
+    pub(crate) fn contact_in_main(contact: &WindowContact) -> () = "contact_from_window";
 }
 
 /// Opens message `id` in a window of its own (a draft: in a compose window), or brings the

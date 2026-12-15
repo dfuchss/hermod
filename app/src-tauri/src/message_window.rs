@@ -17,6 +17,9 @@
 //!
 //! A message window reads and acts on its own message only: [`guarded`] refuses its commands
 //! naming any other message, whatever its capability grants.
+//!
+//! Its address menu's "Add to contacts…" and "Edit contact" open the contact in the main
+//! window, which has the contacts view ([`contact_from_window`], event `window-contact`).
 
 #![expect(
     clippy::needless_pass_by_value,
@@ -27,7 +30,9 @@ use crate::error::CommandResult;
 use crate::events::MAIN_WINDOW;
 use crate::state::AppState;
 use hermod_engine::{MailboxId, MessageId, MessagePlace};
-use hermod_protocol::{ComposeOpen, MessageWindowNotice, MessageWindowStart, WindowAction, event};
+use hermod_protocol::{
+    ComposeOpen, MessageWindowNotice, MessageWindowStart, WindowAction, WindowContact, event,
+};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -347,6 +352,24 @@ pub(crate) fn close_message_window(
     Ok(window.destroy()?)
 }
 
+/// Opens `contact` in the main window's contacts view (the calling message window's address
+/// menu: "Add to contacts…", "Edit contact"), and brings the main window forward.
+#[tauri::command]
+pub(crate) fn contact_from_window(
+    app: AppHandle,
+    window: WebviewWindow,
+    contact: WindowContact,
+) -> CommandResult<()> {
+    if !window.label().starts_with(LABEL_PREFIX) {
+        return Err("not a message window".into());
+    }
+    if crate::window::focus_main(&app) {
+        // A new page listens only once it has started: it would miss the event.
+        return Err("the main window opened again: choose the contact there once more".into());
+    }
+    Ok(app.emit_to(MAIN_WINDOW, event::WINDOW_CONTACT, contact)?)
+}
+
 /// Closes every message window (the mail data moves: the store goes away under them).
 pub(crate) fn close_all(app: &AppHandle) {
     for (label, window) in app.webview_windows() {
@@ -484,6 +507,10 @@ fn admits(command: &str, arguments: Option<&Value>, own: i64) -> Result<(), Stri
         argument("ids")
             .and_then(Value::as_array)
             .is_some_and(|ids| !ids.is_empty() && ids.iter().all(|id| id.as_i64() == Some(own)))
+    } else if command == "contact_from_window" {
+        argument("contact")
+            .and_then(|contact| serde_json::from_value::<WindowContact>(contact.clone()).ok())
+            .is_some_and(|contact| plausible(&contact))
     } else if command == "open_compose" {
         // A reply or forward of its message; no saved draft, no draft from the server.
         let open = argument("open").and_then(|open| serde_json::from_value(open.clone()).ok());
@@ -498,6 +525,24 @@ fn admits(command: &str, arguments: Option<&Value>, own: i64) -> Result<(), Stri
         Ok(())
     } else {
         Err(REFUSED.into())
+    }
+}
+
+/// At most this many bytes in the name or the address of a contact a message window opens.
+const MAX_CONTACT_TEXT: usize = 1000;
+
+/// Whether a contact a message window asks the main window to open looks like one from its
+/// address menu: an address, and no text longer than [`MAX_CONTACT_TEXT`].
+fn plausible(contact: &WindowContact) -> bool {
+    match contact {
+        WindowContact::Add { name, address } => {
+            !address.trim().is_empty()
+                && address.len() <= MAX_CONTACT_TEXT
+                && name
+                    .as_ref()
+                    .is_none_or(|name| name.len() <= MAX_CONTACT_TEXT)
+        }
+        WindowContact::Edit(_) => true,
     }
 }
 
@@ -725,6 +770,47 @@ mod tests {
             json!({ "ids": [8], "mailbox": 1 })
         ));
         assert!(admitted("list_mailboxes", json!({ "account": "work" })));
+    }
+
+    /// A message window asks the main window for a contact of its address menu: a new one
+    /// with a plausible name and address, or one by its id; nothing else, nothing absurdly long.
+    #[test]
+    fn a_message_window_opens_plausible_contacts_only() {
+        use serde_json::json;
+        let add = |name: Option<&str>, address: &str| {
+            json!({ "contact": WindowContact::Add {
+                name: name.map(str::to_owned),
+                address: address.to_owned(),
+            } })
+        };
+        assert!(admitted(
+            "contact_from_window",
+            add(Some("Ada Lovelace"), "ada@example.org")
+        ));
+        assert!(admitted(
+            "contact_from_window",
+            add(None, "ada@example.org")
+        ));
+        assert!(admitted(
+            "contact_from_window",
+            json!({ "contact": WindowContact::Edit(3) })
+        ));
+        assert!(!admitted("contact_from_window", add(None, " ")));
+        let long = "a".repeat(MAX_CONTACT_TEXT + 1);
+        assert!(!admitted("contact_from_window", add(None, &long)));
+        assert!(!admitted(
+            "contact_from_window",
+            add(Some(&long), "ada@example.org")
+        ));
+        assert!(!admitted("contact_from_window", json!({})));
+        assert!(!admitted(
+            "contact_from_window",
+            json!({ "contact": { "kind": "delete", "value": 3 } })
+        ));
+        assert!(
+            admits("contact_from_window", None, 7).is_err(),
+            "a raw body"
+        );
     }
 
     /// A message window opens a compose window on its own message only: no saved draft.
