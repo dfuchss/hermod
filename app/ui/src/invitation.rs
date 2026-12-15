@@ -346,11 +346,11 @@ fn Answer(
     let account_calendar = invitation.target_calendar;
     let chosen = Signal::derive(move || {
         ui.calendars().with(|calendars| {
-            let exists = |id: &i64| calendars.iter().any(|calendar| calendar.id == *id);
+            let writable = |id: &i64| crate::dav_collections::writable_calendar(calendars, *id);
             picked
                 .get()
-                .filter(exists)
-                .or(account_calendar.filter(exists))
+                .filter(writable)
+                .or(account_calendar.filter(writable))
                 .or_else(|| crate::dav_collections::invitation_calendar(calendars))
         })
     });
@@ -382,8 +382,9 @@ fn Answer(
             None
         } else {
             picked.get_untracked().filter(|id| {
-                ui.calendars()
-                    .with_untracked(|calendars| calendars.iter().any(|calendar| calendar.id == *id))
+                ui.calendars().with_untracked(|calendars| {
+                    crate::dav_collections::writable_calendar(calendars, *id)
+                })
             })
         };
         // A declined event that is not stored has no copy for the server to answer from.
@@ -526,6 +527,7 @@ fn CalendarPicker(picked: RwSignal<Option<i64>>, chosen: Signal<Option<i64>>) ->
                     ui.calendars()
                         .get()
                         .into_iter()
+                        .filter(|calendar| !calendar.read_only)
                         .map(|calendar| {
                             let selected = chosen.get_untracked() == Some(calendar.id);
                             view! {
