@@ -24,8 +24,9 @@ use crate::vcard;
 use calcard::Entry;
 use calcard::icalendar::{
     ICalendar, ICalendarComponentType, ICalendarEntry, ICalendarParameterName, ICalendarProperty,
+    ICalendarValue,
 };
-use calcard::vcard::{VCardEntry, VCardParameterName, VCardProperty};
+use calcard::vcard::{VCardEntry, VCardParameterName, VCardProperty, VCardValue};
 use hermod_core::AccountId;
 use hermod_core::calendar::{CalendarId, EventId};
 use hermod_core::collections::{BackendError, CollectionBackend, ItemVersion, RemoteItem};
@@ -699,8 +700,8 @@ fn component(calendar: &ICalendar, index: u32, depth: usize) -> Option<Component
     })
 }
 
-/// An iCalendar property with its names in upper case and its parameters sorted, without the
-/// [`SCHEDULE_STATUS`]; None for one [`left_out`].
+/// An iCalendar property with its names in upper case, its parameters sorted, without the
+/// [`SCHEDULE_STATUS`] and its text without trailing white space; None for one [`left_out`].
 fn calendar_entry(entry: &ICalendarEntry) -> Option<ICalendarEntry> {
     if left_out(entry.name.as_str()) {
         return None;
@@ -721,11 +722,17 @@ fn calendar_entry(entry: &ICalendarEntry) -> Option<ICalendarEntry> {
         }
     }
     entry.params.sort();
+    for value in &mut entry.values {
+        if let ICalendarValue::Text(text) = value {
+            trim_end(text);
+        }
+    }
     Some(entry)
 }
 
-/// A vCard property with its group and names in upper case and its parameters sorted,
-/// without the [`SCHEDULE_STATUS`]; None for one [`left_out`] that is in no group.
+/// A vCard property with its group and names in upper case, its parameters sorted, without the
+/// [`SCHEDULE_STATUS`] and its text without trailing white space; None for one [`left_out`]
+/// that is in no group.
 fn card_entry(entry: &VCardEntry) -> Option<VCardEntry> {
     if entry.group.is_none() && left_out(entry.name.as_str()) {
         return None;
@@ -749,7 +756,19 @@ fn card_entry(entry: &VCardEntry) -> Option<VCardEntry> {
         }
     }
     entry.params.sort();
+    for value in &mut entry.values {
+        match value {
+            VCardValue::Text(text) => trim_end(text),
+            VCardValue::Component(parts) => parts.iter_mut().for_each(trim_end),
+            _ => {}
+        }
+    }
     Some(entry)
+}
+
+/// Drops the white space at the end of a value, which a server may trim from what it stores.
+fn trim_end(text: &mut String) {
+    text.truncate(text.trim_end().len());
 }
 
 /// Whether [`same_content`] leaves out a property of this name: the [`STAMPED`] and `X-` ones.
@@ -1507,6 +1526,7 @@ mod tests {
             )
         ));
         assert!(!same_content(sent, &sent.replace("Planning", "planning")));
+        assert!(same_content(sent, &sent.replace("Planning", "Planning \t")));
     }
 
     #[test]
@@ -1520,6 +1540,7 @@ mod tests {
                     ple.invalid\nfn:E\n ve\nuid:eve\nEND:VCARD\n";
         assert!(same_content(sent, kept));
         assert!(!same_content(sent, &sent.replace("FN:Eve", "FN:Eva")));
+        assert!(same_content(sent, &sent.replace("FN:Eve", "FN:Eve ")));
         assert!(!same_content(sent, &sent.replace("TYPE=work", "TYPE=home")));
         // A labelled property is the user's own, extension or not.
         assert!(!same_content(sent, &sent.replace(":Home", ":Work")));
