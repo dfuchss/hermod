@@ -290,17 +290,21 @@ fn single_instance(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
             // The callback runs on a thread of its own (D-Bus, socket). On the main thread, where
             // the dock click runs too, two reopens cannot both find no main window and make one.
             let handle = app.clone();
-            let _ = app.run_on_main_thread(move || bring_back_main(&handle));
+            let _ = app.run_on_main_thread(move || {
+                bring_back_main(&handle);
+            });
         },
     ))
 }
 
 /// Shows the main window, opening it again if it was closed; a new one gets the badge (on
-/// Windows it belongs to the window).
-fn bring_back_main(app: &tauri::AppHandle) {
-    if window::focus_main(app) && app.try_state::<AppState>().is_some() {
+/// Windows it belongs to the window). True if it was opened again.
+pub(crate) fn bring_back_main(app: &tauri::AppHandle) -> bool {
+    let reopened = window::focus_main(app);
+    if reopened && app.try_state::<AppState>().is_some() {
         badge::refresh_later(app);
     }
+    reopened
 }
 
 /// Opens the engine, forwards its events to the UI and starts syncing.

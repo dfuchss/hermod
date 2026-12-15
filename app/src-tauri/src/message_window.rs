@@ -363,7 +363,7 @@ pub(crate) fn contact_from_window(
     if !window.label().starts_with(LABEL_PREFIX) {
         return Err("not a message window".into());
     }
-    if crate::window::focus_main(&app) {
+    if crate::bring_back_main(&app) {
         // A new page listens only once it has started: it would miss the event.
         return Err("the main window opened again: choose the contact there once more".into());
     }
