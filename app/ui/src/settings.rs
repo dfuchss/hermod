@@ -13,8 +13,8 @@ use crate::tauri::call;
 use crate::technical_text::technical_text;
 use hermod_protocol::{
     AccountSecurity, AccountSummary, AutocryptMode, CalendarView, DavAccountSummary, Density,
-    GeneralSettings, Identity, MailLayout, MoveDirection, NewAccount, NewDavAccount, OwnKey,
-    OwnKeys, PinnedKey, ProtectionScheme, RevocationChoice, Signature, SignaturePosition,
+    GeneralSettings, Identity, MailLayout, MessageSort, MoveDirection, NewAccount, NewDavAccount,
+    OwnKey, OwnKeys, PinnedKey, ProtectionScheme, RevocationChoice, Signature, SignaturePosition,
 };
 use leptos::prelude::*;
 use std::cell::Cell;
@@ -215,12 +215,14 @@ pub(crate) fn save_general(ui: Ui, settings: Settings, change: impl FnOnce(&mut 
     });
 }
 
-/// The mail layout and the list height above the reader, as `set_mail_layout` saves them.
+/// The mail layout, the list height above the reader, the sidebar width and the order of the
+/// message list, as `set_mail_layout` saves them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MailLayoutSave {
     layout: MailLayout,
     list_height: Option<u32>,
     sidebar_width: Option<u32>,
+    message_sort: MessageSort,
 }
 
 /// One save at a time: a save asked for while one is on its way waits, and only the latest
@@ -276,13 +278,14 @@ impl MailLayoutSave {
             layout: general.mail_layout,
             list_height: general.stacked_list_height,
             sidebar_width: general.sidebar_width,
+            message_sort: general.message_sort,
         }
     }
 }
 
-/// Changes the mail layout or the list height and saves just those (never the rest of the
-/// General preferences, which may have changed elsewhere since they were read). Nothing is
-/// written when nothing changed.
+/// Changes the mail layout, the list height, the sidebar width or the order of the message
+/// list and saves just those (never the rest of the General preferences, which may have
+/// changed elsewhere since they were read). Nothing is written when nothing changed.
 pub(crate) fn save_layout(ui: Ui, settings: Settings, change: impl FnOnce(&mut GeneralSettings)) {
     let before = settings.general.get_untracked();
     let mut general = before;
@@ -300,7 +303,13 @@ pub(crate) fn save_layout(ui: Ui, settings: Settings, change: impl FnOnce(&mut G
     leptos::task::spawn_local(async move {
         let mut next = Some(wanted);
         while let Some(save) = next {
-            let saved = set_mail_layout(save.layout, save.list_height, save.sidebar_width).await;
+            let saved = set_mail_layout(
+                save.layout,
+                save.list_height,
+                save.sidebar_width,
+                save.message_sort,
+            )
+            .await;
             let ok = ui.report(saved).is_some();
             let (following, restore) = LAYOUT_SAVES.with(|saves| saves.borrow_mut().done(save, ok));
             if let Some(restore) = restore {
@@ -308,6 +317,7 @@ pub(crate) fn save_layout(ui: Ui, settings: Settings, change: impl FnOnce(&mut G
                     general.mail_layout = restore.layout;
                     general.stacked_list_height = restore.list_height;
                     general.sidebar_width = restore.sidebar_width;
+                    general.message_sort = restore.message_sort;
                 });
             }
             next = following;
@@ -496,6 +506,7 @@ crate::tauri::commands! {
         layout: MailLayout,
         list_height: Option<u32>,
         sidebar_width: Option<u32>,
+        message_sort: MessageSort,
     ) -> ();
 
     fn account_form(account: &str) -> NewAccount;
@@ -1352,6 +1363,7 @@ mod tests {
             layout: MailLayout::Stacked,
             list_height: Some(height),
             sidebar_width: None,
+            message_sort: MessageSort::default(),
         };
         let mut saves = LayoutSaves::default();
         assert!(saves.ask(save(300), save(200)));
@@ -1370,6 +1382,7 @@ mod tests {
             layout: MailLayout::Stacked,
             list_height: Some(height),
             sidebar_width: Some(250),
+            message_sort: MessageSort::default(),
         };
         let mut saves = LayoutSaves::default();
         assert!(saves.ask(save(300), save(200)));

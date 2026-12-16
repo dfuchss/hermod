@@ -171,6 +171,7 @@ pub fn run() {
             commands::undo_send,
             commands::undo_seconds,
             commands::list_message_ids,
+            commands::list_message_summaries,
             commands::pending_changes,
             commands::reply_draft,
             commands::send_message,

@@ -183,7 +183,8 @@ fn watch_pending(ui: Ui) {
 /// How often the pending count is checked while it is not zero.
 const PENDING_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// The title of the list: the open mailbox with its counts, or the search.
+/// The title of the list: the open mailbox with its counts, or the search; then a mailbox's
+/// sort control.
 #[component]
 fn ListTitle() -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -224,6 +225,8 @@ fn ListTitle() -> impl IntoView {
                     <span class="list-subtitle tabular">{subtitle}</span>
                 }
             }}
+            <crate::message_list::FilterHint />
+            <crate::message_list::ListControls />
         </div>
     }
 }

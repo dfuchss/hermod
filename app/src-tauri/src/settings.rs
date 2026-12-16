@@ -6,8 +6,8 @@ use crate::error::CommandResult;
 use crate::mail::account_id;
 use hermod_engine::{ConnectionSecurity, Connector, Engine, Incoming};
 use hermod_protocol::{
-    AccountSecurity, GeneralSettings, Identity, MailLayout, NewAccount, PinnedKey, PopOptions,
-    ProtectionScheme, Signature,
+    AccountSecurity, GeneralSettings, Identity, MailLayout, MessageSort, NewAccount, PinnedKey,
+    PopOptions, ProtectionScheme, Signature,
 };
 
 pub(crate) async fn general_settings<C: Connector>(
@@ -28,9 +28,10 @@ pub(crate) async fn set_mail_layout<C: Connector>(
     layout: MailLayout,
     list_height: Option<u32>,
     sidebar_width: Option<u32>,
+    message_sort: MessageSort,
 ) -> CommandResult<()> {
     Ok(engine
-        .set_mail_layout(layout, list_height, sidebar_width)
+        .set_mail_layout(layout, list_height, sidebar_width, message_sort)
         .await?)
 }
 
@@ -187,7 +188,9 @@ mod tests {
     use crate::passwords::SessionPasswords;
     use hermod_engine::fake::{FakeConnector, FakeServer, PLAIN};
     use hermod_engine::{Config, EngineSettings};
-    use hermod_protocol::{AutocryptMode, CalendarView, Density, MailLayout, SignaturePosition};
+    use hermod_protocol::{
+        AutocryptMode, CalendarView, Density, MailLayout, SignaturePosition, SortKey,
+    };
     use tempfile::TempDir;
 
     struct Setup {
@@ -328,16 +331,28 @@ mod tests {
             )
             .await
             .unwrap();
-        set_mail_layout(&setup.engine, MailLayout::Columns, Some(280), Some(300))
-            .await
-            .unwrap();
+        let by_subject = MessageSort {
+            key: SortKey::Subject,
+            descending: false,
+        };
+        set_mail_layout(
+            &setup.engine,
+            MailLayout::Columns,
+            Some(280),
+            Some(300),
+            by_subject,
+        )
+        .await
+        .unwrap();
         let read = general_settings(&setup.engine).await.unwrap();
         assert!(read.html_by_default, "the reader's choice was kept");
         assert_eq!(read.density, Density::Compact);
         assert_eq!(read.mail_layout, MailLayout::Columns);
         assert_eq!(read.stacked_list_height, Some(280));
         assert_eq!(read.sidebar_width, Some(300));
+        assert_eq!(read.message_sort, by_subject);
         let saved = setup.saved();
+        assert_eq!(saved.appearance.message_sort, by_subject);
         assert_eq!(saved.appearance.mail_layout, MailLayout::Columns);
         assert_eq!(saved.appearance.stacked_list_height, Some(280));
         // The General settings, saved from an older copy, leave the layout alone.
@@ -345,11 +360,22 @@ mod tests {
         let read = general_settings(&setup.engine).await.unwrap();
         assert_eq!(read.mail_layout, MailLayout::Columns);
         assert_eq!(read.stacked_list_height, Some(280));
-        set_mail_layout(&setup.engine, MailLayout::Stacked, None, None)
-            .await
-            .unwrap();
+        assert_eq!(read.message_sort, by_subject);
+        set_mail_layout(
+            &setup.engine,
+            MailLayout::Stacked,
+            None,
+            None,
+            MessageSort::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(setup.saved().appearance.stacked_list_height, None);
         assert_eq!(setup.saved().appearance.sidebar_width, None);
+        assert_eq!(
+            setup.saved().appearance.message_sort,
+            MessageSort::default()
+        );
     }
 
     #[tokio::test]

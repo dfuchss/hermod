@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect, shoot } from '../support/fixtures.js';
 import { outputDir } from '../support/paths.js';
-import { dialog, openMessage, reader, row, waitForInbox } from '../support/ui.js';
+import { dialog, openMessage, reader, row, textCell, waitForInbox } from '../support/ui.js';
 
 const contacts = (page) => page.getByRole('region', { name: 'Contacts' });
 const contactList = (page) => contacts(page).getByRole('navigation', { name: 'Contact list' });
@@ -77,7 +77,7 @@ test('address menu: add a sender to the Local address book, then edit it', async
 test('address menu in a message window: add and edit the contact in the main window', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
-  await row(page, /revised floor plan/).getByRole('gridcell').first().dblclick();
+  await textCell(row(page, /revised floor plan/)).dblclick();
   const window = await app.message();
   const sender = reader(window).getByRole('button', { name: /Mara Lindqvist/ });
   await sender.click();

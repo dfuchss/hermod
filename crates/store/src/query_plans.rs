@@ -58,6 +58,37 @@ const HOT: &[(&str, &str)] = &[
         "AND hidden = 0 ORDER BY internal_date DESC, id DESC LIMIT ?2 OFFSET",
         "messages_by_date",
     ),
+    // The order of the message list, by date either way and by any other key.
+    (
+        "SELECT id FROM messages WHERE coalesce(pending_mailbox_id, mailbox_id) = ?1 AND hidden = 0 ORDER BY internal_date DESC",
+        "messages_by_date",
+    ),
+    (
+        "AND hidden = 0 ORDER BY internal_date ASC, id ASC",
+        "messages_by_date",
+    ),
+    // By another key or filtered: still only the mailbox's mail (by its index, or by that of
+    // its unread mail).
+    (
+        "SELECT id, internal_date, subject FROM messages",
+        "(<expr>=?)",
+    ),
+    (
+        "SELECT id, internal_date, to_header FROM messages",
+        "(<expr>=?)",
+    ),
+    (
+        "AND hidden = 0 AND ((seen = 0 AND flagged = 1 AND has_attachments = 1) OR id IN",
+        "(<expr>=?)",
+    ),
+    (
+        "AND hidden = 0 AND ((flagged = 1) OR id IN (SELECT value FROM json_each(?2))) ORDER BY",
+        "(<expr>=?)",
+    ),
+    (
+        "WHERE id IN (SELECT value FROM json_each(?1))",
+        "INTEGER PRIMARY KEY",
+    ),
     (
         "= ? AND seen = 0 AND (internal_date, id) < (?, ?)",
         "messages_unread",
@@ -237,6 +268,8 @@ fn mail(store: &mut Store) -> (MailboxId, MessageId) {
         .unwrap();
     store.mailboxes(&account).unwrap();
     store.list_messages(inbox, 0, 50).unwrap();
+    list_orders(store, inbox, &ids);
+    store.message_summaries(&ids).unwrap();
     store.message_summary(ids[0]).unwrap();
     store.message_state(ids[0]).unwrap();
     store.message_id_of(inbox, Uid(1)).unwrap();
@@ -253,6 +286,24 @@ fn mail(store: &mut Store) -> (MailboxId, MessageId) {
     store.remove_messages(inbox, &[Uid(2)]).unwrap();
     store.remove_mailbox(archive).unwrap();
     (inbox, ids[0])
+}
+
+/// The list's order by every key either way, with and without every filter.
+fn list_orders(store: &Store, inbox: MailboxId, keep: &[MessageId]) {
+    use hermod_protocol::{MessageFilter, MessageSort, SortKey};
+    let filters = (0..8).map(|bits: u8| MessageFilter {
+        unread: bits & 1 != 0,
+        flagged: bits & 2 != 0,
+        attachments: bits & 4 != 0,
+    });
+    for filter in filters {
+        for key in SortKey::ALL {
+            for descending in [true, false] {
+                let sort = MessageSort { key, descending };
+                store.listed_message_ids(inbox, sort, filter, keep).unwrap();
+            }
+        }
+    }
 }
 
 /// Mail stored by its header only: stored so, its body downloaded later, the bodies to

@@ -143,7 +143,7 @@
   --stack-list-min: 200px;
   --stack-reader-min: 200px;
   --col-sender-w: clamp(160px, 26%, 300px);
-  --col-marks-w: 80px;
+  --col-icon-w: 24px;
   --col-date-w: 104px;
   /* The reading column: about 80 characters of the 15 px body text. */
   --reading-width: 680px;
@@ -938,19 +938,34 @@ button.address-button.sender-button { display: inline-flex; align-items: baselin
   min-height: calc(var(--control-h-sm) + 2px + 2 * var(--row-h));
 }
 .app.stacked .message-list { scrollbar-gutter: stable; }
+/* The columns of a one-line row: unread, flag, sender, subject, attachment, answered, date. */
 .app.stacked .row.line, .list-columns .row.line {
   display: grid;
-  grid-template-columns: var(--col-sender-w) minmax(0, 1fr) var(--col-marks-w) var(--col-date-w);
-  align-items: center; gap: 0 var(--space-4); padding: 0 var(--space-4) 0 26px;
+  grid-template-columns:
+    var(--col-icon-w) var(--col-icon-w) var(--col-sender-w) minmax(0, 1fr)
+    var(--col-icon-w) var(--col-icon-w) var(--col-date-w);
+  align-items: center; gap: 0 var(--space-2); padding: 0 var(--space-4) 0 var(--space-1);
 }
+.app.stacked .row.line::after { left: var(--space-1); }
 .row.line .sender, .row.line .subject { flex: none; min-width: 0; font-size: var(--text-md); }
-.row.line .marks { display: flex; justify-content: flex-end; align-items: center; gap: var(--space-1); color: var(--text-tertiary); }
-.row.line .mark { display: flex; align-items: center; justify-content: center; width: 16px; height: 16px; }
+.row.line .mark { display: flex; align-items: center; justify-content: center; height: 100%; color: var(--text-tertiary); }
 .row.line .mark > span { display: flex; }
 .row.line .mark svg { display: block; width: 14px; height: 14px; }
-.row.line .flagged { color: var(--flag); }
 .row.line .date { text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.app.stacked .row.line .unread-dot { top: calc(50% - 4px); }
+/* A row's unread and flag cells: a click toggles the mark. Without the mark a faint one shows
+   on hover, to say where to click. */
+.mark-toggle { display: flex; align-items: center; justify-content: center; cursor: pointer; color: var(--text-tertiary); }
+.row.line .mark-toggle { height: 100%; }
+.row.line .mark-toggle .unread-dot { position: static; }
+.mark-toggle svg { display: block; width: 14px; height: 14px; }
+.mark-toggle .flagged { display: flex; color: var(--flag); }
+.mark-toggle .ghost { display: flex; opacity: 0; transition: opacity var(--duration-fast) var(--ease); }
+.mark-toggle .unread-dot.ghost { background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-tertiary); }
+.message-row:hover .mark-toggle .ghost { opacity: .45; }
+.message-row .mark-toggle:hover .ghost { opacity: .9; }
+/* Beside the reader the dot's cell is the start of the row (the dot where it always was), the
+   flag's sits with the other marks. */
+.row:not(.line) > .unread-toggle { position: absolute; left: 0; top: 0; bottom: 0; width: 26px; }
 .app.stacked .row.skeleton::before { top: calc(50% - 6px); height: 12px; background: var(--surface-hover); }
 .list-columns {
   flex-shrink: 0; overflow: hidden; scrollbar-gutter: stable;
@@ -963,6 +978,53 @@ button.address-button.sender-button { display: inline-flex; align-items: baselin
   letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; overflow: hidden;
 }
 .list-columns .column-date { text-align: right; }
+/* A header is a button that sorts by its column: the header's own look, an arrow when sorted. */
+.list-columns .column-sort {
+  display: inline-flex; align-items: center; gap: var(--space-1); max-width: 100%; height: auto; padding: 0;
+  border: none; border-radius: var(--radius-sm); background: transparent; box-shadow: none;
+  font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; cursor: pointer;
+}
+.list-columns .column-sort:hover:not(:disabled), .list-columns .column-sort.active { background: transparent; color: var(--text); }
+.list-columns .column-sort:disabled { opacity: 1; cursor: default; }
+.list-columns .column-sort svg { flex: none; width: var(--icon-xs); height: var(--icon-xs); }
+.list-columns .column-sort .sort-arrow { display: inline-flex; }
+.list-columns .column-date { display: flex; justify-content: flex-end; }
+/* The icon headers: unread, flag and attachment each toggle a filter; answered has no action. */
+.list-columns .column-icon { display: flex; align-items: center; justify-content: center; overflow: visible; }
+.list-columns .column-icon > svg { width: var(--icon-xs); height: var(--icon-xs); }
+.list-columns .column-filter {
+  display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0;
+  border: none; border-radius: var(--radius-pill); background: transparent; box-shadow: none;
+  color: var(--text-tertiary); cursor: pointer;
+  transition: color var(--duration-fast) var(--ease), background-color var(--duration-fast) var(--ease),
+    box-shadow var(--duration-fast) var(--ease);
+}
+.list-columns .column-filter svg { width: var(--icon-xs); height: var(--icon-xs); }
+.list-columns .column-filter:hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }
+.list-columns .column-filter:disabled { opacity: 1; cursor: default; }
+.filter-dot { display: block; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+/* An active filter glows: the accent colour and a soft halo (box shadows and a drop shadow, so
+   nothing moves), in either theme by its accent. */
+.column-filter[aria-pressed="true"], .filter-toggle[aria-pressed="true"] {
+  color: var(--accent-text); background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent-ring), 0 0 6px 1px var(--accent-ring);
+}
+.list-columns .column-filter[aria-pressed="true"]:hover:not(:disabled) { color: var(--accent-text); background: var(--accent-soft); }
+.column-filter[aria-pressed="true"] svg, .column-filter[aria-pressed="true"] .filter-dot,
+.filter-toggle[aria-pressed="true"] svg, .filter-toggle[aria-pressed="true"] .filter-dot {
+  filter: drop-shadow(0 0 3px var(--accent-ring));
+}
+@media (prefers-reduced-motion: reduce) {
+  .list-columns .column-filter, .mark-toggle .ghost { transition: none; }
+}
+/* The sort control by the list's title (both layouts): the key and the direction. */
+.list-title .list-sort { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; margin-left: auto; align-self: center; }
+.list-sort .sort-key { height: var(--control-h-sm); padding-top: 0; padding-bottom: 0; font-size: var(--text-sm); color: var(--text-secondary); }
+.list-sort .sort-direction { width: var(--control-h-sm); height: var(--control-h-sm); padding: 0; justify-content: center; }
+.list-sort .list-filters { display: inline-flex; align-items: center; gap: var(--space-1); margin-left: var(--space-1); }
+.list-sort .filter-toggle { width: var(--control-h-sm); height: var(--control-h-sm); padding: 0; justify-content: center; }
+/* What the filter hides, so a short or empty list explains itself. */
+.list-title .list-filter-hint { font-size: var(--text-sm); color: var(--accent-text); white-space: nowrap; }
 .settings {
   grid-column: 2 / -1; display: grid; grid-template-columns: var(--settings-nav-w) minmax(0, 1fr); min-height: 0;
   background: var(--surface-list);

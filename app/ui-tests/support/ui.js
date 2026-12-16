@@ -19,6 +19,12 @@ export const reader = (page) => page.getByRole('region', { name: 'Message', exac
 /** The row of the message whose text matches `subject`. */
 export const row = (page, subject) => messageList(page).getByRole('row', { name: subject });
 
+/**
+ * The first cell of a list row that is not its unread or flag toggle (a click there would mark
+ * the message, not select it): the sender above the reader, the whole row beside it.
+ */
+export const textCell = (rowLocator) => rowLocator.locator('[role="gridcell"]:not(.mark-toggle)').first();
+
 /** Waits for the demo inbox to be listed. */
 export async function waitForInbox(page) {
   await expect(row(page, /revised floor plan/)).toBeVisible({ timeout: 30_000 });
@@ -26,7 +32,7 @@ export async function waitForInbox(page) {
 
 /** Opens the message with `subject` in the reader. */
 export async function openMessage(page, subject) {
-  await row(page, subject).getByRole('gridcell').first().click();
+  await textCell(row(page, subject)).click();
   await expect(reader(page).getByRole('heading', { level: 2 })).toContainText(subject);
 }
 

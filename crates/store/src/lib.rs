@@ -37,6 +37,7 @@ mod private;
 mod queue;
 mod remote_images;
 mod search;
+mod sort;
 mod transfer;
 
 pub use autocrypt::{AutocryptKey, AutocryptPeer};
@@ -990,6 +991,41 @@ impl Store {
         ))?;
         let summaries = statement
             .query_map(params![mailbox.0, limit, offset], summary_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(summaries)
+    }
+
+    /// The ids of the messages listed in `mailbox` (as [`Self::list_messages`] lists them)
+    /// that pass `filter`, in `sort` order; equal keys newest first, then by id. Those of
+    /// `keep` listed there stay whatever the filter (a message just marked read stays in the
+    /// list of the unread while it is selected). Ids only: the list loads the summaries of the
+    /// rows it shows with [`Self::message_summaries`].
+    pub fn listed_message_ids(
+        &self,
+        mailbox: MailboxId,
+        sort: hermod_protocol::MessageSort,
+        filter: hermod_protocol::MessageFilter,
+        keep: &[MessageId],
+    ) -> Result<Vec<MessageId>, Error> {
+        sort::listed_ids(&self.connection, mailbox, sort, filter, keep)
+    }
+
+    /// The summaries of those of `messages` still stored, in no particular order: a page of
+    /// a list whose order is known.
+    pub fn message_summaries(&self, messages: &[MessageId]) -> Result<Vec<MessageSummary>, Error> {
+        let ids = format!(
+            "[{}]",
+            messages
+                .iter()
+                .map(|message| message.0.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {SUMMARY_COLUMNS} FROM messages WHERE id IN (SELECT value FROM json_each(?1))"
+        ))?;
+        let summaries = statement
+            .query_map([ids], summary_from_row)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(summaries)
     }

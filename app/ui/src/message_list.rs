@@ -2,11 +2,21 @@
 //! every id in order (one small request), renders only the rows in view and loads their
 //! summaries a page at a time, so 10k messages scroll as fast as 10. Beside the reader each
 //! row shows the sender and date over the subject; above it (the stacked layout) a row is one
-//! line of sender, subject and date under column headers. Rows have an unread dot, flag and
-//! reply marks; a right-click or the context menu key opens the row's actions. Click selects,
-//! Cmd/Ctrl-click toggles, Shift-click selects a range, a double-click opens the message in a
-//! window of its own; j/k or the arrow keys move (with Shift they extend the selection),
-//! Cmd/Ctrl-A selects all, Escape clears it.
+//! line under column headers, as in classic mail clients: unread, flag, sender (the recipients
+//! in Sent and Drafts), subject, attachment, answered and date. A click on a row's unread dot or
+//! flag toggles it for that message alone; a right-click or the context menu key opens the
+//! row's actions. Click selects, Cmd/Ctrl-click toggles, Shift-click selects a range, a
+//! double-click opens the message in a window of its own; j/k or the arrow keys move (with
+//! Shift they extend the selection), Cmd/Ctrl-A selects all, Escape clears it.
+//!
+//! A mailbox's list is sorted by date, correspondent or subject ([`MessageSort`], one for every
+//! mailbox) with the text column headers, and filtered ([`MessageFilter`]: unread, flagged,
+//! with attachments, together if several) with the icon column headers; beside the reader a
+//! compact control by the list's title does both. The filter lasts from folder to folder until
+//! the app closes. A message that no longer passes it (marked read in the list of the unread)
+//! stays while it is selected or its mark was just clicked, and leaves once the selection
+//! moves on, as in classic clients: a row does not vanish under the pointer. Search hits keep
+//! the search's own order and are not filtered.
 
 use crate::api;
 use crate::format;
@@ -15,8 +25,8 @@ use crate::keys;
 use crate::selection::Selection;
 use crate::state::{ListData, ListSource, SearchSpec, Ui};
 use hermod_protocol::{
-    MessageSummary, OBSCURED_SUBJECT, SearchPage, SearchRequest, SearchScope, SearchSort,
-    ServerSearchRequest, ServerSearchResult,
+    MailboxSummary, MessageFilter, MessageSort, MessageSummary, OBSCURED_SUBJECT, SearchPage,
+    SearchRequest, SearchScope, SearchSort, ServerSearchRequest, ServerSearchResult, SortKey,
 };
 use leptos::html;
 use leptos::prelude::*;
@@ -44,6 +54,231 @@ fn header_rows() -> usize {
     usize::from(stacked())
 }
 
+/// The order of a mailbox's list, the same for every mailbox (newest first until the
+/// settings are read), as the headers show it ([`shown_sort`]). Read in a reactive context,
+/// it tracks the setting.
+pub(crate) fn list_sort() -> MessageSort {
+    crate::settings::Settings::current().map_or_else(MessageSort::default, |settings| {
+        settings
+            .general
+            .with(|general| shown_sort(general.message_sort))
+    })
+}
+
+/// The keys the sort menu offers, as the columns do: the correspondent column is From, or To
+/// in the Sent and Drafts folders.
+const MENU_KEYS: [SortKey; 3] = [SortKey::Date, SortKey::From, SortKey::Subject];
+
+/// `sort` as the headers and the sort menu show it: by the correspondent column (saved as
+/// From) whether that shows senders or recipients.
+fn shown_sort(sort: MessageSort) -> MessageSort {
+    if sort.key == SortKey::To {
+        MessageSort {
+            key: SortKey::From,
+            ..sort
+        }
+    } else {
+        sort
+    }
+}
+
+/// The order to ask the backend for: by the correspondent column, the recipients in the Sent
+/// and Drafts folders (`outgoing`), else the senders.
+fn requested_sort(sort: MessageSort, outgoing: bool) -> MessageSort {
+    let key = match sort.key {
+        SortKey::From | SortKey::To if outgoing => SortKey::To,
+        SortKey::From | SortKey::To => SortKey::From,
+        key => key,
+    };
+    MessageSort { key, ..sort }
+}
+
+/// Whether `mailbox` holds the user's own mail (Sent or Drafts, the local ones of a POP3
+/// account too): its list shows and sorts by the recipients instead of the sender.
+pub(crate) fn is_outgoing(mailbox: &MailboxSummary) -> bool {
+    mailbox.special_use.as_deref().is_some_and(|special_use| {
+        special_use.eq_ignore_ascii_case("\\Sent") || special_use.eq_ignore_ascii_case("\\Drafts")
+    })
+}
+
+/// Whether the list shows an outgoing mailbox (not search hits). Read in a reactive context,
+/// it tracks the open mailbox and the mailboxes.
+fn showing_outgoing(ui: Ui) -> bool {
+    if !ui.query.with(|query| query.trim().is_empty()) {
+        return false;
+    }
+    let Some(open) = ui.mailbox.get() else {
+        return false;
+    };
+    ui.mailboxes.with(|all| {
+        all.get(&open.account)
+            .and_then(|mailboxes| mailboxes.iter().find(|mailbox| mailbox.id == open.id))
+            .is_some_and(is_outgoing)
+    })
+}
+
+/// Sorts the lists by `sort` and saves it with the layout.
+fn choose_sort(ui: Ui, sort: MessageSort) {
+    if let Some(settings) = crate::settings::Settings::current() {
+        crate::settings::save_layout(ui, settings, |general| general.message_sort = sort);
+    }
+}
+
+/// What a sort key's column (and its option in the sort control) is called; the
+/// correspondent column of an `outgoing` mailbox is To.
+fn key_label(key: SortKey, outgoing: bool) -> &'static str {
+    match key {
+        SortKey::Date => "Date",
+        SortKey::From | SortKey::To if outgoing => "To",
+        SortKey::From | SortKey::To => "From",
+        SortKey::Subject => "Subject",
+    }
+}
+
+/// The tooltip of a sort key's column header.
+fn sort_title(key: SortKey, outgoing: bool) -> &'static str {
+    match key {
+        SortKey::Date => "Sort by date",
+        SortKey::From | SortKey::To if outgoing => "Sort by recipient",
+        SortKey::From | SortKey::To => "Sort by sender",
+        SortKey::Subject => "Sort by subject",
+    }
+}
+
+/// The value of a sort key in the sort control's options.
+fn key_value(key: SortKey) -> &'static str {
+    match key {
+        SortKey::Date => "date",
+        SortKey::From | SortKey::To => "from",
+        SortKey::Subject => "subject",
+    }
+}
+
+/// The key a sort control option names.
+fn key_of_value(value: &str) -> Option<SortKey> {
+    MENU_KEYS.into_iter().find(|key| key_value(*key) == value)
+}
+
+/// The `aria-sort` of the column header of `key`: None unless the list is sorted by it.
+fn aria_sort(sort: MessageSort, key: SortKey) -> Option<&'static str> {
+    (sort.key == key).then_some(if sort.descending {
+        "descending"
+    } else {
+        "ascending"
+    })
+}
+
+/// What the direction of `sort` reads as: newest first, A to Z ...
+fn direction_label(sort: MessageSort) -> &'static str {
+    match (sort.key, sort.descending) {
+        (SortKey::Date, true) => "Newest first",
+        (SortKey::Date, false) => "Oldest first",
+        (SortKey::From | SortKey::To | SortKey::Subject, false) => "A to Z",
+        (SortKey::From | SortKey::To | SortKey::Subject, true) => "Z to A",
+    }
+}
+
+/// A mark a row shows in a column of its own. The headers of the unread, flag and attachment
+/// columns filter by theirs; a click on a row's unread or flag cell toggles it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    Unread,
+    Flagged,
+    Attachments,
+}
+
+impl Mark {
+    /// The marks the list filters by, in the order of their columns.
+    const FILTERS: [Self; 3] = [Self::Unread, Self::Flagged, Self::Attachments];
+
+    /// The name of the column (its header reads it, not shows it).
+    fn label(self) -> &'static str {
+        match self {
+            Self::Unread => "Unread",
+            Self::Flagged => "Flagged",
+            Self::Attachments => "Attachments",
+        }
+    }
+
+    /// The filter's name where the list's title says what is filtered.
+    fn filter_name(self) -> &'static str {
+        match self {
+            Self::Unread => "unread",
+            Self::Flagged => "flagged",
+            Self::Attachments => "with attachments",
+        }
+    }
+
+    /// Whether `filter` lists only messages with this mark.
+    fn is_on(self, filter: MessageFilter) -> bool {
+        match self {
+            Self::Unread => filter.unread,
+            Self::Flagged => filter.flagged,
+            Self::Attachments => filter.attachments,
+        }
+    }
+
+    /// `filter` with this mark's filter switched on or off.
+    fn toggled(self, mut filter: MessageFilter) -> MessageFilter {
+        match self {
+            Self::Unread => filter.unread = !filter.unread,
+            Self::Flagged => filter.flagged = !filter.flagged,
+            Self::Attachments => filter.attachments = !filter.attachments,
+        }
+        filter
+    }
+
+    /// The tooltip of the filter's toggle, `on` or off.
+    fn filter_title(self, on: bool) -> &'static str {
+        match (self, on) {
+            (Self::Unread, false) => "Show only unread messages",
+            (Self::Unread, true) => "Showing only unread — click to show all",
+            (Self::Flagged, false) => "Show only flagged messages",
+            (Self::Flagged, true) => "Showing only flagged — click to show all",
+            (Self::Attachments, false) => "Show only messages with attachments",
+            (Self::Attachments, true) => {
+                "Showing only messages with attachments — click to show all"
+            }
+        }
+    }
+
+    /// The tooltip of a row's cell of this mark, which it has (`on`) or not.
+    fn toggle_title(self, on: bool) -> &'static str {
+        match (self, on) {
+            (Self::Unread, true) => "Mark as read",
+            (Self::Unread, false) => "Mark as unread",
+            (Self::Flagged, true) => "Remove the flag",
+            (Self::Flagged, false) => "Flag",
+            (Self::Attachments, _) => "",
+        }
+    }
+}
+
+/// The names of what `filter` asks for, `unread, flagged`; None if it lists every message.
+fn filter_names(filter: MessageFilter) -> Option<String> {
+    let names: Vec<&str> = Mark::FILTERS
+        .into_iter()
+        .filter(|mark| mark.is_on(filter))
+        .map(Mark::filter_name)
+        .collect();
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
+/// What the list's title says while `filter` hides messages: `Filtered: unread, flagged`.
+fn filter_hint(filter: MessageFilter) -> Option<String> {
+    filter_names(filter).map(|names| format!("Filtered: {names}"))
+}
+
+/// The ids of the rows of `page` (of [`PAGE_ROWS`]) of the list.
+fn page_ids(order: &[i64], page: usize) -> Vec<i64> {
+    order
+        .iter()
+        .skip(page * PAGE_ROWS)
+        .take(PAGE_ROWS)
+        .copied()
+        .collect()
+}
+
 /// One line of the list, with the texts already formatted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
@@ -59,13 +294,15 @@ pub(crate) struct MessageRow {
     pub subject: String,
     /// The real subject is inside the encryption (RFC 9788): the row says so.
     pub encrypted_subject: bool,
+    /// The sender, or in an outgoing mailbox the recipients.
     pub from: String,
     pub date: String,
 }
 
 impl MessageRow {
-    /// `date` is the formatted date (it needs the local time zone).
-    pub(crate) fn new(summary: &MessageSummary, date: String) -> Self {
+    /// `date` is the formatted date (it needs the local time zone); a row of an `outgoing`
+    /// mailbox (Sent, Drafts) names the recipients instead of the sender.
+    pub(crate) fn new(summary: &MessageSummary, date: String, outgoing: bool) -> Self {
         let has = |flag: &str| summary.flags.iter().any(|known| known == flag);
         Self {
             id: summary.id,
@@ -84,17 +321,28 @@ impl MessageRow {
                 },
             ),
             encrypted_subject: summary.subject.as_deref() == Some(OBSCURED_SUBJECT),
-            from: summary
-                .from
-                .as_deref()
-                .map_or_else(|| "(unknown sender)".to_owned(), format::sender_name),
+            from: if outgoing {
+                summary
+                    .to
+                    .as_deref()
+                    .map_or_else(|| "(no recipient)".to_owned(), format::recipients_label)
+            } else {
+                summary
+                    .from
+                    .as_deref()
+                    .map_or_else(|| "(unknown sender)".to_owned(), format::sender_name)
+            },
             date,
         }
     }
 
-    fn from_summary(summary: &MessageSummary, now: i64) -> Self {
+    fn from_summary(summary: &MessageSummary, now: i64, outgoing: bool) -> Self {
         let offset = format::local_offset_seconds(summary.date);
-        Self::new(summary, format::list_date(summary.date, now, offset))
+        Self::new(
+            summary,
+            format::list_date(summary.date, now, offset),
+            outgoing,
+        )
     }
 }
 
@@ -132,6 +380,18 @@ struct Loading {
     next: StoredValue<Option<String>>,
     /// A further page of hits is being loaded.
     more: StoredValue<bool>,
+    /// The messages whose unread or flag cell was clicked since the selection last moved: a
+    /// filtered list keeps them, as it keeps the selected ones.
+    touched: StoredValue<HashSet<i64>>,
+}
+
+/// How a mailbox's list is asked for: its order as the headers show it, its filter, and
+/// whether it shows recipients (Sent, Drafts).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ListQuery {
+    sort: MessageSort,
+    filter: MessageFilter,
+    outgoing: bool,
 }
 
 impl Loading {
@@ -141,8 +401,10 @@ impl Loading {
         self.generation.try_get_value() == Some(generation)
     }
 
-    /// Loads the ids of the list (search hits come with their summaries, a page at a time).
-    fn load_order(self, ui: Ui) {
+    /// Loads the ids of the list (search hits come with their summaries, a page at a time); a
+    /// mailbox's as `query` asks. With `reveal` (the order changed) the focused row is
+    /// scrolled into view once the order is in.
+    fn load_order(self, ui: Ui, query: ListQuery, reveal: Option<NodeRef<html::Div>>) {
         let generation = self.generation.get_value() + 1;
         self.generation.set_value(generation);
         self.more.set_value(false);
@@ -150,10 +412,14 @@ impl Loading {
         let searching = matches!(source, Some(ListSource::Search(_)));
         // A reload (after a change) lists again as many hits as were shown.
         let shown = ui.list().with_untracked(|list| list.order.len());
+        let keep = self.kept_ids(ui, query.filter);
+        let sort = requested_sort(query.sort, query.outgoing);
         leptos::task::spawn_local(async move {
             let ids = match source {
                 None => Ok(Vec::new()),
-                Some(ListSource::Mailbox(mailbox)) => api::list_message_ids(mailbox.id).await,
+                Some(ListSource::Mailbox(mailbox)) => {
+                    api::list_message_ids(mailbox.id, sort, query.filter, &keep).await
+                }
                 Some(ListSource::Search(search)) if search.server => {
                     let request = ServerSearchRequest {
                         query: search.query.clone(),
@@ -187,7 +453,28 @@ impl Loading {
             self.pages.update_value(HashSet::clear);
             self.loaded.set(true);
             self.epoch.update(|epoch| *epoch += 1);
+            if let Some(container) = reveal {
+                request_animation_frame(move || reveal_focus(ui, container));
+            }
         });
+    }
+
+    /// The listed messages a filtered list keeps whatever its filter: the selected ones and
+    /// those whose unread or flag cell was just clicked.
+    fn kept_ids(self, ui: Ui, filter: MessageFilter) -> Vec<i64> {
+        if filter.is_empty() {
+            return Vec::new();
+        }
+        let touched = self.touched.get_value();
+        ui.list().with_untracked(|ListData { order, .. }| {
+            ui.selection().with_untracked(|selection| {
+                order
+                    .iter()
+                    .copied()
+                    .filter(|id| selection.contains(*id) || touched.contains(id))
+                    .collect()
+            })
+        })
     }
 
     /// Keeps a page of hits (their summaries and where the next page starts); their ids.
@@ -250,10 +537,10 @@ impl Loading {
         });
     }
 
-    /// Loads the summaries of the pages in `pages` not loaded yet (a mailbox only; search hits
-    /// came with the order).
+    /// Loads the summaries of the pages in `pages` not loaded yet, by the ids in them (a
+    /// mailbox only; search hits came with the order).
     fn load_pages(self, ui: Ui, pages: Vec<usize>) {
-        let Some(ListSource::Mailbox(mailbox)) = self.source.get_untracked() else {
+        let Some(ListSource::Mailbox(_)) = self.source.get_untracked() else {
             return;
         };
         let generation = self.generation.get_value();
@@ -265,8 +552,14 @@ impl Loading {
             {
                 continue;
             }
+            let ids = ui
+                .list()
+                .with_untracked(|ListData { order, .. }| page_ids(order, page));
+            if ids.is_empty() {
+                continue;
+            }
             leptos::task::spawn_local(async move {
-                let loaded = api::list_messages(mailbox.id, page * PAGE_ROWS, PAGE_ROWS).await;
+                let loaded = api::list_message_summaries(&ids).await;
                 if !self.current(generation) {
                     return;
                 }
@@ -343,6 +636,7 @@ fn follow_source(
     loading: Loading,
     container: NodeRef<html::Div>,
     scroll_top: RwSignal<i32>,
+    outgoing: Memo<bool>,
 ) {
     let list_identity = Memo::new(move |_| loading.source.with(|source| identity(source.as_ref())));
     Effect::new(move |_| {
@@ -361,10 +655,51 @@ fn follow_source(
         scroll_top.set(0);
     });
     let revision = Memo::new(move |_| ui.list().with(|list| list.revision));
-    Effect::new(move |_| {
+    let sort = Memo::new(move |_| list_sort());
+    Effect::new(move |previous: Option<ListQuery>| {
         loading.source.track();
         revision.track();
-        loading.load_order(ui);
+        let query = ListQuery {
+            sort: sort.get(),
+            filter: ui.list_filter().get(),
+            outgoing: outgoing.get(),
+        };
+        // Sorted or filtered again: the focused message stays in view (not the scroll
+        // position).
+        let changed = previous
+            .is_some_and(|previous| (previous.sort, previous.filter) != (query.sort, query.filter));
+        loading.load_order(ui, query, changed.then_some(container));
+        query
+    });
+}
+
+/// Once the selection moves on, a filtered list lets go of the messages it kept though they
+/// no longer pass the filter (marked read in the list of the unread): it loads again if one
+/// of them is no longer selected.
+fn follow_kept(ui: Ui, loading: Loading) {
+    let selection = Memo::new(move |_| ui.selection().get());
+    Effect::new(move |previous: Option<()>| {
+        selection.track();
+        if previous.is_none() {
+            return;
+        }
+        loading.touched.update_value(HashSet::clear);
+        let filter = ui.list_filter().get_untracked();
+        let mailbox = matches!(loading.source.get_untracked(), Some(ListSource::Mailbox(_)));
+        if filter.is_empty() || !mailbox {
+            return;
+        }
+        let stale = ui.list().with_untracked(|ListData { order, rows, .. }| {
+            selection.with_untracked(|selection| {
+                order.iter().any(|id| {
+                    !selection.contains(*id)
+                        && rows.get(id).is_some_and(|summary| !filter.matches(summary))
+                })
+            })
+        });
+        if stale {
+            ui.list().update(|list| list.revision += 1);
+        }
     });
 }
 
@@ -536,58 +871,95 @@ fn click_row(ui: Ui, id: i64, event: &web_sys::MouseEvent) {
     }
 }
 
-/// The hint shown instead of rows: no mailbox, an empty mailbox, no search results.
+/// The hint shown instead of rows (icon, title, text, and whether a filter hid every message):
+/// no mailbox, an empty mailbox, nothing that passes the filter, no search results.
+fn empty_hint(
+    source: Option<&ListSource>,
+    empty: bool,
+    filter: MessageFilter,
+) -> Option<(icondata::Icon, String, String, bool)> {
+    Some(match source {
+        None => (
+            icondata::LuInbox,
+            "No mailbox open".to_owned(),
+            "Pick a mailbox in the sidebar.".to_owned(),
+            false,
+        ),
+        Some(ListSource::Mailbox(_)) if empty => match filter_names(filter) {
+            Some(names) => (
+                icondata::LuInbox,
+                "No matching messages".to_owned(),
+                format!("No messages in this folder match the filter ({names})."),
+                true,
+            ),
+            None => (
+                icondata::LuInbox,
+                "No messages".to_owned(),
+                "This mailbox is empty.".to_owned(),
+                false,
+            ),
+        },
+        Some(ListSource::Search(search)) if empty => (
+            icondata::LuSearchX,
+            "No results".to_owned(),
+            format!(
+                "Nothing {} matches “{}”.",
+                match search.scope {
+                    SearchScope::Everywhere => "in your mail",
+                    SearchScope::Account(_) => "in this account",
+                    SearchScope::Mailbox(_) => "in this folder",
+                },
+                search.query
+            ),
+            false,
+        ),
+        _ => return None,
+    })
+}
+
+/// The hint shown instead of rows; when a filter hid every message, with a button that shows
+/// them all.
 #[component]
 fn ListEmptyState(source: Memo<Option<ListSource>>, loaded: RwSignal<bool>) -> impl IntoView {
     let ui = expect_context::<Ui>();
     move || {
         let empty = loaded.get() && ui.list().with(|list| list.order.is_empty());
-        let (icon, title, text) = match source.get() {
-            None => (
-                icondata::LuInbox,
-                "No mailbox open".to_owned(),
-                "Pick a mailbox in the sidebar.".to_owned(),
-            ),
-            Some(ListSource::Mailbox(_)) if empty => (
-                icondata::LuInbox,
-                "No messages".to_owned(),
-                "This mailbox is empty.".to_owned(),
-            ),
-            Some(ListSource::Search(search)) if empty => (
-                icondata::LuSearchX,
-                "No results".to_owned(),
-                format!(
-                    "Nothing {} matches “{}”.",
-                    match search.scope {
-                        SearchScope::Everywhere => "in your mail",
-                        SearchScope::Account(_) => "in this account",
-                        SearchScope::Mailbox(_) => "in this folder",
-                    },
-                    search.query
-                ),
-            ),
-            _ => return None,
-        };
+        let filter = ui.list_filter().get();
+        let (icon, title, text, filtered) =
+            source.with(|source| empty_hint(source.as_ref(), empty, filter))?;
         Some(view! {
             <div class="empty-state list-empty">
                 <div class="empty-icon"><Icon icon /></div>
                 <h2>{title}</h2>
                 <p>{text}</p>
+                {filtered.then(|| view! {
+                    <button type="button" on:click=move |_| ui.list_filter().set(MessageFilter::default())>
+                        "Show all messages"
+                    </button>
+                })}
             </div>
         })
     }
 }
 
 /// A row: sender and date over the subject and the markers; its context menu has the actions.
+/// In an `outgoing` mailbox it names the recipients; `touched` collects the messages whose
+/// unread or flag cell was clicked.
 #[component]
-fn Row(index: usize, id: i64) -> impl IntoView {
+fn Row(
+    index: usize,
+    id: i64,
+    outgoing: Memo<bool>,
+    touched: StoredValue<HashSet<i64>>,
+) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let menus = use_context::<crate::row_menu::RowMenus>();
     let now = format::now_seconds();
     let row = Memo::new(move |_| {
+        let outgoing = outgoing.get();
         ui.list().with(|ListData { rows, .. }| {
             rows.get(&id)
-                .map(|summary| MessageRow::from_summary(summary, now))
+                .map(|summary| MessageRow::from_summary(summary, now, outgoing))
         })
     });
     let selected = Memo::new(move |_| ui.selection().with(|selection| selection.contains(id)));
@@ -648,18 +1020,106 @@ fn Row(index: usize, id: i64) -> impl IntoView {
             {move || row.get().map_or_else(
                 || view! { <div class="row skeleton" role="gridcell" aria-busy="true"></div> }.into_any(),
                 |row| if stacked() {
-                    view! { <LineContent row /> }.into_any()
+                    view! { <LineContent row touched /> }.into_any()
                 } else {
-                    view! { <RowContent row /> }.into_any()
+                    view! { <RowContent row touched /> }.into_any()
                 },
             )}
         </div>
     }
 }
 
+/// A click on a row's unread or flag cell: marks that message read or unread, flags or
+/// unflags it, without selecting or opening it (the keyboard has its shortcuts for the
+/// selection). A filtered list keeps it until the selection moves.
+fn toggle_mark(
+    ui: Ui,
+    touched: StoredValue<HashSet<i64>>,
+    id: i64,
+    mark: Mark,
+    event: &web_sys::MouseEvent,
+) {
+    event.stop_propagation();
+    let flag = match mark {
+        Mark::Unread => crate::triage::SEEN,
+        Mark::Flagged => crate::triage::FLAGGED,
+        Mark::Attachments => return,
+    };
+    let Some(has) = ui.list().with_untracked(|ListData { rows, .. }| {
+        rows.get(&id)
+            .map(|summary| summary.flags.iter().any(|known| known == flag))
+    }) else {
+        return;
+    };
+    touched.update_value(|touched| {
+        touched.insert(id);
+    });
+    crate::triage::set_flag(ui, vec![id], flag, !has, false);
+}
+
+/// What a row's cell of `mark` shows: the unread dot or the flag when the message has it, a
+/// faint one (shown on hover, to click) when not; the paperclip of a message with
+/// attachments.
+fn mark_symbol(mark: Mark, on: bool) -> AnyView {
+    match (mark, on) {
+        (Mark::Unread, true) => {
+            view! { <span class="unread-dot" aria-label="Unread"></span> }.into_any()
+        }
+        (Mark::Unread, false) => {
+            view! { <span class="unread-dot ghost" aria-hidden="true"></span> }.into_any()
+        }
+        (Mark::Flagged, true) => view! {
+            <span class="flagged" aria-label="Flagged"><Icon icon=icondata::LuFlag /></span>
+        }
+        .into_any(),
+        (Mark::Flagged, false) => view! {
+            <span class="ghost" aria-hidden="true"><Icon icon=icondata::LuFlag /></span>
+        }
+        .into_any(),
+        (Mark::Attachments, true) => view! {
+            <span aria-label="Has attachments"><Icon icon=icondata::LuPaperclip /></span>
+        }
+        .into_any(),
+        (Mark::Attachments, false) => ().into_any(),
+    }
+}
+
+/// A row's unread or flag cell (`on`: the message has the mark): a click toggles the mark of
+/// that message. A grid cell of its own in a one-line row; `inline` inside the one cell of a
+/// row beside the reader.
 #[component]
-fn RowContent(row: MessageRow) -> impl IntoView {
+fn MarkCell(
+    id: i64,
+    mark: Mark,
+    on: bool,
+    touched: StoredValue<HashSet<i64>>,
+    #[prop(optional)] inline: bool,
+) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let class = match mark {
+        Mark::Unread => "mark-toggle unread-toggle",
+        Mark::Flagged | Mark::Attachments => "mark-toggle flag-toggle",
+    };
+    view! {
+        <span
+            class=class
+            class:on=on
+            role=(!inline).then_some("gridcell")
+            data-tooltip=mark.toggle_title(on)
+            on:click=move |event: web_sys::MouseEvent| toggle_mark(ui, touched, id, mark, &event)
+            on:dblclick=|event: web_sys::MouseEvent| event.stop_propagation()
+        >
+            {mark_symbol(mark, on)}
+        </span>
+    }
+}
+
+/// A row beside the reader: the unread dot at its start, sender and date over the subject
+/// and the marks.
+#[component]
+fn RowContent(row: MessageRow, touched: StoredValue<HashSet<i64>>) -> impl IntoView {
     let MessageRow {
+        id,
         unread,
         flagged,
         answered,
@@ -668,12 +1128,11 @@ fn RowContent(row: MessageRow) -> impl IntoView {
         encrypted_subject,
         from,
         date,
-        ..
     } = row;
     let (from_tooltip, subject_tooltip) = (from.clone(), subject.clone());
     view! {
         <div class="row" role="gridcell">
-            {unread.then(|| view! { <span class="unread-dot" aria-label="Unread"></span> })}
+            <MarkCell id mark=Mark::Unread on=unread touched inline=true />
             <div class="row-top">
                 <span class="sender ellipsis" title=from_tooltip>{from}</span>
                 <span class="date">{date}</span>
@@ -683,29 +1142,23 @@ fn RowContent(row: MessageRow) -> impl IntoView {
                     {encrypted_subject.then(|| view! { <Icon icon=icondata::LuLock /> })}
                     {subject}
                 </span>
-                <RowIcons has_attachments answered flagged />
+                <span class="row-icons">
+                    {mark_symbol(Mark::Attachments, has_attachments)}
+                    {answered.then(|| view! { <span aria-label="Answered"><Icon icon=icondata::LuReply /></span> })}
+                    <MarkCell id mark=Mark::Flagged on=flagged touched inline=true />
+                </span>
             </div>
         </div>
     }
 }
 
-/// The attachment, answered and flag marks of a row.
+/// A row of the stacked layout, one line of cells under the column headers: unread, flag,
+/// sender (or recipients), subject, attachment, answered, date. A mark's cell stays when the
+/// message has not got it, so the columns line up.
 #[component]
-fn RowIcons(has_attachments: bool, answered: bool, flagged: bool) -> impl IntoView {
-    view! {
-        <span class="row-icons">
-            {has_attachments.then(|| view! { <span aria-label="Has attachments"><Icon icon=icondata::LuPaperclip /></span> })}
-            {answered.then(|| view! { <span aria-label="Answered"><Icon icon=icondata::LuReply /></span> })}
-            {flagged.then(|| view! { <span class="flagged" aria-label="Flagged"><Icon icon=icondata::LuFlag /></span> })}
-        </span>
-    }
-}
-
-/// A row of the stacked layout: sender, subject, the marks and the date on one line, each a
-/// cell under its column header.
-#[component]
-fn LineContent(row: MessageRow) -> impl IntoView {
+fn LineContent(row: MessageRow, touched: StoredValue<HashSet<i64>>) -> impl IntoView {
     let MessageRow {
+        id,
         unread,
         flagged,
         answered,
@@ -714,57 +1167,213 @@ fn LineContent(row: MessageRow) -> impl IntoView {
         encrypted_subject,
         from,
         date,
-        ..
     } = row;
     let (from_tooltip, subject_tooltip) = (from.clone(), subject.clone());
     view! {
         <div class="row line">
-            <span class="sender ellipsis" role="gridcell" title=from_tooltip>
-                {unread.then(|| view! { <span class="unread-dot" aria-label="Unread"></span> })}
-                {from}
-            </span>
+            <MarkCell id mark=Mark::Unread on=unread touched />
+            <MarkCell id mark=Mark::Flagged on=flagged touched />
+            <span class="sender ellipsis" role="gridcell" title=from_tooltip>{from}</span>
             <span class="subject ellipsis" role="gridcell" class:encrypted-subject=encrypted_subject title=subject_tooltip>
                 {encrypted_subject.then(|| view! { <Icon icon=icondata::LuLock /> })}
                 {subject}
             </span>
-            <LineMarks has_attachments answered flagged />
+            <span class="mark" role="gridcell">{mark_symbol(Mark::Attachments, has_attachments)}</span>
+            <span class="mark" role="gridcell">
+                {answered.then(|| view! { <span aria-label="Answered"><Icon icon=icondata::LuReply /></span> })}
+            </span>
             <span class="date" role="gridcell">{date}</span>
         </div>
     }
 }
 
-/// The marks of a one-line row, each in a slot of its own, so a mark never moves when
-/// another is missing.
+/// The column headers of the stacked layout. A click on a text header sorts a mailbox's list
+/// by its column, a second click the other way; the sorted column shows an arrow. The unread,
+/// flag and attachment headers (their names read, not shown) each switch a filter on or off;
+/// the answered column has no action.
 #[component]
-fn LineMarks(has_attachments: bool, answered: bool, flagged: bool) -> impl IntoView {
+fn ColumnHeaders(source: Memo<Option<ListSource>>, outgoing: Memo<bool>) -> impl IntoView {
     view! {
-        <span class="marks" role="gridcell">
-            <span class="mark">
-                {has_attachments.then(|| view! { <span aria-label="Has attachments"><Icon icon=icondata::LuPaperclip /></span> })}
-            </span>
-            <span class="mark">
-                {answered.then(|| view! { <span aria-label="Answered"><Icon icon=icondata::LuReply /></span> })}
-            </span>
-            <span class="mark">
-                {flagged.then(|| view! { <span class="flagged" aria-label="Flagged"><Icon icon=icondata::LuFlag /></span> })}
-            </span>
+        <div class="list-columns" role="rowgroup">
+            <div class="row line" role="row" aria-rowindex="1">
+                <FilterHeader source mark=Mark::Unread />
+                <FilterHeader source mark=Mark::Flagged />
+                <ColumnHeader source outgoing sort_key=SortKey::From />
+                <ColumnHeader source outgoing sort_key=SortKey::Subject />
+                <FilterHeader source mark=Mark::Attachments />
+                <span role="columnheader" class="column-icon" data-tooltip="Answered">
+                    <span class="visually-hidden">"Answered"</span>
+                    <Icon icon=icondata::LuReply />
+                </span>
+                <ColumnHeader source outgoing sort_key=SortKey::Date column_class="column-date" />
+            </div>
+        </div>
+    }
+}
+
+/// The current order as the headers show it, outside a reactive context (an event handler).
+fn untracked_sort() -> MessageSort {
+    crate::settings::Settings::current().map_or_else(MessageSort::default, |settings| {
+        settings
+            .general
+            .with_untracked(|general| shown_sort(general.message_sort))
+    })
+}
+
+/// The arrow of the sort's direction: up for ascending, down for descending.
+fn direction_icon(descending: bool) -> impl IntoView {
+    if descending {
+        view! { <Icon icon=icondata::LuArrowDown /> }.into_any()
+    } else {
+        view! { <Icon icon=icondata::LuArrowUp /> }.into_any()
+    }
+}
+
+/// A text column header: a button that sorts by `sort_key`; disabled for search hits, which
+/// keep the search's order.
+#[component]
+fn ColumnHeader(
+    source: Memo<Option<ListSource>>,
+    outgoing: Memo<bool>,
+    sort_key: SortKey,
+    #[prop(optional)] column_class: &'static str,
+) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let key = sort_key;
+    let sortable = move || source.with(|source| matches!(source, Some(ListSource::Mailbox(_))));
+    let active = move || sortable() && list_sort().key == key;
+    view! {
+        <span
+            role="columnheader"
+            class=column_class
+            aria-sort=move || if sortable() { aria_sort(list_sort(), key) } else { None }
+        >
+            <button
+                type="button"
+                class="column-sort"
+                class:active=active
+                title=move || sort_title(key, outgoing.get())
+                disabled=move || !sortable()
+                on:click=move |_| choose_sort(ui, untracked_sort().choose(key))
+            >
+                <span>{move || key_label(key, outgoing.get())}</span>
+                {move || active().then(|| view! {
+                    <span class="sort-arrow">{direction_icon(list_sort().descending)}</span>
+                })}
+            </button>
         </span>
     }
 }
 
-/// The column headers of the stacked layout (the sort is in the list header). The marks have
-/// a header too, read but not shown, so every cell has one.
+/// What a filter's toggle shows: the unread dot, the flag or the paperclip.
+fn filter_symbol(mark: Mark) -> AnyView {
+    match mark {
+        Mark::Unread => view! { <span class="filter-dot"></span> }.into_any(),
+        Mark::Flagged => view! { <Icon icon=icondata::LuFlag /> }.into_any(),
+        Mark::Attachments => view! { <Icon icon=icondata::LuPaperclip /> }.into_any(),
+    }
+}
+
+/// A toggle of the filter of `mark`: pressed (and glowing) while the list shows only the
+/// messages with it. Off while `enabled` is not (search hits are not filtered).
 #[component]
-fn ColumnHeaders() -> impl IntoView {
+fn FilterToggle(mark: Mark, enabled: Signal<bool>, button_class: &'static str) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let on = move || enabled.get() && mark.is_on(ui.list_filter().get());
     view! {
-        <div class="list-columns" role="rowgroup">
-            <div class="row line" role="row" aria-rowindex="1">
-                <span role="columnheader">"From"</span>
-                <span role="columnheader">"Subject"</span>
-                <span role="columnheader"><span class="visually-hidden">"Status"</span></span>
-                <span class="column-date" role="columnheader">"Date"</span>
+        <button
+            type="button"
+            class=button_class
+            aria-label=mark.label()
+            aria-pressed=move || on().to_string()
+            data-tooltip=move || mark.filter_title(on())
+            disabled=move || !enabled.get()
+            on:click=move |_| ui.list_filter().update(|filter| *filter = mark.toggled(*filter))
+        >
+            {filter_symbol(mark)}
+        </button>
+    }
+}
+
+/// An icon column header: the toggle of its mark's filter; resting for search hits.
+#[component]
+fn FilterHeader(source: Memo<Option<ListSource>>, mark: Mark) -> impl IntoView {
+    let enabled = Signal::derive(move || {
+        source.with(|source| matches!(source, Some(ListSource::Mailbox(_))))
+    });
+    view! {
+        <span role="columnheader" class="column-icon">
+            <FilterToggle mark enabled button_class="column-filter" />
+        </span>
+    }
+}
+
+/// Whether the list shows a mailbox, not search hits. Read in a reactive context, it tracks
+/// both.
+fn listing_mailbox(ui: Ui) -> bool {
+    ui.mailbox.with(Option::is_some) && ui.query.with(|query| query.trim().is_empty())
+}
+
+/// By the list's title: what the filter hides, `Filtered: unread, flagged`, so that a short or
+/// empty list explains itself.
+#[component]
+pub(crate) fn FilterHint() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    move || {
+        let hint = filter_hint(ui.list_filter().get()).filter(|_| listing_mailbox(ui))?;
+        Some(view! { <span class="list-filter-hint">{hint}</span> })
+    }
+}
+
+/// By the list's title beside the reader (where there are no column headers): what a
+/// mailbox's list is sorted by and which way, and its filters. Not while searching: search
+/// hits keep the search's own order.
+#[component]
+pub(crate) fn ListControls() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let shown = move || !stacked() && listing_mailbox(ui);
+    let outgoing = Memo::new(move |_| showing_outgoing(ui));
+    let change_key = move |event: leptos::ev::Event| {
+        let sort = untracked_sort();
+        match key_of_value(&event_target_value(&event)) {
+            Some(key) if key != sort.key => choose_sort(ui, sort.choose(key)),
+            _ => {}
+        }
+    };
+    let flip = move |_| {
+        let sort = untracked_sort();
+        choose_sort(ui, sort.choose(sort.key));
+    };
+    view! {
+        <Show when=shown>
+            <div class="list-sort">
+                <select class="sort-key" aria-label="Sort by" title="Sort by" on:change=change_key>
+                    {MENU_KEYS.into_iter().map(|key| view! {
+                        <option value=key_value(key) prop:selected=move || list_sort().key == key>
+                            {move || key_label(key, outgoing.get())}
+                        </option>
+                    }).collect_view()}
+                </select>
+                <button
+                    type="button"
+                    class="sort-toggle sort-direction"
+                    title=move || direction_label(list_sort())
+                    aria-label=move || format!("Order: {}", direction_label(list_sort()).to_lowercase())
+                    on:click=flip
+                >
+                    {move || direction_icon(list_sort().descending)}
+                </button>
+                <span class="list-filters" role="group" aria-label="Show only">
+                    {Mark::FILTERS.into_iter().map(|mark| view! {
+                        <FilterToggle
+                            mark
+                            enabled=Signal::derive(|| true)
+                            button_class="sort-toggle filter-toggle"
+                        />
+                    }).collect_view()}
+                </span>
             </div>
-        </div>
+        </Show>
     }
 }
 
@@ -860,10 +1469,13 @@ pub(crate) fn MessageList() -> impl IntoView {
         loaded: RwSignal::new(false),
         next: StoredValue::new(None),
         more: StoredValue::new(false),
+        touched: StoredValue::new(HashSet::new()),
     };
+    let outgoing = Memo::new(move |_| showing_outgoing(ui));
     let container = NodeRef::<html::Div>::new();
     let (scroll_top, viewport) = (RwSignal::new(0), RwSignal::new(800));
-    follow_source(ui, loading, container, scroll_top);
+    follow_source(ui, loading, container, scroll_top, outgoing);
+    follow_kept(ui, loading);
     follow_selection(ui);
     navigate_with_keys(ui, container);
     let measure = move || measure(container, scroll_top, viewport);
@@ -889,13 +1501,15 @@ pub(crate) fn MessageList() -> impl IntoView {
             aria-rowcount=move || count.get() + header_rows()
             on:keydown=move |event| list_keys(ui, loading, &event)
         >
-            {move || stacked().then(|| view! { <ColumnHeaders /> })}
+            {move || stacked().then(|| view! { <ColumnHeaders source outgoing /> })}
             <div class="message-list" node_ref=container on:scroll=move |_| scrolled(menus, measure)>
                 <div class="list-spacer" role="rowgroup" style=height>
                     <For
                         each=move || visible.get()
                         key=|row| *row
-                        children=move |(index, id)| view! { <Row index id /> }
+                        children=move |(index, id)| view! {
+                            <Row index id outgoing touched=loading.touched />
+                        }
                     />
                 </div>
                 <ListEmptyState source loaded=loading.loaded />
@@ -920,6 +1534,7 @@ mod tests {
             loaded: RwSignal::new(false),
             next: StoredValue::new(None),
             more: StoredValue::new(false),
+            touched: StoredValue::new(HashSet::new()),
         };
         assert!(loading.current(3));
         assert!(!loading.current(2));
@@ -932,11 +1547,133 @@ mod tests {
             id: 7,
             subject: None,
             from: Some("Alice <alice@example.org>".to_owned()),
+            to: Some("Bob <bob@example.org>, carol@example.org".to_owned()),
             date: 0,
             flags: flags.iter().map(|flag| (*flag).to_owned()).collect(),
             size: 10,
             has_attachments: false,
         }
+    }
+
+    #[test]
+    fn a_page_loads_the_rows_of_its_ids_in_the_list_order() {
+        let order: Vec<i64> = (0..450).rev().collect();
+        assert_eq!(page_ids(&order, 0).len(), PAGE_ROWS);
+        assert_eq!(page_ids(&order, 0)[0], 449);
+        assert_eq!(page_ids(&order, 2), (0..50).rev().collect::<Vec<_>>());
+        assert_eq!(page_ids(&order, 3), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn the_sorted_column_says_its_direction() {
+        let newest = MessageSort::default();
+        assert_eq!(aria_sort(newest, SortKey::Date), Some("descending"));
+        assert_eq!(aria_sort(newest, SortKey::Subject), None);
+        let by_subject = newest.choose(SortKey::Subject);
+        assert_eq!(aria_sort(by_subject, SortKey::Subject), Some("ascending"));
+        assert_eq!(direction_label(by_subject), "A to Z");
+        assert_eq!(direction_label(newest), "Newest first");
+        assert_eq!(direction_label(newest.choose(SortKey::From)), "A to Z");
+        for key in MENU_KEYS {
+            assert_eq!(key_of_value(key_value(key)), Some(key));
+        }
+        assert_eq!(key_of_value("size"), None);
+        assert_eq!(key_of_value("unread"), None);
+    }
+
+    #[test]
+    fn the_correspondent_column_is_to_in_sent_and_drafts() {
+        let by_from = MessageSort::default().choose(SortKey::From);
+        assert_eq!(requested_sort(by_from, false).key, SortKey::From);
+        assert_eq!(requested_sort(by_from, true).key, SortKey::To);
+        assert!(!requested_sort(by_from, true).descending);
+        let by_date = MessageSort::default();
+        assert_eq!(requested_sort(by_date, true), by_date);
+        // Saved as To (by hand): the From column is the sorted one, senders outside Sent.
+        let by_to = MessageSort {
+            key: SortKey::To,
+            descending: true,
+        };
+        assert_eq!(shown_sort(by_to).key, SortKey::From);
+        assert_eq!(
+            aria_sort(shown_sort(by_to), SortKey::From),
+            Some("descending")
+        );
+        assert_eq!(requested_sort(by_to, false).key, SortKey::From);
+        assert_eq!(key_label(SortKey::From, false), "From");
+        assert_eq!(key_label(SortKey::From, true), "To");
+        assert_eq!(sort_title(SortKey::From, true), "Sort by recipient");
+        assert_eq!(key_value(SortKey::To), "from");
+    }
+
+    fn mailbox(special_use: Option<&str>) -> MailboxSummary {
+        MailboxSummary {
+            id: 1,
+            account: "work".to_owned(),
+            name: "Sent".to_owned(),
+            display_name: "Sent".to_owned(),
+            delimiter: None,
+            special_use: special_use.map(str::to_owned),
+            message_count: 0,
+            unread_count: 0,
+            synced: true,
+        }
+    }
+
+    #[test]
+    fn sent_and_drafts_are_outgoing() {
+        assert!(is_outgoing(&mailbox(Some("\\Sent"))));
+        assert!(is_outgoing(&mailbox(Some("\\drafts"))));
+        assert!(!is_outgoing(&mailbox(Some("\\Trash"))));
+        assert!(!is_outgoing(&mailbox(None)));
+    }
+
+    #[test]
+    fn the_icon_headers_toggle_filters_that_say_what_they_do() {
+        let none = MessageFilter::default();
+        assert_eq!(filter_hint(none), None);
+        let unread = Mark::Unread.toggled(none);
+        assert!(Mark::Unread.is_on(unread));
+        assert!(!Mark::Flagged.is_on(unread));
+        let both = Mark::Flagged.toggled(unread);
+        assert_eq!(
+            filter_hint(both).as_deref(),
+            Some("Filtered: unread, flagged")
+        );
+        let all = Mark::Attachments.toggled(both);
+        assert_eq!(
+            filter_hint(all).as_deref(),
+            Some("Filtered: unread, flagged, with attachments")
+        );
+        assert_eq!(Mark::Unread.toggled(Mark::Unread.toggled(none)), none);
+        assert_eq!(
+            Mark::Unread.filter_title(false),
+            "Show only unread messages"
+        );
+        assert_eq!(
+            Mark::Unread.filter_title(true),
+            "Showing only unread — click to show all"
+        );
+        assert_eq!(Mark::Flagged.toggle_title(true), "Remove the flag");
+        assert_eq!(Mark::Unread.toggle_title(false), "Mark as unread");
+    }
+
+    #[test]
+    fn an_empty_list_says_when_the_filter_hid_every_message() {
+        let open = ListSource::Mailbox(crate::state::OpenMailbox::of(&mailbox(None)));
+        let only_flagged = Mark::Flagged.toggled(MessageFilter::default());
+        let (_, title, text, filtered) = empty_hint(Some(&open), true, only_flagged).unwrap();
+        assert_eq!(title, "No matching messages");
+        assert_eq!(
+            text,
+            "No messages in this folder match the filter (flagged)."
+        );
+        assert!(filtered);
+        let (_, title, _, filtered) =
+            empty_hint(Some(&open), true, MessageFilter::default()).unwrap();
+        assert_eq!(title, "No messages");
+        assert!(!filtered);
+        assert!(empty_hint(Some(&open), false, only_flagged).is_none());
     }
 
     #[test]
@@ -955,14 +1692,26 @@ mod tests {
 
     #[test]
     fn rows_without_seen_are_unread() {
-        let row = MessageRow::new(&summary(&[]), "12:00".to_owned());
+        let row = MessageRow::new(&summary(&[]), "12:00".to_owned(), false);
         assert!(row.unread);
         assert!(!row.flagged);
         assert_eq!(row.subject, "(no subject)");
         assert_eq!(row.from, "Alice");
-        let read = MessageRow::new(&summary(&["\\Seen", "\\Flagged"]), String::new());
+        let read = MessageRow::new(&summary(&["\\Seen", "\\Flagged"]), String::new(), false);
         assert!(!read.unread);
         assert!(read.flagged);
+    }
+
+    #[test]
+    fn rows_of_sent_mail_name_the_recipients() {
+        let row = MessageRow::new(&summary(&[]), String::new(), true);
+        assert_eq!(row.from, "Bob +1");
+        let mut nobody = summary(&[]);
+        nobody.to = None;
+        assert_eq!(
+            MessageRow::new(&nobody, String::new(), true).from,
+            "(no recipient)"
+        );
     }
 
     #[test]

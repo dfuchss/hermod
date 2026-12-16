@@ -86,6 +86,7 @@ fn summary_of(message: &hermod_protocol::DisplayMessage) -> MessageSummary {
         id: message.id,
         subject: message.subject.clone(),
         from: message.from.clone(),
+        to: message.to.clone(),
         date: message.date.unwrap_or_default(),
         flags: message.flags.clone(),
         size: 0,

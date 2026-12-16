@@ -1,6 +1,6 @@
 // The mail layout: the list above the reader (default), with a splitter, or beside it.
 import { test, expect, shoot } from '../support/fixtures.js';
-import { messageList, openMessage, reader, row, waitForInbox } from '../support/ui.js';
+import { messageList, openMessage, reader, row, textCell, waitForInbox } from '../support/ui.js';
 
 const listPane = (page) => page.getByRole('region', { name: 'Message list' });
 const splitter = (page) => page.getByRole('separator', { name: 'Message list height' });
@@ -32,17 +32,23 @@ test('the list is above the reader by default; Columns puts it beside and back',
   // One line per message, under column headers, as wide as the reader.
   const oneLine = await row(page, /revised floor plan/).boundingBox();
   expect(oneLine.width).toBeGreaterThan(message.width / 2);
-  // Every cell has its header: the marks have a hidden one.
-  await expect(messageList(page).getByRole('columnheader'))
-    .toHaveText(['From', 'Subject', 'Status', 'Date']);
-  const headers = await messageList(page).getByRole('columnheader').count();
-  await expect(row(page, /revised floor plan/).getByRole('gridcell')).toHaveCount(headers);
-  await expect(row(page, /site meeting moved/).getByRole('gridcell')).toHaveCount(headers);
-  // Nothing moves under the pointer: no actions appear over the marks or the date.
-  const marks = row(page, /revised floor plan/).getByRole('gridcell').nth(2);
-  const before = await marks.boundingBox();
+  // Every cell has its header, as in classic clients: the marks' headers are named, not
+  // labelled.
+  const names = ['Unread', 'Flagged', 'From', 'Subject', 'Attachments', 'Answered', 'Date'];
+  const columnHeaders = messageList(page).getByRole('columnheader');
+  await expect(columnHeaders).toHaveCount(names.length);
+  for (const [at, name] of names.entries()) {
+    await expect(columnHeaders.nth(at)).toHaveAccessibleName(name);
+  }
+  await expect(row(page, /revised floor plan/).getByRole('gridcell')).toHaveCount(names.length);
+  await expect(row(page, /site meeting moved/).getByRole('gridcell')).toHaveCount(names.length);
+  // Nothing moves under the pointer: no actions appear over the marks or the date (a faint
+  // flag only shows where a click flags).
+  const marks = row(page, /revised floor plan/).getByRole('gridcell').nth(4);
+  const flag = row(page, /revised floor plan/).getByRole('gridcell').nth(1);
+  const before = [await marks.boundingBox(), await flag.boundingBox()];
   await row(page, /revised floor plan/).hover();
-  expect(await marks.boundingBox()).toEqual(before);
+  expect([await marks.boundingBox(), await flag.boundingBox()]).toEqual(before);
   await expect(row(page, /revised floor plan/).getByRole('button')).toHaveCount(0);
   await shoot(page, 'layout-stacked');
   // Nobody chose: Settings shows the default as pressed, and nothing was saved.
@@ -85,7 +91,7 @@ test('stacked: selection and j/k move through the one-line rows', async ({ app }
   await page.keyboard.press('Shift+J');
   await expect(messageList(page).locator('[role=row][aria-selected=true]')).toHaveCount(2);
   // Cmd/Ctrl-click toggles one off again.
-  await row(page, /site meeting moved/).getByRole('gridcell').first().click({ modifiers: ['ControlOrMeta'] });
+  await textCell(row(page, /site meeting moved/)).click({ modifiers: ['ControlOrMeta'] });
   await expect(messageList(page).locator('[role=row][aria-selected=true]')).toHaveCount(1);
 });
 

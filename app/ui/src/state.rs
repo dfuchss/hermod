@@ -8,7 +8,7 @@ use crate::toasts::{NewToast, ToastAction, ToastStack};
 use hermod_protocol::{
     AccountSummary, AddressBookSummary, CalendarSummary, ComposeDraft, ComposeRequest,
     ConnectionState, ContactCard, DiscoveryProgress, EngineEvent, FailedMail, MailboxSummary,
-    MessageSummary, SearchScope, SearchSort,
+    MessageFilter, MessageSummary, SearchScope, SearchSort,
 };
 use leptos::prelude::*;
 use std::collections::{BTreeMap, HashMap};
@@ -171,6 +171,9 @@ struct TriageState {
     mailbox_chosen: RwSignal<bool>,
     selection: RwSignal<Selection>,
     list: RwSignal<ListData>,
+    /// Which messages a mailbox's list shows (unread, flagged, with attachments only): kept
+    /// from folder to folder, not saved.
+    list_filter: RwSignal<MessageFilter>,
     dialog: RwSignal<Option<Dialog>>,
     toasts: RwSignal<ToastStack>,
     backend: RwSignal<Backend>,
@@ -186,6 +189,11 @@ impl Ui {
     /// The messages of the list.
     pub(crate) fn list(self) -> RwSignal<ListData> {
         self.triage.get_value().list
+    }
+
+    /// Which messages a mailbox's list shows.
+    pub(crate) fn list_filter(self) -> RwSignal<MessageFilter> {
+        self.triage.get_value().list_filter
     }
 
     /// The triage dialog that is open.
@@ -422,6 +430,7 @@ impl Ui {
                 mailbox_chosen: RwSignal::new(false),
                 selection: RwSignal::new(Selection::default()),
                 list: RwSignal::new(ListData::default()),
+                list_filter: RwSignal::new(MessageFilter::default()),
                 dialog: RwSignal::new(None),
                 toasts: RwSignal::new(ToastStack::default()),
                 backend: RwSignal::new(Backend::default()),

@@ -18,9 +18,10 @@ use hermod_protocol::{
     AppInfo, AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, ComposeOpen,
     DavAccountSummary, DavCollectionDefault, DavCollectionSync, DisplayMessage, FailedMail,
     FoundKey, GeneralSettings, HtmlPreference, HtmlScope, Identity, Invitation, InvitationResponse,
-    MailLayout, MailboxSummary, MessageAuthentication, MessageSummary, NewAccount, NewDavAccount,
-    PinnedKey, ProtectionScheme, RecipientKeyStatus, RecipientSuggestion, ReplyKind, SchemeChoice,
-    SearchPage, SearchRequest, SenderCrypto, Signature,
+    MailLayout, MailboxSummary, MessageAuthentication, MessageFilter, MessageSort, MessageSummary,
+    NewAccount, NewDavAccount, PinnedKey, ProtectionScheme, RecipientKeyStatus,
+    RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage, SearchRequest, SenderCrypto,
+    Signature,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -475,13 +476,31 @@ pub(crate) fn undo_seconds(state: State<'_, AppState>) -> u64 {
     state.engine.preferences().undo.seconds
 }
 
-/// Every message id of a mailbox, to select them all.
+/// The message ids of a mailbox in the list's order (newest first without `sort`): those that
+/// pass `filter` (every one without it), and those of `keep` listed there whatever the filter.
 #[tauri::command]
 pub(crate) async fn list_message_ids(
     state: State<'_, AppState>,
     mailbox: i64,
+    sort: Option<MessageSort>,
+    filter: Option<MessageFilter>,
+    keep: Option<Vec<i64>>,
 ) -> CommandResult<Vec<i64>> {
-    triage::message_ids(&state.engine, mailbox).await
+    let listing = triage::Listing {
+        sort: sort.unwrap_or_default(),
+        filter: filter.unwrap_or_default(),
+        keep: keep.unwrap_or_default(),
+    };
+    triage::message_ids(&state.engine, mailbox, listing).await
+}
+
+/// The rows of a list page, by their message ids (in no particular order).
+#[tauri::command]
+pub(crate) async fn list_message_summaries(
+    state: State<'_, AppState>,
+    ids: Vec<i64>,
+) -> CommandResult<Vec<MessageSummary>> {
+    triage::message_summaries(&state.engine, &ids).await
 }
 
 /// Local changes and outgoing mail waiting for the server, by account.
@@ -822,15 +841,24 @@ pub(crate) async fn set_general_settings(
     settings::set_general_settings(&state.engine, settings).await
 }
 
-/// Changes and saves only the mail layout and the list height above the reader.
+/// Changes and saves only the mail layout, the list height above the reader, the sidebar
+/// width and the order of the message list.
 #[tauri::command]
 pub(crate) async fn set_mail_layout(
     state: State<'_, AppState>,
     layout: MailLayout,
     list_height: Option<u32>,
     sidebar_width: Option<u32>,
+    message_sort: MessageSort,
 ) -> CommandResult<()> {
-    settings::set_mail_layout(&state.engine, layout, list_height, sidebar_width).await
+    settings::set_mail_layout(
+        &state.engine,
+        layout,
+        list_height,
+        sidebar_width,
+        message_sort,
+    )
+    .await
 }
 
 /// The edit form of a mail account (without its password).

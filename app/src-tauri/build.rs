@@ -59,6 +59,7 @@ const COMMANDS: &[&str] = &[
     "undo_send",
     "undo_seconds",
     "list_message_ids",
+    "list_message_summaries",
     "pending_changes",
     "reply_draft",
     "send_message",

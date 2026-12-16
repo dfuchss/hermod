@@ -1,7 +1,7 @@
 // Reading a message in a window of its own: opened by a double-click, Mod+O or the toolbar,
 // one window per message, following what happens to the message elsewhere.
 import { test, expect, shoot } from '../support/fixtures.js';
-import { messageList, openMessage, reader, row, waitForInbox } from '../support/ui.js';
+import { messageList, openMessage, reader, row, textCell, waitForInbox } from '../support/ui.js';
 
 const FLOOR_PLAN = /revised floor plan/;
 
@@ -11,7 +11,7 @@ const messageWindows = (app) => [...app.bridge.windows].filter((label) => label.
 test('double-click opens the message in a window of its own; again, it comes forward', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
-  await row(page, FLOOR_PLAN).getByRole('gridcell').first().dblclick();
+  await textCell(row(page, FLOOR_PLAN)).dblclick();
   const window = await app.message();
   const message = reader(window);
   // The same reader as the pane: subject, sender, attachments and the actions.
@@ -31,7 +31,7 @@ test('double-click opens the message in a window of its own; again, it comes for
   await shoot(window, 'message-window');
 
   // A second double-click brings that window forward instead of opening another.
-  await row(page, FLOOR_PLAN).getByRole('gridcell').first().dblclick();
+  await textCell(row(page, FLOOR_PLAN)).dblclick();
   await expect.poll(() => app.bridge.callsOf('open_message_window').length).toBe(2);
   await page.waitForTimeout(500);
   expect(messageWindows(app)).toHaveLength(1);
@@ -73,7 +73,7 @@ test('Mod+O and the toolbar open the message window; delete there closes it, wit
 test('a message deleted in the main window shows as gone in its window', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
-  await row(page, FLOOR_PLAN).getByRole('gridcell').first().dblclick();
+  await textCell(row(page, FLOOR_PLAN)).dblclick();
   const window = await app.message();
   await expect(reader(window).getByRole('heading', { level: 2 })).toContainText('revised floor plan');
   await openMessage(page, FLOOR_PLAN);
@@ -89,7 +89,7 @@ test('a message deleted in the main window shows as gone in its window', async (
 test('a delete undone in the main window brings the message back into its window', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
-  await row(page, FLOOR_PLAN).getByRole('gridcell').first().dblclick();
+  await textCell(row(page, FLOOR_PLAN)).dblclick();
   const window = await app.message();
   const heading = reader(window).getByRole('heading', { level: 2 });
   await expect(heading).toContainText('revised floor plan');
@@ -110,7 +110,7 @@ test('a delete undone in the main window brings the message back into its window
   await expect(actions.getByRole('button', { name: 'Flag', exact: true })).toBeVisible();
 
   // A double-click brings that window forward rather than opening another.
-  await row(page, FLOOR_PLAN).getByRole('gridcell').first().dblclick();
+  await textCell(row(page, FLOOR_PLAN)).dblclick();
   await expect.poll(() => app.bridge.callsOf('open_message_window').length).toBe(2);
   await page.waitForTimeout(500);
   expect(messageWindows(app)).toHaveLength(1);
@@ -126,7 +126,7 @@ test('stacked layout: a double-click opens the message window too', async ({ app
   await settings.getByRole('button', { name: 'Close settings' }).click();
   await waitForInbox(page);
   await expect(messageList(page).getByRole('columnheader').first()).toBeVisible();
-  await row(page, FLOOR_PLAN).getByRole('gridcell').nth(1).dblclick();
+  await row(page, FLOOR_PLAN).locator('.subject').dblclick();
   const window = await app.message();
   await expect(reader(window).getByRole('heading', { level: 2 })).toContainText('revised floor plan');
 });
@@ -138,7 +138,7 @@ test('a double-click on a draft opens it in the compose window', async ({ app })
   const box = page.getByRole('searchbox', { name: 'Search mail' });
   await box.fill('Glazing samples');
   await box.press('Enter');
-  await row(page, /Glazing samples/).getByRole('gridcell').first().dblclick();
+  await textCell(row(page, /Glazing samples/)).dblclick();
   const compose = await app.compose();
   await expect(compose.getByRole('textbox', { name: 'Subject' })).toHaveValue('Glazing samples: open questions');
   expect(messageWindows(app)).toHaveLength(0);

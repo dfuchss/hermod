@@ -108,6 +108,37 @@ pub(crate) fn sender_name(from: &str) -> String {
     }
 }
 
+/// The recipients of a `Name <address>, ...` list as the list of the Sent folder shows them:
+/// the first one's name (else address) and how many more, e.g. `Ann +2`.
+pub(crate) fn recipients_label(to: &str) -> String {
+    let first = sender_name(to);
+    match address_count(to) {
+        0 | 1 => first,
+        count => format!("{first} +{}", count - 1),
+    }
+}
+
+/// How many addresses a `Name <address>, ...` list has; commas in quoted names and inside the
+/// angle brackets do not count.
+pub(crate) fn address_count(list: &str) -> usize {
+    let (mut count, mut entry, mut quoted, mut bracketed) = (0, false, false, false);
+    for character in list.chars() {
+        match character {
+            '"' if !bracketed => quoted = !quoted,
+            '<' if !quoted => bracketed = true,
+            '>' if !quoted => bracketed = false,
+            ',' if !quoted && !bracketed => {
+                count += usize::from(entry);
+                entry = false;
+                continue;
+            }
+            _ => {}
+        }
+        entry |= !character.is_whitespace();
+    }
+    count + usize::from(entry)
+}
+
 /// The address of the first sender in a `Name <address>, ...` list; None if it is only an
 /// address (then [`sender_name`] already shows it).
 pub(crate) fn sender_address(from: &str) -> Option<String> {
@@ -245,6 +276,33 @@ mod tests {
             sender_name("carol@example.org, dave@example.org"),
             "carol@example.org"
         );
+    }
+
+    #[test]
+    fn recipients_show_the_first_and_how_many_more() {
+        assert_eq!(recipients_label("Ann <ann@example.org>"), "Ann");
+        assert_eq!(recipients_label("bob@example.org"), "bob@example.org");
+        assert_eq!(
+            recipients_label("\"Doe, Jane\" <jane@example.org>, Bob <bob@example.org>"),
+            "Doe, Jane +1"
+        );
+        assert_eq!(
+            recipients_label("a@example.org, b@example.org, c@example.org"),
+            "a@example.org +2"
+        );
+        assert_eq!(address_count(""), 0);
+        assert_eq!(address_count(" a@example.org, "), 1);
+        assert_eq!(address_count("\"x, y\" <a@example.org>,b@example.org"), 2);
+    }
+
+    #[test]
+    fn list_dates_of_this_year_show_day_and_month() {
+        // 200 days before the 8th of December 2026.
+        assert_eq!(
+            list_style(NOON - 86_400 * 200, NOON, 0),
+            Some(Style::DAY_MONTH)
+        );
+        assert_eq!(list_date(NOON - 86_400 * 200, NOON, 0), "22 May");
     }
 
     #[test]

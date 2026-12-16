@@ -161,6 +161,9 @@ pub struct MessageSummary {
     pub id: i64,
     pub subject: Option<String>,
     pub from: Option<String>,
+    /// The recipients (`To`), shown instead of the sender in the Sent and Drafts folders.
+    #[serde(default)]
+    pub to: Option<String>,
     /// `Date` header as Unix seconds, else the server's receive time.
     pub date: i64,
     /// IMAP flags such as `\Seen`.
@@ -168,6 +171,152 @@ pub struct MessageSummary {
     pub size: u64,
     /// Shown as a paperclip in the list.
     pub has_attachments: bool,
+}
+
+/// What the message list of a mailbox is sorted by.
+///
+/// The list's correspondent column is saved as [`Self::From`]: in the Sent and Drafts folders
+/// it shows the recipients, and the UI asks for [`Self::To`] there, so one saved order fits
+/// every folder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SortKey {
+    /// When the message arrived.
+    #[default]
+    Date,
+    /// The sender's name (else address), ignoring case and accents.
+    From,
+    /// The first recipient's name (else address), ignoring case and accents.
+    To,
+    /// The subject without `Re:`, `Fwd:` and the like, ignoring case and accents.
+    Subject,
+}
+
+impl SortKey {
+    /// Every key.
+    pub const ALL: [Self; 4] = [Self::Date, Self::From, Self::To, Self::Subject];
+
+    /// The direction a list is first sorted in by this key: newest first; names and subjects
+    /// from A to Z.
+    #[must_use]
+    pub fn descending_first(self) -> bool {
+        self == Self::Date
+    }
+}
+
+/// The order of a mailbox's message list: a key and its direction. Equal keys are ordered by
+/// date, newest first, then by id, so the order is the same every time. An order by unread or
+/// flagged (saved by earlier versions; filters took their place) reads as the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "StoredSort")]
+pub struct MessageSort {
+    pub key: SortKey,
+    /// Descending: newest first, Z to A.
+    pub descending: bool,
+}
+
+/// A [`MessageSort`] as saved, also by earlier versions.
+#[derive(Deserialize)]
+struct StoredSort {
+    #[serde(default)]
+    key: StoredSortKey,
+    #[serde(default = "descending_by_default")]
+    descending: bool,
+}
+
+/// A [`SortKey`] as saved, with the keys earlier versions offered.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum StoredSortKey {
+    #[default]
+    Date,
+    From,
+    To,
+    Subject,
+    Unread,
+    Flagged,
+}
+
+impl From<StoredSort> for MessageSort {
+    fn from(stored: StoredSort) -> Self {
+        let key = match stored.key {
+            StoredSortKey::Date => SortKey::Date,
+            StoredSortKey::From => SortKey::From,
+            StoredSortKey::To => SortKey::To,
+            StoredSortKey::Subject => SortKey::Subject,
+            StoredSortKey::Unread | StoredSortKey::Flagged => return Self::default(),
+        };
+        Self {
+            key,
+            descending: stored.descending,
+        }
+    }
+}
+
+fn descending_by_default() -> bool {
+    true
+}
+
+/// Which messages a mailbox's list shows: every one, or only those with all the marks asked
+/// for (unread, flagged, with attachments). Not saved: it lasts until the app closes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MessageFilter {
+    pub unread: bool,
+    pub flagged: bool,
+    pub attachments: bool,
+}
+
+impl MessageFilter {
+    /// Whether it lists every message.
+    #[must_use]
+    pub fn is_empty(self) -> bool {
+        self == Self::default()
+    }
+
+    /// Whether `summary` has every mark the filter asks for.
+    #[must_use]
+    pub fn matches(self, summary: &MessageSummary) -> bool {
+        let has = |flag: &str| summary.flags.iter().any(|known| known == flag);
+        (!self.unread || !has("\\Seen"))
+            && (!self.flagged || has("\\Flagged"))
+            && (!self.attachments || summary.has_attachments)
+    }
+}
+
+impl Default for MessageSort {
+    /// Newest first.
+    fn default() -> Self {
+        Self {
+            key: SortKey::Date,
+            descending: true,
+        }
+    }
+}
+
+impl MessageSort {
+    /// Whether this is the default order, newest first (the accounts file then omits it).
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The order after choosing `key` (a click on its column header): the other direction if
+    /// the list is sorted by it already, else its first direction.
+    #[must_use]
+    pub fn choose(self, key: SortKey) -> Self {
+        if key == self.key {
+            Self {
+                key,
+                descending: !self.descending,
+            }
+        } else {
+            Self {
+                key,
+                descending: key.descending_first(),
+            }
+        }
+    }
 }
 
 /// An attachment as listed in the reader.
@@ -659,6 +808,126 @@ pub struct FailedMail {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_click_flips_the_sort_and_another_key_starts_in_its_own_direction() {
+        let newest = MessageSort::default();
+        assert!(newest.is_default());
+        assert_eq!(newest.key, SortKey::Date);
+        assert!(newest.descending);
+        let oldest = newest.choose(SortKey::Date);
+        assert!(!oldest.descending);
+        assert!(!oldest.is_default());
+        let by_subject = oldest.choose(SortKey::Subject);
+        assert_eq!(
+            by_subject,
+            MessageSort {
+                key: SortKey::Subject,
+                descending: false
+            }
+        );
+        assert!(by_subject.choose(SortKey::Subject).descending);
+        assert!(by_subject.choose(SortKey::Date).descending, "newest first");
+        assert!(!by_subject.choose(SortKey::From).descending, "A to Z");
+        assert!(!by_subject.choose(SortKey::To).descending, "A to Z");
+    }
+
+    #[test]
+    fn an_order_by_unread_or_flagged_of_old_reads_as_newest_first() {
+        for key in ["unread", "flagged"] {
+            for descending in [true, false] {
+                let old = serde_json::json!({"key": key, "descending": descending});
+                assert_eq!(
+                    serde_json::from_value::<MessageSort>(old).unwrap(),
+                    MessageSort::default(),
+                    "{key} {descending}"
+                );
+            }
+        }
+        let to = MessageSort {
+            key: SortKey::To,
+            descending: false,
+        };
+        let json = serde_json::to_value(to).unwrap();
+        assert_eq!(json, serde_json::json!({"key": "to", "descending": false}));
+        assert_eq!(serde_json::from_value::<MessageSort>(json).unwrap(), to);
+        assert!(serde_json::from_value::<MessageSort>(serde_json::json!({"key": "size"})).is_err());
+    }
+
+    fn summary(flags: &[&str], has_attachments: bool) -> MessageSummary {
+        MessageSummary {
+            id: 1,
+            subject: None,
+            from: None,
+            to: None,
+            date: 0,
+            flags: flags.iter().map(|flag| (*flag).to_owned()).collect(),
+            size: 0,
+            has_attachments,
+        }
+    }
+
+    #[test]
+    fn a_filter_lists_what_has_every_mark_it_asks_for() {
+        let unread = summary(&[], false);
+        let read_flagged = summary(&["\\Seen", "\\Flagged"], true);
+        let all = MessageFilter::default();
+        assert!(all.is_empty());
+        assert!(all.matches(&unread) && all.matches(&read_flagged));
+        let only_unread = MessageFilter {
+            unread: true,
+            ..MessageFilter::default()
+        };
+        assert!(!only_unread.is_empty());
+        assert!(only_unread.matches(&unread));
+        assert!(!only_unread.matches(&read_flagged));
+        let flagged_with_attachments = MessageFilter {
+            flagged: true,
+            attachments: true,
+            ..MessageFilter::default()
+        };
+        assert!(flagged_with_attachments.matches(&read_flagged));
+        assert!(!flagged_with_attachments.matches(&unread));
+        assert!(
+            !MessageFilter {
+                unread: true,
+                flagged: true,
+                attachments: true
+            }
+            .matches(&read_flagged)
+        );
+        assert_eq!(
+            serde_json::from_value::<MessageFilter>(serde_json::json!({"flagged": true})).unwrap(),
+            MessageFilter {
+                flagged: true,
+                ..MessageFilter::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_sort_reads_with_defaults_for_missing_fields() {
+        let json = serde_json::to_value(MessageSort {
+            key: SortKey::From,
+            descending: false,
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"key": "from", "descending": false})
+        );
+        assert_eq!(
+            serde_json::from_value::<MessageSort>(serde_json::json!({})).unwrap(),
+            MessageSort::default()
+        );
+        assert_eq!(
+            serde_json::from_value::<MessageSort>(serde_json::json!({"key": "subject"})).unwrap(),
+            MessageSort {
+                key: SortKey::Subject,
+                descending: true
+            }
+        );
+    }
 
     #[test]
     fn engine_events_are_tagged_by_kind() {

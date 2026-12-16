@@ -61,6 +61,7 @@
     "allow-undo-send",
     "allow-undo-seconds",
     "allow-list-message-ids",
+    "allow-list-message-summaries",
     "allow-pending-changes",
     "allow-reply-draft",
     "allow-send-message",

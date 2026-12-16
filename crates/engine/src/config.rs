@@ -996,6 +996,10 @@ mod tests {
                 stacked_list_height: Some(320),
                 sidebar_width: Some(280),
                 intro_done: true,
+                message_sort: hermod_protocol::MessageSort {
+                    key: hermod_protocol::SortKey::From,
+                    descending: false,
+                },
             },
             compose: crate::settings::ComposeSettings {
                 signature_position: hermod_protocol::SignaturePosition::AboveQuote,
@@ -1059,8 +1063,8 @@ mod tests {
     /// the layout is always written, so a chosen Columns survives, and a dragged height is
     /// written too.
     #[test]
-    fn the_mail_layout_defaults_to_stacked_and_round_trips() {
-        use hermod_protocol::MailLayout;
+    fn the_mail_layout_defaults_to_stacked() {
+        use hermod_protocol::{MailLayout, MessageSort};
         let directory = tempfile::TempDir::new().unwrap();
         let path = directory.path().join("accounts.toml");
         fs::write(&path, "[appearance]\ndensity = \"compact\"\n").unwrap();
@@ -1073,18 +1077,79 @@ mod tests {
         assert_eq!(old.appearance.sidebar_width, None);
         assert!(!text.contains("sidebar_width"), "{text}");
         assert!(text.contains("mail_layout = \"stacked\""), "{text}");
+        assert_eq!(old.appearance.message_sort, MessageSort::default());
+        assert!(!text.contains("message_sort"), "{text}");
+    }
+
+    /// A chosen layout, list height, sidebar width and sort are written and read back.
+    #[test]
+    fn a_chosen_mail_layout_round_trips() {
+        use hermod_protocol::{MailLayout, MessageSort, SortKey};
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("accounts.toml");
         let mut config = Config::default();
         config.appearance.mail_layout = MailLayout::Columns;
         config.appearance.stacked_list_height = Some(288);
         config.appearance.sidebar_width = Some(300);
+        config.appearance.message_sort = MessageSort {
+            key: SortKey::Subject,
+            descending: true,
+        };
         config.save(&path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("mail_layout = \"columns\""), "{text}");
         assert!(text.contains("stacked_list_height = 288"), "{text}");
+        assert!(text.contains("key = \"subject\""), "{text}");
         let loaded = Config::load(&path).unwrap();
         assert_eq!(loaded.appearance.mail_layout, MailLayout::Columns);
         assert_eq!(loaded.appearance.stacked_list_height, Some(288));
         assert_eq!(loaded.appearance.sidebar_width, Some(300));
+        assert_eq!(
+            loaded.appearance.message_sort,
+            config.appearance.message_sort
+        );
+    }
+
+    /// A sort with only its key read (written by hand) sorts in descending order.
+    #[test]
+    fn a_message_sort_without_its_direction_is_descending() {
+        use hermod_protocol::{MessageSort, SortKey};
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("accounts.toml");
+        fs::write(
+            &path,
+            "[appearance]\ndensity = \"compact\"\n\n[appearance.message_sort]\nkey = \"from\"\n",
+        )
+        .unwrap();
+        let config = Config::load(&path).unwrap();
+        assert_eq!(
+            config.appearance.message_sort,
+            MessageSort {
+                key: SortKey::From,
+                descending: true,
+            }
+        );
+    }
+
+    /// An order by unread or flagged, which earlier versions saved, loads as newest first.
+    #[test]
+    fn a_message_sort_by_unread_or_flagged_of_old_loads_as_newest_first() {
+        use hermod_protocol::MessageSort;
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("accounts.toml");
+        for key in ["unread", "flagged"] {
+            fs::write(
+                &path,
+                format!("[appearance.message_sort]\nkey = \"{key}\"\ndescending = false\n"),
+            )
+            .unwrap();
+            let config = Config::load(&path).unwrap();
+            assert_eq!(
+                config.appearance.message_sort,
+                MessageSort::default(),
+                "{key}"
+            );
+        }
     }
 
     /// A file from before signatures had names: the inline signature becomes a named one,

@@ -1,4 +1,4 @@
-use hermod_core::{AccountId, Flags, MailboxId, ModSeq, Uid, UidValidity};
+use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
 use hermod_store::{Envelope, Error, NewMessage, Store, SyncState};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -747,4 +747,225 @@ fn purging_the_search_index_takes_removed_words_off_disk() {
 
     assert!(!in_file("qqxjvzkplaintext"));
     assert!(in_file("ordinary"));
+}
+
+/// Five messages to sort, by uid: (arrival, sender, subject, flags).
+fn sortable() -> Vec<NewMessage<'static>> {
+    let messages: [(i64, &str, Option<&str>, &[&str]); 5] = [
+        (100, "Émile <emile@example.org>", Some("Re: beta"), &[]),
+        (
+            200,
+            "anna <anna@example.org>",
+            Some("Alpha"),
+            &["\\Seen", "\\Flagged"],
+        ),
+        (
+            300,
+            "\"Zed, Zoe\" <zoe@example.org>",
+            Some("AW: alpha"),
+            &["\\Seen"],
+        ),
+        (300, "<bob@example.org>", Some("Gamma"), &["\\Flagged"]),
+        (50, "Anna <other@example.org>", None, &["\\Seen"]),
+    ];
+    messages
+        .into_iter()
+        .zip(1..)
+        .map(|((date, from, subject, flags), uid)| {
+            let mut new = message(uid, "", b"raw", "");
+            new.internal_date = date;
+            new.envelope.from = Some(from.to_owned());
+            new.envelope.subject = subject.map(str::to_owned);
+            new.flags = flags.iter().copied().collect();
+            new
+        })
+        .collect()
+}
+
+/// Every key either way; equal keys newest first, then by id (the later of two at 300 first).
+#[test]
+fn the_list_order_follows_every_sort_key_and_breaks_ties_by_date_then_id() {
+    use hermod_protocol::{MessageFilter, MessageSort, SortKey};
+    let (_data_dir, mut store, inbox) = open_with_inbox();
+    let ids = store.insert_messages(inbox, &sortable()).unwrap();
+    let order = |key, descending| {
+        let listed = store
+            .listed_message_ids(
+                inbox,
+                MessageSort { key, descending },
+                MessageFilter::default(),
+                &[],
+            )
+            .unwrap();
+        listed
+            .iter()
+            .map(|id| ids.iter().position(|known| known == id).unwrap() + 1)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(SortKey::Date, true), [4, 3, 2, 1, 5]);
+    assert_eq!(order(SortKey::Date, false), [5, 1, 2, 3, 4]);
+    // Names before addresses' local parts, without case or accents; Anna twice, newest first.
+    assert_eq!(order(SortKey::From, false), [2, 5, 4, 1, 3]);
+    assert_eq!(order(SortKey::From, true), [3, 1, 4, 2, 5]);
+    // Without `Re:` and `AW:`; no subject first from A to Z.
+    assert_eq!(order(SortKey::Subject, false), [5, 3, 2, 1, 4]);
+    assert_eq!(order(SortKey::Subject, true), [4, 1, 3, 2, 5]);
+    // The default is the list's order of old: newest first, as the pages list it.
+    let pages: Vec<_> = store
+        .list_messages(inbox, 0, 10)
+        .unwrap()
+        .iter()
+        .map(|summary| summary.id)
+        .collect();
+    assert_eq!(
+        store
+            .listed_message_ids(inbox, MessageSort::default(), MessageFilter::default(), &[])
+            .unwrap(),
+        pages
+    );
+
+    store.set_hidden(ids[0], true).unwrap();
+    for key in SortKey::ALL {
+        let listed = store
+            .listed_message_ids(
+                inbox,
+                MessageSort {
+                    key,
+                    descending: false,
+                },
+                MessageFilter::default(),
+                &[],
+            )
+            .unwrap();
+        assert_eq!(listed.len(), 4, "{key:?}");
+        assert!(!listed.contains(&ids[0]), "{key:?}");
+    }
+}
+
+/// [`sortable`] with recipients and attachments: (recipients, has attachments) by uid.
+fn sortable_with_recipients() -> Vec<NewMessage<'static>> {
+    let more: [(Option<&str>, bool); 5] = [
+        (Some("Xavier <x@example.org>, Ann <a@example.org>"), true),
+        (Some("\"Berg, Ida\" <ida@example.org>"), true),
+        (Some("<carl@example.org>"), false),
+        (None, true),
+        (Some("Émma <emma@example.org>"), false),
+    ];
+    sortable()
+        .into_iter()
+        .zip(more)
+        .map(|(mut new, (to, has_attachments))| {
+            new.envelope.to = to.map(str::to_owned);
+            new.has_attachments = has_attachments;
+            new
+        })
+        .collect()
+}
+
+/// The positions (from 1) in `ids` of what the inbox lists by `sort` and `filter`, keeping
+/// `keep`.
+fn listed_positions(
+    store: &Store,
+    inbox: MailboxId,
+    ids: &[MessageId],
+    (sort, filter): (hermod_protocol::MessageSort, hermod_protocol::MessageFilter),
+    keep: &[MessageId],
+) -> Vec<usize> {
+    store
+        .listed_message_ids(inbox, sort, filter, keep)
+        .expect("listed ids")
+        .iter()
+        .map(|id| {
+            ids.iter()
+                .position(|known| known == id)
+                .expect("a known id")
+                + 1
+        })
+        .collect()
+}
+
+/// By the first recipient's name, else address; no recipient first from A to Z.
+#[test]
+fn the_list_sorts_by_recipient() {
+    use hermod_protocol::{MessageFilter, MessageSort, SortKey};
+    let (_data_dir, mut store, inbox) = open_with_inbox();
+    let ids = store
+        .insert_messages(inbox, &sortable_with_recipients())
+        .unwrap();
+    let by_to = |descending| {
+        let sort = MessageSort {
+            key: SortKey::To,
+            descending,
+        };
+        listed_positions(&store, inbox, &ids, (sort, MessageFilter::default()), &[])
+    };
+    assert_eq!(by_to(false), [4, 2, 3, 5, 1]);
+    assert_eq!(by_to(true), [1, 5, 3, 2, 4]);
+}
+
+/// Each filter alone and together (all must hold), in any order; kept messages stay whatever
+/// the filter, but only where they are listed.
+#[test]
+fn filters_list_only_the_unread_flagged_or_with_attachments() {
+    use hermod_protocol::{MessageFilter, MessageSort, SortKey};
+    let (_data_dir, mut store, inbox) = open_with_inbox();
+    let ids = store
+        .insert_messages(inbox, &sortable_with_recipients())
+        .unwrap();
+    let newest = MessageSort::default();
+    let filter = |unread, flagged, attachments| MessageFilter {
+        unread,
+        flagged,
+        attachments,
+    };
+    let listed = |sort, filter, keep: &[MessageId]| {
+        listed_positions(&store, inbox, &ids, (sort, filter), keep)
+    };
+    assert_eq!(
+        listed(newest, filter(false, false, false), &[]),
+        [4, 3, 2, 1, 5]
+    );
+    assert_eq!(listed(newest, filter(true, false, false), &[]), [4, 1]);
+    assert_eq!(listed(newest, filter(false, true, false), &[]), [4, 2]);
+    assert_eq!(listed(newest, filter(false, false, true), &[]), [4, 2, 1]);
+    assert_eq!(listed(newest, filter(true, true, false), &[]), [4]);
+    assert_eq!(listed(newest, filter(true, false, true), &[]), [4, 1]);
+    assert_eq!(listed(newest, filter(false, true, true), &[]), [4, 2]);
+    assert_eq!(listed(newest, filter(true, true, true), &[]), [4]);
+    let by_subject = newest.choose(SortKey::Subject);
+    assert_eq!(listed(by_subject, filter(true, false, false), &[]), [1, 4]);
+    let by_to = newest.choose(SortKey::To);
+    assert_eq!(listed(by_to, filter(false, true, false), &[]), [4, 2]);
+    assert_eq!(
+        listed(
+            newest.choose(SortKey::Date),
+            filter(false, false, true),
+            &[]
+        ),
+        [1, 2, 4]
+    );
+
+    // A read message kept in the list of the unread, in its place.
+    let unread = filter(true, false, false);
+    assert_eq!(listed(newest, unread, &[ids[2]]), [4, 3, 1]);
+    assert_eq!(listed(by_subject, unread, &[ids[2], ids[0]]), [3, 1, 4]);
+    // Kept, but deleted or listed elsewhere: gone all the same.
+    store.set_hidden(ids[2], true).unwrap();
+    assert_eq!(listed(newest, unread, &[ids[2], MessageId(9_999)]), [4, 1]);
+}
+
+#[test]
+fn summaries_are_loaded_by_their_ids() {
+    let (_data_dir, mut store, inbox) = open_with_inbox();
+    let ids = store.insert_messages(inbox, &sortable()).unwrap();
+    let wanted = [ids[3], ids[1], hermod_core::MessageId(9_999)];
+    let mut loaded: Vec<i64> = store
+        .message_summaries(&wanted)
+        .unwrap()
+        .iter()
+        .map(|summary| summary.id.0)
+        .collect();
+    loaded.sort_unstable();
+    assert_eq!(loaded, [ids[1].0, ids[3].0]);
+    assert_eq!(store.message_summaries(&[]).unwrap(), []);
 }

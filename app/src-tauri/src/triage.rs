@@ -5,7 +5,7 @@
 use crate::error::CommandResult;
 use crate::mail::{account_id, compose_draft_of};
 use hermod_engine::{ActionId, Connector, Engine, MailboxId, MessageId, UndoneSend};
-use hermod_protocol::ComposeOpen;
+use hermod_protocol::{ComposeOpen, MessageFilter, MessageSort, MessageSummary};
 use std::collections::BTreeMap;
 
 fn ids(messages: &[i64]) -> Vec<MessageId> {
@@ -82,14 +82,43 @@ pub(crate) async fn undo_send<C: Connector>(
     })
 }
 
-/// Every message id of a mailbox, newest first (to select them all).
+/// What a mailbox's list shows: in which order, filtered how, and which messages it keeps
+/// whatever the filter.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Listing {
+    pub(crate) sort: MessageSort,
+    pub(crate) filter: MessageFilter,
+    pub(crate) keep: Vec<i64>,
+}
+
+impl From<MessageSort> for Listing {
+    fn from(sort: MessageSort) -> Self {
+        Self {
+            sort,
+            ..Self::default()
+        }
+    }
+}
+
+/// The message ids of a mailbox's list in its order (and what selecting all selects).
 pub(crate) async fn message_ids<C: Connector>(
     engine: &Engine<C>,
     mailbox: i64,
+    listing: impl Into<Listing>,
 ) -> CommandResult<Vec<i64>> {
-    let all = usize::try_from(i64::MAX).unwrap_or(usize::MAX);
-    let messages = engine.messages(MailboxId(mailbox), 0, all).await?;
-    Ok(messages.into_iter().map(|message| message.id).collect())
+    let Listing { sort, filter, keep } = listing.into();
+    let ids = engine
+        .message_ids(MailboxId(mailbox), sort, filter, ids(&keep))
+        .await?;
+    Ok(ids.into_iter().map(|id| id.0).collect())
+}
+
+/// The summaries of the messages of a list page, by their ids (those gone are left out).
+pub(crate) async fn message_summaries<C: Connector>(
+    engine: &Engine<C>,
+    messages: &[i64],
+) -> CommandResult<Vec<MessageSummary>> {
+    Ok(engine.message_summaries(ids(messages)).await?)
 }
 
 /// Local changes and outgoing mail waiting for the server, by mail account (only the accounts
@@ -174,14 +203,19 @@ mod tests {
 
     async fn count(engine: &Engine<FakeConnector>, mailbox: &str) -> usize {
         let id = engine.mailbox_named(&work(), mailbox).await.unwrap();
-        message_ids(engine, id.0).await.unwrap().len()
+        message_ids(engine, id.0, MessageSort::default())
+            .await
+            .unwrap()
+            .len()
     }
 
     #[tokio::test]
     async fn a_bulk_archive_and_junk_go_to_their_special_mailboxes_and_undo_as_one() {
         let (_directory, engine) = setup().await;
         let inbox = engine.mailbox_named(&work(), "INBOX").await.unwrap();
-        let all = message_ids(&engine, inbox.0).await.unwrap();
+        let all = message_ids(&engine, inbox.0, MessageSort::default())
+            .await
+            .unwrap();
         assert_eq!(all.len(), 3);
 
         let archived = archive_messages(&engine, &all[..2]).await.unwrap();
@@ -203,11 +237,83 @@ mod tests {
         engine.shutdown().await;
     }
 
+    /// The subjects of the mailbox's list in `sort` order, its rows loaded by their ids.
+    async fn subjects(
+        engine: &Engine<FakeConnector>,
+        mailbox: i64,
+        sort: MessageSort,
+    ) -> Vec<String> {
+        let ids = message_ids(engine, mailbox, sort).await.unwrap();
+        let rows = message_summaries(engine, &ids).await.unwrap();
+        ids.iter()
+            .map(|id| {
+                let row = rows.iter().find(|row| row.id == *id).unwrap();
+                row.subject.clone().unwrap()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_list_order_follows_the_sort_and_rows_load_by_id() {
+        let (_directory, engine) = setup().await;
+        let inbox = engine.mailbox_named(&work(), "INBOX").await.unwrap();
+        let by_subject = MessageSort {
+            key: hermod_protocol::SortKey::Subject,
+            descending: false,
+        };
+        assert_eq!(
+            subjects(&engine, inbox.0, by_subject).await,
+            ["a", "b", "c"]
+        );
+        let backwards = by_subject.choose(hermod_protocol::SortKey::Subject);
+        assert_eq!(subjects(&engine, inbox.0, backwards).await, ["c", "b", "a"]);
+        assert_eq!(
+            subjects(&engine, inbox.0, MessageSort::default())
+                .await
+                .len(),
+            3
+        );
+        engine.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_filtered_list_shows_the_flagged_and_keeps_what_it_is_asked_to() {
+        let (_directory, engine) = setup().await;
+        let inbox = engine.mailbox_named(&work(), "INBOX").await.unwrap();
+        let all = message_ids(&engine, inbox.0, MessageSort::default())
+            .await
+            .unwrap();
+        set_flags(&engine, &all[1..2], "\\Flagged", true)
+            .await
+            .unwrap();
+        let flagged = |keep: &[i64]| Listing {
+            sort: MessageSort::default(),
+            filter: MessageFilter {
+                flagged: true,
+                ..MessageFilter::default()
+            },
+            keep: keep.to_vec(),
+        };
+        assert_eq!(
+            message_ids(&engine, inbox.0, flagged(&[])).await.unwrap(),
+            [all[1]]
+        );
+        assert_eq!(
+            message_ids(&engine, inbox.0, flagged(&[all[2]]))
+                .await
+                .unwrap(),
+            [all[1], all[2]]
+        );
+        engine.shutdown().await;
+    }
+
     #[tokio::test]
     async fn the_delete_plan_counts_mail_deleted_for_good() {
         let (_directory, engine) = setup().await;
         let inbox = engine.mailbox_named(&work(), "INBOX").await.unwrap();
-        let all = message_ids(&engine, inbox.0).await.unwrap();
+        let all = message_ids(&engine, inbox.0, MessageSort::default())
+            .await
+            .unwrap();
         // No Trash on this server: deleting is for good, but held for the undo window.
         assert_eq!(delete_plan(&engine, &all).await.unwrap(), (3, 0));
         assert!(delete_plan(&engine, &[9999]).await.is_err());
@@ -218,7 +324,9 @@ mod tests {
     async fn a_flag_change_is_undone_by_setting_it_back() {
         let (_directory, engine) = setup().await;
         let inbox = engine.mailbox_named(&work(), "INBOX").await.unwrap();
-        let all = message_ids(&engine, inbox.0).await.unwrap();
+        let all = message_ids(&engine, inbox.0, MessageSort::default())
+            .await
+            .unwrap();
         set_flags(&engine, &all, "\\Flagged", true).await.unwrap();
         set_flags(&engine, &all, "\\Flagged", false).await.unwrap();
         for id in all {

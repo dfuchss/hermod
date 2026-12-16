@@ -1,7 +1,7 @@
 // The context menu of the message list's rows: right-click, the context menu key or
 // Shift+F10; it acts on the selection the row is part of, else on the row.
 import { test, expect, shoot } from '../support/fixtures.js';
-import { dialog, mailbox, messageList, row, waitForInbox } from '../support/ui.js';
+import { dialog, mailbox, messageList, row, textCell, waitForInbox } from '../support/ui.js';
 
 const menu = (page) => page.getByRole('menu', { name: 'Message actions' });
 const item = (page, name) => menu(page).getByRole('menuitem', { name });
@@ -44,7 +44,7 @@ test('right-click a row: its actions, on that row', async ({ app }) => {
 test('the menu of a selected row acts on the whole selection', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
-  await row(page, /revised floor plan/).getByRole('gridcell').first().click();
+  await textCell(row(page, /revised floor plan/)).click();
   await page.keyboard.press('Shift+J');
   await expect(messageList(page).getByRole('row', { selected: true })).toHaveCount(2);
   const second = messageList(page).getByRole('row', { selected: true }).nth(1);
@@ -58,7 +58,7 @@ test('the menu of a selected row acts on the whole selection', async ({ app }) =
   await expect(row(page, /revised floor plan/)).toHaveCount(0);
 
   // A row outside the selection: the menu selects it and acts on it alone.
-  await row(page, /Load calculations/).getByRole('gridcell').first().click();
+  await textCell(row(page, /Load calculations/)).click();
   await page.keyboard.press('Shift+J');
   await row(page, /Lunch on Friday/).click({ button: 'right' });
   await expect(messageList(page).getByRole('row', { selected: true })).toHaveCount(1);
@@ -69,7 +69,7 @@ test('the keyboard opens and works the menu; outside clicks and scrolling close 
   const page = app.main;
   await waitForInbox(page);
   const target = row(page, /site meeting moved/);
-  await target.getByRole('gridcell').first().click();
+  await textCell(target).click();
   await expect(target).toBeFocused();
   await page.keyboard.press('Shift+F10');
   await expect(item(page, /Open in new window/)).toBeFocused();

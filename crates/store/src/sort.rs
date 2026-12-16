@@ -1,0 +1,313 @@
+//! The order of a mailbox's message list by any [`SortKey`]. By date the index gives the order;
+//! by another key the list reads the key of every listed message and sorts here: the list asks
+//! for ids only, so even a folder of 40k messages sorts in a few milliseconds, and a key such
+//! as a subject without its `Re:` or a name without its accents needs no index (or migration).
+
+use crate::Error;
+use hermod_core::{MailboxId, MessageId};
+use hermod_protocol::{MessageFilter, MessageSort, SortKey};
+use rusqlite::types::FromSql;
+use rusqlite::{Connection, params};
+
+/// What a reply or forward puts before a subject, in the languages mail clients write it
+/// (compared without case; `Re[2]:` and `AW(3):` count too).
+const REPLY_PREFIXES: &[&str] = &[
+    "re", "fw", "fwd", "aw", "wg", "sv", "vs", "antw", "tr", "rif", "enc",
+];
+
+/// The ids of the messages listed in `mailbox` (where a pending move puts them, without the
+/// hidden ones) that pass `filter`, and those of `keep` listed there whatever the filter, in
+/// `sort` order; equal keys newest first, then by id.
+pub(crate) fn listed_ids(
+    connection: &Connection,
+    mailbox: MailboxId,
+    sort: MessageSort,
+    filter: MessageFilter,
+    keep: &[MessageId],
+) -> Result<Vec<MessageId>, Error> {
+    let listed = Listed {
+        mailbox,
+        filter: filter_sql(filter),
+        keep: id_list(keep),
+    };
+    let descending = sort.descending;
+    match sort.key {
+        SortKey::Date => by_date(connection, &listed, descending),
+        SortKey::From => keyed(connection, &listed, "from_header", descending, |from| {
+            sender_key(Option::<String>::as_deref(&from))
+        }),
+        SortKey::To => keyed(connection, &listed, "to_header", descending, |to| {
+            sender_key(Option::<String>::as_deref(&to))
+        }),
+        SortKey::Subject => keyed(connection, &listed, "subject", descending, |subject| {
+            subject_key(Option::<String>::as_deref(&subject))
+        }),
+    }
+}
+
+/// What a list query selects: the mailbox, the filter's condition (after `hidden = 0`) and the
+/// ids kept whatever the filter (as a JSON array, the query's `?2`).
+struct Listed {
+    mailbox: MailboxId,
+    filter: String,
+    keep: String,
+}
+
+/// The condition of `filter`, to follow `hidden = 0`: empty for every message, else the marks
+/// asked for or one of the kept ids (`?2`).
+fn filter_sql(filter: MessageFilter) -> String {
+    let marks: Vec<&str> = [
+        (filter.unread, "seen = 0"),
+        (filter.flagged, "flagged = 1"),
+        (filter.attachments, "has_attachments = 1"),
+    ]
+    .into_iter()
+    .filter_map(|(asked, condition)| asked.then_some(condition))
+    .collect();
+    if marks.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " AND (({}) OR id IN (SELECT value FROM json_each(?2)))",
+            marks.join(" AND ")
+        )
+    }
+}
+
+/// `ids` as a JSON array.
+fn id_list(ids: &[MessageId]) -> String {
+    let ids: Vec<String> = ids.iter().map(|id| id.0.to_string()).collect();
+    format!("[{}]", ids.join(","))
+}
+
+/// By a key made of `column`: every listed message's key (made by `key`), date and id read,
+/// then sorted.
+fn keyed<T: FromSql, K: Ord>(
+    connection: &Connection,
+    listed: &Listed,
+    column: &str,
+    descending: bool,
+    key: impl Fn(T) -> K,
+) -> Result<Vec<MessageId>, Error> {
+    let mut statement = connection.prepare_cached(&format!(
+        "SELECT id, internal_date, {column} FROM messages
+         WHERE coalesce(pending_mailbox_id, mailbox_id) = ?1 AND hidden = 0{}",
+        listed.filter
+    ))?;
+    let read = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(K, i64, i64)> {
+        Ok((key(row.get(2)?), row.get(1)?, row.get(0)?))
+    };
+    let entries: Vec<(K, i64, i64)> = if listed.filter.is_empty() {
+        statement
+            .query_map([listed.mailbox.0], read)?
+            .collect::<Result<_, _>>()?
+    } else {
+        statement
+            .query_map(params![listed.mailbox.0, listed.keep], read)?
+            .collect::<Result<_, _>>()?
+    };
+    Ok(sorted(entries, descending))
+}
+
+/// By arrival: the order of the `messages_by_date` index, either way.
+fn by_date(
+    connection: &Connection,
+    listed: &Listed,
+    descending: bool,
+) -> Result<Vec<MessageId>, Error> {
+    let order = if descending {
+        "internal_date DESC, id DESC"
+    } else {
+        "internal_date ASC, id ASC"
+    };
+    let mut statement = connection.prepare_cached(&format!(
+        "SELECT id FROM messages
+         WHERE coalesce(pending_mailbox_id, mailbox_id) = ?1 AND hidden = 0{}
+         ORDER BY {order}",
+        listed.filter
+    ))?;
+    let read = |row: &rusqlite::Row<'_>| row.get(0).map(MessageId);
+    let ids: Vec<MessageId> = if listed.filter.is_empty() {
+        statement
+            .query_map([listed.mailbox.0], read)?
+            .collect::<Result<_, _>>()?
+    } else {
+        statement
+            .query_map(params![listed.mailbox.0, listed.keep], read)?
+            .collect::<Result<_, _>>()?
+    };
+    Ok(ids)
+}
+
+/// The ids of `entries` (key, date, id) by their key, equal keys newest first, then by id.
+fn sorted<K: Ord>(mut entries: Vec<(K, i64, i64)>, descending: bool) -> Vec<MessageId> {
+    entries.sort_unstable_by(|(key, date, id), (other_key, other_date, other_id)| {
+        let by_key = key.cmp(other_key);
+        let by_key = if descending { by_key.reverse() } else { by_key };
+        by_key
+            .then_with(|| other_date.cmp(date))
+            .then_with(|| other_id.cmp(id))
+    });
+    entries
+        .into_iter()
+        .map(|(_, _, id)| MessageId(id))
+        .collect()
+}
+
+/// The sender's name as the list shows it (else the address), to sort by: the first sender
+/// of a list, without quotes, case and accents.
+pub(crate) fn sender_key(from: Option<&str>) -> String {
+    fold(sender_name(from.unwrap_or_default().trim()).trim())
+}
+
+/// The display name of the first sender of `from`, else its address.
+fn sender_name(from: &str) -> &str {
+    if let Some(quoted) = from.strip_prefix('"') {
+        return quoted.split('"').next().unwrap_or_default();
+    }
+    let first = from.split(", ").next().unwrap_or_default();
+    match first.split_once('<') {
+        Some((name, _)) if !name.trim().is_empty() => name,
+        Some((_, address)) => address.split('>').next().unwrap_or_default(),
+        None => first,
+    }
+}
+
+/// A subject to sort by: without the `Re:`, `Fwd:`, `AW:` ... before it, case and accents.
+pub(crate) fn subject_key(subject: Option<&str>) -> String {
+    let mut rest = subject.unwrap_or_default().trim_start();
+    while let Some(after) = without_reply_prefix(rest) {
+        rest = after.trim_start();
+    }
+    fold(rest.trim_end())
+}
+
+/// `text` after one reply or forward prefix (`Re:`, `Re[2]:`, `Fwd:` ...), if it starts with one.
+fn without_reply_prefix(text: &str) -> Option<&str> {
+    let (word, rest) = text.split_once(':')?;
+    let word = word.trim_end();
+    // A count: `Re[2]`, `AW(3)`.
+    let word = match word.strip_suffix([']', ')']) {
+        Some(counted) => counted
+            .trim_end_matches(|character: char| character.is_ascii_digit())
+            .strip_suffix(['[', '('])?
+            .trim_end(),
+        None => word,
+    };
+    REPLY_PREFIXES
+        .iter()
+        .any(|prefix| word.eq_ignore_ascii_case(prefix))
+        .then_some(rest)
+}
+
+/// `text` in lower case with the accents of Latin letters taken off (`É` is `e`, `ß` is
+/// `ss`), so that names and subjects sort as people read them.
+pub(crate) fn fold(text: &str) -> String {
+    let mut folded = String::with_capacity(text.len());
+    for character in text.chars().flat_map(char::to_lowercase) {
+        match base_letters(character) {
+            Some(base) => folded.push_str(base),
+            None => folded.push(character),
+        }
+    }
+    folded
+}
+
+/// The letters a lower-case accented Latin letter sorts as; None for any other character.
+fn base_letters(character: char) -> Option<&'static str> {
+    Some(match character {
+        'à'..='å' | 'ā' | 'ă' | 'ą' => "a",
+        'æ' => "ae",
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c",
+        'ð' | 'ď' | 'đ' => "d",
+        'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => "e",
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => "g",
+        'ĥ' | 'ħ' => "h",
+        'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => "i",
+        'ĵ' => "j",
+        'ķ' => "k",
+        'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => "l",
+        'ñ' | 'ń' | 'ņ' | 'ň' => "n",
+        'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => "o",
+        'œ' => "oe",
+        'ŕ' | 'ŗ' | 'ř' => "r",
+        'ß' => "ss",
+        'ś' | 'ŝ' | 'ş' | 'š' => "s",
+        'ţ' | 'ť' | 'ŧ' => "t",
+        'þ' => "th",
+        'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => "u",
+        'ŵ' => "w",
+        'ý' | 'ÿ' | 'ŷ' => "y",
+        'ź' | 'ż' | 'ž' => "z",
+        // Combining accents (a decomposed `é`, the dot `İ` lowers to).
+        '\u{300}'..='\u{36f}' => "",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cmp::Ordering;
+
+    /// Orders text keys as [`listed_ids`] does.
+    fn compare(first: &str, second: &str) -> Ordering {
+        fold(first).cmp(&fold(second))
+    }
+
+    #[test]
+    fn senders_sort_by_their_name_else_their_address() {
+        assert_eq!(
+            sender_key(Some("Émile Zola <emile@example.org>")),
+            "emile zola"
+        );
+        assert_eq!(
+            sender_key(Some("\"Doe, Jane\" <jane@example.org>")),
+            "doe, jane"
+        );
+        assert_eq!(sender_key(Some("<Bob@Example.org>")), "bob@example.org");
+        assert_eq!(
+            sender_key(Some("carol@example.org, dave@example.org")),
+            "carol@example.org"
+        );
+        assert_eq!(
+            sender_key(Some("  Ann <ann@example.org>, Bob <bob@example.org>")),
+            "ann"
+        );
+        assert_eq!(sender_key(None), "");
+    }
+
+    #[test]
+    fn subjects_sort_without_reply_prefixes_case_and_accents() {
+        assert_eq!(subject_key(Some("Re: AW: Fwd: Plan")), "plan");
+        assert_eq!(subject_key(Some("RE[2]: wg:Plan ")), "plan");
+        assert_eq!(subject_key(Some("Sv(3): Été")), "ete");
+        assert_eq!(subject_key(Some("Reply: plan")), "reply: plan");
+        assert_eq!(subject_key(Some("Meeting: 10:00")), "meeting: 10:00");
+        assert_eq!(subject_key(Some("Re[x]: plan")), "re[x]: plan");
+        assert_eq!(subject_key(Some("Re:")), "");
+        assert_eq!(subject_key(None), "");
+    }
+
+    #[test]
+    fn accents_and_case_do_not_change_the_order() {
+        assert_eq!(fold("Straße ÆØÅ Łódź"), "strasse aeoa lodz");
+        assert_eq!(compare("Ärger", "Apfel"), Ordering::Greater);
+        assert_eq!(compare("émile", "Emile"), Ordering::Equal);
+        assert_eq!(compare("zoe", "Zoë"), Ordering::Equal);
+        assert_eq!(fold("e\u{301}"), "e");
+    }
+
+    #[test]
+    fn equal_keys_are_newest_first_then_by_id_either_way() {
+        let entries = vec![
+            ("b".to_owned(), 10, 1),
+            ("a".to_owned(), 10, 2),
+            ("b".to_owned(), 20, 3),
+            ("b".to_owned(), 10, 4),
+        ];
+        let ids = |sorted: Vec<MessageId>| sorted.into_iter().map(|id| id.0).collect::<Vec<_>>();
+        assert_eq!(ids(sorted(entries.clone(), false)), [2, 3, 4, 1]);
+        assert_eq!(ids(sorted(entries, true)), [3, 4, 1, 2]);
+    }
+}

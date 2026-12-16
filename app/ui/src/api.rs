@@ -6,9 +6,9 @@ use hermod_protocol::{
     AppInfo, AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, ComposeOpen,
     ConnectionState, DisplayMessage, DownloadOptions, FailedMail, FoundKey, FreeSpace,
     FreeSpaceRequest, Invitation, InvitationResponse, MailboxSummary, MessageAuthentication,
-    MessageSummary, NewAccount, NewDavAccount, ProtectionScheme, RecipientKeyStatus,
-    RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage, SearchRequest, SenderCrypto,
-    ServerSearchRequest, ServerSearchResult,
+    MessageFilter, MessageSort, MessageSummary, NewAccount, NewDavAccount, ProtectionScheme,
+    RecipientKeyStatus, RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage, SearchRequest,
+    SenderCrypto, ServerSearchRequest, ServerSearchResult,
 };
 use std::collections::BTreeMap;
 
@@ -104,8 +104,18 @@ crate::tauri::commands! {
     /// How long changes and sent mail can be undone, in seconds.
     pub(crate) fn undo_seconds() -> u64;
 
-    /// Every message id of a mailbox, newest first.
-    pub(crate) fn list_message_ids(mailbox: i64) -> Vec<i64>;
+    /// The message ids of a mailbox in `sort` order: those that pass `filter`, and those of
+    /// `keep` listed there whatever the filter.
+    pub(crate) fn list_message_ids(
+        mailbox: i64,
+        sort: MessageSort,
+        filter: MessageFilter,
+        keep: &[i64],
+    ) -> Vec<i64>;
+
+    /// The rows of a list page by their message ids, in no particular order (those gone are
+    /// left out).
+    pub(crate) fn list_message_summaries(ids: &[i64]) -> Vec<MessageSummary>;
 
     /// Changes and outgoing mail waiting for the server, by account.
     pub(crate) fn pending_changes() -> BTreeMap<String, usize>;

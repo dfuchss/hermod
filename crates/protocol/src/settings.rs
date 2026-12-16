@@ -1,7 +1,7 @@
 //! The settings screen: preferences of the whole app, sender identities per account and the
 //! security settings of an account.
 
-use crate::ProtectionScheme;
+use crate::{MessageSort, ProtectionScheme};
 use serde::{Deserialize, Serialize};
 
 /// How tall the rows of the message list are.
@@ -92,6 +92,9 @@ pub struct GeneralSettings {
     /// The width of the sidebar with the accounts and folders, in pixels; None: the default.
     #[serde(default)]
     pub sidebar_width: Option<u32>,
+    /// The order of the message list, the same for every mailbox.
+    #[serde(default)]
+    pub message_sort: MessageSort,
     /// Adding an account may look up the domain (never the address) in Thunderbird's
     /// provider database at Mozilla.
     #[serde(default = "provider_database_by_default")]
@@ -123,6 +126,7 @@ impl Default for GeneralSettings {
             mail_layout: MailLayout::default(),
             stacked_list_height: None,
             sidebar_width: None,
+            message_sort: MessageSort::default(),
             provider_database: provider_database_by_default(),
             intro: IntroState::Due,
         }
@@ -254,20 +258,28 @@ mod tests {
         fields.remove("mail_layout");
         fields.remove("stacked_list_height");
         fields.remove("sidebar_width");
+        fields.remove("message_sort");
         let old: GeneralSettings = serde_json::from_value(value).unwrap();
         assert_eq!(old.mail_layout, MailLayout::Stacked);
         assert_eq!(old.stacked_list_height, None);
         assert_eq!(old.sidebar_width, None);
+        assert_eq!(old.message_sort, MessageSort::default());
         let columns = GeneralSettings {
             mail_layout: MailLayout::Columns,
             stacked_list_height: Some(300),
             sidebar_width: Some(280),
+            message_sort: MessageSort {
+                key: crate::SortKey::Subject,
+                descending: false,
+            },
             ..GeneralSettings::default()
         };
         let json = serde_json::to_value(columns).unwrap();
         assert_eq!(json["mail_layout"], "columns");
         assert_eq!(json["stacked_list_height"], 300);
         assert_eq!(json["sidebar_width"], 280);
+        assert_eq!(json["message_sort"]["key"], "subject");
+        assert_eq!(json["message_sort"]["descending"], false);
         assert_eq!(
             serde_json::from_value::<GeneralSettings>(json).unwrap(),
             columns

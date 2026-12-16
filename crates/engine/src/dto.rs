@@ -54,6 +54,7 @@ pub(crate) fn message_summary(message: hermod_store::MessageSummary) -> MessageS
         date: message.envelope.date.unwrap_or(message.internal_date),
         subject: message.envelope.subject,
         from: message.envelope.from,
+        to: message.envelope.to,
         flags: message.flags.iter().map(str::to_owned).collect(),
         size: message.size,
         has_attachments: message.has_attachments,

@@ -15,7 +15,7 @@ use hermod_gpg::{GpgBackend, GpgsmBackend, PassphrasePrompt};
 use hermod_mime::{Draft, Mailbox, ReplyKind};
 use hermod_protocol::{
     AccountSummary, ConnectionState, DisplayMessage, EncryptionSummary, EngineEvent,
-    MailboxSummary, MessageSummary,
+    MailboxSummary, MessageFilter, MessageSort, MessageSummary,
 };
 use hermod_store::{Batch, MessageState};
 use std::collections::{BTreeMap, HashMap};
@@ -479,6 +479,33 @@ impl<C: Connector> Engine<C> {
             .read(move |store| store.list_messages(mailbox, offset, limit))
             .await?;
         Ok(messages.into_iter().map(dto::message_summary).collect())
+    }
+
+    /// The ids of the messages listed in `mailbox` that pass `filter` (and of those of `keep`
+    /// listed there whatever the filter), in `sort` order (equal keys newest first).
+    pub async fn message_ids(
+        &self,
+        mailbox: MailboxId,
+        sort: MessageSort,
+        filter: MessageFilter,
+        keep: Vec<MessageId>,
+    ) -> Result<Vec<MessageId>, Error> {
+        self.store
+            .read(move |store| store.listed_message_ids(mailbox, sort, filter, &keep))
+            .await
+    }
+
+    /// The summaries of those of `messages` still stored, in no particular order: the rows of
+    /// a list page whose ids [`Self::message_ids`] gave.
+    pub async fn message_summaries(
+        &self,
+        messages: Vec<MessageId>,
+    ) -> Result<Vec<MessageSummary>, Error> {
+        let summaries = self
+            .store
+            .read(move |store| store.message_summaries(&messages))
+            .await?;
+        Ok(summaries.into_iter().map(dto::message_summary).collect())
     }
 
     /// A page of the account's mailbox named `name` (as the server names it), newest first:

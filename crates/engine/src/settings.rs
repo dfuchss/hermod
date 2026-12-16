@@ -11,7 +11,8 @@ use hermod_core::AccountId;
 use hermod_mime::{Draft, Mailbox};
 use hermod_protocol::{
     AccountSecurity, CalendarView, Density, GeneralSettings, Identity, IntroState, MailLayout,
-    PinnedKey, ProtectionScheme, RevocationChoice, SchemeDefaults, Signature, SignaturePosition,
+    MessageSort, PinnedKey, ProtectionScheme, RevocationChoice, SchemeDefaults, Signature,
+    SignaturePosition,
 };
 use hermod_store::HtmlScope;
 use serde::{Deserialize, Serialize};
@@ -47,6 +48,10 @@ pub struct Appearance {
     /// The intro was finished or skipped; it opens by itself only before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub intro_done: bool,
+    /// The order of the message list (`[appearance.message_sort]`), the same for every
+    /// mailbox. Last: a table follows the plain values.
+    #[serde(default, skip_serializing_if = "MessageSort::is_default")]
+    pub message_sort: MessageSort,
 }
 
 /// The `[compose]` table.
@@ -180,6 +185,7 @@ impl<C: Connector> Engine<C> {
             mail_layout: preferences.appearance.mail_layout,
             stacked_list_height: preferences.appearance.stacked_list_height,
             sidebar_width: preferences.appearance.sidebar_width,
+            message_sort: preferences.appearance.message_sort,
             signature_position: preferences.compose.signature_position,
             provider_database: preferences.discovery.provider_database,
             intro: if preferences.appearance.intro_done {
@@ -191,7 +197,8 @@ impl<C: Connector> Engine<C> {
     }
 
     /// Changes the General settings and saves them; the undo window applies to changes made
-    /// from now on. The mail layout and the list height are left alone: only
+    /// from now on. The mail layout, the list height, the sidebar width and the order of the
+    /// message list are left alone: only
     /// [`Self::set_mail_layout`] writes them, so an older copy of the settings never puts back
     /// an older height.
     pub async fn set_general_settings(&self, general: GeneralSettings) -> Result<(), Error> {
@@ -218,13 +225,15 @@ impl<C: Connector> Engine<C> {
         self.save_or_restore(old).await
     }
 
-    /// Changes the mail layout and the height of the list above the reader, and nothing else:
+    /// Changes the mail layout, the height of the list above the reader, the width of the
+    /// sidebar and the order of the message list, and nothing else:
     /// the splitter saves often, and must never write back other preferences.
     pub async fn set_mail_layout(
         &self,
         layout: MailLayout,
         stacked_list_height: Option<u32>,
         sidebar_width: Option<u32>,
+        message_sort: MessageSort,
     ) -> Result<(), Error> {
         let old = {
             let mut user = self.user_settings();
@@ -232,6 +241,7 @@ impl<C: Connector> Engine<C> {
             user.preferences.appearance.mail_layout = layout;
             user.preferences.appearance.stacked_list_height = stacked_list_height;
             user.preferences.appearance.sidebar_width = sidebar_width;
+            user.preferences.appearance.message_sort = message_sort;
             old
         };
         self.save_or_restore(old).await
