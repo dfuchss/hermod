@@ -208,6 +208,8 @@ pub fn run() {
             storage::storage_usage,
             storage::free_space_preview,
             storage::free_space,
+            storage::database_size,
+            storage::compact_database,
             storage::search_on_server,
             data_location::data_location,
             data_location::choose_data_dir,

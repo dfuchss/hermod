@@ -4,11 +4,11 @@ use crate::tauri::call;
 use hermod_protocol::{
     AccountStorage, AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery,
     AppInfo, AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, ComposeOpen,
-    ConnectionState, DisplayMessage, DownloadOptions, FailedMail, FoundKey, FreeSpace,
-    FreeSpaceRequest, Invitation, InvitationResponse, MailboxSummary, MessageAuthentication,
-    MessageFilter, MessageSort, MessageSummary, NewAccount, NewDavAccount, ProtectionScheme,
-    RecipientKeyStatus, RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage, SearchRequest,
-    SenderCrypto, ServerSearchRequest, ServerSearchResult,
+    ConnectionState, DatabaseCompaction, DisplayMessage, DownloadOptions, FailedMail, FoundKey,
+    FreeSpace, FreeSpaceRequest, Invitation, InvitationResponse, MailboxSummary,
+    MessageAuthentication, MessageFilter, MessageSort, MessageSummary, NewAccount, NewDavAccount,
+    ProtectionScheme, RecipientKeyStatus, RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage,
+    SearchRequest, SenderCrypto, ServerSearchRequest, ServerSearchResult,
 };
 use std::collections::BTreeMap;
 
@@ -213,6 +213,12 @@ crate::tauri::commands! {
 
     /// Drops the bodies of old or large mail the server keeps.
     pub(crate) fn free_space(request: &FreeSpaceRequest) -> FreeSpace;
+
+    /// What the database files take on disk, in bytes.
+    pub(crate) fn database_size() -> u64;
+
+    /// Shrinks the database; its size before and after.
+    pub(crate) fn compact_database() -> DatabaseCompaction;
 
     /// Searches the IMAP servers; the stored messages they found.
     pub(crate) fn search_on_server(request: &ServerSearchRequest) -> ServerSearchResult;

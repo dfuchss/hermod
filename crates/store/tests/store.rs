@@ -969,3 +969,40 @@ fn summaries_are_loaded_by_their_ids() {
     assert_eq!(loaded, [ids[1].0, ids[3].0]);
     assert_eq!(store.message_summaries(&[]).unwrap(), []);
 }
+
+#[test]
+fn compacting_shrinks_the_files_after_mass_deletion_and_keeps_search_working() {
+    let (_data_dir, mut store, inbox) = open_with_inbox();
+    let bodies: Vec<String> = (0..300)
+        .map(|n| {
+            (0..150)
+                .map(|word| format!("w{n}x{word}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    let messages: Vec<NewMessage<'_>> = bodies
+        .iter()
+        .enumerate()
+        .map(|(n, body)| message(u32::try_from(n).unwrap() + 1, "bulk", b"raw", body))
+        .collect();
+    let ids = store.insert_messages(inbox, &messages).expect("insert");
+    let removed: Vec<Uid> = (2..=300).map(Uid).collect();
+    store.remove_messages(inbox, &removed).expect("remove");
+    store.scrub_wal().expect("scrub");
+    let grown = store.file_bytes().expect("size");
+
+    let done = store.compact().expect("compact");
+
+    assert!(done.before_bytes >= grown / 2, "measured before it ran");
+    assert!(
+        done.after_bytes < grown / 2,
+        "shrunk from {grown} to {}",
+        done.after_bytes
+    );
+    assert_eq!(done.after_bytes, store.file_bytes().expect("size"));
+    assert_eq!(store.search("w0x7", 10).expect("search"), [ids[0]]);
+    assert_eq!(store.search("w5x7", 10).expect("search"), Vec::new());
+    let reopened = store.reader().expect("reader");
+    assert_eq!(reopened.search("w0x149", 10).expect("search"), [ids[0]]);
+}

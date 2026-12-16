@@ -5,8 +5,8 @@ use crate::error::CommandResult;
 use crate::mail::account_id;
 use crate::state::AppState;
 use hermod_engine::{
-    AccountStorage, Connector, DownloadOptions, Engine, FreeSpace, FreeSpaceRequest, MailboxId,
-    ServerSearchRequest, ServerSearchResult,
+    AccountStorage, Connector, DatabaseCompaction, DownloadOptions, Engine, FreeSpace,
+    FreeSpaceRequest, MailboxId, ServerSearchRequest, ServerSearchResult,
 };
 use tauri::{AppHandle, State};
 
@@ -81,6 +81,21 @@ pub(crate) async fn free_space(
     request: FreeSpaceRequest,
 ) -> CommandResult<FreeSpace> {
     Ok(state.engine.free_space(&request).await?)
+}
+
+/// What the database files (index and WAL) take on disk, in bytes.
+#[tauri::command]
+pub(crate) async fn database_size(state: State<'_, AppState>) -> CommandResult<u64> {
+    Ok(state.engine.database_size().await?)
+}
+
+/// Shrinks the database and drops what deleted mail left in it. Waits for the store's writer
+/// (a sync under way finishes its current step first) and can take a minute on a large store.
+#[tauri::command]
+pub(crate) async fn compact_database(
+    state: State<'_, AppState>,
+) -> CommandResult<DatabaseCompaction> {
+    Ok(state.engine.compact_database().await?)
 }
 
 /// Searches the IMAP servers (for mail whose body is not stored).

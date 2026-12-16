@@ -159,6 +159,13 @@ pub struct FreeSpace {
     pub bytes: u64,
 }
 
+/// What compacting the database did: the bytes its files took before and after.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatabaseCompaction {
+    pub before_bytes: u64,
+    pub after_bytes: u64,
+}
+
 /// A search on the IMAP servers themselves (`UID SEARCH`), for mail whose body is not stored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerSearchRequest {

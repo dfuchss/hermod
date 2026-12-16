@@ -152,6 +152,13 @@ pub enum Error {
         .free / 1_000_000
     )]
     NotEnoughSpace { needed: u64, free: u64 },
+    /// The disk has too little free space to compact the database ([`Store::compact`]).
+    #[error(
+        "not enough free disk space to compact the database: it needs about {} MB, {} MB are free",
+        .needed.div_ceil(1_000_000),
+        .free / 1_000_000
+    )]
+    CompactNeedsSpace { needed: u64, free: u64 },
     #[error("unknown mailbox {0}")]
     UnknownMailbox(MailboxId),
     #[error("unknown message {0}")]
@@ -272,6 +279,14 @@ pub struct MessageState {
     pub known_modseq: Option<ModSeq>,
     /// Where a pending local move lists it (see [`Store::set_pending_mailbox`]).
     pub pending_mailbox: Option<MailboxId>,
+}
+
+/// What [`Store::compact`] did: the bytes the database files (`index.sqlite` and its WAL)
+/// took before and after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Compacted {
+    pub before_bytes: u64,
+    pub after_bytes: u64,
 }
 
 /// The offline mail store of one data directory.
@@ -463,6 +478,54 @@ impl Store {
             [],
         )?;
         Ok(())
+    }
+
+    /// What `index.sqlite` and its WAL take on disk, in bytes.
+    pub fn file_bytes(&self) -> Result<u64, Error> {
+        let size = |name: &str| -> Result<u64, Error> {
+            let path = self.data_dir.join(name);
+            match std::fs::metadata(&path) {
+                Ok(metadata) => Ok(metadata.len()),
+                Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(0),
+                Err(source) => Err(Error::Io { path, source }),
+            }
+        };
+        Ok(size("index.sqlite")? + size("index.sqlite-wal")?)
+    }
+
+    /// Shrinks the database file and drops what deleted mail leaves in it: merges the
+    /// full-text indexes (a contentless index keeps the words of deleted rows in its segments
+    /// until they are merged), empties the WAL, rebuilds the file without its free pages
+    /// (`VACUUM`) and empties the WAL again. The disk needs room for a second copy of the
+    /// database ([`Error::CompactNeedsSpace`], checked first). Runs on this connection, so
+    /// nothing else is open on it; the caller holds the writer, so no change waits half-done
+    /// (readers may stay open: in WAL mode they neither block nor are blocked, and a reader
+    /// that holds the WAL only leaves part of it for the next checkpoint). Cost grows with
+    /// the store (a minute for a large one).
+    pub fn compact(&self) -> Result<Compacted, Error> {
+        let before_bytes = self.file_bytes()?;
+        // The rebuilt copy is written to the WAL (and a temporary file) beside the old file.
+        let needed = before_bytes.saturating_mul(2);
+        let free = fs4::available_space(&self.data_dir).map_err(|source| Error::Io {
+            path: self.data_dir.clone(),
+            source,
+        })?;
+        if free < needed {
+            return Err(Error::CompactNeedsSpace { needed, free });
+        }
+        for table in ["message_search", "contact_search"] {
+            self.connection.execute(
+                &format!("INSERT INTO {table} ({table}) VALUES ('optimize')"),
+                [],
+            )?;
+        }
+        self.scrub_wal()?;
+        self.connection.execute_batch("VACUUM")?;
+        self.scrub_wal()?;
+        Ok(Compacted {
+            before_bytes,
+            after_bytes: self.file_bytes()?,
+        })
     }
 
     /// A hash of the store's schema and its version (see [`Error::SchemaMismatch`]).

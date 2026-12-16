@@ -12,7 +12,7 @@ use crate::connector::Connector;
 use crate::engine::Engine;
 use crate::error::Error;
 use hermod_core::{AccountId, MailboxId};
-use hermod_protocol::{AccountStorage, FreeSpace, FreeSpaceRequest};
+use hermod_protocol::{AccountStorage, DatabaseCompaction, FreeSpace, FreeSpaceRequest};
 use hermod_store::{BodyCriteria, DroppableBody, Store};
 use std::path::Path;
 
@@ -83,6 +83,23 @@ impl<C: Connector> Engine<C> {
                 local: account.incoming_is_local(),
             })
             .collect())
+    }
+
+    /// What the database files (`index.sqlite` and its WAL) take on disk, in bytes.
+    pub async fn database_size(&self) -> Result<u64, Error> {
+        self.store.read(hermod_store::Store::file_bytes).await
+    }
+
+    /// Shrinks the database (see [`hermod_store::Store::compact`]): a task on the store's
+    /// writer, on a blocking thread. Syncs and other changes wait for it, and it waits for
+    /// the task now running; a large store takes about a minute. Fails with a clear error
+    /// when the disk has no room for a second copy of the database.
+    pub async fn compact_database(&self) -> Result<DatabaseCompaction, Error> {
+        let done = self.store.run(|store| store.compact()).await?;
+        Ok(DatabaseCompaction {
+            before_bytes: done.before_bytes,
+            after_bytes: done.after_bytes,
+        })
     }
 
     /// What [`Self::free_space`] would drop now, without dropping anything: how many messages

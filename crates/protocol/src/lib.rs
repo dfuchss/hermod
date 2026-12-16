@@ -50,8 +50,8 @@ pub use discovery::{
 };
 pub use download::{
     AccountStorage, BodyDownload, DataDirMoveMode, DataDirMoveProgress, DataDirMoved,
-    DataDirTarget, DataLocation, DownloadOptions, DownloadPolicy, FolderDownload, FreeSpace,
-    FreeSpaceRequest, ServerSearchRequest, ServerSearchResult,
+    DataDirTarget, DataLocation, DatabaseCompaction, DownloadOptions, DownloadPolicy,
+    FolderDownload, FreeSpace, FreeSpaceRequest, ServerSearchRequest, ServerSearchResult,
 };
 pub use mail::{
     AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, ComposeOpen, ComposeRequest,

@@ -230,6 +230,8 @@ What an IMAP account downloads, edited in Settings → Storage. An account witho
 
 A change applies from the next sync. A folder you rename in Hermod keeps its entry; one renamed by another program falls back to the account's.
 
+Settings → Storage → Database shows the size of `index.sqlite` (with its write-ahead log) and *Compact database*, which merges the search indexes, empties the log and rebuilds the file without its free pages, so a removed account's space goes back to the disk. It needs free disk space about twice the file's size, waits for a sync step under way, and reports "Compacted: before → after". It changes no setting and no mail.
+
 ## Preferences
 
 | Table and key | Type, default | Settings | Meaning |

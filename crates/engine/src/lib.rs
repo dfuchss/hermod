@@ -117,8 +117,8 @@ pub use hermod_dav::{collection_key, is_https, normalized_url};
 pub use hermod_gpg::CREATE_NO_WINDOW;
 pub use hermod_gpg::{GpgBackend, GpgsmBackend, PassphrasePrompt, RevocationChecks};
 pub use hermod_protocol::{
-    AccountStorage, BodyDownload, DownloadOptions, DownloadPolicy, FolderDownload, FreeSpace,
-    FreeSpaceRequest, ServerSearchRequest, ServerSearchResult,
+    AccountStorage, BodyDownload, DatabaseCompaction, DownloadOptions, DownloadPolicy,
+    FolderDownload, FreeSpace, FreeSpaceRequest, ServerSearchRequest, ServerSearchResult,
 };
 pub use hermod_protocol::{
     AccountSummary, AddressBookSummary, AgendaItem, AgendaQuery, Attendee, CalendarSummary,

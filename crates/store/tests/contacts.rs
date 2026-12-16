@@ -399,3 +399,27 @@ fn contacts_are_found_by_an_address_in_any_case() {
         Vec::<hermod_core::contacts::ContactId>::new()
     );
 }
+
+#[test]
+fn compacting_keeps_contact_search_working() {
+    let (_directory, mut store, book) = open_with_book();
+    upsert(
+        &mut store,
+        book,
+        vec![
+            contact("a", "1", "Ada Lovelace", &["ada@example.org"]),
+            contact("b", "1", "Bertrand Gone", &["bertrand@example.org"]),
+        ],
+    );
+    let gone = store
+        .contacts_with_email("bertrand@example.org")
+        .expect("lookup");
+    for id in gone {
+        store.remove_contact(id).expect("remove");
+    }
+
+    store.compact().expect("compact");
+
+    assert_eq!(emails(&store, "ada"), ["ada@example.org"]);
+    assert_eq!(emails(&store, "bertrand"), Vec::<String>::new());
+}

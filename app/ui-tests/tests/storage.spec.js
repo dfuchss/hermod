@@ -129,3 +129,16 @@ test('the mail data moves to another folder, the old copy stays', async ({ app }
   await expect(toast(page, /uses this folder now/)).toBeVisible();
   expect(existsSync(join(demo, 'data', 'index.sqlite'))).toBe(true);
 });
+
+test('compact database reports the size before and after', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await page.keyboard.press('Meta+,');
+  const settings = page.getByRole('region', { name: 'Settings' });
+  await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Storage' }).click();
+  await expect(settings.getByText(/^Index: /)).toBeVisible();
+  const compact = settings.getByRole('button', { name: 'Compact database' });
+  await compact.click();
+  await expect(settings.getByText(/^Compacted: .+ \u2192 .+/)).toBeVisible();
+  await expect(compact).toBeEnabled();
+});

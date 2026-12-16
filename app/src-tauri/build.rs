@@ -151,6 +151,8 @@ const COMMANDS: &[&str] = &[
     "storage_usage",
     "free_space_preview",
     "free_space",
+    "database_size",
+    "compact_database",
     "search_on_server",
     "data_location",
     "choose_data_dir",

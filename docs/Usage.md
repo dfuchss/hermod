@@ -181,7 +181,7 @@ By default Hermod downloads every message of an IMAP account whole. Settings →
 
 Mail kept by its header cannot be searched by its text, so **On the server** in the search box asks the server. POP3 accounts have no such options: their mail lives only here.
 
-The **Space on this computer** list shows what each account's mail takes. **Free space** drops the bodies of old or large mail that the server still has (choose *Older than* and *Or larger than*; *Show what it frees* first). The mail stays in the list and its body comes back when you open it. It never drops drafts, unsent or queued mail, POP3 and local mail, or bodies under 8 KB.
+The **Space on this computer** list shows what each account's mail takes. **Compact database** (Settings → Storage → Database) rebuilds the index file to give back the space deleted mail left in it, for example after removing an account; it needs free disk space about the size of the index and can take a minute on a large store. **Free space** drops the bodies of old or large mail that the server still has (choose *Older than* and *Or larger than*; *Show what it frees* first). The mail stays in the list and its body comes back when you open it. It never drops drafts, unsent or queued mail, POP3 and local mail, or bodies under 8 KB.
 
 ## Keyboard shortcuts
 

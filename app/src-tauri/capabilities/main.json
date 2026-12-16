@@ -146,6 +146,8 @@
     "allow-storage-usage",
     "allow-free-space-preview",
     "allow-free-space",
+    "allow-database-size",
+    "allow-compact-database",
     "allow-data-location",
     "allow-choose-data-dir",
     "allow-move-data-dir",

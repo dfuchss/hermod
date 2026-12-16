@@ -10,8 +10,8 @@ use crate::settings::{AccountPicker, SettingRow};
 use crate::state::{NoticeKind, Ui};
 use crate::toasts::NewToast;
 use hermod_protocol::{
-    AccountStorage, BodyDownload, DownloadOptions, DownloadPolicy, FolderDownload, FreeSpace,
-    FreeSpaceRequest, MailboxSummary,
+    AccountStorage, BodyDownload, DatabaseCompaction, DownloadOptions, DownloadPolicy,
+    FolderDownload, FreeSpace, FreeSpaceRequest, MailboxSummary,
 };
 use leptos::prelude::*;
 
@@ -189,6 +189,7 @@ pub(crate) fn StorageSection() -> impl IntoView {
         </Show>
         <StorageUse account />
         <crate::data_location::DataLocationSection />
+        <DatabaseSection />
     }
 }
 
@@ -357,6 +358,68 @@ fn StorageUse(account: RwSignal<String>) -> impl IntoView {
         <Show when=imap>
             <FreeSpaceForm account reload=load />
         </Show>
+    }
+}
+
+/// "Compacted: 200 MB -> 40 MB": what compacting the database did.
+fn compacted_text(done: DatabaseCompaction) -> String {
+    format!(
+        "Compacted: {} \u{2192} {}",
+        size_text(done.before_bytes),
+        size_text(done.after_bytes)
+    )
+}
+
+/// The size of the database and Compact database, which frees what deleted mail leaves in it.
+#[component]
+fn DatabaseSection() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let size = RwSignal::new(None::<u64>);
+    let busy = RwSignal::new(false);
+    let result = RwSignal::new(String::new());
+    let load = move || {
+        leptos::task::spawn_local(async move {
+            let _ = size.try_set(ui.report(api::database_size().await));
+        });
+    };
+    load();
+    let compact = move |_| {
+        busy.set(true);
+        result.set(String::new());
+        leptos::task::spawn_local(async move {
+            match api::compact_database().await {
+                Ok(done) => {
+                    let _ = result.try_set(compacted_text(done));
+                    let freed = done.before_bytes.saturating_sub(done.after_bytes);
+                    ui.toast(NewToast::new(
+                        NoticeKind::Success,
+                        format!("Freed {}", size_text(freed)),
+                    ));
+                }
+                Err(error) => {
+                    let _ = result.try_set(error.clone());
+                    ui.error(&error);
+                }
+            }
+            load();
+            let _ = busy.try_set(false);
+        });
+    };
+    let current = move || {
+        size.get()
+            .map_or_default(|bytes| format!("Index: {}", size_text(bytes)))
+    };
+    view! {
+        <h3 class="settings-subheading">"Database"</h3>
+        <div class="settings-group">
+            <SettingRow label="Compact database" hint="Frees space left by deleted mail; can take a minute on large stores.">
+                <span class="hint tabular">{current}</span>
+                <button type="button" disabled=move || busy.get() on:click=compact>
+                    {move || if busy.get() { "Compacting\u{2026}" } else { "Compact database" }}
+                </button>
+            </SettingRow>
+        </div>
+        <p class="hint settings-subhint" role="status">{move || result.get()}</p>
     }
 }
 
