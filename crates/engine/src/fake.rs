@@ -1300,6 +1300,17 @@ impl ImapSession for FakeSession {
 
     async fn delete_mailbox(&mut self, name: &str) -> Result<(), ImapError> {
         self.check_online()?;
+        // Like Dovecot: a mailbox with mailboxes inside (by `/`) is not deleted.
+        let inferiors = format!("{name}/");
+        if self
+            .server
+            .state()
+            .mailboxes
+            .keys()
+            .any(|known| known.starts_with(&inferiors))
+        {
+            return Err(command_failed("DELETE", "mailbox has children"));
+        }
         if self.server.state().mailboxes.remove(name).is_none() {
             return Err(command_failed("DELETE", "[NONEXISTENT] no such mailbox"));
         }

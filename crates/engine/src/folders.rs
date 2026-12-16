@@ -5,7 +5,8 @@
 //! replayed in order. A rename keeps the mailbox id, so messages and the changes queued for
 //! them stay with it. Until a queued rename reaches the server, its server name is the one
 //! before the rename: [`server_name`] undoes the renames still queued, and every command the
-//! replay sends uses it. A queued delete hides the mailbox at once; its messages are moved to
+//! replay sends uses it. A delete takes the folders inside along, the deepest first. A queued
+//! delete hides the mailbox at once; the messages of every folder it deletes are moved to
 //! Trash (or deleted for good without one) first, in the same batch. While folder changes are
 //! queued, the sync removes no mailbox and maps server names to stored ones ([`local_name`]).
 //!
@@ -94,8 +95,9 @@ impl<C: Connector> Engine<C> {
         self.follow_renamed_folders(&account, before).await
     }
 
-    /// Deletes the folder: its messages go to Trash first (or are deleted for good if the
-    /// account has none), then the folder itself. A folder with folders inside is refused.
+    /// Deletes the folder and the folders inside it (the deepest first): the messages of each
+    /// go to Trash first (or are deleted for good if the account has none), then the folders.
+    /// Refused if one of them is the Inbox or a special folder.
     pub async fn delete_mailbox(&self, mailbox: MailboxId) -> Result<(), Error> {
         let account = self.mailbox_account(mailbox).await?;
         self.change_folder(&account, Change::Delete { mailbox })
@@ -246,30 +248,35 @@ impl Folders {
         })
     }
 
+    /// Deletes the folder and every folder inside it, deepest first: the messages of each go
+    /// to Trash (or are deleted for good without one), then the folder itself.
     fn delete(&self, store: &mut Store, mailbox: MailboxId) -> Result<(), Error> {
         let current = self.changeable(mailbox, "deleted")?;
-        if self.inside(current).next().is_some() {
-            return Err(Error::Folder(format!(
-                "“{}” has folders inside; delete or move them first",
-                hermod_imap::display_mailbox_name(&current.name)
-            )));
-        }
-        let messages: Vec<MessageId> = store
-            .list_messages(mailbox, 0, MAX_MESSAGES_TO_MOVE + 1)?
-            .into_iter()
-            .map(|message| message.id)
-            .collect();
-        if messages.len() > MAX_MESSAGES_TO_MOVE {
-            return Err(Error::Folder(
-                "this folder holds too many messages to delete it at once; move some first"
-                    .to_owned(),
-            ));
+        let doomed = self.deepest_first(current);
+        let mut contents: Vec<(MailboxId, Vec<MessageId>)> = Vec::with_capacity(doomed.len());
+        let mut total = 0;
+        for folder in doomed {
+            let messages: Vec<MessageId> = store
+                .list_messages(folder.id, 0, MAX_MESSAGES_TO_MOVE - total + 1)?
+                .into_iter()
+                .map(|message| message.id)
+                .collect();
+            total += messages.len();
+            if total > MAX_MESSAGES_TO_MOVE {
+                return Err(Error::Folder(
+                    "this folder holds too many messages to delete it at once; move some first"
+                        .to_owned(),
+                ));
+            }
+            contents.push((folder.id, messages));
         }
         if self.local {
-            for message in messages {
-                crate::pop::delete_message(store, message)?;
+            for (folder, messages) in contents {
+                for message in messages {
+                    crate::pop::delete_message(store, message)?;
+                }
+                store.remove_mailbox(folder)?;
             }
-            store.remove_mailbox(mailbox)?;
             return Ok(());
         }
         let has_trash = MailboxRole::Trash.find(store, &self.account)?.is_some();
@@ -279,18 +286,37 @@ impl Folders {
                 batch,
                 not_before: 0,
             };
-            for message in &messages {
-                crate::operations::delete_message(store, *message, queueing)?;
+            // All mail out first, then the folders: a refused delete (new mail on the server)
+            // leaves the folders above it in place too (see [`replay_delete`]).
+            for (_, messages) in &contents {
+                for message in messages {
+                    crate::operations::delete_message(store, *message, queueing)?;
+                }
             }
-            let trashed = if has_trash { messages } else { Vec::new() };
-            Operation::DeleteMailbox { mailbox, trashed }.enqueue(
-                store,
-                &self.account,
-                batch,
-                0,
-            )?;
+            for (folder, messages) in contents {
+                let trashed = if has_trash { messages } else { Vec::new() };
+                Operation::DeleteMailbox {
+                    mailbox: folder,
+                    trashed,
+                }
+                .enqueue(store, &self.account, batch, 0)?;
+            }
             Ok(())
         })
+    }
+
+    /// The folders inside `outer` (at any depth), the deepest first, then `outer` itself: a
+    /// folder's name is longer than that of every folder it is inside.
+    fn deepest_first<'a>(&'a self, outer: &'a StoredMailbox) -> Vec<&'a StoredMailbox> {
+        let mut doomed: Vec<&StoredMailbox> = self.inside(outer).collect();
+        doomed.sort_by(|a, b| {
+            b.name
+                .len()
+                .cmp(&a.name.len())
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        doomed.push(outer);
+        doomed
     }
 
     fn find(&self, mailbox: MailboxId) -> Result<&StoredMailbox, Error> {
@@ -673,12 +699,25 @@ pub(crate) async fn replay_rename<C: Connector>(
 
 /// Replays a queued delete, then drops the mailbox here. One the server no longer has counts
 /// as deleted. One that received mail since the delete was queued (its messages were moved
-/// out before, in the same batch) is refused: DELETE would destroy that mail.
+/// out before, in the same batch) is refused: DELETE would destroy that mail. So is one that
+/// still holds a folder (whose own delete, queued before, was refused): the folders inside a
+/// deleted one are deleted first.
 pub(crate) async fn replay_delete<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
     mailbox: MailboxId,
 ) -> Result<(), Error> {
+    let held = context
+        .store
+        .try_run(move |store| stored_inside(store, mailbox))
+        .await?;
+    if let Some((outer, inner)) = held {
+        return Err(Error::Folder(format!(
+            "“{}” still holds “{}”, so it was not deleted",
+            hermod_imap::display_mailbox_name(&outer),
+            hermod_imap::display_mailbox_name(&inner)
+        )));
+    }
     let name = crate::replay::mailbox_name(context, mailbox).await?;
     if let Some(name) = &name
         && holds_mail(session, name).await?
@@ -701,6 +740,25 @@ pub(crate) async fn replay_delete<C: Connector>(
         .store
         .run(move |store| store.remove_mailbox(mailbox))
         .await
+}
+
+/// The stored name of the mailbox and of a stored mailbox inside it, if there is one.
+fn stored_inside(store: &Store, mailbox: MailboxId) -> Result<Option<(String, String)>, Error> {
+    let Some((account, name)) = store.mailbox(mailbox)? else {
+        return Ok(None);
+    };
+    let mailboxes = store.mailboxes(&account)?;
+    let delimiter = mailboxes
+        .iter()
+        .find(|known| known.id == mailbox)
+        .and_then(|known| known.delimiter.as_deref()?.chars().next())
+        .or_else(|| account_delimiter(&mailboxes));
+    Ok(mailboxes
+        .into_iter()
+        .find(|known| {
+            inner_rest(&known.name, &name, delimiter).is_some_and(|rest| !rest.is_empty())
+        })
+        .map(|inner| (name, inner.name)))
 }
 
 /// Whether the mailbox holds messages not marked `\Deleted` (moves without UIDPLUS leave

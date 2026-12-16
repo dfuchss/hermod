@@ -1365,3 +1365,60 @@ async fn a_download_by_hand_of_a_message_gone_from_the_server_says_so() {
     assert!(matches!(result, Err(Error::GoneFromServer)), "{result:?}");
     assert_eq!(setup.inbox().await, ["huge"]);
 }
+
+#[tokio::test]
+async fn a_local_folder_is_deleted_with_the_folders_inside_and_their_mail_goes_to_trash() {
+    let setup = Setup::new(|_| {});
+    let uidls = deliver(&setup.pop, &["top", "deep"]);
+    setup.sync().await;
+    let engine = &setup.engine;
+    let projects = engine
+        .create_mailbox(&account_id(), None, "Projects")
+        .await
+        .unwrap();
+    let year = engine
+        .create_mailbox(&account_id(), Some(projects), "2027")
+        .await
+        .unwrap();
+    let quarter = engine
+        .create_mailbox(&account_id(), Some(year), "Q1")
+        .await
+        .unwrap();
+    let top = message(engine, "INBOX", "top").await;
+    engine.move_message(top, projects).await.unwrap();
+    let deep = message(engine, "INBOX", "deep").await;
+    engine.move_message(deep, quarter).await.unwrap();
+
+    engine.delete_mailbox(projects).await.unwrap();
+    let names: Vec<String> = engine
+        .mailboxes(&account_id())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|mailbox| mailbox.name)
+        .collect();
+    assert!(
+        !names.iter().any(|name| name.starts_with("Projects")),
+        "{names:?}"
+    );
+    assert_eq!(subjects(engine, "Trash").await, ["deep", "top"]);
+    assert_eq!(engine.pending_operations(&account_id()).await.unwrap(), 0);
+    setup.sync().await;
+    assert_eq!(setup.pop.uidls(), uidls, "the server is untouched");
+}
+
+#[tokio::test]
+async fn the_local_inbox_and_trash_are_not_deleted() {
+    let setup = Setup::new(|_| {});
+    let engine = &setup.engine;
+    let trash = engine.mailbox_named(&account_id(), "Trash").await.unwrap();
+    assert!(matches!(
+        engine.delete_mailbox(trash).await,
+        Err(Error::Folder(_))
+    ));
+    let inbox = engine.mailbox_named(&account_id(), "INBOX").await.unwrap();
+    assert!(matches!(
+        engine.delete_mailbox(inbox).await,
+        Err(Error::Folder(_))
+    ));
+}

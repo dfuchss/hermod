@@ -5,7 +5,7 @@
   - Offline first: every message is stored locally and readable without a connection; changes made offline are queued and sent when the server is back.
   - IMAP IDLE on the INBOX, QRESYNC and CONDSTORE where the server has them; POP3 mail is downloaded into local folders, with leave-on-server options.
   - Archive, Junk, flag, move, delete, multi-select and bulk actions, with Undo for a few seconds before a change reaches the server.
-  - Folders: create, rename and delete, also offline; drag a message onto a folder.
+  - Folders: create, rename and delete (with the folders inside), also offline; drag a message onto a folder.
   - [Mail rules](Usage.md#mail-rules): conditions on sender, recipients, subject, headers, size or attachments; actions move, copy, mark read, flag, delete or junk. They sort new INBOX mail before it is announced, and run on a folder on demand.
   - [Download options and storage](Usage.md#download-options-and-storage): per account and folder, sync on or off, headers only, full bodies only for recent or small mail, the body when you open it, a search on the server, and Free space.
   - [Import and export](Usage.md#import-and-export): `.eml` and mbox files into a folder, a folder out as mbox, an `.eml` folder tree (such as a MailStore Home or Thunderbird export; a whole mailbox merges into the account's Inbox, Sent, Drafts, Trash and other folders) into a POP3 account and any folder out as such a tree, a message as `.eml`, and your settings without passwords.

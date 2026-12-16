@@ -291,14 +291,13 @@ async fn special_folders_and_the_inbox_cannot_be_renamed_or_deleted() {
         setup.engine.rename_mailbox(inbox, None, "In").await
     ));
     assert!(refused(setup.engine.delete_mailbox(inbox).await));
-    // Not into itself, not over a taken name, not with a folder inside, not a bad name.
+    // Not into itself, not over a taken name, not a bad name.
     assert!(refused(
         setup.engine.rename_mailbox(parent, Some(child), "P").await
     ));
     assert!(refused(
         setup.engine.rename_mailbox(child, None, "Sent").await
     ));
-    assert!(refused(setup.engine.delete_mailbox(parent).await));
     for bad in ["", "a/b", "50%", "INBOX"] {
         assert!(
             setup
@@ -406,5 +405,166 @@ async fn a_server_folder_named_like_a_waiting_rename_does_not_sync_into_it() {
         .collect();
     assert_eq!(subjects, [Some("mine".to_owned())]);
     assert_eq!(setup.mailbox("Theirs").await, mine);
+    setup.engine.shutdown().await;
+}
+
+/// Whether the server lists none of `names`.
+fn gone(server: &FakeServer, names: &[&str]) -> bool {
+    let listed = server.mailbox_names();
+    names
+        .iter()
+        .all(|name| !listed.contains(&(*name).to_owned()))
+}
+
+#[tokio::test]
+async fn a_folder_is_deleted_with_the_folders_inside_deepest_first() {
+    let setup = Setup::new(
+        &["top", "middle", "deep"],
+        &[
+            "Projects",
+            "Projects/2027",
+            "Projects/2027/Q1",
+            "Projects/Old",
+            "ProjectsX",
+        ],
+    )
+    .await;
+    let projects = setup.mailbox("Projects").await;
+    for (subject, folder) in [
+        ("top", "Projects"),
+        ("middle", "Projects/2027"),
+        ("deep", "Projects/2027/Q1"),
+    ] {
+        let message = setup.message("INBOX", subject).await;
+        let mailbox = setup.mailbox(folder).await;
+        setup.engine.move_message(message, mailbox).await.unwrap();
+    }
+    setup.sync().await;
+
+    setup.engine.delete_mailbox(projects).await.unwrap();
+    // Gone from the sidebar at once, all of them; a folder merely named alike stays.
+    assert_eq!(
+        setup.names().await,
+        strings(&["INBOX", "ProjectsX", "Sent", "Trash"])
+    );
+    // The fake server refuses to DELETE a folder with folders inside, as Dovecot does: they
+    // all go only if the deepest go first.
+    setup.sync().await;
+    assert_eq!(
+        setup.server.mailbox_names(),
+        strings(&["INBOX", "ProjectsX", "Sent", "Trash"])
+    );
+    assert_eq!(setup.server.uids("Trash").len(), 3);
+    for subject in ["top", "middle", "deep"] {
+        setup.message("Trash", subject).await;
+    }
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_nested_delete_waits_offline_and_replays_later() {
+    let setup = Setup::new(&["deep"], &["A", "A/B", "A/B/C"]).await;
+    let message = setup.message("INBOX", "deep").await;
+    let deep = setup.mailbox("A/B/C").await;
+    setup.engine.move_message(message, deep).await.unwrap();
+    setup.sync().await;
+    setup.server.set_offline(true);
+
+    let outer = setup.mailbox("A").await;
+    setup.engine.delete_mailbox(outer).await.unwrap();
+    assert_eq!(setup.names().await, strings(&["INBOX", "Sent", "Trash"]));
+    assert!(setup.engine.sync(&account_id()).await.is_err());
+    // The move to Trash and the three deletes.
+    assert_eq!(setup.pending().await, 4);
+    assert!(!gone(&setup.server, &["A", "A/B", "A/B/C"]));
+
+    setup.server.set_offline(false);
+    setup.sync().await;
+    assert!(gone(&setup.server, &["A", "A/B", "A/B/C"]));
+    assert_eq!(setup.message("Trash", "deep").await, message);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_folder_holding_a_special_folder_is_not_deleted() {
+    let setup = Setup::new(&[], &["Old", "Old/Deeper"]).await;
+    setup
+        .server
+        .add_special_mailbox("Old/Deeper/Archive", SpecialUse::Archive);
+    setup.sync().await;
+    let old = setup.mailbox("Old").await;
+    let Err(Error::Folder(message)) = setup.engine.delete_mailbox(old).await else {
+        panic!("deleted a folder holding the Archive");
+    };
+    assert!(message.contains("special folders"), "{message}");
+    let deeper = setup.mailbox("Old/Deeper").await;
+    assert!(matches!(
+        setup.engine.delete_mailbox(deeper).await,
+        Err(Error::Folder(_))
+    ));
+    assert_eq!(setup.pending().await, 0);
+    assert_eq!(
+        setup.names().await,
+        strings(&[
+            "INBOX",
+            "Old",
+            "Old/Deeper",
+            "Old/Deeper/Archive",
+            "Sent",
+            "Trash"
+        ])
+    );
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn new_mail_in_an_inner_folder_keeps_it_and_the_folders_around_it() {
+    let setup = Setup::new(&["outer", "inner"], &["Outer", "Outer/Inner", "Outer/Side"]).await;
+    let outer_message = setup.message("INBOX", "outer").await;
+    let inner_message = setup.message("INBOX", "inner").await;
+    let outer = setup.mailbox("Outer").await;
+    let inner = setup.mailbox("Outer/Inner").await;
+    setup
+        .engine
+        .move_message(outer_message, outer)
+        .await
+        .unwrap();
+    setup
+        .engine
+        .move_message(inner_message, inner)
+        .await
+        .unwrap();
+    setup.sync().await;
+    let mut events = setup.engine.subscribe();
+
+    setup.engine.delete_mailbox(outer).await.unwrap();
+    // Mail arrives in the inner folder before the deletes reach the server.
+    setup.server.deliver("Outer/Inner", &mail("late"));
+    setup.sync().await;
+
+    let mut refusals = 0;
+    while let Ok(event) = events.try_recv() {
+        refusals += usize::from(matches!(event, EngineEvent::OperationFailed { .. }));
+    }
+    // The inner folder, then the outer one that still holds it.
+    assert_eq!(refusals, 2);
+    // The empty sibling is gone; the folders on the path to the new mail stay, with their mail
+    // moved back from Trash.
+    setup.sync().await;
+    assert_eq!(
+        setup.server.mailbox_names(),
+        strings(&["INBOX", "Outer", "Outer/Inner", "Sent", "Trash"])
+    );
+    assert_eq!(
+        setup.names().await,
+        strings(&["INBOX", "Outer", "Outer/Inner", "Sent", "Trash"])
+    );
+    assert_eq!(setup.server.uids("Trash"), []);
+    assert_eq!(setup.message("Outer", "outer").await, outer_message);
+    assert_eq!(setup.message("Outer/Inner", "inner").await, inner_message);
+    setup.message("Outer/Inner", "late").await;
+    assert_eq!(setup.pending().await, 0);
     setup.engine.shutdown().await;
 }

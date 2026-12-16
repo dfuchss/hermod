@@ -602,17 +602,45 @@ fn FolderForm(dialog: FolderDialog) -> impl IntoView {
     .into_any()
 }
 
+/// What deleting `mailbox` does, among the account's `mailboxes`: the folders inside it go too,
+/// and the messages of all of them are moved to Trash first.
+fn delete_text(mailbox: &MailboxSummary, mailboxes: &[MailboxSummary]) -> String {
+    let inside: Vec<&MailboxSummary> = mailboxes
+        .iter()
+        .filter(|candidate| candidate.id != mailbox.id && is_within(candidate, mailbox))
+        .collect();
+    let messages =
+        mailbox.message_count + inside.iter().map(|inner| inner.message_count).sum::<u64>();
+    if inside.is_empty() {
+        return match messages {
+            0 => "The folder is empty.".to_owned(),
+            1 => "Its message is moved to Trash first.".to_owned(),
+            count => format!("Its {count} messages are moved to Trash first."),
+        };
+    }
+    let folders = match inside.len() {
+        1 => "It has 1 folder inside, which is deleted too.".to_owned(),
+        count => format!("It has {count} folders inside, which are deleted too."),
+    };
+    let mail = match messages {
+        0 => "They are all empty.".to_owned(),
+        1 => "Their 1 message is moved to Trash first.".to_owned(),
+        count => format!("Their {count} messages are moved to Trash first."),
+    };
+    format!("{folders} {mail}")
+}
+
 #[component]
 fn DeleteFolder(mailbox: MailboxSummary) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let actions = expect_context::<FolderActions>();
     let error = RwSignal::new(None::<String>);
-    let count = mailbox.message_count;
-    let text = match count {
-        0 => "The folder is empty.".to_owned(),
-        1 => "Its message is moved to Trash first.".to_owned(),
-        count => format!("Its {count} messages are moved to Trash first."),
-    };
+    let text = ui.mailboxes.with_untracked(|all| {
+        delete_text(
+            &mailbox,
+            all.get(&mailbox.account).map_or(&[], Vec::as_slice),
+        )
+    });
     let (id, account) = (mailbox.id, mailbox.account.clone());
     let confirm = move |_| {
         run_change(ui, account.clone(), error, async move {
@@ -675,6 +703,38 @@ mod tests {
         assert_eq!(parent_of(&all[3], &all), Some(3));
         assert_eq!(parent_of(&all[2], &all), None);
         assert_eq!(leaf(&all[3]), "Q3");
+    }
+
+    #[test]
+    fn the_delete_text_counts_the_folders_inside_and_all_their_messages() {
+        let with_count = |id, name: &str, count| MailboxSummary {
+            message_count: count,
+            ..mailbox(id, name, None)
+        };
+        let all = [
+            with_count(1, "Projects", 2),
+            with_count(2, "Projects/Q3", 3),
+            with_count(3, "Projects/Q3/Old", 0),
+            with_count(4, "ProjectsOld", 7),
+            with_count(5, "Lists", 1),
+            with_count(6, "Empty", 0),
+        ];
+        assert_eq!(
+            delete_text(&all[0], &all),
+            "It has 2 folders inside, which are deleted too. \
+             Their 5 messages are moved to Trash first."
+        );
+        assert_eq!(
+            delete_text(&all[1], &all),
+            "It has 1 folder inside, which is deleted too. \
+             Their 3 messages are moved to Trash first."
+        );
+        assert_eq!(delete_text(&all[2], &all), "The folder is empty.");
+        assert_eq!(
+            delete_text(&all[4], &all),
+            "Its message is moved to Trash first."
+        );
+        assert_eq!(delete_text(&all[5], &all), "The folder is empty.");
     }
 
     #[test]

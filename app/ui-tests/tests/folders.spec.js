@@ -55,13 +55,23 @@ test('folder menu by right-click and by keyboard; create, rename, delete', async
   await expect(mailbox(page, 'Work', 'Trips')).toBeVisible();
   await expect(mailbox(page, 'Work', 'Travel')).toHaveCount(0);
 
-  // Delete it, after the confirmation.
+  // A folder inside it.
+  await mailbox(page, 'Work', 'Trips').click({ button: 'right' });
+  await folderMenu(page).getByRole('menuitem', { name: /New folder inside/ }).click();
+  await form.getByLabel('Name').fill('Flights');
+  await form.getByRole('button', { name: 'Create' }).click();
+  await expect(form).toBeHidden();
+  await expect(mailbox(page, 'Work', 'Flights')).toBeVisible();
+
+  // Delete it with the folder inside, after the confirmation that says so.
   await mailbox(page, 'Work', 'Trips').click({ button: 'right' });
   await folderMenu(page).getByRole('menuitem', { name: /Delete/ }).click();
   await expect(form.getByRole('heading', { name: /Delete “(Receipts\/)?Trips”/ })).toBeVisible();
+  await expect(form).toContainText('It has 1 folder inside, which is deleted too.');
   await shoot(page, 'folders-delete');
   await form.getByRole('button', { name: 'Delete folder' }).click();
   await expect(mailbox(page, 'Work', 'Trips')).toHaveCount(0);
+  await expect(mailbox(page, 'Work', 'Flights')).toHaveCount(0);
 
   // The inbox cannot be renamed.
   await mailbox(page, 'Work', /^Inbox/).click({ button: 'right' });
