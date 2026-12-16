@@ -68,6 +68,17 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+
+/// The condition on `blob_candidates.hash` that no message, outgoing mail, draft or queued
+/// import refers to the blob any more.
+macro_rules! unreferenced_candidate {
+    () => {
+        "NOT EXISTS (SELECT 1 FROM messages WHERE blob_hash = hash)
+         AND NOT EXISTS (SELECT 1 FROM outbox WHERE blob_hash = hash)
+         AND NOT EXISTS (SELECT 1 FROM drafts WHERE blob_hash = hash)
+         AND NOT EXISTS (SELECT 1 FROM operations WHERE target = 'blob:' || hash)"
+    };
+}
 pub use transfer::{ExportedMessage, imported_blob_target};
 
 /// Everything that can go wrong in the store.
@@ -466,6 +477,37 @@ impl Store {
         self.connection
             .execute("DELETE FROM accounts WHERE id = ?1", [account.to_string()])?;
         Ok(())
+    }
+
+    /// How many messages the account has stored (also hidden ones).
+    pub fn account_message_count(&self, account: &AccountId) -> Result<u64, Error> {
+        Ok(self.connection.query_row(
+            "SELECT count(*) FROM messages
+             WHERE mailbox_id IN (SELECT id FROM mailboxes WHERE account_id = ?1)",
+            [account.to_string()],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Deletes up to `limit` of the account's messages in one transaction and returns how many
+    /// (0: none are left). Removing an account in such batches keeps the store free for other
+    /// work between them; [`Self::remove_account`] then deletes the rest. The blobs become
+    /// candidates for [`Self::gc_blobs`] as with any deleted message.
+    pub fn remove_account_messages(
+        &self,
+        account: &AccountId,
+        limit: usize,
+    ) -> Result<usize, Error> {
+        Ok(self.connection.execute(
+            "DELETE FROM messages WHERE id IN (
+                 SELECT messages.id FROM messages
+                 JOIN mailboxes ON mailboxes.id = messages.mailbox_id
+                 WHERE mailboxes.account_id = ?1 LIMIT ?2)",
+            params![
+                account.to_string(),
+                i64::try_from(limit).unwrap_or(i64::MAX)
+            ],
+        )?)
     }
 
     /// Forgets what the account's server had, as it now points at another server or user: its
@@ -1077,13 +1119,10 @@ impl Store {
     pub fn gc_blobs(&self) -> Result<usize, Error> {
         let unreferenced: Vec<String> = self
             .connection
-            .prepare_cached(
-                "SELECT hash FROM blob_candidates
-                 WHERE NOT EXISTS (SELECT 1 FROM messages WHERE blob_hash = hash)
-                     AND NOT EXISTS (SELECT 1 FROM outbox WHERE blob_hash = hash)
-                     AND NOT EXISTS (SELECT 1 FROM drafts WHERE blob_hash = hash)
-                     AND NOT EXISTS (SELECT 1 FROM operations WHERE target = 'blob:' || hash)",
-            )?
+            .prepare_cached(concat!(
+                "SELECT hash FROM blob_candidates WHERE ",
+                unreferenced_candidate!()
+            ))?
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         let mut removed = 0;
@@ -1092,6 +1131,44 @@ impl Store {
         }
         self.connection.execute("DELETE FROM blob_candidates", [])?;
         Ok(removed)
+    }
+
+    /// How many blobs [`Self::gc_blobs`] would delete now.
+    pub fn unreferenced_blob_count(&self) -> Result<u64, Error> {
+        Ok(self.connection.query_row(
+            concat!(
+                "SELECT count(*) FROM blob_candidates WHERE ",
+                unreferenced_candidate!()
+            ),
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// [`Self::gc_blobs`] for at most `limit` blobs, so a large collection can be done in steps
+    /// with other work between them; returns how many candidates it handled. 0 means none is
+    /// left to delete: the candidates still referenced are forgotten then, as `gc_blobs` does.
+    pub fn gc_blobs_batch(&self, limit: usize) -> Result<usize, Error> {
+        let batch: Vec<String> = self
+            .connection
+            .prepare_cached(concat!(
+                "SELECT hash FROM blob_candidates WHERE ",
+                unreferenced_candidate!(),
+                " LIMIT ?1"
+            ))?
+            .query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        if batch.is_empty() {
+            self.connection.execute("DELETE FROM blob_candidates", [])?;
+            return Ok(0);
+        }
+        for hash in &batch {
+            self.blobs.remove(hash)?;
+            self.connection
+                .prepare_cached("DELETE FROM blob_candidates WHERE hash = ?1")?
+                .execute([hash])?;
+        }
+        Ok(batch.len())
     }
 
     /// Deletes every blob nothing references (also those a crash orphaned between their write

@@ -77,6 +77,12 @@ pub(crate) async fn remove_account(
     result
 }
 
+/// How far removing the account `id` is; None if it is not being removed (yet or any more).
+#[tauri::command]
+pub(crate) fn removal_progress(id: &str) -> Option<hermod_protocol::RemovalProgress> {
+    mail::removal_progress(id)
+}
+
 /// The DAV accounts with their synced address books and calendars.
 #[tauri::command]
 pub(crate) async fn list_dav_accounts(

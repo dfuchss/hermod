@@ -118,6 +118,7 @@ pub fn run() {
             transfer::preview_settings_import,
             transfer::apply_settings_import,
             commands::remove_account,
+            commands::removal_progress,
             commands::list_dav_accounts,
             commands::add_dav_account,
             discovery::discover_settings,

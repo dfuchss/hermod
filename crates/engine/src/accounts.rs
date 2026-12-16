@@ -8,6 +8,7 @@ use crate::engine::{Engine, EngineSettings};
 use crate::error::Error;
 use crate::secrets;
 use hermod_core::AccountId;
+use hermod_protocol::{RemovalProgress, RemovalStep};
 use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
 
@@ -17,6 +18,10 @@ pub(crate) struct ConfigFile {
     /// Saves one at a time, so an older snapshot never overwrites a newer one.
     saving: tokio::sync::Mutex<()>,
 }
+
+/// How many messages (or blob files) one step of removing an account deletes: a few seconds of
+/// store time at most, and progress is reported after each.
+const REMOVAL_BATCH: usize = 2000;
 
 /// How long switching off contacts or calendars waits for the replay of their changes.
 const SWITCH_OFF_REPLAY: std::time::Duration = std::time::Duration::from_secs(5);
@@ -403,7 +408,23 @@ impl<C: Connector> Engine<C> {
     /// everything stored for it (mail, queued changes and outgoing mail, drafts, contacts,
     /// calendars), its blobs and its keyring password are deleted. An error deleting the
     /// password is reported after everything else is done.
+    ///
+    /// A large account takes long: see [`Self::remove_account_with_progress`].
     pub async fn remove_account(&self, id: &AccountId) -> Result<(), Error> {
+        self.remove_account_with_progress(id, |_| {}).await
+    }
+
+    /// [`Self::remove_account`] that tells `progress` how far it is. The account leaves the
+    /// accounts file first, so a crash midway leaves no half account to use: only rows and
+    /// blobs nobody lists (the blobs are swept at the next start). The messages then go in
+    /// batches of [`REMOVAL_BATCH`], each its own transaction, so the store is free for other
+    /// work between them; then the rest of its rows, then its blobs (only those nothing else
+    /// refers to, in batches too) and the password.
+    pub async fn remove_account_with_progress(
+        &self,
+        id: &AccountId,
+        progress: impl Fn(RemovalProgress) + Send + Sync + 'static,
+    ) -> Result<(), Error> {
         let _lifecycle = self.lifecycle.lock().await;
         if self.account(id).is_err() && self.dav_account(id).is_err() {
             return Err(Error::UnknownAccount(id.to_string()));
@@ -430,21 +451,60 @@ impl<C: Connector> Engine<C> {
         self.forget_identities(id);
         self.forget_rules_of(id);
         self.downloads.forget(id);
-        let result = self.delete_account_data(id).await;
+        let result = self.delete_account_data(id, &progress).await;
         self.resume_actor(id);
         result
     }
 
     /// The part of [`Self::remove_account`] after the accounts file was saved without it.
-    async fn delete_account_data(&self, id: &AccountId) -> Result<(), Error> {
+    async fn delete_account_data(
+        &self,
+        id: &AccountId,
+        progress: &(impl Fn(RemovalProgress) + Send + Sync + 'static),
+    ) -> Result<(), Error> {
+        let report = |step, done, total| progress(RemovalProgress { step, done, total });
+        let account = id.clone();
+        let total = self
+            .store
+            .run(move |store| store.account_message_count(&account))
+            .await?;
+        report(RemovalStep::Messages, 0, total);
+        let mut done = 0_u64;
+        loop {
+            let account = id.clone();
+            let deleted = self
+                .store
+                .run(move |store| store.remove_account_messages(&account, REMOVAL_BATCH))
+                .await?;
+            if deleted == 0 {
+                break;
+            }
+            done += u64::try_from(deleted).unwrap_or(u64::MAX);
+            report(RemovalStep::Messages, done.min(total), total);
+        }
+        report(RemovalStep::Records, 0, 0);
         let removed = id.clone();
-        self.store
-            .try_run(move |store| {
+        let files = self
+            .store
+            .run(move |store| {
                 store.remove_account(&removed)?;
-                store.gc_blobs()?;
-                Ok::<_, Error>(())
+                store.unreferenced_blob_count()
             })
             .await?;
+        report(RemovalStep::Blobs, 0, files);
+        let mut done = 0_u64;
+        loop {
+            let handled = self
+                .store
+                .run(|store| store.gc_blobs_batch(REMOVAL_BATCH))
+                .await?;
+            if handled == 0 {
+                break;
+            }
+            done += u64::try_from(handled).unwrap_or(u64::MAX);
+            report(RemovalStep::Blobs, done.min(files), files);
+        }
+        report(RemovalStep::Password, 0, 0);
         let account = id.clone();
         tokio::task::spawn_blocking(move || secrets::delete_password(&account))
             .await

@@ -86,8 +86,9 @@ pub use signature::{
     swap_signature,
 };
 pub use transfer::{
-    AccountChange, ExportReport, ImportIssue, ImportIssueKind, ImportReport, SettingsChange,
-    SettingsImport, SettingsImported, SettingsPreview, TransferProgress,
+    AccountChange, ExportReport, ImportIssue, ImportIssueKind, ImportReport, RemovalProgress,
+    RemovalStep, SettingsChange, SettingsImport, SettingsImported, SettingsPreview,
+    TransferProgress,
 };
 
 /// Names of the events the backend sends to the UI.

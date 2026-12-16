@@ -14,10 +14,12 @@ use crate::technical_text::technical_text;
 use hermod_protocol::{
     AccountSecurity, AccountSummary, AutocryptMode, CalendarView, DavAccountSummary, Density,
     GeneralSettings, Identity, MailLayout, MessageSort, MoveDirection, NewAccount, NewDavAccount,
-    OwnKey, OwnKeys, PinnedKey, ProtectionScheme, RevocationChoice, Signature, SignaturePosition,
+    OwnKey, OwnKeys, PinnedKey, ProtectionScheme, RemovalProgress, RemovalStep, RevocationChoice,
+    Signature, SignaturePosition,
 };
 use leptos::prelude::*;
 use std::cell::Cell;
+use std::rc::Rc;
 use wasm_bindgen::JsCast;
 
 /// Row height of the message list (`--row-h` in the stylesheet), by layout and density: two
@@ -513,6 +515,9 @@ crate::tauri::commands! {
 
     fn remove_account(id: &str) -> ();
 
+    /// How far removing the account is (None before it starts and once it is over).
+    fn removal_progress(id: &str) -> Option<RemovalProgress>;
+
     fn save_account_place(account: &str, direction: MoveDirection) -> () = "move_account";
 
     fn set_identities(account: &str, identities: &[Identity]) -> ();
@@ -728,24 +733,95 @@ fn RemoveAccount(id: String, done: impl Fn() + Copy + Send + Sync + 'static) -> 
     let ui = expect_context::<Ui>();
     let error = RwSignal::new(None::<String>);
     let target = StoredValue::new(id.clone());
+    let removing = RwSignal::new(false);
+    let progress = RwSignal::new(None::<RemovalProgress>);
     let confirm = move |_| {
+        removing.set(true);
+        error.set(None);
+        let finished = Rc::new(Cell::new(false));
+        follow_removal(target.get_value(), progress, Rc::clone(&finished));
         run_account_change(ui, error, done, async move {
             let id = target.get_value();
             let removed = remove_account(&id).await;
+            finished.set(true);
+            let _ = removing.try_set(false);
             ui.load_calendars().await;
             removed
         });
     };
+    let title = id.clone();
     view! {
-        <div class="dialog-body">
+        <div class="dialog-body" aria-busy=move || removing.get().to_string()>
             <DialogHeading icon=icondata::LuTrash2 warning=true title=format!("Remove {id}?")
-                text="Everything Hermod keeps of it on this computer is deleted: its mail, drafts, outgoing mail and password. The mail on the server is not touched." />
+                text="Everything Hermod keeps of it on this computer is deleted: its mail, drafts, outgoing mail and password. The mail on the server is not touched. A large account takes a while." />
             {move || error.get().map(|message| view! { <p class="form-error" role="alert"><Icon icon=icondata::LuCircleAlert />{message}</p> })}
+            {move || removing.get().then(|| {
+                let (text, bar) = removal_status(&title, progress.get());
+                view! {
+                    <p class="hint" aria-live="polite">{text}</p>
+                    <progress class="transfer-progress"
+                        max=bar.map(|(_, total)| total.max(1).to_string())
+                        value=bar.map(|(done, _)| done.to_string())></progress>
+                }
+            })}
             <div class="dialog-actions">
-                <button type="button" autofocus on:click=move |_| done()>"Cancel"</button>
-                <button type="button" class="danger-button" on:click=confirm>"Remove account"</button>
+                <button type="button" autofocus disabled=move || removing.get() on:click=move |_| done()>"Cancel"</button>
+                <button type="button" class="danger-button" disabled=move || removing.get() on:click=confirm>
+                    {move || if removing.get() { "Removing…" } else { "Remove account" }}
+                </button>
             </div>
         </div>
+    }
+}
+
+/// How often the removal's progress is asked for.
+const REMOVAL_POLL_MILLISECONDS: u32 = 250;
+
+/// Polls the progress of removing account `id` into `progress` until `finished`.
+fn follow_removal(
+    id: String,
+    progress: RwSignal<Option<RemovalProgress>>,
+    finished: Rc<Cell<bool>>,
+) {
+    leptos::task::spawn_local(async move {
+        while !finished.get() {
+            gloo_timers::future::TimeoutFuture::new(REMOVAL_POLL_MILLISECONDS).await;
+            if let Ok(Some(now)) = removal_progress(&id).await
+                && !finished.get()
+            {
+                let _ = progress.try_set(Some(now));
+            }
+        }
+    });
+}
+
+/// What the removal dialog says of the removal of `account`, and the bar's (done, total) if
+/// the step counts (else the bar just moves).
+fn removal_status(
+    account: &str,
+    progress: Option<RemovalProgress>,
+) -> (String, Option<(u64, u64)>) {
+    let Some(progress) = progress else {
+        return (format!("Removing {account}…"), None);
+    };
+    let counted = (progress.done, progress.total);
+    match progress.step {
+        RemovalStep::Messages => (
+            format!(
+                "Removing {account}… {} of {} messages",
+                progress.done, progress.total
+            ),
+            Some(counted),
+        ),
+        RemovalStep::Records => (format!("Removing {account}… its other data"), None),
+        RemovalStep::Blobs => (
+            format!(
+                "Removing {account}… {} of {} message files",
+                progress.done, progress.total
+            ),
+            Some(counted),
+        ),
+        RemovalStep::Password => (format!("Removing {account}… its password"), None),
     }
 }
 
@@ -1319,6 +1395,33 @@ fn group_fingerprint(fingerprint: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_removal_dialog_names_the_step_and_counts() {
+        let progress = |step, done, total| Some(RemovalProgress { step, done, total });
+        assert_eq!(
+            removal_status("work", None),
+            ("Removing work…".to_owned(), None)
+        );
+        assert_eq!(
+            removal_status("work", progress(RemovalStep::Messages, 4000, 40000)),
+            (
+                "Removing work… 4000 of 40000 messages".to_owned(),
+                Some((4000, 40000))
+            )
+        );
+        assert_eq!(
+            removal_status("work", progress(RemovalStep::Blobs, 2, 9)),
+            (
+                "Removing work… 2 of 9 message files".to_owned(),
+                Some((2, 9))
+            )
+        );
+        assert_eq!(
+            removal_status("work", progress(RemovalStep::Password, 0, 0)).1,
+            None
+        );
+    }
 
     #[test]
     fn every_setting_row_gets_its_own_label_and_hint() {

@@ -11,8 +11,10 @@ use hermod_engine::{
 use hermod_mime::{Draft, parse_mailboxes};
 use hermod_protocol::{
     AddedAccount, AutocryptAdvice, ComposeDraft, DraftSigned, EncryptionSummary, NewAccount,
-    ProtectionScheme, RecipientKeyStatus, ReplyKind, SchemeChoice,
+    ProtectionScheme, RecipientKeyStatus, RemovalProgress, ReplyKind, SchemeChoice,
 };
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 pub(crate) fn account_id(id: &str) -> CommandResult<AccountId> {
     AccountId::new(id).map_err(|error| CommandError::from(error.to_string()))
@@ -353,7 +355,32 @@ pub(crate) fn same_host(one: &str, other: &str) -> bool {
     normal(one) == normal(other)
 }
 
-/// Removes the (mail or DAV) account with everything stored for it and its password.
+/// The accounts being removed, by id, with how far the removal is (the page polls it).
+static REMOVALS: LazyLock<Mutex<HashMap<String, RemovalProgress>>> = LazyLock::new(Mutex::default);
+
+/// How far removing the account `id` is; None if it is not being removed.
+pub(crate) fn removal_progress(id: &str) -> Option<RemovalProgress> {
+    REMOVALS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(id.trim())
+        .copied()
+}
+
+/// Forgets the progress of a removal when it ends, however it ends.
+struct RemovalDone(String);
+
+impl Drop for RemovalDone {
+    fn drop(&mut self) {
+        REMOVALS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
+
+/// Removes the (mail or DAV) account with everything stored for it and its password; the
+/// engine does it in steps, and [`removal_progress`] tells how far it is meanwhile.
 pub(crate) async fn remove_account<C: Connector>(
     engine: &Engine<C>,
     passwords: &SessionPasswords,
@@ -361,7 +388,16 @@ pub(crate) async fn remove_account<C: Connector>(
 ) -> CommandResult<()> {
     let _editing = ACCOUNT_EDIT.lock().await;
     let id = account_id(id)?;
-    let removed = engine.remove_account(&id).await;
+    let key = id.to_string();
+    let _done = RemovalDone(key.clone());
+    let removed = engine
+        .remove_account_with_progress(&id, move |progress| {
+            REMOVALS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key.clone(), progress);
+        })
+        .await;
     passwords.forget(&id);
     Ok(removed?)
 }

@@ -7,6 +7,7 @@ use hermod_engine::{
     EngineSettings, Error, ImapServer, Incoming, SendOptions, Sender, SmtpServer, secrets,
 };
 use hermod_mime::{Draft, Mailbox};
+use hermod_protocol::{RemovalProgress, RemovalStep};
 use std::path::Path;
 use tempfile::TempDir;
 
@@ -246,6 +247,66 @@ async fn the_protocol_of_an_account_cannot_change() {
     ));
     assert_eq!(setup.saved().accounts, [account("imap.example.org")]);
     assert_eq!(setup.inbox_count().await, 2);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn removing_an_account_reports_its_progress_and_keeps_shared_blobs() {
+    keyring_core::set_default_store(keyring_core::mock::Store::new().expect("test step"));
+    let setup = Setup::new().await;
+    // Another account holds the same two messages (so the same blobs).
+    let mut home = account("imap.example.org");
+    home.id = AccountId::new("home").expect("test step");
+    setup
+        .engine
+        .add_account(home.clone())
+        .await
+        .expect("test step");
+    setup.engine.sync(&home.id).await.expect("test step");
+    // A third message only the work account has.
+    setup.server.deliver("INBOX", &mail("three"));
+    setup.engine.sync(&work()).await.expect("test step");
+    assert_eq!(blob_count(&setup.data_dir()), 3);
+
+    let steps = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = std::sync::Arc::clone(&steps);
+    setup
+        .engine
+        .remove_account_with_progress(&work(), move |progress| {
+            seen.lock().expect("test step").push(progress);
+        })
+        .await
+        .expect("test step");
+
+    let steps = steps.lock().expect("test step").clone();
+    let step = |step, done, total| RemovalProgress { step, done, total };
+    assert_eq!(
+        steps,
+        [
+            step(RemovalStep::Messages, 0, 3),
+            step(RemovalStep::Messages, 3, 3),
+            step(RemovalStep::Records, 0, 0),
+            step(RemovalStep::Blobs, 0, 1),
+            step(RemovalStep::Blobs, 1, 1),
+            step(RemovalStep::Password, 0, 0),
+        ]
+    );
+    assert_eq!(blob_count(&setup.data_dir()), 2);
+    let inbox = setup
+        .engine
+        .mailbox_named(&home.id, "INBOX")
+        .await
+        .expect("test step");
+    let kept = setup
+        .engine
+        .messages(inbox, 0, 10)
+        .await
+        .expect("test step");
+    assert_eq!(kept.len(), 2);
+    assert!(matches!(
+        setup.engine.mailboxes(&work()).await,
+        Err(Error::UnknownAccount(_))
+    ));
     setup.engine.shutdown().await;
 }
 

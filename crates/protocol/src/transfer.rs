@@ -13,6 +13,31 @@ pub struct TransferProgress {
     pub messages: u32,
 }
 
+/// What removing an account is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RemovalStep {
+    /// Deleting the account's messages from the store, in batches.
+    Messages,
+    /// Deleting what is left of the account's rows (queued changes, drafts, calendars, ...).
+    Records,
+    /// Deleting the files of mail nothing refers to any more.
+    Blobs,
+    /// Deleting the password from the keyring.
+    Password,
+}
+
+/// How far removing an account is, sent while it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovalProgress {
+    pub step: RemovalStep,
+    /// Messages deleted ([`RemovalStep::Messages`]) or files deleted ([`RemovalStep::Blobs`])
+    /// so far; 0 in the other steps.
+    pub done: u64,
+    /// Of this many (0 in the steps that do not count).
+    pub total: u64,
+}
+
 /// Why a message of an import was not added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
