@@ -15,13 +15,13 @@ use crate::triage;
 use hermod_engine::{CalendarId, MailboxId, MessageId, PassphrasePrompt};
 use hermod_protocol::{
     AccountSecurity, AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery,
-    AppInfo, AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, ComposeOpen,
-    DavAccountSummary, DavCollectionDefault, DavCollectionSync, DisplayMessage, FailedMail,
-    FoundKey, GeneralSettings, HtmlPreference, HtmlScope, Identity, Invitation, InvitationResponse,
-    MailLayout, MailboxSummary, MessageAuthentication, MessageFilter, MessageSort, MessageSummary,
-    NewAccount, NewDavAccount, PinnedKey, ProtectionScheme, RecipientKeyStatus,
-    RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage, SearchRequest, SenderCrypto,
-    Signature,
+    AppInfo, AutocryptAdvice, CalendarOverrideChange, CalendarSummary, CancelAction, ComposeDraft,
+    ComposeOpen, DavAccountSummary, DavCollectionDefault, DavCollectionSync, DisplayMessage,
+    FailedMail, FoundKey, GeneralSettings, HtmlPreference, HtmlScope, Identity, Invitation,
+    InvitationResponse, MailLayout, MailboxSummary, MessageAuthentication, MessageFilter,
+    MessageSort, MessageSummary, NewAccount, NewDavAccount, PinnedKey, ProtectionScheme,
+    RecipientKeyStatus, RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage, SearchRequest,
+    SenderCrypto, Signature,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -140,6 +140,20 @@ pub(crate) async fn set_default_dav_collection(
     Ok(state
         .engine
         .set_default_collection(&account, change.kind, change.href.as_deref())
+        .await?)
+}
+
+/// Sets the user's own settings of a calendar (read-only in Hermod, colour, name), kept in the
+/// accounts file only and never sent to the server.
+#[tauri::command]
+pub(crate) async fn set_calendar_override(
+    state: State<'_, AppState>,
+    change: CalendarOverrideChange,
+) -> CommandResult<()> {
+    let account = account_id(&change.account)?;
+    Ok(state
+        .engine
+        .set_calendar_override(&account, &change.href, change.settings)
         .await?)
 }
 

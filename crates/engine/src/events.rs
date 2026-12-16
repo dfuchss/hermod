@@ -37,10 +37,13 @@ const INVITED: &str = "You were invited to this event; only its organizer can ch
 const NOT_MOVABLE: &str = "This event has attendees. Moving it could tell them it was \
      cancelled, so move it in another calendar app.";
 
-/// A stored event with its calendar and parsed object.
+/// A stored event with its calendar (as the user set it up, see `calendar_overrides.rs`) and
+/// parsed object.
 struct Loaded {
     event: StoredEvent,
     calendar: StoredCalendar,
+    /// The user made the calendar read-only in Hermod.
+    read_only_here: bool,
     object: ICalendar,
     /// Who tells the attendees for the calendar's account.
     scheduling: Mode,
@@ -430,10 +433,17 @@ impl<C: Connector> Engine<C> {
             return Err(Error::DavChange(NOT_MOVABLE.to_owned()));
         }
         let accounts = self.dav_account_ids();
+        let overrides = self.calendar_overrides();
         let moved = self
             .store
             .try_run(move |store| {
-                crate::dav_move::move_item(store, Item::Event(event), calendar.0, &accounts)
+                crate::dav_move::move_item(
+                    store,
+                    Item::Event(event),
+                    calendar.0,
+                    &accounts,
+                    &overrides,
+                )
             })
             .await?;
         self.nudge_after_move(&moved).await;
@@ -521,13 +531,15 @@ impl<C: Connector> Engine<C> {
 
     async fn load_event(&self, event: EventId) -> Result<Loaded, Error> {
         let choices = self.invitation_choices();
-        let (event, calendar, scheduling) = self
+        let overrides = self.calendar_overrides();
+        let (event, calendar, read_only_here, scheduling) = self
             .store
             .try_run(move |store| {
                 let event = store.event(event)?;
-                let calendar = store.calendar(event.calendar)?;
+                let calendar = overrides.apply(store.calendar(event.calendar)?);
+                let here = overrides.read_only_here(&calendar);
                 let scheduling = scheduling_of(store, calendar.id, &choices)?;
-                Ok((event, calendar, scheduling))
+                Ok((event, calendar, here, scheduling))
             })
             .await?;
         let object = ICalendar::parse(&event.ical).map_err(|_| {
@@ -536,6 +548,7 @@ impl<C: Connector> Engine<C> {
         Ok(Loaded {
             event,
             calendar,
+            read_only_here,
             object,
             scheduling,
         })
@@ -625,7 +638,11 @@ fn without_occurrence(loaded: &Loaded, occurrence: Option<OccurrenceRef>) -> Res
 /// Why the user cannot change the event; None if they can.
 fn locked(loaded: &Loaded, me: &[String]) -> Option<&'static str> {
     if loaded.calendar.read_only {
-        return Some("This calendar is read-only on the server.");
+        return Some(if loaded.read_only_here {
+            "You made this calendar read-only in Hermod (Settings → Accounts)."
+        } else {
+            "This calendar is read-only on the server."
+        });
     }
     let organizer = imip::organizer(&loaded.object)?;
     (!me.contains(&organizer.email)).then_some(INVITED)

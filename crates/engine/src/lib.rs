@@ -24,6 +24,7 @@ mod authentication;
 mod autocrypt;
 mod bodies;
 mod calendar;
+mod calendar_overrides;
 mod changes;
 mod collection_sync;
 mod config;
@@ -121,14 +122,14 @@ pub use hermod_protocol::{
     FolderDownload, FreeSpace, FreeSpaceRequest, ServerSearchRequest, ServerSearchResult,
 };
 pub use hermod_protocol::{
-    AccountSummary, AddressBookSummary, AgendaItem, AgendaQuery, Attendee, CalendarSummary,
-    CancelAction, ConflictChoice, ConnectionState, ContactCard, ContactDetails, ContactListEntry,
-    DavAccountSummary, DavCollection, DavCollectionKind, DavConflict, DavItemKind, DavProblem,
-    DisplayMessage, EngineEvent, EventDetails, EventDraft, EventReminder, EventStatus, EventTime,
-    FailedMail, Frequency, Invitation, InvitationMethod, InvitationPlan, InvitationResponse,
-    InvitationsBy, ItemCounts, LabeledValue, MailboxSummary, MessageSummary, OccurrenceRef,
-    Participation, Person, PostalAddress, ProtectionScheme, RecipientSuggestion, Recurrence,
-    Repeat, RepeatEnd, SchemeChoice, StoredCopy, SuggestionSource, SyncCounts,
+    AccountSummary, AddressBookSummary, AgendaItem, AgendaQuery, Attendee, CalendarOverride,
+    CalendarSummary, CancelAction, ConflictChoice, ConnectionState, ContactCard, ContactDetails,
+    ContactListEntry, DavAccountSummary, DavCollection, DavCollectionKind, DavConflict,
+    DavItemKind, DavProblem, DisplayMessage, EngineEvent, EventDetails, EventDraft, EventReminder,
+    EventStatus, EventTime, FailedMail, Frequency, Invitation, InvitationMethod, InvitationPlan,
+    InvitationResponse, InvitationsBy, ItemCounts, LabeledValue, MailboxSummary, MessageSummary,
+    OccurrenceRef, Participation, Person, PostalAddress, ProtectionScheme, RecipientSuggestion,
+    Recurrence, Repeat, RepeatEnd, SchemeChoice, StoredCopy, SuggestionSource, SyncCounts,
 };
 pub use hermod_protocol::{
     HeaderCondition, MailRule, RuleAction, RuleCondition, RuleMatch, RuleRun, TextCondition,

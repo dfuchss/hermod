@@ -1,8 +1,9 @@
 //! The calendar a mail account's invitations are answered into: chosen per mail account in
 //! its settings, kept in the accounts file by the DAV account and the calendar's URL
 //! ([`collection_key`], like the collection choices), so it survives a renamed calendar. The
-//! choice only counts while the calendar exists, is synced and can be written; otherwise
-//! answers go to the default calendar as if none were chosen.
+//! choice only counts while the calendar exists, is synced and can be written (also not made
+//! read-only in Hermod, see `calendar_overrides.rs`); otherwise answers go to the default
+//! calendar as if none were chosen.
 
 use crate::connector::Connector;
 use crate::engine::Engine;
@@ -62,7 +63,11 @@ impl<C: Connector> Engine<C> {
                         "“{name}” is not synced: switch it on before choosing it"
                     )));
                 }
-                if listed.read_only {
+                if !config.collections.writable(
+                    DavCollectionKind::Calendar,
+                    &listed.remote_id,
+                    listed.read_only,
+                ) {
                     return Err(Error::NoDefault(format!(
                         "“{name}” is read-only: no event can be added to it"
                     )));
@@ -109,13 +114,19 @@ impl<C: Connector> Engine<C> {
         if !config.calendars || !config.collections.syncs(DavCollectionKind::Calendar, &key) {
             return Ok(None);
         }
+        let choices = config.collections;
         self.store
             .run(move |store| {
                 Ok(store
                     .calendars(&dav)?
                     .into_iter()
                     .find(|calendar| {
-                        collection_key(&calendar.remote_id) == key && !calendar.read_only
+                        collection_key(&calendar.remote_id) == key
+                            && choices.writable(
+                                DavCollectionKind::Calendar,
+                                &calendar.remote_id,
+                                calendar.read_only,
+                            )
                     })
                     .map(|calendar| calendar.id))
             })

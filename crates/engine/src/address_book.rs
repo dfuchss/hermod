@@ -193,7 +193,9 @@ impl<C: Connector> Engine<C> {
         let moved = self
             .store
             .try_run(move |store| {
-                crate::dav_move::move_item(store, Item::Contact(contact), book.0, &accounts)
+                // Address books have no settings of the user's own.
+                let none = crate::calendar_overrides::Overrides::default();
+                crate::dav_move::move_item(store, Item::Contact(contact), book.0, &accounts, &none)
             })
             .await?;
         self.nudge_after_move(&moved).await;

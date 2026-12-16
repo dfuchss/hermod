@@ -24,6 +24,7 @@
 //!   original's deletion goes through the queue; it waits for nothing.
 
 use crate::agenda::summary_of;
+use crate::calendar_overrides::{Overrides, read_only_where};
 use crate::dav_queue::{self, Change, Deleted, Item, PENDING, Payload, Readers, Rebuild};
 use crate::error::Error;
 use crate::ical;
@@ -42,12 +43,14 @@ struct Original {
     title: String,
 }
 
-/// An address book or a calendar.
+/// An address book or a calendar (as the user set it up, see `calendar_overrides.rs`).
 struct Collection {
     account: AccountId,
     id: i64,
     name: String,
     read_only: bool,
+    /// The user made the calendar read-only in Hermod.
+    read_only_here: bool,
 }
 
 /// What a move did: the copy, the account whose queue has its save, and (if it waits for
@@ -60,17 +63,20 @@ pub(crate) struct Moved {
 }
 
 /// Moves the stored item into the address book or calendar `to` (store id), in one
-/// transaction. `accounts` are the DAV accounts (and Local's, for contacts).
+/// transaction. `accounts` are the DAV accounts (and Local's, for contacts); `overrides` the
+/// user's settings of their calendars (one made read-only in Hermod takes nothing and gives
+/// nothing).
 pub(crate) fn move_item(
     store: &Store,
     item: Item,
     to: i64,
     accounts: &[AccountId],
+    overrides: &Overrides,
 ) -> Result<Moved, Error> {
     store.atomically(|store| {
         let original = original(store, item)?;
-        let source = collection(store, item, original.collection)?;
-        let target = collection(store, item, to)?;
+        let source = collection(store, item, original.collection, overrides)?;
+        let target = collection(store, item, to, overrides)?;
         check(&source, &target, accounts)?;
         if local_contacts::is_local(&source.account) {
             return move_from_local(store, item, &original, &target, accounts);
@@ -229,14 +235,16 @@ fn check(source: &Collection, target: &Collection, accounts: &[AccountId]) -> Re
     }
     if source.read_only {
         return Err(Error::DavChange(format!(
-            "“{}” is read-only on the server, so nothing can move out of it.",
-            source.name
+            "“{}” is read-only {}, so nothing can move out of it.",
+            source.name,
+            read_only_where(source.read_only_here)
         )));
     }
     if target.read_only {
         return Err(Error::DavChange(format!(
-            "“{}” is read-only on the server, so nothing can move into it.",
-            target.name
+            "“{}” is read-only {}, so nothing can move into it.",
+            target.name,
+            read_only_where(target.read_only_here)
         )));
     }
     Ok(())
@@ -309,7 +317,7 @@ fn move_new(
         store.remove_operation(held.id)?;
         return move_back(store, item, original, target, deleted);
     }
-    let source = collection(store, item, deleted.collection)?.account;
+    let source = store_account(store, item, deleted.collection)?;
     if to_local {
         // Safe in the store: the original's deletion need not wait any more.
         let copy = Item::Contact(local_contacts::insert(
@@ -417,8 +425,14 @@ fn original(store: &Store, item: Item) -> Result<Original, Error> {
     })
 }
 
-/// The address book (for a contact) or calendar (for an event) `id`.
-fn collection(store: &Store, item: Item, id: i64) -> Result<Collection, Error> {
+/// The address book (for a contact) or calendar (for an event) `id`; a calendar with the
+/// user's settings of it.
+fn collection(
+    store: &Store,
+    item: Item,
+    id: i64,
+    overrides: &Overrides,
+) -> Result<Collection, Error> {
     Ok(match item {
         Item::Contact(_) => {
             let book = store.address_book(AddressBookId(id))?;
@@ -427,17 +441,27 @@ fn collection(store: &Store, item: Item, id: i64) -> Result<Collection, Error> {
                 id,
                 name: book.display_name.unwrap_or(book.remote_id),
                 read_only: book.read_only,
+                read_only_here: false,
             }
         }
         Item::Event(_) => {
-            let calendar = store.calendar(CalendarId(id))?;
+            let calendar = overrides.apply(store.calendar(CalendarId(id))?);
             Collection {
+                read_only_here: overrides.read_only_here(&calendar),
                 account: calendar.account,
                 id,
                 name: calendar.display_name.unwrap_or(calendar.remote_id),
                 read_only: calendar.read_only,
             }
         }
+    })
+}
+
+/// The account of the address book (for a contact) or calendar (for an event) `id`.
+fn store_account(store: &Store, item: Item, id: i64) -> Result<AccountId, Error> {
+    Ok(match item {
+        Item::Contact(_) => store.address_book(AddressBookId(id))?.account,
+        Item::Event(_) => store.calendar(CalendarId(id))?.account,
     })
 }
 

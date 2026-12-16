@@ -8,8 +8,9 @@
 use chrono::Datelike;
 use hermod_engine::fake::{FakeConnector, FakeDavServer, FakeServer, QRESYNC};
 use hermod_engine::{
-    AccountId, AgendaQuery, CalendarId, Config, DavAccountConfig, DavCollection, DavCollectionKind,
-    DavCollections, Engine, EngineSettings, Error, PasswordSource, collection_key,
+    AccountId, AgendaItem, AgendaQuery, CalendarId, CalendarOverride, Config, DavAccountConfig,
+    DavCollection, DavCollectionKind, DavCollections, Engine, EngineSettings, Error,
+    PasswordSource, collection_key,
 };
 use hermod_protocol::{SettingsChange, SettingsImport};
 use std::path::PathBuf;
@@ -190,6 +191,15 @@ impl Setup {
 
     /// What the agenda has in June next year.
     async fn june(&self) -> Vec<String> {
+        self.june_items()
+            .await
+            .into_iter()
+            .filter_map(|item| item.summary)
+            .collect()
+    }
+
+    /// The agenda's occurrences in June next year.
+    async fn june_items(&self) -> Vec<AgendaItem> {
         let start = chrono::NaiveDate::from_ymd_opt(year(), 6, 1)
             .expect("date")
             .and_hms_opt(0, 0, 0)
@@ -206,9 +216,6 @@ impl Setup {
             })
             .await
             .expect("agenda")
-            .into_iter()
-            .filter_map(|item| item.summary)
-            .collect()
     }
 
     async fn coach_is_known(&self) -> [bool; 3] {
@@ -777,6 +784,120 @@ async fn clearing_a_default_kind_clears_it_on_every_account() {
     assert_eq!(
         setup.saved(&cloud()).default_address_book,
         Some(collection_key(&setup.club))
+    );
+    setup.engine.shutdown().await;
+}
+
+/// The user's own settings of Holidays: read-only in Hermod, named Fairs, dark red.
+fn fairs() -> CalendarOverride {
+    CalendarOverride {
+        read_only: true,
+        color: Some("#AA0000".to_owned()),
+        name: Some(" Fairs ".to_owned()),
+    }
+}
+
+#[tokio::test]
+async fn a_calendar_read_only_in_hermod_takes_nothing_new_and_is_no_default() {
+    let setup = Setup::new(&[]).await;
+    setup.sync(&cloud()).await;
+    let kind = DavCollectionKind::Calendar;
+    setup
+        .engine
+        .set_default_collection(&cloud(), kind, Some(&setup.holidays))
+        .await
+        .expect("default");
+    setup
+        .engine
+        .set_calendar_override(&cloud(), &setup.holidays, fairs())
+        .await
+        .expect("settings");
+
+    // Made read-only, it is no longer the default: cleared in the same save.
+    let saved = setup.saved(&cloud());
+    assert_eq!(saved.default_calendar, None);
+    assert_eq!(
+        saved.calendar_override(&setup.holidays),
+        CalendarOverride {
+            read_only: true,
+            color: Some("#aa0000".to_owned()),
+            name: Some("Fairs".to_owned()),
+        }
+    );
+    assert_eq!(setup.default_calendars().await, []);
+    let shown = setup.collection(&setup.holidays).await;
+    assert_eq!(
+        (shown.name.as_str(), shown.read_only, shown.default),
+        ("Fairs", true, false)
+    );
+    assert_eq!(
+        (shown.server_name.as_str(), shown.server_read_only),
+        ("Holidays", false)
+    );
+
+    let holidays = setup.calendar_id("Fairs").await;
+    let saving = setup
+        .engine
+        .save_event(holidays, None, event("winter", "Winter fair"))
+        .await;
+    assert!(
+        matches!(&saving, Err(Error::DavChange(reason)) if reason.contains("read-only in Hermod")),
+        "{saving:?}"
+    );
+    let default = setup
+        .engine
+        .set_default_collection(&cloud(), kind, Some(&setup.holidays))
+        .await;
+    assert!(
+        matches!(&default, Err(Error::NoDefault(reason)) if reason.contains("read-only")),
+        "{default:?}"
+    );
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_users_name_and_colour_are_shown_and_a_sync_keeps_them() {
+    let setup = Setup::new(&[]).await;
+    setup.sync(&cloud()).await;
+    setup
+        .engine
+        .set_calendar_override(&cloud(), &setup.holidays, fairs())
+        .await
+        .expect("settings");
+    // A sync takes the server's name and colour into the store; the user's stay on top.
+    setup.sync(&cloud()).await;
+    assert_eq!(setup.calendar_names().await, ["Fairs", "Personal", "Team"]);
+    let items = setup.june_items().await;
+    let shown: Vec<(&str, Option<&str>)> = items
+        .iter()
+        .map(|item| (item.calendar_name.as_str(), item.color.as_deref()))
+        .collect();
+    assert_eq!(shown, [("Fairs", Some("#aa0000"))]);
+
+    // Cleared: as the server has it, writable again, and nothing is left in the file.
+    setup
+        .engine
+        .set_calendar_override(&cloud(), &setup.holidays, CalendarOverride::default())
+        .await
+        .expect("cleared");
+    assert_eq!(setup.saved(&cloud()), DavCollections::default());
+    let back = setup.collection(&setup.holidays).await;
+    assert_eq!((back.name.as_str(), back.read_only), ("Holidays", false));
+
+    let invalid = setup
+        .engine
+        .set_calendar_override(
+            &cloud(),
+            &setup.holidays,
+            CalendarOverride {
+                color: Some("red".to_owned()),
+                ..CalendarOverride::default()
+            },
+        )
+        .await;
+    assert!(
+        matches!(invalid, Err(Error::InvalidSettings(_))),
+        "{invalid:?}"
     );
     setup.engine.shutdown().await;
 }

@@ -2,6 +2,7 @@
 //! events (here at once, on the server through the account's op queue, guarded by the stored
 //! version).
 
+use crate::calendar_overrides::{Overrides, read_only_where};
 use crate::connector::Connector;
 use crate::dav_queue::{self, Deletion, Item};
 use crate::engine::Engine;
@@ -9,7 +10,6 @@ use crate::error::Error;
 use crate::events::Organizing;
 use crate::{ical, imip};
 use calcard::icalendar::{ICalendar, ICalendarProperty};
-use hermod_core::AccountId;
 use hermod_core::calendar::{CalendarId, EventId};
 use hermod_protocol::{AgendaItem, AgendaQuery, CalendarSummary, EventStatus, unix_now};
 use hermod_store::{AgendaEntry, AgendaRange, NewEvent, Store, StoredCalendar, StoredEvent};
@@ -47,9 +47,10 @@ impl<C: Connector> Engine<C> {
             utc: (query.start, query.end),
             local: (query.local_start, query.local_end),
         };
+        let overrides = self.calendar_overrides();
         let entries = self
             .store
-            .run(move |store| store.agenda(range, AGENDA_LIMIT))
+            .run(move |store| overrides.restyle(store, store.agenda(range, AGENDA_LIMIT)?))
             .await?;
         Ok(entries.into_iter().map(agenda_item).collect())
     }
@@ -90,11 +91,11 @@ impl<C: Connector> Engine<C> {
                 "the event is no valid iCalendar object with a UID".to_owned(),
             ));
         }
-        let accounts = self.dav_account_ids();
+        let overrides = self.calendar_overrides();
         let (account, id, mailed) = self
             .store
             .try_run(move |store| {
-                let calendar = writable_calendar(store, calendar, &accounts)?;
+                let calendar = writable_calendar(store, calendar, &overrides)?;
                 let saving = Saving {
                     calendar: &calendar,
                     event,
@@ -120,12 +121,12 @@ impl<C: Connector> Engine<C> {
     pub async fn delete_event(&self, event: EventId) -> Result<(), Error> {
         let organizing = self.organizing_event(event).await?;
         let sending = organizing.as_ref().and_then(Organizing::sending_account);
-        let accounts = self.dav_account_ids();
+        let overrides = self.calendar_overrides();
         let account = self
             .store
             .try_run(move |store| {
                 let stored = store.event(event)?;
-                let calendar = writable_calendar(store, stored.calendar, &accounts)?;
+                let calendar = writable_calendar(store, stored.calendar, &overrides)?;
                 let title = summary_of(&stored.ical);
                 let (mail, marked) = match &organizing {
                     Some(organizing) => organizing.cancellations(store, &stored)?,
@@ -220,23 +221,25 @@ fn store_and_queue(
     Ok((id, mailed))
 }
 
-/// The calendar of a DAV account, if the server lets the user change it.
+/// The calendar of a DAV account (as the user set it up, see [`Overrides::apply`]), if
+/// Hermod may change it: the server lets the user, and the user did not make it read-only here.
 pub(crate) fn writable_calendar(
     store: &Store,
     calendar: CalendarId,
-    accounts: &[AccountId],
+    overrides: &Overrides,
 ) -> Result<StoredCalendar, Error> {
-    let calendar = store.calendar(calendar)?;
-    if !accounts.contains(&calendar.account) {
+    let calendar = overrides.apply(store.calendar(calendar)?);
+    if !overrides.has_account(&calendar.account) {
         return Err(Error::UnknownAccount(calendar.account.to_string()));
     }
     if calendar.read_only {
         return Err(Error::DavChange(format!(
-            "The calendar “{}” is read-only on the server, so its events cannot be changed.",
+            "The calendar “{}” is read-only {}, so its events cannot be changed.",
             calendar
                 .display_name
                 .as_deref()
-                .unwrap_or(&calendar.remote_id)
+                .unwrap_or(&calendar.remote_id),
+            read_only_where(overrides.read_only_here(&calendar))
         )));
     }
     Ok(calendar)
@@ -254,10 +257,13 @@ pub(crate) fn summary_of(text: &str) -> String {
         .unwrap_or_else(|| "Event".to_owned())
 }
 
+/// The calendar (as the server lists it) as Hermod shows it, with the user's settings of it in
+/// `choices` ([`crate::calendar_overrides::effective`]).
 pub(crate) fn calendar_summary(
     calendar: StoredCalendar,
     choices: &crate::config::DavCollections,
 ) -> CalendarSummary {
+    let calendar = crate::calendar_overrides::effective(choices, calendar);
     CalendarSummary {
         id: calendar.id.0,
         default: crate::dav_collections::is_default(

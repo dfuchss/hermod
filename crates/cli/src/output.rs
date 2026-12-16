@@ -77,7 +77,8 @@ pub(crate) fn kind_name(kind: DavCollectionKind) -> &'static str {
     }
 }
 
-/// Every address book and calendar of the DAV accounts: synced or not, with its URL.
+/// Every address book and calendar of the DAV accounts: synced or not, with its URL; a
+/// calendar by the name the user gave it in Hermod, if any (see `CalendarOverride`).
 pub(crate) fn dav_collections(
     out: &mut dyn Write,
     accounts: &[DavAccountSummary],
@@ -90,8 +91,11 @@ pub(crate) fn dav_collections(
             if !collection.synced {
                 marks.push("not synced");
             }
-            if collection.read_only {
+            if collection.server_read_only {
                 marks.push("read-only");
+            } else if collection.read_only {
+                // The user's own setting, made in the app's settings.
+                marks.push("read-only in Hermod");
             }
             if collection.default {
                 marks.push("default");

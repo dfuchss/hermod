@@ -123,3 +123,28 @@ test('dav collections: the default calendar and address book are where new thing
   await expect(again.getByRole('button', { name: 'Make Work the default calendar' })).toHaveAttribute('aria-pressed', 'false');
   await expect.poll(() => accountsFile(testInfo)).not.toContain('default_calendar');
 });
+
+test('dav collections: a calendar renamed and made read-only in Hermod only', async ({ app }, testInfo) => {
+  const page = app.main;
+  await waitForInbox(page);
+  const group = await openCollections(page);
+  const name = group.getByRole('textbox', { name: 'Name of Work in Hermod' });
+  await name.fill('Office');
+  await name.press('Enter');
+  await name.blur();
+  // Shown by its new name; the server's stays in the hint and the file keeps it by URL.
+  await expect(group.getByRole('textbox', { name: 'Name of Office in Hermod' })).toHaveValue('Office');
+  await expect(group.getByText('“Work” on the server')).toBeVisible();
+  await expect.poll(() => accountsFile(testInfo)).toMatch(/calendar_overrides\..*\/work"\]\s*name = "Office"/);
+
+  await group.getByRole('checkbox', { name: 'Keep Office read-only in Hermod' }).check();
+  await expect(group.getByRole('button', { name: 'Make Office the default calendar' })).toHaveCount(0);
+  await expect.poll(() => accountsFile(testInfo)).toContain('read_only = true');
+  for (const call of app.bridge.callsOf('set_calendar_override')) expect(call.error).toBeUndefined();
+
+  // Back to the server's: nothing of it is left in the file.
+  await group.getByRole('checkbox', { name: 'Keep Office read-only in Hermod' }).uncheck();
+  await group.getByRole('button', { name: 'Server name' }).click();
+  await expect(group.getByRole('textbox', { name: 'Name of Work in Hermod' })).toHaveValue('');
+  await expect.poll(() => accountsFile(testInfo)).not.toContain('calendar_overrides');
+});

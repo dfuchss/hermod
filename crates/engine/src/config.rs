@@ -7,8 +7,9 @@ use hermod_dav::collection_key;
 use hermod_imap::{Security, ServerAddress};
 pub use hermod_protocol::AutocryptMode;
 use hermod_protocol::DavCollectionKind as CollectionKind;
-use hermod_protocol::InvitationsBy;
+use hermod_protocol::{CalendarOverride, InvitationsBy};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -372,12 +373,46 @@ pub struct DavCollections {
     /// The calendar new events go to; it counts only while it is synced and writable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_calendar: Option<String>,
+    /// The user's own settings of calendars, by href (`[dav.collections.calendar_overrides.
+    /// "<href>"]`): read-only in Hermod, a colour and a name instead of the server's. Kept
+    /// here only, never sent to the server, and no sync changes them; none is written empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub calendar_overrides: BTreeMap<String, CalendarOverride>,
 }
 
 impl DavCollections {
     /// Nothing chosen: everything is synced and there are no defaults.
     pub fn is_empty(&self) -> bool {
         self == &Self::default()
+    }
+
+    /// The user's own settings of the calendar `href` (empty: none).
+    pub fn calendar_override(&self, href: &str) -> CalendarOverride {
+        self.calendar_overrides
+            .get(&collection_key(href))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Sets the user's own settings of the calendar `href`, cleaned (`cleaned_override`);
+    /// empty ones are removed.
+    pub fn set_calendar_override(&mut self, href: &str, settings: CalendarOverride) {
+        let key = collection_key(href);
+        let settings = cleaned_override(settings);
+        if settings.is_empty() {
+            self.calendar_overrides.remove(&key);
+        } else {
+            self.calendar_overrides.insert(key, settings);
+        }
+    }
+
+    /// Whether Hermod writes into the collection `href` of `kind`, which the server lists as
+    /// `server_read_only` or not: the server lets the user, and (a calendar) the user did not
+    /// make it read-only in Hermod. The one test of what can take new or changed items (the
+    /// defaults, the calendar for invitations, saving, moving).
+    pub fn writable(&self, kind: CollectionKind, href: &str, server_read_only: bool) -> bool {
+        !server_read_only
+            && (kind != CollectionKind::Calendar || !self.calendar_override(href).read_only)
     }
 
     /// The choices with every href as its [`collection_key`], each once (as written by hand
@@ -398,6 +433,10 @@ impl DavCollections {
         }
         for default in [&mut self.default_address_book, &mut self.default_calendar] {
             *default = default.as_deref().map(collection_key);
+        }
+        let overrides = std::mem::take(&mut self.calendar_overrides);
+        for (href, settings) in overrides {
+            self.set_calendar_override(&href, settings);
         }
     }
 
@@ -449,6 +488,20 @@ impl DavCollections {
             CollectionKind::Calendar => &mut self.default_calendar,
         };
         *slot = href.map(collection_key);
+    }
+}
+
+/// The user's settings of a calendar as kept: the name trimmed (blank: none), the colour as
+/// `#rrggbb` (from `#RRGGBB` or `#RRGGBBAA`; anything else is dropped, as it ends up in the
+/// UI's styles).
+pub(crate) fn cleaned_override(settings: CalendarOverride) -> CalendarOverride {
+    CalendarOverride {
+        read_only: settings.read_only,
+        color: crate::ical::calendar_color(settings.color.as_deref()),
+        name: settings
+            .name
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty()),
     }
 }
 
@@ -1526,6 +1579,133 @@ mod tests {
             choices.default_of(CollectionKind::AddressBook),
             Some("/dav/addressbooks/ada/work")
         );
+    }
+
+    /// A DAV account `cloud` with only `[dav.collections]` as written by an older Hermod.
+    const OLD_COLLECTIONS: &str = "[[dav]]\nid = \"cloud\"\nurl = \"https://cloud.example.org\"\n\
+         username = \"ada\"\n\n[dav.collections]\n\
+         unsynced_address_books = [\"/dav/books/ada/club\"]\n\
+         default_calendar = \"/dav/calendars/ada/work\"\n";
+
+    #[test]
+    fn a_file_without_calendar_overrides_loads_and_round_trips_unchanged() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("accounts.toml");
+        let config: Config = toml::from_str(OLD_COLLECTIONS).unwrap();
+        let choices = &config.dav[0].collections;
+        assert_eq!(choices.calendar_overrides, BTreeMap::new());
+        assert_eq!(
+            choices.calendar_override("/dav/calendars/ada/work/"),
+            CalendarOverride::default()
+        );
+        config.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("calendar_overrides"), "{text}");
+        assert!(text.contains("default_calendar"), "{text}");
+        assert_eq!(Config::load(&path).unwrap(), config);
+    }
+
+    #[test]
+    fn calendar_overrides_round_trip_and_empty_ones_are_not_written() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("accounts.toml");
+        let mut config: Config = toml::from_str(OLD_COLLECTIONS).unwrap();
+        let team = "https://cloud.example.org/dav/calendars/ada/team/";
+        config.dav[0].collections.set_calendar_override(
+            team,
+            CalendarOverride {
+                read_only: true,
+                color: Some("#3366CCFF".to_owned()),
+                name: Some("  Team  ".to_owned()),
+            },
+        );
+        // Nothing set: no entry.
+        config.dav[0]
+            .collections
+            .set_calendar_override("/dav/calendars/ada/work/", CalendarOverride::default());
+        config.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("calendar_overrides"), "{text}");
+        assert!(text.contains("\"/dav/calendars/ada/team\""), "{text}");
+        assert!(!text.contains("/dav/calendars/ada/work\"]"), "{text}");
+        assert!(text.contains("read_only = true"), "{text}");
+        assert!(text.contains("color = \"#3366cc\""), "{text}");
+        assert!(text.contains("name = \"Team\""), "{text}");
+        let read = Config::load(&path).unwrap();
+        assert_eq!(read, config);
+        assert_eq!(
+            read.dav[0].collections.calendar_override(team),
+            CalendarOverride {
+                read_only: true,
+                color: Some("#3366cc".to_owned()),
+                name: Some("Team".to_owned()),
+            }
+        );
+
+        // Cleared again: the file is as before.
+        config.dav[0]
+            .collections
+            .set_calendar_override(team, CalendarOverride::default());
+        config.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("calendar_overrides"), "{text}");
+        assert_eq!(config, toml::from_str::<Config>(OLD_COLLECTIONS).unwrap());
+    }
+
+    #[test]
+    fn hand_written_calendar_overrides_are_cleaned() {
+        let mut config: Config = toml::from_str(&format!(
+            "{OLD_COLLECTIONS}\n\
+             [dav.collections.calendar_overrides.\"/dav/calendars/ada/team/\"]\n\
+             color = \"red; background: url(x)\"\nname = \"  \"\n\
+             [dav.collections.calendar_overrides.\"/dav/calendars/ada/home\"]\n\
+             name = \" Home \"\ncolor = \"#A0B1C2\"\n"
+        ))
+        .unwrap();
+        config.dav[0].collections.normalise();
+        let choices = &config.dav[0].collections;
+        // Nothing usable is left of the first one.
+        assert_eq!(choices.calendar_overrides.len(), 1);
+        assert_eq!(
+            choices.calendar_override("/dav/calendars/ada/home/"),
+            CalendarOverride {
+                read_only: false,
+                color: Some("#a0b1c2".to_owned()),
+                name: Some("Home".to_owned()),
+            }
+        );
+    }
+
+    #[test]
+    fn a_calendar_read_only_in_hermod_is_not_writable() {
+        let mut choices = DavCollections::default();
+        let calendar = CollectionKind::Calendar;
+        let team = "/dav/calendars/ada/team/";
+        assert!(choices.writable(calendar, team, false));
+        assert!(
+            !choices.writable(calendar, team, true),
+            "read-only on the server"
+        );
+        choices.set_calendar_override(
+            team,
+            CalendarOverride {
+                name: Some("Team".to_owned()),
+                ..CalendarOverride::default()
+            },
+        );
+        assert!(choices.writable(calendar, team, false), "a name only");
+        choices.set_calendar_override(
+            team,
+            CalendarOverride {
+                read_only: true,
+                ..CalendarOverride::default()
+            },
+        );
+        assert!(!choices.writable(calendar, team, false));
+        assert!(!choices.writable(calendar, "/dav/calendars/ada/team", true));
+        assert!(choices.writable(calendar, "/dav/calendars/ada/home/", false));
+        // Address books have no such setting.
+        assert!(choices.writable(CollectionKind::AddressBook, team, false));
     }
 
     #[test]

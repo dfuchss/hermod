@@ -250,7 +250,7 @@ impl<C: Connector> Engine<C> {
         &self,
         respond: Respond,
     ) -> Result<Option<String>, Error> {
-        let accounts = self.dav_account_ids();
+        let overrides = self.calendar_overrides();
         let choices = self.invitation_choices();
         let calendar = respond.calendar.id;
         let event = respond.event.as_ref().map(|event| event.id);
@@ -262,7 +262,7 @@ impl<C: Connector> Engine<C> {
         let mode = self
             .store
             .try_run(move |store| {
-                writable_calendar(store, calendar, &accounts)?;
+                writable_calendar(store, calendar, &overrides)?;
                 if let Some(event) = event
                     && dav_queue::is_pending(store, Item::Event(event))?
                 {
@@ -469,17 +469,18 @@ impl<C: Connector> Engine<C> {
             })
     }
 
-    /// The event with the UID in the calendars of the DAV accounts.
+    /// The event with the UID in the calendars of the DAV accounts, its calendar as the user
+    /// set it up (read-only also if made so in Hermod, the user's name).
     async fn stored(&self, uid: &str) -> Result<Option<Stored>, Error> {
         let uid = uid.to_owned();
-        let accounts = self.dav_account_ids();
+        let overrides = self.calendar_overrides();
         let found = self
             .store
             .run(move |store| {
                 for event in store.events_by_uid(&uid)? {
                     let calendar = store.calendar(event.calendar)?;
-                    if accounts.contains(&calendar.account) {
-                        return Ok(Some((event, calendar)));
+                    if overrides.has_account(&calendar.account) {
+                        return Ok(Some((event, overrides.apply(calendar))));
                     }
                 }
                 Ok(None)

@@ -40,9 +40,9 @@ pub use crypto::{
     SchemeChoice, SenderCrypto, SignatureLevel, SignatureSummary,
 };
 pub use dav::{
-    AddedDavAccount, ConflictChoice, DavAccountSummary, DavCollection, DavCollectionDefault,
-    DavCollectionKind, DavCollectionSync, DavConflict, DavItemKind, DavProblem, InvitationsBy,
-    ItemCounts, NewDavAccount, WAITING_CHANGES,
+    AddedDavAccount, CalendarOverride, CalendarOverrideChange, ConflictChoice, DavAccountSummary,
+    DavCollection, DavCollectionDefault, DavCollectionKind, DavCollectionSync, DavConflict,
+    DavItemKind, DavProblem, InvitationsBy, ItemCounts, NewDavAccount, WAITING_CHANGES,
 };
 pub use discovery::{
     Attempt, Discovery, DiscoveryProgress, DiscoveryStep, FoundDav, FoundServer, FoundSettings,

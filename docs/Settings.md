@@ -167,6 +167,22 @@ Contacts (CardDAV) and calendars (CalDAV) of one server, with one login.
 | `unsynced_calendars` | list of URLs, empty | Calendars not synced. |
 | `default_address_book` | URL, unset | The address book new contacts go to (also an address added to contacts from a message). It counts only while it is synced and writable; otherwise, or unset, the first writable one is used, else the Local address book. One account at a time has it, and none while `[contacts] local_default` is set. |
 | `default_calendar` | URL, unset | The calendar new events go to, and accepted invitations unless you pick another. Same rules; unset, new events and invitations go to the first writable calendar. |
+| `calendar_overrides` | table of URL → settings, empty | Your own settings of a calendar, below. |
+
+`[dav.collections.calendar_overrides."<URL>"]` holds your own settings of one calendar, set in Settings → Accounts (*In Hermod only*). They stay in this file: the server never hears of them, and no sync changes them. A calendar without any has no entry, and an entry is removed once all are cleared.
+
+| Key | Type, default | Meaning |
+|---|---|---|
+| `read_only` | bool, `false` | Hermod treats the calendar as read-only although the server would take changes: no new events, no editing, deleting or dragging of its events, no moves into or out of it, it is offered neither as the default nor for invitations. Made read-only while it is the default calendar, `default_calendar` is cleared in the same save (new events then go to the first writable calendar); made writable again, it does not become the default by itself. |
+| `color` | `#rrggbb`, unset | Shown instead of the server's colour in the calendar, its event chips and the calendar lists and pickers. Anything else is dropped when the file is read. |
+| `name` | string, unset | Shown instead of the server's name everywhere, also by the CLI's `dav collections` and `calendar` listings. Blank: the server's name. |
+
+```toml
+[dav.collections.calendar_overrides."/remote.php/dav/calendars/ada/team"]
+read_only = true
+color = "#3366cc"
+name = "Team (shared)"
+```
 
 ## Identities: `[[identity]]`
 

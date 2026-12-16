@@ -6,16 +6,21 @@
 //! functions at the end pick where something new goes, falling back as before there were
 //! defaults when none is set or it is off, read-only or gone. The Local address book (on this
 //! device only) is listed after them and can be the default address book too.
+//!
+//! A synced calendar also has the user's own settings, kept in Hermod only (never sent to the
+//! server): a name and a colour shown instead of the server's (each with a way back to the
+//! server's), and read-only in Hermod, which keeps everything new out of it. Made read-only,
+//! the default calendar stops being the default (the engine clears it, and a notice says so).
 
-use crate::state::Ui;
+use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{
-    AddressBookSummary, CalendarSummary, DavAccountSummary, DavCollection, DavCollectionDefault,
-    DavCollectionKind, DavCollectionSync,
+    AddressBookSummary, CalendarOverride, CalendarOverrideChange, CalendarSummary,
+    DavAccountSummary, DavCollection, DavCollectionDefault, DavCollectionKind, DavCollectionSync,
 };
 use leptos::prelude::*;
 
 /// The collections of `account` in the order shown: address books, then calendars, each by
-/// name (as the server lists them).
+/// name (as shown: for a calendar the user's own, if set).
 pub(crate) fn ordered(account: &DavAccountSummary) -> Vec<DavCollection> {
     let mut collections = account.collections.clone();
     collections.sort_by(|a, b| {
@@ -40,8 +45,15 @@ pub(crate) fn collection_hint(collection: &DavCollection) -> String {
         DavCollectionKind::Calendar => "Calendar",
     };
     let mut hint = kind.to_owned();
-    if collection.read_only {
+    if collection.overrides.read_only && !collection.server_read_only {
+        hint.push_str(" · read-only in Hermod");
+    } else if collection.read_only {
         hint.push_str(" · read-only");
+    }
+    if collection.overrides.name.is_some() {
+        hint.push_str(" · “");
+        hint.push_str(&collection.server_name);
+        hint.push_str("” on the server");
     }
     if !collection.synced {
         hint.push_str(" · not synced, nothing of it is kept here");
@@ -144,12 +156,16 @@ crate::tauri::commands! {
     fn set_dav_collection_sync(change: &DavCollectionSync) -> ();
 
     fn set_default_dav_collection(change: &DavCollectionDefault) -> ();
+
+    fn set_calendar_override(change: &CalendarOverrideChange) -> ();
 }
 
-/// What a row changes: its sync, or whether it is the default.
+/// What a row changes: its sync, whether it is the default, or the user's own settings of a
+/// calendar (with a notice to show once they are saved).
 enum Change {
     Sync(DavCollectionSync),
     Default(DavCollectionDefault),
+    Override(CalendarOverrideChange, Option<String>),
 }
 
 /// Sends the change; an error (such as changes still waiting for the server) is shown, and the
@@ -160,8 +176,13 @@ fn apply(ui: Ui, busy: RwSignal<bool>, changed: impl Fn() + 'static, change: Cha
         let result = match &change {
             Change::Sync(change) => set_dav_collection_sync(change).await,
             Change::Default(change) => set_default_dav_collection(change).await,
+            Change::Override(change, _) => set_calendar_override(change).await,
         };
-        ui.report(result);
+        if ui.report(result).is_some()
+            && let Change::Override(_, Some(notice)) = change
+        {
+            ui.notify(NoticeKind::Info, notice);
+        }
         busy.set(false);
         changed();
         ui.load_calendars().await;
@@ -208,6 +229,10 @@ fn CollectionRow(
     let can_be_default = synced && !collection.read_only;
     let switch_label = format!("Sync {kind} {label}");
     let default_label = format!("Make {label} the default {kind}");
+    let own = (synced && collection.kind == DavCollectionKind::Calendar).then(|| {
+        let (account, collection) = (account.clone(), collection.clone());
+        view! { <CalendarOwnSettings account collection busy changed /> }
+    });
     let target = StoredValue::new((account, collection));
     let toggle = move |on: bool| {
         let (account, collection) = target.get_value();
@@ -245,6 +270,133 @@ fn CollectionRow(
                 <input type="checkbox" class="switch" aria-label=switch_label
                     prop:checked=synced disabled=move || busy.get()
                     on:change=move |event| toggle(event_target_checked(&event)) />
+            </div>
+        </div>
+        {own}
+    }
+}
+
+/// The colour a calendar without one is shown with in the colour input.
+const NO_COLOR: &str = "#808080";
+
+/// What the row of the user's own settings of a calendar says.
+const OWN_SETTINGS_HINT: &str = "The name, colour and read-only switch stay on this computer: \
+     the server keeps its own. Read-only, no new events, changes or invitations go into it.";
+
+/// What changing the user's settings of the calendar `name` to `settings` tells once saved:
+/// made read-only while it was the default, it no longer is.
+pub(crate) fn override_notice(
+    name: &str,
+    was_default: bool,
+    settings: &CalendarOverride,
+) -> Option<String> {
+    (was_default && settings.read_only).then(|| {
+        format!(
+            "{name} is read-only in Hermod now, so it is no longer the default calendar: new \
+             events go to the first calendar Hermod can write to."
+        )
+    })
+}
+
+/// Saves the user's own settings of one calendar, changed from those shown.
+#[derive(Clone, Copy)]
+struct OwnSaver<F> {
+    ui: Ui,
+    busy: RwSignal<bool>,
+    changed: F,
+    /// The account, the calendar's URL, its settings as shown and its name.
+    target: StoredValue<(String, String, CalendarOverride, String)>,
+    /// It is the default calendar.
+    was_default: bool,
+}
+
+impl<F: Fn() + Copy + 'static> OwnSaver<F> {
+    /// Sends the settings as `edit` changes them; once saved, a notice if they call for one.
+    fn save(self, edit: impl FnOnce(&mut CalendarOverride)) {
+        let (account, href, mut settings, label) = self.target.get_value();
+        edit(&mut settings);
+        let notice = override_notice(&label, self.was_default, &settings);
+        let change = CalendarOverrideChange {
+            account,
+            href,
+            settings,
+        };
+        apply(
+            self.ui,
+            self.busy,
+            self.changed,
+            Change::Override(change, notice),
+        );
+    }
+}
+
+/// The user's own settings of a synced calendar, kept in Hermod only: its name and colour
+/// (each with a way back to the server's) and read-only in Hermod.
+#[component]
+fn CalendarOwnSettings(
+    account: String,
+    collection: DavCollection,
+    busy: RwSignal<bool>,
+    changed: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let DavCollection {
+        name: label,
+        color,
+        read_only,
+        server_read_only,
+        default: was_default,
+        href,
+        server_name,
+        overrides: settings,
+        ..
+    } = collection;
+    let (renamed, recoloured) = (settings.name.is_some(), settings.color.is_some());
+    let name = settings.name.clone().unwrap_or_default();
+    let color = color.unwrap_or_else(|| NO_COLOR.to_owned());
+    let saver = OwnSaver {
+        ui,
+        busy,
+        changed,
+        target: StoredValue::new((account, href, settings, label.clone())),
+        was_default,
+    };
+    view! {
+        <div class="setting-row calendar-own-settings">
+            <div class="setting-text">
+                <span class="setting-label">"In Hermod only"</span>
+                <span class="hint">{OWN_SETTINGS_HINT}</span>
+            </div>
+            <div class="setting-control">
+                <input type="text" class="setting-text-input" aria-label=format!("Name of {label} in Hermod")
+                    placeholder=server_name prop:value=name disabled=move || busy.get()
+                    on:change=move |event| {
+                        let typed = event_target_value(&event);
+                        saver.save(move |settings| settings.name = Some(typed));
+                    } />
+                {renamed.then(|| view! {
+                    <button type="button" class="link-button" disabled=move || busy.get()
+                        on:click=move |_| saver.save(|settings| settings.name = None)>"Server name"</button>
+                })}
+                <input type="color" aria-label=format!("Colour of {label} in Hermod") prop:value=color
+                    disabled=move || busy.get()
+                    on:change=move |event| {
+                        let picked = event_target_value(&event);
+                        saver.save(move |settings| settings.color = Some(picked));
+                    } />
+                {recoloured.then(|| view! {
+                    <button type="button" class="link-button" disabled=move || busy.get()
+                        on:click=move |_| saver.save(|settings| settings.color = None)>"Server colour"</button>
+                })}
+                <label class="checkbox-label">
+                    <input type="checkbox" aria-label=format!("Keep {label} read-only in Hermod")
+                        prop:checked=read_only disabled=move || busy.get() || server_read_only
+                        on:change=move |event| {
+                            let on = event_target_checked(&event);
+                            saver.save(move |settings| settings.read_only = on);
+                        } />
+                    "Read-only"
+                </label>
             </div>
         </div>
     }
@@ -299,6 +451,10 @@ mod tests {
             read_only: false,
             synced: true,
             default: false,
+            server_name: name.to_owned(),
+            server_color: None,
+            server_read_only: false,
+            overrides: CalendarOverride::default(),
         }
     }
 
@@ -416,5 +572,42 @@ mod tests {
         assert_eq!(collection_hint(&holidays), "Calendar");
         holidays.default = true;
         assert_eq!(collection_hint(&holidays), "Calendar · new events go here");
+    }
+
+    #[test]
+    fn the_hint_tells_the_users_own_settings_from_the_servers() {
+        let mut team = collection(DavCollectionKind::Calendar, "Our team");
+        team.server_name = "Team".to_owned();
+        team.read_only = true;
+        team.overrides = CalendarOverride {
+            read_only: true,
+            color: None,
+            name: Some("Our team".to_owned()),
+        };
+        assert_eq!(
+            collection_hint(&team),
+            "Calendar · read-only in Hermod · “Team” on the server"
+        );
+        // Read-only on the server as well: the server's word counts.
+        team.server_read_only = true;
+        assert_eq!(
+            collection_hint(&team),
+            "Calendar · read-only · “Team” on the server"
+        );
+    }
+
+    #[test]
+    fn making_the_default_calendar_read_only_says_it_is_no_default_any_more() {
+        let read_only = CalendarOverride {
+            read_only: true,
+            ..CalendarOverride::default()
+        };
+        let notice = override_notice("Work", true, &read_only).unwrap();
+        assert!(notice.contains("no longer the default"), "{notice}");
+        assert_eq!(override_notice("Work", false, &read_only), None);
+        assert_eq!(
+            override_notice("Work", true, &CalendarOverride::default()),
+            None
+        );
     }
 }

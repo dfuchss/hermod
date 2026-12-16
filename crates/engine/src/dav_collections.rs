@@ -15,7 +15,7 @@ use crate::engine::Engine;
 use crate::error::Error;
 use hermod_core::AccountId;
 use hermod_dav::collection_key;
-use hermod_protocol::{CalendarSummary, DavCollection, DavCollectionKind};
+use hermod_protocol::{CalendarOverride, CalendarSummary, DavCollection, DavCollectionKind};
 use hermod_store::{CollectionKind, ListedCollection, Store};
 use tokio::sync::oneshot;
 
@@ -113,7 +113,7 @@ impl<C: Connector> Engine<C> {
                     "{name} is not synced: switch it on before making it the default"
                 )));
             }
-            if listed.read_only {
+            if !config.collections.writable(kind, href, listed.read_only) {
                 return Err(Error::NoDefault(format!(
                     "{name} is read-only: nothing new can be added to it"
                 )));
@@ -304,25 +304,43 @@ pub(crate) fn collections(
             continue;
         }
         for listed in store.listed_collections(&account.id, store_kind(kind))? {
-            collections.push(DavCollection {
-                kind,
-                name: listed
-                    .display_name
-                    .unwrap_or_else(|| listed.remote_id.clone()),
-                synced: account.collections.syncs(kind, &listed.remote_id),
-                default: is_default(
-                    &account.collections,
-                    kind,
-                    &listed.remote_id,
-                    listed.read_only,
-                ),
-                href: listed.remote_id,
-                color: listed.color,
-                read_only: listed.read_only,
-            });
+            collections.push(listed_collection(&account.collections, kind, listed));
         }
     }
     Ok(collections)
+}
+
+/// A collection the server listed, as Hermod shows it: for a calendar with the user's own
+/// settings of it (name, colour, read-only in Hermod), and with what the server says.
+fn listed_collection(
+    choices: &DavCollections,
+    kind: DavCollectionKind,
+    listed: ListedCollection,
+) -> DavCollection {
+    let overrides = match kind {
+        DavCollectionKind::Calendar => choices.calendar_override(&listed.remote_id),
+        DavCollectionKind::AddressBook => CalendarOverride::default(),
+    };
+    let server_name = listed
+        .display_name
+        .unwrap_or_else(|| listed.remote_id.clone());
+    let read_only = !choices.writable(kind, &listed.remote_id, listed.read_only);
+    DavCollection {
+        kind,
+        name: overrides
+            .name
+            .clone()
+            .unwrap_or_else(|| server_name.clone()),
+        color: overrides.color.clone().or_else(|| listed.color.clone()),
+        read_only,
+        synced: choices.syncs(kind, &listed.remote_id),
+        default: is_default(choices, kind, &listed.remote_id, read_only),
+        href: listed.remote_id,
+        server_name,
+        server_color: listed.color,
+        server_read_only: listed.read_only,
+        overrides,
+    }
 }
 
 #[cfg(test)]
@@ -369,6 +387,99 @@ mod tests {
         );
         assert_eq!(preferred_calendar(&[shared.clone(), home]), Some(2));
         assert_eq!(preferred_calendar(&[shared]), None);
+    }
+
+    fn read_only_here() -> CalendarOverride {
+        CalendarOverride {
+            read_only: true,
+            ..CalendarOverride::default()
+        }
+    }
+
+    #[test]
+    fn a_calendar_read_only_in_hermod_is_no_default_and_takes_no_invitation() {
+        let stored = |id: i64, href: &str| hermod_store::StoredCalendar {
+            id: hermod_core::calendar::CalendarId(id),
+            account: AccountId::new("cloud").expect("account id"),
+            remote_id: href.to_owned(),
+            display_name: Some(format!("calendar {id}")),
+            color: None,
+            sync_token: None,
+            event_count: 0,
+            read_only: false,
+        };
+        let mut choices = DavCollections::default();
+        let kind = DavCollectionKind::Calendar;
+        choices.set_default(kind, Some("/work/"));
+        let summaries = |choices: &DavCollections| {
+            [
+                crate::agenda::calendar_summary(stored(1, "/work/"), choices),
+                crate::agenda::calendar_summary(stored(2, "/home/"), choices),
+            ]
+        };
+        let writable = summaries(&choices);
+        assert!(writable[0].default);
+        assert_eq!(preferred_calendar(&writable), Some(1));
+
+        choices.set_calendar_override("/work/", read_only_here());
+        let calendars = summaries(&choices);
+        assert!(calendars[0].read_only);
+        assert!(!calendars[0].default, "a read-only default does not count");
+        assert!(!calendars[1].read_only);
+        // The invitation goes to the first writable calendar instead, none if there is none.
+        assert_eq!(preferred_calendar(&calendars), Some(2));
+        assert_eq!(preferred_calendar(&calendars[..1]), None);
+        assert!(!is_default(
+            &choices,
+            kind,
+            "/work/",
+            calendars[0].read_only
+        ));
+    }
+
+    #[test]
+    fn a_listed_calendar_shows_the_users_settings_and_the_servers() {
+        let listed = |read_only: bool| ListedCollection {
+            remote_id: "/team/".to_owned(),
+            display_name: Some("Team".to_owned()),
+            color: Some("#112233".to_owned()),
+            read_only,
+        };
+        let kind = DavCollectionKind::Calendar;
+        let mut choices = DavCollections::default();
+        let plain = listed_collection(&choices, kind, listed(false));
+        assert_eq!(
+            (plain.name.as_str(), plain.color.as_deref(), plain.read_only),
+            ("Team", Some("#112233"), false)
+        );
+        assert_eq!(plain.overrides, CalendarOverride::default());
+
+        choices.set_calendar_override(
+            "/team",
+            CalendarOverride {
+                read_only: true,
+                color: Some("#abcdef".to_owned()),
+                name: Some("Our team".to_owned()),
+            },
+        );
+        let shown = listed_collection(&choices, kind, listed(false));
+        assert_eq!(
+            (shown.name.as_str(), shown.color.as_deref(), shown.read_only),
+            ("Our team", Some("#abcdef"), true)
+        );
+        assert_eq!(
+            (
+                shown.server_name.as_str(),
+                shown.server_color.as_deref(),
+                shown.server_read_only
+            ),
+            ("Team", Some("#112233"), false)
+        );
+        assert_eq!(shown.overrides.name.as_deref(), Some("Our team"));
+        // An address book of the same URL has no such settings.
+        let book = listed_collection(&choices, DavCollectionKind::AddressBook, listed(false));
+        assert_eq!((book.name.as_str(), book.read_only), ("Team", false));
+        assert_eq!(book.overrides, CalendarOverride::default());
     }
 
     #[test]

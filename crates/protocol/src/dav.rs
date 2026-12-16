@@ -64,6 +64,10 @@ pub enum DavCollectionKind {
 
 /// An address book or calendar of a DAV account, as its server listed it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about one collection: synced, default, and read-only as shown and as the server says"
+)]
 pub struct DavCollection {
     pub kind: DavCollectionKind,
     /// Its URL (href) as the server lists it: the key of the user's choices.
@@ -77,6 +81,54 @@ pub struct DavCollection {
     pub synced: bool,
     /// New contacts or events go here: chosen as the default, synced and writable.
     pub default: bool,
+    /// The name as the server lists it (`name` is the one Hermod shows: the user's own, if
+    /// set in `overrides`).
+    #[serde(default)]
+    pub server_name: String,
+    /// The colour as the server lists it (`color` is the one Hermod shows).
+    #[serde(default)]
+    pub server_color: Option<String>,
+    /// The server lets the user read but not change it (`read_only` also counts the user's
+    /// own read-only setting).
+    #[serde(default)]
+    pub server_read_only: bool,
+    /// The user's own settings of a calendar, kept in Hermod only (empty: none).
+    #[serde(default)]
+    pub overrides: CalendarOverride,
+}
+
+/// The user's own settings of a calendar, kept in the accounts file only and never sent to
+/// the server (`[dav.collections.calendar_overrides."<href>"]`); no sync changes them. Empty
+/// (the default): the calendar is as the server has it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarOverride {
+    /// Hermod treats the calendar as read-only although the server would take changes: no
+    /// new events, no changes, no moves and no invitations go into it, and it is no default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+    /// `#rrggbb` shown instead of the server's colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// Shown instead of the server's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl CalendarOverride {
+    /// Nothing set: the calendar is as the server has it.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Sets the user's own settings of a calendar (empty ones: as the server has it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarOverrideChange {
+    pub account: String,
+    /// The calendar's URL as [`DavCollection::href`] has it.
+    pub href: String,
+    pub settings: CalendarOverride,
 }
 
 /// Switches the sync of an address book or calendar on or off.

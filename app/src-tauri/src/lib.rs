@@ -126,6 +126,7 @@ pub fn run() {
             commands::update_dav_account,
             commands::set_dav_collection_sync,
             commands::set_default_dav_collection,
+            commands::set_calendar_override,
             commands::confirm_dav_redirect,
             commands::list_calendars,
             commands::agenda,
