@@ -7,10 +7,11 @@ use crate::folders::{self, FolderActions, FolderMenu};
 use crate::icon::Icon;
 use crate::state::{Connection, Screen, Ui};
 use crate::status::{self, AccountStatus};
-use crate::tree::{TreeEntry, mailbox_tree};
+use crate::tree::{Row, collapse_key, mailbox_tree, visible_rows};
 use hermod_protocol::{AccountSummary, ConnectionState, DavAccountSummary, MailboxSummary};
 use icondata::Icon as IconData;
 use leptos::prelude::*;
+use std::collections::HashSet;
 
 /// The logo, copied into the page's assets by Trunk (index.html).
 pub(crate) const LOGO: &str = "/assets/hermod-logo.png";
@@ -42,6 +43,7 @@ pub(crate) fn mailbox_icon(mailbox: &MailboxSummary) -> IconData {
 pub(crate) fn Sidebar() -> impl IntoView {
     let ui = expect_context::<Ui>();
     provide_context(FolderActions::new());
+    provide_context(Collapsed::load());
     view! {
         <nav class="sidebar" aria-label="Accounts and mailboxes">
             <div class="brand">
@@ -132,6 +134,8 @@ fn Account(account: AccountSummary) -> impl IntoView {
                 .map_or(0, |inbox| inbox.unread_count)
         })
     };
+    let collapsed = expect_context::<Collapsed>();
+    let account_id = StoredValue::new(account.id.clone());
     let expanded = RwSignal::new(true);
     let show_unread = move || !expanded.get() && inbox_unread() > 0;
     let connection_id = account.id.clone();
@@ -146,20 +150,11 @@ fn Account(account: AccountSummary) -> impl IntoView {
     });
     let pop3 = account.pop3;
     let insecure = account.insecure_local_test;
-    let tooltip = if pop3 {
-        format!(
-            "{}@{} (POP3: mail is downloaded; its folders are on this computer only)",
-            account.username, account.host
-        )
-    } else {
-        format!("{}@{}", account.username, account.host)
-    };
     let menu_account = account.id.clone();
     view! {
         <section class="account">
             <button
                 class="account-header"
-                title=tooltip
                 aria-haspopup="menu"
                 on:contextmenu={
                     let account = menu_account.clone();
@@ -200,10 +195,12 @@ fn Account(account: AccountSummary) -> impl IntoView {
             <Show when=move || expanded.get()>
                 <ul class="mailboxes">
                     {move || {
-                        entries
-                            .get()
+                        let account = account_id.get_value();
+                        collapsed
+                            .0
+                            .with(|set| visible_rows(&account, entries.get(), set))
                             .into_iter()
-                            .map(|entry| view! { <li><Entry entry /></li> })
+                            .map(|row| view! { <li><Entry row account=account.clone() /></li> })
                             .collect_view()
                     }}
                 </ul>
@@ -299,18 +296,131 @@ fn ConnectionAlert(account: String, connection: Memo<Option<Connection>>) -> imp
     }
 }
 
-#[component]
-fn Entry(entry: TreeEntry) -> impl IntoView {
-    let ui = expect_context::<Ui>();
-    let indent = format!("--depth: {}", entry.depth);
-    match entry.mailbox {
-        None => view! {
-            <div class="entry parent" style=indent>
-                <Icon icon=icondata::LuFolder />
-                <span class="label ellipsis">{entry.label}</span>
-            </div>
+/// The folders the user collapsed, by `collapse_key`; kept in the webview's local storage so
+/// they stay collapsed after a restart.
+#[derive(Clone, Copy)]
+struct Collapsed(RwSignal<HashSet<String>>);
+
+const COLLAPSED_FOLDERS: &str = "hermod.collapsed-folders";
+
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+}
+
+impl Collapsed {
+    fn load() -> Self {
+        let keys: HashSet<String> = storage()
+            .and_then(|storage| storage.get_item(COLLAPSED_FOLDERS).ok().flatten())
+            .map_or_default(|text| text.split('\n').map(str::to_owned).collect());
+        Self(RwSignal::new(keys))
+    }
+
+    fn toggle(self, key: &str, collapse: bool) {
+        self.0.update(|keys| {
+            if collapse {
+                keys.insert(key.to_owned());
+            } else {
+                keys.remove(key);
+            }
+        });
+        if let Some(storage) = storage() {
+            let mut keys: Vec<String> = self.0.with(|keys| keys.iter().cloned().collect());
+            keys.sort();
+            let _ = storage.set_item(COLLAPSED_FOLDERS, &keys.join("\n"));
         }
-        .into_any(),
+    }
+}
+
+/// The unread count of a row: its own, or with the folders inside while they are hidden.
+fn row_unread(row: &Row) -> u64 {
+    if row.collapsed {
+        row.unread_inside
+    } else {
+        row.entry
+            .mailbox
+            .as_ref()
+            .map_or(0, |mailbox| mailbox.unread_count)
+    }
+}
+
+/// The chevron of a folder with folders inside; a click on it does not choose the folder.
+#[component]
+fn Twisty(collapsed: bool, on_toggle: impl Fn() + 'static) -> impl IntoView {
+    view! {
+        <span
+            class="twisty"
+            class:collapsed=collapsed
+            title=if collapsed { "Expand" } else { "Collapse" }
+            on:click=move |event| {
+                event.stop_propagation();
+                on_toggle();
+            }
+        >
+            <Icon icon=icondata::LuChevronDown />
+        </span>
+    }
+}
+
+/// Left collapses and right expands a folder with folders inside, as in a tree.
+fn arrow_toggle(event: &web_sys::KeyboardEvent, row: &Row, toggle: impl Fn(bool)) {
+    if !row.has_children {
+        return;
+    }
+    match event.key().as_str() {
+        "ArrowLeft" if !row.collapsed => toggle(true),
+        "ArrowRight" if row.collapsed => toggle(false),
+        _ => return,
+    }
+    event.prevent_default();
+}
+
+#[component]
+fn Entry(row: Row, account: String) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let collapsed = expect_context::<Collapsed>();
+    let indent = format!("--depth: {}", row.entry.depth);
+    let key = collapse_key(&account, &row.entry);
+    let toggle = {
+        let key = key.clone();
+        move |collapse: bool| collapsed.toggle(&key, collapse)
+    };
+    let unread = row_unread(&row);
+    let expanded = row.has_children.then(|| (!row.collapsed).to_string());
+    let twisty = row.has_children.then(|| {
+        let toggle = toggle.clone();
+        let is_collapsed = row.collapsed;
+        view! { <Twisty collapsed=is_collapsed on_toggle=move || toggle(!is_collapsed) /> }
+    });
+    let pill = (unread > 0).then(|| {
+        view! {
+            <span class="pill" aria-label=format!("{unread} unread")>
+                {unread}
+            </span>
+        }
+    });
+    let entry = row.entry.clone();
+    match entry.mailbox {
+        None => {
+            let is_collapsed = row.collapsed;
+            view! {
+                <button
+                    class="entry parent"
+                    style=indent
+                    aria-expanded=expanded
+                    on:click={
+                        let toggle = toggle.clone();
+                        move |_| toggle(!is_collapsed)
+                    }
+                    on:keydown=move |event| arrow_toggle(&event, &row, &toggle)
+                >
+                    <Icon icon=icondata::LuFolder />
+                    <span class="label ellipsis">{entry.label}</span>
+                    {pill}
+                    {twisty}
+                </button>
+            }
+            .into_any()
+        }
         Some(mailbox) => {
             let actions = expect_context::<FolderActions>();
             let over = RwSignal::new(false);
@@ -325,7 +435,6 @@ fn Entry(entry: TreeEntry) -> impl IntoView {
                         .with(|open| open.as_ref().is_some_and(|open| open.is(&account, &name)))
             };
             let icon = mailbox_icon(&mailbox);
-            let unread = mailbox.unread_count;
             let synced = mailbox.synced;
             let account_id = mailbox.account.clone();
             let title = if synced {
@@ -340,6 +449,7 @@ fn Entry(entry: TreeEntry) -> impl IntoView {
                     class:active=is_open.clone()
                     class:drop-over=move || over.get()
                     aria-current=move || is_open().then_some("page")
+                    aria-expanded=expanded
                     style=indent
                     title=title
                     on:click=move |_| {
@@ -356,6 +466,7 @@ fn Entry(entry: TreeEntry) -> impl IntoView {
                         }
                     }
                     on:keydown=move |event| {
+                        arrow_toggle(&event, &row, &toggle);
                         actions
                             .open_menu_from_key(&event, menu_mailbox.account.clone(), Some(menu_mailbox.clone()));
                     }
@@ -382,14 +493,8 @@ fn Entry(entry: TreeEntry) -> impl IntoView {
                                 </span>
                             }
                         })}
-                    {(unread > 0)
-                        .then(|| {
-                            view! {
-                                <span class="pill" aria-label=format!("{unread} unread")>
-                                    {unread}
-                                </span>
-                            }
-                        })}
+                    {pill}
+                    {twisty}
                 </button>
             }
             .into_any()

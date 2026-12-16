@@ -454,9 +454,17 @@ select:disabled { opacity: .55; cursor: default; }
 .entry.active { background: var(--surface-selected); font-weight: var(--weight-medium); }
 .entry.active svg { color: var(--accent-text); }
 .entry.active .pill { background: var(--accent); color: var(--text-on-accent); }
-.entry.parent { cursor: default; color: var(--text-secondary); }
-.entry.parent:hover { background: transparent; }
+.entry.parent { color: var(--text-secondary); }
 .entry .label { flex: 1; }
+/* The collapse chevron of a folder with folders inside closes its row at the right, like the
+   account's: down when open, right when collapsed. */
+.entry .twisty {
+  display: inline-flex; flex-shrink: 0; margin-right: calc(var(--space-1) * -1); padding: var(--space-0-5);
+  border-radius: var(--radius-sm); color: var(--text-tertiary);
+}
+.entry .twisty svg { width: var(--icon-sm); height: var(--icon-sm); transition: transform var(--duration-normal) var(--ease); }
+.entry .twisty.collapsed svg { transform: rotate(-90deg); }
+.entry .twisty:hover { background: var(--surface-hover); color: var(--text-secondary); }
 .entry .total { font-size: var(--text-xs); color: var(--text-tertiary); }
 
 /* Footer: the sync state with Sync now, then the screen switches at the left and Help and

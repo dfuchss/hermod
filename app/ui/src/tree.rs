@@ -2,13 +2,16 @@
 //! the parents the server does not list as mailboxes of their own.
 
 use hermod_protocol::MailboxSummary;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// One line of the tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TreeEntry {
     /// The last part of the decoded name, e.g. `2026` of `Archive/2026`.
     pub label: String,
+    /// The decoded path up to this line, joined with `/`: names a folder across renames of
+    /// its server-side form and across restarts (see `collapse_key`).
+    pub path: String,
     pub depth: usize,
     /// None for a parent that is not a mailbox itself.
     pub mailbox: Option<MailboxSummary>,
@@ -96,18 +99,75 @@ pub(crate) fn mailbox_tree(mailboxes: &[MailboxSummary]) -> Vec<TreeEntry> {
         for depth in (0..path.len() - 1).skip(shared) {
             entries.push(TreeEntry {
                 label: label(&path, depth),
+                path: path[..=depth].join("/"),
                 depth,
                 mailbox: None,
             });
         }
         entries.push(TreeEntry {
             label: label(&path, path.len() - 1),
+            path: path.join("/"),
             depth: path.len() - 1,
             mailbox: Some(mailbox.clone()),
         });
         previous = path;
     }
     entries
+}
+
+/// The identity of a folder in the set of collapsed ones, stable across restarts.
+pub(crate) fn collapse_key(account: &str, entry: &TreeEntry) -> String {
+    format!("{account}\u{1f}{}", entry.path)
+}
+
+/// A line of the tree as shown: with whether it has folders inside and the unread mail of
+/// itself and everything inside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Row {
+    pub entry: TreeEntry,
+    pub has_children: bool,
+    pub collapsed: bool,
+    pub unread_inside: u64,
+}
+
+/// The lines that are visible: those inside a collapsed folder are left out.
+pub(crate) fn visible_rows(
+    account: &str,
+    entries: Vec<TreeEntry>,
+    collapsed: &HashSet<String>,
+) -> Vec<Row> {
+    let mut rows = Vec::with_capacity(entries.len());
+    let mut hidden_below: Option<usize> = None;
+    for (index, entry) in entries.iter().enumerate() {
+        if let Some(depth) = hidden_below {
+            if entry.depth > depth {
+                continue;
+            }
+            hidden_below = None;
+        }
+        let inside = entries[index + 1..]
+            .iter()
+            .take_while(|next| next.depth > entry.depth);
+        let has_children = entries
+            .get(index + 1)
+            .is_some_and(|next| next.depth > entry.depth);
+        let unread_inside = entry.mailbox.iter().map(|m| m.unread_count).sum::<u64>()
+            + inside
+                .filter_map(|next| next.mailbox.as_ref())
+                .map(|m| m.unread_count)
+                .sum::<u64>();
+        let is_collapsed = has_children && collapsed.contains(&collapse_key(account, entry));
+        if is_collapsed {
+            hidden_below = Some(entry.depth);
+        }
+        rows.push(Row {
+            entry: entry.clone(),
+            has_children,
+            collapsed: is_collapsed,
+            unread_inside,
+        });
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -196,5 +256,28 @@ mod tests {
     fn names_without_delimiter_stay_whole() {
         let mailboxes = [mailbox("a/b", None)];
         assert_eq!(lines(&mailbox_tree(&mailboxes)), ["a/b"]);
+    }
+
+    #[test]
+    fn collapsed_folders_hide_their_children_and_sum_unread() {
+        let unread = |name: &str, unread_count| MailboxSummary {
+            unread_count,
+            ..mailbox(name, Some("/"))
+        };
+        let entries = mailbox_tree(&[
+            unread("INBOX", 1),
+            unread("Archive/2025", 2),
+            unread("Archive/2026", 3),
+            unread("Sent", 0),
+        ]);
+        let none = HashSet::new();
+        assert_eq!(visible_rows("work", entries.clone(), &none).len(), 5);
+        let collapsed = HashSet::from(["work\u{1f}Archive".to_owned()]);
+        let rows = visible_rows("work", entries, &collapsed);
+        let names: Vec<_> = rows.iter().map(|row| row.entry.label.as_str()).collect();
+        assert_eq!(names, ["Inbox", "Archive", "Sent"]);
+        assert!(rows[1].collapsed && rows[1].has_children);
+        assert_eq!(rows[1].unread_inside, 5);
+        assert!(!rows[0].has_children);
     }
 }
