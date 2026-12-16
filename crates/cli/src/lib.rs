@@ -14,11 +14,12 @@ pub use dav::{CollectionArgs, CollectionKindArg, DavCommand, NewDavAccount};
 pub use passwords::KeyringOrPrompt;
 pub use smime::SmimeCommand;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use hermod_engine::{
     AccountConfig, AccountId, Config, ConnectionSecurity, Connector, Engine, EngineSettings,
     GpgBackend, GpgsmBackend, ImapServer, Incoming, MessageId, Paths, PopServer, secrets,
 };
+use hermod_protocol::{SearchRequest, SearchScope, SearchSort};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
@@ -93,12 +94,46 @@ pub enum Command {
     },
     /// Show a message as text
     Show { message_id: i64 },
-    /// Full-text search over all stored mail
-    Search {
-        query: String,
-        #[arg(long, default_value_t = 20)]
-        limit: usize,
-    },
+    /// Search the stored mail, with the filters of the app's search box (from:, in:, -word,
+    /// a OR b and the rest)
+    Search(SearchArgs),
+}
+
+/// `search`: the query, where to look and in which order.
+#[derive(Debug, Args)]
+pub struct SearchArgs {
+    query: String,
+    /// The most hits shown (at most 500)
+    #[arg(long, default_value_t = 20)]
+    limit: usize,
+    /// Everywhere, in one account (--account) or in one folder (--mailbox); Trash and Junk
+    /// only when searched in (or named with in:)
+    #[arg(long, value_enum, default_value_t = SearchScopeArg::Everywhere)]
+    scope: SearchScopeArg,
+    /// The account of --scope account or folder (needed if there are several)
+    #[arg(long)]
+    account: Option<String>,
+    /// The folder of --scope folder, named as on the server, e.g. INBOX
+    #[arg(long)]
+    mailbox: Option<String>,
+    /// Best matches first (relevance) or newest first (date)
+    #[arg(long, value_enum, default_value_t = SearchSortArg::Relevance)]
+    sort: SearchSortArg,
+}
+
+/// Where `search` looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SearchScopeArg {
+    Everywhere,
+    Account,
+    Folder,
+}
+
+/// The order of `search`'s hits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SearchSortArg {
+    Date,
+    Relevance,
 }
 
 #[derive(Debug, Subcommand)]
@@ -289,10 +324,7 @@ async fn run_engine_command<C: Connector>(
             let message = engine.message(MessageId(message_id)).await?;
             output::message(out, &message)
         }
-        Command::Search { query, limit } => {
-            let messages = engine.search(&query, limit).await?;
-            output::message_lines(out, &messages)
-        }
+        Command::Search(args) => search(engine, config, args, out).await,
         Command::Verify { file, account } => {
             let account = account
                 .map(AccountId::new)
@@ -436,6 +468,40 @@ fn accounts(config: &Config, requested: Option<String>) -> Result<Vec<AccountId>
 }
 
 /// The requested account, or the only configured one.
+/// `search`: one page of hits, through the same filtered search as the app's search box.
+async fn search<C: Connector>(
+    engine: &Engine<C>,
+    config: &Config,
+    args: SearchArgs,
+    out: &mut dyn Write,
+) -> Result<(), CliError> {
+    let scope = match args.scope {
+        SearchScopeArg::Everywhere => SearchScope::Everywhere,
+        SearchScopeArg::Account => {
+            SearchScope::Account(single_account(config, args.account)?.to_string())
+        }
+        SearchScopeArg::Folder => {
+            let account = single_account(config, args.account)?;
+            let name = args.mailbox.ok_or_else(|| {
+                CliError::Usage("--scope folder needs --mailbox, e.g. --mailbox INBOX".to_owned())
+            })?;
+            SearchScope::Mailbox(engine.mailbox_named(&account, &name).await?.0)
+        }
+    };
+    let request = SearchRequest {
+        query: args.query,
+        scope,
+        sort: match args.sort {
+            SearchSortArg::Date => SearchSort::Date,
+            SearchSortArg::Relevance => SearchSort::Relevance,
+        },
+        after: None,
+        limit: args.limit,
+    };
+    let page = engine.search_page(&request).await?;
+    output::message_lines(out, &page.messages)
+}
+
 fn single_account(config: &Config, requested: Option<String>) -> Result<AccountId, CliError> {
     if let Some(id) = requested {
         return configured_account(config, &id);

@@ -89,19 +89,30 @@ Right-click a folder, or press `⇧F10` or the context-menu key on it, to create
 
 ## Search
 
-Type in the search box (`/`). Words are matched as prefixes against subject, sender, recipients and the text. Filters become chips:
+Type in the search box (`/`, `⌘F` or `⌘K`; Ctrl+F or Ctrl+K on Windows and Linux). It searches as you type, a quarter of a second after you stop, once the last word has two letters; `↩` searches at once, `↓` moves on to the first hit and `Esc` goes back to the folder. Words are matched as prefixes against subject, sender, recipients and the text, every word must match, and German spellings meet: `strasse` finds *Straße* and `Mueller` finds *Müller* (and the other way round). Filters become chips:
 
 | Filter | Finds |
 |---|---|
 | `from:anna` | mail from a sender containing *anna* |
-| `to:`, `subject:` | likewise for the recipients or the subject |
+| `to:`, `subject:`, `body:` | likewise for the recipients, the subject or the text |
+| `cc:` | likewise for the recipients: To and Cc are indexed together, so it finds what `to:` finds |
 | `has:attachment` | mail with attachments |
-| `is:unread`, `is:flagged` | unread or flagged mail |
-| `after:2026-01-01`, `before:2026-06-30` | mail by date |
+| `is:unread`, `is:read`, `is:flagged`, `is:answered` | unread, read, flagged or answered mail |
+| `after:2026-01-01`, `before:2026-06-30` | mail by date; `after:2026-03` and `before:2026` take a month or a year (from its first day) |
+| `newer_than:3d`, `older_than:1y` | mail by age: `d` days, `w` weeks, `m` months, `y` years |
+| `larger:10M`, `smaller:100k` | mail by size in bytes, `k` (KiB), `M` (MiB) or `G` (GiB) |
+| `in:inbox`, `in:"Sent Items"` | mail in a folder, by its name, its path (`in:Archive/2026`) or its role (`inbox`, `sent`, `drafts`, `trash`, `junk`, `archive`) in every account; a name no folder has is reported at the box |
+| `account:work` | mail of one account, by its id |
 
-**On the server** (next to the scope buttons) asks the IMAP servers instead: it finds mail whose body is not stored here, see [Download options and storage](#download-options-and-storage). It applies to one query; the next one searches locally again.
+A `-` in front leaves out: `-draft`, `-"weekly report"`, `-from:anna`, `-is:unread`. `OR` (in capitals) between two words or quoted phrases finds either and binds tighter than the space: `invoice march OR april` is *invoice* and (*march* or *april*). Anything else, `OR` next to a filter and unknown filters included, is searched as text.
 
-Search in the current folder, the account or everywhere, sorted by date (paged) or by best match (one page of at most 500 hits). Decrypted text is never indexed, so the content of encrypted mail cannot be found. A query is limited to 500 characters or 32 words.
+Trash and Junk are left out of a search of the account or of everything, unless `in:trash` or `in:junk` names them; searching in Trash or Junk itself finds their mail. Beyond one folder, each hit names its folder (a column above the reader, beside the sender next to it). While a search is shown, the hits load again shortly after a sync changed mail.
+
+**On the server** (next to the scope buttons) asks the IMAP servers instead: it finds mail whose body is not stored here, see [Download options and storage](#download-options-and-storage). It applies to one query; the next one searches locally again. The servers know `from:`, `to:`, `cc:`, `subject:`, `body:`, `is:unread`, `is:flagged`, `after:`, `before:` and `has:attachment`; `OR`, `-` and the other filters work only in the search here.
+
+Search in the current folder, the account or everywhere, newest first (paged) or by best match (one page of at most 500 hits; a word in the subject counts most, then the sender, the recipients and the text). Decrypted text is never indexed, so the content of encrypted mail cannot be found. A query is limited to 500 characters or 32 words.
+
+The command line searches the same way: `hermod-cli search 'from:anna -is:read' --scope account --account work --sort date` (`--scope everywhere`, `account` or `folder` with `--mailbox INBOX`; `--sort relevance` is the default there).
 
 ## Writing mail
 
@@ -202,7 +213,7 @@ Press `?` in the main window, or choose Help → Keyboard shortcuts, for the lis
 | `C` | New message |
 | `⌘↩` (Ctrl+Enter) | Send (in the compose window) |
 | `R`, `⇧R`, `F` | Reply, reply all, forward |
-| `/` | Search |
+| `/`, `⌘F`, `⌘K` (Ctrl+F, Ctrl+K) | Search (`↓` from the box: the first hit) |
 | `⌘1` (Ctrl+1) | Mail |
 | `⌘2` (Ctrl+2) | Calendar |
 | `⌘3` (Ctrl+3) | Contacts |

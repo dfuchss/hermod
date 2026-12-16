@@ -389,11 +389,55 @@ fn search(store: &Store, inbox: MailboxId) {
             order: SearchOrder::Relevance,
             ..text.clone()
         };
-        for criteria in [unread, filtered, text, ranked] {
+        let more = operators(&scope, inbox);
+        for criteria in [unread, filtered, text, ranked].into_iter().chain(more) {
             store.search_messages(&criteria, None, 50).unwrap();
             store.search_messages(&criteria, Some(&cursor), 50).unwrap();
         }
     }
+}
+
+/// A search with text and every other operator (OR, spellings, negation, sizes, answered,
+/// accounts, Trash and Junk left out), by date and by rank: the text leads to the hits. And
+/// one in two folders (`in:`), which their index finds.
+fn operators(scope: &SearchScope, inbox: MailboxId) -> [SearchCriteria; 3] {
+    let words =
+        |list: &[&str]| -> Vec<String> { list.iter().map(|word| (*word).to_owned()).collect() };
+    let by_date = SearchCriteria {
+        terms: words(&["straße"]),
+        any_of: vec![words(&["plan", "other"])],
+        cc: words(&["ada"]),
+        body: words(&["plan"]),
+        read: true,
+        answered: true,
+        larger: Some(1),
+        smaller: Some(1_000_000),
+        accounts: vec![account()],
+        skipped: vec![MailboxId(98), inbox],
+        not: vec![
+            SearchCriteria {
+                terms: words(&["spam"]),
+                ..SearchCriteria::default()
+            },
+            SearchCriteria {
+                flagged: true,
+                ..SearchCriteria::default()
+            },
+        ],
+        scope: scope.clone(),
+        ..SearchCriteria::default()
+    };
+    let ranked = SearchCriteria {
+        order: SearchOrder::Relevance,
+        ..by_date.clone()
+    };
+    let in_folders = SearchCriteria {
+        mailboxes: Some(vec![inbox, MailboxId(99)]),
+        skipped: vec![MailboxId(98)],
+        scope: scope.clone(),
+        ..SearchCriteria::default()
+    };
+    [by_date, ranked, in_folders]
 }
 
 /// The op queue (mail and DAV changes): queueing, replaying, merging and undoing.

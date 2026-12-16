@@ -191,7 +191,7 @@ const WRITING: [Shortcut; 4] = [
 const GENERAL: [Shortcut; 6] = [
     Shortcut {
         keys: &["/"],
-        shown: &["/"],
+        shown: &["/", "Mod+F", "Mod+K"],
         description: "Search",
         command: Command::Focus("#search"),
     },
@@ -272,6 +272,12 @@ fn is_open_key(key: &str, command: bool, alt: bool) -> bool {
     key.eq_ignore_ascii_case("o") && command && !alt
 }
 
+/// Whether a key press is ⌘F or ⌘K (Ctrl+F, Ctrl+K on Windows and Linux): to the search box,
+/// as `/` does, also from a text field (the webview's own find bar never opens).
+fn is_search_key(key: &str, command: bool, alt: bool) -> bool {
+    (key.eq_ignore_ascii_case("f") || key.eq_ignore_ascii_case("k")) && command && !alt
+}
+
 /// The screen ⌘1, ⌘2 or ⌘3 (Ctrl elsewhere) switches to. The digit is read from
 /// `KeyboardEvent.code`, the key's place, because on layouts like French AZERTY the digit row
 /// types symbols without Shift. Shift and Alt make it another shortcut.
@@ -311,6 +317,35 @@ fn switch_screen(ui: Ui, event: &web_sys::KeyboardEvent) -> bool {
     true
 }
 
+/// ⌘P prints, ⌘O opens the message in a window of its own, ⌘F and ⌘K go to the search box
+/// (Ctrl elsewhere), not while a dialog is open: true if the key press was one of them.
+fn command_letter(event: &web_sys::KeyboardEvent) -> bool {
+    let held = event.meta_key() || event.ctrl_key();
+    let (key, alt) = (event.key(), event.alt_key());
+    let button = if is_print_key(&key, held, alt) {
+        Some("print")
+    } else if is_open_key(&key, held, alt) {
+        Some("open-window")
+    } else {
+        None
+    };
+    if let Some(button) = button {
+        event.prevent_default();
+        if !keys::dialog_open() {
+            keys::click_shortcut(button);
+        }
+        return true;
+    }
+    if !is_search_key(&key, held, alt) {
+        return false;
+    }
+    event.prevent_default();
+    if !keys::dialog_open() {
+        keys::focus("#search");
+    }
+    true
+}
+
 /// App-wide keys, outside text fields, dialogs and the compose window. ⌘, opens the settings
 /// and ⌘P prints the open message from text fields too, as in other apps; the webview's own
 /// printing (`WebView2` has one) never runs, it would print without the print view.
@@ -331,18 +366,7 @@ pub(crate) fn handle(ui: Ui) {
             event.prevent_default();
             return;
         }
-        if is_print_key(&event.key(), held, event.alt_key()) {
-            event.prevent_default();
-            if !keys::dialog_open() {
-                keys::click_shortcut("print");
-            }
-            return;
-        }
-        if is_open_key(&event.key(), held, event.alt_key()) {
-            event.prevent_default();
-            if !keys::dialog_open() {
-                keys::click_shortcut("open-window");
-            }
+        if command_letter(&event) {
             return;
         }
         if !keys::is_plain_shortcut(&event) {
@@ -458,6 +482,16 @@ mod tests {
         assert!(!is_open_key("o", false, false), "a plain o is typing");
         assert!(!is_open_key("o", true, true));
         assert_eq!(command("o"), None, "a plain o does nothing");
+    }
+
+    #[test]
+    fn command_f_and_command_k_go_to_the_search_box() {
+        assert!(is_search_key("f", true, false));
+        assert!(is_search_key("K", true, false), "with Shift or Caps Lock");
+        assert!(!is_search_key("f", false, false), "a plain f forwards");
+        assert!(!is_search_key("k", false, false), "a plain k moves up");
+        assert!(!is_search_key("f", true, true));
+        assert_eq!(command("f"), Some(Command::Press("f")));
     }
 
     #[test]

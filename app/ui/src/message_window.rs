@@ -91,6 +91,7 @@ fn summary_of(message: &hermod_protocol::DisplayMessage) -> MessageSummary {
         flags: message.flags.clone(),
         size: 0,
         has_attachments: !message.attachments.is_empty(),
+        mailbox: None,
     }
 }
 

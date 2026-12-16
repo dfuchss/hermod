@@ -560,3 +560,236 @@ fn oversized_searches_fail_with_an_error_instead_of_running() {
     assert!(error.to_string().contains("too many words"), "{error}");
     assert!(fixture.store.search(&"a ".repeat(40), 10).is_err());
 }
+
+#[test]
+fn folders_sizes_and_accounts_narrow_the_hits() {
+    let Invoices {
+        fixture,
+        old,
+        new,
+        middle,
+    } = invoices();
+    let only = |criteria: SearchCriteria| ids(&fixture.store, &criteria);
+    let (inbox, archive) = (fixture.inbox, fixture.archive);
+    let in_folders = |mailboxes: Vec<MailboxId>| SearchCriteria {
+        mailboxes: Some(mailboxes),
+        ..invoice()
+    };
+    assert_eq!(only(in_folders(vec![archive])), [middle]);
+    assert_eq!(only(in_folders(vec![archive, inbox])), [new, middle, old]);
+    assert_eq!(only(in_folders(Vec::new())), []);
+    // The raw messages are their subjects: 13 bytes the invoices, 5 the lunch.
+    assert_eq!(
+        only(SearchCriteria {
+            larger: Some(5),
+            ..invoice()
+        }),
+        [new, old]
+    );
+    assert_eq!(
+        only(SearchCriteria {
+            smaller: Some(13),
+            ..invoice()
+        }),
+        [middle]
+    );
+    assert_eq!(
+        only(SearchCriteria {
+            read: true,
+            ..invoice()
+        }),
+        [new]
+    );
+    let home = AccountId::new("home").expect("id");
+    let in_account = |accounts: Vec<AccountId>| SearchCriteria {
+        accounts,
+        ..invoice()
+    };
+    assert_eq!(
+        only(in_account(vec![fixture.work.clone()])),
+        [new, middle, old]
+    );
+    assert_eq!(only(in_account(vec![home])), []);
+}
+
+#[test]
+fn trash_and_junk_stay_out_unless_searched_in() {
+    let Invoices {
+        fixture,
+        old,
+        new,
+        middle,
+    } = invoices();
+    let only = |criteria: SearchCriteria| ids(&fixture.store, &criteria);
+    let archive = fixture.archive;
+    let skipping = SearchCriteria {
+        skipped: vec![archive],
+        ..invoice()
+    };
+    assert_eq!(only(skipping.clone()), [new, old]);
+    assert_eq!(
+        only(SearchCriteria {
+            scope: SearchScope::Account(fixture.work.clone()),
+            ..skipping.clone()
+        }),
+        [new, old]
+    );
+    assert_eq!(
+        only(SearchCriteria {
+            scope: SearchScope::Mailbox(archive),
+            ..skipping.clone()
+        }),
+        [middle]
+    );
+    assert_eq!(
+        only(SearchCriteria {
+            mailboxes: Some(vec![archive]),
+            ..skipping
+        }),
+        [middle]
+    );
+}
+
+#[test]
+fn excluded_text_and_filters_drop_hits_and_or_widens() {
+    let Invoices {
+        fixture,
+        old,
+        new,
+        middle,
+    } = invoices();
+    let only = |criteria: SearchCriteria| ids(&fixture.store, &criteria);
+    let without = |not: SearchCriteria| SearchCriteria {
+        not: vec![not],
+        ..invoice()
+    };
+    assert_eq!(
+        only(without(SearchCriteria {
+            terms: words(&["march"]),
+            ..SearchCriteria::default()
+        })),
+        [new, middle]
+    );
+    assert_eq!(
+        only(without(SearchCriteria {
+            from: words(&["carol"]),
+            ..SearchCriteria::default()
+        })),
+        [middle, old]
+    );
+    assert_eq!(
+        only(without(SearchCriteria {
+            unread: true,
+            ..SearchCriteria::default()
+        })),
+        [new]
+    );
+    // Only an exclusion: everything else.
+    let all_but_lunch = SearchCriteria {
+        not: vec![SearchCriteria {
+            subject: words(&["lunch"]),
+            ..SearchCriteria::default()
+        }],
+        ..SearchCriteria::default()
+    };
+    assert_eq!(only(all_but_lunch), [new, old]);
+    let either = SearchCriteria {
+        any_of: vec![words(&["march", "april"])],
+        ..SearchCriteria::default()
+    };
+    assert_eq!(only(either), [new, old]);
+}
+
+#[test]
+fn german_spellings_answered_text_and_the_listed_folder() {
+    let Fixture {
+        mut store,
+        inbox,
+        archive,
+        ..
+    } = fixture();
+    let street = insert(
+        &mut store,
+        inbox,
+        &Mail {
+            uid: 1,
+            subject: "Neue Straße",
+            body: "Grüße von Herrn Mueller",
+            flags: &["\\Answered"],
+            ..Mail::default()
+        },
+    );
+    insert(
+        &mut store,
+        inbox,
+        &Mail {
+            uid: 2,
+            ..Mail::default()
+        },
+    );
+    store
+        .set_pending_mailbox(street, Some(archive))
+        .expect("pending move");
+    for (field, text) in [
+        ("terms", "strasse"),
+        ("terms", "Müller"),
+        ("body", "gruesse"),
+    ] {
+        let criteria = if field == "body" {
+            SearchCriteria {
+                body: words(&[text]),
+                ..SearchCriteria::default()
+            }
+        } else {
+            SearchCriteria {
+                terms: words(&[text]),
+                ..SearchCriteria::default()
+            }
+        };
+        assert_eq!(ids(&store, &criteria), [street], "{text}");
+    }
+    let answered = SearchCriteria {
+        answered: true,
+        ..SearchCriteria::default()
+    };
+    let found = store
+        .search_messages(&answered, None, 10)
+        .expect("search")
+        .messages;
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].id, found[0].mailbox), (street, archive));
+}
+
+#[test]
+fn a_word_in_the_subject_ranks_above_one_in_the_text() {
+    let Fixture {
+        mut store, inbox, ..
+    } = fixture();
+    let in_text = insert(
+        &mut store,
+        inbox,
+        &Mail {
+            uid: 1,
+            subject: "Other things",
+            body: "zebra crossing and more words",
+            ..Mail::default()
+        },
+    );
+    let in_subject = insert(
+        &mut store,
+        inbox,
+        &Mail {
+            uid: 2,
+            date: 1,
+            subject: "Zebra things",
+            body: "crossing and more words here",
+            ..Mail::default()
+        },
+    );
+    let criteria = SearchCriteria {
+        terms: words(&["zebra"]),
+        order: SearchOrder::Relevance,
+        ..SearchCriteria::default()
+    };
+    assert_eq!(ids(&store, &criteria), [in_subject, in_text]);
+}

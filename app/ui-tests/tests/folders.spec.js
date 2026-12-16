@@ -125,6 +125,24 @@ test('search: filter chips, scope, a too-long query, paging', async ({ app }) =>
   await expect(row(page, /revised floor plan/)).toBeVisible();
 });
 
+test('search as you type: no Enter, ArrowDown to the first hit, Ctrl+K and Ctrl+F to the box', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  const box = page.getByRole('searchbox', { name: 'Search mail' });
+  await page.keyboard.press('Control+K');
+  await expect(box).toBeFocused();
+  // Searched once typing pauses, without Enter.
+  await box.pressSequentially('is:flagged');
+  await expect(row(page, /revised floor plan/)).toBeVisible();
+  await expect(row(page, /site meeting moved/)).toHaveCount(0);
+  await box.press('ArrowDown');
+  await expect(page.locator('.message-list .message-row').first()).toBeFocused();
+  await page.keyboard.press('Control+F');
+  await expect(box).toBeFocused();
+  await box.press('Escape');
+  await expect(row(page, /site meeting moved/)).toBeVisible();
+});
+
 test.describe('paging', () => {
   test.use({ demoEnv: { HERMOD_DEMO_SITE_LOG: '450' } });
 

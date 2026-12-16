@@ -134,19 +134,33 @@ fn account_id(id: &str) -> Result<AccountId, Error> {
 }
 
 /// The server search keys of a parsed query. `has:attachment` has none (the hits are
-/// filtered by what is stored); a query without any key is refused.
+/// filtered by what is stored); `cc:` asks for To or Cc and `body:` for the whole text (the
+/// keys the servers are asked with). `OR`, `-` and the filters the local index adds (`in:`,
+/// sizes, `is:read` and the like) are refused, as is a query without any key.
 fn search_keys(parsed: &ParsedQuery) -> Result<Vec<SearchKey>, Error> {
+    if !parsed.alternatives.is_empty() || !parsed.excluded.is_empty() {
+        return Err(Error::InvalidSearch(
+            "OR and -word work in the search here, not on the server".to_owned(),
+        ));
+    }
     let mut keys: Vec<SearchKey> = parsed.terms.iter().cloned().map(SearchKey::Text).collect();
     for filter in &parsed.filters {
         keys.push(match filter {
             SearchFilter::From(words) => SearchKey::From(words.clone()),
-            SearchFilter::To(words) => SearchKey::To(words.clone()),
+            SearchFilter::To(words) | SearchFilter::Cc(words) => SearchKey::To(words.clone()),
             SearchFilter::Subject(words) => SearchKey::Subject(words.clone()),
+            SearchFilter::Body(words) => SearchKey::Text(words.clone()),
             SearchFilter::Unread => SearchKey::Unseen,
             SearchFilter::Flagged => SearchKey::Flagged,
             SearchFilter::After(date) => SearchKey::Since(utc_midnight(*date)?),
             SearchFilter::Before(date) => SearchKey::Before(utc_midnight(*date)?),
             SearchFilter::HasAttachment => continue,
+            other => {
+                return Err(Error::InvalidSearch(format!(
+                    "{} works in the search here, not on the server",
+                    other.to_query()
+                )));
+            }
         });
     }
     if keys.is_empty() {
@@ -241,6 +255,17 @@ mod tests {
         );
         assert!(search_keys(&ParsedQuery::parse("has:attachment")).is_err());
         assert!(search_keys(&ParsedQuery::parse("")).is_err());
+        assert_eq!(
+            search_keys(&ParsedQuery::parse("cc:carol body:figures")).unwrap(),
+            [
+                SearchKey::To("carol".to_owned()),
+                SearchKey::Text("figures".to_owned()),
+            ]
+        );
+        for local_only in ["a OR b", "x -y", "x in:inbox", "x larger:1M", "x -from:ada"] {
+            let error = search_keys(&ParsedQuery::parse(local_only)).unwrap_err();
+            assert!(error.to_string().contains("not on the server"), "{error}");
+        }
     }
 
     #[test]

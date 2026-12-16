@@ -8,7 +8,7 @@ use crate::toasts::{NewToast, ToastAction, ToastStack};
 use hermod_protocol::{
     AccountSummary, AddressBookSummary, CalendarSummary, ComposeDraft, ComposeRequest,
     ConnectionState, ContactCard, DiscoveryProgress, EngineEvent, FailedMail, MailboxSummary,
-    MessageFilter, MessageSummary, SearchScope, SearchSort,
+    MessageFilter, MessageSummary, SearchScope, SearchSort, SyncCounts,
 };
 use leptos::prelude::*;
 use std::collections::{BTreeMap, HashMap};
@@ -178,6 +178,8 @@ struct TriageState {
     toasts: RwSignal<ToastStack>,
     backend: RwSignal<Backend>,
     sync: RwSignal<SyncStatus>,
+    /// The latest of the search reloads a sync asked for ([`Ui::refresh_search_soon`]).
+    search_refresh: StoredValue<u32>,
 }
 
 impl Ui {
@@ -383,6 +385,9 @@ impl Ui {
 /// How long confirmations and hints stay.
 const NOTICE_DURATION: Duration = Duration::from_secs(5);
 
+/// How long syncs that changed mail pause before a search runs again.
+const SEARCH_REFRESH_PAUSE: Duration = Duration::from_millis(750);
+
 #[derive(Clone, Copy)]
 pub(crate) struct Ui {
     pub accounts: RwSignal<Vec<AccountSummary>>,
@@ -435,6 +440,7 @@ impl Ui {
                 toasts: RwSignal::new(ToastStack::default()),
                 backend: RwSignal::new(Backend::default()),
                 sync: RwSignal::new(SyncStatus::new()),
+                search_refresh: StoredValue::new(0),
             }),
             account_prompts: StoredValue::new(AccountPrompts {
                 password_requests: RwSignal::new(Vec::new()),
@@ -858,6 +864,45 @@ impl Ui {
         }
     }
 
+    /// A sync changed `mailbox` (or not): the account to reload if it is the open one; a
+    /// search runs again soon, as hits may have come, gone or changed anywhere.
+    fn mailbox_synced(
+        self,
+        account: String,
+        mailbox: &str,
+        counts: &SyncCounts,
+    ) -> Option<(String, bool)> {
+        let changed =
+            counts.new_messages + counts.flag_changes + counts.removed > 0 || counts.reset;
+        if changed && !self.query.with_untracked(|query| query.trim().is_empty()) {
+            self.refresh_search_soon();
+        }
+        let open = self
+            .mailbox
+            .with_untracked(|open| open.as_ref().is_some_and(|open| open.is(&account, mailbox)));
+        (changed && open).then_some((account, true))
+    }
+
+    /// Loads the search hits again once the syncs pause for [`SEARCH_REFRESH_PAUSE`]: a sync
+    /// reports one mailbox after another, and the list should load once, not for each.
+    fn refresh_search_soon(self) {
+        let ticket = self.triage.get_value().search_refresh;
+        let mine = ticket.get_value().wrapping_add(1);
+        ticket.set_value(mine);
+        set_timeout(
+            move || {
+                let searching = self
+                    .query
+                    .try_with_untracked(|query| !query.trim().is_empty())
+                    .unwrap_or(false);
+                if ticket.try_get_value() == Some(mine) && searching {
+                    self.list().update(|list| list.revision += 1);
+                }
+            },
+            SEARCH_REFRESH_PAUSE,
+        );
+    }
+
     /// Updates the status line and reloads what a sync changed.
     pub(crate) fn on_engine_event(self, event: EngineEvent) {
         self.sync().update(|sync| status::apply(sync, &event));
@@ -876,15 +921,7 @@ impl Ui {
                 account,
                 mailbox,
                 counts,
-            } => {
-                let changed =
-                    counts.new_messages + counts.flag_changes + counts.removed > 0 || counts.reset;
-                let open = self.mailbox.with_untracked(|open| {
-                    open.as_ref()
-                        .is_some_and(|open| open.is(&account, &mailbox))
-                });
-                (changed && open).then_some((account, true))
-            }
+            } => self.mailbox_synced(account, &mailbox, &counts),
             EngineEvent::SyncFinished { account } => Some((account, false)),
             event @ (EngineEvent::CalendarSynced { .. }
             | EngineEvent::ContactsSynced { .. }

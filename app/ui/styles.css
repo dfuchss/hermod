@@ -946,6 +946,14 @@ button.address-button.sender-button { display: inline-flex; align-items: baselin
     var(--col-icon-w) var(--col-icon-w) var(--col-date-w);
   align-items: center; gap: 0 var(--space-2); padding: 0 var(--space-4) 0 var(--space-1);
 }
+/* Search hits beyond one folder: the folder's column after the subject. */
+.app.stacked .row.line.with-folder, .list-columns .row.line.with-folder {
+  grid-template-columns:
+    var(--col-icon-w) var(--col-icon-w) var(--col-sender-w) minmax(0, 1fr) var(--col-folder-w, 140px)
+    var(--col-icon-w) var(--col-icon-w) var(--col-date-w);
+}
+.row.line .folder { min-width: 0; font-size: var(--text-sm); color: var(--text-tertiary); }
+.row .folder-tag { flex: 0 1 auto; max-width: 40%; font-size: var(--text-sm); color: var(--text-tertiary); }
 .app.stacked .row.line::after { left: var(--space-1); }
 .row.line .sender, .row.line .subject { flex: none; min-width: 0; font-size: var(--text-md); }
 .row.line .mark { display: flex; align-items: center; justify-content: center; height: 100%; color: var(--text-tertiary); }
@@ -1786,6 +1794,7 @@ button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
   background: color-mix(in srgb, var(--calendar-color, var(--steel)), transparent 78%);
   border-left: 3px solid var(--calendar-color, var(--steel)); display: flex; min-width: 0; cursor: pointer;
 }
+.week-chip:hover, .week-chip:focus-visible { background: color-mix(in srgb, var(--calendar-color, var(--steel)), transparent 62%); }
 .week-scroll { flex: 1; min-height: 0; overflow-y: auto; }
 .week-grid { position: relative; height: calc(24 * var(--hour-h)); }
 .week-hours { position: relative; }
@@ -1794,7 +1803,6 @@ button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
   color: var(--text-tertiary); font-size: var(--text-xs);
 }
 /* The day's full height of its own: WebKit does not stretch a grid item again when its
-.week-chip:hover, .week-chip:focus-visible { background: color-mix(in srgb, var(--calendar-color, var(--steel)), transparent 62%); }
    events arrive after the grid was laid out (a column then collapses to nothing and the
    grid cannot be clicked there). */
 .week-column {

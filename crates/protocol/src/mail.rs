@@ -171,6 +171,10 @@ pub struct MessageSummary {
     pub size: u64,
     /// Shown as a paperclip in the list.
     pub has_attachments: bool,
+    /// The mailbox it is listed in (where a pending move puts it); the list of search hits
+    /// names its folder. None where the sender did not say (older backends, a message window).
+    #[serde(default)]
+    pub mailbox: Option<i64>,
 }
 
 /// What the message list of a mailbox is sorted by.
@@ -864,6 +868,7 @@ mod tests {
             flags: flags.iter().map(|flag| (*flag).to_owned()).collect(),
             size: 0,
             has_attachments,
+            mailbox: None,
         }
     }
 

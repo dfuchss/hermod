@@ -74,7 +74,8 @@ pub use rules::{
     TextTest,
 };
 pub use search::{
-    ParsedQuery, SearchDate, SearchFilter, SearchPage, SearchRequest, SearchScope, SearchSort,
+    AgeUnit, DatePrecision, ParsedQuery, SearchAge, SearchDate, SearchFilter, SearchPage,
+    SearchRequest, SearchScope, SearchSort,
 };
 pub use settings::{
     AccountSecurity, AutocryptMode, CalendarView, Density, GeneralSettings, Identity, IntroState,

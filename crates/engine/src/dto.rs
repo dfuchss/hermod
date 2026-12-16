@@ -58,6 +58,7 @@ pub(crate) fn message_summary(message: hermod_store::MessageSummary) -> MessageS
         flags: message.flags.iter().map(str::to_owned).collect(),
         size: message.size,
         has_attachments: message.has_attachments,
+        mailbox: Some(message.mailbox.0),
     }
 }
 

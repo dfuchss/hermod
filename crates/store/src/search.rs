@@ -2,8 +2,15 @@
 //!
 //! Everything the user typed reaches FTS5 only as quoted phrases (`"word"*`, quotes doubled),
 //! and column filters only name columns this module chose, so FTS5 operators, column names
-//! and special characters in the input are taken literally. The index holds what the sync
-//! passed (never decrypted plaintext), so encrypted mail is found by its outer headers only.
+//! and special characters in the input are taken literally. The only operators in a match
+//! expression are the `AND`, `OR` and brackets this module writes around those phrases. The
+//! index holds what the sync passed (never decrypted plaintext), so encrypted mail is found by
+//! its outer headers only.
+//!
+//! German spellings meet: a word with `ä`, `ö`, `ü` or `ß` is also looked for written out
+//! (`ae`, `oe`, `ue`, `ss`) and the other way round, so `strasse` finds `Straße` and `Müller`
+//! finds `Mueller`. The index folds `ä` into `a`, so the umlaut spelling of `ue` also finds a
+//! plain `u` (`true` finds `tru…`): a little more than asked for, never less.
 //!
 //! Date order pages by keyset: the cursor is the sort key of the last hit (arrival time, then
 //! the id), so a deep page costs as much as the first and does not shift when mail arrives
@@ -19,6 +26,15 @@ use rusqlite::types::Value;
 const MAX_SEARCH_CHARS: usize = 500;
 /// The most words of search text a search takes; every one is a term FTS5 must intersect.
 const MAX_SEARCH_TERMS: usize = 32;
+/// The most spellings of one word or phrase looked for (see the module).
+const MAX_SPELLINGS: usize = 4;
+
+/// The bm25 weights of the index's columns (subject, sender, recipients, body): a word in the
+/// subject says more about a message than one somewhere in its text.
+const RANK: &str = "bm25(message_search, 10.0, 5.0, 3.0, 1.0)";
+
+/// Where a message is listed: a pending move counts.
+const LISTED_IN: &str = "coalesce(pending_mailbox_id, mailbox_id)";
 
 /// Where a search looks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -36,30 +52,92 @@ pub enum SearchOrder {
     /// Newest arrival first.
     #[default]
     Date,
-    /// Best FTS5 rank first (bm25), one page only; without words to rank by, newest first.
+    /// Best FTS5 rank first (bm25, see [`RANK`]), one page only; without words to rank by,
+    /// newest first.
     Relevance,
 }
 
 /// What to find. Words match as prefixes; every word and filter must match.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent filters of a search, each on or off"
+)]
 pub struct SearchCriteria {
     /// Free text: anywhere in subject, sender, recipients or body. A term with spaces is a
     /// phrase.
     pub terms: Vec<String>,
+    /// Groups of free text (typed with `OR` between): one term of each group must match.
+    pub any_of: Vec<Vec<String>>,
     /// In the sender.
     pub from: Vec<String>,
     /// In the recipients (To and Cc).
     pub to: Vec<String>,
+    /// In Cc: the index keeps To and Cc in one column, so this is the same as `to`.
+    pub cc: Vec<String>,
     pub subject: Vec<String>,
+    /// In the text.
+    pub body: Vec<String>,
     pub has_attachment: bool,
     pub unread: bool,
+    pub read: bool,
     pub flagged: bool,
+    pub answered: bool,
     /// Arrived at or after (Unix seconds).
     pub after: Option<i64>,
     /// Arrived before (Unix seconds).
     pub before: Option<i64>,
+    /// More bytes than this.
+    pub larger: Option<u64>,
+    /// Fewer bytes than this.
+    pub smaller: Option<u64>,
+    /// Listed in one of these mailboxes (`in:`); an empty list finds nothing.
+    pub mailboxes: Option<Vec<MailboxId>>,
+    /// Listed in each of these accounts (`account:`; two different ones find nothing).
+    pub accounts: Vec<AccountId>,
+    /// Mailboxes left out (Trash and Junk) unless the scope is one mailbox or `mailboxes`
+    /// names where to look.
+    pub skipped: Vec<MailboxId>,
+    /// Conditions no hit meets (`-word`, `-from:ada`, `-is:unread`), each entry one of them:
+    /// its text and filters count, its scope, order and own entries do not.
+    pub not: Vec<SearchCriteria>,
     pub scope: SearchScope,
     pub order: SearchOrder,
+}
+
+impl SearchCriteria {
+    /// Every text of the criteria and their exclusions, to check their size.
+    fn texts(&self) -> Vec<&str> {
+        let own = [
+            &self.terms,
+            &self.from,
+            &self.to,
+            &self.cc,
+            &self.subject,
+            &self.body,
+        ]
+        .into_iter()
+        .chain(&self.any_of)
+        .flatten()
+        .map(String::as_str);
+        own.chain(self.not.iter().flat_map(Self::texts)).collect()
+    }
+
+    /// Whether anything other than text narrows the search.
+    fn has_filters(&self) -> bool {
+        self.has_attachment
+            || self.unread
+            || self.read
+            || self.flagged
+            || self.answered
+            || self.after.is_some()
+            || self.before.is_some()
+            || self.larger.is_some()
+            || self.smaller.is_some()
+            || self.mailboxes.is_some()
+            || !self.accounts.is_empty()
+            || !self.not.is_empty()
+    }
 }
 
 /// Where the next page of a date-ordered search starts: the sort key of the last hit (arrival
@@ -145,58 +223,221 @@ fn phrase(text: &str) -> Option<String> {
     Some(format!("\"{}\"*", cleaned.trim().replace('"', "\"\"")))
 }
 
-/// The FTS5 query of the criteria's text parts; None if they have none.
-fn match_expression(criteria: &SearchCriteria) -> Option<String> {
-    let anywhere = criteria.terms.iter().filter_map(|term| phrase(term));
-    let in_column = |column: &'static str, values: &[String]| {
-        values
-            .iter()
-            .filter_map(move |value| phrase(value).map(|phrase| format!("{column} : {phrase}")))
-            .collect::<Vec<_>>()
-    };
-    let parts: Vec<String> = anywhere
-        .chain(in_column("sender", &criteria.from))
-        .chain(in_column("recipients", &criteria.to))
-        .chain(in_column("subject", &criteria.subject))
-        .collect();
-    (!parts.is_empty()).then(|| parts.join(" "))
+/// `text` in lower case with its umlauts written out (`ä` → `ae`) or the pairs written as
+/// umlauts (`ae` → `ä`), and `ß` written out (`ss`) or the other way round.
+fn respelled(text: &str, umlauts_written_out: bool, sharp_s_written_out: bool) -> String {
+    let mut text = text.to_lowercase();
+    for (umlaut, pair) in [("ä", "ae"), ("ö", "oe"), ("ü", "ue")] {
+        text = if umlauts_written_out {
+            text.replace(umlaut, pair)
+        } else {
+            text.replace(pair, umlaut)
+        };
+    }
+    if sharp_s_written_out {
+        text.replace('ß', "ss")
+    } else {
+        text.replace("ss", "ß")
+    }
 }
 
-/// The WHERE conditions (on `messages`) of the filters and the scope, with their parameters.
-fn conditions(criteria: &SearchCriteria, parameters: &mut Vec<Value>) -> String {
-    let mut sql = String::from("hidden = 0");
-    match &criteria.scope {
-        SearchScope::All => {}
-        SearchScope::Account(account) => {
-            sql.push_str(
-                " AND coalesce(pending_mailbox_id, mailbox_id)
-                     IN (SELECT id FROM mailboxes WHERE account_id = ?)",
-            );
-            parameters.push(Value::Text(account.to_string()));
-        }
-        SearchScope::Mailbox(mailbox) => {
-            sql.push_str(" AND coalesce(pending_mailbox_id, mailbox_id) = ?");
-            parameters.push(Value::Integer(mailbox.0));
+/// The spellings of `text` to look for: as typed, then everything written out, everything as
+/// umlauts and `ß`, and the two mixes; at most [`MAX_SPELLINGS`], without repeats.
+fn spellings(text: &str) -> Vec<String> {
+    let mut found = vec![text.to_owned()];
+    for (umlauts, sharp_s) in [(true, true), (false, false), (false, true), (true, false)] {
+        let variant = respelled(text, umlauts, sharp_s);
+        let known = found
+            .iter()
+            .any(|spelling| spelling.to_lowercase() == variant);
+        if !known && found.len() < MAX_SPELLINGS {
+            found.push(variant);
         }
     }
+    found
+}
+
+/// One term of a match expression: the quoted prefix phrases of its spellings, in `column` if
+/// one is given, OR-ed in brackets when there are several; None without a word in it.
+fn term(column: Option<&str>, text: &str) -> Option<String> {
+    let mut phrases: Vec<String> = spellings(text)
+        .iter()
+        .map(String::as_str)
+        .filter_map(phrase)
+        .map(|phrase| match column {
+            Some(column) => format!("{column} : {phrase}"),
+            None => phrase,
+        })
+        .collect();
+    match phrases.len() {
+        0 | 1 => phrases.pop(),
+        _ => Some(format!("({})", phrases.join(" OR "))),
+    }
+}
+
+/// The parts of the criteria's match expression, each to hold for a hit.
+fn match_parts(criteria: &SearchCriteria) -> Vec<String> {
+    let mut parts: Vec<String> = criteria
+        .terms
+        .iter()
+        .filter_map(|text| term(None, text))
+        .collect();
+    for group in &criteria.any_of {
+        let mut either: Vec<String> = group.iter().filter_map(|text| term(None, text)).collect();
+        if either.len() > 1 {
+            parts.push(format!("({})", either.join(" OR ")));
+        } else {
+            parts.append(&mut either);
+        }
+    }
+    for (column, values) in [
+        ("sender", &criteria.from),
+        ("recipients", &criteria.to),
+        ("recipients", &criteria.cc),
+        ("subject", &criteria.subject),
+        ("body", &criteria.body),
+    ] {
+        parts.extend(values.iter().filter_map(|value| term(Some(column), value)));
+    }
+    parts
+}
+
+/// The FTS5 query of the criteria's text parts; None if they have none. The parts are joined
+/// by an explicit AND: FTS5 joins only plain phrases by a space, not bracketed groups.
+fn match_expression(criteria: &SearchCriteria) -> Option<String> {
+    let parts = match_parts(criteria);
+    (!parts.is_empty()).then(|| parts.join(" AND "))
+}
+
+/// The FTS5 query of the text no hit may match (the text of each entry of `not`); None if
+/// there is none.
+fn exclusion_expression(criteria: &SearchCriteria) -> Option<String> {
+    let parts: Vec<String> = criteria
+        .not
+        .iter()
+        .filter_map(match_expression)
+        .map(|expression| format!("({expression})"))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" OR "))
+}
+
+/// SQL conditions on `messages`, with their parameters in the order they appear.
+struct Conditions<'a> {
+    sql: Vec<String>,
+    parameters: &'a mut Vec<Value>,
+}
+
+impl Conditions<'_> {
+    fn add(&mut self, condition: &str) {
+        self.sql.push(condition.to_owned());
+    }
+
+    fn bind(&mut self, condition: &str, value: Value) {
+        self.add(condition);
+        self.parameters.push(value);
+    }
+
+    /// Listed in one of `mailboxes` (`inside`) or in none of them.
+    fn listed(&mut self, mailboxes: &[MailboxId], inside: bool) {
+        if mailboxes.is_empty() {
+            self.add(if inside { "0" } else { "1" });
+            return;
+        }
+        let marks = vec!["?"; mailboxes.len()].join(", ");
+        let operator = if inside { "IN" } else { "NOT IN" };
+        self.add(&format!("{LISTED_IN} {operator} ({marks})"));
+        self.parameters
+            .extend(mailboxes.iter().map(|mailbox| Value::Integer(mailbox.0)));
+    }
+}
+
+/// A message `\Answered`, matched the way the generated `seen` and `flagged` columns are.
+const ANSWERED: &str = "' ' || flags || ' ' LIKE '% \\Answered %'";
+
+/// The bytes of a size filter for SQLite (sizes beyond `i64` cannot occur).
+fn bytes(size: u64) -> Value {
+    Value::Integer(i64::try_from(size).unwrap_or(i64::MAX))
+}
+
+/// The conditions of the criteria's filters (not its scope, text or exclusions).
+fn filter_conditions(criteria: &SearchCriteria, parameters: &mut Vec<Value>) -> Vec<String> {
+    let mut conditions = Conditions {
+        sql: Vec::new(),
+        parameters,
+    };
     for (on, condition) in [
-        (criteria.has_attachment, " AND has_attachments = 1"),
-        (criteria.unread, " AND seen = 0"),
-        (criteria.flagged, " AND flagged = 1"),
+        (criteria.has_attachment, "has_attachments = 1"),
+        (criteria.unread, "seen = 0"),
+        (criteria.read, "seen = 1"),
+        (criteria.flagged, "flagged = 1"),
+        (criteria.answered, ANSWERED),
     ] {
         if on {
-            sql.push_str(condition);
+            conditions.add(condition);
         }
     }
-    if let Some(after) = criteria.after {
-        sql.push_str(" AND internal_date >= ?");
-        parameters.push(Value::Integer(after));
+    let bounds = [
+        ("internal_date >= ?", criteria.after.map(Value::Integer)),
+        ("internal_date < ?", criteria.before.map(Value::Integer)),
+        ("size > ?", criteria.larger.map(bytes)),
+        ("size < ?", criteria.smaller.map(bytes)),
+    ];
+    for (condition, value) in bounds {
+        if let Some(value) = value {
+            conditions.bind(condition, value);
+        }
     }
-    if let Some(before) = criteria.before {
-        sql.push_str(" AND internal_date < ?");
-        parameters.push(Value::Integer(before));
+    for account in &criteria.accounts {
+        conditions.bind(
+            &format!("{LISTED_IN} IN (SELECT id FROM mailboxes WHERE account_id = ?)"),
+            Value::Text(account.to_string()),
+        );
     }
-    sql
+    if let Some(mailboxes) = &criteria.mailboxes {
+        conditions.listed(mailboxes, true);
+    }
+    conditions.sql
+}
+
+/// The WHERE conditions (on `messages`) of the scope, the filters and the exclusions, with
+/// their parameters.
+fn conditions(criteria: &SearchCriteria, parameters: &mut Vec<Value>) -> String {
+    let mut sql = vec!["hidden = 0".to_owned()];
+    let mut scope = Conditions {
+        sql: Vec::new(),
+        parameters,
+    };
+    match &criteria.scope {
+        SearchScope::Mailbox(mailbox) => {
+            scope.bind(&format!("{LISTED_IN} = ?"), Value::Integer(mailbox.0));
+        }
+        SearchScope::Account(account) => scope.bind(
+            &format!("{LISTED_IN} IN (SELECT id FROM mailboxes WHERE account_id = ?)"),
+            Value::Text(account.to_string()),
+        ),
+        SearchScope::All => {}
+    }
+    if !matches!(criteria.scope, SearchScope::Mailbox(_))
+        && criteria.mailboxes.is_none()
+        && !criteria.skipped.is_empty()
+    {
+        scope.listed(&criteria.skipped, false);
+    }
+    sql.append(&mut scope.sql);
+    sql.extend(filter_conditions(criteria, parameters));
+    for excluded in &criteria.not {
+        let negated = filter_conditions(excluded, parameters);
+        if !negated.is_empty() {
+            sql.push(format!("NOT ({})", negated.join(" AND ")));
+        }
+    }
+    if let Some(text) = exclusion_expression(criteria) {
+        sql.push(
+            "id NOT IN (SELECT rowid FROM message_search WHERE message_search MATCH ?)".to_owned(),
+        );
+        parameters.push(Value::Text(text));
+    }
+    sql.join(" AND ")
 }
 
 impl Store {
@@ -229,24 +470,9 @@ impl Store {
         cursor: Option<&SearchCursor>,
         limit: usize,
     ) -> Result<SearchHits, Error> {
-        check_size(
-            [
-                &criteria.terms,
-                &criteria.from,
-                &criteria.to,
-                &criteria.subject,
-            ]
-            .into_iter()
-            .flatten()
-            .map(String::as_str),
-        )?;
+        check_size(criteria.texts())?;
         let text = match_expression(criteria);
-        let filtered = criteria.has_attachment
-            || criteria.unread
-            || criteria.flagged
-            || criteria.after.is_some()
-            || criteria.before.is_some();
-        if (text.is_none() && !filtered) || limit == 0 {
+        if (text.is_none() && !criteria.has_filters()) || limit == 0 {
             return Ok(SearchHits {
                 messages: Vec::new(),
                 next: None,
@@ -308,7 +534,7 @@ impl Store {
         let mut parameters = vec![Value::Text(text.to_owned())];
         let mut sql = format!(
             "SELECT {SUMMARY_COLUMNS} FROM messages
-             JOIN (SELECT rowid AS hit, rank AS score FROM message_search
+             JOIN (SELECT rowid AS hit, {RANK} AS score FROM message_search
                    WHERE message_search MATCH ?) ON hit = messages.id
              WHERE {}",
             conditions(criteria, &mut parameters)
@@ -403,9 +629,112 @@ mod tests {
         };
         assert_eq!(
             match_expression(&criteria).unwrap(),
-            r#""annual budget"* sender : "ada"" OR body:x"* recipients : "bob@example.org"* subject : "a b"*"#
+            r#""annual budget"* AND sender : "ada"" OR body:x"* AND recipients : "bob@example.org"* AND subject : "a b"*"#
         );
         assert_eq!(match_expression(&SearchCriteria::default()), None);
+    }
+
+    #[test]
+    fn german_spellings_are_looked_for_both_ways() {
+        assert_eq!(spellings("Straße"), ["Straße", "strasse"]);
+        assert_eq!(spellings("strasse"), ["strasse", "straße"]);
+        assert_eq!(spellings("Müller"), ["Müller", "mueller"]);
+        assert_eq!(spellings("Mueller"), ["Mueller", "müller"]);
+        // Both at once: the two mixes too, at most four in all.
+        assert_eq!(spellings("Grüße"), ["Grüße", "gruesse", "grüsse", "grueße"]);
+        assert_eq!(spellings("Gruesse").len(), MAX_SPELLINGS);
+        assert_eq!(spellings("plain"), ["plain"]);
+        assert_eq!(
+            term(Some("sender"), "straße").unwrap(),
+            r#"(sender : "straße"* OR sender : "strasse"*)"#
+        );
+        assert_eq!(term(None, "plain").unwrap(), r#""plain"*"#);
+        assert_eq!(term(None, "*"), None);
+    }
+
+    #[test]
+    fn or_groups_and_new_columns_join_the_expression() {
+        let criteria = SearchCriteria {
+            terms: vec!["x".to_owned()],
+            any_of: vec![
+                vec!["a".to_owned(), "\"b c\"".to_owned()],
+                vec!["only".to_owned(), "*".to_owned()],
+            ],
+            cc: vec!["carol".to_owned()],
+            body: vec!["OR".to_owned()],
+            ..SearchCriteria::default()
+        };
+        assert_eq!(
+            match_expression(&criteria).unwrap(),
+            r#""x"* AND ("a"* OR """b c"""*) AND "only"* AND recipients : "carol"* AND body : "OR"*"#
+        );
+    }
+
+    #[test]
+    fn excluded_text_is_one_expression_of_alternatives() {
+        let criteria = SearchCriteria {
+            not: vec![
+                SearchCriteria {
+                    terms: vec!["spam".to_owned()],
+                    ..SearchCriteria::default()
+                },
+                SearchCriteria {
+                    from: vec!["ada".to_owned()],
+                    subject: vec!["x".to_owned()],
+                    ..SearchCriteria::default()
+                },
+                SearchCriteria {
+                    unread: true,
+                    ..SearchCriteria::default()
+                },
+            ],
+            ..SearchCriteria::default()
+        };
+        assert_eq!(match_expression(&criteria), None);
+        assert_eq!(
+            exclusion_expression(&criteria).unwrap(),
+            r#"("spam"*) OR (sender : "ada"* AND subject : "x"*)"#
+        );
+        let mut parameters = Vec::new();
+        assert_eq!(
+            conditions(&criteria, &mut parameters),
+            "hidden = 0 AND NOT (seen = 0) AND id NOT IN \
+             (SELECT rowid FROM message_search WHERE message_search MATCH ?)"
+        );
+        assert_eq!(parameters.len(), 1);
+    }
+
+    #[test]
+    fn trash_and_junk_are_left_out_unless_a_folder_is_named() {
+        let skipped = vec![MailboxId(7), MailboxId(8)];
+        let everywhere = SearchCriteria {
+            skipped: skipped.clone(),
+            ..SearchCriteria::default()
+        };
+        let mut parameters = Vec::new();
+        assert_eq!(
+            conditions(&everywhere, &mut parameters),
+            "hidden = 0 AND coalesce(pending_mailbox_id, mailbox_id) NOT IN (?, ?)"
+        );
+        assert_eq!(parameters, [Value::Integer(7), Value::Integer(8)]);
+        for named in [
+            SearchCriteria {
+                mailboxes: Some(vec![MailboxId(7)]),
+                ..everywhere.clone()
+            },
+            SearchCriteria {
+                scope: SearchScope::Mailbox(MailboxId(7)),
+                ..everywhere.clone()
+            },
+        ] {
+            let mut parameters = Vec::new();
+            assert!(!conditions(&named, &mut parameters).contains("NOT IN"));
+        }
+        let nowhere = SearchCriteria {
+            mailboxes: Some(Vec::new()),
+            ..SearchCriteria::default()
+        };
+        assert_eq!(conditions(&nowhere, &mut Vec::new()), "hidden = 0 AND 0");
     }
 
     #[test]

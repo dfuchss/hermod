@@ -11,7 +11,7 @@
   - [Download options and storage](Usage.md#download-options-and-storage): per account and folder, sync on or off, headers only, full bodies only for recent or small mail, the body when you open it, a search on the server, and Free space.
   - [Import and export](Usage.md#import-and-export): `.eml` and mbox files into a folder, a folder out as mbox, an `.eml` folder tree (such as a MailStore Home or Thunderbird export; a whole mailbox merges into the account's Inbox, Sent, Drafts, Trash and other folders) into a POP3 account and any folder out as such a tree, a message as `.eml`, and your settings without passwords.
   - Print the open message with `⌘P` (Ctrl+P).
-  - Full-text search over all stored mail with filters (`from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `is:flagged`, `after:`, `before:`), per folder, account or everywhere.
+  - Full-text search over all stored mail as you type, with filters (`from:`, `to:`, `cc:`, `subject:`, `body:`, `in:`, `account:`, `has:attachment`, `is:unread`, `is:read`, `is:flagged`, `is:answered`, `after:`, `before:`, `newer_than:`, `older_than:`, `larger:`, `smaller:`), `-` to leave out and `OR`, German spellings (`strasse` finds *Straße*), per folder, account or everywhere (Trash and Junk only when named).
   - Desktop notifications for new mail and the unread count on the Dock or taskbar icon.
   - Hermod can be the system's default mail app for `mailto:` links.
 - **Writing.**

@@ -16,7 +16,8 @@
 //! the app closes. A message that no longer passes it (marked read in the list of the unread)
 //! stays while it is selected or its mark was just clicked, and leaves once the selection
 //! moves on, as in classic clients: a row does not vanish under the pointer. Search hits keep
-//! the search's own order and are not filtered.
+//! the search's own order and are not filtered; beyond one folder each names its folder (a
+//! column of its own above the reader, beside the sender next to it).
 
 use crate::api;
 use crate::format;
@@ -30,7 +31,7 @@ use hermod_protocol::{
 };
 use leptos::html;
 use leptos::prelude::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use wasm_bindgen::JsCast;
 
 /// Rows per request to the backend.
@@ -297,6 +298,8 @@ pub(crate) struct MessageRow {
     /// The sender, or in an outgoing mailbox the recipients.
     pub from: String,
     pub date: String,
+    /// The folder of a search hit beyond one folder: its name and, for the tooltip, its path.
+    pub folder: Option<(String, String)>,
 }
 
 impl MessageRow {
@@ -333,6 +336,7 @@ impl MessageRow {
                     .map_or_else(|| "(unknown sender)".to_owned(), format::sender_name)
             },
             date,
+            folder: None,
         }
     }
 
@@ -344,6 +348,33 @@ impl MessageRow {
             outgoing,
         )
     }
+}
+
+/// Whether the list names each row's folder: search hits beyond one folder.
+fn shows_folders(source: Option<&ListSource>) -> bool {
+    match source {
+        Some(ListSource::Search(search)) => !matches!(search.scope, SearchScope::Mailbox(_)),
+        _ => false,
+    }
+}
+
+/// The folder column of a search hit in `mailbox`: the folder's name as the sidebar shows it
+/// (`Inbox`, else the last part of its path) and its whole path; None while its account's
+/// mailboxes are not loaded.
+fn folder_label(
+    mailboxes: &HashMap<String, Vec<MailboxSummary>>,
+    mailbox: i64,
+) -> Option<(String, String)> {
+    let found = mailboxes
+        .values()
+        .flatten()
+        .find(|known| known.id == mailbox)?;
+    let name = if found.name.eq_ignore_ascii_case("INBOX") {
+        "Inbox".to_owned()
+    } else {
+        crate::tree::leaf_name(found)
+    };
+    Some((name, found.display_name.clone()))
 }
 
 /// The rows to render for a scroll position: the visible ones and the overscan, as
@@ -950,6 +981,7 @@ fn Row(
     index: usize,
     id: i64,
     outgoing: Memo<bool>,
+    folders: Memo<bool>,
     touched: StoredValue<HashSet<i64>>,
 ) -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -957,9 +989,16 @@ fn Row(
     let now = format::now_seconds();
     let row = Memo::new(move |_| {
         let outgoing = outgoing.get();
+        let named = folders.get();
         ui.list().with(|ListData { rows, .. }| {
-            rows.get(&id)
-                .map(|summary| MessageRow::from_summary(summary, now, outgoing))
+            rows.get(&id).map(|summary| {
+                let mut row = MessageRow::from_summary(summary, now, outgoing);
+                row.folder = summary
+                    .mailbox
+                    .filter(|_| named)
+                    .and_then(|mailbox| ui.mailboxes.with(|all| folder_label(all, mailbox)));
+                row
+            })
         })
     });
     let selected = Memo::new(move |_| ui.selection().with(|selection| selection.contains(id)));
@@ -1020,7 +1059,7 @@ fn Row(
             {move || row.get().map_or_else(
                 || view! { <div class="row skeleton" role="gridcell" aria-busy="true"></div> }.into_any(),
                 |row| if stacked() {
-                    view! { <LineContent row touched /> }.into_any()
+                    view! { <LineContent row touched folders=folders.get() /> }.into_any()
                 } else {
                     view! { <RowContent row touched /> }.into_any()
                 },
@@ -1128,6 +1167,7 @@ fn RowContent(row: MessageRow, touched: StoredValue<HashSet<i64>>) -> impl IntoV
         encrypted_subject,
         from,
         date,
+        folder,
     } = row;
     let (from_tooltip, subject_tooltip) = (from.clone(), subject.clone());
     view! {
@@ -1135,6 +1175,9 @@ fn RowContent(row: MessageRow, touched: StoredValue<HashSet<i64>>) -> impl IntoV
             <MarkCell id mark=Mark::Unread on=unread touched inline=true />
             <div class="row-top">
                 <span class="sender ellipsis" title=from_tooltip>{from}</span>
+                {folder.map(|(name, path)| view! {
+                    <span class="folder-tag ellipsis" title=path>{name}</span>
+                })}
                 <span class="date">{date}</span>
             </div>
             <div class="row-bottom">
@@ -1153,10 +1196,14 @@ fn RowContent(row: MessageRow, touched: StoredValue<HashSet<i64>>) -> impl IntoV
 }
 
 /// A row of the stacked layout, one line of cells under the column headers: unread, flag,
-/// sender (or recipients), subject, attachment, answered, date. A mark's cell stays when the
-/// message has not got it, so the columns line up.
+/// sender (or recipients), subject, with `folders` the folder, attachment, answered, date. A
+/// mark's cell stays when the message has not got it, so the columns line up.
 #[component]
-fn LineContent(row: MessageRow, touched: StoredValue<HashSet<i64>>) -> impl IntoView {
+fn LineContent(
+    row: MessageRow,
+    touched: StoredValue<HashSet<i64>>,
+    folders: bool,
+) -> impl IntoView {
     let MessageRow {
         id,
         unread,
@@ -1167,10 +1214,12 @@ fn LineContent(row: MessageRow, touched: StoredValue<HashSet<i64>>) -> impl Into
         encrypted_subject,
         from,
         date,
+        folder,
     } = row;
     let (from_tooltip, subject_tooltip) = (from.clone(), subject.clone());
+    let (folder_name, folder_path) = folder.unwrap_or_default();
     view! {
-        <div class="row line">
+        <div class="row line" class:with-folder=folders>
             <MarkCell id mark=Mark::Unread on=unread touched />
             <MarkCell id mark=Mark::Flagged on=flagged touched />
             <span class="sender ellipsis" role="gridcell" title=from_tooltip>{from}</span>
@@ -1178,6 +1227,9 @@ fn LineContent(row: MessageRow, touched: StoredValue<HashSet<i64>>) -> impl Into
                 {encrypted_subject.then(|| view! { <Icon icon=icondata::LuLock /> })}
                 {subject}
             </span>
+            {folders.then(|| view! {
+                <span class="folder ellipsis" role="gridcell" title=folder_path>{folder_name}</span>
+            })}
             <span class="mark" role="gridcell">{mark_symbol(Mark::Attachments, has_attachments)}</span>
             <span class="mark" role="gridcell">
                 {answered.then(|| view! { <span aria-label="Answered"><Icon icon=icondata::LuReply /></span> })}
@@ -1192,14 +1244,21 @@ fn LineContent(row: MessageRow, touched: StoredValue<HashSet<i64>>) -> impl Into
 /// flag and attachment headers (their names read, not shown) each switch a filter on or off;
 /// the answered column has no action.
 #[component]
-fn ColumnHeaders(source: Memo<Option<ListSource>>, outgoing: Memo<bool>) -> impl IntoView {
+fn ColumnHeaders(
+    source: Memo<Option<ListSource>>,
+    outgoing: Memo<bool>,
+    folders: Memo<bool>,
+) -> impl IntoView {
     view! {
         <div class="list-columns" role="rowgroup">
-            <div class="row line" role="row" aria-rowindex="1">
+            <div class="row line" class:with-folder=folders role="row" aria-rowindex="1">
                 <FilterHeader source mark=Mark::Unread />
                 <FilterHeader source mark=Mark::Flagged />
                 <ColumnHeader source outgoing sort_key=SortKey::From />
                 <ColumnHeader source outgoing sort_key=SortKey::Subject />
+                {move || folders.get().then(|| view! {
+                    <span role="columnheader" class="column-folder">"Folder"</span>
+                })}
                 <FilterHeader source mark=Mark::Attachments />
                 <span role="columnheader" class="column-icon" data-tooltip="Answered">
                     <span class="visually-hidden">"Answered"</span>
@@ -1454,6 +1513,22 @@ fn load_rows_in_view(
     });
 }
 
+impl Loading {
+    /// Nothing loaded yet for `source`.
+    fn new(source: Memo<Option<ListSource>>) -> Self {
+        Self {
+            source,
+            generation: StoredValue::new(0),
+            pages: StoredValue::new(HashSet::new()),
+            epoch: RwSignal::new(0),
+            loaded: RwSignal::new(false),
+            next: StoredValue::new(None),
+            more: StoredValue::new(false),
+            touched: StoredValue::new(HashSet::new()),
+        }
+    }
+}
+
 #[component]
 pub(crate) fn MessageList() -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -1461,17 +1536,9 @@ pub(crate) fn MessageList() -> impl IntoView {
     let source = Memo::new(move |_| {
         crate::state::list_source(ui.mailbox.get(), &ui.query.get(), ui.search.get())
     });
-    let loading = Loading {
-        source,
-        generation: StoredValue::new(0),
-        pages: StoredValue::new(HashSet::new()),
-        epoch: RwSignal::new(0),
-        loaded: RwSignal::new(false),
-        next: StoredValue::new(None),
-        more: StoredValue::new(false),
-        touched: StoredValue::new(HashSet::new()),
-    };
+    let loading = Loading::new(source);
     let outgoing = Memo::new(move |_| showing_outgoing(ui));
+    let folders = Memo::new(move |_| source.with(|source| shows_folders(source.as_ref())));
     let container = NodeRef::<html::Div>::new();
     let (scroll_top, viewport) = (RwSignal::new(0), RwSignal::new(800));
     follow_source(ui, loading, container, scroll_top, outgoing);
@@ -1501,14 +1568,14 @@ pub(crate) fn MessageList() -> impl IntoView {
             aria-rowcount=move || count.get() + header_rows()
             on:keydown=move |event| list_keys(ui, loading, &event)
         >
-            {move || stacked().then(|| view! { <ColumnHeaders source outgoing /> })}
+            {move || stacked().then(|| view! { <ColumnHeaders source outgoing folders /> })}
             <div class="message-list" node_ref=container on:scroll=move |_| scrolled(menus, measure)>
                 <div class="list-spacer" role="rowgroup" style=height>
                     <For
                         each=move || visible.get()
                         key=|row| *row
                         children=move |(index, id)| view! {
-                            <Row index id outgoing touched=loading.touched />
+                            <Row index id outgoing folders touched=loading.touched />
                         }
                     />
                 </div>
@@ -1552,6 +1619,7 @@ mod tests {
             flags: flags.iter().map(|flag| (*flag).to_owned()).collect(),
             size: 10,
             has_attachments: false,
+            mailbox: Some(2),
         }
     }
 
@@ -1712,6 +1780,48 @@ mod tests {
             MessageRow::new(&nobody, String::new(), true).from,
             "(no recipient)"
         );
+    }
+
+    #[test]
+    fn search_hits_beyond_one_folder_name_their_folder() {
+        let mailbox = |id: i64, name: &str| MailboxSummary {
+            id,
+            account: "work".to_owned(),
+            name: name.to_owned(),
+            display_name: name.to_owned(),
+            delimiter: Some("/".to_owned()),
+            special_use: None,
+            message_count: 0,
+            unread_count: 0,
+            synced: true,
+        };
+        let mailboxes = HashMap::from([(
+            "work".to_owned(),
+            vec![mailbox(1, "INBOX"), mailbox(2, "Archive/2026")],
+        )]);
+        assert_eq!(
+            folder_label(&mailboxes, 2),
+            Some(("2026".to_owned(), "Archive/2026".to_owned()))
+        );
+        assert_eq!(
+            folder_label(&mailboxes, 1),
+            Some(("Inbox".to_owned(), "INBOX".to_owned()))
+        );
+        assert_eq!(folder_label(&mailboxes, 9), None);
+        let search = |scope: SearchScope| {
+            ListSource::Search(SearchSpec {
+                query: "x".to_owned(),
+                scope,
+                sort: SearchSort::Date,
+                server: false,
+            })
+        };
+        assert!(shows_folders(Some(&search(SearchScope::Everywhere))));
+        assert!(shows_folders(Some(&search(SearchScope::Account(
+            "work".to_owned()
+        )))));
+        assert!(!shows_folders(Some(&search(SearchScope::Mailbox(1)))));
+        assert!(!shows_folders(None));
     }
 
     #[test]

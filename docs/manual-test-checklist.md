@@ -122,7 +122,7 @@ untrusted throwaway CA. Any other build (e.g. the bundle) runs against them afte
 - [ ] `undo` view: click Undo in the toast. Expected: the archived message returns to the Inbox.
 - [ ] Archive, then wait until the toast disappears. Expected: action stays done; no stale Undo.
 - [ ] Undo after sending a message (compose, send). Expected: an undo-send toast during the hold window; Undo reopens the draft and nothing is sent.
-- [ ] **[DOCKER]** In `dev-carol` (POP3) delete "POP3 message 1", then search for `POP3 message`, select all results (one is in Trash) and delete. Expected: a confirmation dialog warns the deletion is permanent; Cancel changes nothing.
+- [ ] **[DOCKER]** In `dev-carol` (POP3) delete "POP3 message 1", then search for `POP3 message` (Trash is left out of a search beyond one folder) and again for `POP3 message in:trash`, select the result in Trash and delete. Expected: a confirmation dialog warns the deletion is permanent; Cancel changes nothing.
 - [ ] **[DOCKER]** `scripts/dev-servers.sh stop`, archive/flag/move several `dev-alice` mails, `scripts/dev-servers.sh start`. Expected: queued actions replay in order on the server; none lost (check with `scripts/dev-servers.sh doveadm search -u alice@example.test mailbox Archive all` and `doveadm fetch -u alice@example.test 'flags hdr.subject' mailbox INBOX flagged`).
 - [ ] **[DOCKER]** Bulk-archive several `dev-alice` mails, quit during the undo window, relaunch with `scripts/dev-app.sh`. Expected: the held action still replays (and undoes as a whole if Undo is used); the server shows the result.
 - [ ] `outbox` view. Expected: failed mail is listed with the SMTP error, offering retry, edit and discard.

@@ -107,6 +107,7 @@ mod tests {
                 ..Envelope::default()
             },
             has_attachments: false,
+            mailbox: hermod_core::MailboxId(1),
         }
     }
 

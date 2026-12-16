@@ -222,6 +222,8 @@ pub struct MessageSummary {
     pub size: u64,
     pub envelope: Envelope,
     pub has_attachments: bool,
+    /// Where the message is listed: where a pending move puts it, else where it is.
+    pub mailbox: MailboxId,
 }
 
 /// What the last sync of a mailbox knew about the server state.
@@ -384,7 +386,8 @@ const LOCK_ATTEMPTS: u32 = 200;
 const LOCK_RETRY_PAUSE: Duration = Duration::from_millis(10);
 
 const SUMMARY_COLUMNS: &str = "id, uid, flags, internal_date, size, subject, from_header, \
-     to_header, cc_header, sent_at, message_id_header, in_reply_to, references_header, has_attachments";
+     to_header, cc_header, sent_at, message_id_header, in_reply_to, references_header, has_attachments, \
+     coalesce(pending_mailbox_id, mailbox_id)";
 
 impl Store {
     /// Opens the store in `data_dir` (created if missing) and migrates its schema.
@@ -1345,6 +1348,7 @@ fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<MessageSummary> {
             references: row.get(12)?,
         },
         has_attachments: row.get(13)?,
+        mailbox: MailboxId(row.get(14)?),
     })
 }
 
