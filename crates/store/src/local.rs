@@ -10,7 +10,7 @@ use crate::{
 };
 use hermod_core::{AccountId, MailboxId, MessageId, Uid};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// A message Hermod downloaded from a POP3 server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +126,35 @@ impl Store {
             }
             Ok(stored)
         })
+    }
+
+    /// The Message-ID (without angle brackets) of every message of `account` that has a
+    /// non-empty one, with the blob hashes of the messages stored under it; messages stored by
+    /// their header only are left out. An import reads it once, to find the copies of a mail
+    /// that another program changed (one pass over the account's messages, as the column has
+    /// no index of its own).
+    pub fn blobs_by_message_id(
+        &self,
+        account: &AccountId,
+    ) -> Result<HashMap<String, Vec<String>>, Error> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT messages.message_id_header, messages.blob_hash FROM messages
+             JOIN mailboxes ON mailboxes.id = messages.mailbox_id
+             WHERE mailboxes.account_id = ?1 AND messages.message_id_header IS NOT NULL
+                 AND messages.message_id_header != ''
+                 AND NOT EXISTS (
+                     SELECT 1 FROM headers_only WHERE headers_only.message_id = messages.id
+                 )",
+        )?;
+        let rows = statement.query_map([account.to_string()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut found: HashMap<String, Vec<String>> = HashMap::new();
+        for row in rows {
+            let (message_id, hash) = row?;
+            found.entry(message_id).or_default().push(hash);
+        }
+        Ok(found)
     }
 
     /// Whether a message of `account` is stored under one of the blob hashes.

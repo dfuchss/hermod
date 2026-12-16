@@ -47,6 +47,10 @@ pub struct ImportReport {
     /// Folders the import created (a folder tree import).
     #[serde(default)]
     pub folders: u32,
+    /// The folder tree was a whole mailbox and went into the account's own folders (its
+    /// Inbox into the Inbox, its Sent into Sent, ...) instead of a folder of its own.
+    #[serde(default)]
+    pub merged: bool,
     /// The first issues (at most [`ImportReport::MAX_ISSUES`]), in file order.
     pub issues: Vec<ImportIssue>,
     /// Stopped by the user; what was imported until then stays.

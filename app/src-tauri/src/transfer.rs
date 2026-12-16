@@ -105,8 +105,9 @@ pub(crate) async fn export_folder(
 }
 
 /// Asks for a directory and imports it as an `.eml` folder tree into the POP3 account
-/// `account`: the directory becomes a folder inside `parent` (None: at the top). None if no
-/// directory was chosen.
+/// `account`: the directory becomes a folder inside `parent` (None: at the top; a whole
+/// mailbox there merges into the account's Inbox and other folders). None if no directory was
+/// chosen.
 #[tauri::command]
 pub(crate) async fn import_eml_tree(
     app: AppHandle,

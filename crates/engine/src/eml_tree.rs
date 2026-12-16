@@ -3,9 +3,21 @@
 //!
 //! Import: every directory becomes a local folder of the account, nested as the directories
 //! are (a folder may hold mail and folders at once); every `.eml` file in it is one message,
-//! marked read and listed by its `Date` (the file's modification time without one). The picked
+//! marked read and listed by its `Date`; without a usable one by `MailStore`'s
+//! `X-MailStore-Date`, else the date of its topmost `Received` field, else the file's
+//! modification time ([`undated_date`]: a fresh export's files are all of today). The picked
 //! directory itself becomes a folder at the top of the account or inside a chosen folder; a
-//! folder of the same name there is used, so a second run fills the same folders.
+//! folder of the same name there is used, so a second run fills the same folders. A directory
+//! `X.sbd` (as Thunderbird keeps the folders inside `X`) is the folder `X`.
+//!
+//! A whole mailbox (as Thunderbird or `MailStore` export one) is merged instead: imported at the
+//! top of the account (no chosen folder), a picked directory that directly holds an `Inbox`
+//! directory ([`Known::Inbox`] names it, also localized) becomes no folder of its own. Its
+//! `Inbox` (and mail directly in it) goes into the account's Inbox, the folders inside that
+//! below the Inbox; its Sent, Drafts, Trash, Junk and Archive directories (by the names of
+//! [`known`]) into the account's folders of that role when it has one, else into a folder of
+//! their own name at the top; every other directory into a folder at the top. A tree imported
+//! into a chosen folder is never merged: the user put it there.
 //!
 //! - A reader thread walks the tree (never following links) and reads, checks and indexes one
 //!   file at a time, handing the prepared messages over a short channel: memory holds a few
@@ -22,6 +34,26 @@
 //!   store finds it by the blob index ([`hermod_store::NewLocalMail::known_as`]): the hash of
 //!   the message as it would be stored, and of its bytes as POP3 would have stored them (CRLF,
 //!   and LF). So a run that was cancelled or crashed is resumed by running it again.
+//! - A copy kept by another mail program is the same mail as the one Hermod downloaded when it
+//!   differs only in what that program adds ([`client_copies`]): Thunderbird's own header
+//!   fields (`X-Mozilla-Status`, `X-Mozilla-Status2`, `X-Mozilla-Keys`, also `X-Account-Key`
+//!   and `X-UIDL`) and its `>From ` escapes in the body. Those forms are only looked up, never
+//!   stored: an imported message keeps its bytes.
+//! - A copy exported by `MailStore` (also of mail Thunderbird kept) has more fields added and
+//!   its body encoded anew, so its bytes match no form of the stored mail. It is the same mail
+//!   as a message of the account with the same non-empty Message-ID when it has every header
+//!   field of that message with the same value ([`has_fields_of`]: unfolded values, names in
+//!   any case, each name's fields in order); the fields programs add are set aside on both
+//!   sides ([`added_field`]: `X-Mozilla-*`, `X-Account-Key`, `X-UIDL`, `X-MailStore-*` and
+//!   Hermod's [`IMPORTED`]), the bodies are not compared. The account's Message-IDs are read
+//!   once per run; only a message whose Message-ID has stored messages reads their header.
+//!   The same Message-ID with any other value of a field both have (`Subject`, `Date`, ...)
+//!   is other mail. Within one run, two files with the same Message-ID are the same mail when
+//!   their fields, the added ones set aside on both, and their bodies are the same
+//!   ([`same_mail_key`]: one export encodes a mail the same way each time, so this finds the
+//!   same mail exported into two folders); otherwise both are imported.
+//! - An mbox envelope line (`From ` and a date) at the top of a file is not part of the
+//!   message and is left out.
 //! - A file that is not mail, too large, or that the parser cannot read is left out and
 //!   listed; the import goes on.
 //!
@@ -37,11 +69,13 @@ use crate::engine::Engine;
 use crate::error::Error;
 use crate::folders::{LOCAL_DELIMITER, local_folder_name, subtree};
 use crate::import::{IMPORTED, LIMIT, Run, TransferControl, issue_at, looks_like_mail};
+use crate::operations::MailboxRole;
 use crate::pop::LocalMessage;
 use hermod_core::{AccountId, Flags, MailboxId};
+use hermod_mime::mail_parser::DateTime;
 use hermod_protocol::{ExportReport, ImportIssueKind, ImportReport, TransferProgress};
 use hermod_store::NewLocalMail;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -104,6 +138,13 @@ struct Prepared {
     /// The hashes the account would hold it under ([`NewLocalMail::known_as`]); the first is
     /// the hash of its bytes with CRLF line ends, without [`IMPORTED`]: the same mail.
     known_as: Vec<String>,
+    /// Its Message-ID (without angle brackets), if it has a non-empty one.
+    message_id: Option<String>,
+    /// Its header fields as [`compared_fields`] gives them; empty without a Message-ID.
+    fields: Vec<Field>,
+    /// The key of the same mail within one import ([`same_mail_key`]); None without a
+    /// Message-ID.
+    same_mail: Option<String>,
     size: usize,
     /// Its share of the memory budget, given back when it is stored or dropped.
     budget: Option<OwnedSemaphorePermit>,
@@ -126,6 +167,53 @@ impl Budget {
     }
 }
 
+/// The reader thread of an import ([`read_tree`]) and its memory budget.
+struct TreeReader {
+    permits: Arc<Semaphore>,
+    reading: tokio::task::JoinHandle<()>,
+}
+
+impl TreeReader {
+    /// Starts reading the tree `root`; the items arrive on the receiver.
+    fn start(root: PathBuf, control: &TransferControl) -> (mpsc::Receiver<Item>, Self) {
+        let (sender, receiver) = mpsc::channel(CHANNEL);
+        let cancel = Arc::clone(&control.cancel);
+        let budget = Budget {
+            permits: Arc::new(Semaphore::new(BUDGET_KIB)),
+            runtime: tokio::runtime::Handle::current(),
+        };
+        let permits = Arc::clone(&budget.permits);
+        let reading =
+            tokio::task::spawn_blocking(move || read_tree(&root, &sender, &cancel, &budget));
+        (receiver, Self { permits, reading })
+    }
+
+    /// Waits for the reader to end, once its receiver is dropped: a reader waiting for room
+    /// stops.
+    async fn stop(self) {
+        self.permits.close();
+        let _ = self.reading.await;
+    }
+}
+
+/// The report of an import that ended with `result` (batches stored before an error stay:
+/// the report says what they were; an error before any is the result).
+fn finish_tree_import(
+    mut tree: TreeImport,
+    result: Result<(), Error>,
+    control: &TransferControl,
+) -> Result<ImportReport, Error> {
+    if let Err(error) = result {
+        if tree.run.report.imported == 0 {
+            return Err(error);
+        }
+        tree.run.report.error = Some(error.to_string());
+    }
+    tree.run.report.cancelled = control.cancelled();
+    tree.run.tell(control, true);
+    Ok(tree.run.report)
+}
+
 /// A message waiting for its batch.
 struct Pending {
     mailbox: MailboxId,
@@ -135,9 +223,10 @@ struct Pending {
 
 impl<C: Connector> Engine<C> {
     /// Imports the `.eml` tree in the directory `root` into the POP3 account `account`: the
-    /// directory becomes a folder inside `parent` (None: at the top), see the module
-    /// documentation. Store failures stop it; problems with single files are in the report.
-    /// What was imported stays when it is cancelled, and a second run adds only the rest.
+    /// directory becomes a folder inside `parent` (None: at the top, where a whole mailbox
+    /// merges into the account's folders instead), see the module documentation. Store
+    /// failures stop it; problems with single files are in the report. What was imported stays
+    /// when it is cancelled, and a second run adds only the rest.
     pub async fn import_eml_tree(
         &self,
         account: &AccountId,
@@ -145,6 +234,32 @@ impl<C: Connector> Engine<C> {
         root: PathBuf,
         control: TransferControl,
     ) -> Result<ImportReport, Error> {
+        let mut tree = self.tree_import(account, parent, &root).await?;
+        let (mut receiver, reader) = TreeReader::start(root, &control);
+        let mut result = Ok(());
+        while let Some(item) = receiver.recv().await {
+            result = self.import_tree_item(&mut tree, item).await;
+            tree.run.tell(&control, false);
+            if result.is_err() || control.cancelled() {
+                break;
+            }
+        }
+        drop(receiver);
+        reader.stop().await;
+        if result.is_ok() {
+            result = self.store_pending(&mut tree).await;
+        }
+        finish_tree_import(tree, result, &control)
+    }
+
+    /// The state of a new import of the tree `root` into `account` (see
+    /// [`Engine::import_eml_tree`]), once the account takes it and `root` is a directory.
+    async fn tree_import(
+        &self,
+        account: &AccountId,
+        parent: Option<MailboxId>,
+        root: &Path,
+    ) -> Result<TreeImport, Error> {
         if self.account(account)?.pop3().is_none() {
             return Err(Error::Transfer(
                 "a folder tree is imported into a POP3 account only, whose folders are on \
@@ -158,62 +273,56 @@ impl<C: Connector> Engine<C> {
                 root.display()
             )));
         }
-        let (names, parent_name) = self.tree_target(account, parent).await?;
-        let (sender, mut receiver) = mpsc::channel(CHANNEL);
-        let cancel = Arc::clone(&control.cancel);
-        let budget = Budget {
-            permits: Arc::new(Semaphore::new(BUDGET_KIB)),
-            runtime: tokio::runtime::Handle::current(),
+        let merge = if parent.is_none() {
+            let picked = root.to_owned();
+            blocking(move || Ok(is_whole_mailbox(&picked))).await?
+        } else {
+            false
         };
-        let permits = Arc::clone(&budget.permits);
-        let reading =
-            tokio::task::spawn_blocking(move || read_tree(&root, &sender, &cancel, &budget));
-        let mut tree = TreeImport {
+        let (names, parent_name, roles) = self.tree_target(account, parent, merge).await?;
+        let id = account.clone();
+        let by_message_id = self
+            .store
+            .read(move |store| store.blobs_by_message_id(&id))
+            .await?;
+        let mut run = Run::new(HashSet::new(), 0);
+        run.report.merged = merge;
+        Ok(TreeImport {
             account: account.clone(),
-            run: Run::new(HashSet::new(), 0),
+            run,
             names,
             parent_name,
+            merge: merge.then_some(roles),
             folders: Vec::new(),
             seen: HashSet::new(),
+            seen_headers: HashSet::new(),
+            by_message_id,
             pending: Vec::new(),
             pending_bytes: 0,
-        };
-        let mut result = Ok(());
-        while let Some(item) = receiver.recv().await {
-            result = self.import_tree_item(&mut tree, item).await;
-            tree.run.tell(&control, false);
-            if result.is_err() || control.cancelled() {
-                break;
-            }
-        }
-        drop(receiver);
-        // A reader waiting for room stops.
-        permits.close();
-        let _ = reading.await;
-        if result.is_ok() {
-            result = self.store_pending(&mut tree).await;
-        }
-        if let Err(error) = result {
-            // Batches stored before stay: the report says what they were.
-            if tree.run.report.imported == 0 {
-                return Err(error);
-            }
-            tree.run.report.error = Some(error.to_string());
-        }
-        tree.run.report.cancelled = control.cancelled();
-        tree.run.tell(&control, true);
-        Ok(tree.run.report)
+        })
     }
 
-    /// The account's folders by name, and the name of the folder `parent` of the account.
+    /// The account's folders by name, the name of the folder `parent` of the account, and for
+    /// a `merge` the names of the account's folders of each role (made first if it has none:
+    /// an account that was never fetched).
     async fn tree_target(
         &self,
         account: &AccountId,
         parent: Option<MailboxId>,
-    ) -> Result<(HashMap<String, MailboxId>, Option<String>), Error> {
+        merge: bool,
+    ) -> Result<(HashMap<String, MailboxId>, Option<String>, Roles), Error> {
         let id = account.clone();
         self.store
             .try_run(move |store| {
+                let mut roles = Vec::new();
+                if merge {
+                    crate::pop::create_local_mailboxes(store, &id)?;
+                    for role in ROLES {
+                        if let Some(mailbox) = role.find(store, &id)? {
+                            roles.push((role, mailbox.name));
+                        }
+                    }
+                }
                 let names: HashMap<String, MailboxId> = store
                     .mailboxes(&id)?
                     .into_iter()
@@ -226,7 +335,7 @@ impl<C: Connector> Engine<C> {
                         _ => return Err(Error::Folder("this folder no longer exists".to_owned())),
                     },
                 };
-                Ok((names, parent_name))
+                Ok((names, parent_name, roles))
             })
             .await
     }
@@ -275,11 +384,17 @@ impl<C: Connector> Engine<C> {
         parent: Option<usize>,
         name: &str,
     ) -> Result<(), Error> {
-        let parent_name = match parent {
-            Some(parent) => tree.folders.get(parent).map(|(_, name)| name.clone()),
-            None => tree.parent_name.clone(),
+        let name = folder_of_sbd(name);
+        let full = match (parent, &tree.merge) {
+            // A whole mailbox: the picked directory is the Inbox, those in it the account's.
+            (None, Some(_)) => "INBOX".to_owned(),
+            (Some(0), Some(roles)) => merged_folder_name(roles, name),
+            (Some(parent), _) => {
+                let parent_name = tree.folders.get(parent).map(|(_, name)| name.as_str());
+                local_folder_name(parent_name, name)
+            }
+            (None, None) => local_folder_name(tree.parent_name.as_deref(), name),
         };
-        let full = local_folder_name(parent_name.as_deref(), name);
         let mailbox = if let Some(mailbox) = tree.names.get(&full) {
             *mailbox
         } else {
@@ -296,7 +411,8 @@ impl<C: Connector> Engine<C> {
         Ok(())
     }
 
-    /// Queues a mail for its batch unless this import had it; stores a full batch.
+    /// Queues a mail for its batch unless this import had it or the account holds a copy of
+    /// it another program changed; stores a full batch.
     async fn tree_mail(
         &self,
         tree: &mut TreeImport,
@@ -304,10 +420,17 @@ impl<C: Connector> Engine<C> {
         file: String,
         mail: Box<Prepared>,
     ) -> Result<(), Error> {
-        let key = mail.known_as.first().cloned().unwrap_or_default();
-        if !tree.seen.insert(key) {
+        let duplicate = if tree.has_seen(&mail) {
+            Some("this import has the same mail already")
+        } else if let Some(hashes) = tree.copy_candidates(&mail) {
+            self.holds_copy(hashes, mail.fields.clone())
+                .await?
+                .then_some("the account has this mail already, with other header fields added")
+        } else {
+            None
+        };
+        if let Some(reason) = duplicate {
             let subject = mail.message.subject();
-            let reason = "this import has the same mail already";
             tree.run.issue(issue_at(
                 (file.as_str(), 0),
                 subject,
@@ -316,6 +439,8 @@ impl<C: Connector> Engine<C> {
             ));
             return Ok(());
         }
+        tree.seen.extend(mail.known_as.iter().cloned());
+        tree.seen_headers.extend(mail.same_mail.iter().cloned());
         tree.pending_bytes += mail.size;
         tree.pending.push(Pending {
             mailbox,
@@ -326,6 +451,20 @@ impl<C: Connector> Engine<C> {
             self.store_pending(tree).await?;
         }
         Ok(())
+    }
+
+    /// Whether one of the blobs `hashes` is a copy of a mail of the header `fields`
+    /// ([`compared_fields`]) by [`has_fields_of`]. A blob that cannot be read is none.
+    async fn holds_copy(&self, hashes: Vec<String>, fields: Vec<Field>) -> Result<bool, Error> {
+        self.store
+            .read(move |store| {
+                Ok(hashes.iter().any(|hash| {
+                    store
+                        .blob(hash)
+                        .is_ok_and(|stored| has_fields_of(&fields, &compared_fields(&stored)))
+                }))
+            })
+            .await
     }
 
     /// Stores the waiting messages in one batch; those the account holds are duplicates.
@@ -499,12 +638,131 @@ struct TreeImport {
     names: HashMap<String, MailboxId>,
     /// The folder the tree goes into; None: the top of the account.
     parent_name: Option<String>,
+    /// A whole mailbox merged into the account: the names of its folders of each role.
+    merge: Option<Roles>,
     /// The folder of each directory, by its number, with its name.
     folders: Vec<(MailboxId, String)>,
-    /// The mail this import had, by its first hash.
+    /// The mail this import had, by all its hashes.
     seen: HashSet<String>,
+    /// The mail with a Message-ID this import had, by [`same_mail_key`].
+    seen_headers: HashSet<String>,
+    /// The blobs of the account's messages by their Message-ID, as the import started
+    /// ([`hermod_store::Store::blobs_by_message_id`]).
+    by_message_id: HashMap<String, Vec<String>>,
     pending: Vec<Pending>,
     pending_bytes: usize,
+}
+
+impl TreeImport {
+    /// Whether this import had `mail` already: the same bytes in any of its forms (two copies
+    /// another program marked differently are the same mail), or the same Message-ID, header
+    /// fields and body ([`same_mail_key`]).
+    fn has_seen(&self, mail: &Prepared) -> bool {
+        mail.known_as.iter().any(|hash| self.seen.contains(hash))
+            || mail
+                .same_mail
+                .as_ref()
+                .is_some_and(|key| self.seen_headers.contains(key))
+    }
+
+    /// The blobs of the account's messages of the Message-ID of `mail` to compare it with
+    /// ([`has_fields_of`]); None without any, or when one is stored under a hash of `mail`
+    /// (the store finds that one by itself).
+    fn copy_candidates(&self, mail: &Prepared) -> Option<Vec<String>> {
+        let candidates = self.by_message_id.get(mail.message_id.as_deref()?)?;
+        if candidates.iter().any(|hash| mail.known_as.contains(hash)) {
+            return None;
+        }
+        Some(candidates.clone())
+    }
+}
+
+// -- whole mailboxes --
+
+/// The names of the account's folders of each role it has.
+type Roles = Vec<(MailboxRole, String)>;
+
+/// The roles whose directories a merged mailbox puts into the account's folders.
+const ROLES: [MailboxRole; 5] = [
+    MailboxRole::Sent,
+    MailboxRole::Drafts,
+    MailboxRole::Trash,
+    MailboxRole::Junk,
+    MailboxRole::Archive,
+];
+
+/// What a directory directly in a whole mailbox is by its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Known {
+    Inbox,
+    Role(MailboxRole),
+}
+
+/// The well-known folder a directory's name says (any case, English and German, as mail
+/// programs and Thunderbird exports name them); None for any other name.
+fn known(name: &str) -> Option<Known> {
+    let name = folder_of_sbd(name).trim().to_lowercase();
+    let role = match name.as_str() {
+        "inbox" | "posteingang" => return Some(Known::Inbox),
+        "sent"
+        | "sent items"
+        | "sent messages"
+        | "sent mail"
+        | "gesendet"
+        | "gesendete objekte"
+        | "gesendete elemente"
+        | "gesendete nachrichten" => MailboxRole::Sent,
+        "drafts" | "draft" | "entwürfe" | "entwurf" => MailboxRole::Drafts,
+        "trash"
+        | "deleted"
+        | "deleted items"
+        | "deleted messages"
+        | "bin"
+        | "papierkorb"
+        | "gelöscht"
+        | "gelöschte objekte"
+        | "gelöschte elemente" => MailboxRole::Trash,
+        "junk" | "spam" | "junk e-mail" | "junk email" | "junk-e-mail" | "bulk mail" => {
+            MailboxRole::Junk
+        }
+        "archive" | "archives" | "archiv" => MailboxRole::Archive,
+        _ => return None,
+    };
+    Some(Known::Role(role))
+}
+
+/// Whether the directory `root` is a whole mailbox: it directly holds an `Inbox` directory.
+fn is_whole_mailbox(root: &Path) -> bool {
+    std::fs::read_dir(root).is_ok_and(|entries| {
+        entries.filter_map(Result::ok).any(|entry| {
+            // A link is not followed, so it is no folder of the tree.
+            entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && known(&entry.file_name().to_string_lossy()) == Some(Known::Inbox)
+        })
+    })
+}
+
+/// The folder a directory directly in a merged mailbox goes into: the Inbox, the account's
+/// folder of its role, else a folder of its name at the top.
+fn merged_folder_name(roles: &Roles, name: &str) -> String {
+    match known(name) {
+        Some(Known::Inbox) => "INBOX".to_owned(),
+        Some(Known::Role(role)) => roles
+            .iter()
+            .find(|(known, _)| *known == role)
+            .map_or_else(|| local_folder_name(None, name), |(_, full)| full.clone()),
+        None => local_folder_name(None, name),
+    }
+}
+
+/// The folder a directory is: `X.sbd` (Thunderbird's directory of the folders inside `X`)
+/// is `X`.
+fn folder_of_sbd(name: &str) -> &str {
+    name.len()
+        .checked_sub(4)
+        .filter(|&at| at > 0 && name.is_char_boundary(at))
+        .filter(|&at| name[at..].eq_ignore_ascii_case(".sbd"))
+        .map_or(name, |at| &name[..at])
 }
 
 // -- the reader thread --
@@ -689,7 +947,7 @@ fn io_reason(error: &walkdir::Error) -> String {
         .map_or_else(|| error.to_string(), ToString::to_string)
 }
 
-/// Reads, checks and indexes one `.eml` file (dated `modified` without a `Date`); else why not.
+/// Reads, checks and indexes one `.eml` file (modified at `modified`); else why not.
 fn prepare(path: &Path, modified: i64) -> Result<Prepared, String> {
     let mut bytes = Vec::new();
     let limit = u64::try_from(LIMIT).unwrap_or(u64::MAX);
@@ -703,28 +961,350 @@ fn prepare(path: &Path, modified: i64) -> Result<Prepared, String> {
         ));
     }
     let crlf = hermod_mime::to_crlf(&bytes);
+    let crlf = without_envelope(&crlf);
     // A message Hermod exported after importing it has the field already.
-    let content = crlf.strip_prefix(IMPORTED).unwrap_or(&crlf[..]);
+    let content = crlf.strip_prefix(IMPORTED).unwrap_or(crlf);
     if !looks_like_mail(content) {
         return Err("not a mail message (no header fields)".to_owned());
     }
     let stored = [IMPORTED, content].concat();
-    let known_as = vec![
-        hermod_store::blob_hash(content),
-        hermod_store::blob_hash(&stored),
-        hermod_store::blob_hash(&to_lf(content)),
-    ];
+    let known_as = known_as(content, &stored);
     let size = stored.len();
     let seen: Flags = ["\\Seen"].into_iter().collect();
+    // Listed by this without a usable `Date`.
+    let dated = undated_date(content, modified);
     // Hermod's parsers expect any input, but a panic on one odd file must not end the import.
-    let message = std::panic::catch_unwind(move || LocalMessage::new(stored, seen, modified))
+    let message = std::panic::catch_unwind(move || LocalMessage::new(stored, seen, dated))
         .map_err(|_| "could not be read as mail".to_owned())?;
+    let message_id = message
+        .message_id()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    let fields = if message_id.is_some() {
+        compared_fields(content)
+    } else {
+        Vec::new()
+    };
+    let same_mail = message_id.as_ref().map(|_| same_mail_key(&fields, content));
     Ok(Prepared {
         message,
         known_as,
+        message_id,
+        fields,
+        same_mail,
         size,
         budget: None,
     })
+}
+
+/// The hashes the account would hold the message `content` (CRLF, without [`IMPORTED`])
+/// under, `stored` (with it) being how an import stores it ([`Prepared::known_as`]).
+fn known_as(content: &[u8], stored: &[u8]) -> Vec<String> {
+    let mut known_as = vec![
+        hermod_store::blob_hash(content),
+        hermod_store::blob_hash(stored),
+        hermod_store::blob_hash(&to_lf(content)),
+    ];
+    for copy in client_copies(content) {
+        for hash in [
+            hermod_store::blob_hash(&copy),
+            hermod_store::blob_hash(&to_lf(&copy)),
+        ] {
+            if !known_as.contains(&hash) {
+                known_as.push(hash);
+            }
+        }
+    }
+    known_as
+}
+
+/// Header fields Thunderbird adds to the mail it keeps.
+const MOZILLA_FIELDS: [&str; 3] = ["X-Mozilla-Status", "X-Mozilla-Status2", "X-Mozilla-Keys"];
+
+/// Header fields Thunderbird adds to mail it downloads by POP3 (some servers add them too).
+const POP_FIELDS: [&str; 2] = ["X-Account-Key", "X-UIDL"];
+
+/// The authserv-id of [`IMPORTED`].
+const IMPORT_AUTHSERV: &[u8] = b"import.hermod.invalid";
+
+/// A header field as two copies of a mail are compared by: its name in lowercase and its value
+/// unfolded, each run of white space one space, trimmed.
+type Field = (String, Vec<u8>);
+
+/// The header fields of a message (CRLF or LF) in order ([`Field`]).
+fn header_fields(message: &[u8]) -> Vec<Field> {
+    let mut fields: Vec<Field> = Vec::new();
+    for line in message.split(|&byte| byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        match line.first() {
+            None => break,
+            Some(b' ' | b'\t') => {
+                if let Some((_, value)) = fields.last_mut() {
+                    value.push(b' ');
+                    value.extend_from_slice(line);
+                }
+            }
+            Some(_) => {
+                if let Some(colon) = line.iter().position(|&byte| byte == b':') {
+                    let name = String::from_utf8_lossy(line[..colon].trim_ascii());
+                    fields.push((name.to_ascii_lowercase(), line[colon + 1..].to_vec()));
+                }
+            }
+        }
+    }
+    for (_, value) in &mut fields {
+        *value = squeezed(value);
+    }
+    fields
+}
+
+/// The bytes with each run of white space one space, trimmed.
+fn squeezed(value: &[u8]) -> Vec<u8> {
+    let mut squeezed = Vec::with_capacity(value.len());
+    for word in value
+        .split(u8::is_ascii_whitespace)
+        .filter(|word| !word.is_empty())
+    {
+        if !squeezed.is_empty() {
+            squeezed.push(b' ');
+        }
+        squeezed.extend_from_slice(word);
+    }
+    squeezed
+}
+
+/// Whether a header field is one that another program adds to a mail it keeps or exports:
+/// Thunderbird's ([`MOZILLA_FIELDS`], any other `X-Mozilla-` field, and [`POP_FIELDS`]),
+/// `MailStore`'s (`X-MailStore-`), and Hermod's own [`IMPORTED`].
+fn added_field((name, value): &Field) -> bool {
+    let import = || {
+        value
+            .split(|&byte| byte == b';' || byte.is_ascii_whitespace())
+            .next()
+            .is_some_and(|id| id.eq_ignore_ascii_case(IMPORT_AUTHSERV))
+    };
+    name.starts_with("x-mozilla-")
+        || name.starts_with("x-mailstore-")
+        || POP_FIELDS
+            .iter()
+            .any(|field| field.eq_ignore_ascii_case(name))
+        || (name == "authentication-results" && import())
+}
+
+/// The header fields of a message (CRLF or LF) that every copy of it has: its
+/// [`header_fields`] without those another program adds ([`added_field`]).
+fn compared_fields(message: &[u8]) -> Vec<Field> {
+    let mut fields = header_fields(message);
+    fields.retain(|field| !added_field(field));
+    fields
+}
+
+/// Whether an imported mail (its [`compared_fields`]) is a copy of a stored one of the same
+/// Message-ID (its [`compared_fields`]), kept or exported by another program: for each field
+/// name the stored copy has, the imported one has the same values in the same order. Fields
+/// only the imported one has, and the bodies, do not matter (an export may encode the body
+/// anew).
+fn has_fields_of(imported: &[Field], stored: &[Field]) -> bool {
+    stored
+        .iter()
+        .all(|(name, _)| values_of(stored, name).eq(values_of(imported, name)))
+}
+
+/// The values of the fields named `name` (lowercase), in order.
+fn values_of<'a>(fields: &'a [Field], name: &'a str) -> impl Iterator<Item = &'a [u8]> + 'a {
+    fields
+        .iter()
+        .filter(move |(field, _)| field.as_str() == name)
+        .map(|(_, value)| value.as_slice())
+}
+
+/// The key of a mail with a Message-ID within one import: its [`compared_fields`] (`fields`)
+/// by name, each name's values in order, and the body of `content` (CRLF), hashed. Two files
+/// of the same key are the same mail exported twice (into two folders, say), apart from the
+/// fields a program added.
+fn same_mail_key(fields: &[Field], content: &[u8]) -> String {
+    let mut by_name: BTreeMap<&str, Vec<&[u8]>> = BTreeMap::new();
+    for (name, value) in fields {
+        by_name
+            .entry(name.as_str())
+            .or_default()
+            .push(value.as_slice());
+    }
+    let body = body_of(content);
+    let mut key = Vec::with_capacity(body.len() + 1024);
+    for (name, values) in by_name {
+        for value in values {
+            key.extend_from_slice(name.as_bytes());
+            key.push(b':');
+            key.extend_from_slice(value);
+            key.extend_from_slice(b"\r\n");
+        }
+    }
+    key.extend_from_slice(b"\r\n");
+    key.extend_from_slice(body);
+    hermod_store::blob_hash(&key)
+}
+
+/// The body of a CRLF message: what follows the empty line after its header (nothing without
+/// one).
+fn body_of(crlf: &[u8]) -> &[u8] {
+    if let Some(body) = crlf.strip_prefix(b"\r\n") {
+        return body;
+    }
+    crlf.windows(4)
+        .position(|four| four == b"\r\n\r\n")
+        .map_or(&crlf[crlf.len()..], |at| &crlf[at + 4..])
+}
+
+/// The date of a message (CRLF) without a usable `Date` field, as an export's file is as new
+/// as the export: `MailStore`'s `X-MailStore-Date`, else the date of the topmost `Received`
+/// field (after its last `;`), else `modified` (the file's modification time). A message with
+/// a usable `Date` is listed by that ([`LocalMessage`]), whatever this is.
+fn undated_date(content: &[u8], modified: i64) -> i64 {
+    let fields = header_fields(content);
+    let first = |wanted: &str| {
+        fields
+            .iter()
+            .find(|(name, _)| name.as_str() == wanted)
+            .map(|(_, value)| value.as_slice())
+    };
+    let received = || {
+        let value = first("received")?;
+        let after = value.iter().rposition(|&byte| byte == b';')? + 1;
+        field_date(&value[after..])
+    };
+    first("x-mailstore-date")
+        .and_then(field_date)
+        .or_else(received)
+        .unwrap_or(modified)
+}
+
+/// The date (Unix seconds) a header field's value gives, leniently; None if it is no valid
+/// date. Read are: `MailStore`'s `X-MailStore-Date` shape, 14 digits `YYYYMMDDhhmmss` without
+/// a zone (taken as UTC: the field carries none, and the date is only a fallback for mail
+/// without a `Date`); ISO 8601 / RFC 3339 (`2015-03-01T10:00:00Z`, also with a space for the
+/// `T`, without a zone in UTC); and the RFC 5322 dates of mail.
+fn field_date(value: &[u8]) -> Option<i64> {
+    let text = String::from_utf8_lossy(value);
+    let text = text.trim();
+    let digits = text
+        .as_bytes()
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    let parsed = if digits == 14 && text.len() == 14 {
+        let part = |range: std::ops::Range<usize>| text.get(range).unwrap_or_default();
+        let iso = format!(
+            "{}-{}-{}T{}:{}:{}Z",
+            part(0..4),
+            part(4..6),
+            part(6..8),
+            part(8..10),
+            part(10..12),
+            part(12..14)
+        );
+        DateTime::parse_rfc3339(&iso)
+    } else if digits == 4 && text.as_bytes().get(4) == Some(&b'-') {
+        let iso = match (text.get(..10), text.get(10..11), text.get(11..)) {
+            (Some(day), Some(" "), Some(time)) => format!("{day}T{time}"),
+            _ => text.to_owned(),
+        };
+        DateTime::parse_rfc3339(&iso)
+    } else {
+        DateTime::parse_rfc822(text)
+    };
+    parsed
+        .filter(DateTime::is_valid)
+        .map(|date| date.to_timestamp())
+}
+
+/// The message (CRLF) without an mbox envelope line (`From ` and a date) at its top.
+fn without_envelope(crlf: &[u8]) -> &[u8] {
+    if !crlf.starts_with(b"From ") {
+        return crlf;
+    }
+    crlf.windows(2)
+        .position(|pair| pair == b"\r\n")
+        .map_or(crlf, |end| &crlf[end + 2..])
+}
+
+/// The forms the message (CRLF) had before another mail program kept it, other than itself:
+/// without Thunderbird's header fields, and with its `>From ` escapes undone, each way.
+fn client_copies(content: &[u8]) -> Vec<Vec<u8>> {
+    let mozilla = without_fields(content, &MOZILLA_FIELDS);
+    let all: Vec<&str> = MOZILLA_FIELDS.iter().chain(&POP_FIELDS).copied().collect();
+    let downloaded = without_fields(content, &all);
+    let mut copies: Vec<Vec<u8>> = Vec::new();
+    for copy in [mozilla, downloaded] {
+        let unescaped = unescape_from(&copy);
+        for form in [copy, unescaped] {
+            if form != content && !copies.contains(&form) {
+                copies.push(form);
+            }
+        }
+    }
+    let unescaped = unescape_from(content);
+    if unescaped != content && !copies.contains(&unescaped) {
+        copies.push(unescaped);
+    }
+    copies
+}
+
+/// The lines of a CRLF message, each with its line end.
+fn crlf_lines(content: &[u8]) -> impl Iterator<Item = &[u8]> {
+    content.split_inclusive(|&byte| byte == b'\n')
+}
+
+/// The message (CRLF) without the header fields `names` (any case), each with its folded
+/// lines; the body stays as it is.
+fn without_fields(content: &[u8], names: &[&str]) -> Vec<u8> {
+    let mut kept = Vec::with_capacity(content.len());
+    let mut in_header = true;
+    let mut dropping = false;
+    for line in crlf_lines(content) {
+        if in_header {
+            if line == b"\r\n" {
+                in_header = false;
+            } else if line.starts_with(b" ") || line.starts_with(b"\t") {
+                if dropping {
+                    continue;
+                }
+            } else {
+                let name = line
+                    .iter()
+                    .position(|&byte| byte == b':')
+                    .map_or(&line[..0], |colon| &line[..colon]);
+                dropping = names
+                    .iter()
+                    .any(|field| name.trim_ascii_end().eq_ignore_ascii_case(field.as_bytes()));
+                if dropping {
+                    continue;
+                }
+            }
+        }
+        kept.extend_from_slice(line);
+    }
+    kept
+}
+
+/// The message (CRLF) with the `>From ` escapes of an mbox undone in its body: a line of
+/// `>`s and `From ` loses one `>`.
+fn unescape_from(content: &[u8]) -> Vec<u8> {
+    let mut unescaped = Vec::with_capacity(content.len());
+    let mut in_header = true;
+    for line in crlf_lines(content) {
+        if in_header {
+            in_header = line != b"\r\n";
+        } else {
+            let quotes = line.iter().take_while(|&&byte| byte == b'>').count();
+            if quotes > 0 && line[quotes..].starts_with(b"From ") {
+                unescaped.extend_from_slice(&line[1..]);
+                continue;
+            }
+        }
+        unescaped.extend_from_slice(line);
+    }
+    unescaped
 }
 
 /// The bytes with LF line ends.
@@ -908,6 +1488,163 @@ mod tests {
         assert_eq!(hermod_imap::display_mailbox_name(&encoded), "A/Grüße");
         assert!(encoded.is_ascii());
         assert_eq!(local_folder_name(None, ""), "_");
+    }
+
+    #[test]
+    fn well_known_directories_are_found() {
+        assert_eq!(known("INBOX"), Some(Known::Inbox));
+        assert_eq!(known("Posteingang"), Some(Known::Inbox));
+        assert_eq!(known("Inbox.sbd"), Some(Known::Inbox));
+        assert_eq!(known("Sent Messages"), Some(Known::Role(MailboxRole::Sent)));
+        assert_eq!(known("Gelöscht"), Some(Known::Role(MailboxRole::Trash)));
+        assert_eq!(known("ENTWÜRFE"), Some(Known::Role(MailboxRole::Drafts)));
+        assert_eq!(known("Spam"), Some(Known::Role(MailboxRole::Junk)));
+        assert_eq!(known("Archives"), Some(Known::Role(MailboxRole::Archive)));
+        assert_eq!(known("Projects"), None);
+    }
+
+    #[test]
+    fn sbd_directories_and_merged_names() {
+        assert_eq!(folder_of_sbd("Work.SBD"), "Work");
+        assert_eq!(folder_of_sbd(".sbd"), ".sbd");
+        assert_eq!(folder_of_sbd("Grüße"), "Grüße");
+        let roles = vec![(MailboxRole::Sent, "Sent".to_owned())];
+        assert_eq!(merged_folder_name(&roles, "inbox"), "INBOX");
+        assert_eq!(merged_folder_name(&roles, "Gesendet"), "Sent");
+        assert_eq!(merged_folder_name(&roles, "Drafts"), "Drafts");
+        assert_eq!(merged_folder_name(&roles, "Projects"), "Projects");
+    }
+
+    #[test]
+    fn thunderbird_copies_are_the_downloaded_mail() {
+        let server = b"From: a@example.org\r\nSubject: x\r\n\r\nbody\r\n>From here\r\n";
+        let thunderbird = b"X-Mozilla-Status: 0001\r\nX-Mozilla-Status2: 00000000\r\n\
+            X-Mozilla-Keys:                 \r\n  folded\r\nX-Account-Key: account1\r\n\
+            X-UIDL: 0001\r\nFrom: a@example.org\r\nSubject: x\r\n\r\nbody\r\n\
+            >>From here\r\nX-Mozilla-Status: in the body\r\n";
+        let copies = client_copies(thunderbird);
+        let expected = b"From: a@example.org\r\nSubject: x\r\n\r\nbody\r\n>From here\r\n\
+            X-Mozilla-Status: in the body\r\n";
+        assert!(copies.iter().any(|copy| copy == expected), "{copies:?}");
+        assert!(client_copies(server).iter().all(|copy| copy != server));
+        assert_eq!(
+            without_envelope(b"From - Tue Dec 01 10:00:00 2026\r\nFrom: a\r\n"),
+            b"From: a\r\n"
+        );
+        assert_eq!(without_envelope(b"From: a\r\n"), b"From: a\r\n");
+    }
+
+    /// A downloaded mail as the POP3 server had it.
+    const DOWNLOADED: &[u8] = b"Received: from mx.example.org by pop.example.org;\r\n\
+        \tSun, 1 Mar 2015 10:00:05 +0100\r\nFrom: Ada <ada@example.org>\r\n\
+        Subject: =?UTF-8?Q?Gr=C3=BC=C3=9Fe?=\r\nDate: Sun, 1 Mar 2015 10:00:00 +0100\r\n\
+        Message-ID: <a@example.org>\r\nContent-Type: text/plain; charset=utf-8\r\n\
+        Content-Transfer-Encoding: 8bit\r\n\r\nGr\xc3\xbc\xc3\x9fe\r\n";
+
+    /// The same mail as Thunderbird kept and `MailStore` exported it: more fields, refolded,
+    /// the body encoded anew.
+    const EXPORTED: &[u8] = b"Authentication-Results: import.hermod.invalid; none\r\n\
+        X-MailStore-Folder-UTF7: Inbox\r\nX-MailStore-Message-ID: 12345\r\n\
+        X-MailStore-Date: 2015-03-01T09:00:10Z\r\nX-Account-Key: account1\r\nX-UIDL: 0001\r\n\
+        X-Mozilla-Keys:\r\nRECEIVED: from mx.example.org by pop.example.org; \
+        Sun, 1 Mar 2015 10:00:05 +0100\r\nFrom: Ada <ada@example.org>\r\n\
+        Subject: =?UTF-8?Q?Gr=C3=BC=C3=9Fe?=\r\nDate: Sun, 1 Mar 2015 10:00:00 +0100\r\n\
+        Message-ID: <a@example.org>\r\nContent-Type: text/plain; charset=utf-8\r\n\
+        Content-Transfer-Encoding: quoted-printable\r\n\r\nGr=C3=BC=C3=9Fe\r\n";
+
+    #[test]
+    fn exported_copies_have_every_field_of_the_stored_mail() {
+        let stored = compared_fields(DOWNLOADED);
+        let exported = compared_fields(EXPORTED);
+        assert!(
+            exported.iter().all(|field| !field.0.starts_with("x-")),
+            "{exported:?}"
+        );
+        assert_eq!(
+            exported[0],
+            (
+                "received".to_owned(),
+                b"from mx.example.org by pop.example.org; Sun, 1 Mar 2015 10:00:05 +0100".to_vec()
+            )
+        );
+        // The encoding differs: bodies and fields only one copy has do not count.
+        assert!(!has_fields_of(&exported, &stored));
+        let reencoded = String::from_utf8_lossy(EXPORTED).replace(
+            "Content-Transfer-Encoding: quoted-printable",
+            "Content-Transfer-Encoding: 8bit",
+        );
+        let exported = compared_fields(reencoded.as_bytes());
+        assert!(has_fields_of(&exported, &stored));
+        // Another subject, or a field of the stored copy missing: other mail.
+        let other = reencoded.replace("Q?Gr=C3=BC", "Q?Hi=C3=BC");
+        assert!(!has_fields_of(&compared_fields(other.as_bytes()), &stored));
+        let fewer = reencoded.replace("Date: Sun", "X-Date: Sun");
+        assert!(!has_fields_of(&compared_fields(fewer.as_bytes()), &stored));
+        // An Authentication-Results of a real server counts.
+        let checked = [
+            b"Authentication-Results: mx.example.org; spf=pass\r\n".as_slice(),
+            DOWNLOADED,
+        ]
+        .concat();
+        assert!(!has_fields_of(&exported, &compared_fields(&checked)));
+    }
+
+    #[test]
+    fn the_same_mail_within_an_import_has_one_key() {
+        let content = without_fields(EXPORTED, &["Authentication-Results"]);
+        let key = |message: &[u8]| same_mail_key(&compared_fields(message), message);
+        let other_folder = String::from_utf8_lossy(&content).replace(
+            "X-MailStore-Folder-UTF7: Inbox",
+            "X-MailStore-Folder-UTF7: Archive",
+        );
+        assert_eq!(key(&content), key(other_folder.as_bytes()));
+        let other_body = String::from_utf8_lossy(&content).replace("=9Fe\r\n", "=9Fe!\r\n");
+        assert_ne!(key(&content), key(other_body.as_bytes()));
+        assert_eq!(body_of(b"A: b\r\n\r\nbody"), b"body");
+        assert_eq!(body_of(b"\r\nbody"), b"body");
+        assert_eq!(body_of(b"A: b\r\n"), b"");
+    }
+
+    #[test]
+    fn undated_mail_is_dated_by_mailstore_then_received_then_the_file() {
+        let modified = 1_234_567_890;
+        // 2015-03-01 09:00:10 UTC.
+        let mailstore = 1_425_200_410;
+        let received: &[u8] = b"Received: from a by b; Sun, 1 Mar 2015 10:00:05 +0100 (CET)\r\n\
+            Received: from c by a; Sat, 28 Feb 2015 10:00:00 +0000\r\n";
+        let with_both = [
+            b"X-MailStore-Date: 2015-03-01T09:00:10Z\r\n".as_slice(),
+            received,
+            b"From: a\r\n\r\nbody\r\n".as_slice(),
+        ]
+        .concat();
+        assert_eq!(undated_date(&with_both, modified), mailstore);
+        // MailStore's own shape: 14 digits, no zone, taken as UTC.
+        let digits = [
+            b"X-MailStore-Date: 20150301090010\r\n".as_slice(),
+            received,
+            b"\r\n".as_slice(),
+        ]
+        .concat();
+        assert_eq!(undated_date(&digits, modified), mailstore);
+        assert_eq!(field_date(b"20150302143000"), Some(1_425_306_600));
+        assert_eq!(field_date(b"20151399000000"), None);
+        let iso_with_space = b"X-MailStore-Date: 2015-03-01 10:00:10 +01:00\r\n\r\n";
+        assert_eq!(undated_date(iso_with_space, modified), mailstore);
+        let rfc = b"X-MailStore-Date: Sun, 01 Mar 2015 09:00:10 +0000\r\n\r\n";
+        assert_eq!(undated_date(rfc, modified), mailstore);
+        // An unreadable X-MailStore-Date: the topmost Received.
+        let broken = [
+            b"X-MailStore-Date: soon\r\n".as_slice(),
+            received,
+            b"\r\n".as_slice(),
+        ]
+        .concat();
+        assert_eq!(undated_date(&broken, modified), 1_425_200_405);
+        // A Received without a date: the file.
+        let no_date = b"Received: from a by b\r\nFrom: a\r\n\r\nbody\r\n";
+        assert_eq!(undated_date(no_date, modified), modified);
+        assert_eq!(undated_date(b"From: a\r\n\r\nbody\r\n", modified), modified);
     }
 
     #[test]

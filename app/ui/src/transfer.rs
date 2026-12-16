@@ -352,6 +352,14 @@ fn Imported(folder: String, report: ImportReport, tree: bool) -> impl IntoView {
         "{} imported into {folder}.",
         messages(report.imported)
     )];
+    if report.merged {
+        lines.push(
+            "The folder tree is a whole mailbox, so it went into the account's own folders: \
+             its Inbox into the Inbox, its Sent, Drafts, Trash, Junk and Archive folders into \
+             the account's, and its other folders to the top."
+                .to_owned(),
+        );
+    }
     if report.folders > 0 {
         lines.push(if report.folders == 1 {
             "1 folder created.".to_owned()

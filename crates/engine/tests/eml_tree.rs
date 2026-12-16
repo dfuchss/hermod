@@ -122,6 +122,12 @@ fn folders_of(root: &Path, shape: Shape, random: &mut Random) -> Vec<Folder> {
     }];
     let add = |folders: &mut Vec<Folder>, parent: usize, random: &mut Random| {
         let base = NAMES[random.below(NAMES.len())];
+        // An Inbox at the top would make the tree a whole mailbox, merged into the account.
+        let base = if parent == 0 && base == "Inbox" {
+            "Old Inbox"
+        } else {
+            base
+        };
         let mut name = base.to_owned();
         let mut number = 1;
         while !folders[parent].names.insert(name.to_lowercase()) {
@@ -490,23 +496,23 @@ fn write_cases(root: &Path, in_inbox: &str) {
     let twice = simple("Twice in one folder", Some("twice"), "same");
     let shared = simple("In two folders", Some("shared"), "same everywhere");
     let anonymous = simple("No Message-ID", None, "only the hash tells");
-    write(&root.join("Inbox/a.eml"), twice.as_bytes());
-    write(&root.join("Inbox/b.eml"), twice.as_bytes());
-    write(&root.join("Inbox/c.eml"), shared.as_bytes());
+    write(&root.join("Mail/a.eml"), twice.as_bytes());
+    write(&root.join("Mail/b.eml"), twice.as_bytes());
+    write(&root.join("Mail/c.eml"), shared.as_bytes());
     write(
-        &root.join("Inbox/d.eml"),
+        &root.join("Mail/d.eml"),
         in_inbox.replace("\r\n", "\n").as_bytes(),
     );
-    write(&root.join("Inbox/e.eml"), anonymous.as_bytes());
+    write(&root.join("Mail/e.eml"), anonymous.as_bytes());
     write(
-        &root.join("Inbox/f.eml"),
+        &root.join("Mail/f.eml"),
         anonymous.replace("\r\n", "\n").as_bytes(),
     );
-    write(&root.join("Inbox/2015/g.eml"), shared.as_bytes());
+    write(&root.join("Mail/2015/g.eml"), shared.as_bytes());
     let first = simple("Same id", Some("same-id"), "first content");
     let second = simple("Same id", Some("same-id"), "second content");
-    write(&root.join("Inbox/2015/h.eml"), first.as_bytes());
-    write(&root.join("Inbox/2015/i.eml"), second.as_bytes());
+    write(&root.join("Mail/2015/h.eml"), first.as_bytes());
+    write(&root.join("Mail/2015/i.eml"), second.as_bytes());
     let undated = "From: Ada <ada@example.org>\nSubject: Undated\n\nno date\n";
     write(&root.join("Other/Deep/er/j.eml"), undated.as_bytes());
     let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_234_567_890);
@@ -548,6 +554,7 @@ async fn an_eml_tree_becomes_folders_without_duplicates() {
     assert_eq!(report.skipped, 1);
     assert_eq!(report.folders, 7);
     assert!(!report.cancelled);
+    assert!(!report.merged, "no Inbox directory: not a whole mailbox");
     let failed: BTreeSet<&str> = report
         .issues
         .iter()
@@ -562,10 +569,10 @@ async fn an_eml_tree_becomes_folders_without_duplicates() {
     let folders = setup.folders("home").await;
     let subjects = |name: &str| folders.get(name).cloned().unwrap_or_default();
     assert_eq!(
-        subjects("Mailbox/Inbox"),
+        subjects("Mailbox/Mail"),
         ["In two folders", "No Message-ID", "Twice in one folder"]
     );
-    assert_eq!(subjects("Mailbox/Inbox/2015"), ["Same id", "Same id"]);
+    assert_eq!(subjects("Mailbox/Mail/2015"), ["Same id", "Same id"]);
     assert_eq!(subjects("Mailbox/Other/Deep/er"), ["Undated"]);
     assert!(folders.contains_key("Mailbox"));
     assert!(folders.contains_key("Mailbox/Other/Deep"));
@@ -630,6 +637,132 @@ async fn a_tree_goes_inside_the_chosen_folder_or_into_the_inbox() {
     let folders = setup.folders("home").await;
     assert_eq!(folders["Archive 2015/Old/Sub"], ["Inside"]);
     assert_eq!(folders["INBOX"], ["To the Inbox"]);
+    setup.engine.shutdown().await;
+}
+
+/// A whole mailbox as Thunderbird exports one (`Thunderbird <address>` holding `Inbox`, `Sent`,
+/// ...) in `root`; `downloaded` is a mail the account fetched from the server.
+fn write_thunderbird(root: &Path, downloaded: &str) {
+    // Thunderbird's copy: an envelope line, its own fields, `>From ` escaped, LF line ends.
+    let kept = format!(
+        "From - Sun Mar 01 10:00:00 2015\r\nX-Mozilla-Status: 0001\r\n\
+         X-Mozilla-Status2: 00000000\r\nX-Mozilla-Keys:                 \r\n{}",
+        downloaded.replace("\r\nFrom the", "\r\n>From the")
+    );
+    write(
+        &root.join("Inbox/kept.eml"),
+        kept.replace("\r\n", "\n").as_bytes(),
+    );
+    // The same Message-ID, another Date: other mail.
+    let other_date = simple("Downloaded", Some("downloaded"), "another text")
+        .replace("Sun, 1 Mar 2015", "Mon, 2 Mar 2015");
+    write(&root.join("Inbox/other.eml"), other_date.as_bytes());
+    let inbox = simple("In the Inbox", Some("inbox"), "x");
+    write(&root.join("Inbox/inbox.eml"), inbox.as_bytes());
+    let project = simple("A project", Some("project"), "x");
+    write(&root.join("Inbox/Projects/p.eml"), project.as_bytes());
+    let at_top = simple("At the top", Some("top"), "x");
+    write(&root.join("top.eml"), at_top.as_bytes());
+    for (directory, subject) in [
+        ("Sent", "Sent away"),
+        ("Drafts", "Half written"),
+        ("Trash", "Thrown away"),
+        ("Archives", "Kept for later"),
+        ("Spam", "Buy now"),
+        ("Templates", "A template"),
+        ("Clubs", "Club news"),
+        ("Clubs.sbd/2015", "Club news 2015"),
+    ] {
+        let mail = simple(subject, Some(&subject.replace(' ', "-")), "x");
+        write(&root.join(directory).join("m.eml"), mail.as_bytes());
+    }
+}
+
+/// A tree that is a whole mailbox merges into the account: its Inbox into the Inbox (folders
+/// inside below it), Sent, Drafts, Trash, Archives and Spam into the account's folders of
+/// those roles, others at the top, and no folder for the tree. Thunderbird's copy of mail
+/// downloaded before is left out, other mail of the same Message-ID (another Date) is not;
+/// again adds nothing.
+#[tokio::test]
+async fn a_whole_mailbox_goes_into_the_accounts_folders() {
+    let setup = Setup::new(vec![pop_account("home")]).await;
+    let downloaded = format!(
+        "{}From the server, with love\r\n",
+        simple("Downloaded", Some("downloaded"), "the text")
+    );
+    setup.server.pop().deliver(downloaded.as_bytes());
+    setup.engine.sync(&id("home")).await.unwrap();
+    let before: BTreeSet<String> = setup.folders("home").await.into_keys().collect();
+
+    let root = setup.path("Thunderbird test@example.org");
+    write_thunderbird(&root, &downloaded);
+    let report = setup.import("home", &root).await;
+    assert!(report.merged);
+    assert_eq!(report.imported, 12, "{report:#?}");
+    assert_eq!(report.duplicates, 1, "{report:#?}");
+    assert_eq!((report.failed, report.skipped), (0, 0), "{report:#?}");
+    // INBOX/Projects, Templates, Clubs and Clubs/2015.
+    assert_eq!(report.folders, 4, "{report:#?}");
+
+    let folders = setup.folders("home").await;
+    let subjects = |name: &str| folders.get(name).cloned().unwrap_or_default();
+    assert_eq!(
+        subjects("INBOX"),
+        ["At the top", "Downloaded", "Downloaded", "In the Inbox"],
+        "{folders:#?}"
+    );
+    assert_eq!(subjects("INBOX/Projects"), ["A project"], "{folders:#?}");
+    assert_eq!(subjects("Sent"), ["Sent away"]);
+    assert_eq!(subjects("Drafts"), ["Half written"]);
+    assert_eq!(subjects("Trash"), ["Thrown away"]);
+    assert_eq!(subjects("Archive"), ["Kept for later"]);
+    assert_eq!(subjects("Junk"), ["Buy now"]);
+    assert_eq!(subjects("Templates"), ["A template"]);
+    assert_eq!(subjects("Clubs"), ["Club news"]);
+    assert_eq!(subjects("Clubs/2015"), ["Club news 2015"]);
+    let added: BTreeSet<String> = folders
+        .keys()
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .difference(&before)
+        .cloned()
+        .collect();
+    assert_eq!(
+        added,
+        BTreeSet::from(["INBOX/Projects", "Templates", "Clubs", "Clubs/2015"].map(str::to_owned)),
+        "no folder of the tree's own"
+    );
+
+    let again = setup.import("home", &root).await;
+    assert_eq!((again.imported, again.folders), (0, 0), "{again:#?}");
+    assert_eq!(again.duplicates, 13);
+    assert_eq!(setup.total("home").await, 13);
+    setup.engine.shutdown().await;
+}
+
+/// A whole mailbox imported into a chosen folder stays a folder of its own there.
+#[tokio::test]
+async fn a_whole_mailbox_inside_a_folder_is_not_merged() {
+    let setup = Setup::new(vec![pop_account("home")]).await;
+    let old = setup
+        .engine
+        .create_mailbox(&id("home"), None, "Old")
+        .await
+        .unwrap();
+    let root = setup.path("Thunderbird");
+    write(
+        &root.join("Inbox/a.eml"),
+        simple("Old inbox", Some("old"), "x").as_bytes(),
+    );
+    let report = setup
+        .engine
+        .import_eml_tree(&id("home"), Some(old), root, quiet())
+        .await
+        .unwrap();
+    assert!(!report.merged);
+    let folders = setup.folders("home").await;
+    assert_eq!(folders["Old/Thunderbird/Inbox"], ["Old inbox"]);
+    assert_eq!(folders["INBOX"], Vec::<String>::new());
     setup.engine.shutdown().await;
 }
 
@@ -873,5 +1006,105 @@ async fn a_cancelled_export_leaves_nothing() {
         .unwrap();
     assert!(report.cancelled);
     assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    setup.engine.shutdown().await;
+}
+
+// -- MailStore exports of mail Thunderbird downloaded --
+
+/// A mail as a POP3 server delivers it, its body in quoted-printable.
+fn downloaded(subject: &str, id: &str) -> String {
+    format!(
+        "Received: from mx.example.org by pop.example.org;\r\n\tSun, 1 Mar 2015 10:00:05 +0100\r\n\
+         From: Ada <ada@example.org>\r\nTo: me@example.org\r\nSubject: {subject}\r\n\
+         Date: Sun, 1 Mar 2015 10:00:00 +0100\r\nMessage-ID: <{id}@example.org>\r\n\
+         MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\
+         Content-Transfer-Encoding: quoted-printable\r\n\r\n\
+         Gr=C3=BC=C3=9Fe aus K=C3=B6ln, a line long enough to be wrapped by an encoder =\r\n\
+         that wraps.\r\n"
+    )
+}
+
+/// The copy of `downloaded` that Thunderbird kept and `MailStore` exported from `folder`: their
+/// fields added, the header refolded, the body encoded anew, LF line ends.
+fn mailstore_copy(downloaded: &str, folder: &str) -> String {
+    let (header, _) = downloaded.split_once("\r\n\r\n").expect("a test step");
+    let header = header.replace(";\r\n\tSun", "; Sun");
+    format!(
+        "X-MailStore-Folder-UTF7: {folder}\r\nX-MailStore-Message-ID: 4711\r\n\
+         X-MailStore-Header-Hash: 0123abcd\r\nX-MailStore-Date: 20150301090010\r\n\
+         X-MailStore-ArcDate: 20261201100000\r\nX-MailStore-Flags: 2\r\n\
+         X-Account-Key: account1\r\nX-UIDL: 0001\r\nX-Mozilla-Keys:\r\n{header}\r\n\r\n\
+         Gr=C3=BC=C3=9Fe aus K=C3=B6ln, a line long enough to be wrapped by an =\r\n\
+         encoder that wraps.\r\n"
+    )
+    .replace("\r\n", "\n")
+}
+
+/// `MailStore`'s copy of a downloaded mail (more fields, the body encoded anew) is left out;
+/// one of the same Message-ID with another Subject is not. Within one run, the same mail
+/// exported from two folders is imported once. Again adds nothing.
+#[tokio::test]
+async fn mailstore_copies_of_downloaded_mail_are_left_out() {
+    let setup = Setup::new(vec![pop_account("home")]).await;
+    let kept = downloaded("Greetings", "kept");
+    let changed = downloaded("Report", "changed");
+    for mail in [&kept, &changed] {
+        setup.server.pop().deliver(mail.as_bytes());
+    }
+    setup.engine.sync(&id("home")).await.unwrap();
+    assert_eq!(setup.total("home").await, 2);
+
+    let root = setup.path("MailStore");
+    write(
+        &root.join("Mail/kept.eml"),
+        mailstore_copy(&kept, "Mail").as_bytes(),
+    );
+    let other_subject =
+        mailstore_copy(&changed, "Mail").replace("Subject: Report", "Subject: Report (2)");
+    write(&root.join("Mail/changed.eml"), other_subject.as_bytes());
+    let only_here = downloaded("Only here", "here");
+    for folder in ["Mail", "Archive"] {
+        write(
+            &root.join(folder).join("here.eml"),
+            mailstore_copy(&only_here, folder).as_bytes(),
+        );
+    }
+
+    let report = setup.import("home", &root).await;
+    assert_eq!(report.imported, 2, "{report:#?}");
+    assert_eq!(report.duplicates, 2, "{report:#?}");
+    let duplicates: BTreeSet<&str> = report
+        .issues
+        .iter()
+        .filter(|issue| issue.kind == ImportIssueKind::Duplicate)
+        .map(|issue| issue.file.as_str())
+        .collect();
+    assert_eq!(
+        duplicates,
+        BTreeSet::from(["Mail/kept.eml", "Mail/here.eml"])
+    );
+    let folders = setup.folders("home").await;
+    assert_eq!(folders["INBOX"], ["Greetings", "Report"]);
+    assert_eq!(folders["MailStore/Archive"], ["Only here"]);
+    assert_eq!(folders["MailStore/Mail"], ["Report (2)"]);
+
+    let again = setup.import("home", &root).await;
+    assert_eq!((again.imported, again.duplicates), (0, 4), "{again:#?}");
+    assert_eq!(setup.total("home").await, 4);
+    setup.engine.shutdown().await;
+}
+
+/// Mail without a Date is listed by `MailStore`'s date of it, not by the export's file.
+#[tokio::test]
+async fn undated_mail_is_dated_by_mailstore() {
+    let setup = Setup::new(vec![pop_account("home")]).await;
+    let root = setup.path("Undated");
+    write(
+        &root.join("a.eml"),
+        b"X-MailStore-Date: 20150301090010\nFrom: a@example.org\nSubject: Undated\n\nx\n",
+    );
+    setup.import("home", &root).await;
+    let folder = setup.mailbox("home", "Undated").await;
+    assert_eq!(setup.messages(&folder).await[0].date, 1_425_200_410);
     setup.engine.shutdown().await;
 }
