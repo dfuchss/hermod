@@ -544,18 +544,30 @@ impl Ui {
         self.mailbox.set(Some(OpenMailbox::of(mailbox)));
     }
 
-    /// Opens the compose window with an empty draft from the first account that can send.
+    /// Opens the compose window with an empty draft from the account of the open folder (else
+    /// the first account that can send).
     pub(crate) fn compose_new(self) {
         self.compose_prefilled(ComposeRequest::default());
     }
 
-    /// Opens the compose window with the fields of `request` from the first account that can send.
+    /// Opens the compose window with the fields of `request` from the account of the open
+    /// folder if it can send, else from the first account that can.
     fn compose_prefilled(self, request: ComposeRequest) {
+        let open = self
+            .mailbox
+            .with_untracked(|mailbox| mailbox.as_ref().map(|mailbox| mailbox.account.clone()));
         let sending_account = self.accounts.with_untracked(|accounts| {
-            accounts
-                .iter()
-                .find(|account| account.sender.is_some())
-                .map(|account| account.id.clone())
+            let can_send = |id: &str| {
+                accounts
+                    .iter()
+                    .any(|account| account.id == id && account.sender.is_some())
+            };
+            open.filter(|id| can_send(id)).or_else(|| {
+                accounts
+                    .iter()
+                    .find(|account| account.sender.is_some())
+                    .map(|account| account.id.clone())
+            })
         });
         match sending_account {
             Some(account) => self.compose.set(Some(ComposeDraft {

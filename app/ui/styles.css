@@ -2291,7 +2291,20 @@ button.danger-button:hover:not(:disabled) { background: color-mix(in srgb, var(-
 .key-backup, .smime-import { display: inline-flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
 .own-key-picker { max-width: 360px; }
 .form-error.key-expiry { background: var(--warning-soft); color: var(--warning); }
-.advanced-key summary { cursor: pointer; font-size: var(--text-sm); color: var(--text-tertiary); padding: var(--space-2) 0; }
+/* Its own chevron, centred on the text: the built-in marker sits on its own baseline. */
+.advanced-key > summary {
+  display: flex; align-items: center; gap: var(--space-2); width: fit-content; list-style: none;
+  cursor: pointer; font-size: var(--text-sm); color: var(--text-tertiary); padding: var(--space-2) 0;
+}
+.advanced-key > summary::-webkit-details-marker { display: none; }
+.advanced-key > summary::before {
+  content: ""; flex: none; width: 6px; height: 6px; margin: 0 2px;
+  border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg); transition: transform var(--duration-fast) var(--ease);
+}
+.advanced-key[open] > summary::before { transform: rotate(45deg); }
+.advanced-key > summary:hover { color: var(--text-secondary); }
+@media (prefers-reduced-motion: reduce) { .advanced-key > summary::before { transition: none; } }
 
 /* ---------------------------------------------------------------- Signatures */
 .compose-footer .compose-signature {

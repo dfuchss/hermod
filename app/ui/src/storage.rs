@@ -178,6 +178,11 @@ pub(crate) fn StorageSection() -> impl IntoView {
     });
     view! {
         <h2>"Storage"</h2>
+        // For every account: where the data lives and the database; then what each account
+        // downloads and takes.
+        <crate::data_location::DataLocationSection />
+        <DatabaseSection />
+        <h3 class="settings-subheading">"Per account"</h3>
         <p class="hint">"What Hermod downloads from the IMAP servers and keeps on this computer. Changes apply from the next sync."</p>
         <AccountPicker chosen=account sending_only=false />
         <Show when=pop3>
@@ -188,8 +193,6 @@ pub(crate) fn StorageSection() -> impl IntoView {
             <FolderList downloads />
         </Show>
         <StorageUse account />
-        <crate::data_location::DataLocationSection />
-        <DatabaseSection />
     }
 }
 

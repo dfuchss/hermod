@@ -105,7 +105,7 @@ Search in the current folder, the account or everywhere, sorted by date (paged) 
 
 ## Writing mail
 
-`C` writes a new message, `R` replies, `⇧R` replies to all and `F` forwards. The compose window is independent of the main window: you can keep reading, and keep several drafts open.
+`C` writes a new message, `R` replies, `⇧R` replies to all and `F` forwards. A new message is from the account of the open folder (the first account that can send if that one cannot), with that account's default identity and signature. The compose window is independent of the main window: you can keep reading, and keep several drafts open.
 
 ![The compose window with two recipients as chips](screenshots/compose-recipients-light.png)
 
