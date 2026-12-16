@@ -129,6 +129,11 @@
 
   /* Layout. --row-h is the message list row height; ROW_HEIGHT in message_list.rs matches. */
   --sidebar-w: 236px;
+  /* The sidebar is dragged between these (MIN_WIDTH and MAX_WIDTH in sidebar_split.rs match); the
+     list and the reader keep their room: --list-w and --reader-min. */
+  --sidebar-min: 160px;
+  --sidebar-max: 480px;
+  --reader-min: 320px;
   --list-w: clamp(300px, 30vw, 420px);
   --row-h: 68px;
   --toolbar-h: 52px;
@@ -358,9 +363,21 @@ select:disabled { opacity: .55; cursor: default; }
 /* ---------------------------------------------------------------- App frame */
 .app { height: 100vh; display: flex; flex-direction: column; }
 .panes {
-  flex: 1; min-height: 0; display: grid;
-  grid-template-columns: var(--sidebar-w) var(--list-w) minmax(0, 1fr);
+  flex: 1; min-height: 0; display: grid; position: relative;
+  --sidebar-col: clamp(var(--sidebar-min), var(--sidebar-w), min(var(--sidebar-max), calc(100% - var(--list-w) - var(--reader-min))));
+  grid-template-columns: var(--sidebar-col) var(--list-w) minmax(0, 1fr);
 }
+/* The grip on the sidebar's right edge: a slim hit area over the border. */
+.sidebar-splitter {
+  position: absolute; z-index: 3; top: 0; bottom: 0; left: calc(var(--sidebar-col) - 3px); width: 6px;
+  cursor: col-resize; outline: none; touch-action: none;
+}
+.sidebar-splitter::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px;
+  transition: background-color var(--duration-fast) var(--ease);
+}
+.sidebar-splitter:hover::after, .sidebar-splitter:active::after { background: var(--accent-ring); }
+.sidebar-splitter:focus-visible::after { background: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }
 /* The list and the reader. Columns: the wrapper takes no box, the panes are columns of .panes.
    Stacked: it spans both columns and puts the list above the splitter and the reader; the
    list's height stays between the minimums of both panes, whatever the window's size. */

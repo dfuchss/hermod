@@ -27,8 +27,11 @@ pub(crate) async fn set_mail_layout<C: Connector>(
     engine: &Engine<C>,
     layout: MailLayout,
     list_height: Option<u32>,
+    sidebar_width: Option<u32>,
 ) -> CommandResult<()> {
-    Ok(engine.set_mail_layout(layout, list_height).await?)
+    Ok(engine
+        .set_mail_layout(layout, list_height, sidebar_width)
+        .await?)
 }
 
 /// The edit form of a mail account as it is configured, with an empty password (sending
@@ -325,7 +328,7 @@ mod tests {
             )
             .await
             .unwrap();
-        set_mail_layout(&setup.engine, MailLayout::Columns, Some(280))
+        set_mail_layout(&setup.engine, MailLayout::Columns, Some(280), Some(300))
             .await
             .unwrap();
         let read = general_settings(&setup.engine).await.unwrap();
@@ -333,6 +336,7 @@ mod tests {
         assert_eq!(read.density, Density::Compact);
         assert_eq!(read.mail_layout, MailLayout::Columns);
         assert_eq!(read.stacked_list_height, Some(280));
+        assert_eq!(read.sidebar_width, Some(300));
         let saved = setup.saved();
         assert_eq!(saved.appearance.mail_layout, MailLayout::Columns);
         assert_eq!(saved.appearance.stacked_list_height, Some(280));
@@ -341,10 +345,11 @@ mod tests {
         let read = general_settings(&setup.engine).await.unwrap();
         assert_eq!(read.mail_layout, MailLayout::Columns);
         assert_eq!(read.stacked_list_height, Some(280));
-        set_mail_layout(&setup.engine, MailLayout::Stacked, None)
+        set_mail_layout(&setup.engine, MailLayout::Stacked, None, None)
             .await
             .unwrap();
         assert_eq!(setup.saved().appearance.stacked_list_height, None);
+        assert_eq!(setup.saved().appearance.sidebar_width, None);
     }
 
     #[tokio::test]

@@ -220,6 +220,7 @@ pub(crate) fn save_general(ui: Ui, settings: Settings, change: impl FnOnce(&mut 
 struct MailLayoutSave {
     layout: MailLayout,
     list_height: Option<u32>,
+    sidebar_width: Option<u32>,
 }
 
 /// One save at a time: a save asked for while one is on its way waits, and only the latest
@@ -274,6 +275,7 @@ impl MailLayoutSave {
         Self {
             layout: general.mail_layout,
             list_height: general.stacked_list_height,
+            sidebar_width: general.sidebar_width,
         }
     }
 }
@@ -298,14 +300,14 @@ pub(crate) fn save_layout(ui: Ui, settings: Settings, change: impl FnOnce(&mut G
     leptos::task::spawn_local(async move {
         let mut next = Some(wanted);
         while let Some(save) = next {
-            let ok = ui
-                .report(set_mail_layout(save.layout, save.list_height).await)
-                .is_some();
+            let saved = set_mail_layout(save.layout, save.list_height, save.sidebar_width).await;
+            let ok = ui.report(saved).is_some();
             let (following, restore) = LAYOUT_SAVES.with(|saves| saves.borrow_mut().done(save, ok));
             if let Some(restore) = restore {
                 settings.general.update(|general| {
                     general.mail_layout = restore.layout;
                     general.stacked_list_height = restore.list_height;
+                    general.sidebar_width = restore.sidebar_width;
                 });
             }
             next = following;
@@ -490,7 +492,11 @@ pub(crate) fn SettingRow(
 crate::tauri::commands! {
     fn set_general_settings(settings: GeneralSettings) -> ();
 
-    fn set_mail_layout(layout: MailLayout, list_height: Option<u32>) -> ();
+    fn set_mail_layout(
+        layout: MailLayout,
+        list_height: Option<u32>,
+        sidebar_width: Option<u32>,
+    ) -> ();
 
     fn account_form(account: &str) -> NewAccount;
 
@@ -1345,6 +1351,7 @@ mod tests {
         let save = |height| MailLayoutSave {
             layout: MailLayout::Stacked,
             list_height: Some(height),
+            sidebar_width: None,
         };
         let mut saves = LayoutSaves::default();
         assert!(saves.ask(save(300), save(200)));
@@ -1362,6 +1369,7 @@ mod tests {
         let save = |height| MailLayoutSave {
             layout: MailLayout::Stacked,
             list_height: Some(height),
+            sidebar_width: Some(250),
         };
         let mut saves = LayoutSaves::default();
         assert!(saves.ask(save(300), save(200)));

@@ -41,6 +41,9 @@ pub struct Appearance {
     /// The height of the message list above the reader, in pixels (dragged by the user).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stacked_list_height: Option<u32>,
+    /// The width of the sidebar, in pixels (dragged by the user).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<u32>,
     /// The intro was finished or skipped; it opens by itself only before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub intro_done: bool,
@@ -176,6 +179,7 @@ impl<C: Connector> Engine<C> {
             calendar_view: preferences.appearance.calendar_view,
             mail_layout: preferences.appearance.mail_layout,
             stacked_list_height: preferences.appearance.stacked_list_height,
+            sidebar_width: preferences.appearance.sidebar_width,
             signature_position: preferences.compose.signature_position,
             provider_database: preferences.discovery.provider_database,
             intro: if preferences.appearance.intro_done {
@@ -220,12 +224,14 @@ impl<C: Connector> Engine<C> {
         &self,
         layout: MailLayout,
         stacked_list_height: Option<u32>,
+        sidebar_width: Option<u32>,
     ) -> Result<(), Error> {
         let old = {
             let mut user = self.user_settings();
             let old = user.clone();
             user.preferences.appearance.mail_layout = layout;
             user.preferences.appearance.stacked_list_height = stacked_list_height;
+            user.preferences.appearance.sidebar_width = sidebar_width;
             old
         };
         self.save_or_restore(old).await

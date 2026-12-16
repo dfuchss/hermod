@@ -89,6 +89,9 @@ pub struct GeneralSettings {
     /// The height of the message list above the reader, in pixels; None: the default share.
     #[serde(default)]
     pub stacked_list_height: Option<u32>,
+    /// The width of the sidebar with the accounts and folders, in pixels; None: the default.
+    #[serde(default)]
+    pub sidebar_width: Option<u32>,
     /// Adding an account may look up the domain (never the address) in Thunderbird's
     /// provider database at Mozilla.
     #[serde(default = "provider_database_by_default")]
@@ -119,6 +122,7 @@ impl Default for GeneralSettings {
             calendar_view: CalendarView::default(),
             mail_layout: MailLayout::default(),
             stacked_list_height: None,
+            sidebar_width: None,
             provider_database: provider_database_by_default(),
             intro: IntroState::Due,
         }
@@ -249,17 +253,21 @@ mod tests {
         let fields = value.as_object_mut().unwrap();
         fields.remove("mail_layout");
         fields.remove("stacked_list_height");
+        fields.remove("sidebar_width");
         let old: GeneralSettings = serde_json::from_value(value).unwrap();
         assert_eq!(old.mail_layout, MailLayout::Stacked);
         assert_eq!(old.stacked_list_height, None);
+        assert_eq!(old.sidebar_width, None);
         let columns = GeneralSettings {
             mail_layout: MailLayout::Columns,
             stacked_list_height: Some(300),
+            sidebar_width: Some(280),
             ..GeneralSettings::default()
         };
         let json = serde_json::to_value(columns).unwrap();
         assert_eq!(json["mail_layout"], "columns");
         assert_eq!(json["stacked_list_height"], 300);
+        assert_eq!(json["sidebar_width"], 280);
         assert_eq!(
             serde_json::from_value::<GeneralSettings>(json).unwrap(),
             columns

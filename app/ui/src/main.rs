@@ -69,6 +69,7 @@ mod selection;
 mod settings;
 mod shortcuts;
 mod sidebar;
+mod sidebar_split;
 mod signatures;
 mod split;
 mod state;
@@ -297,6 +298,7 @@ fn App() -> impl IntoView {
     connect(ui);
     shortcuts::handle(ui);
     tooltip::install();
+    let sidebar_split = sidebar_split::SidebarSplit::provide();
     let welcome = move || ui.accounts_loaded.get() && ui.accounts.with(Vec::is_empty);
     view! {
         <div class=move || settings.app_class()>
@@ -304,8 +306,9 @@ fn App() -> impl IntoView {
                 when=welcome
                 fallback=move || {
                     view! {
-                        <main class="panes">
+                        <main class="panes" style=move || sidebar_split.style(settings)>
                             <Sidebar />
+                            <sidebar_split::SidebarSplitter />
                             <Workspace />
                         </main>
                     }

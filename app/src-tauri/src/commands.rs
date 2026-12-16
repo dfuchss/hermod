@@ -828,8 +828,9 @@ pub(crate) async fn set_mail_layout(
     state: State<'_, AppState>,
     layout: MailLayout,
     list_height: Option<u32>,
+    sidebar_width: Option<u32>,
 ) -> CommandResult<()> {
-    settings::set_mail_layout(&state.engine, layout, list_height).await
+    settings::set_mail_layout(&state.engine, layout, list_height, sidebar_width).await
 }
 
 /// The edit form of a mail account (without its password).

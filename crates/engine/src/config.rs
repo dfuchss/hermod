@@ -994,6 +994,7 @@ mod tests {
                 calendar_view: hermod_protocol::CalendarView::Month,
                 mail_layout: hermod_protocol::MailLayout::Columns,
                 stacked_list_height: Some(320),
+                sidebar_width: Some(280),
                 intro_done: true,
             },
             compose: crate::settings::ComposeSettings {
@@ -1069,10 +1070,13 @@ mod tests {
         old.save(&path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert!(!text.contains("stacked_list_height"), "{text}");
+        assert_eq!(old.appearance.sidebar_width, None);
+        assert!(!text.contains("sidebar_width"), "{text}");
         assert!(text.contains("mail_layout = \"stacked\""), "{text}");
         let mut config = Config::default();
         config.appearance.mail_layout = MailLayout::Columns;
         config.appearance.stacked_list_height = Some(288);
+        config.appearance.sidebar_width = Some(300);
         config.save(&path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("mail_layout = \"columns\""), "{text}");
@@ -1080,6 +1084,7 @@ mod tests {
         let loaded = Config::load(&path).unwrap();
         assert_eq!(loaded.appearance.mail_layout, MailLayout::Columns);
         assert_eq!(loaded.appearance.stacked_list_height, Some(288));
+        assert_eq!(loaded.appearance.sidebar_width, Some(300));
     }
 
     /// A file from before signatures had names: the inline signature becomes a named one,
