@@ -8,8 +8,9 @@
 
 use crate::api;
 use crate::calendar_time::{
-    DAY, MonthGrid, Placed, by_day, chip_time, chips_shown, day_items, day_label, lanes, local_day,
-    month_label, month_start, query_for, range_label, safe_color, time_label, week_start,
+    COMPACT_MINUTES, DAY, MonthGrid, Placed, Slot, by_day, chip_time, chips_shown, day_items,
+    day_label, layout, local_day, month_label, month_start, query_for, range_label, safe_color,
+    time_label, week_start,
 };
 use crate::conflicts::ConflictBanner;
 use crate::dates::{self, Style};
@@ -30,6 +31,8 @@ const MONTH_CHIPS: usize = 3;
 const MONTH_CREATE_HOUR: i64 = 9;
 /// Height of an hour in the week grid, in pixels (`--hour-h` in the stylesheet).
 const HOUR_HEIGHT: i64 = 44;
+/// The least height (px) of a timed event in the week grid: one readable line.
+const MIN_HEIGHT: i64 = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -465,8 +468,13 @@ fn WeekGrid(placed: Vec<Placed>, first: i64) -> impl IntoView {
                         <div class="week-all-day-cell">
                             {chips.into_iter().map(|placed| {
                                 let class = format!("week-chip{}", status_class(&placed.item));
+                                let opened = placed.item.clone();
+                                let pressed = placed.item.clone();
                                 view! {
-                                    <div class=class style=color_style(&placed.item) title=details(&placed, day)>
+                                    <div class=class style=color_style(&placed.item) title=details(&placed, day)
+                                        tabindex="0" role="button"
+                                        on:click=move |event| { event.stop_propagation(); open_item(&opened); }
+                                        on:keydown=move |event| if event.key() == "Enter" { open_item(&pressed) }>
                                         <span class="ellipsis">{placed.item.summary.clone().unwrap_or_default()}</span>
                                     </div>
                                 }
@@ -491,6 +499,20 @@ fn WeekGrid(placed: Vec<Placed>, first: i64) -> impl IntoView {
     }
 }
 
+/// The geometry of a timed event in its column: exact start, at least `MIN_HEIGHT` tall, as
+/// wide as its lanes in the overlap cluster, with a gap to the right neighbour.
+fn slot_style(start: i64, end: i64, slot: Slot) -> String {
+    let height = ((end - start) * HOUR_HEIGHT / 60).max(MIN_HEIGHT);
+    let lanes = f64::from(u32::try_from(slot.lanes).unwrap_or(1));
+    let lane_width = 100.0 / lanes;
+    let left = lane_width * f64::from(u32::try_from(slot.lane).unwrap_or(0));
+    let width = lane_width * f64::from(u32::try_from(slot.span).unwrap_or(1));
+    format!(
+        "top: {}px; height: {height}px; left: {left}%; width: calc({width}% - 2px);",
+        start * HOUR_HEIGHT / 60
+    )
+}
+
 #[component]
 fn WeekColumn(placed: Vec<Placed>, day: i64, today: i64) -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -504,7 +526,7 @@ fn WeekColumn(placed: Vec<Placed>, day: i64, today: i64) -> impl IntoView {
         .filter(|item| item.on(day) && !item.item.all_day && item.end - item.start < DAY)
         .collect();
     let spans: Vec<(i64, i64)> = timed.iter().map(|item| item.minutes_on(day)).collect();
-    let (assigned, lane_count) = lanes(&spans);
+    let slots = layout(&spans);
     let now_line = (day == today).then(|| {
         let now = format::now_seconds();
         let minutes = (now + i64::from(offset(now)) - day * DAY) / 60;
@@ -516,17 +538,16 @@ fn WeekColumn(placed: Vec<Placed>, day: i64, today: i64) -> impl IntoView {
             {timed
                 .into_iter()
                 .zip(spans)
-                .zip(assigned)
-                .map(|((placed, (start, end)), lane)| {
-                    let height = ((end - start) * HOUR_HEIGHT / 60).max(18);
-                    let width = 100.0 / f64::from(u32::try_from(lane_count).unwrap_or(1));
+                .zip(slots)
+                .map(|((placed, (start, end)), slot)| {
                     let style = format!(
-                        "top: {}px; height: {height}px; left: {}%; width: {width}%;{}",
-                        start * HOUR_HEIGHT / 60,
-                        width * f64::from(u32::try_from(lane).unwrap_or(0)),
+                        "{}{}",
+                        slot_style(start, end, slot),
                         color_style(&placed.item).map_or_default(|style| format!(" {style}")),
                     );
-                    let class = format!("week-event{}", status_class(&placed.item));
+                    let compact = if end - start < COMPACT_MINUTES { " compact" } else { "" };
+                    let narrow = if slot.lanes >= 3 && slot.span < 2 { " narrow" } else { "" };
+                    let class = format!("week-event{}{compact}{narrow}", status_class(&placed.item));
                     let opened = placed.item.clone();
                     let pressed = placed.item.clone();
                     view! {

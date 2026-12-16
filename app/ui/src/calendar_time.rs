@@ -181,24 +181,101 @@ pub(crate) fn day_items(items: &[Placed], day: i64) -> Vec<Placed> {
     on_day
 }
 
-/// Lanes for the timed items of one day, so overlapping ones sit side by side: the lane of each
-/// item (in order) and the number of lanes.
-pub(crate) fn lanes(spans: &[(i64, i64)]) -> (Vec<usize>, usize) {
-    let mut lane_ends: Vec<i64> = Vec::new();
-    let assigned = spans
-        .iter()
-        .map(|&(start, end)| {
-            let end = end.max(start + 15);
-            if let Some(lane) = lane_ends.iter().position(|&lane_end| lane_end <= start) {
-                lane_ends[lane] = end;
-                lane
-            } else {
-                lane_ends.push(end);
-                lane_ends.len() - 1
+/// The shortest span (in minutes) a timed item takes up in the week grid; shorter items are
+/// drawn (and laid out) as if they lasted this long, so they stay readable and clickable.
+pub(crate) const MIN_RENDERED_MINUTES: i64 = 28;
+
+/// Items shorter than this (in minutes) get the compact one-line layout.
+pub(crate) const COMPACT_MINUTES: i64 = 45;
+
+/// Where a timed item sits among the items it overlaps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Slot {
+    /// The first lane the item occupies.
+    pub(crate) lane: usize,
+    /// The lanes of the item's overlap cluster (the width of a lane is one over this).
+    pub(crate) lanes: usize,
+    /// How many lanes the item spans: it grows to the right over lanes nobody uses beside it.
+    pub(crate) span: usize,
+}
+
+/// The span an item is drawn with: at least [`MIN_RENDERED_MINUTES`] long.
+fn rendered((start, end): (i64, i64)) -> (i64, i64) {
+    (start, end.max(start + MIN_RENDERED_MINUTES))
+}
+
+/// Whether two rendered spans share some time.
+fn overlaps(a: (i64, i64), b: (i64, i64)) -> bool {
+    a.0 < b.1 && b.0 < a.1
+}
+
+/// Groups of items that overlap, directly or through others (indexes into `spans`, which must
+/// be ordered by start).
+fn clusters(spans: &[(i64, i64)], order: &[usize]) -> Vec<Vec<usize>> {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut group_end = i64::MIN;
+    for &index in order {
+        let (start, end) = spans[index];
+        match groups.last_mut() {
+            Some(group) if start < group_end => {
+                group.push(index);
+                group_end = group_end.max(end);
             }
-        })
-        .collect();
-    (assigned, lane_ends.len().max(1))
+            _ => {
+                groups.push(vec![index]);
+                group_end = end;
+            }
+        }
+    }
+    groups
+}
+
+/// Lanes within one cluster: the first free lane for each item, then growth to the right.
+fn place_cluster(group: &[usize], spans: &[(i64, i64)], slots: &mut [Slot]) {
+    let mut lane_ends: Vec<i64> = Vec::new();
+    for &index in group {
+        let (start, end) = spans[index];
+        let lane = lane_ends.iter().position(|&lane_end| lane_end <= start);
+        slots[index].lane = lane.unwrap_or(lane_ends.len());
+        match lane {
+            Some(lane) => lane_ends[lane] = end,
+            None => lane_ends.push(end),
+        }
+    }
+    for &index in group {
+        let first = slots[index].lane;
+        let mut span = 1;
+        while first + span < lane_ends.len()
+            && !group.iter().any(|&other| {
+                slots[other].lane == first + span && overlaps(spans[index], spans[other])
+            })
+        {
+            span += 1;
+        }
+        slots[index].lanes = lane_ends.len();
+        slots[index].span = span;
+    }
+}
+
+/// Slots for the timed items of one day (given as start and end minutes), so overlapping ones
+/// sit side by side: an item is only as narrow as its own overlap cluster needs, and grows
+/// over free lanes to its right. Short items count with their drawn length.
+pub(crate) fn layout(spans: &[(i64, i64)]) -> Vec<Slot> {
+    let drawn: Vec<(i64, i64)> = spans.iter().map(|&span| rendered(span)).collect();
+    let mut order: Vec<usize> = (0..drawn.len()).collect();
+    order.sort_by_key(|&index| (drawn[index].0, std::cmp::Reverse(drawn[index].1)));
+    let mut slots = vec![
+        Slot {
+            lane: 0,
+            lanes: 1,
+            span: 1
+        };
+        drawn.len()
+    ];
+    for group in clusters(&drawn, &order) {
+        place_cluster(&group, &drawn, &mut slots);
+    }
+    slots
 }
 
 /// Local seconds formatted with a `strftime` pattern, for values of form fields (shown dates
@@ -554,11 +631,46 @@ mod tests {
 
     #[test]
     fn overlapping_events_get_lanes() {
-        assert_eq!(
-            lanes(&[(540, 600), (570, 630), (600, 660)]),
-            (vec![0, 1, 0], 2)
-        );
-        assert_eq!(lanes(&[]), (vec![], 1));
+        let slots = layout(&[(540, 600), (570, 630), (600, 660)]);
+        let lanes: Vec<usize> = slots.iter().map(|slot| slot.lane).collect();
+        assert_eq!(lanes, vec![0, 1, 0]);
+        assert!(slots.iter().all(|slot| slot.lanes == 2));
+        assert_eq!(layout(&[]), vec![]);
+    }
+
+    #[test]
+    fn a_lone_event_keeps_the_full_width() {
+        let slots = layout(&[(540, 600), (550, 610), (900, 960)]);
+        assert_eq!(slots[0].lanes, 2);
+        assert_eq!(slots[1].lanes, 2);
+        assert_eq!((slots[2].lane, slots[2].lanes, slots[2].span), (0, 1, 1));
+    }
+
+    #[test]
+    fn clusters_join_through_chains_but_not_across_gaps() {
+        let spans = [(0, 60), (50, 120), (110, 200), (300, 360)];
+        let order: Vec<usize> = (0..spans.len()).collect();
+        assert_eq!(clusters(&spans, &order), vec![vec![0, 1, 2], vec![3]]);
+    }
+
+    #[test]
+    fn an_event_grows_over_free_lanes_to_its_right() {
+        // A long one beside a short one and, after it, free space in the second lane.
+        let slots = layout(&[(0, 180), (0, 60), (0, 60), (120, 180)]);
+        assert_eq!(slots[0].lanes, 3);
+        assert_eq!(slots[1].span, 1);
+        // The last event starts after the others end, so it takes the two lanes to its right.
+        assert_eq!((slots[3].lane, slots[3].span), (1, 2));
+    }
+
+    #[test]
+    fn short_events_take_their_drawn_length_into_account() {
+        // Two 10-minute events 15 minutes apart overlap once drawn 28 minutes tall.
+        let slots = layout(&[(600, 610), (615, 625)]);
+        assert_eq!((slots[0].lane, slots[1].lane), (0, 1));
+        // A zero-length event is drawn too, and a later one clear of it is not beside it.
+        let slots = layout(&[(600, 600), (630, 630)]);
+        assert_eq!((slots[0].lanes, slots[1].lanes), (1, 1));
     }
 
     #[test]

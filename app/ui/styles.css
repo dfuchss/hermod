@@ -1784,7 +1784,7 @@ button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
 .week-chip {
   padding: 1px 6px; border-radius: var(--radius-sm); font-size: var(--text-xs); font-weight: var(--weight-medium);
   background: color-mix(in srgb, var(--calendar-color, var(--steel)), transparent 78%);
-  border-left: 3px solid var(--calendar-color, var(--steel)); display: flex; min-width: 0;
+  border-left: 3px solid var(--calendar-color, var(--steel)); display: flex; min-width: 0; cursor: pointer;
 }
 .week-scroll { flex: 1; min-height: 0; overflow-y: auto; }
 .week-grid { position: relative; height: calc(24 * var(--hour-h)); }
@@ -1794,6 +1794,7 @@ button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
   color: var(--text-tertiary); font-size: var(--text-xs);
 }
 /* The day's full height of its own: WebKit does not stretch a grid item again when its
+.week-chip:hover, .week-chip:focus-visible { background: color-mix(in srgb, var(--calendar-color, var(--steel)), transparent 62%); }
    events arrive after the grid was laid out (a column then collapses to nothing and the
    grid cannot be clicked there). */
 .week-column {
@@ -1814,7 +1815,15 @@ button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
   display: flex; flex-direction: column; gap: 1px; line-height: var(--leading-tight);
   font-size: var(--text-xs); box-shadow: var(--shadow-sm);
 }
-.week-event:focus-visible { z-index: 3; }
+.week-event { margin: 0 0 0 1px; min-width: 0; }
+.week-event:hover, .week-event:focus-visible { z-index: 3; box-shadow: var(--shadow-md, var(--shadow-sm)); }
+/* Short events: one line, "title time", so the text fits the minimum height. */
+.week-event.compact { flex-direction: row; align-items: center; gap: 6px; padding-top: 1px; padding-bottom: 1px; }
+.week-event.compact .week-event-title { flex-shrink: 1; min-width: 0; }
+.week-event.compact .week-event-time { flex-shrink: 0; order: -1; }
+/* Narrow lanes have no room for the time (it stays in the tooltip). */
+.week-event.narrow { padding-left: 3px; padding-right: 2px; }
+.week-event.narrow .week-event-time { display: none; }
 /* The title keeps its line in a short event (the time is clipped first). */
 .week-event-title { flex-shrink: 0; font-weight: var(--weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .week-event-time { color: var(--text-secondary); }
