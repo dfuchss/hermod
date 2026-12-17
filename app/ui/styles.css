@@ -1019,6 +1019,10 @@ button.address-button.sender-button { display: inline-flex; align-items: baselin
 .mail-panes.stacked .list-header > * { grid-column: 1 / -1; }
 /* The search box's suggestions and filter help reach out over the list. */
 .mail-panes.stacked .list-header:has(.search-suggestions, .search-help:not([hidden])) { overflow: visible; }
+/* While they are open the list pane lets them out and lies above the reader and splitter
+   (the reader comes later in the page, so it would paint over them). */
+.list-pane:has(.search-suggestions, .search-help:not([hidden])) { position: relative; z-index: 3; }
+.mail-panes.stacked .list-pane:has(.search-suggestions, .search-help:not([hidden])) { overflow: visible; }
 .mail-panes.stacked .list-header > .search { grid-column: 2; grid-row: 1; }
 .mail-panes.stacked .list-header > .list-title { grid-column: 1; grid-row: 1; margin-top: 0; }
 .mail-panes.stacked .message-grid, .mail-panes.stacked .draft-list {

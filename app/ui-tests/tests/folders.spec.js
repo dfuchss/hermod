@@ -143,6 +143,16 @@ test('search as you type: no Enter, ArrowDown to the first hit, Ctrl+K and Ctrl+
   await expect(row(page, /site meeting moved/)).toBeVisible();
 });
 
+/** Whether `popup` is what shows at the middle of its lower edge: over the reader, not under it. */
+async function onTopAtBottom(popup) {
+  return popup.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const reader = document.querySelector('.reader')?.getBoundingClientRect();
+    const shown = document.elementFromPoint(box.left + box.width / 2, box.bottom - 4);
+    return element.contains(shown) && (!reader || box.bottom > reader.top);
+  });
+}
+
 test('search suggestions: filters, values, contacts, recent searches and the filter help', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
@@ -152,6 +162,7 @@ test('search suggestions: filters, values, contacts, recent searches and the fil
   await box.focus();
   await expect(box).toHaveAttribute('aria-expanded', 'true');
   await expect(suggestions.getByRole('option', { name: /^from: sender contains/ })).toBeVisible();
+  expect(await onTopAtBottom(suggestions)).toBe(true);
   await shoot(page, 'search-suggestions');
 
   // A partial key offers the keys it starts; Tab completes the first, then its values show.
@@ -196,6 +207,7 @@ test('search suggestions: filters, values, contacts, recent searches and the fil
   const panel = page.getByRole('region', { name: 'Search filters' });
   await expect(panel).toBeVisible();
   await expect(panel.getByRole('button').first()).toBeFocused();
+  expect(await onTopAtBottom(panel)).toBe(true);
   await shoot(page, 'search-help');
   await panel.getByRole('button', { name: /^in:inbox/ }).click();
   await expect(panel).toBeHidden();
@@ -203,6 +215,7 @@ test('search suggestions: filters, values, contacts, recent searches and the fil
   await expect(box).toHaveValue('in:');
   await expect(suggestions.getByRole('option', { name: /^inbox/ })).toBeVisible();
   await help.click();
+  await expect(panel.getByRole('button').first()).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(panel).toBeHidden();
   await expect(help).toBeFocused();
