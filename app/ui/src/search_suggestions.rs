@@ -464,7 +464,7 @@ mod tests {
         assert_eq!(found[2].text, "from:");
         assert_eq!(found[2].detail, "sender contains");
         // Between two words nothing pops up: Enter and ↓ keep their meaning.
-        assert!(suggestions("invoice ", 8, &sources()).is_empty());
+        assert_eq!(suggestions("invoice ", 8, &sources()), []);
     }
 
     #[test]
@@ -472,9 +472,9 @@ mod tests {
         assert_eq!(texts("fr"), ["from:"]);
         assert_eq!(texts("invoice A"), ["account:", "after:"]);
         assert_eq!(texts("-i"), ["-is:", "-in:"]);
-        assert!(texts("invoice").is_empty());
-        assert!(texts("\"fr").is_empty());
-        assert!(texts("--fr").is_empty());
+        assert_eq!(texts("invoice"), [""; 0]);
+        assert_eq!(texts("\"fr"), [""; 0]);
+        assert_eq!(texts("--fr"), [""; 0]);
     }
 
     #[test]
@@ -506,8 +506,8 @@ mod tests {
             ]
         );
         assert_eq!(texts("account:w"), ["account:work"]);
-        assert!(texts("subject:").is_empty());
-        assert!(texts("nokey:").is_empty());
+        assert_eq!(texts("subject:"), [""; 0]);
+        assert_eq!(texts("nokey:"), [""; 0]);
     }
 
     #[test]
