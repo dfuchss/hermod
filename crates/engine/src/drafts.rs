@@ -37,6 +37,7 @@ const SERVER_DRAFTS: usize = 500;
 
 /// What a saved draft keeps beside its composed bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
 struct DraftFields {
     /// Kept across saves, so every copy on the server is the same message.
     message_id: String,
@@ -51,6 +52,10 @@ struct DraftFields {
     /// It answers or forwards encrypted mail: sealed even with encryption off.
     #[serde(default)]
     original_encrypted: bool,
+    /// It was taken over from the server as an encrypted message: sealed on every save, never
+    /// kept in plaintext, even if the own key is gone or unusable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    from_encrypted: bool,
     /// Whether the user turned encryption off ([`SendOptions::unencrypted_chosen`]).
     #[serde(default, skip_serializing_if = "EncryptionChoice::is_automatic")]
     encryption_choice: EncryptionChoice,
@@ -74,13 +79,13 @@ impl DraftFields {
     /// The bytes are encrypted to the sender ([`Engine::save_draft`]).
     fn sealed(&self) -> bool {
         self.kept_sealed
-            .unwrap_or(self.encrypt || self.original_encrypted)
+            .unwrap_or(self.encrypt || self.original_encrypted || self.from_encrypted)
     }
 
     /// The message is to be encrypted, or quotes encrypted mail: its text must never be kept
     /// in plaintext.
     fn secret(&self) -> bool {
-        self.encrypt || self.original_encrypted
+        self.encrypt || self.original_encrypted || self.from_encrypted
     }
 }
 
@@ -111,7 +116,8 @@ enum DraftSealing {
 /// How a draft with `fields` is kept, given the own key of its scheme (`own_key`, from
 /// [`Engine::own_key`]). The rule: sealed whenever there is an own key, whether or not
 /// the message is encrypted when sent; without one in plaintext. A draft that quotes
-/// encrypted mail is never kept in plaintext, and one to be encrypted not when its own key
+/// encrypted mail, or was taken over from the server encrypted, is never kept in plaintext
+/// (without an own key it is not saved at all), and one to be encrypted not when its own key
 /// exists but fails (several keys, a configured one missing, gpg failing).
 fn draft_sealing(
     fields: &DraftFields,
@@ -119,7 +125,9 @@ fn draft_sealing(
 ) -> Result<DraftSealing, Error> {
     match own_key {
         Ok(key) => Ok(DraftSealing::Sealed(Fingerprint::parse(&key.fingerprint)?)),
-        Err(Error::NoOwnKey(_) | Error::NoCrypto(_)) if !fields.original_encrypted => {
+        Err(Error::NoOwnKey(_) | Error::NoCrypto(_))
+            if !fields.original_encrypted && !fields.from_encrypted =>
+        {
             Ok(DraftSealing::Plaintext)
         }
         Err(error) if fields.secret() => Err(error),
@@ -176,9 +184,12 @@ impl<C: Connector> Engine<C> {
                     },
                 ),
         );
-        let message_id = match id {
-            Some(id) => self.draft_fields(id).await?.message_id,
-            None => new_message_id(&sender.email),
+        let (message_id, from_encrypted) = match id {
+            Some(id) => {
+                let kept = self.draft_fields(id).await?;
+                (kept.message_id, kept.from_encrypted)
+            }
+            None => (new_message_id(&sender.email), false),
         };
         let fields = DraftFields {
             message_id,
@@ -192,6 +203,7 @@ impl<C: Connector> Engine<C> {
             original_encrypted: self
                 .is_encrypted(options.original.map(|(message, _)| message))
                 .await,
+            from_encrypted,
             encryption_choice: EncryptionChoice::of(options.unencrypted_chosen),
             signature: kept_signature(options.signature),
             kept_sealed: None,
@@ -459,6 +471,7 @@ impl<C: Connector> Engine<C> {
             sign: false,
             encrypt: scheme.is_some(),
             original_encrypted: false,
+            from_encrypted: scheme.is_some(),
             encryption_choice: EncryptionChoice::Automatic,
             signature: DraftSigned::InText,
             kept_sealed: Some(scheme.is_some()),
