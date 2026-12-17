@@ -79,7 +79,7 @@ test('with Settings open, a folder, Calendar or Contacts closes them', async ({ 
   await mailbox(page, 'Work', /^Inbox/).click();
   await expect(settings(page)).toBeHidden();
   await expect(messageList(page)).toBeVisible();
-  await expect(page.locator('.list-title h1')).toHaveText('Inbox');
+  await expect(messageList(page)).toHaveAccessibleName('Messages in Inbox, Work');
 
   await openSettings(page);
   await bar.getByRole('button', { name: 'Calendar', exact: true }).click();

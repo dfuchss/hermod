@@ -221,30 +221,64 @@ test('search suggestions: filters, values, contacts, recent searches and the fil
   await expect(help).toBeFocused();
 });
 
-test('quick filters: the folder list, then a running search', async ({ app }) => {
+test('quick filter: narrows the folder as you type, with the icon filters; Escape and another folder clear it', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
-  const quick = page.getByRole('group', { name: 'Quick filters' });
-  const flagged = quick.getByRole('button', { name: 'Flagged' });
-  await expect(flagged).toHaveAttribute('aria-pressed', 'false');
-  // On the folder's list: the list's own filter.
-  await flagged.click();
-  await expect(flagged).toHaveAttribute('aria-pressed', 'true');
+  const field = page.getByRole('textbox', { name: 'Filter this folder' });
+  const flagged = messageList(page).getByRole('columnheader', { name: 'Flagged', exact: true }).getByRole('button');
+  await expect(field).toHaveValue('');
+  await expect(row(page, /Load calculations/)).toBeVisible();
+
+  // Once typing pauses, without Enter: every word starts a word of the sender, the recipients
+  // or the subject.
+  await field.pressSequentially('atlas');
+  await expect(row(page, /Load calculations/)).toHaveCount(0);
   await expect(row(page, /revised floor plan/)).toBeVisible();
+  await expect(row(page, /site meeting moved/)).toBeVisible();
+  await expect(row(page, /client presentation/)).toBeVisible();
+  await field.pressSequentially(' lindq');
+  await expect(row(page, /client presentation/)).toHaveCount(0);
+  await expect(row(page, /site meeting moved/)).toBeVisible();
+  await expect(page.locator('.search-status')).toHaveText(/^\d+ messages? match(es)? the filter$/);
+  await shoot(page, 'quick-filter');
+
+  // An icon header filters along; the text stays.
+  await flagged.click();
   await expect(row(page, /site meeting moved/)).toHaveCount(0);
+  await expect(row(page, /revised floor plan/)).toBeVisible();
+  await expect(field).toHaveValue('atlas lindq');
   await flagged.click();
   await expect(row(page, /site meeting moved/)).toBeVisible();
-  // While a search runs: its filter is added to the query and taken out again.
-  const box = page.getByRole('combobox', { name: 'Search mail' });
-  await box.fill('plan');
-  await box.press('Enter');
-  await flagged.click();
-  await expect(box).toHaveValue('plan is:flagged');
-  await expect(flagged).toHaveAttribute('aria-pressed', 'true');
+
+  // Nothing matches: the list says so and shows everything again.
+  await field.fill('qqzzxx');
+  await expect(messageList(page)).toContainText('No messages in this folder match “qqzzxx”.');
+  await messageList(page).getByRole('button', { name: 'Show all messages' }).click();
+  await expect(field).toHaveValue('');
+  await expect(row(page, /Load calculations/)).toBeVisible();
+
+  // Escape clears it; so does the × (the focus stays in the field).
+  await field.fill('okafor');
+  await expect(row(page, /revised floor plan/)).toHaveCount(0);
+  await expect(row(page, /Load calculations/)).toBeVisible();
+  await field.press('Escape');
+  await expect(field).toHaveValue('');
   await expect(row(page, /revised floor plan/)).toBeVisible();
-  await flagged.click();
-  await expect(box).toHaveValue('plan');
-  await expect(flagged).toHaveAttribute('aria-pressed', 'false');
+  await field.fill('okafor');
+  await expect(row(page, /revised floor plan/)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Clear the filter' }).click();
+  await expect(field).toHaveValue('');
+  await expect(field).toBeFocused();
+  await expect(row(page, /revised floor plan/)).toBeVisible();
+
+  // Another folder starts without it.
+  await field.fill('okafor');
+  await expect(row(page, /revised floor plan/)).toHaveCount(0);
+  await mailbox(page, 'Work', 'Projects').click();
+  await expect(field).toHaveValue('');
+  await mailbox(page, 'Work', /^Inbox/).click();
+  await expect(field).toHaveValue('');
+  await expect(row(page, /revised floor plan/)).toBeVisible();
 });
 
 test.describe('paging', () => {

@@ -185,51 +185,23 @@ fn watch_pending(ui: Ui) {
 /// How often the pending count is checked while it is not zero.
 const PENDING_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// The title of the list: the open mailbox with its counts, or the search; then a mailbox's
-/// sort control.
+/// By the search box while a folder's messages are listed: the quick filter, what the icon
+/// filters hide and (beside the reader) the sort and filter control. The list has no title of
+/// its own: the sidebar shows which folder is open, the search box's bar what a search looks
+/// through.
 #[component]
-fn ListTitle() -> impl IntoView {
+fn ListToolbar() -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let title = move || {
-        let query = ui.query.get();
-        if !query.trim().is_empty() {
-            return ("Search".to_owned(), String::new());
-        }
-        let Some(open) = ui.mailbox.get() else {
-            return (String::new(), String::new());
-        };
-        ui.mailboxes.with(|all| {
-            let mailbox = all.get(&open.account).and_then(|mailboxes| {
-                mailboxes
-                    .iter()
-                    .find(|mailbox| open.is(&mailbox.account, &mailbox.name))
-            });
-            let name = match mailbox {
-                Some(mailbox) if mailbox.name.eq_ignore_ascii_case("INBOX") => "Inbox".to_owned(),
-                Some(mailbox) => tree::leaf_name(mailbox),
-                None => open.name.clone(),
-            };
-            let unread = mailbox.map_or(0, |mailbox| mailbox.unread_count);
-            let subtitle = if unread > 0 {
-                format!("{} · {unread} unread", open.account)
-            } else {
-                open.account.clone()
-            };
-            (name, subtitle)
-        })
-    };
+    let shown =
+        move || crate::message_list::listing_mailbox(ui) && drafts::drafts_shown(ui).is_none();
     view! {
-        <div class="list-title">
-            {move || {
-                let (name, subtitle) = title();
-                view! {
-                    <h1 class="ellipsis">{name}</h1>
-                    <span class="list-subtitle tabular">{subtitle}</span>
-                }
-            }}
-            <crate::message_list::FilterHint />
-            <crate::message_list::ListControls />
-        </div>
+        <Show when=shown>
+            <div class="list-toolbar">
+                <crate::message_list::QuickFilter />
+                <crate::message_list::FilterHint />
+                <crate::message_list::ListControls />
+            </div>
+        </Show>
     }
 }
 
@@ -282,7 +254,7 @@ fn Workspace() -> impl IntoView {
                 <section class="list-pane" aria-label="Message list">
                     <header class="list-header">
                         <search::SearchBox />
-                        <ListTitle />
+                        <ListToolbar />
                         <actions::BulkBar />
                         <outbox::FailedMailBanners />
                     </header>

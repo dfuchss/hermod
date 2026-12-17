@@ -6,8 +6,8 @@
 use crate::Error;
 use hermod_core::{MailboxId, MessageId};
 use hermod_protocol::{MessageFilter, MessageSort, SortKey};
-use rusqlite::types::FromSql;
-use rusqlite::{Connection, params};
+use rusqlite::types::{FromSql, Value};
+use rusqlite::{Connection, params_from_iter};
 
 /// What a reply or forward puts before a subject, in the languages mail clients write it
 /// (compared without case; `Re[2]:` and `AW(3):` count too).
@@ -16,20 +16,17 @@ const REPLY_PREFIXES: &[&str] = &[
 ];
 
 /// The ids of the messages listed in `mailbox` (where a pending move puts them, without the
-/// hidden ones) that pass `filter`, and those of `keep` listed there whatever the filter, in
-/// `sort` order; equal keys newest first, then by id.
+/// hidden ones) that pass `filter`, and those of `keep` listed there whatever marks the filter
+/// asks for (they must still hold its text), in `sort` order; equal keys newest first, then by
+/// id.
 pub(crate) fn listed_ids(
     connection: &Connection,
     mailbox: MailboxId,
     sort: MessageSort,
-    filter: MessageFilter,
+    filter: &MessageFilter,
     keep: &[MessageId],
 ) -> Result<Vec<MessageId>, Error> {
-    let listed = Listed {
-        mailbox,
-        filter: filter_sql(filter),
-        keep: id_list(keep),
-    };
+    let listed = Listed::new(mailbox, filter, keep);
     let descending = sort.descending;
     match sort.key {
         SortKey::Date => by_date(connection, &listed, descending),
@@ -45,32 +42,52 @@ pub(crate) fn listed_ids(
     }
 }
 
-/// What a list query selects: the mailbox, the filter's condition (after `hidden = 0`) and the
-/// ids kept whatever the filter (as a JSON array, the query's `?2`).
+/// What a list query selects: the filter's condition (after `hidden = 0`) and the query's
+/// parameters: the mailbox (`?1`), the ids kept whatever the marks asked for (as a JSON array,
+/// `?2`) and the FTS5 query of the filter's text (`?3`), as far as the condition uses them.
 struct Listed {
-    mailbox: MailboxId,
     filter: String,
-    keep: String,
+    parameters: Vec<Value>,
 }
 
-/// The condition of `filter`, to follow `hidden = 0`: empty for every message, else the marks
-/// asked for or one of the kept ids (`?2`).
-fn filter_sql(filter: MessageFilter) -> String {
-    let marks: Vec<&str> = [
-        (filter.unread, "seen = 0"),
-        (filter.flagged, "flagged = 1"),
-        (filter.attachments, "has_attachments = 1"),
-    ]
-    .into_iter()
-    .filter_map(|(asked, condition)| asked.then_some(condition))
-    .collect();
-    if marks.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " AND (({}) OR id IN (SELECT value FROM json_each(?2)))",
-            marks.join(" AND ")
-        )
+impl Listed {
+    /// The condition of `filter`, to follow `hidden = 0`: empty for every message, else the
+    /// marks asked for or one of `keep` (`?2`), and the text in the subject, sender or
+    /// recipients (`?3`, through the full-text index).
+    fn new(mailbox: MailboxId, filter: &MessageFilter, keep: &[MessageId]) -> Self {
+        let marks: Vec<&str> = [
+            (filter.unread, "seen = 0"),
+            (filter.flagged, "flagged = 1"),
+            (filter.attachments, "has_attachments = 1"),
+        ]
+        .into_iter()
+        .filter_map(|(asked, condition)| asked.then_some(condition))
+        .collect();
+        let text = crate::search::quick_filter_expression(&filter.text);
+        let mut sql = String::new();
+        let mut parameters = vec![Value::Integer(mailbox.0)];
+        if !marks.is_empty() {
+            sql = format!(
+                " AND (({}) OR id IN (SELECT value FROM json_each(?2)))",
+                marks.join(" AND ")
+            );
+        }
+        if let Some(text) = text {
+            // `+id`: the mailbox's index finds the rows and the matches are looked up among
+            // them, so the plan does not depend on how many messages match.
+            sql.push_str(
+                " AND +id IN (SELECT rowid FROM message_search WHERE message_search MATCH ?3)",
+            );
+            // `?2` is bound even where only `?3` is used: SQLite numbers the parameters up to
+            // the highest.
+            parameters.extend([Value::Text(id_list(keep)), Value::Text(text)]);
+        } else if !marks.is_empty() {
+            parameters.push(Value::Text(id_list(keep)));
+        }
+        Self {
+            filter: sql,
+            parameters,
+        }
     }
 }
 
@@ -97,15 +114,9 @@ fn keyed<T: FromSql, K: Ord>(
     let read = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(K, i64, i64)> {
         Ok((key(row.get(2)?), row.get(1)?, row.get(0)?))
     };
-    let entries: Vec<(K, i64, i64)> = if listed.filter.is_empty() {
-        statement
-            .query_map([listed.mailbox.0], read)?
-            .collect::<Result<_, _>>()?
-    } else {
-        statement
-            .query_map(params![listed.mailbox.0, listed.keep], read)?
-            .collect::<Result<_, _>>()?
-    };
+    let entries: Vec<(K, i64, i64)> = statement
+        .query_map(params_from_iter(&listed.parameters), read)?
+        .collect::<Result<_, _>>()?;
     Ok(sorted(entries, descending))
 }
 
@@ -127,15 +138,9 @@ fn by_date(
         listed.filter
     ))?;
     let read = |row: &rusqlite::Row<'_>| row.get(0).map(MessageId);
-    let ids: Vec<MessageId> = if listed.filter.is_empty() {
-        statement
-            .query_map([listed.mailbox.0], read)?
-            .collect::<Result<_, _>>()?
-    } else {
-        statement
-            .query_map(params![listed.mailbox.0, listed.keep], read)?
-            .collect::<Result<_, _>>()?
-    };
+    let ids: Vec<MessageId> = statement
+        .query_map(params_from_iter(&listed.parameters), read)?
+        .collect::<Result<_, _>>()?;
     Ok(ids)
 }
 

@@ -1,6 +1,6 @@
 // Sorting and filtering a mailbox's list. Above the reader the text column headers sort (a
 // second click turns the order round) and the icon headers (unread, flag, attachment) filter;
-// beside the reader a compact control by the list's title does both. The order is saved for
+// beside the reader a compact control under the search box does both. The order is saved for
 // every mailbox and survives a reload; the filter lasts from folder to folder, unsaved. In
 // Sent the From column is To and sorts by recipient. A click on a row's dot or flag marks that
 // message only. Search hits keep their own order and are not filtered.
@@ -11,7 +11,7 @@ const header = (page, name) => messageList(page).getByRole('columnheader', { nam
 const headerButton = (page, name) => header(page, name).getByRole('button');
 const sortControl = (page) => page.getByRole('combobox', { name: 'Sort by' });
 const direction = (page) => page.getByRole('button', { name: /^Order:/ });
-const filterHint = (page) => page.locator('.list-title .list-filter-hint');
+const filterHint = (page) => page.locator('.list-toolbar .list-filter-hint');
 const savedSort = (app) => app.bridge.callsOf('set_mail_layout').at(-1)?.args.messageSort;
 const rowOf = (page, id) => messageList(page).locator(`.message-row[data-id="${id}"]`);
 const cellOf = (page, id, at) => rowOf(page, id).getByRole('gridcell').nth(at);

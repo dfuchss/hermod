@@ -12,13 +12,17 @@
 //! A mailbox's list is sorted by date, correspondent or subject ([`MessageSort`], one for every
 //! mailbox) with the text column headers, and filtered ([`MessageFilter`]: unread, flagged,
 //! with attachments, together if several) with the icon column headers; beside the reader a
-//! compact control by the list's title does both, and labelled quick filters above the list
-//! show the filters too (while a search runs, they add theirs to the query). The filter lasts
-//! from folder to folder until the app closes. A message that no longer passes it (marked read
-//! in the list of the unread) stays while it is selected or its mark was just clicked, and
-//! leaves once the selection moves on, as in classic clients: a row does not vanish under the
-//! pointer. Search hits keep the search's own order and are not filtered; beyond one folder
-//! each names its folder (a column of its own above the reader, beside the sender next to it).
+//! compact control by the search box does both. These filters last from folder to folder until
+//! the app closes. A message that no longer passes them (marked read in the list of the unread)
+//! stays while it is selected or its mark was just clicked, and leaves once the selection
+//! moves on, as in classic clients: a row does not vanish under the pointer.
+//!
+//! The quick filter by the search box narrows the open folder as you type ([`QuickFilter`]):
+//! a message stays when every word typed starts a word of its sender, recipients or subject.
+//! It is not a search: the list keeps its order and the icon filters, and the text goes when
+//! another folder opens. Search hits keep the search's own order and are not filtered; beyond
+//! one folder each names its folder (a column of its own above the reader, beside the sender
+//! next to it).
 
 use crate::api;
 use crate::format;
@@ -27,9 +31,8 @@ use crate::keys;
 use crate::selection::Selection;
 use crate::state::{ListData, ListSource, SearchSpec, Ui};
 use hermod_protocol::{
-    MailboxSummary, MessageFilter, MessageSort, MessageSummary, OBSCURED_SUBJECT, ParsedQuery,
-    SearchFilter, SearchPage, SearchRequest, SearchScope, SearchSort, ServerSearchRequest,
-    ServerSearchResult, SortKey,
+    MailboxSummary, MessageFilter, MessageSort, MessageSummary, OBSCURED_SUBJECT, SearchPage,
+    SearchRequest, SearchScope, SearchSort, ServerSearchRequest, ServerSearchResult, SortKey,
 };
 use leptos::html;
 use leptos::prelude::*;
@@ -203,7 +206,7 @@ impl Mark {
         }
     }
 
-    /// The filter's name where the list's title says what is filtered.
+    /// The filter's name where the hint by the quick filter says what is filtered.
     fn filter_name(self) -> &'static str {
         match self {
             Self::Unread => "unread",
@@ -212,18 +215,8 @@ impl Mark {
         }
     }
 
-    /// The search filter that finds the messages with this mark, for the quick filters
-    /// while a search runs.
-    fn search_filter(self) -> SearchFilter {
-        match self {
-            Self::Unread => SearchFilter::Unread,
-            Self::Flagged => SearchFilter::Flagged,
-            Self::Attachments => SearchFilter::HasAttachment,
-        }
-    }
-
     /// Whether `filter` lists only messages with this mark.
-    fn is_on(self, filter: MessageFilter) -> bool {
+    fn is_on(self, filter: &MessageFilter) -> bool {
         match self {
             Self::Unread => filter.unread,
             Self::Flagged => filter.flagged,
@@ -267,8 +260,8 @@ impl Mark {
     }
 }
 
-/// The names of what `filter` asks for, `unread, flagged`; None if it lists every message.
-fn filter_names(filter: MessageFilter) -> Option<String> {
+/// The names of the marks `filter` asks for, `unread, flagged`; None if it asks for none.
+fn filter_names(filter: &MessageFilter) -> Option<String> {
     let names: Vec<&str> = Mark::FILTERS
         .into_iter()
         .filter(|mark| mark.is_on(filter))
@@ -277,8 +270,9 @@ fn filter_names(filter: MessageFilter) -> Option<String> {
     (!names.is_empty()).then(|| names.join(", "))
 }
 
-/// What the list's title says while `filter` hides messages: `Filtered: unread, flagged`.
-fn filter_hint(filter: MessageFilter) -> Option<String> {
+/// What the hint by the search box says while the marks of `filter` hide messages:
+/// `Filtered: unread, flagged` (the quick filter's text shows in its own field).
+fn filter_hint(filter: &MessageFilter) -> Option<String> {
     filter_names(filter).map(|names| format!("Filtered: {names}"))
 }
 
@@ -389,6 +383,23 @@ fn folder_label(
     Some((name, found.display_name.clone()))
 }
 
+/// The accessible name of the list, as the sidebar and the search box show what it lists: the
+/// folder (`Messages in Inbox, work`) or the hits of a search. Read in a reactive context, it
+/// tracks them.
+fn list_label(ui: Ui) -> String {
+    if !ui.query.with(|query| query.trim().is_empty()) {
+        return "Messages found by the search".to_owned();
+    }
+    let Some(open) = ui.mailbox.get() else {
+        return "Messages".to_owned();
+    };
+    let name = ui
+        .mailboxes
+        .with(|all| folder_label(all, open.id))
+        .map_or_else(|| open.name.clone(), |(name, _)| name);
+    format!("Messages in {name}, {}", open.account)
+}
+
 /// The rows to render for a scroll position: the visible ones and the overscan, as
 /// `(index, id)`.
 fn visible_rows(order: &[i64], scroll_top: i32, viewport: i32) -> Vec<(usize, i64)> {
@@ -430,7 +441,7 @@ struct Loading {
 
 /// How a mailbox's list is asked for: its order as the headers show it, its filter, and
 /// whether it shows recipients (Sent, Drafts).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct ListQuery {
     sort: MessageSort,
     filter: MessageFilter,
@@ -455,7 +466,7 @@ impl Loading {
         let searching = matches!(source, Some(ListSource::Search(_)));
         // A reload (after a change) lists again as many hits as were shown.
         let shown = ui.list().with_untracked(|list| list.order.len());
-        let keep = self.kept_ids(ui, query.filter);
+        let keep = self.kept_ids(ui, &query.filter);
         let sort = requested_sort(query.sort, query.outgoing);
         leptos::task::spawn_local(async move {
             let ids = match source {
@@ -502,10 +513,11 @@ impl Loading {
         });
     }
 
-    /// The listed messages a filtered list keeps whatever its filter: the selected ones and
-    /// those whose unread or flag cell was just clicked.
-    fn kept_ids(self, ui: Ui, filter: MessageFilter) -> Vec<i64> {
-        if filter.is_empty() {
+    /// The listed messages a filtered list keeps whatever marks its filter asks for: the
+    /// selected ones and those whose unread or flag cell was just clicked. The quick filter's
+    /// text keeps none: a mark changes under the pointer, the text only as typed.
+    fn kept_ids(self, ui: Ui, filter: &MessageFilter) -> Vec<i64> {
+        if !filter.has_marks() {
             return Vec::new();
         }
         let touched = self.touched.get_value();
@@ -709,9 +721,10 @@ fn follow_source(
         };
         // Sorted or filtered again: the focused message stays in view (not the scroll
         // position).
-        let changed = previous
-            .is_some_and(|previous| (previous.sort, previous.filter) != (query.sort, query.filter));
-        loading.load_order(ui, query, changed.then_some(container));
+        let changed = previous.is_some_and(|previous| {
+            (previous.sort, &previous.filter) != (query.sort, &query.filter)
+        });
+        loading.load_order(ui, query.clone(), changed.then_some(container));
         query
     });
 }
@@ -729,7 +742,7 @@ fn follow_kept(ui: Ui, loading: Loading) {
         loading.touched.update_value(HashSet::clear);
         let filter = ui.list_filter().get_untracked();
         let mailbox = matches!(loading.source.get_untracked(), Some(ListSource::Mailbox(_)));
-        if filter.is_empty() || !mailbox {
+        if !filter.has_marks() || !mailbox {
             return;
         }
         let stale = ui.list().with_untracked(|ListData { order, rows, .. }| {
@@ -915,12 +928,14 @@ fn click_row(ui: Ui, id: i64, event: &web_sys::MouseEvent) {
 }
 
 /// The hint shown instead of rows (icon, title, text, and whether a filter hid every message):
-/// no mailbox, an empty mailbox, nothing that passes the filter, no search results.
+/// no mailbox, an empty mailbox, nothing that passes the filter (its marks, the quick filter's
+/// text or both), no search results.
 fn empty_hint(
     source: Option<&ListSource>,
     empty: bool,
-    filter: MessageFilter,
+    filter: &MessageFilter,
 ) -> Option<(icondata::Icon, String, String, bool)> {
+    let text = filter.text.trim();
     Some(match source {
         None => (
             icondata::LuInbox,
@@ -928,14 +943,26 @@ fn empty_hint(
             "Pick a mailbox in the sidebar.".to_owned(),
             false,
         ),
-        Some(ListSource::Mailbox(_)) if empty => match filter_names(filter) {
-            Some(names) => (
+        Some(ListSource::Mailbox(_)) if empty => match (filter_names(filter), text.is_empty()) {
+            (Some(names), true) => (
                 icondata::LuInbox,
                 "No matching messages".to_owned(),
                 format!("No messages in this folder match the filter ({names})."),
                 true,
             ),
-            None => (
+            (Some(names), false) => (
+                icondata::LuListFilter,
+                "No matching messages".to_owned(),
+                format!("No messages in this folder match “{text}” and the filter ({names})."),
+                true,
+            ),
+            (None, false) => (
+                icondata::LuListFilter,
+                "No matching messages".to_owned(),
+                format!("No messages in this folder match “{text}”."),
+                true,
+            ),
+            (None, true) => (
                 icondata::LuInbox,
                 "No messages".to_owned(),
                 "This mailbox is empty.".to_owned(),
@@ -961,7 +988,7 @@ fn empty_hint(
 }
 
 /// The hint shown instead of rows; when a filter hid every message, with a button that shows
-/// them all.
+/// them all (it clears the quick filter's text and the marks).
 #[component]
 fn ListEmptyState(source: Memo<Option<ListSource>>, loaded: RwSignal<bool>) -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -969,7 +996,7 @@ fn ListEmptyState(source: Memo<Option<ListSource>>, loaded: RwSignal<bool>) -> i
         let empty = loaded.get() && ui.list().with(|list| list.order.is_empty());
         let filter = ui.list_filter().get();
         let (icon, title, text, filtered) =
-            source.with(|source| empty_hint(source.as_ref(), empty, filter))?;
+            source.with(|source| empty_hint(source.as_ref(), empty, &filter))?;
         Some(view! {
             <div class="empty-state list-empty">
                 <div class="empty-icon"><Icon icon /></div>
@@ -1350,7 +1377,7 @@ fn filter_symbol(mark: Mark) -> AnyView {
 #[component]
 fn FilterToggle(mark: Mark, enabled: Signal<bool>, button_class: &'static str) -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let on = move || enabled.get() && mark.is_on(ui.list_filter().get());
+    let on = move || enabled.get() && ui.list_filter().with(|filter| mark.is_on(filter));
     view! {
         <button
             type="button"
@@ -1359,7 +1386,9 @@ fn FilterToggle(mark: Mark, enabled: Signal<bool>, button_class: &'static str) -
             aria-pressed=move || on().to_string()
             data-tooltip=move || mark.filter_title(on())
             disabled=move || !enabled.get()
-            on:click=move |_| ui.list_filter().update(|filter| *filter = mark.toggled(*filter))
+            on:click=move |_| ui
+                .list_filter()
+                .update(|filter| *filter = mark.toggled(std::mem::take(filter)))
         >
             {filter_symbol(mark)}
         </button>
@@ -1379,49 +1408,181 @@ fn FilterHeader(source: Memo<Option<ListSource>>, mark: Mark) -> impl IntoView {
     }
 }
 
-/// Above the list while a folder is open: the filters most often wanted as labelled toggles,
-/// for those who do not know the icon headers or the search syntax. On a folder's list they are
-/// the headers' filters (the same state, so both show it); while a search runs they add their
-/// filter to the query or take it out, so they combine with what was typed.
+/// The state of the quick filter's field: what is typed, and the text that waits for typing
+/// to pause (by its ticket: a newer one, or the text applied meanwhile, makes it do nothing).
+#[derive(Clone, Copy)]
+struct QuickFilterField {
+    ui: Ui,
+    typed: RwSignal<String>,
+    pending: StoredValue<u32>,
+    input: NodeRef<html::Input>,
+}
+
+impl QuickFilterField {
+    /// The field with the list filter's text; it empties when the filter loses its text.
+    fn new(ui: Ui) -> Self {
+        let field = Self {
+            ui,
+            typed: RwSignal::new(
+                ui.list_filter()
+                    .with_untracked(|filter| filter.text.clone()),
+            ),
+            pending: StoredValue::new(0),
+            input: NodeRef::new(),
+        };
+        field.follow_reset();
+        field
+    }
+
+    /// The filter lost its text (another folder opened, "Show all messages"): the field
+    /// empties too, and what waits for the pause is dropped.
+    fn follow_reset(self) {
+        let cleared =
+            Memo::new(move |_| self.ui.list_filter().with(|filter| filter.text.is_empty()));
+        let folder = Memo::new(move |_| {
+            self.ui
+                .mailbox
+                .with(|open| open.as_ref().map(|open| open.id))
+        });
+        Effect::new(move |_| {
+            folder.track();
+            if cleared.get() {
+                self.cancel();
+                self.typed.set(String::new());
+            }
+        });
+    }
+
+    /// Drops the text that waits for the pause; the ticket of the next one.
+    fn cancel(self) -> u32 {
+        let ticket = self.pending.get_value().wrapping_add(1);
+        self.pending.set_value(ticket);
+        ticket
+    }
+
+    /// Filters the list by `text` (trimmed) at once.
+    fn apply(self, text: &str) {
+        self.cancel();
+        let text = text.trim();
+        let filter = self.ui.list_filter();
+        if filter.with_untracked(|filter| filter.text != text) {
+            filter.update(|filter| text.clone_into(&mut filter.text));
+        }
+    }
+
+    /// Filters the list by `text` once typing pauses, unless more is typed meanwhile.
+    fn apply_soon(self, text: String) {
+        let ticket = self.cancel();
+        set_timeout(
+            move || {
+                if self.pending.try_get_value() == Some(ticket) {
+                    self.apply(&text);
+                }
+            },
+            crate::search::TYPING_PAUSE,
+        );
+    }
+
+    /// `text` was typed: an empty field shows the whole folder at once; as in the search box,
+    /// a first letter waits for a second one.
+    fn typed_text(self, text: String) {
+        self.typed.set(text.clone());
+        if text.trim().is_empty() {
+            self.apply("");
+        } else if crate::search::searches_as_typed(&text) {
+            self.apply_soon(text);
+        }
+    }
+
+    /// Empties the field and the filter's text.
+    fn clear(self) {
+        self.typed.set(String::new());
+        self.apply("");
+    }
+
+    /// Escape clears the field (in an empty one, leaves it), Enter filters at once, ↓ moves
+    /// on to the first row.
+    fn key_down(self, event: &web_sys::KeyboardEvent) {
+        match event.key().as_str() {
+            "Escape" => {
+                event.prevent_default();
+                if self.typed.with_untracked(String::is_empty) {
+                    if let Some(element) = self.input.get_untracked() {
+                        let _ = element.blur();
+                    }
+                } else {
+                    self.clear();
+                }
+            }
+            "Enter" if !keys::is_composing(event) => {
+                event.prevent_default();
+                self.apply(&self.typed.get_untracked());
+            }
+            "ArrowDown"
+                if !keys::is_composing(event) && crate::search::focus_first_hit(self.ui) =>
+            {
+                event.prevent_default();
+            }
+            _ => {}
+        }
+    }
+
+    /// The × clears the field; the focus stays in it.
+    fn clear_and_focus(self) {
+        self.clear();
+        if let Some(element) = self.input.get_untracked() {
+            let _ = element.focus();
+        }
+    }
+}
+
+/// The quick filter: a text field by the search box that narrows the open folder's list as you
+/// type, once typing pauses (Enter at once, an emptied field at once). A message stays when
+/// every word typed starts a word of its sender, recipients or subject, without case or
+/// accents; the list keeps its order and its icon filters. Escape or the × clears it (Escape
+/// in the empty field leaves it), ↓ moves on to the first row; another folder clears it too.
 #[component]
-fn QuickFilters() -> impl IntoView {
+pub(crate) fn QuickFilter() -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let parsed = Memo::new(move |_| ParsedQuery::parse(&ui.query.get()));
-    let on = move |mark: Mark| {
-        if ui.query.with(|query| query.trim().is_empty()) {
-            mark.is_on(ui.list_filter().get())
-        } else {
-            parsed.with(|parsed| parsed.filters.contains(&mark.search_filter()))
-        }
-    };
-    let toggle = move |mark: Mark| {
-        let query = ui.query.get_untracked();
-        if query.trim().is_empty() {
-            ui.list_filter()
-                .update(|filter| *filter = mark.toggled(*filter));
-        } else {
-            crate::search::search_for(
-                ui,
-                crate::search::toggled_filter(&query, &mark.search_filter()),
-            );
-        }
-    };
+    let field = QuickFilterField::new(ui);
+    let active = move || ui.list_filter().with(|filter| !filter.text.is_empty());
     view! {
-        <Show when=move || ui.mailbox.with(Option::is_some)>
-            <div class="quick-filters" role="group" aria-label="Quick filters">
-                {Mark::FILTERS.into_iter().map(|mark| view! {
-                    <button
-                        type="button"
-                        class="quick-filter"
-                        aria-pressed=move || on(mark).to_string()
-                        on:click=move |_| toggle(mark)
-                    >
-                        {filter_symbol(mark)}
-                        {mark.label()}
-                    </button>
-                }).collect_view()}
-            </div>
-        </Show>
+        <div class="quick-filter" class:active=active>
+            <Icon icon=icondata::LuListFilter />
+            <input
+                {..crate::technical_text::technical_text()}
+                type="text"
+                autocomplete="off"
+                placeholder="Filter this folder"
+                aria-label="Filter this folder"
+                node_ref=field.input
+                prop:value=move || field.typed.get()
+                on:input=move |event| field.typed_text(event_target_value(&event))
+                on:keydown=move |event| field.key_down(&event)
+            />
+            <Show when=move || !field.typed.with(String::is_empty)>
+                <button
+                    type="button"
+                    class="quick-filter-clear"
+                    aria-label="Clear the filter"
+                    data-tooltip="Clear the filter"
+                    on:click=move |_| field.clear_and_focus()
+                >
+                    <Icon icon=icondata::LuX />
+                </button>
+            </Show>
+        </div>
+    }
+}
+
+/// What the live region under the list says about the quick filter: how many messages of the
+/// folder match its text. Nothing without text, or while the list loads.
+fn quick_filter_status(filtering: bool, loaded: bool, count: usize) -> String {
+    match (filtering && loaded, count) {
+        (false, _) => String::new(),
+        (true, 0) => "No messages match the filter".to_owned(),
+        (true, 1) => "1 message matches the filter".to_owned(),
+        (true, count) => format!("{count} messages match the filter"),
     }
 }
 
@@ -1437,8 +1598,8 @@ fn search_status(searching: bool, loaded: bool, count: usize, more: bool) -> Str
     }
 }
 
-/// Announces the outcome of a search to screen readers, politely (a refused query is
-/// announced at the search box).
+/// Announces the outcome of a search, or how many messages the quick filter left, to screen
+/// readers, politely (a refused query is announced at the search box).
 #[component]
 fn SearchStatus(loading: Loading) -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -1447,6 +1608,10 @@ fn SearchStatus(loading: Loading) -> impl IntoView {
             .source
             .with(|source| matches!(source, Some(ListSource::Search(_))));
         let count = ui.list().with(|list| list.order.len());
+        if !searching {
+            let filtering = ui.list_filter().with(|filter| !filter.text.is_empty());
+            return quick_filter_status(filtering, loading.loaded.get(), count);
+        }
         let more = loading.next.with_value(Option::is_some);
         search_status(searching, loading.loaded.get(), count, more)
     };
@@ -1455,22 +1620,25 @@ fn SearchStatus(loading: Loading) -> impl IntoView {
 
 /// Whether the list shows a mailbox, not search hits. Read in a reactive context, it tracks
 /// both.
-fn listing_mailbox(ui: Ui) -> bool {
+pub(crate) fn listing_mailbox(ui: Ui) -> bool {
     ui.mailbox.with(Option::is_some) && ui.query.with(|query| query.trim().is_empty())
 }
 
-/// By the list's title: what the filter hides, `Filtered: unread, flagged`, so that a short or
-/// empty list explains itself.
+/// By the quick filter: what the icon filters hide, `Filtered: unread, flagged`, so that a
+/// short or empty list explains itself.
 #[component]
 pub(crate) fn FilterHint() -> impl IntoView {
     let ui = expect_context::<Ui>();
     move || {
-        let hint = filter_hint(ui.list_filter().get()).filter(|_| listing_mailbox(ui))?;
+        let hint = ui
+            .list_filter()
+            .with(filter_hint)
+            .filter(|_| listing_mailbox(ui))?;
         Some(view! { <span class="list-filter-hint">{hint}</span> })
     }
 }
 
-/// By the list's title beside the reader (where there are no column headers): what a
+/// By the quick filter beside the reader (where there are no column headers): what a
 /// mailbox's list is sorted by and which way, and its filters. Not while searching: search
 /// hits keep the search's own order.
 #[component]
@@ -1557,9 +1725,10 @@ fn follow_size(
             frame.cancel();
         }
     });
-    // The quick filters above the list come and go with an open folder, and change its height.
+    // The quick filter's row over the list comes and goes with a listed folder (not search
+    // hits), and changes the list's height.
     Effect::new(move |_| {
-        let _has_folder = ui.mailbox.with(Option::is_some);
+        let _listing = listing_mailbox(ui);
         request_animation_frame(measure);
     });
     follow_pane_size(ui, container, measure);
@@ -1651,11 +1820,10 @@ pub(crate) fn MessageList() -> impl IntoView {
         )
     };
     view! {
-        <QuickFilters />
         <div
             class="message-grid"
             role="grid"
-            aria-label="Messages"
+            aria-label=move || list_label(ui)
             aria-multiselectable="true"
             aria-rowcount=move || count.get() + header_rows()
             on:keydown=move |event| list_keys(ui, loading, &event)
@@ -1714,6 +1882,24 @@ mod tests {
             has_attachments: false,
             mailbox: Some(2),
         }
+    }
+
+    #[test]
+    fn the_live_region_says_how_many_messages_the_quick_filter_left() {
+        assert_eq!(quick_filter_status(false, true, 3), "");
+        assert_eq!(quick_filter_status(true, false, 3), "", "still loading");
+        assert_eq!(
+            quick_filter_status(true, true, 0),
+            "No messages match the filter"
+        );
+        assert_eq!(
+            quick_filter_status(true, true, 1),
+            "1 message matches the filter"
+        );
+        assert_eq!(
+            quick_filter_status(true, true, 7),
+            "7 messages match the filter"
+        );
     }
 
     #[test]
@@ -1805,21 +1991,30 @@ mod tests {
     #[test]
     fn the_icon_headers_toggle_filters_that_say_what_they_do() {
         let none = MessageFilter::default();
-        assert_eq!(filter_hint(none), None);
-        let unread = Mark::Unread.toggled(none);
-        assert!(Mark::Unread.is_on(unread));
-        assert!(!Mark::Flagged.is_on(unread));
+        assert_eq!(filter_hint(&none), None);
+        let unread = Mark::Unread.toggled(none.clone());
+        assert!(Mark::Unread.is_on(&unread));
+        assert!(!Mark::Flagged.is_on(&unread));
         let both = Mark::Flagged.toggled(unread);
         assert_eq!(
-            filter_hint(both).as_deref(),
+            filter_hint(&both).as_deref(),
             Some("Filtered: unread, flagged")
         );
         let all = Mark::Attachments.toggled(both);
         assert_eq!(
-            filter_hint(all).as_deref(),
+            filter_hint(&all).as_deref(),
             Some("Filtered: unread, flagged, with attachments")
         );
-        assert_eq!(Mark::Unread.toggled(Mark::Unread.toggled(none)), none);
+        assert_eq!(
+            Mark::Unread.toggled(Mark::Unread.toggled(none.clone())),
+            none
+        );
+        // The quick filter's text shows in its own field, not in the hint.
+        let text_only = MessageFilter {
+            text: "mara".to_owned(),
+            ..MessageFilter::default()
+        };
+        assert_eq!(filter_hint(&text_only), None);
         assert_eq!(
             Mark::Unread.filter_title(false),
             "Show only unread messages"
@@ -1836,7 +2031,7 @@ mod tests {
     fn an_empty_list_says_when_the_filter_hid_every_message() {
         let open = ListSource::Mailbox(crate::state::OpenMailbox::of(&mailbox(None)));
         let only_flagged = Mark::Flagged.toggled(MessageFilter::default());
-        let (_, title, text, filtered) = empty_hint(Some(&open), true, only_flagged).unwrap();
+        let (_, title, text, filtered) = empty_hint(Some(&open), true, &only_flagged).unwrap();
         assert_eq!(title, "No matching messages");
         assert_eq!(
             text,
@@ -1844,10 +2039,28 @@ mod tests {
         );
         assert!(filtered);
         let (_, title, _, filtered) =
-            empty_hint(Some(&open), true, MessageFilter::default()).unwrap();
+            empty_hint(Some(&open), true, &MessageFilter::default()).unwrap();
         assert_eq!(title, "No messages");
         assert!(!filtered);
-        assert!(empty_hint(Some(&open), false, only_flagged).is_none());
+        assert!(empty_hint(Some(&open), false, &only_flagged).is_none());
+        // The quick filter's text, alone and with a mark.
+        let text_only = MessageFilter {
+            text: " mara ".to_owned(),
+            ..MessageFilter::default()
+        };
+        let (_, title, text, filtered) = empty_hint(Some(&open), true, &text_only).unwrap();
+        assert_eq!(title, "No matching messages");
+        assert_eq!(text, "No messages in this folder match “mara”.");
+        assert!(filtered);
+        let flagged_text = MessageFilter {
+            flagged: true,
+            ..text_only
+        };
+        let (_, _, text, _) = empty_hint(Some(&open), true, &flagged_text).unwrap();
+        assert_eq!(
+            text,
+            "No messages in this folder match “mara” and the filter (flagged)."
+        );
     }
 
     #[test]

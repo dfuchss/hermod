@@ -610,23 +610,30 @@ select:disabled { opacity: .55; cursor: default; }
 }
 .chip-remove:hover { background: var(--accent-soft); }
 .chip-remove svg { width: var(--icon-xs); height: var(--icon-xs); }
-/* The quick filters above the list: labelled toggles in the chips' shape; on, they glow as
-   the filter headers do. */
-.quick-filters { display: flex; flex-wrap: wrap; flex: none; gap: var(--space-1-5); padding: 0 var(--space-4) var(--space-2); }
-.quick-filter {
-  gap: var(--space-1-5); height: var(--control-h-xs); padding: 0 10px; border: 1px solid var(--line);
-  border-radius: var(--radius-pill); background: transparent; box-shadow: none;
-  color: var(--text-secondary); font-size: var(--text-sm); font-weight: var(--weight-medium);
+/* The row of a listed folder: the quick filter, the filter hint and (beside the reader) the
+   sort control; under the search box beside the reader, left of it above the reader. */
+.list-toolbar { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-2); min-width: 0; }
+/* The quick filter: a compact field in the search box's look; with text it glows as the
+   filter headers do, so a narrowed list shows why. */
+.quick-filter { position: relative; display: flex; align-items: center; flex: 1 1 180px; min-width: 120px; max-width: 360px; }
+.quick-filter > svg {
+  position: absolute; left: 9px; width: var(--icon-sm); height: var(--icon-sm);
+  color: var(--text-tertiary); pointer-events: none;
 }
-.quick-filter svg { width: var(--icon-xs); height: var(--icon-xs); }
-.quick-filter .filter-dot { width: 7px; height: 7px; }
-.quick-filter:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
-.quick-filter[aria-pressed="true"], .quick-filter[aria-pressed="true"]:hover:not(:disabled) {
-  color: var(--accent-text); background: var(--accent-soft); border-color: var(--accent-ring);
+.quick-filter input {
+  width: 100%; height: var(--control-h-sm); padding-left: 30px; padding-right: 28px; font-size: var(--text-sm);
+  background: var(--surface-sunken); border-color: var(--line);
 }
-.list-title { display: flex; align-items: baseline; gap: var(--space-2); margin-top: var(--space-3); min-width: 0; }
-.list-title h1 { font-size: var(--text-xl); font-weight: var(--weight-bold); letter-spacing: -.015em; line-height: var(--leading-tight); }
-.list-title .list-subtitle { font-size: var(--text-sm); color: var(--text-tertiary); white-space: nowrap; }
+.quick-filter input:focus-visible { background: var(--surface-raised); }
+.quick-filter.active input { border-color: var(--accent-ring); }
+.quick-filter.active > svg { color: var(--accent-text); }
+.quick-filter-clear {
+  position: absolute; right: 3px; display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; padding: 0; border: none; border-radius: var(--radius-pill);
+  background: transparent; box-shadow: none; color: var(--text-tertiary);
+}
+.quick-filter-clear:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+.quick-filter-clear svg { width: var(--icon-xs); height: var(--icon-xs); }
 
 .message-list { flex: 1; min-height: 0; overflow-y: auto; position: relative; outline: none; overscroll-behavior: contain; }
 .list-spacer { position: relative; width: 100%; }
@@ -1029,7 +1036,7 @@ button.address-button.sender-button { display: inline-flex; align-items: baselin
 .list-pane:has(.search-suggestions, .search-help:not([hidden])) { position: relative; z-index: 3; }
 .mail-panes.stacked .list-pane:has(.search-suggestions, .search-help:not([hidden])) { overflow: visible; }
 .mail-panes.stacked .list-header > .search { grid-column: 2; grid-row: 1; }
-.mail-panes.stacked .list-header > .list-title { grid-column: 1; grid-row: 1; margin-top: 0; }
+.mail-panes.stacked .list-header > .list-toolbar { grid-column: 1; grid-row: 1; margin-top: 0; }
 .mail-panes.stacked .message-grid, .mail-panes.stacked .draft-list {
   min-height: calc(var(--control-h-sm) + 2px + 2 * var(--row-h));
 }
@@ -1121,14 +1128,14 @@ button.address-button.sender-button { display: inline-flex; align-items: baselin
 @media (prefers-reduced-motion: reduce) {
   .list-columns .column-filter, .mark-toggle .ghost { transition: none; }
 }
-/* The sort control by the list's title (both layouts): the key and the direction. */
-.list-title .list-sort { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; margin-left: auto; align-self: center; }
+/* The sort control by the quick filter (beside the reader): the key and the direction. */
+.list-toolbar .list-sort { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; margin-left: auto; align-self: center; }
 .list-sort .sort-key { height: var(--control-h-sm); padding-top: 0; padding-bottom: 0; font-size: var(--text-sm); color: var(--text-secondary); }
 .list-sort .sort-direction { width: var(--control-h-sm); height: var(--control-h-sm); padding: 0; justify-content: center; }
 .list-sort .list-filters { display: inline-flex; align-items: center; gap: var(--space-1); margin-left: var(--space-1); }
 .list-sort .filter-toggle { width: var(--control-h-sm); height: var(--control-h-sm); padding: 0; justify-content: center; }
 /* What the filter hides, so a short or empty list explains itself. */
-.list-title .list-filter-hint { font-size: var(--text-sm); color: var(--accent-text); white-space: nowrap; }
+.list-toolbar .list-filter-hint { font-size: var(--text-sm); color: var(--accent-text); white-space: nowrap; }
 .settings {
   grid-column: 2 / -1; display: grid; grid-template-columns: var(--settings-nav-w) minmax(0, 1fr); min-height: 0;
   background: var(--surface-list);
