@@ -38,11 +38,25 @@ const PASSPHRASE_TEXTS: [&str; 4] = [
 /// Log text of an `AuthEnvelopedData` message whose authentication tag does not match.
 const NOT_AUTHENTIC_TEXT: &str = "data is not authentic";
 
-/// The DER of the content type `id-ct-authEnvelopedData` (1.2.840.113549.1.9.16.1.23, RFC
-/// 5083): the only CMS encryption with integrity protection.
-const AUTH_ENVELOPED_DATA: [u8; 13] = [
-    0x06, 0x0b, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x01, 0x17,
+/// The content type `id-ct-authEnvelopedData` (1.2.840.113549.1.9.16.1.23, RFC 5083), as the
+/// bytes of the OID: the only CMS encryption that can have integrity protection.
+const AUTH_ENVELOPED_DATA: [u8; 11] = [
+    0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x01, 0x17,
 ];
+
+/// The ciphers that protect the integrity of `AuthEnvelopedData`, as the bytes of their OIDs:
+/// AES-128-, AES-192- and AES-256-GCM (2.16.840.1.101.3.4.1.6, .26 and .46, RFC 5084). Not
+/// CCM or others: GCM is the mode gpgsm is known to check the tag of. gpgsm also decrypts
+/// `AuthEnvelopedData` with a CBC cipher and then checks nothing (2.5.24), so the content type
+/// alone proves nothing.
+const AUTHENTICATED_CIPHERS: [[u8; 9]; 3] = [
+    [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x06],
+    [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x1a],
+    [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2e],
+];
+
+/// How deep elements of indefinite length may nest before a message counts as unreadable.
+const MAX_BER_DEPTH: usize = 32;
 
 /// The line of gpgsm's audit log that sums up the revocation checks of a signer's chain; only
 /// `Good` means a CRL (or OCSP) check was made and passed. gpgsm skips certificates without a
@@ -631,7 +645,8 @@ impl CryptoBackend for GpgsmBackend {
     /// Decrypts `EnvelopedData` or `AuthEnvelopedData`. gpgsm says `DECRYPTION_OKAY` even for
     /// data that is not encrypted at all, and not at all for good `AuthEnvelopedData`, so only
     /// a clean exit for a message with recipients (`ENC_TO`) and content counts. Only
-    /// `AuthEnvelopedData` is integrity protected (gpgsm refuses it when its tag fails).
+    /// `AuthEnvelopedData` with AES-GCM is integrity protected (gpgsm refuses it when its tag
+    /// fails).
     async fn decrypt(&self, data: &[u8], prompt: PassphrasePrompt) -> Result<Decrypted, GpgError> {
         let decrypt = arguments(&["--decrypt", "--output", "-"]);
         let output = self.run(decrypt, data, prompt).await?;
@@ -649,7 +664,7 @@ impl CryptoBackend for GpgsmBackend {
         }
         Ok(Decrypted {
             plaintext: output.stdout,
-            integrity_protected: is_auth_enveloped(data),
+            integrity_protected: is_integrity_protected(data),
             signatures: Vec::new(),
             encrypted_to,
         })
@@ -749,23 +764,173 @@ fn decrypted_past_other_recipients(output: &RunOutput) -> bool {
         })
 }
 
-/// Whether the DER `ContentInfo` `data` is `AuthEnvelopedData`: a SEQUENCE whose first
-/// element is that content type. Anything else, or anything unreadable, counts as not.
-fn is_auth_enveloped(data: &[u8]) -> bool {
-    let Some((&0x30, rest)) = data.split_first() else {
-        return false;
+/// Whether the `ContentInfo` `data` (DER or BER) is `AuthEnvelopedData` encrypted with
+/// AES-GCM. Anything else, or anything unreadable, counts as not.
+fn is_integrity_protected(data: &[u8]) -> bool {
+    auth_enveloped_cipher(data).is_some_and(|cipher| {
+        AUTHENTICATED_CIPHERS
+            .iter()
+            .any(|authenticated| cipher == authenticated)
+    })
+}
+
+/// BER tags of the elements read here.
+const INTEGER: u8 = 0x02;
+const OCTET_STRING: u8 = 0x04;
+const OCTET_STRING_CONSTRUCTED: u8 = 0x24;
+const OBJECT_IDENTIFIER: u8 = 0x06;
+const SEQUENCE: u8 = 0x30;
+const SET: u8 = 0x31;
+/// Context-specific tags `[n]`, primitive or constructed.
+const CONTEXT_0: u8 = 0x80;
+const CONTEXT_0_CONSTRUCTED: u8 = 0xa0;
+const CONTEXT_1_CONSTRUCTED: u8 = 0xa1;
+const CONTEXT_2_CONSTRUCTED: u8 = 0xa2;
+
+/// The content encryption algorithm (the bytes of its OID) of the `ContentInfo` `data` when it
+/// is a well-formed `AuthEnvelopedData` (RFC 5652, 5083) and nothing follows it; None otherwise.
+fn auth_enveloped_cipher(data: &[u8]) -> Option<&[u8]> {
+    let (content_info, rest) = read_element(data, 0)?;
+    if content_info.tag != SEQUENCE || !rest.is_empty() {
+        return None;
+    }
+    let mut fields = Elements::of(content_info, 0);
+    if fields.take(OBJECT_IDENTIFIER)?.content != AUTH_ENVELOPED_DATA {
+        return None;
+    }
+    let explicit = fields.take(CONTEXT_0_CONSTRUCTED)?;
+    fields.end()?;
+    let mut inner = Elements::of(explicit, 1);
+    let auth_enveloped = inner.take(SEQUENCE)?;
+    inner.end()?;
+
+    let mut fields = Elements::of(auth_enveloped, 2);
+    fields.take(INTEGER)?;
+    fields.skip(CONTEXT_0_CONSTRUCTED); // originatorInfo
+    fields.take(SET)?; // recipientInfos
+    let encrypted_content_info = fields.take(SEQUENCE)?;
+    fields.skip(CONTEXT_1_CONSTRUCTED); // authAttrs
+    if !fields.skip(OCTET_STRING) {
+        fields.take(OCTET_STRING_CONSTRUCTED)?; // mac
+    }
+    fields.skip(CONTEXT_2_CONSTRUCTED); // unauthAttrs
+    fields.end()?;
+
+    let mut fields = Elements::of(encrypted_content_info, 3);
+    fields.take(OBJECT_IDENTIFIER)?;
+    let algorithm = fields.take(SEQUENCE)?;
+    if !fields.skip(CONTEXT_0) {
+        fields.skip(CONTEXT_0_CONSTRUCTED); // encryptedContent
+    }
+    fields.end()?;
+
+    let mut fields = Elements::of(algorithm, 4);
+    let cipher = fields.take(OBJECT_IDENTIFIER)?;
+    fields.skip_any(); // parameters
+    fields.end()?;
+    Some(cipher.content)
+}
+
+/// One BER element: its tag and its content (without the end mark of an indefinite length).
+#[derive(Clone, Copy)]
+struct Element<'a> {
+    tag: u8,
+    content: &'a [u8],
+}
+
+/// Reads the BER element at the start of `data`, nested `depth` deep; returns it and the bytes
+/// after it. Takes single-byte tags, definite lengths of up to 4 bytes, and indefinite lengths
+/// of constructed elements, whose end is found by reading their elements down to
+/// `MAX_BER_DEPTH`. Anything else, or anything cut short, is None.
+fn read_element(data: &[u8], depth: usize) -> Option<(Element<'_>, &[u8])> {
+    if depth > MAX_BER_DEPTH {
+        return None;
+    }
+    let (&tag, rest) = data.split_first()?;
+    // Tag 0 is only the end mark of an indefinite length; 0x1f starts a multi-byte tag.
+    if tag == 0 || tag & 0x1f == 0x1f {
+        return None;
+    }
+    let (&length, rest) = rest.split_first()?;
+    let length = match length {
+        0..=0x7f => usize::from(length),
+        0x80 => return indefinite(tag, rest, depth),
+        0x81..=0x84 => {
+            let (bytes, after) = rest.split_at_checked(usize::from(length & 0x7f))?;
+            let length = bytes.iter().try_fold(0_usize, |length, &byte| {
+                length.checked_mul(0x100)?.checked_add(usize::from(byte))
+            })?;
+            return split(tag, after, length);
+        }
+        _ => return None,
     };
-    let Some((&length, rest)) = rest.split_first() else {
-        return false;
-    };
-    // Short form, indefinite (BER, 0x80) or long form with up to 4 length bytes.
-    let skip = match length {
-        0..=0x80 => 0,
-        0x81..=0x84 => usize::from(length & 0x7f),
-        _ => return false,
-    };
-    rest.get(skip..)
-        .is_some_and(|content| content.starts_with(&AUTH_ENVELOPED_DATA))
+    split(tag, rest, length)
+}
+
+/// The element `tag` whose content is the first `length` bytes of `data`, and the rest.
+fn split(tag: u8, data: &[u8], length: usize) -> Option<(Element<'_>, &[u8])> {
+    let (content, rest) = data.split_at_checked(length)?;
+    Some((Element { tag, content }, rest))
+}
+
+/// The constructed element `tag` of indefinite length whose content starts `data`: its
+/// elements up to the end mark `00 00`, and the bytes after that mark.
+fn indefinite(tag: u8, data: &[u8], depth: usize) -> Option<(Element<'_>, &[u8])> {
+    if tag & 0x20 == 0 {
+        return None;
+    }
+    let mut rest = data;
+    loop {
+        if let Some(after) = rest.strip_prefix(&[0, 0]) {
+            let content = data.get(..data.len() - rest.len())?;
+            return Some((Element { tag, content }, after));
+        }
+        // Every element takes at least two bytes, so this ends.
+        rest = read_element(rest, depth + 1)?.1;
+    }
+}
+
+/// The elements in the content of a constructed element, read one after another.
+struct Elements<'a> {
+    rest: &'a [u8],
+    depth: usize,
+}
+
+impl<'a> Elements<'a> {
+    /// The elements of `parent`, which is nested `depth` deep.
+    fn of(parent: Element<'a>, depth: usize) -> Self {
+        Self {
+            rest: parent.content,
+            depth: depth + 1,
+        }
+    }
+
+    /// Reads past the next element, whatever its tag, if there is a readable one.
+    fn skip_any(&mut self) {
+        if let Some((_, rest)) = read_element(self.rest, self.depth) {
+            self.rest = rest;
+        }
+    }
+
+    /// The next element if it is a readable one with `tag`; otherwise None, and nothing read.
+    fn take(&mut self, tag: u8) -> Option<Element<'a>> {
+        let (element, rest) = read_element(self.rest, self.depth)?;
+        if element.tag != tag {
+            return None;
+        }
+        self.rest = rest;
+        Some(element)
+    }
+
+    /// Reads past the next element if it has `tag` (an optional one); whether it did.
+    fn skip(&mut self, tag: u8) -> bool {
+        self.take(tag).is_some()
+    }
+
+    /// Some when every element was read.
+    fn end(&self) -> Option<()> {
+        self.rest.is_empty().then_some(())
+    }
 }
 
 #[cfg(test)]
@@ -833,33 +998,194 @@ mod tests {
         )));
     }
 
-    #[test]
-    fn only_auth_enveloped_data_counts_as_integrity_protected() {
-        let content_info = |length: &[u8], oid: &[u8]| {
-            let mut der = vec![0x30];
-            der.extend_from_slice(length);
-            der.extend_from_slice(oid);
-            der.extend_from_slice(&[0xa0, 0x80]);
-            der
-        };
-        let enveloped = [
-            0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x03,
-        ];
-        for length in [&[0x80][..], &[0x7f], &[0x81, 0xff], &[0x82, 0x12, 0x34]] {
-            assert!(is_auth_enveloped(&content_info(
-                length,
-                &AUTH_ENVELOPED_DATA
-            )));
-            assert!(!is_auth_enveloped(&content_info(length, &enveloped)));
+    /// AES-256-CBC (2.16.840.1.101.3.4.1.42), which has no tag to check.
+    const AES_256_CBC: [u8; 9] = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2a];
+    /// AES-256-CCM (2.16.840.1.101.3.4.1.47), authenticated but not checked by gpgsm.
+    const AES_256_CCM: [u8; 9] = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2f];
+    /// `id-envelopedData` (1.2.840.113549.1.7.3) and `id-data` (1.2.840.113549.1.7.1).
+    const ENVELOPED_DATA: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x03];
+    const DATA: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01];
+
+    /// A DER element (definite length, short or long form).
+    fn der(tag: u8, content: &[u8]) -> Vec<u8> {
+        let mut element = vec![tag];
+        match u8::try_from(content.len()) {
+            Ok(length) if length < 0x80 => element.push(length),
+            _ => {
+                let length = u32::try_from(content.len()).expect("length").to_be_bytes();
+                let skip = length.iter().take_while(|&&byte| byte == 0).count();
+                element.push(0x80 | u8::try_from(4 - skip).expect("count"));
+                element.extend_from_slice(&length[skip..]);
+            }
         }
-        assert!(!is_auth_enveloped(&content_info(
-            &[0x85, 0, 0, 0, 0, 1],
-            &AUTH_ENVELOPED_DATA
-        )));
-        assert!(!is_auth_enveloped(b""));
-        assert!(!is_auth_enveloped(&[0x30]));
-        // Base64 or anything else is not DER of that type.
-        assert!(!is_auth_enveloped(b"MIAGCyqGSIb3DQEJEAEXoIA"));
+        element.extend_from_slice(content);
+        element
+    }
+
+    /// A BER element of indefinite length, as gpgsm writes them.
+    fn ber(tag: u8, content: &[u8]) -> Vec<u8> {
+        [&[tag, 0x80], content, &[0, 0]].concat()
+    }
+
+    /// A `ContentInfo` of `content_type` around `AuthEnvelopedData` encrypted with `cipher`,
+    /// constructed elements written by `wrap`, with an `originatorInfo` if `originator`.
+    fn message(
+        content_type: &[u8],
+        cipher: &[u8],
+        originator: bool,
+        wrap: fn(u8, &[u8]) -> Vec<u8>,
+    ) -> Vec<u8> {
+        let issuer = wrap(SEQUENCE, &der(SET, &der(SEQUENCE, &der(0x0c, b"CA"))));
+        let recipient = wrap(
+            SEQUENCE,
+            &[
+                der(INTEGER, &[0]),
+                wrap(SEQUENCE, &[issuer, der(INTEGER, &[7])].concat()),
+                der(OCTET_STRING, &[0x55; 200]),
+            ]
+            .concat(),
+        );
+        let algorithm = wrap(
+            SEQUENCE,
+            &[der(OBJECT_IDENTIFIER, cipher), der(OCTET_STRING, &[1; 12])].concat(),
+        );
+        let ciphertext = wrap(CONTEXT_0_CONSTRUCTED, &der(OCTET_STRING, b"ciphertext"));
+        let encrypted = wrap(
+            SEQUENCE,
+            &[der(OBJECT_IDENTIFIER, &DATA), algorithm, ciphertext].concat(),
+        );
+        let mut fields = der(INTEGER, &[0]);
+        if originator {
+            let certificates = wrap(CONTEXT_0_CONSTRUCTED, &der(SEQUENCE, b"certificate"));
+            fields.extend(wrap(CONTEXT_0_CONSTRUCTED, &certificates));
+        }
+        fields.extend(wrap(SET, &recipient));
+        fields.extend(encrypted);
+        fields.extend(der(OCTET_STRING, &[0; 16]));
+        let content = wrap(CONTEXT_0_CONSTRUCTED, &wrap(SEQUENCE, &fields));
+        wrap(
+            SEQUENCE,
+            &[der(OBJECT_IDENTIFIER, content_type), content].concat(),
+        )
+    }
+
+    #[test]
+    fn only_auth_enveloped_data_with_aes_gcm_counts_as_integrity_protected() {
+        for wrap in [der, ber] {
+            for originator in [false, true] {
+                for cipher in AUTHENTICATED_CIPHERS {
+                    let gcm = message(&AUTH_ENVELOPED_DATA, &cipher, originator, wrap);
+                    assert!(is_integrity_protected(&gcm), "{gcm:02x?}");
+                    let enveloped = message(&ENVELOPED_DATA, &cipher, originator, wrap);
+                    assert!(!is_integrity_protected(&enveloped));
+                }
+                for cipher in [AES_256_CBC, AES_256_CCM] {
+                    let other = message(&AUTH_ENVELOPED_DATA, &cipher, originator, wrap);
+                    assert!(!is_integrity_protected(&other), "{other:02x?}");
+                }
+            }
+        }
+    }
+
+    /// A message relabelled from `EnvelopedData`, as an attacker would, or otherwise not quite
+    /// `AuthEnvelopedData`, counts as not protected; nothing malformed panics.
+    #[test]
+    fn malformed_auth_enveloped_data_counts_as_not_protected() {
+        let gcm = AUTHENTICATED_CIPHERS[2];
+        for wrap in [der, ber] {
+            let good = message(&AUTH_ENVELOPED_DATA, &gcm, true, wrap);
+            for end in 0..good.len() {
+                assert!(!is_integrity_protected(&good[..end]), "cut at {end}");
+            }
+            assert!(!is_integrity_protected(&[&good[..], &[0]].concat()));
+            assert!(!is_integrity_protected(&[&good[..], &good[..]].concat()));
+        }
+        // Without the MAC, as EnvelopedData has none.
+        let fields = [
+            der(INTEGER, &[0]),
+            der(SET, b""),
+            der(
+                SEQUENCE,
+                &[
+                    der(OBJECT_IDENTIFIER, &DATA),
+                    der(SEQUENCE, &der(OBJECT_IDENTIFIER, &gcm)),
+                ]
+                .concat(),
+            ),
+        ]
+        .concat();
+        let content = der(CONTEXT_0_CONSTRUCTED, &der(SEQUENCE, &fields));
+        let without_mac = der(
+            SEQUENCE,
+            &[der(OBJECT_IDENTIFIER, &AUTH_ENVELOPED_DATA), content].concat(),
+        );
+        assert!(!is_integrity_protected(&without_mac));
+        // Indefinite lengths only for constructed elements; lengths of at most 4 bytes.
+        assert!(!is_integrity_protected(&[0x04, 0x80, 0, 0]));
+        assert!(!is_integrity_protected(&[0x30, 0x85, 0, 0, 0, 0, 0]));
+        assert!(!is_integrity_protected(&[
+            0x30, 0x84, 0xff, 0xff, 0xff, 0xff
+        ]));
+        assert!(!is_integrity_protected(b""));
+        assert!(!is_integrity_protected(&[0x30]));
+        assert!(!is_integrity_protected(&[0x30, 0x80]));
+        assert!(!is_integrity_protected(&[0x30, 0x80, 0, 0]));
+        // Base64 is not DER.
+        assert!(!is_integrity_protected(b"MIAGCyqGSIb3DQEJEAEXoIA"));
+    }
+
+    /// Elements of indefinite length nested deeper than the limit make a message unreadable
+    /// instead of exhausting the stack; nested less deep, they are read past.
+    #[test]
+    fn deeply_nested_elements_are_read_up_to_a_limit() {
+        let nested = |depth: usize| {
+            let mut element = der(INTEGER, &[0]);
+            for _ in 0..depth {
+                element = ber(SEQUENCE, &element);
+            }
+            element
+        };
+        let with_recipients = |recipients: &[u8]| {
+            let algorithm = ber(SEQUENCE, &der(OBJECT_IDENTIFIER, &AUTHENTICATED_CIPHERS[0]));
+            let encrypted = ber(
+                SEQUENCE,
+                &[der(OBJECT_IDENTIFIER, &DATA), algorithm].concat(),
+            );
+            let fields = [
+                der(INTEGER, &[0]),
+                ber(SET, recipients),
+                encrypted,
+                der(OCTET_STRING, &[0; 16]),
+            ]
+            .concat();
+            let content = ber(CONTEXT_0_CONSTRUCTED, &ber(SEQUENCE, &fields));
+            ber(
+                SEQUENCE,
+                &[der(OBJECT_IDENTIFIER, &AUTH_ENVELOPED_DATA), content].concat(),
+            )
+        };
+        assert!(is_integrity_protected(&with_recipients(&nested(20))));
+        assert!(!is_integrity_protected(&with_recipients(&nested(
+            MAX_BER_DEPTH
+        ))));
+        assert!(!is_integrity_protected(&with_recipients(&nested(100_000))));
+        let unterminated = [0x30, 0x80].repeat(100_000);
+        assert!(!is_integrity_protected(&unterminated));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn arbitrary_bytes_never_panic(data in proptest::collection::vec(0_u8..=0xff, 0..300)) {
+            let _ = is_integrity_protected(&data);
+        }
+
+        #[test]
+        fn changed_bytes_never_panic(at in 0_usize..400, byte in 0_u8..=0xff) {
+            let mut data = message(&AUTH_ENVELOPED_DATA, &AUTHENTICATED_CIPHERS[0], true, ber);
+            let at = at % data.len();
+            data[at] = byte;
+            let _ = is_integrity_protected(&data);
+        }
     }
 
     #[test]
