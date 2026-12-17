@@ -590,6 +590,90 @@ fn base64_decode(text: &str) -> Vec<u8> {
         .expect("base64")
 }
 
+/// EFAIL: `EnvelopedData` encrypted with AES-256-CBC, relabelled as `AuthEnvelopedData` with a
+/// made-up MAC. gpgsm decrypts it without complaint, as CBC has no tag to check, so the content
+/// type alone must not make it count as integrity protected.
+#[tokio::test]
+async fn cbc_relabelled_as_auth_enveloped_data_is_not_integrity_protected() {
+    let Some(home) = Home::new().await else {
+        return;
+    };
+    home.import_owner().await;
+    let relabelled = as_auth_enveloped(&body_of("openssl-enveloped.eml"));
+    let decrypted = home
+        .backend()
+        .decrypt(&relabelled, PassphrasePrompt::Allow)
+        .await;
+    if !ksba_reads_openssl_gcm(&home.gpgsm) {
+        // libksba before 1.9 reads no `AuthEnvelopedData` at all.
+        assert!(decrypted.is_err(), "{decrypted:?}");
+        return;
+    }
+    let decrypted = decrypted.expect("gpgsm decrypts CBC as AuthEnvelopedData");
+    assert!(String::from_utf8_lossy(&decrypted.plaintext).contains("fictional encrypted"));
+    assert!(!decrypted.integrity_protected);
+}
+
+/// `id-envelopedData` (1.2.840.113549.1.7.3) and `id-ct-authEnvelopedData`
+/// (1.2.840.113549.1.9.16.1.23), as the bytes of the OIDs.
+const ENVELOPED_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x03];
+const AUTH_ENVELOPED_DATA: &[u8] = &[
+    0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x01, 0x17,
+];
+
+/// The DER `EnvelopedData` `enveloped` (as OpenSSL writes it: no originator, no unprotected
+/// attributes) as `AuthEnvelopedData` with the same recipients and encrypted content and a MAC
+/// of zeros.
+fn as_auth_enveloped(enveloped: &[u8]) -> Vec<u8> {
+    let (_, content_info, _) = der_element(enveloped);
+    let (_, content_type, rest) = der_element(content_info);
+    assert_eq!(content_type, ENVELOPED_DATA);
+    let (_, explicit, _) = der_element(rest);
+    let (_, fields, _) = der_element(explicit);
+    let (_, _, rest) = der_element(fields);
+    let (_, _, encrypted_content_info) = der_element(rest);
+    let recipient_infos = &rest[..rest.len() - encrypted_content_info.len()];
+    let auth_enveloped = [
+        der(0x02, &[0]),
+        recipient_infos.to_vec(),
+        encrypted_content_info.to_vec(),
+        der(0x04, &[0; 16]),
+    ]
+    .concat();
+    let content = der(0xa0, &der(0x30, &auth_enveloped));
+    der(0x30, &[der(0x06, AUTH_ENVELOPED_DATA), content].concat())
+}
+
+/// The tag, the content and the bytes after the DER element at the start of `der`.
+fn der_element(der: &[u8]) -> (u8, &[u8], &[u8]) {
+    let (tag, length) = (der[0], der[1]);
+    let (length, start) = if length < 0x80 {
+        (usize::from(length), 2)
+    } else {
+        let count = usize::from(length & 0x7f);
+        let length = der[2..2 + count]
+            .iter()
+            .fold(0, |length, &byte| length * 0x100 + usize::from(byte));
+        (length, 2 + count)
+    };
+    (tag, &der[start..start + length], &der[start + length..])
+}
+
+/// A DER element.
+fn der(tag: u8, content: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(content.len()).expect("length").to_be_bytes();
+    let mut element = vec![tag];
+    if content.len() < 0x80 {
+        element.push(length[3]);
+    } else {
+        let skip = length.iter().take_while(|&&byte| byte == 0).count();
+        element.push(0x80 | u8::try_from(length.len() - skip).expect("count"));
+        element.extend_from_slice(&length[skip..]);
+    }
+    element.extend_from_slice(content);
+    element
+}
+
 /// Whether `gpgsm`'s libksba reads OpenSSL's AES-GCM `AuthEnvelopedData`: 1.9.2 (macOS) does,
 /// 1.8.0 (Fedora 45) fails with "error getting IV: Buffer too short".
 fn ksba_reads_openssl_gcm(gpgsm: &Path) -> bool {
