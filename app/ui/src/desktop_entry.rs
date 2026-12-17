@@ -25,7 +25,7 @@ fn state_text(state: &DesktopEntryState) -> String {
         }
         DesktopEntryState::Installed => "Hermod is in your app menu, with its icon.".to_owned(),
         DesktopEntryState::OtherProgram { program } if program.is_empty() => {
-            "The entry in your app menu starts another program, not this Hermod.".to_owned()
+            "The entry in your app menu does not start this Hermod.".to_owned()
         }
         DesktopEntryState::OtherProgram { program } => {
             format!("The entry in your app menu starts {program}, not this Hermod.")
@@ -120,7 +120,7 @@ mod tests {
         let unknown = DesktopEntryState::OtherProgram {
             program: String::new(),
         };
-        assert!(state_text(&unknown).contains("another program"));
+        assert!(state_text(&unknown).contains("does not start this Hermod"));
         assert!(state_text(&DesktopEntryState::Installed).contains("is in your app menu"));
     }
 }

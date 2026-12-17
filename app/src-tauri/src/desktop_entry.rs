@@ -2,28 +2,30 @@
 //! entry and its icons for the current user, below the XDG data folder, or removes them again.
 //! Nothing is written at startup. The entry starts the running program (the `AppImage` it
 //! runs as, else its executable), so a copy of Hermod outside a package (the release binary,
-//! the `AppImage`) shows in the app menu with its icon and opens `mailto:` links. macOS and
-//! Windows have nothing to offer: there the state is `None`.
+//! the `AppImage`) shows in the app menu with its icon and opens `mailto:` links. Where there
+//! is nothing to offer the state is `None`: on macOS and Windows, for a package installed
+//! under `/usr` (it brings its own entry) and for a build in a Cargo target folder. The
+//! commands do their file and bus work off the main thread.
 
 use crate::error::CommandResult;
 use hermod_protocol::DesktopEntryState;
 
 /// Whether the entry is installed; `None` where Hermod offers none.
 #[tauri::command]
-pub(crate) fn desktop_entry() -> CommandResult<Option<DesktopEntryState>> {
-    platform::state()
+pub(crate) async fn desktop_entry() -> CommandResult<Option<DesktopEntryState>> {
+    tauri::async_runtime::spawn_blocking(platform::state).await?
 }
 
 /// Installs the entry and the icons for the running program, or rewrites them.
 #[tauri::command]
-pub(crate) fn install_desktop_entry() -> CommandResult<DesktopEntryState> {
-    platform::install()
+pub(crate) async fn install_desktop_entry() -> CommandResult<DesktopEntryState> {
+    tauri::async_runtime::spawn_blocking(platform::install).await?
 }
 
 /// Removes what [`install_desktop_entry`] wrote.
 #[tauri::command]
-pub(crate) fn uninstall_desktop_entry() -> CommandResult<DesktopEntryState> {
-    platform::uninstall()
+pub(crate) async fn uninstall_desktop_entry() -> CommandResult<DesktopEntryState> {
+    tauri::async_runtime::spawn_blocking(platform::uninstall).await?
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -57,35 +59,46 @@ mod platform {
     use hermod_protocol::DesktopEntryState;
     use std::path::PathBuf;
 
+    const NOTHING_TO_OFFER: &str =
+        "Hermod installs a desktop entry only for its AppImage or its downloaded program";
+
     /// The program the entry starts: the `AppImage` Hermod runs as (its runtime names it in
-    /// `APPIMAGE`), else the running executable.
-    fn program() -> CommandResult<PathBuf> {
-        let appimage = std::env::var_os("APPIMAGE")
-            .map(PathBuf::from)
-            .filter(|file| file.is_absolute() && file.is_file());
-        match appimage {
-            Some(file) => Ok(file),
-            None => std::env::current_exe()
-                .map_err(|error| format!("Cannot find Hermod's program: {error}").into()),
+    /// `APPIMAGE`), else the running executable; `None` where there is nothing to offer. An
+    /// `APPIMAGE` that names no file offers nothing: the executable is then the `AppImage`'s
+    /// mount, which is gone after it quits.
+    fn program() -> CommandResult<Option<PathBuf>> {
+        if let Some(appimage) = std::env::var_os("APPIMAGE") {
+            let file = PathBuf::from(appimage);
+            return Ok((file.is_absolute() && file.is_file()).then_some(file));
         }
+        let executable = std::env::current_exe()
+            .map_err(|error| format!("Cannot find Hermod's program: {error}"))?;
+        Ok(linux::offered(&executable).then_some(executable))
+    }
+
+    fn offered_program() -> CommandResult<PathBuf> {
+        Ok(program()?.ok_or(NOTHING_TO_OFFER)?)
     }
 
     pub(super) fn state() -> CommandResult<Option<DesktopEntryState>> {
-        Ok(Some(linux::state(&DataHome::from_env()?, &program()?)?))
+        let Some(program) = program()? else {
+            return Ok(None);
+        };
+        Ok(Some(linux::state(&DataHome::from_env()?, &program)))
     }
 
     pub(super) fn install() -> CommandResult<DesktopEntryState> {
-        let (home, program) = (DataHome::from_env()?, program()?);
+        let (home, program) = (DataHome::from_env()?, offered_program()?);
         linux::install(&home, &program)?;
         linux::announce_icons();
-        Ok(linux::state(&home, &program)?)
+        Ok(linux::state(&home, &program))
     }
 
     pub(super) fn uninstall() -> CommandResult<DesktopEntryState> {
-        let (home, program) = (DataHome::from_env()?, program()?);
+        let (home, program) = (DataHome::from_env()?, offered_program()?);
         linux::uninstall(&home)?;
         linux::announce_icons();
-        Ok(linux::state(&home, &program)?)
+        Ok(linux::state(&home, &program))
     }
 }
 
@@ -252,31 +265,53 @@ mod linux {
             )
     }
 
-    /// Whether the entry exists and starts `program`, as its `Exec` says. An entry written by
-    /// hand counts as well when it starts the same file.
-    pub(super) fn state(home: &DataHome, program: &Path) -> Result<DesktopEntryState, String> {
-        let text = match std::fs::read_to_string(home.entry()) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(DesktopEntryState::NotInstalled);
-            }
-            Err(error) => return Err(format!("Cannot read the desktop entry: {error}")),
-        };
-        let started = text
-            .lines()
+    /// Whether a Cargo target folder holds `executable` (Cargo marks it with this file): a
+    /// build from source, not the downloaded program.
+    const CARGO_TARGET_MARKER: &str = "CACHEDIR.TAG";
+
+    /// Whether Hermod offers an entry for `executable`: not for a package installed under
+    /// `/usr`, which brings its own, nor for a build in a Cargo target folder.
+    pub(super) fn offered(executable: &Path) -> bool {
+        !executable.starts_with("/usr")
+            && !executable
+                .ancestors()
+                .skip(1)
+                .any(|folder| folder.join(CARGO_TARGET_MARKER).is_file())
+    }
+
+    /// The program the `Exec` key of the entry's `[Desktop Entry]` group starts.
+    fn started_program(text: &str) -> Option<String> {
+        text.lines()
             .skip_while(|line| line.trim() != "[Desktop Entry]")
             .take_while(|line| line.trim() == "[Desktop Entry]" || !line.starts_with('['))
-            .find_map(|line| line.strip_prefix("Exec").map(str::trim_start))
-            .and_then(|line| line.strip_prefix('='))
-            .and_then(exec_program);
-        Ok(match started {
+            .find_map(|line| {
+                line.strip_prefix("Exec")
+                    .map(str::trim_start)
+                    .and_then(|rest| rest.strip_prefix('='))
+            })
+            .and_then(exec_program)
+    }
+
+    /// Whether the entry exists and starts `program`, as its `Exec` says. An entry written by
+    /// hand counts as well when it starts the same file; one that is no text is read as far
+    /// as it goes. One that cannot be read at all (a folder, say) starts no known program,
+    /// so it is offered to update and to remove.
+    pub(super) fn state(home: &DataHome, program: &Path) -> DesktopEntryState {
+        let started = match std::fs::read(home.entry()) {
+            Ok(bytes) => started_program(&String::from_utf8_lossy(&bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return DesktopEntryState::NotInstalled;
+            }
+            Err(_) => None,
+        };
+        match started {
             Some(started) if same_file(Path::new(&started), program) => {
                 DesktopEntryState::Installed
             }
             started => DesktopEntryState::OtherProgram {
                 program: started.unwrap_or_default(),
             },
-        })
+        }
     }
 
     /// Writes `bytes` to `path` atomically (a file beside it, renamed over it), readable by
@@ -307,7 +342,8 @@ mod linux {
         write_file(&home.entry(), entry.as_bytes())
     }
 
-    /// Removes the entry and the icons [`install`] writes, and nothing else.
+    /// Removes the entry and the icons [`install`] writes, and nothing else: files only, so a
+    /// folder in their place stays and is reported.
     pub(super) fn uninstall(home: &DataHome) -> Result<(), String> {
         let paths = ICONS.iter().map(|(size, _)| home.icon(size));
         for path in std::iter::once(home.entry()).chain(paths) {
@@ -428,24 +464,18 @@ mod linux {
             let home = home_in(root.path());
             let program = root.path().join("hermod");
             std::fs::write(&program, "program").unwrap();
-            assert_eq!(
-                state(&home, &program).unwrap(),
-                DesktopEntryState::NotInstalled
-            );
+            assert_eq!(state(&home, &program), DesktopEntryState::NotInstalled);
             install(&home, &program).unwrap();
-            assert_eq!(
-                state(&home, &program).unwrap(),
-                DesktopEntryState::Installed
-            );
+            assert_eq!(state(&home, &program), DesktopEntryState::Installed);
             let moved = root.path().join("Hermod.AppImage");
             assert_eq!(
-                state(&home, &moved).unwrap(),
+                state(&home, &moved),
                 DesktopEntryState::OtherProgram {
                     program: program.display().to_string()
                 }
             );
             install(&home, &moved).unwrap();
-            assert_eq!(state(&home, &moved).unwrap(), DesktopEntryState::Installed);
+            assert_eq!(state(&home, &moved), DesktopEntryState::Installed);
         }
 
         /// An entry written by hand under the same name counts as installed when it starts the
@@ -467,18 +497,12 @@ mod linux {
                 link.display()
             );
             write_file(&home.entry(), by_hand.as_bytes()).unwrap();
-            assert_eq!(
-                state(&home, &program).unwrap(),
-                DesktopEntryState::Installed
-            );
+            assert_eq!(state(&home, &program), DesktopEntryState::Installed);
 
             install(&home, &program).unwrap();
             let entry = std::fs::read_to_string(home.entry()).unwrap();
             assert_eq!(entry, render(&program).unwrap());
-            assert_eq!(
-                state(&home, &program).unwrap(),
-                DesktopEntryState::Installed
-            );
+            assert_eq!(state(&home, &program), DesktopEntryState::Installed);
         }
 
         #[test]
@@ -487,11 +511,65 @@ mod linux {
             let home = home_in(root.path());
             write_file(&home.entry(), b"[Desktop Entry]\nName=Hermod\n").unwrap();
             assert_eq!(
-                state(&home, Path::new("/opt/hermod")).unwrap(),
+                state(&home, Path::new("/opt/hermod")),
                 DesktopEntryState::OtherProgram {
                     program: String::new()
                 }
             );
+        }
+
+        #[test]
+        fn only_the_exec_key_names_the_program() {
+            let text = "[Desktop Entry]\nExecX=/wrong\nExec[de]=/wrong\nExec = /opt/hermod %u\n\
+                        [Desktop Action new]\nExec=/other\n";
+            assert_eq!(started_program(text).unwrap(), "/opt/hermod");
+            assert_eq!(started_program("[Desktop Entry]\nExecX=/wrong\n"), None);
+        }
+
+        #[test]
+        fn an_entry_that_is_no_text_is_read_as_far_as_it_goes() {
+            let root = tempfile::tempdir().unwrap();
+            let home = home_in(root.path());
+            write_file(
+                &home.entry(),
+                b"[Desktop Entry]\nName=\xff\xfe\nExec=/opt/hermod %u\n",
+            )
+            .unwrap();
+            assert_eq!(
+                state(&home, Path::new("/opt/hermod")),
+                DesktopEntryState::Installed
+            );
+        }
+
+        /// A folder in the entry's place: the row offers Update and Uninstall, and neither
+        /// removes the folder.
+        #[test]
+        fn an_unreadable_entry_starts_no_known_program() {
+            let root = tempfile::tempdir().unwrap();
+            let home = home_in(root.path());
+            let inside = home.entry().join("keep");
+            std::fs::create_dir_all(home.entry()).unwrap();
+            std::fs::write(&inside, "theirs").unwrap();
+            assert_eq!(
+                state(&home, Path::new("/opt/hermod")),
+                DesktopEntryState::OtherProgram {
+                    program: String::new()
+                }
+            );
+            assert!(uninstall(&home).is_err());
+            assert!(install(&home, Path::new("/opt/hermod")).is_err());
+            assert!(inside.exists());
+        }
+
+        #[test]
+        fn packages_and_builds_from_source_are_not_offered() {
+            assert!(!offered(Path::new("/usr/bin/hermod")));
+            let root = tempfile::tempdir().unwrap();
+            let target = root.path().join("target");
+            std::fs::create_dir_all(target.join("release")).unwrap();
+            std::fs::write(target.join(CARGO_TARGET_MARKER), "Signature").unwrap();
+            assert!(!offered(&target.join("release/hermod")));
+            assert!(offered(&root.path().join("bin/hermod")));
         }
 
         #[test]
