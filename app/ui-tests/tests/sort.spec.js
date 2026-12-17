@@ -144,7 +144,7 @@ test('search hits keep their order: the headers and filters rest', async ({ app 
   await waitForInbox(page);
   await headerButton(page, 'Unread').click();
   await expect(filterHint(page)).toHaveText('Filtered: unread');
-  const search = page.getByRole('searchbox', { name: 'Search mail' });
+  const search = page.getByRole('combobox', { name: 'Search mail' });
   await search.fill('plan');
   await search.press('Enter');
   await expect(headerButton(page, 'Subject')).toBeDisabled();

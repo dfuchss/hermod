@@ -93,7 +93,7 @@ test('drag a message onto a folder', async ({ app }) => {
 test('search: filter chips, scope, a too-long query, paging', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
-  const box = page.getByRole('searchbox', { name: 'Search mail' });
+  const box = page.getByRole('combobox', { name: 'Search mail' });
   await page.keyboard.press('/');
   await expect(box).toBeFocused();
   await box.fill('is:flagged');
@@ -128,7 +128,7 @@ test('search: filter chips, scope, a too-long query, paging', async ({ app }) =>
 test('search as you type: no Enter, ArrowDown to the first hit, Ctrl+K and Ctrl+F to the box', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
-  const box = page.getByRole('searchbox', { name: 'Search mail' });
+  const box = page.getByRole('combobox', { name: 'Search mail' });
   await page.keyboard.press('Control+K');
   await expect(box).toBeFocused();
   // Searched once typing pauses, without Enter.
@@ -141,6 +141,97 @@ test('search as you type: no Enter, ArrowDown to the first hit, Ctrl+K and Ctrl+
   await expect(box).toBeFocused();
   await box.press('Escape');
   await expect(row(page, /site meeting moved/)).toBeVisible();
+});
+
+test('search suggestions: filters, values, contacts, recent searches and the filter help', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  const box = page.getByRole('combobox', { name: 'Search mail' });
+  const suggestions = page.getByRole('listbox', { name: 'Search suggestions' });
+  // Focused and empty: every filter with what it finds.
+  await box.focus();
+  await expect(box).toHaveAttribute('aria-expanded', 'true');
+  await expect(suggestions.getByRole('option', { name: /^from: sender contains/ })).toBeVisible();
+  await shoot(page, 'search-suggestions');
+
+  // A partial key offers the keys it starts; Tab completes the first, then its values show.
+  await box.pressSequentially('i');
+  await expect(suggestions.getByRole('option').first()).toContainText('is:');
+  await box.press('Tab');
+  await expect(box).toHaveValue('is:');
+  await expect(box).toBeFocused();
+  await expect(suggestions.getByRole('option', { name: /unread/ })).toBeVisible();
+  // Nothing is picked until an arrow key picks it; Enter takes the picked value and searches.
+  await expect(box).not.toHaveAttribute('aria-activedescendant', /.+/);
+  await box.press('ArrowDown');
+  await expect(box).toHaveAttribute('aria-activedescendant', 'search-suggestions-0');
+  await box.press('Enter');
+  await expect(box).toHaveValue('is:unread ');
+  await expect(page.getByRole('list', { name: 'Filters' }).getByRole('button', { name: 'Remove filter Unread' })).toBeVisible();
+  await expect(page.locator('.search-status')).toHaveText(/^(\d+ results?|No results)$/);
+
+  // Contacts after from:, by their address.
+  await box.pressSequentially('from:farah');
+  await expect(suggestions.getByRole('option').first()).toContainText('Farah Haddad');
+  await box.press('ArrowDown');
+  await box.press('Enter');
+  await expect(box).toHaveValue('is:unread from:farah.haddad@larkspur.example.invalid ');
+
+  // Escape closes the list first, then leaves the search; the search is a recent one now.
+  await box.pressSequentially('a');
+  await expect(suggestions).toBeVisible();
+  await box.press('Escape');
+  await expect(suggestions).toHaveCount(0);
+  await expect(box).toHaveValue('is:unread from:farah.haddad@larkspur.example.invalid a');
+  await box.press('Escape');
+  await expect(box).toHaveValue('');
+  await box.focus();
+  await expect(suggestions.getByRole('option').first()).toContainText('is:unread from:farah.haddad');
+
+  // The ? button shows the filters; picking one adds it to the box.
+  await box.press('Escape');
+  const help = page.getByRole('button', { name: 'Search filters' });
+  await help.click();
+  await expect(help).toHaveAttribute('aria-expanded', 'true');
+  const panel = page.getByRole('region', { name: 'Search filters' });
+  await expect(panel).toBeVisible();
+  await expect(panel.getByRole('button').first()).toBeFocused();
+  await shoot(page, 'search-help');
+  await panel.getByRole('button', { name: /^in:inbox/ }).click();
+  await expect(panel).toBeHidden();
+  await expect(box).toBeFocused();
+  await expect(box).toHaveValue('in:');
+  await expect(suggestions.getByRole('option', { name: /^inbox/ })).toBeVisible();
+  await help.click();
+  await page.keyboard.press('Escape');
+  await expect(panel).toBeHidden();
+  await expect(help).toBeFocused();
+});
+
+test('quick filters: the folder list, then a running search', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  const quick = page.getByRole('group', { name: 'Quick filters' });
+  const flagged = quick.getByRole('button', { name: 'Flagged' });
+  await expect(flagged).toHaveAttribute('aria-pressed', 'false');
+  // On the folder's list: the list's own filter.
+  await flagged.click();
+  await expect(flagged).toHaveAttribute('aria-pressed', 'true');
+  await expect(row(page, /revised floor plan/)).toBeVisible();
+  await expect(row(page, /site meeting moved/)).toHaveCount(0);
+  await flagged.click();
+  await expect(row(page, /site meeting moved/)).toBeVisible();
+  // While a search runs: its filter is added to the query and taken out again.
+  const box = page.getByRole('combobox', { name: 'Search mail' });
+  await box.fill('plan');
+  await box.press('Enter');
+  await flagged.click();
+  await expect(box).toHaveValue('plan is:flagged');
+  await expect(flagged).toHaveAttribute('aria-pressed', 'true');
+  await expect(row(page, /revised floor plan/)).toBeVisible();
+  await flagged.click();
+  await expect(box).toHaveValue('plan');
+  await expect(flagged).toHaveAttribute('aria-pressed', 'false');
 });
 
 test.describe('paging', () => {
@@ -167,7 +258,7 @@ test.describe('paging', () => {
     // hits as the list showed before).
     await mailbox(page, 'Work', /^Inbox/).click();
     await expect(row(page, /revised floor plan/)).toBeVisible();
-    const box = page.getByRole('searchbox', { name: 'Search mail' });
+    const box = page.getByRole('combobox', { name: 'Search mail' });
     await box.fill('"site log"');
     await box.press('Enter');
     await expect(row(page, /site log, entry/).first()).toBeVisible();

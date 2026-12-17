@@ -83,12 +83,14 @@ test('survey: mail', async ({ app }) => {
   });
   await page.keyboard.press('Escape');
 
-  const box = page.getByRole('searchbox', { name: 'Search mail' });
+  const box = page.getByRole('combobox', { name: 'Search mail' });
   await box.fill('is:flagged from:mara');
   await box.press('Enter');
   await expect(page.getByRole('list', { name: 'Filters' }).getByRole('button', { name: /Remove filter/ }).first()).toBeVisible();
   await survey(page, 'search');
   await box.fill('');
+  // The first Escape closes the suggestions of the empty box, the second leaves it.
+  await box.press('Escape');
   await box.press('Escape');
 
   await page.keyboard.press('?');
@@ -194,7 +196,7 @@ test('survey: storage', async ({ app }) => {
 
   // The greyed folder and the search on the server.
   await expect(mailbox(page, 'Work', 'Receipts')).toHaveClass(/unsynced/);
-  const box = page.getByRole('searchbox', { name: 'Search mail' });
+  const box = page.getByRole('combobox', { name: 'Search mail' });
   await box.fill('widths');
   await box.press('Enter');
   await page.getByRole('button', { name: 'On the server' }).click();

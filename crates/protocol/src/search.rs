@@ -331,6 +331,165 @@ impl SearchFilter {
     }
 }
 
+/// What follows the colon of a [`SearchKey`], so the search box can suggest values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchKeyValues {
+    /// Any words (`subject:`, `body:`).
+    Words,
+    /// A name or an address (`from:`, `to:`, `cc:`).
+    Address,
+    /// A folder by its name, its path or one of the [`FOLDER_ROLES`] (`in:`).
+    Folder,
+    /// An account by its id (`account:`).
+    Account,
+    /// A day, a month or a year: `YYYY-MM-DD`, `YYYY-MM` or `YYYY` (`after:`, `before:`).
+    Date,
+    /// One of these values, each with what it finds in plain words; for ages and sizes, some
+    /// common ones (any other count works too).
+    Choices(&'static [(&'static str, &'static str)]),
+}
+
+/// A filter key the parser knows, with what it finds in plain words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchKey {
+    /// As typed before the colon, e.g. `from`.
+    pub key: &'static str,
+    /// What it finds, e.g. `sender contains`.
+    pub description: &'static str,
+    /// A whole filter that uses it, e.g. `from:anna`.
+    pub example: &'static str,
+    pub values: SearchKeyValues,
+}
+
+/// The ages offered after `newer_than:` and `older_than:`.
+const AGE_EXAMPLES: &[(&str, &str)] = &[
+    ("1d", "a day"),
+    ("7d", "a week"),
+    ("1m", "a month"),
+    ("1y", "a year"),
+];
+
+/// The sizes offered after `larger:` and `smaller:`.
+const SIZE_EXAMPLES: &[(&str, &str)] = &[("100k", "100 KiB"), ("1M", "1 MiB"), ("10M", "10 MiB")];
+
+/// Every filter key [`ParsedQuery::parse`] understands, in the order the search box offers
+/// them (the aliases `is:starred`, `is:replied` and `has:attachments` work but are not
+/// offered).
+pub const SEARCH_KEYS: &[SearchKey] = &[
+    SearchKey {
+        key: "from",
+        description: "sender contains",
+        example: "from:anna",
+        values: SearchKeyValues::Address,
+    },
+    SearchKey {
+        key: "to",
+        description: "recipients contain",
+        example: "to:anna",
+        values: SearchKeyValues::Address,
+    },
+    SearchKey {
+        key: "cc",
+        description: "recipients contain (as to:)",
+        example: "cc:anna",
+        values: SearchKeyValues::Address,
+    },
+    SearchKey {
+        key: "subject",
+        description: "subject contains",
+        example: "subject:invoice",
+        values: SearchKeyValues::Words,
+    },
+    SearchKey {
+        key: "body",
+        description: "text contains",
+        example: "body:\"see you\"",
+        values: SearchKeyValues::Words,
+    },
+    SearchKey {
+        key: "is",
+        description: "unread, read, flagged or answered",
+        example: "is:unread",
+        values: SearchKeyValues::Choices(&[
+            ("unread", "not read yet"),
+            ("read", "already read"),
+            ("flagged", "flagged"),
+            ("answered", "answered"),
+        ]),
+    },
+    SearchKey {
+        key: "has",
+        description: "has attachments",
+        example: "has:attachment",
+        values: SearchKeyValues::Choices(&[("attachment", "with attachments")]),
+    },
+    SearchKey {
+        key: "in",
+        description: "in a folder, by name or role",
+        example: "in:inbox",
+        values: SearchKeyValues::Folder,
+    },
+    SearchKey {
+        key: "account",
+        description: "in one account",
+        example: "account:work",
+        values: SearchKeyValues::Account,
+    },
+    SearchKey {
+        key: "after",
+        description: "arrived on or after a date",
+        example: "after:2026-03-01",
+        values: SearchKeyValues::Date,
+    },
+    SearchKey {
+        key: "before",
+        description: "arrived before a date",
+        example: "before:2026",
+        values: SearchKeyValues::Date,
+    },
+    SearchKey {
+        key: "newer_than",
+        description: "arrived within the last days (d), weeks (w), months (m) or years (y)",
+        example: "newer_than:7d",
+        values: SearchKeyValues::Choices(AGE_EXAMPLES),
+    },
+    SearchKey {
+        key: "older_than",
+        description: "arrived longer ago than that",
+        example: "older_than:1y",
+        values: SearchKeyValues::Choices(AGE_EXAMPLES),
+    },
+    SearchKey {
+        key: "larger",
+        description: "bigger than a size (k, M, G)",
+        example: "larger:10M",
+        values: SearchKeyValues::Choices(SIZE_EXAMPLES),
+    },
+    SearchKey {
+        key: "smaller",
+        description: "smaller than a size (k, M, G)",
+        example: "smaller:100k",
+        values: SearchKeyValues::Choices(SIZE_EXAMPLES),
+    },
+];
+
+/// The folder roles `in:` knows in every account, with what each names.
+pub const FOLDER_ROLES: &[(&str, &str)] = &[
+    ("inbox", "the inbox"),
+    ("sent", "sent mail"),
+    ("drafts", "drafts"),
+    ("archive", "the archive"),
+    ("junk", "junk mail"),
+    ("trash", "the trash"),
+];
+
+/// A filter's value as it is typed back: in quotes where it would otherwise read as
+/// something else (see [`SearchFilter::to_query`]).
+#[must_use]
+pub fn typed_value(words: &str) -> String {
+    quoted(words)
+}
+
 /// A word typed back, in quotes where it would otherwise read as something else: spaces,
 /// quotes or a colon, the `OR` keyword, a leading `-`.
 fn quoted(words: &str) -> String {
@@ -886,5 +1045,43 @@ mod tests {
             ParsedQuery::parse("is:unread is:UNREAD").filters,
             [SearchFilter::Unread]
         );
+    }
+
+    #[test]
+    fn every_offered_key_and_value_is_a_filter() {
+        for key in SEARCH_KEYS {
+            let example = ParsedQuery::parse(key.example);
+            assert_eq!(example.filters.len(), 1, "{}", key.example);
+            assert!(key.example.starts_with(&format!("{}:", key.key)));
+            let sample = match key.values {
+                SearchKeyValues::Choices(choices) => {
+                    for (value, _) in choices {
+                        let typed = format!("{}:{value}", key.key);
+                        assert_eq!(ParsedQuery::parse(&typed).filters.len(), 1, "{typed}");
+                    }
+                    continue;
+                }
+                SearchKeyValues::Date => "2026-03",
+                SearchKeyValues::Words
+                | SearchKeyValues::Address
+                | SearchKeyValues::Folder
+                | SearchKeyValues::Account => "anna",
+            };
+            let typed = format!("{}:{sample}", key.key);
+            assert_eq!(ParsedQuery::parse(&typed).filters.len(), 1, "{typed}");
+        }
+        for (role, _) in FOLDER_ROLES {
+            assert_eq!(
+                ParsedQuery::parse(&format!("in:{role}")).filters,
+                [SearchFilter::In((*role).to_owned())]
+            );
+        }
+    }
+
+    #[test]
+    fn values_are_typed_back_in_quotes_where_needed() {
+        assert_eq!(typed_value("anna@example.org"), "anna@example.org");
+        assert_eq!(typed_value("Sent Items"), "\"Sent Items\"");
+        assert_eq!(typed_value("-x"), "\"-x\"");
     }
 }

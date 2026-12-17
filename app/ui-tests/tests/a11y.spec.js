@@ -23,6 +23,20 @@ test('axe: inbox, reader, settings, contacts, calendar, compose', async ({ app }
   const page = app.main;
   await waitForInbox(page);
   await check(page, 'inbox');
+  // The search box's suggestions and its filter help (their fade-in would count as low contrast).
+  const box = page.getByRole('combobox', { name: 'Search mail' });
+  await box.focus();
+  const suggestions = page.locator('.search-suggestions');
+  await expect(suggestions).toBeVisible();
+  await suggestions.evaluate((popup) => Promise.all(popup.getAnimations().map((animation) => animation.finished)));
+  await check(page, 'search suggestions');
+  await page.getByRole('button', { name: 'Search filters' }).click();
+  const help = page.locator('.search-help');
+  await expect(help).toBeVisible();
+  await help.evaluate((panel) => Promise.all(panel.getAnimations().map((animation) => animation.finished)));
+  await check(page, 'search filter help');
+  await page.keyboard.press('Escape');
+  await expect(help).toBeHidden();
   await openMessage(page, /revised floor plan/);
   await check(page, 'reader');
   await page.keyboard.press('Meta+,');

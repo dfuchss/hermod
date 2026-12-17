@@ -68,7 +68,7 @@ test('download options, free space and search on the server', async ({ app }, te
   await expect.poll(() => app.bridge.callsOf('sync_folder').length).toBe(1);
 
   // The dropped body is no longer searched here, but on the server.
-  const search = page.getByRole('searchbox', { name: 'Search mail' });
+  const search = page.getByRole('combobox', { name: 'Search mail' });
   await search.fill('widths');
   await search.press('Enter');
   await expect(page.getByRole('button', { name: 'On the server' })).toBeVisible();

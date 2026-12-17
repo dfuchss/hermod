@@ -12,12 +12,13 @@
 //! A mailbox's list is sorted by date, correspondent or subject ([`MessageSort`], one for every
 //! mailbox) with the text column headers, and filtered ([`MessageFilter`]: unread, flagged,
 //! with attachments, together if several) with the icon column headers; beside the reader a
-//! compact control by the list's title does both. The filter lasts from folder to folder until
-//! the app closes. A message that no longer passes it (marked read in the list of the unread)
-//! stays while it is selected or its mark was just clicked, and leaves once the selection
-//! moves on, as in classic clients: a row does not vanish under the pointer. Search hits keep
-//! the search's own order and are not filtered; beyond one folder each names its folder (a
-//! column of its own above the reader, beside the sender next to it).
+//! compact control by the list's title does both, and labelled quick filters above the list
+//! show the filters too (while a search runs, they add theirs to the query). The filter lasts
+//! from folder to folder until the app closes. A message that no longer passes it (marked read
+//! in the list of the unread) stays while it is selected or its mark was just clicked, and
+//! leaves once the selection moves on, as in classic clients: a row does not vanish under the
+//! pointer. Search hits keep the search's own order and are not filtered; beyond one folder
+//! each names its folder (a column of its own above the reader, beside the sender next to it).
 
 use crate::api;
 use crate::format;
@@ -26,8 +27,9 @@ use crate::keys;
 use crate::selection::Selection;
 use crate::state::{ListData, ListSource, SearchSpec, Ui};
 use hermod_protocol::{
-    MailboxSummary, MessageFilter, MessageSort, MessageSummary, OBSCURED_SUBJECT, SearchPage,
-    SearchRequest, SearchScope, SearchSort, ServerSearchRequest, ServerSearchResult, SortKey,
+    MailboxSummary, MessageFilter, MessageSort, MessageSummary, OBSCURED_SUBJECT, ParsedQuery,
+    SearchFilter, SearchPage, SearchRequest, SearchScope, SearchSort, ServerSearchRequest,
+    ServerSearchResult, SortKey,
 };
 use leptos::html;
 use leptos::prelude::*;
@@ -207,6 +209,16 @@ impl Mark {
             Self::Unread => "unread",
             Self::Flagged => "flagged",
             Self::Attachments => "with attachments",
+        }
+    }
+
+    /// The search filter that finds the messages with this mark, for the quick filters
+    /// while a search runs.
+    fn search_filter(self) -> SearchFilter {
+        match self {
+            Self::Unread => SearchFilter::Unread,
+            Self::Flagged => SearchFilter::Flagged,
+            Self::Attachments => SearchFilter::HasAttachment,
         }
     }
 
@@ -1367,6 +1379,80 @@ fn FilterHeader(source: Memo<Option<ListSource>>, mark: Mark) -> impl IntoView {
     }
 }
 
+/// Above the list while a folder is open: the filters most often wanted as labelled toggles,
+/// for those who do not know the icon headers or the search syntax. On a folder's list they are
+/// the headers' filters (the same state, so both show it); while a search runs they add their
+/// filter to the query or take it out, so they combine with what was typed.
+#[component]
+fn QuickFilters() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let parsed = Memo::new(move |_| ParsedQuery::parse(&ui.query.get()));
+    let on = move |mark: Mark| {
+        if ui.query.with(|query| query.trim().is_empty()) {
+            mark.is_on(ui.list_filter().get())
+        } else {
+            parsed.with(|parsed| parsed.filters.contains(&mark.search_filter()))
+        }
+    };
+    let toggle = move |mark: Mark| {
+        let query = ui.query.get_untracked();
+        if query.trim().is_empty() {
+            ui.list_filter()
+                .update(|filter| *filter = mark.toggled(*filter));
+        } else {
+            crate::search::search_for(
+                ui,
+                crate::search::toggled_filter(&query, &mark.search_filter()),
+            );
+        }
+    };
+    view! {
+        <Show when=move || ui.mailbox.with(Option::is_some)>
+            <div class="quick-filters" role="group" aria-label="Quick filters">
+                {Mark::FILTERS.into_iter().map(|mark| view! {
+                    <button
+                        type="button"
+                        class="quick-filter"
+                        aria-pressed=move || on(mark).to_string()
+                        on:click=move |_| toggle(mark)
+                    >
+                        {filter_symbol(mark)}
+                        {mark.label()}
+                    </button>
+                }).collect_view()}
+            </div>
+        </Show>
+    }
+}
+
+/// What the live region under the list says about a search: how many hits (`more` when
+/// further pages wait), or that there are none. Nothing while no search is listed.
+fn search_status(searching: bool, loaded: bool, count: usize, more: bool) -> String {
+    match (searching && loaded, count, more) {
+        (false, _, _) => String::new(),
+        (true, 0, _) => "No results".to_owned(),
+        (true, 1, false) => "1 result".to_owned(),
+        (true, count, false) => format!("{count} results"),
+        (true, count, true) => format!("More than {count} results"),
+    }
+}
+
+/// Announces the outcome of a search to screen readers, politely (a refused query is
+/// announced at the search box).
+#[component]
+fn SearchStatus(loading: Loading) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let text = move || {
+        let searching = loading
+            .source
+            .with(|source| matches!(source, Some(ListSource::Search(_))));
+        let count = ui.list().with(|list| list.order.len());
+        let more = loading.next.with_value(Option::is_some);
+        search_status(searching, loading.loaded.get(), count, more)
+    };
+    view! { <p class="visually-hidden search-status" role="status" aria-live="polite">{text}</p> }
+}
+
 /// Whether the list shows a mailbox, not search hits. Read in a reactive context, it tracks
 /// both.
 fn listing_mailbox(ui: Ui) -> bool {
@@ -1471,6 +1557,11 @@ fn follow_size(
             frame.cancel();
         }
     });
+    // The quick filters above the list come and go with an open folder, and change its height.
+    Effect::new(move |_| {
+        let _has_folder = ui.mailbox.with(Option::is_some);
+        request_animation_frame(measure);
+    });
     follow_pane_size(ui, container, measure);
 }
 
@@ -1560,6 +1651,7 @@ pub(crate) fn MessageList() -> impl IntoView {
         )
     };
     view! {
+        <QuickFilters />
         <div
             class="message-grid"
             role="grid"
@@ -1582,6 +1674,7 @@ pub(crate) fn MessageList() -> impl IntoView {
                 <ListEmptyState source loaded=loading.loaded />
             </div>
         </div>
+        <SearchStatus loading />
     }
 }
 
@@ -1621,6 +1714,19 @@ mod tests {
             has_attachments: false,
             mailbox: Some(2),
         }
+    }
+
+    #[test]
+    fn the_live_region_says_how_many_hits_a_search_found() {
+        assert_eq!(search_status(false, true, 3, false), "");
+        assert_eq!(search_status(true, false, 0, false), "", "still loading");
+        assert_eq!(search_status(true, true, 0, false), "No results");
+        assert_eq!(search_status(true, true, 1, false), "1 result");
+        assert_eq!(search_status(true, true, 42, false), "42 results");
+        assert_eq!(
+            search_status(true, true, 200, true),
+            "More than 200 results"
+        );
     }
 
     #[test]
