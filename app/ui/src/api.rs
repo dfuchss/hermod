@@ -75,7 +75,7 @@ crate::tauri::commands! {
     /// The accounts' connection states the engine reported before this window listened.
     pub(crate) fn connection_states() -> BTreeMap<String, ConnectionState>;
 
-    pub(crate) fn provide_password(account: &str, password: &str) -> ();
+    pub(crate) fn provide_password(account: &str, password: &str) -> Option<String>;
 
     /// Sets (`set`) or clears a flag such as `\\Seen` on the messages; returns the action.
     pub(crate) fn set_flags(ids: &[i64], flag: &str, set: bool) -> i64;

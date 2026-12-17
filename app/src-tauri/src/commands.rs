@@ -778,17 +778,19 @@ pub(crate) async fn connection_states(
     Ok(state.engine.connection_states().await)
 }
 
-/// Uses `password` for the account until the app quits, then syncs it.
+/// Stores `password` in the OS keyring (replacing a refused one) and uses it, then syncs the
+/// account. Returns why the keyring refused it, if it did: the password is then kept until the
+/// app quits.
 #[tauri::command]
-pub(crate) fn provide_password(
+pub(crate) async fn provide_password(
     app: AppHandle,
     account: String,
     password: String,
-) -> CommandResult<()> {
+) -> CommandResult<Option<String>> {
     let id = account_id(&account)?;
-    app.state::<AppState>().passwords.remember(id, password);
+    let keyring_error = mail::keep_password(&app.state::<AppState>().passwords, &id, password);
     sync_later(app, account);
-    Ok(())
+    Ok(keyring_error)
 }
 
 /// The view the UI opens first in demo mode (`HERMOD_DEMO_VIEW`); None in the real app.

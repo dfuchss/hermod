@@ -1,5 +1,6 @@
 //! Account passwords for the engine's connections: the OS keyring, else what the user typed in
-//! this session. Typed passwords stay in memory only.
+//! this session. A typed password goes to the keyring too (see `mail::keep_password`) and stays
+//! in memory for the session, which is all that is left when the keyring refuses it.
 
 use hermod_engine::{AccountId, Error, PasswordSource, secrets};
 use std::collections::{HashMap, HashSet};
