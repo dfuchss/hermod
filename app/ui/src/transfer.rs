@@ -5,6 +5,7 @@
 
 use crate::dialog::Modal;
 use crate::icon::Icon;
+use crate::settings::Settings;
 use crate::state::{NoticeKind, Ui};
 use crate::tauri::call;
 use gloo_timers::future::TimeoutFuture;
@@ -464,6 +465,7 @@ fn SettingsChoice(preview: SettingsPreview) -> impl IntoView {
     );
     let signatures = RwSignal::new(true);
     let preferences = RwSignal::new(false);
+    let settings = expect_context::<Settings>();
     let token = preview.token;
     let rows = preview
         .accounts
@@ -480,7 +482,7 @@ fn SettingsChoice(preview: SettingsPreview) -> impl IntoView {
             preferences: preferences.get_untracked(),
         };
         transfers.close();
-        leptos::task::spawn_local(apply_settings(ui, choice));
+        leptos::task::spawn_local(apply_settings(ui, settings, choice));
     };
     view! {
         <form class="dialog-body form" on:submit=submit>
@@ -547,11 +549,16 @@ fn AccountChoice(
     }
 }
 
-/// Imports the chosen settings, then asks for the new accounts' passwords.
-async fn apply_settings(ui: Ui, choice: SettingsImport) {
+/// Imports the chosen settings, shows the preferences it took over, then asks for the new
+/// accounts' passwords.
+async fn apply_settings(ui: Ui, settings: Settings, choice: SettingsImport) {
+    let preferences = choice.preferences;
     let Some(imported) = ui.report(apply_settings_import(&choice).await) else {
         return;
     };
+    if preferences {
+        settings.reload().await;
+    }
     ui.load_accounts().await;
     for (account, reason) in &imported.failed {
         ui.error(&format!("{account} was not imported: {reason}"));

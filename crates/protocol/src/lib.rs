@@ -8,6 +8,7 @@ mod calendar;
 mod contacts;
 mod crypto;
 mod dav;
+mod desktop;
 mod discovery;
 mod download;
 mod mail;
@@ -44,6 +45,7 @@ pub use dav::{
     DavCollection, DavCollectionDefault, DavCollectionKind, DavCollectionSync, DavConflict,
     DavItemKind, DavProblem, InvitationsBy, ItemCounts, NewDavAccount, WAITING_CHANGES,
 };
+pub use desktop::DesktopEntryState;
 pub use discovery::{
     Attempt, Discovery, DiscoveryProgress, DiscoveryStep, FoundDav, FoundServer, FoundSettings,
     MailProtocol, SettingsSource, SignIn, StepOutcome,

@@ -43,6 +43,8 @@ const REFUSED: &[&str] = &[
     "export_own_key",
     "import_smime_certificate",
     "reveal_data_dir",
+    "install_desktop_entry",
+    "uninstall_desktop_entry",
 ];
 
 /// One request line.

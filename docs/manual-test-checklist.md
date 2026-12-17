@@ -57,7 +57,7 @@ untrusted throwaway CA. Any other build (e.g. the bundle) runs against them afte
 
 - [ ] **[DOCKER]** Bundled release build: `cargo tauri build`, then `eval "$(scripts/dev-app.sh --env)"` and start the binary in `target/release/bundle/macos/Hermod.app/Contents/MacOS/`. Expected: UI loads under the strict CSP, is fully styled (fonts, colours, layout), no blank window; no CSP violations in the webview console; the dev accounts sync.
 - [ ] Start a demo build without `HERMOD_DEMO=1`. Expected: it refuses to start.
-- [ ] `HERMOD_DEMO_VIEW=welcome`. Expected: no accounts, welcome screen offers adding an account.
+- [ ] `HERMOD_DEMO_VIEW=welcome`. Expected: no accounts, welcome screen offers adding an account and importing settings; an import that adds an account leaves the welcome screen for the mail.
 - [ ] `HERMOD_DEMO_VIEW=inbox`. Expected: folder tree, message list and an empty reader pane; demo accounts visible.
 - [ ] `HERMOD_DEMO_THEME=dark` and `light`. Expected: both themes readable, no unstyled elements.
 - [ ] Connection dots in the sidebar: watch them while the demo syncs. Expected: each account shows a status dot that changes between connecting/connected states, tooltip names the state.

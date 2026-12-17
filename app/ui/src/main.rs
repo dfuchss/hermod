@@ -26,6 +26,7 @@ mod dav_api;
 mod dav_collections;
 mod dav_dialog;
 mod demo;
+mod desktop_entry;
 mod dialog;
 mod discovery;
 mod download;
@@ -231,22 +232,29 @@ fn ListTitle() -> impl IntoView {
     }
 }
 
-/// The first start: no account yet.
+/// The first start: no account yet. Adding one, or importing the settings exported by
+/// another Hermod, leads on to the mail.
 #[component]
 fn Welcome() -> impl IntoView {
     let ui = expect_context::<Ui>();
+    let transfers = expect_context::<transfer::Transfers>();
     view! {
         <main class="welcome">
             <img src=sidebar::LOGO alt="Hermod" />
             <h1>"Welcome to Hermod"</h1>
             <p>
-                "Your mail, fast and calm. Add an IMAP account to start: Hermod keeps a copy "
-                "on this computer, so you can read and search even when you are offline."
+                "Your mail, fast and calm. Add an IMAP account to start, or import the settings "
+                "of another Hermod: Hermod keeps a copy on this computer, so you can read and "
+                "search even when you are offline."
             </p>
             <div class="welcome-actions">
                 <button class="primary" on:click=move |_| ui.adding_account().set(true)>
                     <Icon icon=icondata::LuUserPlus />
                     "Add account"
+                </button>
+                <button type="button" on:click=move |_| transfer::import_settings(ui, transfers)>
+                    <Icon icon=icondata::LuFileInput />
+                    "Import settings…"
                 </button>
             </div>
             <p class="welcome-note">

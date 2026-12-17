@@ -78,17 +78,21 @@ impl Settings {
         };
         provide_context(settings);
         CURRENT.with(|current| current.set(Some(settings)));
-        leptos::task::spawn_local(async move {
-            if let Ok(general) = call::<GeneralSettings>("general_settings", ()).await {
-                settings.general.set(general);
-                settings.loaded.set(true);
-            }
-        });
+        leptos::task::spawn_local(settings.reload());
         Effect::new(move |_| {
             let height = settings.general.with(row_height_of);
             ROW.with(|cell| cell.set(height));
         });
         settings
+    }
+
+    /// Reads the preferences from the backend: at the start, and after an import took over
+    /// other ones (else the next change would save the old ones back over them).
+    pub(crate) async fn reload(self) {
+        if let Ok(general) = call::<GeneralSettings>("general_settings", ()).await {
+            let _ = self.general.try_set(general);
+            let _ = self.loaded.try_set(true);
+        }
     }
 
     /// The settings of the main window, once provided.
@@ -371,6 +375,7 @@ fn GeneralSection() -> impl IntoView {
                     on:change=move |event| { let on = event_target_checked(&event); save_general(ui, settings, |g| g.html_by_default = on); } />
             </SettingRow>
             <GeneralChoices />
+            <crate::desktop_entry::DesktopEntryRow />
             <crate::mail_app::MailAppRow />
         </div>
     }
