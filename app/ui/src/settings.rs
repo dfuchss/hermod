@@ -550,7 +550,12 @@ fn AccountsSection() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let transfers = expect_context::<crate::transfer::Transfers>();
     let task = RwSignal::new(None::<AccountTask>);
-    let dav = LocalResource::new(|| call::<Vec<DavAccountSummary>>("list_dav_accounts", ()));
+    // Loaded again when an account is added or its sync found its collections anew: added
+    // calendars show here without leaving the page.
+    let dav = LocalResource::new(move || {
+        ui.dav_accounts_revision().track();
+        call::<Vec<DavAccountSummary>>("list_dav_accounts", ())
+    });
     let edit = move |account: String| {
         leptos::task::spawn_local(async move {
             if let Some(form) = ui.report(account_form(&account).await) {

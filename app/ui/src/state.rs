@@ -311,6 +311,7 @@ struct Views {
     contact_prefill: RwSignal<Option<ContactCard>>,
     contact_edit: RwSignal<Option<i64>>,
     dav_revision: RwSignal<u32>,
+    dav_accounts_revision: RwSignal<u32>,
 }
 
 impl Ui {
@@ -380,6 +381,19 @@ impl Ui {
     /// contacts view and the list of changes waiting for the user load again.
     pub(crate) fn dav_revision(self) -> RwSignal<u32> {
         self.dav.get_value().dav_revision
+    }
+
+    /// Bumped when a DAV account was added or its sync finished (which finds its address
+    /// books and calendars anew), so the lists of the accounts and their collections in the
+    /// settings load again.
+    pub(crate) fn dav_accounts_revision(self) -> RwSignal<u32> {
+        self.dav.get_value().dav_accounts_revision
+    }
+
+    /// A DAV account was added, or its address books and calendars may have changed.
+    pub(crate) fn dav_accounts_changed(self) {
+        self.dav_accounts_revision()
+            .update(|revision| *revision = revision.wrapping_add(1));
     }
 }
 
@@ -462,6 +476,7 @@ impl Ui {
                 contact_prefill: RwSignal::new(None),
                 contact_edit: RwSignal::new(None),
                 dav_revision: RwSignal::new(0),
+                dav_accounts_revision: RwSignal::new(0),
             }),
         }
     }
@@ -867,6 +882,8 @@ impl Ui {
             EngineEvent::DavSyncFinished { account } => {
                 self.toasts()
                     .update(|stack| stack.dismiss_redirect(&account));
+                // The sync found the account's address books and calendars anew.
+                self.dav_accounts_changed();
                 false
             }
             _ => true,

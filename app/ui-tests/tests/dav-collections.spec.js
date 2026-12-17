@@ -4,7 +4,9 @@
 // in Hermod only; the Rowing club address book is switched off (its coach leaves Contacts and
 // the choice is saved to the accounts file by URL) and on again (synced afresh). Work and the
 // Rowing club address book become the defaults: new events and contacts start there; a
-// read-only address book cannot be one.
+// read-only address book cannot be one. A calendar is coloured from the swatches (by keyboard)
+// and the custom colour input, the dialog and its controls staying as they are while each
+// change is saved; the collections a sync finds show in Settings without leaving the page.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect, shoot } from '../support/fixtures.js';
@@ -187,4 +189,78 @@ test('dav collections: a calendar renamed and made read-only in Hermod only', as
   await options.getByRole('button', { name: 'Server name' }).click();
   await expect(options.getByRole('textbox', { name: 'Name of Work in Hermod' })).toHaveValue('');
   await expect.poll(() => accountsFile(testInfo)).not.toContain('calendar_overrides');
+});
+
+test('dav collections: a calendar coloured from the swatches and a custom colour', async ({ app }, testInfo) => {
+  const page = app.main;
+  await waitForInbox(page);
+  const group = await openCollections(page);
+  const options = await openOptions(page, group, 'Work', 'calendar');
+  const swatches = options.getByRole('radiogroup', { name: 'Colour of Work in Hermod' });
+  // Work's colour on the server is one of the swatches.
+  const amber = swatches.getByRole('radio', { name: 'Amber' });
+  await expect(amber).toBeChecked();
+  await shoot(page, 'settings-dav-calendar-colour');
+
+  // The arrow keys move through the swatches, each saved at once; the focus stays on the
+  // swatch (the dialog is not made anew as the list loads again) and the dialog stays open.
+  await amber.focus();
+  await page.keyboard.press('ArrowLeft');
+  const green = swatches.getByRole('radio', { name: 'Green' });
+  await expect(green).toBeChecked();
+  await expect(green).toBeFocused();
+  await expect.poll(() => accountsFile(testInfo)).toMatch(/calendar_overrides\..*\/work"\]\s*color = "#2e9e6b"/);
+  await expect(green).toBeFocused();
+  await expect(options).toBeVisible();
+  await expect(options.getByRole('button', { name: 'Server colour' })).toBeVisible();
+
+  // Any other colour in the custom input; a colour panel sends one change after another, and
+  // the input must stay the same, enabled element meanwhile (else WebKit closes the panel).
+  const custom = options.getByLabel('Custom colour of Work in Hermod');
+  await custom.evaluate((input) => { input.dataset.kept = 'yes'; });
+  await custom.fill('#123456');
+  await custom.fill('#654321');
+  await expect(custom).toBeEnabled();
+  await expect.poll(() => accountsFile(testInfo)).toMatch(/calendar_overrides\..*\/work"\]\s*color = "#654321"/);
+  await expect(custom).toHaveValue('#654321');
+  await expect(custom).toHaveAttribute('data-kept', 'yes');
+  await expect(swatches.getByRole('radio', { checked: true })).toHaveCount(0);
+  for (const call of app.bridge.callsOf('set_calendar_override')) expect(call.error).toBeUndefined();
+
+  // Back to the server's colour: nothing of it is left in the file.
+  await options.getByRole('button', { name: 'Server colour' }).click();
+  await expect(amber).toBeChecked();
+  await expect.poll(() => accountsFile(testInfo)).not.toContain('calendar_overrides');
+  await expect(custom).toHaveAttribute('data-kept', 'yes');
+  await closeOptions(page);
+});
+
+test('dav collections: the calendars a sync finds show without leaving the page', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  // As before the first sync of a newly added account: its collections are not found yet.
+  await page.evaluate(() => {
+    const invoke = window.__TAURI__.core.invoke;
+    window.__hermodHideCollections = true;
+    window.__TAURI__.core.invoke = async (cmd, args) => {
+      const answer = await invoke(cmd, args);
+      if (cmd !== 'list_dav_accounts' || !window.__hermodHideCollections) return answer;
+      return answer.map((account) => ({ ...account, collections: [] }));
+    };
+  });
+  await page.keyboard.press('Meta+,');
+  const settings = settingsRegion(page);
+  await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Accounts' }).click();
+  await expect(settings.getByText(/^Contacts & calendars ·/)).toBeVisible();
+  const group = settings.getByRole('group', { name: 'Address books and calendars of Cloud' });
+  await expect(group).toHaveCount(0);
+
+  // The sync has found them: listed at once, on the same page.
+  await page.evaluate(() => {
+    window.__hermodHideCollections = false;
+    window.__hermodEmit('engine', { kind: 'dav-sync-finished', account: 'Cloud' });
+  });
+  await expect(group).toBeVisible();
+  await expect(group.getByRole('button', { name: 'Settings of Work' })).toBeVisible();
+  await expect(group.getByRole('button', { name: 'Settings of Personal' })).toBeVisible();
 });
