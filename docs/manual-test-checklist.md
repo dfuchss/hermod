@@ -148,7 +148,7 @@ untrusted throwaway CA. Any other build (e.g. the bundle) runs against them afte
 
 - [ ] `signed`: open the message. Expected: green verified chip with the signer.
 - [ ] `unverified`: Expected: neutral/unknown-key chip, not shown as verified.
-- [ ] `tampered`: Expected: red bad-signature chip with a clear warning.
+- [ ] `tampered`: Expected: red bad-signature badge with a clear warning.
 - [ ] `encrypted`: Expected: body not decrypted automatically; a "Decrypt" action is offered.
 - [ ] `locked`: click Decrypt. Expected: passphrase prompt (passphrase `hermod-demo`); wrong one gives an error and can retry; correct one shows the body and decrypted chip.
 - [ ] `compose-encrypted`. Expected: encryption on, "Saved encrypted" indicator appears after a draft save.

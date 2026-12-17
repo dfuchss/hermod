@@ -757,7 +757,7 @@ select:disabled { opacity: .55; cursor: default; }
 /* The message uses the pane's width: the header, the badges, the files and HTML mail span it,
    plain text keeps a readable measure (.body) and cards a bounded one (--message-card-w). */
 .message {
-  padding: var(--space-5) var(--reader-pad) var(--space-10); display: flex; flex-direction: column;
+  padding: var(--space-4) var(--reader-pad) var(--space-10); display: flex; flex-direction: column;
   min-height: 100%; width: 100%;
 }
 .message-subject {
@@ -777,8 +777,11 @@ select:disabled { opacity: .55; cursor: default; }
   .message { padding-bottom: var(--space-8); }
 }
 .app.compact .reader-header { min-height: 44px; padding-top: var(--space-1); padding-bottom: var(--space-1); }
-.app.compact .message { padding-top: var(--space-4); }
+.app.compact .message { padding-top: var(--space-3); }
+/* Two lines beside a small avatar: the sender with the verdict badges and the date, then the
+   recipients. */
 .message-head { display: flex; gap: var(--space-3); align-items: flex-start; }
+.message-head .avatar { width: 36px; height: 36px; font-size: var(--text-sm); }
 .avatar {
   width: 40px; height: 40px; border-radius: 50%; flex-shrink: 0; display: grid; place-items: center;
   color: #ffffff; font-weight: var(--weight-semibold); font-size: var(--text-base); letter-spacing: .02em;
@@ -788,7 +791,7 @@ select:disabled { opacity: .55; cursor: default; }
 .avatar.tone-3 { background: var(--avatar-3); } .avatar.tone-4 { background: var(--avatar-4); }
 .avatar.tone-5 { background: var(--avatar-5); } .avatar.tone-6 { background: var(--avatar-6); }
 .avatar.tone-7 { background: var(--avatar-7); }
-.sender-block { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sender-block { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .sender-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); min-width: 0; }
 .sender-line > .sender-name, .sender-line > .sender-address, .sender-line > .sender-button { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .sender-name { font-size: var(--text-base); font-weight: var(--weight-semibold); }
@@ -796,6 +799,8 @@ select:disabled { opacity: .55; cursor: default; }
 .message-date { margin-left: auto; font-size: var(--text-sm); color: var(--text-tertiary); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .recipients { font-size: var(--text-sm); color: var(--text-secondary); overflow-wrap: anywhere; }
 .recipients .recipient-label { color: var(--text-tertiary); margin-right: 4px; }
+.recipients .recipient.folded { display: none; }
+.recipients button.more-recipients { font-size: inherit; vertical-align: baseline; }
 /* An address in the reader that opens its menu: text, not a button to look at. */
 button.address-button {
   display: inline; height: auto; padding: 0; border: none; border-radius: var(--radius-sm); background: transparent;
@@ -844,7 +849,7 @@ button.address-button.sender-button { display: inline-flex; align-items: baselin
 .attachment-chip .file-size { font-size: var(--text-xs); color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
 
 /* The reader's files: a click opens one, the download button saves it. */
-.attachments-panel { margin-top: var(--space-4); }
+.attachments-panel { margin-top: var(--space-3); }
 .attachments-header {
   display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2);
   color: var(--text-tertiary); font-size: var(--text-sm);
@@ -898,7 +903,7 @@ button.address-button.sender-button { display: inline-flex; align-items: baselin
   border-top: 1px solid var(--line-subtle); font-size: var(--text-xs); color: var(--text-tertiary);
 }
 
-.message-divider { border: none; border-top: 1px solid var(--line); margin: var(--space-4) 0 var(--space-5); }
+.message-divider { border: none; border-top: 1px solid var(--line); margin: var(--space-3) 0 var(--space-4); }
 /* Plain text keeps a readable line length however wide the pane is. */
 .body {
   margin: 0; max-width: 84ch; white-space: pre-wrap; overflow-wrap: anywhere;
@@ -1525,25 +1530,6 @@ input[type="checkbox"].switch:disabled { opacity: .55; cursor: default; }
 .form .form-section + .form-section { margin-top: var(--space-1); }
 
 /* ---------------------------------------------------------------- OpenPGP: reader */
-.security { margin-top: var(--space-4); }
-.security-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.security-chip {
-  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 var(--space-3) 0 10px;
-  border-radius: var(--radius-pill); border: 1px solid transparent; box-shadow: none;
-  font: var(--weight-semibold) var(--text-sm)/1 var(--font-ui);
-}
-.security-chip svg { width: 15px; height: 15px; flex-shrink: 0; }
-.security-chip .chip-detail { font-weight: var(--weight-regular); opacity: .85; }
-.security-chip .chevron svg { width: 13px; height: 13px; transition: transform var(--duration-fast) var(--ease); }
-.security-chip[aria-expanded="true"] .chevron svg { transform: rotate(180deg); }
-.security-chip.verified { background: var(--success-soft); color: var(--success); border-color: color-mix(in srgb, var(--success), transparent 70%); }
-.security-chip.warning { background: var(--warning-soft); color: var(--warning); border-color: color-mix(in srgb, var(--warning), transparent 65%); }
-.security-chip.invalid { background: var(--danger-soft); color: var(--danger); border-color: color-mix(in srgb, var(--danger), transparent 60%); }
-.security-chip.encrypted { background: var(--accent-soft); color: var(--accent-text); border-color: color-mix(in srgb, var(--steel), transparent 65%); }
-.security-chip.locked { background: var(--surface-sunken); color: var(--text-secondary); border-color: var(--line-strong); }
-button.security-chip.verified:hover:not(:disabled) { background: color-mix(in srgb, var(--success-soft), var(--success) 8%); }
-button.security-chip.warning:hover:not(:disabled) { background: color-mix(in srgb, var(--warning-soft), var(--warning) 8%); }
-button.security-chip.invalid:hover:not(:disabled) { background: color-mix(in srgb, var(--danger-soft), var(--danger) 8%); }
 .signature-details {
   flex-basis: 100%; margin-top: var(--space-1); padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-lg); border: 1px solid var(--line); background: var(--surface-raised);
@@ -1557,7 +1543,6 @@ button.security-chip.invalid:hover:not(:disabled) { background: color-mix(in srg
 .key-facts dt { color: var(--text-tertiary); }
 .key-facts dd { color: var(--text-secondary); margin: 0; overflow-wrap: anywhere; }
 .fingerprint { font-family: var(--font-mono); font-size: var(--text-sm); letter-spacing: .02em; }
-.security-chip.headers { background: var(--surface-sunken); color: var(--text-secondary); border-color: var(--line-strong); }
 .security-note {
   display: flex; align-items: center; gap: 6px; margin-top: var(--space-2);
   font-size: var(--text-sm); color: var(--text-tertiary);
@@ -1565,53 +1550,50 @@ button.security-chip.invalid:hover:not(:disabled) { background: color-mix(in srg
 .security-note svg { width: 14px; height: 14px; flex-shrink: 0; }
 .banner.warning { background: var(--warning-soft); border-color: color-mix(in srgb, var(--warning), transparent 65%); }
 .banner.warning > svg { color: var(--warning); }
-.security .banner, .domain-status .banner { margin-top: var(--space-3); }
+/* What the badges open and the verdicts' warnings and notes, under the addresses. */
+.message-notes > * { margin-top: var(--space-2); }
 
 /* ---------------------------------------------------------------- Sender domain: DKIM, DMARC */
-/* About the domain, not the person: outlined and quieter than the OpenPGP/S/MIME chips. */
-.domain-status { margin-top: var(--space-2); }
-.domain-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.domain-chip {
-  display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px 0 7px;
-  border-radius: var(--radius-pill); border: 1px solid var(--line); background: var(--surface-sunken); box-shadow: none;
-  font: var(--weight-medium) var(--text-xs)/1 var(--font-ui); color: var(--text-secondary);
-}
-.domain-chip svg { width: 13px; height: 13px; flex-shrink: 0; }
-.domain-chip .chip-detail { color: var(--text-tertiary); font-weight: var(--weight-regular); }
-.domain-chip .chip-detail::after { content: "·"; margin-left: 5px; }
-.domain-chip .chevron svg { width: 12px; height: 12px; transition: transform var(--duration-fast) var(--ease); }
-.domain-chip[aria-expanded="true"] .chevron svg { transform: rotate(180deg); }
-.domain-chip.pass { color: var(--success); background: var(--success-soft); border-color: color-mix(in srgb, var(--success), transparent 72%); }
-.domain-chip.fail, .domain-chip.server.failing { color: var(--danger); background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger), transparent 60%); }
-.domain-chip.checking svg { animation: spin 1s linear infinite; }
-.domain-chip.unknown { color: var(--text-tertiary); }
-button.domain-chip:hover:not(:disabled) { background: var(--surface-hover); }
-button.domain-chip.pass:hover:not(:disabled) { background: color-mix(in srgb, var(--success-soft), var(--success) 8%); }
-button.domain-chip.fail:hover:not(:disabled) { background: color-mix(in srgb, var(--danger-soft), var(--danger) 8%); }
 .domain-details {
   margin-top: var(--space-2); padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-lg); border: 1px solid var(--line); background: var(--surface-raised);
 }
 .domain-details .hint { margin-top: var(--space-2); font-size: var(--text-xs); color: var(--text-tertiary); }
 .key-facts .fact-note { color: var(--text-tertiary); }
-@media (prefers-reduced-motion: reduce) { .domain-chip.checking svg { animation: none; } }
 
-/* ---------------------------------------------------------------- Reader: the badges row */
-/* The OpenPGP/S/MIME chips and the sender domain's badges in one row under the addresses: their
-   wrappers give up their boxes, so all chips line up; details, banners and notes open below,
-   each across the row. */
-.message-status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1-5); margin-top: var(--space-1-5); }
-.message-status:empty { display: none; }
-.message-status > .security, .message-status > .domain-status, .message-status .security-chips { display: contents; }
-.message-status > .security > *, .message-status > .domain-status > *, .message-status .signature-details {
-  flex-basis: 100%; order: 1; min-width: 0;
+
+/* ---------------------------------------------------------------- Reader: status badges */
+/* The verdicts on the sender line as small badges, an icon and a word each, coloured by state:
+   good green, warning amber, bad red, info the accent (encryption), neutral outlined, muted
+   for nothing to report. The scheme is a tiny suffix; the full verdict is the badge's name,
+   the reason its tooltip. A badge with details is a button that opens them under the
+   addresses. In a narrow reader the badges wrap under the name. */
+.message-badges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); align-self: center; min-width: 0; }
+.message-badges:empty { display: none; }
+.security-badges, .domain-badges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; }
+.status-badge {
+  --badge-bg: transparent;
+  position: relative; display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px 0 6px;
+  border-radius: var(--radius-pill); border: 1px solid var(--line); background: var(--badge-bg); box-shadow: none;
+  font: var(--weight-semibold) var(--text-xs)/1 var(--font-ui); color: var(--text-secondary); white-space: nowrap;
 }
-.message-status .security-chip, .message-status > .domain-status > .domain-chips { flex-basis: auto; order: 0; }
-.message-status .domain-chips { gap: var(--space-1-5); }
-.message-status .security .banner, .message-status .domain-status .banner,
-.message-status .signature-details, .message-status .domain-details, .message-status .security-note { margin-top: var(--space-1); }
-.message-status .security-chip { height: 24px; padding: 0 10px 0 8px; font-size: var(--text-xs); gap: 5px; }
-.message-status .security-chip svg { width: 13px; height: 13px; }
+.status-badge svg { width: 12px; height: 12px; flex-shrink: 0; }
+.status-badge .badge-scheme {
+  margin-left: 1px; padding-left: 5px; border-left: 1px solid color-mix(in srgb, currentColor, transparent 65%);
+  font-size: 10px; font-weight: var(--weight-medium); letter-spacing: .02em;
+}
+.status-badge.good { --badge-bg: var(--success-soft); color: var(--success); border-color: color-mix(in srgb, var(--success), transparent 72%); }
+.status-badge.warning { --badge-bg: var(--warning-soft); color: var(--warning); border-color: color-mix(in srgb, var(--warning), transparent 65%); }
+.status-badge.bad { --badge-bg: var(--danger-soft); color: var(--danger); border-color: color-mix(in srgb, var(--danger), transparent 60%); }
+.status-badge.info { --badge-bg: var(--accent-soft); color: var(--accent-text); border-color: color-mix(in srgb, var(--steel), transparent 65%); }
+.status-badge.neutral { --badge-bg: var(--surface-sunken); }
+.status-badge.muted { color: var(--text-tertiary); font-weight: var(--weight-medium); }
+button.status-badge:hover:not(:disabled), button.status-badge:active:not(:disabled), button.status-badge[aria-expanded="true"] {
+  background-color: color-mix(in srgb, var(--badge-bg), currentColor 10%);
+  border-color: color-mix(in srgb, currentColor, transparent 50%);
+}
+.status-badge.checking svg { animation: spin 1s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .status-badge.checking svg { animation: none; } }
 
 /* The list row of a message whose subject is encrypted. */
 .row .subject.encrypted-subject { font-style: italic; color: var(--text-tertiary); }
@@ -1646,11 +1628,6 @@ button.domain-chip.fail:hover:not(:disabled) { background: color-mix(in srgb, va
 .scheme-question p + p { margin-top: 2px; }
 .dialog-steps { margin: 0 0 var(--space-3); padding-left: 1.3em; display: flex; flex-direction: column; gap: 6px; color: var(--text-secondary); font-size: var(--text-sm); }
 .dialog-steps code { font-family: var(--font-mono); font-size: var(--text-xs); padding: 1px 5px; border-radius: var(--radius-sm); background: var(--surface-sunken); }
-.scheme-tag {
-  display: inline-flex; align-items: center; height: 16px; padding: 0 6px; margin-left: 2px; border-radius: var(--radius-pill);
-  font-size: 10px; font-weight: var(--weight-semibold); letter-spacing: .04em; text-transform: uppercase;
-  background: color-mix(in srgb, currentColor, transparent 88%); color: inherit; opacity: .9;
-}
 .key-facts .fact-good { color: var(--success); }
 .key-facts .fact-warning { color: var(--warning); }
 .key-facts .fact-bad { color: var(--danger); }

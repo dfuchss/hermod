@@ -278,15 +278,21 @@ test('signed and encrypted mail, and the key-changed warning', async ({ app }) =
   const page = app.main;
   await waitForInbox(page);
   const message = reader(page);
+  // The badges on the sender line: the signature badge is named by its full verdict.
+  const badges = message.getByRole('group', { name: 'Signature and encryption' });
   const verdicts = [
-    [/site meeting moved/, 'Verified signature', 'security-verified'],
-    [/Load calculations/, 'Unverified signature', 'security-unverified'],
-    [/Scheduled maintenance/, 'Invalid signature', 'security-invalid'],
-    [/Encrypted: tender figures/, 'Encrypted', 'security-encrypted'],
+    [/site meeting moved/, badges.getByRole('button', { name: /^Verified .* signature/ }), 'security-verified'],
+    [/Load calculations/, badges.getByRole('button', { name: /^Unverified .* signature/ }), 'security-unverified'],
+    [/Scheduled maintenance/, badges.getByRole('button', { name: /^Invalid .* signature/ }), 'security-invalid'],
+    [/Encrypted: tender figures/, badges.getByText('Encrypted', { exact: true }), 'security-encrypted'],
   ];
+  // A click on the signature badge opens its details under the header.
+  await openMessage(page, /site meeting moved/);
+  await verdicts[0][1].click();
+  await expect(message.getByRole('region', { name: 'Signature details' })).toBeVisible();
   for (const [subject, verdict, shot] of verdicts) {
     await openMessage(page, subject);
-    await expect(message.getByText(verdict, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+    await expect(verdict).toBeVisible({ timeout: 15_000 });
     await shoot(page, shot);
   }
   // Locked until decrypted on request.

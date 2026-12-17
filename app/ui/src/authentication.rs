@@ -1,11 +1,13 @@
 //! The sending domain in the reader, apart from the `OpenPGP`/S/MIME verdict (which is about a
 //! person's key): Hermod's own DKIM/DMARC check, fetched after the message is shown, and the
-//! results the user's own mail server added. A DMARC failure the domain wants rejected or
+//! results the user's own mail server added, as small badges on the sender line. The check's
+//! details open under the header, where a DMARC failure the domain wants rejected or
 //! quarantined gets a warning.
 
 use crate::api;
 use crate::format;
 use crate::icon::Icon;
+use crate::security::badge_content;
 use crate::state::Ui;
 use hermod_protocol::{
     DkimOutcome, DkimSignatureResult, DmarcOutcome, DmarcPolicy, DmarcSummary, DomainCheck,
@@ -13,62 +15,89 @@ use hermod_protocol::{
 };
 use leptos::prelude::*;
 
-/// The domain row and its warning; asks for the check if it is still pending.
-#[component]
-pub(crate) fn DomainStatus(authentication: MessageAuthentication, message: i64) -> impl IntoView {
-    let ui = expect_context::<Ui>();
-    let pending = authentication.verification == DomainVerification::Pending;
-    let state = RwSignal::new(authentication);
-    if pending {
-        leptos::task::spawn_local(async move {
-            let checked = api::check_message_authentication(message).await;
-            // The answer may come after the user moved on.
-            if ui.message.get_untracked() != Some(message) {
-                return;
-            }
-            state.update(|state| {
-                state.verification = match checked {
-                    Ok(checked) => checked.verification,
-                    Err(reason) => DomainVerification::Failed { reason },
-                };
+/// The sender domain of the open message: the checks as they are known, and whether the
+/// details of Hermod's own check are open. Its badges and its details share it.
+#[derive(Clone, Copy)]
+pub(crate) struct SenderDomain {
+    state: RwSignal<MessageAuthentication>,
+    expanded: RwSignal<bool>,
+}
+
+impl SenderDomain {
+    /// The checks of `message`; asks for Hermod's own check if it is still pending.
+    pub(crate) fn load(authentication: MessageAuthentication, message: i64) -> Self {
+        let ui = expect_context::<Ui>();
+        let pending = authentication.verification == DomainVerification::Pending;
+        let state = RwSignal::new(authentication);
+        if pending {
+            leptos::task::spawn_local(async move {
+                let checked = api::check_message_authentication(message).await;
+                // The answer may come after the user moved on.
+                if ui.message.get_untracked() != Some(message) {
+                    return;
+                }
+                state.update(|state| {
+                    state.verification = match checked {
+                        Ok(checked) => checked.verification,
+                        Err(reason) => DomainVerification::Failed { reason },
+                    };
+                });
             });
-        });
+        }
+        Self {
+            state,
+            expanded: RwSignal::new(false),
+        }
     }
-    let expanded = RwSignal::new(false);
+}
+
+/// The domain's badges for the sender line, in a group named "Sender domain": Hermod's own
+/// check (a click opens its details) and the mail server's results.
+#[component]
+pub(crate) fn DomainBadges(domain: SenderDomain) -> impl IntoView {
     move || {
         let MessageAuthentication {
             verification,
             server,
             own_sender,
-        } = state.get();
+        } = domain.state.get();
         let own = shows_own_check(&verification, own_sender)
-            .then(|| own_chip(&verification, expanded))
+            .then(|| own_badge(&verification, domain.expanded))
             .flatten();
-        let has_details = matches!(&verification, DomainVerification::Checked { check }
-            if !check.signatures.is_empty() || check.dmarc.is_some());
-        let warning = match &verification {
-            DomainVerification::Checked { check } => check.dmarc.clone().and_then(dmarc_warning),
-            _ => None,
-        };
         (own.is_some() || server.is_some()).then(|| {
             view! {
-                <div class="domain-status">
-                    <div class="domain-chips" role="group" aria-label="Sender domain">
-                        {own}
-                        {server.map(|server| view! { <ServerChip server /> })}
-                    </div>
-                    {(has_details && expanded.get()).then(|| match verification {
-                        DomainVerification::Checked { check } => view! { <CheckDetails check /> }.into_any(),
-                        _ => ().into_any(),
-                    })}
-                    {warning}
-                </div>
+                <span class="domain-badges" role="group" aria-label="Sender domain">
+                    {own}
+                    {server.map(|server| view! { <ServerBadge server /> })}
+                </span>
             }
         })
     }
 }
 
-/// Whether Hermod's own check is shown. Mail from the user's own address gets no chip while
+/// What opens under the header: the details of Hermod's own check while its badge is open,
+/// and the warning for a DMARC failure the domain wants rejected or quarantined.
+#[component]
+pub(crate) fn DomainNotes(domain: SenderDomain) -> impl IntoView {
+    move || {
+        let DomainVerification::Checked { check } =
+            domain.state.with(|state| state.verification.clone())
+        else {
+            return None;
+        };
+        let warning = check.dmarc.clone().and_then(dmarc_warning);
+        let details = (domain.expanded.get() && has_details(&check))
+            .then(|| view! { <CheckDetails check /> });
+        Some(view! { {details}{warning} })
+    }
+}
+
+/// Whether the check has details to open: signatures or a DMARC verdict.
+fn has_details(check: &DomainCheck) -> bool {
+    !check.signatures.is_empty() || check.dmarc.is_some()
+}
+
+/// Whether Hermod's own check is shown. Mail from the user's own address gets no badge while
 /// it is checked or once the check verifies it: only a failing check shows, as on any mail,
 /// so a forgery of the user's address does not pass unseen.
 fn shows_own_check(verification: &DomainVerification, own_sender: bool) -> bool {
@@ -80,26 +109,36 @@ fn shows_own_check(verification: &DomainVerification, own_sender: bool) -> bool 
         }
 }
 
-/// Hermod's own check as one chip: verified domain, failure, or what is still open.
-fn own_chip(verification: &DomainVerification, expanded: RwSignal<bool>) -> Option<AnyView> {
-    let (class, icon, label, tooltip) = match verification {
+/// Hermod's own check as one badge: verified domain, failure, or what is still open. A
+/// check with details is a button that opens them.
+fn own_badge(verification: &DomainVerification, expanded: RwSignal<bool>) -> Option<AnyView> {
+    let BadgeParts {
+        class,
+        icon,
+        label,
+        full,
+        tooltip,
+    } = match verification {
         DomainVerification::Off => return None,
-        DomainVerification::Pending => (
-            "domain-chip checking",
-            icondata::LuLoaderCircle,
-            "Checking sender domain…".to_owned(),
-            "Looking up the DKIM keys and DMARC policy".to_owned(),
-        ),
-        DomainVerification::Failed { reason } => (
-            "domain-chip unknown",
-            icondata::LuGlobe,
-            "Sender domain not checked".to_owned(),
-            format!("{reason}. Hermod tries again when you open the message next time."),
-        ),
-        DomainVerification::Checked { check } => checked_chip(check),
+        DomainVerification::Pending => BadgeParts {
+            class: "status-badge muted checking",
+            icon: icondata::LuLoaderCircle,
+            label: "DKIM",
+            full: "Checking sender domain…".to_owned(),
+            tooltip: "Looking up the DKIM keys and DMARC policy".to_owned(),
+        },
+        DomainVerification::Failed { reason } => BadgeParts {
+            class: "status-badge muted",
+            icon: icondata::LuGlobe,
+            label: "DKIM",
+            full: "Sender domain not checked".to_owned(),
+            tooltip: format!("{reason}. Hermod tries again when you open the message next time."),
+        },
+        DomainVerification::Checked { check } => checked_badge(check),
     };
-    let checked = matches!(verification, DomainVerification::Checked { .. });
-    Some(if checked {
+    let expandable = matches!(verification, DomainVerification::Checked { check }
+        if has_details(check));
+    Some(if expandable {
         view! {
             <button
                 type="button"
@@ -108,124 +147,166 @@ fn own_chip(verification: &DomainVerification, expanded: RwSignal<bool>) -> Opti
                 aria-expanded=move || expanded.get().to_string()
                 on:click=move |_| expanded.update(|open| *open = !*open)
             >
-                <Icon icon />
-                {label}
-                <span class="chevron"><Icon icon=icondata::LuChevronDown /></span>
+                {badge_content(icon, label, None, full)}
             </button>
         }
         .into_any()
     } else {
         view! {
             <span class=class title=tooltip>
-                <Icon icon />
-                {label}
+                {badge_content(icon, label, None, full)}
             </span>
         }
         .into_any()
     })
 }
 
-type ChipParts = (&'static str, icondata::Icon, String, String);
+/// A domain badge: its classes and icon, its short word, its full verdict (its name for
+/// screen readers) and its tooltip.
+struct BadgeParts {
+    class: &'static str,
+    icon: icondata::Icon,
+    label: &'static str,
+    full: String,
+    tooltip: String,
+}
 
-fn checked_chip(check: &DomainCheck) -> ChipParts {
+fn checked_badge(check: &DomainCheck) -> BadgeParts {
     let passing = |aligned: bool| {
         check.signatures.iter().find(|signature| {
             signature.outcome == DkimOutcome::Pass && signature.aligned == aligned
         })
     };
     match (&check.dmarc, passing(true)) {
-        (Some(dmarc), _) if dmarc.outcome == DmarcOutcome::Pass => (
-            "domain-chip pass",
-            icondata::LuBadgeCheck,
-            format!("From {}", dmarc.domain),
-            format!(
+        (Some(dmarc), _) if dmarc.outcome == DmarcOutcome::Pass => BadgeParts {
+            class: "status-badge good",
+            icon: icondata::LuBadgeCheck,
+            label: "DKIM",
+            full: format!("From {}: sender domain verified", dmarc.domain),
+            tooltip: format!(
                 "A DKIM signature of {} covers this message and matches the sender's address \
                  (DMARC pass). This vouches for the domain, not for the person.",
                 dmarc.domain
             ),
-        ),
-        (Some(dmarc), _) if dmarc.outcome == DmarcOutcome::Fail => (
-            "domain-chip fail",
-            icondata::LuBadgeX,
-            format!("Not verified for {}", dmarc.domain),
-            format!(
+        },
+        (Some(dmarc), _) if dmarc.outcome == DmarcOutcome::Fail => BadgeParts {
+            class: "status-badge bad",
+            icon: icondata::LuBadgeX,
+            label: "DKIM",
+            full: format!("Not verified for {}", dmarc.domain),
+            tooltip: format!(
                 "No valid DKIM signature of {} covers this message (DMARC fail).",
                 dmarc.domain
             ),
-        ),
+        },
         // No DMARC policy to apply, but the sender's own domain signed it.
-        (_, Some(signature)) => (
-            "domain-chip neutral",
-            icondata::LuBadge,
-            format!("Signed by {}", signature.domain),
-            format!(
+        (_, Some(signature)) => BadgeParts {
+            class: "status-badge neutral",
+            icon: icondata::LuBadgeCheck,
+            label: "DKIM",
+            full: format!("Signed by {}", signature.domain),
+            tooltip: format!(
                 "A valid DKIM signature of the sender's domain {} covers this message. This \
                  vouches for the domain, not for the person.",
                 signature.domain
             ),
-        ),
-        (_, None) => other_chip(check, passing(false)),
+        },
+        (_, None) => other_badge(check, passing(false)),
     }
 }
 
-/// The chip without DMARC verdict and without a valid signature of the sender's domain.
-fn other_chip(check: &DomainCheck, foreign: Option<&DkimSignatureResult>) -> ChipParts {
+/// The badge without DMARC verdict and without a valid signature of the sender's domain.
+fn other_badge(check: &DomainCheck, foreign: Option<&DkimSignatureResult>) -> BadgeParts {
     match foreign {
-        Some(signature) => (
-            "domain-chip neutral",
-            icondata::LuBadge,
-            format!("Signed by {}", signature.domain),
-            "A valid DKIM signature of another domain than the sender's: it vouches for that \
-             domain only, not for the sender."
+        Some(signature) => BadgeParts {
+            class: "status-badge neutral",
+            icon: icondata::LuBadge,
+            label: "DKIM",
+            full: format!("Signed by {}, not the sender's domain", signature.domain),
+            tooltip: "A valid DKIM signature of another domain than the sender's: it vouches \
+                      for that domain only, not for the sender."
                 .to_owned(),
-        ),
-        None if check.signatures.is_empty() => (
-            "domain-chip neutral",
-            icondata::LuBadge,
-            "No domain signature".to_owned(),
-            "The message carries no DKIM signature.".to_owned(),
-        ),
-        None => (
-            "domain-chip fail",
-            icondata::LuBadgeX,
-            "Broken domain signature".to_owned(),
-            "The DKIM signature does not match: the message was changed after it was sent, \
-             or the signature is forged."
+        },
+        // Ordinary for much mail: a quiet badge, no alarm.
+        None if check.signatures.is_empty() => BadgeParts {
+            class: "status-badge muted",
+            icon: icondata::LuBadge,
+            label: "No DKIM",
+            full: "No domain signature".to_owned(),
+            tooltip: "The message carries no DKIM signature.".to_owned(),
+        },
+        None => BadgeParts {
+            class: "status-badge bad",
+            icon: icondata::LuBadgeX,
+            label: "DKIM",
+            full: "Broken domain signature".to_owned(),
+            tooltip: "The DKIM signature does not match: the message was changed after it was \
+                      sent, or the signature is forged."
                 .to_owned(),
-        ),
+        },
     }
 }
 
-/// The results the user's own mail server added (shown with its name).
+/// The results the user's own mail server added, each as its name and a check or a cross
+/// (other results spelled out); green when all pass, red when one fails.
 #[component]
-fn ServerChip(server: ServerAuthentication) -> impl IntoView {
-    let results: Vec<String> = [
+fn ServerBadge(server: ServerAuthentication) -> impl IntoView {
+    let results: Vec<(&str, &String)> = [
         ("SPF", &server.spf),
         ("DKIM", &server.dkim),
         ("DMARC", &server.dmarc),
     ]
     .into_iter()
-    .filter_map(|(name, result)| result.as_ref().map(|result| format!("{name} {result}")))
+    .filter_map(|(name, result)| result.as_ref().map(|result| (name, result)))
     .collect();
-    let failing = [&server.spf, &server.dkim, &server.dmarc]
-        .into_iter()
-        .flatten()
-        .any(|result| result == "fail");
-    let class = if failing {
-        "domain-chip server failing"
+    let values: Vec<&str> = results.iter().map(|(_, result)| result.as_str()).collect();
+    let class = server_class(&values);
+    let label = results
+        .iter()
+        .map(|(name, result)| format!("{name} {}", result_mark(result)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    // Without a result, the badge still says what it is about.
+    let label = if label.is_empty() {
+        "Server".to_owned()
     } else {
-        "domain-chip server"
+        label
     };
+    let listed = results
+        .iter()
+        .map(|(name, result)| format!("{name} {result}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let full = format!("Your mail server {}: {listed}", server.authserv_id);
     let tooltip = format!(
-        "Checked by your mail server {} when the message arrived",
+        "Checked by your mail server {} when the message arrived: {listed}",
         server.authserv_id
     );
     view! {
         <span class=class title=tooltip>
-            <Icon icon=icondata::LuServer />
-            <span class="chip-detail">{server.authserv_id.clone()}</span>
-            {results.join(" · ")}
+            {badge_content(icondata::LuServer, label, None, full)}
         </span>
+    }
+}
+
+/// The badge class for the server's results: red if one fails, green if there are some and
+/// all pass.
+fn server_class(results: &[&str]) -> &'static str {
+    if results.contains(&"fail") {
+        "status-badge bad"
+    } else if !results.is_empty() && results.iter().all(|result| *result == "pass") {
+        "status-badge good"
+    } else {
+        "status-badge neutral"
+    }
+}
+
+/// A server result in a badge: a check for "pass", a cross for "fail", else the word.
+fn result_mark(result: &str) -> &str {
+    match result {
+        "pass" => "✓",
+        "fail" => "✗",
+        other => other,
     }
 }
 
@@ -373,22 +454,30 @@ mod tests {
     }
 
     #[test]
-    fn the_chip_names_the_domain_dmarc_vouches_for() {
+    fn the_badge_names_the_domain_dmarc_vouches_for() {
         let check = DomainCheck {
             signatures: vec![signature("example.com", DkimOutcome::Pass)],
             dmarc: Some(dmarc(DmarcOutcome::Pass, DmarcPolicy::Reject)),
         };
-        let (class, _, label, _) = checked_chip(&check);
-        assert_eq!(
-            (class, label.as_str()),
-            ("domain-chip pass", "From example.com")
-        );
+        let badge = checked_badge(&check);
+        assert_eq!(badge.class, "status-badge good");
+        assert!(badge.full.starts_with("From example.com"), "{}", badge.full);
 
         let foreign = DomainCheck {
             signatures: vec![signature("mailer.net", DkimOutcome::Pass)],
             dmarc: Some(dmarc(DmarcOutcome::None, DmarcPolicy::None)),
         };
-        assert_eq!(checked_chip(&foreign).2, "Signed by mailer.net");
+        let badge = checked_badge(&foreign);
+        assert!(
+            badge.full.starts_with("Signed by mailer.net"),
+            "{}",
+            badge.full
+        );
+        assert!(
+            badge.full.contains("not the sender's domain"),
+            "{}",
+            badge.full
+        );
 
         // Without a DMARC policy, the sender's own signature is named, not a foreign one.
         let both = DomainCheck {
@@ -398,19 +487,46 @@ mod tests {
             ],
             dmarc: Some(dmarc(DmarcOutcome::None, DmarcPolicy::None)),
         };
-        let (_, _, label, tooltip) = checked_chip(&both);
-        assert_eq!(label, "Signed by example.com");
-        assert!(tooltip.contains("sender's domain example.com"), "{tooltip}");
+        let badge = checked_badge(&both);
+        assert_eq!(badge.full, "Signed by example.com");
+        assert!(
+            badge.tooltip.contains("sender's domain example.com"),
+            "{}",
+            badge.tooltip
+        );
 
         let broken = DomainCheck {
             signatures: vec![signature("example.com", DkimOutcome::Fail)],
             dmarc: None,
         };
-        assert_eq!(checked_chip(&broken).0, "domain-chip fail");
+        assert_eq!(checked_badge(&broken).class, "status-badge bad");
+
+        // No signature at all is ordinary: a quiet badge.
+        let unsigned = DomainCheck {
+            signatures: Vec::new(),
+            dmarc: None,
+        };
+        let badge = checked_badge(&unsigned);
+        assert_eq!(
+            (badge.class, badge.label),
+            ("status-badge muted", "No DKIM")
+        );
+    }
+
+    /// The server's results: red as soon as one fails, green only when all pass.
+    #[test]
+    fn the_server_badge_is_coloured_by_its_results() {
+        assert_eq!(server_class(&["pass", "pass"]), "status-badge good");
+        assert_eq!(server_class(&["pass", "fail"]), "status-badge bad");
+        assert_eq!(server_class(&["pass", "softfail"]), "status-badge neutral");
+        assert_eq!(server_class(&[]), "status-badge neutral");
+        assert_eq!(result_mark("pass"), "✓");
+        assert_eq!(result_mark("fail"), "✗");
+        assert_eq!(result_mark("none"), "none");
     }
 
     /// Mail from the user's own address shows the check only when it fails: a forgery of
-    /// that address must not pass unseen, genuine own mail needs no chip.
+    /// that address must not pass unseen, genuine own mail needs no badge.
     #[test]
     fn own_mail_shows_only_a_failing_check() {
         let checked = |check: DomainCheck| DomainVerification::Checked { check };
@@ -476,7 +592,7 @@ mod tests {
         assert_eq!(dkim_outcome(DkimOutcome::Neutral).0, "fact-warning");
     }
 
-    /// The DMARC note shows only when every aligned signature expired; the chip stays a
+    /// The DMARC note shows only when every aligned signature expired; the badge stays a
     /// failure either way.
     #[test]
     fn a_dmarc_failure_on_expired_signatures_gets_a_note_but_stays_a_failure() {
@@ -493,7 +609,7 @@ mod tests {
             dmarc: failing.clone(),
         };
         assert!(only_expired.dmarc_fails_on_expiry());
-        assert_eq!(checked_chip(&only_expired).0, "domain-chip fail");
+        assert_eq!(checked_badge(&only_expired).class, "status-badge bad");
 
         let with_broken = DomainCheck {
             signatures: vec![

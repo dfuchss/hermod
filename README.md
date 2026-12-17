@@ -54,7 +54,7 @@ The full list is on [Features](docs/Features.md).
 
 | Signed and encrypted mail | Writing with Markdown |
 |---|---|
-| ![An encrypted message with its security chips](docs/screenshots/security-light.png) | ![The compose window with Markdown](docs/screenshots/compose-light.png) |
+| ![An encrypted message with its security badges](docs/screenshots/security-light.png) | ![The compose window with Markdown](docs/screenshots/compose-light.png) |
 | **Your calendar** | **Adding an account** |
 | ![The calendar's week](docs/screenshots/calendar-light.png) | ![The add-account dialog with discovered settings](docs/screenshots/add-account-light.png) |
 | **Mail rules** | **What is stored offline** |

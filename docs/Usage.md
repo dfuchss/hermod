@@ -49,7 +49,7 @@ Each account in the sidebar shows its connection state. When a server is unreach
 - **Remote images** are blocked. *Load once* fetches them for this message; *Always for this sender* adds the sender (or its domain) to a list, and its images then load on their own, but only when the message's domain is verified by DKIM/DMARC (a forged sender must not trigger them). Images of encrypted mail never load on their own; decrypted mail never loads them at all. Hermod fetches the images itself, never the web view. The list is in Settings → Remote images.
 - **Links** open in your browser after a dialog showing the full address, with a warning when the link text names a different host. `mailto:` links open a compose window.
 - **Attachments** can be saved (one or all). Documents, pictures, audio, video, calendars and contacts can also be opened with the system's app; anything else (programs, scripts, archives, web pages, attached messages) is only saved, after a warning. Opened and saved files are marked as downloaded (macOS quarantine, the Windows zone identifier), so the system's protections apply; legacy Office files (`.doc`, `.xls`, `.ppt`, `.rtf`) are opened only where that mark exists.
-- The chips below the sender show [signatures, encryption and the domain check](Encryption.md).
+- The badges beside the sender show [signatures, encryption and the domain check](Encryption.md).
 - **Addresses** (the sender, To and Cc) open a menu: *Add to contacts…* (a new card with the name and the address, in the default address book or Local), *Edit contact* for an address that belongs to a contact, *New message to…* and *Copy address*. See [Contacts and calendar](Contacts-and-Calendar.md#contacts).
 
 ### Message windows

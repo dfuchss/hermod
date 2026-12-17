@@ -154,7 +154,7 @@ async fn open_subject(ui: Ui, subject: &str) {
         TimeoutFuture::new(400).await;
         ui.message.set(Some(message.id));
         TimeoutFuture::new(600).await;
-        click(".security-chip[aria-expanded]");
+        click(".security-badges [aria-expanded]");
     }
 }
 
