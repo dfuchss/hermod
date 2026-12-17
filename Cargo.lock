@@ -2593,6 +2593,7 @@ name = "hermod"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "gio",
  "glib",
  "hermod-dav",
  "hermod-engine",

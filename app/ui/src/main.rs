@@ -26,6 +26,7 @@ mod dav_api;
 mod dav_collections;
 mod dav_dialog;
 mod demo;
+mod desktop_entry;
 mod dialog;
 mod discovery;
 mod download;

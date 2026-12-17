@@ -371,6 +371,7 @@ fn GeneralSection() -> impl IntoView {
                     on:change=move |event| { let on = event_target_checked(&event); save_general(ui, settings, |g| g.html_by_default = on); } />
             </SettingRow>
             <GeneralChoices />
+            <crate::desktop_entry::DesktopEntryRow />
             <crate::mail_app::MailAppRow />
         </div>
     }

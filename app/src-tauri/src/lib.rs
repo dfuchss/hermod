@@ -20,6 +20,7 @@ mod demo_dav;
 mod demo_discovery;
 #[cfg(feature = "demo")]
 mod demo_pgp;
+mod desktop_entry;
 mod discovery;
 mod error;
 mod events;
@@ -81,6 +82,9 @@ pub fn run() {
         .setup(setup)
         .invoke_handler(message_window::guarded(tauri::generate_handler![
             commands::app_info,
+            desktop_entry::desktop_entry,
+            desktop_entry::install_desktop_entry,
+            desktop_entry::uninstall_desktop_entry,
             commands::list_accounts,
             commands::add_account,
             commands::update_account,
@@ -564,6 +568,7 @@ mod tests {
         handler.extend(names(source, "transfer::", ','));
         handler.extend(names(source, "storage::", ','));
         handler.extend(names(source, "data_location::", ','));
+        handler.extend(names(source, "desktop_entry::", ','));
         let manifest = names(include_str!("../build.rs"), "\"", '"');
         assert!(handler.len() > 10);
         assert_eq!(handler, manifest);

@@ -15,6 +15,7 @@ Hermod is meant to run on Linux and has been tried on a KDE Plasma 6 (Wayland) d
 - Desktops with the launcher badge API show the unread count.
 - `Ctrl+P` prints the open message.
 - Default mail app: `xdg-mime default <Hermod's .desktop file> x-scheme-handler/mailto`.
+- App menu entry: the AppImage and the release binary come without one. Settings → General → App menu entry installs `org.fuchss.hermod.desktop` (it starts the running AppImage or binary and handles `mailto:`) in `$XDG_DATA_HOME/applications` and Hermod's icons in `$XDG_DATA_HOME/icons/hicolor` (default `~/.local/share`), for you only; Uninstall removes exactly these files. It replaces an entry of that name you wrote yourself, and offers Update when the entry starts another copy of Hermod. KDE Plasma is told about the new icons at once.
 - Linux has no "downloaded from the internet" mark, so legacy Office attachments (`.doc`, `.xls`, `.ppt`, `.rtf`) are only saved, not opened.
 
 ## KDE and Wayland
