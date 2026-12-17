@@ -108,14 +108,23 @@ fn routed(base: &Url, target: &str, text: &str) -> String {
     url.into()
 }
 
-/// The link a routed address stands for; None for any other address.
+/// Where the `hermod-link` protocol handler sees routed links: wry hands it
+/// `hermod-link://localhost/` on every platform, also where the page used
+/// `http://hermod-link.localhost/` (Windows, Android).
+fn served_base() -> Url {
+    Url::parse("hermod-link://localhost/").unwrap_or_else(|_| unreachable!("a valid base URL"))
+}
+
+/// The link a routed address stands for, as the page or the protocol handler sees it; None
+/// for any other address.
 fn clicked_link(url: &Url) -> Option<Clicked> {
-    let base = ROUTE_BASE.get_or_init(|| route_base(false));
-    let own = url.scheme() == base.scheme()
-        && url.host_str() == base.host_str()
-        && url.port_or_known_default() == base.port_or_known_default()
-        && url.path() == LINK_PATH;
-    if !own {
+    let below = |base: &Url| {
+        url.scheme() == base.scheme()
+            && url.host_str() == base.host_str()
+            && url.port_or_known_default() == base.port_or_known_default()
+            && url.path() == LINK_PATH
+    };
+    if !below(ROUTE_BASE.get_or_init(|| route_base(false))) && !below(&served_base()) {
         return None;
     }
     let value = |name: &str| {
@@ -445,6 +454,13 @@ mod tests {
             let link = clicked_link(&Url::parse(&routed(&base, target, text)).unwrap()).unwrap();
             assert_eq!((link.target.as_str(), link.text.as_str()), (target, text));
         }
+        // The protocol handler is given the address in the scheme's own form (wry reverts
+        // Windows' `http://hermod-link.localhost/`).
+        let served = routed(&served_base(), "https://a.example/", "A");
+        assert_eq!(
+            clicked_link(&Url::parse(&served).unwrap()).map(|link| link.target),
+            Some("https://a.example/".to_owned())
+        );
         let elsewhere = format!("{base}other?u=https://evil.example/");
         assert_eq!(clicked_link(&Url::parse(&elsewhere).unwrap()), None);
         // A routed link carries no target the reader would not open: it is checked again.
