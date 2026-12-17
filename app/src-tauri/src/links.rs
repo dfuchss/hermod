@@ -144,13 +144,13 @@ pub(crate) fn intercept(url: &Url) -> bool {
 
 /// The `hermod-link` protocol: catches a routed link where the navigation guard does not see
 /// the iframe navigate (see the module docs) and answers `204 No Content`, so the iframe stays
-/// on the message. Only the main window shows mail.
+/// on the message. Only the main window and the message windows show mail.
 pub(crate) fn protocol<R: Runtime>(
     context: &UriSchemeContext<'_, R>,
     request: &Request<Vec<u8>>,
     responder: UriSchemeResponder,
 ) {
-    if context.webview_label() == "main"
+    if shows_mail(context.webview_label())
         && let Ok(url) = Url::parse(&request.uri().to_string())
     {
         intercept(&url);
@@ -158,6 +158,11 @@ pub(crate) fn protocol<R: Runtime>(
     let mut response = Response::new(Vec::new());
     *response.status_mut() = StatusCode::NO_CONTENT;
     responder.respond(response);
+}
+
+/// Whether the webview `label` shows mail, whose routed links are to be followed.
+fn shows_mail(label: &str) -> bool {
+    label == "main" || label.starts_with(crate::message_window::LABEL_PREFIX)
 }
 
 /// Opens a link the user clicked: a web address in the default browser after a native
@@ -303,6 +308,13 @@ mod tests {
             Ok(Target::Web(url)) => url,
             other => panic!("{text}: {other:?}"),
         }
+    }
+
+    #[test]
+    fn links_are_followed_in_the_windows_that_show_mail() {
+        assert!(shows_mail("main"));
+        assert!(shows_mail("message-1"));
+        assert!(!shows_mail("compose-1"));
     }
 
     #[test]
