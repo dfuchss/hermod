@@ -15,7 +15,7 @@ The data directory holds `index.sqlite` (SQLite in WAL mode, with an FTS5 full-t
 
 Removing an account deletes its mail, its waiting changes and its keychain entry.
 
-**Keychain.** Passwords are stored in the macOS Keychain, the Windows Credential Manager or the Secret Service (GNOME Keyring, KWallet) on Linux. There is deliberately no file fallback: without a keychain, Hermod asks for the password once per session and keeps it in memory. A password the server refused is not tried again until you enter a new one.
+**Keychain.** Passwords are stored in the macOS Keychain, the Windows Credential Manager or the Secret Service (GNOME Keyring, KWallet) on Linux. There is deliberately no file fallback: without a keychain, Hermod asks for the password once per session and keeps it in memory. A password you type into the prompt is stored in the keychain like one from Add account. A password the server refused is not tried again until you enter a new one.
 
 ## What goes over the network
 

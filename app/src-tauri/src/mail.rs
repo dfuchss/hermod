@@ -865,6 +865,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn provided_password_goes_to_the_keyring_and_replaces_an_old_one() {
+        crate::passwords::use_mock_keyring();
+        let passwords = SessionPasswords::new(|_| {});
+        let id = AccountId::new("provided-password-test").unwrap();
+        assert_eq!(keep_password(&passwords, &id, "old".to_owned()), None);
+        assert_eq!(keep_password(&passwords, &id, "new".to_owned()), None);
+        assert_eq!(secrets::load_password(&id).unwrap().as_deref(), Some("new"));
+        assert_eq!(passwords.typed(&id).as_deref(), Some("new"));
+    }
+
     #[tokio::test]
     async fn added_account_is_saved_and_synced() {
         let setup = Setup::new();

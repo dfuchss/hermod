@@ -1,11 +1,11 @@
 //! Asks for the password of an account the keyring has none for, or whose password the server
-//! refused; it is kept in memory until Hermod quits. "Later" puts the request off; the sidebar
-//! footer asks again.
+//! refused; it goes to the OS keyring, or stays in memory until Hermod quits when the keyring
+//! refuses it. "Later" puts the request off; the sidebar footer asks again.
 
 use crate::api;
 use crate::dialog::Modal;
 use crate::icon::Icon;
-use crate::state::Ui;
+use crate::state::{NoticeKind, Ui};
 use leptos::prelude::*;
 
 #[component]
@@ -43,7 +43,17 @@ fn PasswordForm(account: String) -> impl IntoView {
         let account = account.clone();
         let typed = password.get_untracked();
         leptos::task::spawn_local(async move {
-            ui.report(api::provide_password(&account, &typed).await);
+            if let Some(Some(keyring_error)) =
+                ui.report(api::provide_password(&account, &typed).await)
+            {
+                ui.notify(
+                    NoticeKind::Info,
+                    format!(
+                        "The OS keyring is unavailable ({keyring_error}); the password of \
+                         {account} is kept until Hermod quits."
+                    ),
+                );
+            }
             ui.password_requests()
                 .update(|requests| requests.retain(|request| *request != account));
         });
@@ -68,7 +78,7 @@ fn PasswordForm(account: String) -> impl IntoView {
                         .flatten()
                         .map(|server| format!("Your password goes to {server}. "))
                 }}
-                "Hermod keeps it in memory until it quits."
+                "Hermod stores it in the OS keyring; if that refuses it, Hermod keeps it in memory until it quits."
             </p>
             <div class="dialog-actions">
                 <button type="button" on:click=later>"Later"</button>
