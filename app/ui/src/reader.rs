@@ -5,14 +5,14 @@
 use crate::actions::{BulkSummary, MessageActions, OpenMessage};
 use crate::address_menu::AddressMenu;
 use crate::api;
-use crate::authentication::DomainStatus;
+use crate::authentication::{DomainBadges, DomainNotes, SenderDomain};
 use crate::format;
 use crate::icon::Icon;
 use crate::links::{self, Segment};
 use crate::printing::{PrintBody, PrintDocument, Printing};
 use crate::reading::{Attachments, HtmlChoice};
 use crate::remote_images::{RemoteImagesBar, RemoteView};
-use crate::security::SecurityStatus;
+use crate::security::{SecurityBadges, SecurityNotes};
 use crate::sidebar::LOGO;
 use crate::state::Ui;
 use crate::triage::SEEN;
@@ -225,6 +225,12 @@ fn Message(message: DisplayMessage) -> impl IntoView {
         show_html,
         remote,
     );
+    // The verdicts show as badges on the sender line; what they open, and their warnings,
+    // show under the addresses.
+    let security = message.security;
+    let header_protection = message.header_protection;
+    let signature_open = RwSignal::new(false);
+    let domain = SenderDomain::load(message.authentication, message.id);
     view! {
         // The subject and the actions share one bar above the scrolling message, so the
         // actions stay at hand and no row is left empty.
@@ -249,20 +255,22 @@ fn Message(message: DisplayMessage) -> impl IntoView {
                                     <span class="sender-name ellipsis" title=from.clone()>{sender}</span>
                                 }.into_any(),
                             }}
+                            <span class="message-badges">
+                                <SecurityBadges
+                                    security=security.clone()
+                                    header_protection=header_protection.clone()
+                                    signature_open
+                                />
+                                <DomainBadges domain />
+                            </span>
                             <span class="message-date">{date}</span>
                         </div>
                         {idn_sender.map(|ascii| view! { <LookAlikeDomain ascii /> })}
                         {recipients("To", message.to, message.to_mailboxes)}
                         {recipients("Cc", message.cc, message.cc_mailboxes)}
-                        // The verdicts as small badges in one row under the addresses; their
-                        // details and warnings open below them.
-                        <div class="message-status">
-                            <SecurityStatus
-                                security=message.security
-                                header_protection=message.header_protection
-                                message=message.id
-                            />
-                            <DomainStatus authentication=message.authentication message=message.id />
+                        <div class="message-notes">
+                            <SecurityNotes security header_protection signature_open message=message.id />
+                            <DomainNotes domain />
                         </div>
                     </div>
                 </div>
@@ -313,8 +321,12 @@ fn print_action(
     })
 }
 
+/// How many entries a long To or Cc line shows before "+N more".
+const SHOWN_RECIPIENTS: usize = 4;
+
 /// The To or Cc line from the entries the backend split: each address opens its menu, an
-/// entry without one shows its name. Without entries, the joined `value` shows as it is.
+/// entry without one shows its name. A long line shows its first entries and "+N more",
+/// which shows the rest. Without entries, the joined `value` shows as it is.
 fn recipients(
     label: &'static str,
     value: Option<String>,
@@ -322,6 +334,9 @@ fn recipients(
 ) -> impl IntoView {
     value.filter(|value| !value.trim().is_empty()).map(|value| {
         let count = mailboxes.len();
+        // Folding away a single entry would save nothing.
+        let foldable = count > SHOWN_RECIPIENTS + 1;
+        let expanded = RwSignal::new(false);
         let entries = mailboxes
             .into_iter()
             .enumerate()
@@ -336,9 +351,30 @@ fn recipients(
                     }
                     (name, None) => name.unwrap_or_default().into_any(),
                 };
-                view! { {shown}{separator} }
+                let folded = foldable && index >= SHOWN_RECIPIENTS;
+                view! {
+                    <span class="recipient" class:folded=move || folded && !expanded.get()>
+                        {shown}{separator}
+                    </span>
+                }
             })
             .collect_view();
+        let more = foldable.then(|| {
+            let hidden = count - SHOWN_RECIPIENTS;
+            move || {
+                (!expanded.get()).then(|| {
+                    view! {
+                        <button
+                            type="button"
+                            class="link-button more-recipients"
+                            on:click=move |_| expanded.set(true)
+                        >
+                            {format!("+{hidden} more")}
+                        </button>
+                    }
+                })
+            }
+        });
         let entries = if count == 0 {
             value.into_any()
         } else {
@@ -348,6 +384,7 @@ fn recipients(
             <div class="recipients">
                 <span class="recipient-label">{label}":"</span>
                 {entries}
+                {more}
             </div>
         }
     })

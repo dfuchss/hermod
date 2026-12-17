@@ -1,7 +1,8 @@
-//! The verdict in the reader, labelled `OpenPGP` or S/MIME: a chip for the encryption and one
-//! for the signature (green, yellow or red) whose details name the signer, the key or
-//! certificate (with its issuer, chain and revocation check) and the reason; and whether the
-//! header fields were protected (RFC 9788), with a warning when the outer ones differ.
+//! The verdict in the reader, labelled `OpenPGP` or S/MIME: small badges on the sender line
+//! for the encryption and the signature (green, yellow or red), whose details open under the
+//! header and name the signer, the key or certificate (with its issuer, chain and revocation
+//! check) and the reason; and whether the header fields were protected (RFC 9788), with a
+//! warning when the outer ones differ.
 
 use crate::format;
 use crate::icon::Icon;
@@ -11,13 +12,69 @@ use hermod_protocol::{
     CertificateChain, CertificateStatus, EncryptionSummary, FromMismatch, HeaderProtectionSummary,
     MessageSecurity, ProtectionScheme, RevocationStatus, SignatureLevel, SignatureSummary,
 };
+use icondata::Icon as IconData;
 use leptos::prelude::*;
 
-/// The chips and, for mail that stays (partly) encrypted, a banner saying why.
+/// The inside of a status badge in the reader's header: the icon, a short word and, if
+/// given, the scheme as a tiny suffix for the eye; the `full` verdict for screen readers.
+/// The short word is hidden from them, so the badge's name is the full verdict.
+pub(crate) fn badge_content(
+    icon: IconData,
+    short: impl Into<String>,
+    scheme: Option<ProtectionScheme>,
+    full: String,
+) -> impl IntoView {
+    let short: String = short.into();
+    view! {
+        <Icon icon />
+        <span aria-hidden="true">{short}</span>
+        {scheme.map(|scheme| view! { <span class="badge-scheme" aria-hidden="true">{scheme.label()}</span> })}
+        <span class="visually-hidden">{full}</span>
+    }
+}
+
+/// The badges of the encryption, the signature and the protected header fields, for the
+/// sender line; nothing for mail that is neither signed nor encrypted. A click on the
+/// signature badge opens or closes its details (`signature_open`, shown by
+/// [`SecurityNotes`]).
 #[component]
-pub(crate) fn SecurityStatus(
+pub(crate) fn SecurityBadges(
     security: MessageSecurity,
     header_protection: Option<HeaderProtectionSummary>,
+    signature_open: RwSignal<bool>,
+) -> impl IntoView {
+    let MessageSecurity {
+        encryption_scheme,
+        signature,
+        encryption,
+        ..
+    } = security;
+    let shown = signature.is_some() || encryption != EncryptionSummary::None;
+    shown.then(|| {
+        // The scheme shows once: on the signature, or on the encryption if that differs.
+        let encryption_suffix = encryption_scheme.filter(|scheme| {
+            signature
+                .as_ref()
+                .is_none_or(|signature| signature.scheme != *scheme)
+        });
+        view! {
+            <span class="security-badges" role="group" aria-label="Signature and encryption">
+                {encryption_badge(&encryption, encryption_scheme, encryption_suffix)}
+                {signature.map(|signature| signature_badge(&signature, signature_open))}
+                {header_protection.as_ref().and_then(headers_badge)}
+            </span>
+        }
+    })
+}
+
+/// What opens under the header: the signature's details while `signature_open`, a warning
+/// when the protected sender differs, the header fields that differ outside, why the message
+/// stays encrypted, and that decrypted content without integrity shows as text only.
+#[component]
+pub(crate) fn SecurityNotes(
+    security: MessageSecurity,
+    header_protection: Option<HeaderProtectionSummary>,
+    signature_open: RwSignal<bool>,
     message: i64,
 ) -> impl IntoView {
     let MessageSecurity {
@@ -26,40 +83,38 @@ pub(crate) fn SecurityStatus(
         encryption,
         without_integrity,
     } = security;
-    let shown = signature.is_some() || encryption != EncryptionSummary::None;
-    shown.then(|| {
-        let headers_chip = header_protection.as_ref().and_then(headers_chip);
-        let (mismatch, changed) = header_protection.map_or_else(Default::default, |protection| {
-            (protection.from_mismatch, protection.changed)
-        });
+    let (mismatch, changed) = header_protection.map_or_else(Default::default, |protection| {
+        (protection.from_mismatch, protection.changed)
+    });
+    let details = signature.map(|signature| {
+        let signature = StoredValue::new(signature);
         view! {
-            <div class="security">
-                <div class="security-chips">
-                    {encryption_chip(&encryption, encryption_scheme)}
-                    {signature.map(|signature| view! { <SignatureChip signature /> })}
-                    {headers_chip}
-                </div>
-                {mismatch.map(|mismatch| view! { <SenderMismatch mismatch /> })}
-                {(!changed.is_empty()).then(|| view! { <ChangedHeaders changed /> })}
-                <EncryptionBanner encryption message />
-                {without_integrity.then(|| view! { <TextOnly scheme=encryption_scheme /> })}
-            </div>
+            <Show when=move || signature_open.get()>
+                <SignatureDetails signature=signature.get_value() />
+            </Show>
         }
-    })
+    });
+    view! {
+        {details}
+        {mismatch.map(|mismatch| view! { <SenderMismatch mismatch /> })}
+        {(!changed.is_empty()).then(|| view! { <ChangedHeaders changed /> })}
+        <EncryptionBanner encryption message />
+        {without_integrity.then(|| view! { <TextOnly scheme=encryption_scheme /> })}
+    }
 }
 
 /// That the subject and addresses shown are the protected ones.
-fn headers_chip(protection: &HeaderProtectionSummary) -> Option<AnyView> {
+fn headers_badge(protection: &HeaderProtectionSummary) -> Option<AnyView> {
     let (class, icon, label, tooltip) = if protection.encrypted {
         (
-            "security-chip encrypted",
+            "status-badge info",
             icondata::LuFileLock,
             "Subject encrypted",
             "The subject and addresses were encrypted with the message; others saw only [...]",
         )
     } else if protection.signed {
         (
-            "security-chip headers",
+            "status-badge muted",
             icondata::LuFileCheck,
             "Headers signed",
             "The subject and addresses shown are covered by the signature",
@@ -70,8 +125,7 @@ fn headers_chip(protection: &HeaderProtectionSummary) -> Option<AnyView> {
     Some(
         view! {
             <span class=class title=tooltip>
-                <Icon icon />
-                {label}
+                {badge_content(icon, label, None, tooltip.to_owned())}
             </span>
         }
         .into_any(),
@@ -138,46 +192,49 @@ fn ChangedHeaders(changed: Vec<String>) -> impl IntoView {
     }
 }
 
-fn encryption_chip(
+/// The encryption badge; `suffix` is the scheme shown on it (none when the signature badge
+/// already shows it). The full verdict names the scheme either way.
+fn encryption_badge(
     encryption: &EncryptionSummary,
     scheme: Option<ProtectionScheme>,
+    suffix: Option<ProtectionScheme>,
 ) -> Option<AnyView> {
-    let (class, icon, label, tooltip) = match encryption {
+    let (class, icon, label, state, tooltip) = match encryption {
         EncryptionSummary::None => return None,
         EncryptionSummary::Decrypted => (
-            "security-chip encrypted",
+            "status-badge info",
             icondata::LuLock,
             "Encrypted",
+            "decrypted for this view only",
             "Decrypted for this view only; the text is never stored",
         ),
         EncryptionSummary::Locked { .. } => (
-            "security-chip locked",
+            "status-badge muted",
             icondata::LuLockKeyhole,
-            "Encrypted · not decrypted",
+            "Not decrypted",
+            "not decrypted",
             "See below why",
         ),
         EncryptionSummary::NotAutomatic => (
-            "security-chip locked",
+            "status-badge muted",
             icondata::LuShieldEllipsis,
-            "Contains encrypted parts",
-            "Not decrypted automatically",
+            "Partly encrypted",
+            "parts not decrypted automatically",
+            "Contains encrypted parts; they are not decrypted automatically",
         ),
+    };
+    let full = match scheme {
+        Some(scheme) => format!("Encrypted with {}, {state}", scheme.label()),
+        None => format!("Encrypted, {state}"),
     };
     Some(
         view! {
             <span class=class title=tooltip>
-                <Icon icon />
-                {label}
-                {scheme.map(scheme_tag)}
+                {badge_content(icon, label, suffix, full)}
             </span>
         }
         .into_any(),
     )
-}
-
-/// The small `OpenPGP` / `S/MIME` label inside a chip.
-fn scheme_tag(scheme: ProtectionScheme) -> impl IntoView {
-    view! { <span class="scheme-tag">{scheme.label()}</span> }
 }
 
 /// Why the message is (partly) not shown; with only the passphrase missing, the Decrypt
@@ -232,25 +289,28 @@ fn EncryptionBanner(encryption: EncryptionSummary, message: i64) -> impl IntoVie
     )
 }
 
-/// The signature chip; a click shows its details.
-#[component]
-fn SignatureChip(signature: SignatureSummary) -> impl IntoView {
-    let expanded = RwSignal::new(false);
-    let (class, icon, label) = match signature.level {
+/// The signature badge: green, yellow or red with its scheme; a click opens or closes the
+/// details under the header. Its tooltip is the reason for the verdict, its name the full
+/// verdict with the signer.
+fn signature_badge(signature: &SignatureSummary, open: RwSignal<bool>) -> impl IntoView + use<> {
+    let (class, icon, label, verdict) = match signature.level {
         SignatureLevel::Verified => (
-            "security-chip verified",
+            "status-badge good",
             icondata::LuShieldCheck,
-            "Verified signature",
+            "Signed",
+            "Verified",
         ),
         SignatureLevel::Warning => (
-            "security-chip warning",
+            "status-badge warning",
             icondata::LuShieldAlert,
-            "Unverified signature",
+            "Unverified",
+            "Unverified",
         ),
         SignatureLevel::Invalid => (
-            "security-chip invalid",
+            "status-badge bad",
             icondata::LuShieldX,
-            "Invalid signature",
+            "Bad signature",
+            "Invalid",
         ),
     };
     // The address the verdict vouches for; else who signed.
@@ -261,24 +321,25 @@ fn SignatureChip(signature: SignatureSummary) -> impl IntoView {
             .map(format::sender_name)
             .filter(|name| !name.is_empty())
     });
-    let details = StoredValue::new(signature.clone());
+    let full = signature_name(verdict, signature.scheme, signer.as_deref());
     view! {
         <button
             type="button"
             class=class
-            aria-expanded=move || expanded.get().to_string()
-            on:click=move |_| expanded.update(|open| *open = !*open)
+            title=signature.reason.clone()
+            aria-expanded=move || open.get().to_string()
+            on:click=move |_| open.update(|open| *open = !*open)
         >
-            <Icon icon />
-            {label}
-            {signer.map(|signer| view! { <span class="chip-detail">{format!("· {signer}")}</span> })}
-            {scheme_tag(signature.scheme)}
-            <span class="chevron"><Icon icon=icondata::LuChevronDown /></span>
+            {badge_content(icon, label, Some(signature.scheme), full)}
         </button>
-        <Show when=move || expanded.get()>
-            <SignatureDetails signature=details.get_value() />
-        </Show>
     }
+}
+
+/// The signature badge's name for screen readers: the verdict, the scheme and the signer, as
+/// in `Verified OpenPGP signature from ann@example.org`.
+fn signature_name(verdict: &str, scheme: ProtectionScheme, signer: Option<&str>) -> String {
+    let from = signer.map_or_else(String::new, |signer| format!(" from {signer}"));
+    format!("{verdict} {} signature{from}", scheme.label())
 }
 
 #[component]
@@ -348,6 +409,18 @@ fn CertificateFacts(certificate: CertificateStatus) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_signature_badge_names_the_verdict_scheme_and_signer() {
+        assert_eq!(
+            signature_name("Verified", ProtectionScheme::OpenPgp, Some("ann@b.org")),
+            "Verified OpenPGP signature from ann@b.org"
+        );
+        assert_eq!(
+            signature_name("Invalid", ProtectionScheme::Smime, None),
+            "Invalid S/MIME signature"
+        );
+    }
 
     #[test]
     fn the_text_only_note_explains_calmly() {

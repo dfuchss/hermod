@@ -2,18 +2,18 @@
 
 Hermod signs, encrypts, verifies and decrypts mail with **OpenPGP** (PGP/MIME) and **S/MIME**. It does not do the cryptography itself: it calls your own GnuPG, `gpg` for OpenPGP and `gpgsm` for S/MIME, so your keyring, keybox, trust settings, `gpg-agent` and pinentry are used. GnuPG 2.4 or newer is required. Hermod looks for it on `PATH`, then in the usual install locations (`/opt/homebrew/bin` and `/usr/local/bin` on macOS; on Windows the GnuPG install directory from the registry and `C:\Program Files\GnuPG\bin`).
 
-![An encrypted and signed message with its security chips](screenshots/security-light.png)
+![An encrypted and signed message with its security badges](screenshots/security-light.png)
 
 ## Reading
 
-Chips below the sender show what Hermod found; click one for the details (signer, key or certificate, chain, revocation).
+Small badges beside the sender show what Hermod found, each with its scheme (OpenPGP or S/MIME); hover one for the reason, click the signature badge for the details (signer, key or certificate, chain, revocation), which open under the addresses.
 
-| Chip | Meaning |
+| Badge | Meaning |
 |---|---|
-| **Verified signature** (green) | A good signature over the whole message, by a verified key (OpenPGP) or a certificate that chains to a trusted root (S/MIME), whose address equals the From address. |
-| **Unverified signature** (yellow) | The signature is good, but the key is not verified, the certificate's chain is not trusted, the key or signature expired, or the signer is not the sender. |
-| **Invalid signature** (red) | The message was changed, or the key or certificate is revoked. |
-| **Encrypted** | The message was encrypted; the chip names the scheme. |
+| **Signed** (green) | A verified signature: a good signature over the whole message, by a verified key (OpenPGP) or a certificate that chains to a trusted root (S/MIME), whose address equals the From address. |
+| **Unverified** (yellow) | The signature is good, but the key is not verified, the certificate's chain is not trusted, the key or signature expired, or the signer is not the sender. |
+| **Bad signature** (red) | An invalid signature: the message was changed, or the key or certificate is revoked. |
+| **Encrypted** | The message was encrypted and is decrypted for this view; *Not decrypted* when it stays locked (a note below says why). |
 | **Subject encrypted** | The real subject was inside the encryption (protected headers); the list shows *Encrypted subject*. |
 
 The worst signature in a message decides. Only a signature over the whole message counts as the sender's; signed or encrypted parts inside an otherwise plain message are marked as such and not decrypted automatically.
@@ -26,11 +26,11 @@ The worst signature in a message decides. Only a signature over the whole messag
 
 ### Domain check (DKIM and DMARC)
 
-A dashed chip shows whether the sender's domain vouches for the message: Hermod checks the DKIM signatures over the stored bytes and the domain's DMARC policy, with its own DNS lookups. A message whose domain fails DMARC with a `quarantine` or `reject` policy gets a warning banner. A DKIM signature only counts for the sender if its domain is the From domain or one below it.
+A **DKIM** badge shows whether the sender's domain vouches for the message (green when DMARC passes, red when it fails or the signature is broken, a quiet *No DKIM* for unsigned mail; click it for each signature and the DMARC verdict): Hermod checks the DKIM signatures over the stored bytes and the domain's DMARC policy, with its own DNS lookups. A message whose domain fails DMARC with a `quarantine` or `reject` policy gets a warning banner. A DKIM signature only counts for the sender if its domain is the From domain or one below it.
 
 Hermod checks a signature's expiry (`x=`) against today's date, the first time the message is checked, and before anything else of the signature. Older mail, for example after adding an account or importing a mailbox, therefore often shows *Signature not usable* with "Expired on …; Hermod checks signatures against today's date, so it could not verify this one." Such a signature was never verified, and anyone can add one with a past expiry, so it does not count: when the From domain's only signatures have expired, DMARC still fails (with the note "No signature could be checked because it has expired"), and a `quarantine` or `reject` policy still shows the warning.
 
-Your own mail gets no chip. Messages in Sent and Drafts (found by their special-use flag, else by name) are not checked at all. Mail from one of your own addresses in any other folder is checked like any other, because anyone can put your address in From: the chip stays hidden while the check runs and when it verifies your domain, and shows as for any mail when it fails or finds no aligned signature, so a forgery of your address stands out.
+Your own mail gets no badge. Messages in Sent and Drafts (found by their special-use flag, else by name) are not checked at all. Mail from one of your own addresses in any other folder is checked like any other, because anyone can put your address in From: the badge stays hidden while the check runs and when it verifies your domain, and shows as for any mail when it fails or finds no aligned signature, so a forgery of your address stands out.
 
 The check is cached, never delays the reader, and can be switched off per account (*Check DKIM*); it asks DNS, which tells the resolver which domains mail you. `Authentication-Results` headers of your own server are shown only if you enter its authserv-id (*Own server's authserv-id*); without it, such headers are ignored, because a server that adds none of its own would pass on one the sender forged.
 
