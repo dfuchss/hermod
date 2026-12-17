@@ -123,6 +123,22 @@ pub(crate) fn chips_shown(count: usize, room: usize) -> (usize, usize) {
     }
 }
 
+/// Padding above and below the lines of a month cell, in pixels (the CSS `padding: 3px`).
+const MONTH_CELL_PADDING: i32 = 6;
+/// The gap between the lines of a month cell, in pixels (the CSS `gap: 2px`).
+const MONTH_LINE_GAP: i32 = 2;
+
+/// How many lines of `chip` pixels a month cell of `cell` pixels holds below its day number
+/// of `header` pixels, at least one. Without a usable `chip` height it is `fallback`.
+pub(crate) fn chip_room(cell: i32, header: i32, chip: i32, fallback: usize) -> usize {
+    if chip <= 0 || cell <= 0 {
+        return fallback;
+    }
+    let free = cell - MONTH_CELL_PADDING - header - MONTH_LINE_GAP;
+    let lines = (free + MONTH_LINE_GAP) / (chip + MONTH_LINE_GAP);
+    usize::try_from(lines).unwrap_or(1).max(1)
+}
+
 /// An agenda item in local seconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Placed {
@@ -596,6 +612,33 @@ mod tests {
         assert_eq!(chips_shown(3, 3), (3, 0));
         assert_eq!(chips_shown(4, 3), (2, 2));
         assert_eq!(chips_shown(9, 3), (2, 7));
+    }
+
+    #[test]
+    fn a_cell_with_room_for_everything_has_no_more_line() {
+        assert_eq!(chips_shown(5, 5), (5, 0));
+        assert_eq!(chips_shown(2, 8), (2, 0));
+    }
+
+    #[test]
+    fn one_event_too_many_turns_the_last_place_into_more() {
+        assert_eq!(chips_shown(6, 5), (4, 2));
+    }
+
+    #[test]
+    fn a_cell_with_one_place_lists_only_the_count() {
+        assert_eq!(chips_shown(1, 1), (1, 0));
+        assert_eq!(chips_shown(2, 1), (0, 2));
+    }
+
+    #[test]
+    fn a_cell_holds_as_many_lines_as_fit_below_its_number() {
+        // 100 - 6 padding - 20 number - 2 gap = 72 free; lines of 18 + 2 gap: 3 fit.
+        assert_eq!(chip_room(100, 20, 18, 3), 3);
+        assert_eq!(chip_room(140, 20, 18, 3), 5);
+        assert_eq!(chip_room(10, 20, 18, 3), 1);
+        assert_eq!(chip_room(0, 0, 18, 3), 3);
+        assert_eq!(chip_room(100, 20, 0, 3), 3);
     }
 
     #[test]

@@ -1884,6 +1884,10 @@ button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
 .month-day button.month-more {
   align-self: flex-start; padding: 0 6px; color: var(--text-secondary); font-size: var(--text-xs);
 }
+/* Every line of a cell has the same fixed height, so the script can count how many fit. */
+.month-chip, .month-day button.month-more {
+  box-sizing: border-box; height: var(--month-chip-h, 18px); align-items: center; overflow: hidden;
+}
 .month-day button.month-more:hover:not(:disabled) {
   background-color: transparent; color: var(--accent-text); text-decoration: underline;
 }

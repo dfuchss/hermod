@@ -8,9 +8,9 @@
 
 use crate::api;
 use crate::calendar_time::{
-    COMPACT_MINUTES, DAY, MonthGrid, Placed, Slot, by_day, chip_time, chips_shown, day_items,
-    day_label, layout, local_day, month_label, month_start, query_for, range_label, safe_color,
-    time_label, week_start,
+    COMPACT_MINUTES, DAY, MonthGrid, Placed, Slot, by_day, chip_room, chip_time, chips_shown,
+    day_items, day_label, layout, local_day, month_label, month_start, query_for, range_label,
+    safe_color, time_label, week_start,
 };
 use crate::conflicts::ConflictBanner;
 use crate::dates::{self, Style};
@@ -25,8 +25,11 @@ use leptos::prelude::*;
 
 /// Days the list shows.
 const LIST_DAYS: i64 = 14;
-/// Events a day of the month grid lists; with more, the last place says how many are left.
+/// Events a day of the month grid lists before it is measured; with more, the last place
+/// says how many are left.
 const MONTH_CHIPS: usize = 3;
+/// Height of a chip or "+N more" line in the month grid, in pixels (`--month-chip-h`).
+const MONTH_CHIP_PX: i32 = 18;
 /// The hour a click into a free spot of a month day starts an event at.
 const MONTH_CREATE_HOUR: i64 = 9;
 /// Height of an hour in the week grid, in pixels (`--hour-h` in the stylesheet).
@@ -577,17 +580,52 @@ fn MonthView(placed: Vec<Placed>, view: View) -> impl IntoView {
             </div>
         }
     });
+    let grid_ref = NodeRef::<leptos::html::Div>::new();
+    let room = RwSignal::new(MONTH_CHIPS);
+    follow_room(grid_ref, room);
     view! {
         <div class="agenda-body month" role="table" aria-label="Month">
             <div class="month-head" role="row">{heads.collect_view()}</div>
-            <div class="month-grid" role="rowgroup" style=format!("--weeks: {}", grid.weeks)>
+            <div class="month-grid" role="rowgroup" node_ref=grid_ref
+                style=format!("--weeks: {}; --month-chip-h: {MONTH_CHIP_PX}px", grid.weeks)>
                 {(0..grid.weeks).map(|week| {
                     let first = grid.first + week * 7;
-                    view! { <MonthWeek placed=placed.clone() first grid today view /> }
+                    view! { <MonthWeek placed=placed.clone() first grid today view room /> }
                 }).collect_view()}
             </div>
         </div>
     }
+}
+
+/// Measures how many chips a day cell holds at the first frame and whenever the window is
+/// resized (the grid itself is rebuilt when the month changes).
+fn follow_room(grid: NodeRef<leptos::html::Div>, room: RwSignal<usize>) {
+    let measure = move || {
+        let Some(Some(grid)) = grid.try_get_untracked() else {
+            return;
+        };
+        let Ok(Some(day)) = grid.query_selector(".month-day") else {
+            return;
+        };
+        let header = match day.query_selector(".month-day-number") {
+            Ok(Some(number)) => number.client_height(),
+            _ => 0,
+        };
+        let _ = room.try_set(chip_room(
+            day.client_height(),
+            header,
+            MONTH_CHIP_PX,
+            MONTH_CHIPS,
+        ));
+    };
+    let first_frame = request_animation_frame_with_handle(measure).ok();
+    let resize = window_event_listener(leptos::ev::resize, move |_| measure());
+    on_cleanup(move || {
+        resize.remove();
+        if let Some(frame) = first_frame {
+            frame.cancel();
+        }
+    });
 }
 
 /// A week of the month grid: a row of seven days.
@@ -598,13 +636,14 @@ fn MonthWeek(
     grid: MonthGrid,
     today: i64,
     view: View,
+    room: RwSignal<usize>,
 ) -> impl IntoView {
     view! {
         <div class="month-week" role="row">
             {(first..first + 7).map(|day| {
                 let items = day_items(&placed, day);
                 let state = DayState { today: day == today, outside: !grid.in_month(day) };
-                view! { <MonthDay day items state view /> }
+                view! { <MonthDay day items state view room /> }
             }).collect_view()}
         </div>
     }
@@ -619,12 +658,36 @@ struct DayState {
 }
 
 #[component]
-fn MonthDay(day: i64, items: Vec<Placed>, state: DayState, view: View) -> impl IntoView {
+fn MonthDay(
+    day: i64,
+    items: Vec<Placed>,
+    state: DayState,
+    view: View,
+    room: RwSignal<usize>,
+) -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let (shown, hidden) = chips_shown(items.len(), MONTH_CHIPS);
     let number = dates::format(Style::DAY, day * DAY);
     let name = dates::format(Style::WEEKDAY_DATE, day * DAY);
-    let more = format!("+{hidden} more, {name}");
+    let more_name = name.clone();
+    let lines = move || {
+        let (shown, hidden) = chips_shown(items.len(), room.get());
+        let chips = items
+            .iter()
+            .take(shown)
+            .cloned()
+            .map(|placed| view! { <MonthChip placed day /> })
+            .collect_view();
+        let more = (hidden > 0).then(|| {
+            let label = format!("+{hidden} more, {more_name}");
+            view! {
+                <button class="month-more" aria-label=label
+                    on:click=move |event| { event.stop_propagation(); view.open_day(day); }>
+                    {format!("+{hidden} more")}
+                </button>
+            }
+        });
+        (chips, more)
+    };
     view! {
         <div class="month-day" role="cell" class:today=state.today class:outside=state.outside
             aria-current=state.today.then_some("date")
@@ -633,13 +696,7 @@ fn MonthDay(day: i64, items: Vec<Placed>, state: DayState, view: View) -> impl I
                 on:click=move |event| { event.stop_propagation(); view.open_day(day); }>
                 {number}
             </button>
-            {items.into_iter().take(shown).map(|placed| view! { <MonthChip placed day /> }).collect_view()}
-            {(hidden > 0).then(|| view! {
-                <button class="month-more" aria-label=more
-                    on:click=move |event| { event.stop_propagation(); view.open_day(day); }>
-                    {format!("+{hidden} more")}
-                </button>
-            })}
+            {lines}
         </div>
     }
 }
