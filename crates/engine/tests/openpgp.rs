@@ -1604,6 +1604,117 @@ async fn an_encrypted_draft_from_another_client_opens_with_its_fields() {
     setup.engine.shutdown().await;
 }
 
+/// An encrypted draft (with `secret` inside) and a plaintext one, as another client leaves
+/// them in Drafts.
+fn server_drafts(setup: &Setup, secret: &str) -> (Vec<u8>, Vec<u8>) {
+    let inner = format!("Content-Type: text/plain; charset=utf-8\r\n\r\n{secret}\r\n");
+    let armored = setup.home.gpg(
+        &[
+            "--armor",
+            "--trust-model",
+            "always",
+            "--encrypt",
+            "--recipient",
+            ME,
+        ],
+        inner.as_bytes(),
+    );
+    let mut raw = b"From: alice@example.org\r\nTo: Bob <bob@example.org>\r\n\
+        Subject: Encrypted elsewhere\r\nMessage-ID: <adopted@example.org>\r\n\
+        MIME-Version: 1.0\r\nContent-Type: multipart/encrypted; \
+        protocol=\"application/pgp-encrypted\"; boundary=\"b\"\r\n\r\n--b\r\n\
+        Content-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n\r\n--b\r\n\
+        Content-Type: application/octet-stream\r\n\r\n"
+        .to_vec();
+    raw.extend_from_slice(&armored);
+    raw.extend_from_slice(b"\r\n--b--\r\n");
+    let plain: &[u8] = b"From: alice@example.org\r\nTo: Bob <bob@example.org>\r\n\
+        Subject: Plain elsewhere\r\nMessage-ID: <plain@example.org>\r\n\
+        MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\
+        PLAIN-SERVER-DRAFT-TEXT\r\n";
+    (raw, plain.to_vec())
+}
+
+/// An encrypted draft taken over from the server stays sealed: once the account has no usable
+/// own key (gpg still decrypts it), saving it fails instead of writing plaintext to the disk
+/// or the server, however often it is saved. A plaintext server draft saves as before.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn an_adopted_encrypted_draft_is_never_saved_in_plaintext() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    setup
+        .server
+        .add_special_mailbox("Drafts", SpecialUse::Drafts);
+    let secret = "ADOPTED-SECRET-DRAFT-TEXT";
+    let (raw, plain) = server_drafts(&setup, secret);
+    setup.server.deliver("Drafts", &raw);
+    setup.server.deliver("Drafts", &plain);
+    setup.engine.sync(&account_id()).await.expect("sync");
+    let listed = setup.engine.drafts(&account_id()).await.expect("list");
+    let find = |subject: &str| {
+        let item = listed
+            .iter()
+            .find(|item| item.subject.as_deref() == Some(subject));
+        MessageId(item.expect("listed").message.expect("server copy"))
+    };
+    let encrypted = setup
+        .engine
+        .adopt_draft(find("Encrypted elsewhere"))
+        .await
+        .expect("adopt");
+    let plaintext = setup
+        .engine
+        .adopt_draft(find("Plain elsewhere"))
+        .await
+        .expect("adopt");
+    let opened = setup.engine.draft(encrypted).await.expect("decrypts");
+    assert!(opened.draft.body_markdown.contains(secret));
+
+    // The own key stops matching the sender address, which gpg does not mind when decrypting.
+    let mut config = account();
+    config.sender = Some(Sender {
+        name: None,
+        email: "nokey@example.org".to_owned(),
+    });
+    setup.engine.update_account(config).await.expect("update");
+
+    for _ in 0..2 {
+        let saved = setup
+            .engine
+            .save_draft(
+                &account_id(),
+                Some(encrypted),
+                opened.draft.clone(),
+                opened.options,
+            )
+            .await;
+        assert!(matches!(saved, Err(Error::NoOwnKey(_))), "{saved:?}");
+    }
+    setup.engine.sync(&account_id()).await.expect("sync");
+    assert!(!setup.on_disk(secret), "plaintext on disk");
+    for uid in setup.server.uids("Drafts") {
+        let copy = setup.server.raw("Drafts", uid).expect("copy");
+        let copy = String::from_utf8_lossy(&copy);
+        assert!(!copy.contains(secret), "plaintext on the server");
+    }
+
+    // Control: a draft that was plaintext on the server still saves.
+    let control = setup.engine.draft(plaintext).await.expect("open");
+    setup
+        .engine
+        .save_draft(
+            &account_id(),
+            Some(plaintext),
+            control.draft,
+            control.options,
+        )
+        .await
+        .expect("a plaintext draft saves without an own key");
+    setup.engine.shutdown().await;
+}
+
 /// A reply to encrypted mail quotes its plaintext: its draft is sealed even when the user
 /// turned encryption off, and opening it says what it answers.
 #[tokio::test]
