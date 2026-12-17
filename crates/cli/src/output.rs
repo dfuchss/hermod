@@ -176,7 +176,9 @@ pub(crate) fn message(
         }
     }
     writeln!(out)?;
+    // Always a verdict, and a blank line after it, so a body cannot pass itself off as one.
     write_security(out, &message.security)?;
+    writeln!(out)?;
     writeln!(out, "{}", multi_line(message.body_text.trim_end()))?;
     for attachment in &message.attachments {
         writeln!(
@@ -391,10 +393,7 @@ pub(crate) fn security(
     out: &mut dyn Write,
     security: &hermod_protocol::MessageSecurity,
 ) -> Result<(), crate::CliError> {
-    use hermod_protocol::{CertificateChain, EncryptionSummary, RevocationStatus};
-    if security.signature.is_none() && security.encryption == EncryptionSummary::None {
-        writeln!(out, "[not signed, not encrypted]")?;
-    }
+    use hermod_protocol::{CertificateChain, RevocationStatus};
     write_security(out, security)?;
     let Some(signature) = &security.signature else {
         return Ok(());
@@ -472,7 +471,8 @@ pub(crate) fn certificates(
     Ok(())
 }
 
-/// The verdict as bracketed lines before the body, labelled with its scheme.
+/// The verdict as bracketed lines before the body, labelled with its scheme; always at least
+/// one line, so unsigned mail says so.
 fn write_security(
     out: &mut dyn Write,
     security: &hermod_protocol::MessageSecurity,
@@ -482,6 +482,9 @@ fn write_security(
         .encryption_scheme
         .map_or(String::new(), |scheme| format!("{} ", scheme.label()));
     match &security.encryption {
+        EncryptionSummary::None if security.signature.is_none() => {
+            writeln!(out, "[not signed, not encrypted]")?;
+        }
         EncryptionSummary::None => {}
         EncryptionSummary::Decrypted => {
             writeln!(out, "[{scheme}encrypted; decrypted for this view]")?;
@@ -498,22 +501,25 @@ fn write_security(
             "[contains encrypted parts that are not decrypted automatically]"
         )?,
     }
-    if let Some(signature) = &security.signature {
-        let level = match signature.level {
-            SignatureLevel::Verified => "verified signature",
-            SignatureLevel::Warning => "signature with a warning",
-            SignatureLevel::Invalid => "INVALID signature",
-        };
-        let signer = signature.signer.as_deref().unwrap_or("unknown signer");
-        writeln!(
-            out,
-            "[{} {level} by {}: {}]",
-            signature.scheme.label(),
-            one_line(signer),
-            one_line(&signature.reason)
-        )?;
-    }
-    Ok(())
+    let Some(signature) = &security.signature else {
+        if security.encryption != EncryptionSummary::None {
+            writeln!(out, "[not signed]")?;
+        }
+        return Ok(());
+    };
+    let level = match signature.level {
+        SignatureLevel::Verified => "verified signature",
+        SignatureLevel::Warning => "signature with a warning",
+        SignatureLevel::Invalid => "INVALID signature",
+    };
+    let signer = signature.signer.as_deref().unwrap_or("unknown signer");
+    writeln!(
+        out,
+        "[{} {level} by {}: {}]",
+        signature.scheme.label(),
+        one_line(signer),
+        one_line(&signature.reason)
+    )
 }
 
 #[cfg(test)]
@@ -524,6 +530,28 @@ mod tests {
     fn dates_are_shown_in_utc() {
         assert_eq!(format_date(1_796_731_200), "2026-12-08 12:00");
         assert_eq!(format_date(i64::MAX), i64::MAX.to_string());
+    }
+
+    #[test]
+    fn unsigned_mail_says_so() {
+        use hermod_protocol::{EncryptionSummary, MessageSecurity};
+        let verdict = |security: &MessageSecurity| {
+            let mut out = Vec::new();
+            write_security(&mut out, security).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(
+            verdict(&MessageSecurity::default()),
+            "[not signed, not encrypted]\n"
+        );
+        let decrypted = MessageSecurity {
+            encryption: EncryptionSummary::Decrypted,
+            ..MessageSecurity::default()
+        };
+        assert_eq!(
+            verdict(&decrypted),
+            "[encrypted; decrypted for this view]\n[not signed]\n"
+        );
     }
 
     #[test]
