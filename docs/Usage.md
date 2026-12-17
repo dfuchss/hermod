@@ -12,7 +12,7 @@ The **Help** menu in the sidebar footer has **Keyboard shortcuts** (also `?`), *
 
 ## Adding an account
 
-Without an account Hermod shows a welcome page and the intro; later, accounts are added in Settings → Accounts.
+Without an account Hermod shows a welcome page and the intro; later, accounts are added in Settings → Accounts. The welcome page can also **Import settings…** exported by another Hermod (as Settings → Accounts does).
 
 1. Type your email address. Hermod looks for the server settings, in this order:
    1. the domain's own autoconfig file, over HTTPS only (`autoconfig.<domain>` and `<domain>/.well-known/autoconfig`),
