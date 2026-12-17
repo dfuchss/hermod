@@ -1225,8 +1225,19 @@ input[type="checkbox"].switch:disabled { opacity: .55; cursor: default; }
 .collection-name { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .collection-dialog .field-line { display: flex; align-items: flex-end; gap: var(--space-3); }
 .collection-dialog .field-line label { flex: 1; min-width: 0; }
-.collection-dialog .field-line input[type="color"] { width: 56px; }
 .collection-dialog .field-line .link-button { margin-bottom: var(--space-2); }
+/* A calendar's colour: swatches (radio buttons drawn as dots) and a custom colour input. */
+.collection-dialog .color-choice { display: flex; flex-direction: column; gap: var(--space-1-5); flex: 1; min-width: 0; }
+.collection-dialog .color-label { font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text-secondary); }
+.collection-dialog .color-swatches { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-height: var(--control-h); }
+.collection-dialog .color-swatch {
+  appearance: none; -webkit-appearance: none; width: 22px; height: 22px; margin: 0; padding: 0;
+  border-radius: 50%; border: 2px solid var(--surface-raised); cursor: pointer;
+  background: var(--calendar-color, var(--steel)); box-shadow: 0 0 0 1px var(--line-strong);
+}
+.collection-dialog .color-swatch:checked { box-shadow: 0 0 0 2px var(--text); }
+.collection-dialog .color-swatch:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
+.collection-dialog .color-custom { width: 44px; height: 26px; padding: 2px; cursor: pointer; }
 /* A folder the download options leave out: greyed, with a cloud (fetched when opened). */
 .mailboxes .entry.unsynced:not(.active) { color: var(--text-tertiary); }
 .mailboxes .entry.unsynced:not(.active) > svg { opacity: .6; }

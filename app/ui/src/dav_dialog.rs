@@ -37,10 +37,7 @@ pub(crate) fn DavAccountForm(contacts: RwSignal<bool>, prefill: Option<FoundDav>
         busy.set(true);
         leptos::task::spawn_local(async move {
             match api::add_dav_account(&account).await {
-                Ok(added) => {
-                    ui.notify(NoticeKind::Success, added_text(&added));
-                    ui.adding_account().set(false);
-                }
+                Ok(added) => account_added(ui, &added),
                 Err(message) => error.set(Some(message)),
             }
             busy.set(false);
@@ -84,6 +81,14 @@ fn FoundNote() -> impl IntoView {
             "Found with your mail settings — please check"
         </p>
     }
+}
+
+/// An account was added: say so, close the form and list it in the settings at once (its
+/// collections follow when its first sync has found them).
+fn account_added(ui: Ui, added: &AddedDavAccount) {
+    ui.notify(NoticeKind::Success, added_text(added));
+    ui.adding_account().set(false);
+    ui.dav_accounts_changed();
 }
 
 fn added_text(added: &AddedDavAccount) -> String {

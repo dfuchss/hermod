@@ -14,7 +14,10 @@
 //!
 //! Each collection is one calm row (colour dot, name, a short hint) with a button that opens a
 //! dialog holding all its options. The options save at once, as the controls change; the
-//! dialog stays open (and shows what is so after each change) until Done.
+//! dialog stays open (and shows what is so after each change) until Done; its controls follow
+//! the list as it is loaded again rather than being made anew, so focus and an open colour
+//! panel stay. The list loads again after each change and whenever a sync of an account has
+//! found its collections anew (`Ui::dav_accounts_revision`).
 
 use crate::calendar_time::safe_color;
 use crate::dialog::Modal;
@@ -315,8 +318,8 @@ fn DialogContent(
 #[component]
 fn OptionsDialog(
     calendar: bool,
-    title: String,
-    text: String,
+    #[prop(into)] title: Signal<String>,
+    #[prop(into)] text: Signal<String>,
     done: impl Fn() + Copy + Send + Sync + 'static,
     children: Children,
 ) -> impl IntoView {
@@ -330,8 +333,8 @@ fn OptionsDialog(
             <div class="dialog-header">
                 <div class="dialog-icon"><Icon icon /></div>
                 <div>
-                    <h3>{title}</h3>
-                    <p>{text}</p>
+                    <h3>{move || title.get()}</h3>
+                    <p>{move || text.get()}</p>
                 </div>
             </div>
             {children()}
@@ -368,7 +371,33 @@ fn LocalOptions(
     }
 }
 
-/// The options of a collection of an account, as the account lists it now.
+/// The collection a dialog shows, as its account lists it now; None once it is gone.
+type Listed = Memo<Option<DavCollection>>;
+
+/// The collection `href` of the account `account` among `accounts`, if it is listed.
+pub(crate) fn listed_collection(
+    accounts: &[DavAccountSummary],
+    account: &str,
+    href: &str,
+) -> Option<DavCollection> {
+    accounts
+        .iter()
+        .find(|listed| listed.id == account)?
+        .collections
+        .iter()
+        .find(|collection| collection.href == href)
+        .cloned()
+}
+
+/// What `read` says of the collection `collection` shows (the default once it is gone),
+/// tracked.
+fn listed<T: Default>(collection: Listed, read: impl FnOnce(&DavCollection) -> T) -> T {
+    collection.with(|shown| shown.as_ref().map_or_default(read))
+}
+
+/// The options of a collection of an account. Built once per dialog: the controls follow the
+/// list as it is loaded again (after each change, and after each sync) instead of being made
+/// anew, so the one in use keeps the focus, and an open colour panel stays open.
 #[component]
 fn DavOptions(
     dav: LocalResource<Result<Vec<DavAccountSummary>, String>>,
@@ -377,22 +406,22 @@ fn DavOptions(
     changed: impl Fn() + Copy + Send + Sync + 'static,
     done: impl Fn() + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
+    let Target { account, href, .. } = target;
+    let collection: Listed = {
+        let (account, href) = (account.clone(), href.clone());
+        Memo::new(
+            move |shown: Option<&Option<DavCollection>>| match dav.get() {
+                Some(Ok(accounts)) => listed_collection(&accounts, &account, &href),
+                // Loading again (or failed to): what is shown stays.
+                _ => shown.cloned().flatten(),
+            },
+        )
+    };
+    let kind = Memo::new(move |_| collection.with(|shown| shown.as_ref().map(|shown| shown.kind)));
     move || {
-        let collection = dav
-            .get()
-            .and_then(Result::ok)
-            .unwrap_or_default()
-            .into_iter()
-            .find(|account| account.id == target.account)
-            .and_then(|account| {
-                account
-                    .collections
-                    .into_iter()
-                    .find(|collection| collection.href == target.href)
-            });
-        collection.map(|collection| {
-            let account = target.account.clone();
-            view! { <CollectionOptions account collection busy changed done /> }
+        kind.get().map(|kind| {
+            let (account, href) = (account.clone(), href.clone());
+            view! { <CollectionOptions account href kind collection busy changed done /> }
         })
     }
 }
@@ -401,31 +430,37 @@ fn DavOptions(
 #[component]
 fn CollectionOptions(
     account: String,
-    collection: DavCollection,
+    href: String,
+    kind: DavCollectionKind,
+    collection: Listed,
     busy: RwSignal<bool>,
     changed: impl Fn() + Copy + Send + Sync + 'static,
     done: impl Fn() + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
-    let kind = collection.kind;
-    let title = format!("Settings of {}", collection.name);
-    let text = collection_hint(&collection);
-    let default = (collection.synced && !collection.read_only).then(|| {
-        let (account, href, name) = (
-            account.clone(),
-            collection.href.clone(),
-            collection.name.clone(),
-        );
-        let default = collection.default;
-        view! { <DefaultOption account kind href name default busy changed /> }
-    });
-    let own = (collection.synced && kind == DavCollectionKind::Calendar).then(|| {
-        let (account, collection) = (account.clone(), collection.clone());
-        view! { <CalendarOptions account collection busy changed /> }
-    });
+    let calendar = kind == DavCollectionKind::Calendar;
+    let name = Signal::derive(move || listed(collection, |shown| shown.name.clone()));
+    let title = Signal::derive(move || format!("Settings of {}", name.get()));
+    let text = Signal::derive(move || listed(collection, collection_hint));
+    let synced = Memo::new(move |_| listed(collection, |shown| shown.synced));
+    let writable = Memo::new(move |_| listed(collection, |shown| shown.synced && !shown.read_only));
+    let is_default = Signal::derive(move || listed(collection, |shown| shown.default));
+    let target = StoredValue::new((account, href));
+    let default = move || {
+        writable.get().then(|| {
+            let (account, href) = target.get_value();
+            view! { <DefaultOption account kind href name default=is_default busy changed /> }
+        })
+    };
+    let own = move || {
+        (calendar && synced.get()).then(|| {
+            let (account, href) = target.get_value();
+            view! { <CalendarOptions account href collection busy changed /> }
+        })
+    };
+    let (account, href) = target.get_value();
     view! {
-        <OptionsDialog calendar=kind == DavCollectionKind::Calendar title text done>
-            <SyncOption account kind href=collection.href name=collection.name
-                synced=collection.synced busy changed />
+        <OptionsDialog calendar title text done>
+            <SyncOption account kind href name synced busy changed />
             {default}
             {own}
         </OptionsDialog>
@@ -438,16 +473,16 @@ fn SyncOption(
     account: String,
     kind: DavCollectionKind,
     href: String,
-    name: String,
-    synced: bool,
+    #[prop(into)] name: Signal<String>,
+    #[prop(into)] synced: Signal<bool>,
     busy: RwSignal<bool>,
     changed: impl Fn() + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let label = format!("Sync {} {name}", kind_name(kind));
+    let label = move || format!("Sync {} {}", kind_name(kind), name.get());
     view! {
         <label class="check">
-            <input type="checkbox" aria-label=label prop:checked=synced
+            <input type="checkbox" aria-label=label prop:checked=move || synced.get()
                 disabled=move || busy.get()
                 on:change=move |event| {
                     let change = DavCollectionSync {
@@ -470,20 +505,20 @@ fn DefaultOption(
     account: String,
     kind: DavCollectionKind,
     href: String,
-    name: String,
-    default: bool,
+    #[prop(into)] name: Signal<String>,
+    #[prop(into)] default: Signal<bool>,
     busy: RwSignal<bool>,
     changed: impl Fn() + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let label = format!("Make {name} the default {}", kind_name(kind));
+    let label = move || format!("Make {} the default {}", name.get(), kind_name(kind));
     let text = match kind {
         DavCollectionKind::AddressBook => "Default address book: new contacts go here",
         DavCollectionKind::Calendar => "Default calendar: new events go here",
     };
     view! {
         <label class="check">
-            <input type="checkbox" aria-label=label prop:checked=default
+            <input type="checkbox" aria-label=label prop:checked=move || default.get()
                 disabled=move || busy.get()
                 on:change=move |event| {
                     let change = DavCollectionDefault {
@@ -500,6 +535,24 @@ fn DefaultOption(
 
 /// The colour a calendar without one is shown with in the colour input.
 const NO_COLOR: &str = "#808080";
+
+/// The colours a calendar can be given with one click, each with its name (the custom colour
+/// input takes any other): those of the demo server's calendars and a few apart from them.
+pub(crate) const CALENDAR_COLORS: [(&str, &str); 8] = [
+    ("#0082c9", "Blue"),
+    ("#2a9fb5", "Teal"),
+    ("#2e9e6b", "Green"),
+    ("#e9a23b", "Amber"),
+    ("#d9534f", "Red"),
+    ("#d35d9e", "Pink"),
+    ("#8e5cc4", "Purple"),
+    ("#6b7785", "Grey"),
+];
+
+/// Whether the swatch `swatch` is the colour `color` shown (`#rrggbb` in either case).
+pub(crate) fn is_swatch_of(swatch: &str, color: Option<&str>) -> bool {
+    color.is_some_and(|color| color.eq_ignore_ascii_case(swatch))
+}
 
 /// What the options of the user's own settings of a calendar say.
 const OWN_SETTINGS_HINT: &str = "The name, colour and read-only switch stay on this computer: \
@@ -520,24 +573,44 @@ pub(crate) fn override_notice(
     })
 }
 
-/// Saves the user's own settings of one calendar, changed from those shown.
+/// Saves the user's own settings of one calendar. One save runs at a time: what is changed
+/// while one runs (a colour panel sends a change for every colour on the way) goes once it is
+/// done, the latest only.
 #[derive(Clone, Copy)]
 struct OwnSaver<F> {
     ui: Ui,
     busy: RwSignal<bool>,
     changed: F,
-    /// The account, the calendar's URL, its settings as shown and its name.
-    target: StoredValue<(String, String, CalendarOverride, String)>,
-    /// It is the default calendar.
-    was_default: bool,
+    /// The account and the calendar's URL.
+    target: StoredValue<(String, String)>,
+    /// The calendar as listed now (its name, whether it is the default).
+    collection: Listed,
+    /// The settings as last asked for, else as listed: each change builds on them, so one made
+    /// before the list is loaded again does not undo the one before it.
+    settings: StoredValue<CalendarOverride>,
+    /// A change waits for the save that runs.
+    waiting: StoredValue<bool>,
 }
 
 impl<F: Fn() + Copy + 'static> OwnSaver<F> {
-    /// Sends the settings as `edit` changes them; once saved, a notice if they call for one.
+    /// Changes the settings as `edit` does and saves them, at once or after the save that runs.
     fn save(self, edit: impl FnOnce(&mut CalendarOverride)) {
-        let (account, href, mut settings, label) = self.target.get_value();
-        edit(&mut settings);
-        let notice = override_notice(&label, self.was_default, &settings);
+        self.settings.update_value(edit);
+        if self.busy.get_untracked() {
+            self.waiting.set_value(true);
+        } else {
+            self.send();
+        }
+    }
+
+    /// Sends the settings; once saved, a notice if they call for one.
+    fn send(self) {
+        let Some(collection) = self.collection.get_untracked() else {
+            return;
+        };
+        let (account, href) = self.target.get_value();
+        let settings = self.settings.get_value();
+        let notice = override_notice(&collection.name, collection.default, &settings);
         let change = CalendarOverrideChange {
             account,
             href,
@@ -557,67 +630,92 @@ impl<F: Fn() + Copy + 'static> OwnSaver<F> {
 #[component]
 fn CalendarOptions(
     account: String,
-    collection: DavCollection,
+    href: String,
+    collection: Listed,
     busy: RwSignal<bool>,
     changed: impl Fn() + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let DavCollection {
-        name: label,
-        color,
-        read_only,
-        server_read_only,
-        default: was_default,
-        href,
-        server_name,
-        overrides: settings,
-        ..
-    } = collection;
-    let (renamed, recoloured) = (settings.name.is_some(), settings.color.is_some());
-    let name = settings.name.clone().unwrap_or_default();
-    let color = color.unwrap_or_else(|| NO_COLOR.to_owned());
+    let settings = StoredValue::new(listed_untracked_overrides(collection));
+    let waiting = StoredValue::new(false);
     let saver = OwnSaver {
         ui,
         busy,
         changed,
-        target: StoredValue::new((account, href, settings, label.clone())),
-        was_default,
+        target: StoredValue::new((account, href)),
+        collection,
+        settings,
+        waiting,
     };
+    // The settings as listed once loaded again, unless a save runs or waits (its list would
+    // be older than what it sends).
+    Effect::new(move |_| {
+        let shown = collection.with(|shown| shown.as_ref().map(|shown| shown.overrides.clone()));
+        if let Some(shown) = shown
+            && !busy.get_untracked()
+            && !waiting.get_value()
+        {
+            settings.set_value(shown);
+        }
+    });
+    // What was changed while a save ran goes once it is done.
+    Effect::new(move |_| {
+        if !busy.get() && waiting.get_value() {
+            waiting.set_value(false);
+            saver.send();
+        }
+    });
     view! {
         <fieldset class="form-section">
             <legend>"In Hermod only"</legend>
             <p class="hint">{OWN_SETTINGS_HINT}</p>
-            <NameField saver label=label.clone() server_name name renamed />
-            <ColorField saver label=label.clone() color recoloured />
-            <ReadOnlyField saver label read_only server_read_only />
+            <NameField saver />
+            <ColorField saver />
+            <ReadOnlyField saver />
         </fieldset>
     }
 }
 
+/// The user's own settings of the calendar `collection` shows, untracked (none once it is gone).
+fn listed_untracked_overrides(collection: Listed) -> CalendarOverride {
+    collection.with_untracked(|shown| {
+        shown
+            .as_ref()
+            .map_or_default(|shown| shown.overrides.clone())
+    })
+}
+
 /// The calendar's name in Hermod, empty for the server's (shown as the placeholder).
 #[component]
-fn NameField<F>(
-    saver: OwnSaver<F>,
-    label: String,
-    server_name: String,
-    name: String,
-    renamed: bool,
-) -> impl IntoView
+fn NameField<F>(saver: OwnSaver<F>) -> impl IntoView
 where
     F: Fn() + Copy + Send + Sync + 'static,
 {
-    let busy = saver.busy;
+    let (busy, collection) = (saver.busy, saver.collection);
+    let label = move || {
+        format!(
+            "Name of {} in Hermod",
+            listed(collection, |shown| shown.name.clone())
+        )
+    };
+    let server_name = move || listed(collection, |shown| shown.server_name.clone());
+    let name = Memo::new(move |_| {
+        listed(collection, |shown| {
+            shown.overrides.name.clone().unwrap_or_default()
+        })
+    });
+    let renamed = Memo::new(move |_| listed(collection, |shown| shown.overrides.name.is_some()));
     view! {
         <div class="field-line">
             <label>"Name"
-                <input type="text" aria-label=format!("Name of {label} in Hermod")
-                    placeholder=server_name prop:value=name disabled=move || busy.get()
+                <input type="text" aria-label=label
+                    placeholder=server_name prop:value=move || name.get() disabled=move || busy.get()
                     on:change=move |event| {
                         let typed = event_target_value(&event);
                         saver.save(move |settings| settings.name = Some(typed));
                     } />
             </label>
-            {renamed.then(|| view! {
+            {move || renamed.get().then(|| view! {
                 <button type="button" class="link-button" disabled=move || busy.get()
                     on:click=move |_| saver.save(|settings| settings.name = None)>"Server name"</button>
             })}
@@ -625,29 +723,47 @@ where
     }
 }
 
-/// The calendar's colour in Hermod, with a way back to the server's.
+/// The calendar's colour in Hermod: a swatch of [`CALENDAR_COLORS`] (a group of radio buttons,
+/// one Tab stop, the arrow keys move through it) or any other in the custom colour input, with
+/// a way back to the server's. They stay enabled while a change is saved: a disabled control
+/// loses the focus, and WebKit closes the colour panel of an input that does.
 #[component]
-fn ColorField<F>(
-    saver: OwnSaver<F>,
-    label: String,
-    color: String,
-    recoloured: bool,
-) -> impl IntoView
+fn ColorField<F>(saver: OwnSaver<F>) -> impl IntoView
 where
     F: Fn() + Copy + Send + Sync + 'static,
 {
-    let busy = saver.busy;
+    let (busy, collection) = (saver.busy, saver.collection);
+    let name = move || listed(collection, |shown| shown.name.clone());
+    let color = Memo::new(move |_| listed(collection, |shown| safe_color(shown.color.as_deref())));
+    let recoloured =
+        Memo::new(move |_| listed(collection, |shown| shown.overrides.color.is_some()));
+    let pick = move |picked: String| saver.save(move |settings| settings.color = Some(picked));
+    let swatches = CALENDAR_COLORS
+        .iter()
+        .map(|&(swatch, swatch_name)| {
+            view! {
+                <input type="radio" class="color-swatch" name="calendar-colour" value=swatch
+                    aria-label=swatch_name title=swatch_name
+                    style=format!("--calendar-color: {swatch}")
+                    prop:checked=move || color.with(|color| is_swatch_of(swatch, color.as_deref()))
+                    on:change=move |_| pick(swatch.to_owned()) />
+            }
+        })
+        .collect_view();
     view! {
-        <div class="field-line">
-            <label>"Colour"
-                <input type="color" aria-label=format!("Colour of {label} in Hermod")
-                    prop:value=color disabled=move || busy.get()
-                    on:change=move |event| {
-                        let picked = event_target_value(&event);
-                        saver.save(move |settings| settings.color = Some(picked));
-                    } />
-            </label>
-            {recoloured.then(|| view! {
+        <div class="field-line color-line">
+            <div class="color-choice">
+                <span class="color-label">"Colour"</span>
+                <div class="color-swatches" role="radiogroup"
+                    aria-label=move || format!("Colour of {} in Hermod", name())>
+                    {swatches}
+                    <input type="color" class="color-custom" title="Custom colour"
+                        aria-label=move || format!("Custom colour of {} in Hermod", name())
+                        prop:value=move || color.get().unwrap_or_else(|| NO_COLOR.to_owned())
+                        on:change=move |event| pick(event_target_value(&event)) />
+                </div>
+            </div>
+            {move || recoloured.get().then(|| view! {
                 <button type="button" class="link-button" disabled=move || busy.get()
                     on:click=move |_| saver.save(|settings| settings.color = None)>"Server colour"</button>
             })}
@@ -657,27 +773,30 @@ where
 
 /// Read-only in Hermod: off the table (and explained) where the server itself is read-only.
 #[component]
-fn ReadOnlyField<F>(
-    saver: OwnSaver<F>,
-    label: String,
-    read_only: bool,
-    server_read_only: bool,
-) -> impl IntoView
+fn ReadOnlyField<F>(saver: OwnSaver<F>) -> impl IntoView
 where
     F: Fn() + Copy + Send + Sync + 'static,
 {
-    let busy = saver.busy;
+    let (busy, collection) = (saver.busy, saver.collection);
+    let label = move || {
+        format!(
+            "Keep {} read-only in Hermod",
+            listed(collection, |shown| shown.name.clone())
+        )
+    };
+    let read_only = Memo::new(move |_| listed(collection, |shown| shown.read_only));
+    let server_read_only = Memo::new(move |_| listed(collection, |shown| shown.server_read_only));
     view! {
         <label class="check">
-            <input type="checkbox" aria-label=format!("Keep {label} read-only in Hermod")
-                prop:checked=read_only disabled=move || busy.get() || server_read_only
+            <input type="checkbox" aria-label=label
+                prop:checked=move || read_only.get() disabled=move || busy.get() || server_read_only.get()
                 on:change=move |event| {
                     let on = event_target_checked(&event);
                     saver.save(move |settings| settings.read_only = on);
                 } />
             "Read-only in Hermod"
         </label>
-        {server_read_only.then(|| view! {
+        {move || server_read_only.get().then(|| view! {
             <p class="hint">"The server itself keeps this calendar read-only, so it stays read-only here whatever this says."</p>
         })}
     }
@@ -885,6 +1004,51 @@ mod tests {
             collection_hint(&team),
             "Calendar · read-only · “Team” on the server"
         );
+    }
+
+    #[test]
+    fn a_dialog_finds_its_collection_by_account_and_url() {
+        let account = |id: &str, collections| DavAccountSummary {
+            id: id.to_owned(),
+            url: "https://cloud.example.org".to_owned(),
+            username: "ada".to_owned(),
+            sync_contacts: true,
+            sync_calendars: true,
+            address_books: Vec::new(),
+            calendars: Vec::new(),
+            insecure_local_test: false,
+            invitations_by: hermod_protocol::InvitationsBy::default(),
+            collections,
+        };
+        let accounts = [
+            account(
+                "cloud",
+                vec![collection(DavCollectionKind::Calendar, "work")],
+            ),
+            account(
+                "club",
+                vec![collection(DavCollectionKind::Calendar, "rowing")],
+            ),
+        ];
+        let found = listed_collection(&accounts, "club", "/rowing/").map(|found| found.name);
+        assert_eq!(found.as_deref(), Some("rowing"));
+        // Another account's URL, or one no longer listed (switched off on the server): none.
+        assert_eq!(listed_collection(&accounts, "cloud", "/rowing/"), None);
+        assert_eq!(listed_collection(&accounts, "gone", "/work/"), None);
+        assert_eq!(listed_collection(&[], "cloud", "/work/"), None);
+    }
+
+    #[test]
+    fn the_swatches_are_plain_colours_and_match_in_either_case() {
+        for (swatch, name) in CALENDAR_COLORS {
+            assert_eq!(safe_color(Some(swatch)).as_deref(), Some(swatch), "{name}");
+        }
+        let names: std::collections::HashSet<&str> =
+            CALENDAR_COLORS.iter().map(|(_, name)| *name).collect();
+        assert_eq!(names.len(), CALENDAR_COLORS.len());
+        assert!(is_swatch_of("#0082c9", Some("#0082C9")));
+        assert!(!is_swatch_of("#0082c9", Some("#2e9e6b")));
+        assert!(!is_swatch_of("#0082c9", None));
     }
 
     #[test]
