@@ -182,19 +182,25 @@ test('Local: on this device in Settings, the default for new contacts when chose
   const group = settings.getByRole('group', { name: 'Address books on this device' });
   await expect(group).toBeVisible();
   await expect(group).toContainText('on this device only, synced nowhere');
-  const local = group.getByRole('button', { name: 'Make Local the default address book' });
+  await group.getByRole('button', { name: 'Settings of Local' }).click();
+  const options = dialog(page);
+  const local = options.getByRole('checkbox', { name: 'Make Local the default address book' });
   // A writable address book of the DAV account takes new contacts: Local is not the default.
-  await expect(local).toHaveAttribute('aria-pressed', 'false');
-  await local.click();
-  await expect(local).toHaveAttribute('aria-pressed', 'true');
+  await expect(local).not.toBeChecked();
+  await local.check();
+  await expect(local).toBeChecked();
+  await options.getByRole('button', { name: 'Done' }).click();
+  await expect(options).toBeHidden();
   await expect(group.getByText('new contacts go here')).toBeVisible();
   expect(app.bridge.callsOf('set_default_dav_collection').at(-1).error).toBeUndefined();
   await expect.poll(() => accountsFile(testInfo)).toMatch(/\[contacts\]\s*local_default = true/);
   await shoot(page, 'settings-local-address-book');
   // One default address book: choosing the DAV account's takes it back.
   const cloud = settings.getByRole('group', { name: 'Address books and calendars of Cloud' });
-  await expect(cloud.getByRole('button', { name: 'Make Rowing club the default address book' }))
-    .toHaveAttribute('aria-pressed', 'false');
+  await cloud.getByRole('button', { name: 'Settings of Rowing club' }).first().click();
+  await expect(options.getByRole('checkbox', { name: 'Make Rowing club the default address book' })).not.toBeChecked();
+  await options.getByRole('button', { name: 'Done' }).click();
+  await expect(options).toBeHidden();
 
   await settings.getByRole('button', { name: 'Close settings' }).click();
   await page.keyboard.press('Meta+3');

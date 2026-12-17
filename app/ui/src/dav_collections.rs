@@ -11,7 +11,14 @@
 //! server): a name and a colour shown instead of the server's (each with a way back to the
 //! server's), and read-only in Hermod, which keeps everything new out of it. Made read-only,
 //! the default calendar stops being the default (the engine clears it, and a notice says so).
+//!
+//! Each collection is one calm row (colour dot, name, a short hint) with a button that opens a
+//! dialog holding all its options. The options save at once, as the controls change; the
+//! dialog stays open (and shows what is so after each change) until Done.
 
+use crate::calendar_time::safe_color;
+use crate::dialog::Modal;
+use crate::icon::Icon;
 use crate::state::{NoticeKind, Ui};
 use hermod_protocol::{
     AddressBookSummary, CalendarOverride, CalendarOverrideChange, CalendarSummary,
@@ -67,70 +74,87 @@ pub(crate) fn collection_hint(collection: &DavCollection) -> String {
     hint
 }
 
-/// The collections of every DAV account that has listed some, then the Local address book.
+/// What the row says under the name: the few things that matter at a glance (the dialog of
+/// the row says all).
+pub(crate) fn short_hint(collection: &DavCollection) -> String {
+    let mut parts = Vec::new();
+    if collection.read_only {
+        parts.push("read-only");
+    }
+    if collection.default {
+        parts.push("default");
+    }
+    if !collection.synced {
+        parts.push("not synced");
+    }
+    parts.join(" · ")
+}
+
+/// What the row and the dialog of the Local address book say under the name.
+fn local_hint(book: &AddressBookSummary) -> String {
+    let mut hint = format!(
+        "on this device only, synced nowhere · {}",
+        contact_count(book.contact_count)
+    );
+    if book.default {
+        hint.push_str(" · new contacts go here");
+    }
+    hint
+}
+
+/// What a dialog is about: a collection of an account, or the Local address book.
+#[derive(Clone, PartialEq)]
+struct Target {
+    account: String,
+    href: String,
+    local: bool,
+}
+
+/// The collection whose dialog is open, if any.
+type Editing = RwSignal<Option<Target>>;
+
+/// The collections of every DAV account that has listed some, then the Local address book,
+/// and the one dialog the buttons of their rows open.
 #[component]
 pub(crate) fn DavCollectionLists(
     dav: LocalResource<Result<Vec<DavAccountSummary>, String>>,
 ) -> impl IntoView {
+    let editing: Editing = RwSignal::new(None);
     let accounts = move || {
         dav.get()
             .and_then(Result::ok)
             .unwrap_or_default()
             .into_iter()
             .filter(|account| !account.collections.is_empty())
-            .map(|account| view! { <DavCollectionList account changed=move || dav.refetch() /> })
+            .map(|account| view! { <DavCollectionList account editing /> })
             .collect_view()
     };
     view! {
         {accounts}
-        <LocalAddressBook changed=move || dav.refetch() />
+        <LocalAddressBook editing />
+        <CollectionDialog dav editing changed=move || dav.refetch() />
     }
 }
 
 /// The Local address book: on this device only, synced nowhere; it can be the default for new
 /// contacts (and is, while no DAV address book can take them).
 #[component]
-fn LocalAddressBook(changed: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
+fn LocalAddressBook(editing: Editing) -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let busy = RwSignal::new(false);
-    let local = move || {
-        ui.address_books()
-            .with(|books| books.iter().find(|book| book.local).cloned())
-    };
     let row = move || {
-        local().map(|book| {
-            let default = book.default;
-            let account = book.account.clone();
-            let name = book.name.clone();
-            let mut hint = format!(
-                "Address book · on this device only, synced nowhere · {}",
-                contact_count(book.contact_count)
-            );
-            if default {
-                hint.push_str(" · new contacts go here");
-            }
-            let choose = move |_| {
-                let change = DavCollectionDefault {
-                    account: account.clone(),
-                    kind: DavCollectionKind::AddressBook,
-                    // Pressed again: no default any more.
-                    href: (!default).then(|| hermod_protocol::LOCAL_ADDRESS_BOOK.to_owned()),
-                };
-                apply(ui, busy, changed, Change::Default(change));
+        let local = ui
+            .address_books()
+            .with(|books| books.iter().find(|book| book.local).cloned());
+        local.map(|book| {
+            let hint = local_hint(&book);
+            let target = Target {
+                account: book.account,
+                href: hermod_protocol::LOCAL_ADDRESS_BOOK.to_owned(),
+                local: true,
             };
             view! {
-                <div class="setting-row">
-                    <div class="setting-text">
-                        <span class="setting-label">{name.clone()}</span>
-                        <span class="hint">{hint}</span>
-                    </div>
-                    <div class="setting-control">
-                        <button type="button" class="default-choice"
-                            aria-label=format!("Make {name} the default address book")
-                            aria-pressed=default.to_string() disabled=move || busy.get()
-                            on:click=choose>"Default"</button>
-                    </div>
-                </div>
+                <CollectionRow name=book.name hint calendar=false color=None unsynced=false
+                    target editing />
             }
         })
     };
@@ -160,7 +184,7 @@ crate::tauri::commands! {
     fn set_calendar_override(change: &CalendarOverrideChange) -> ();
 }
 
-/// What a row changes: its sync, whether it is the default, or the user's own settings of a
+/// What a dialog changes: the sync, whether it is the default, or the user's own settings of a
 /// calendar (with a notice to show once they are saved).
 enum Change {
     Sync(DavCollectionSync),
@@ -189,97 +213,295 @@ fn apply(ui: Ui, busy: RwSignal<bool>, changed: impl Fn() + 'static, change: Cha
     });
 }
 
-/// The collections of one DAV account, with a sync switch each and the default choice;
-/// `changed` runs after a change (to load the accounts again).
+/// The collections of one DAV account, a row each; `editing` is set to the one whose button is
+/// pressed.
 #[component]
-pub(crate) fn DavCollectionList(
-    account: DavAccountSummary,
-    changed: impl Fn() + Copy + Send + Sync + 'static,
-) -> impl IntoView {
-    let busy = RwSignal::new(false);
+fn DavCollectionList(account: DavAccountSummary, editing: Editing) -> impl IntoView {
     let rows = ordered(&account)
         .into_iter()
         .map(|collection| {
-            view! { <CollectionRow account=account.id.clone() collection busy changed /> }
+            let target = Target {
+                account: account.id.clone(),
+                href: collection.href.clone(),
+                local: false,
+            };
+            let hint = short_hint(&collection);
+            let calendar = collection.kind == DavCollectionKind::Calendar;
+            let unsynced = !collection.synced;
+            view! {
+                <CollectionRow name=collection.name hint calendar color=collection.color
+                    unsynced target editing />
+            }
         })
         .collect_view();
     let title = format!("Address books and calendars of {}", account.id);
     view! {
         <h3 class="settings-subheading">{title.clone()}</h3>
-        <p class="hint settings-subhint">"Switched off, Hermod keeps nothing of it on this computer: its contacts or events leave Contacts, Calendar, search and the recipient suggestions. Switched on again, it is synced afresh. New contacts and events go to the default address book and calendar."</p>
+        <p class="hint settings-subhint">"Switched off, Hermod keeps nothing of it on this computer: its contacts or events leave Contacts, Calendar, search and the recipient suggestions. Switched on again, it is synced afresh. New contacts and events go to the default address book and calendar. The button of a row opens its settings."</p>
         <div class="settings-group folder-downloads dav-collections" role="group" aria-label=title>
             {rows}
         </div>
     }
 }
 
-/// One address book or calendar: its sync switch, and (synced and writable) Default.
+/// One address book or calendar as a calm row: its colour (calendars), name and a short hint,
+/// and a button that opens its settings.
 #[component]
 fn CollectionRow(
+    name: String,
+    hint: String,
+    calendar: bool,
+    color: Option<String>,
+    unsynced: bool,
+    target: Target,
+    editing: Editing,
+) -> impl IntoView {
+    let dot = calendar.then(|| {
+        let style = safe_color(color.as_deref()).map(|color| format!("--calendar-color: {color}"));
+        view! { <span class="calendar-dot" style=style aria-hidden="true" /> }
+    });
+    let label = format!("Settings of {name}");
+    let hint = (!hint.is_empty()).then(|| view! { <span class="hint">{hint}</span> });
+    view! {
+        <div class="setting-row" class:unsynced=unsynced>
+            <div class="setting-text">
+                <span class="setting-label collection-name">{dot}{name}</span>
+                {hint}
+            </div>
+            <div class="setting-control">
+                <button type="button" class="icon-button" aria-label=label.clone() title=label
+                    on:click=move |_| editing.set(Some(target.clone()))>
+                    <Icon icon=icondata::LuPencil />
+                </button>
+            </div>
+        </div>
+    }
+}
+
+/// The dialog of the collection `editing` names; closed while none does.
+#[component]
+fn CollectionDialog(
+    dav: LocalResource<Result<Vec<DavAccountSummary>, String>>,
+    editing: Editing,
+    changed: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let busy = RwSignal::new(false);
+    let open = Signal::derive(move || editing.with(Option::is_some));
+    let close = move || editing.set(None);
+    view! {
+        <Modal open on_close=close class="collection-dialog">
+            {move || editing.get().map(|target| view! { <DialogContent dav target busy changed done=close /> })}
+        </Modal>
+    }
+}
+
+/// The options of the Local address book or of a collection of an account.
+#[component]
+fn DialogContent(
+    dav: LocalResource<Result<Vec<DavAccountSummary>, String>>,
+    target: Target,
+    busy: RwSignal<bool>,
+    changed: impl Fn() + Copy + Send + Sync + 'static,
+    done: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    if target.local {
+        view! { <LocalOptions busy changed done /> }.into_any()
+    } else {
+        view! { <DavOptions dav target busy changed done /> }.into_any()
+    }
+}
+
+/// The frame of a dialog: the heading, the options, Done.
+#[component]
+fn OptionsDialog(
+    calendar: bool,
+    title: String,
+    text: String,
+    done: impl Fn() + Copy + Send + Sync + 'static,
+    children: Children,
+) -> impl IntoView {
+    let icon = if calendar {
+        icondata::LuCalendarCog
+    } else {
+        icondata::LuBookUser
+    };
+    view! {
+        <div class="dialog-body form">
+            <div class="dialog-header">
+                <div class="dialog-icon"><Icon icon /></div>
+                <div>
+                    <h3>{title}</h3>
+                    <p>{text}</p>
+                </div>
+            </div>
+            {children()}
+            <div class="dialog-actions">
+                <button type="button" class="primary" autofocus on:click=move |_| done()>"Done"</button>
+            </div>
+        </div>
+    }
+}
+
+/// The options of the Local address book: whether it is the default.
+#[component]
+fn LocalOptions(
+    busy: RwSignal<bool>,
+    changed: impl Fn() + Copy + Send + Sync + 'static,
+    done: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    move || {
+        let local = ui
+            .address_books()
+            .with(|books| books.iter().find(|book| book.local).cloned());
+        local.map(|book| {
+            let text = local_hint(&book);
+            view! {
+                <OptionsDialog calendar=false title=format!("Settings of {}", book.name) text done>
+                    <DefaultOption account=book.account
+                        kind=DavCollectionKind::AddressBook
+                        href=hermod_protocol::LOCAL_ADDRESS_BOOK.to_owned()
+                        name=book.name default=book.default busy changed />
+                </OptionsDialog>
+            }
+        })
+    }
+}
+
+/// The options of a collection of an account, as the account lists it now.
+#[component]
+fn DavOptions(
+    dav: LocalResource<Result<Vec<DavAccountSummary>, String>>,
+    target: Target,
+    busy: RwSignal<bool>,
+    changed: impl Fn() + Copy + Send + Sync + 'static,
+    done: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    move || {
+        let collection = dav
+            .get()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|account| account.id == target.account)
+            .and_then(|account| {
+                account
+                    .collections
+                    .into_iter()
+                    .find(|collection| collection.href == target.href)
+            });
+        collection.map(|collection| {
+            let account = target.account.clone();
+            view! { <CollectionOptions account collection busy changed done /> }
+        })
+    }
+}
+
+/// All the options of one address book or calendar.
+#[component]
+fn CollectionOptions(
     account: String,
     collection: DavCollection,
     busy: RwSignal<bool>,
     changed: impl Fn() + Copy + Send + Sync + 'static,
+    done: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let kind = collection.kind;
+    let title = format!("Settings of {}", collection.name);
+    let text = collection_hint(&collection);
+    let default = (collection.synced && !collection.read_only).then(|| {
+        let (account, href, name) = (
+            account.clone(),
+            collection.href.clone(),
+            collection.name.clone(),
+        );
+        let default = collection.default;
+        view! { <DefaultOption account kind href name default busy changed /> }
+    });
+    let own = (collection.synced && kind == DavCollectionKind::Calendar).then(|| {
+        let (account, collection) = (account.clone(), collection.clone());
+        view! { <CalendarOptions account collection busy changed /> }
+    });
+    view! {
+        <OptionsDialog calendar=kind == DavCollectionKind::Calendar title text done>
+            <SyncOption account kind href=collection.href name=collection.name
+                synced=collection.synced busy changed />
+            {default}
+            {own}
+        </OptionsDialog>
+    }
+}
+
+/// Whether the collection is synced.
+#[component]
+fn SyncOption(
+    account: String,
+    kind: DavCollectionKind,
+    href: String,
+    name: String,
+    synced: bool,
+    busy: RwSignal<bool>,
+    changed: impl Fn() + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let label = collection.name.clone();
-    let hint = collection_hint(&collection);
-    let kind = kind_name(collection.kind);
-    let (synced, default) = (collection.synced, collection.default);
-    let can_be_default = synced && !collection.read_only;
-    let switch_label = format!("Sync {kind} {label}");
-    let default_label = format!("Make {label} the default {kind}");
-    let own = (synced && collection.kind == DavCollectionKind::Calendar).then(|| {
-        let (account, collection) = (account.clone(), collection.clone());
-        view! { <CalendarOwnSettings account collection busy changed /> }
-    });
-    let target = StoredValue::new((account, collection));
-    let toggle = move |on: bool| {
-        let (account, collection) = target.get_value();
-        let change = DavCollectionSync {
-            account,
-            kind: collection.kind,
-            href: collection.href,
-            synced: on,
-        };
-        apply(ui, busy, changed, Change::Sync(change));
-    };
-    let choose = move |_| {
-        let (account, collection) = target.get_value();
-        // Pressed again: no default any more.
-        let href = (!collection.default).then_some(collection.href);
-        let change = DavCollectionDefault {
-            account,
-            kind: collection.kind,
-            href,
-        };
-        apply(ui, busy, changed, Change::Default(change));
+    let label = format!("Sync {} {name}", kind_name(kind));
+    view! {
+        <label class="check">
+            <input type="checkbox" aria-label=label prop:checked=synced
+                disabled=move || busy.get()
+                on:change=move |event| {
+                    let change = DavCollectionSync {
+                        account: account.clone(),
+                        kind,
+                        href: href.clone(),
+                        synced: event_target_checked(&event),
+                    };
+                    apply(ui, busy, changed, Change::Sync(change));
+                } />
+            "Sync it: switched off, nothing of it is kept on this computer"
+        </label>
+    }
+}
+
+/// Whether the collection is where new contacts or events go (one of each kind): unchecked,
+/// no default any more.
+#[component]
+fn DefaultOption(
+    account: String,
+    kind: DavCollectionKind,
+    href: String,
+    name: String,
+    default: bool,
+    busy: RwSignal<bool>,
+    changed: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let label = format!("Make {name} the default {}", kind_name(kind));
+    let text = match kind {
+        DavCollectionKind::AddressBook => "Default address book: new contacts go here",
+        DavCollectionKind::Calendar => "Default calendar: new events go here",
     };
     view! {
-        <div class="setting-row" class:unsynced=!synced>
-            <div class="setting-text">
-                <span class="setting-label">{label}</span>
-                <span class="hint">{hint}</span>
-            </div>
-            <div class="setting-control">
-                {can_be_default.then(|| view! {
-                    <button type="button" class="default-choice" aria-label=default_label
-                        aria-pressed=default.to_string() disabled=move || busy.get()
-                        on:click=choose>"Default"</button>
-                })}
-                <input type="checkbox" class="switch" aria-label=switch_label
-                    prop:checked=synced disabled=move || busy.get()
-                    on:change=move |event| toggle(event_target_checked(&event)) />
-            </div>
-        </div>
-        {own}
+        <label class="check">
+            <input type="checkbox" aria-label=label prop:checked=default
+                disabled=move || busy.get()
+                on:change=move |event| {
+                    let change = DavCollectionDefault {
+                        account: account.clone(),
+                        kind,
+                        href: event_target_checked(&event).then(|| href.clone()),
+                    };
+                    apply(ui, busy, changed, Change::Default(change));
+                } />
+            {text}
+        </label>
     }
 }
 
 /// The colour a calendar without one is shown with in the colour input.
 const NO_COLOR: &str = "#808080";
 
-/// What the row of the user's own settings of a calendar says.
+/// What the options of the user's own settings of a calendar say.
 const OWN_SETTINGS_HINT: &str = "The name, colour and read-only switch stay on this computer: \
      the server keeps its own. Read-only, no new events, changes or invitations go into it.";
 
@@ -333,7 +555,7 @@ impl<F: Fn() + Copy + 'static> OwnSaver<F> {
 /// The user's own settings of a synced calendar, kept in Hermod only: its name and colour
 /// (each with a way back to the server's) and read-only in Hermod.
 #[component]
-fn CalendarOwnSettings(
+fn CalendarOptions(
     account: String,
     collection: DavCollection,
     busy: RwSignal<bool>,
@@ -362,43 +584,102 @@ fn CalendarOwnSettings(
         was_default,
     };
     view! {
-        <div class="setting-row calendar-own-settings">
-            <div class="setting-text">
-                <span class="setting-label">"In Hermod only"</span>
-                <span class="hint">{OWN_SETTINGS_HINT}</span>
-            </div>
-            <div class="setting-control">
-                <input type="text" class="setting-text-input" aria-label=format!("Name of {label} in Hermod")
+        <fieldset class="form-section">
+            <legend>"In Hermod only"</legend>
+            <p class="hint">{OWN_SETTINGS_HINT}</p>
+            <NameField saver label=label.clone() server_name name renamed />
+            <ColorField saver label=label.clone() color recoloured />
+            <ReadOnlyField saver label read_only server_read_only />
+        </fieldset>
+    }
+}
+
+/// The calendar's name in Hermod, empty for the server's (shown as the placeholder).
+#[component]
+fn NameField<F>(
+    saver: OwnSaver<F>,
+    label: String,
+    server_name: String,
+    name: String,
+    renamed: bool,
+) -> impl IntoView
+where
+    F: Fn() + Copy + Send + Sync + 'static,
+{
+    let busy = saver.busy;
+    view! {
+        <div class="field-line">
+            <label>"Name"
+                <input type="text" aria-label=format!("Name of {label} in Hermod")
                     placeholder=server_name prop:value=name disabled=move || busy.get()
                     on:change=move |event| {
                         let typed = event_target_value(&event);
                         saver.save(move |settings| settings.name = Some(typed));
                     } />
-                {renamed.then(|| view! {
-                    <button type="button" class="link-button" disabled=move || busy.get()
-                        on:click=move |_| saver.save(|settings| settings.name = None)>"Server name"</button>
-                })}
-                <input type="color" aria-label=format!("Colour of {label} in Hermod") prop:value=color
-                    disabled=move || busy.get()
+            </label>
+            {renamed.then(|| view! {
+                <button type="button" class="link-button" disabled=move || busy.get()
+                    on:click=move |_| saver.save(|settings| settings.name = None)>"Server name"</button>
+            })}
+        </div>
+    }
+}
+
+/// The calendar's colour in Hermod, with a way back to the server's.
+#[component]
+fn ColorField<F>(
+    saver: OwnSaver<F>,
+    label: String,
+    color: String,
+    recoloured: bool,
+) -> impl IntoView
+where
+    F: Fn() + Copy + Send + Sync + 'static,
+{
+    let busy = saver.busy;
+    view! {
+        <div class="field-line">
+            <label>"Colour"
+                <input type="color" aria-label=format!("Colour of {label} in Hermod")
+                    prop:value=color disabled=move || busy.get()
                     on:change=move |event| {
                         let picked = event_target_value(&event);
                         saver.save(move |settings| settings.color = Some(picked));
                     } />
-                {recoloured.then(|| view! {
-                    <button type="button" class="link-button" disabled=move || busy.get()
-                        on:click=move |_| saver.save(|settings| settings.color = None)>"Server colour"</button>
-                })}
-                <label class="checkbox-label">
-                    <input type="checkbox" aria-label=format!("Keep {label} read-only in Hermod")
-                        prop:checked=read_only disabled=move || busy.get() || server_read_only
-                        on:change=move |event| {
-                            let on = event_target_checked(&event);
-                            saver.save(move |settings| settings.read_only = on);
-                        } />
-                    "Read-only"
-                </label>
-            </div>
+            </label>
+            {recoloured.then(|| view! {
+                <button type="button" class="link-button" disabled=move || busy.get()
+                    on:click=move |_| saver.save(|settings| settings.color = None)>"Server colour"</button>
+            })}
         </div>
+    }
+}
+
+/// Read-only in Hermod: off the table (and explained) where the server itself is read-only.
+#[component]
+fn ReadOnlyField<F>(
+    saver: OwnSaver<F>,
+    label: String,
+    read_only: bool,
+    server_read_only: bool,
+) -> impl IntoView
+where
+    F: Fn() + Copy + Send + Sync + 'static,
+{
+    let busy = saver.busy;
+    view! {
+        <label class="check">
+            <input type="checkbox" aria-label=format!("Keep {label} read-only in Hermod")
+                prop:checked=read_only disabled=move || busy.get() || server_read_only
+                on:change=move |event| {
+                    let on = event_target_checked(&event);
+                    saver.save(move |settings| settings.read_only = on);
+                } />
+            "Read-only in Hermod"
+        </label>
+        {server_read_only.then(|| view! {
+            <p class="hint">"The server itself keeps this calendar read-only, so it stays read-only here whatever this says."</p>
+        })}
     }
 }
 
@@ -572,6 +853,16 @@ mod tests {
         assert_eq!(collection_hint(&holidays), "Calendar");
         holidays.default = true;
         assert_eq!(collection_hint(&holidays), "Calendar · new events go here");
+    }
+
+    #[test]
+    fn the_row_hint_is_short() {
+        let mut book = collection(DavCollectionKind::AddressBook, "Directory");
+        assert_eq!(short_hint(&book), "");
+        book.read_only = true;
+        book.default = true;
+        book.synced = false;
+        assert_eq!(short_hint(&book), "read-only · default · not synced");
     }
 
     #[test]

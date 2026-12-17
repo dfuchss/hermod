@@ -159,7 +159,7 @@ Contacts (CardDAV) and calendars (CalDAV) of one server, with one login.
 | `invitations_by` | `"automatic"`, `"hermod"` or `"server"`; `"automatic"` | Who sends the invitations of your events and your answers to invitations: the calendar server if it schedules for your address, Hermod by mail, or the server always (see Contacts and Calendar, Inviting people). |
 | `insecure_plain_loopback` | bool, `false` | Test only: also plain `http://` to this computer, for the local test servers. Set only in the file; the app marks such accounts. |
 
-`[dav.collections]` (under its `[[dav]]`) keeps which address books and calendars are synced and which are the defaults, set in Settings → Accounts. A collection is named by its URL as the server lists it (e.g. `/remote.php/dav/calendars/ada/holidays`), not by its name, which can change. Hermod writes the path only, without a final `/` and with percent-encoding decoded where a path allows it; it reads a full URL or another spelling of the same path as the same collection. Editing the account keeps these choices; another server or user starts them afresh.
+`[dav.collections]` (under its `[[dav]]`) keeps which address books and calendars are synced and which are the defaults, set in Settings → Accounts (the button at the end of a collection's row opens its dialog). A collection is named by its URL as the server lists it (e.g. `/remote.php/dav/calendars/ada/holidays`), not by its name, which can change. Hermod writes the path only, without a final `/` and with percent-encoding decoded where a path allows it; it reads a full URL or another spelling of the same path as the same collection. Editing the account keeps these choices; another server or user starts them afresh.
 
 | Key | Type, default | Meaning |
 |---|---|---|
@@ -169,7 +169,7 @@ Contacts (CardDAV) and calendars (CalDAV) of one server, with one login.
 | `default_calendar` | URL, unset | The calendar new events go to, and accepted invitations unless you pick another. Same rules; unset, new events and invitations go to the first writable calendar. |
 | `calendar_overrides` | table of URL → settings, empty | Your own settings of a calendar, below. |
 
-`[dav.collections.calendar_overrides."<URL>"]` holds your own settings of one calendar, set in Settings → Accounts (*In Hermod only*). They stay in this file: the server never hears of them, and no sync changes them. A calendar without any has no entry, and an entry is removed once all are cleared.
+`[dav.collections.calendar_overrides."<URL>"]` holds your own settings of one calendar, set in Settings → Accounts, in the calendar's dialog (*In Hermod only*). They stay in this file: the server never hears of them, and no sync changes them. A calendar without any has no entry, and an entry is removed once all are cleared.
 
 | Key | Type, default | Meaning |
 |---|---|---|
@@ -265,7 +265,7 @@ Settings → Storage → Database shows the size of `index.sqlite` (with its wri
 | `[appearance] intro_done` | bool, `false` | Help → Intro tour (Skip or Done) | The first-start intro was finished or skipped, so it no longer opens by itself. |
 | `[compose] signature_position` | `"below-quote"`, `"above-quote"`; `"below-quote"` | General → Signature in replies | Where the signature goes in a reply or forward. |
 | `[discovery] provider_database` | bool, `true` | Accounts → Look up settings in Thunderbird's provider database | Ask Mozilla's ISPDB when the domain publishes no settings. Mozilla learns the domain, never the address. |
-| `[contacts] local_default` | bool, `false` | Accounts → On this device → Default | New contacts go to the Local address book. Choosing it clears `default_address_book` of the DAV accounts, choosing one of those clears it. Local is also used when no DAV address book can take new contacts. Omitted from the file while it is `false`. |
+| `[contacts] local_default` | bool, `false` | Accounts → On this device → Local's settings → Default | New contacts go to the Local address book. Choosing it clears `default_address_book` of the DAV accounts, choosing one of those clears it. Local is also used when no DAV address book can take new contacts. Omitted from the file while it is `false`. |
 
 ## Export and import
 
