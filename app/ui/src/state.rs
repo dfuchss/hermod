@@ -171,8 +171,9 @@ struct TriageState {
     mailbox_chosen: RwSignal<bool>,
     selection: RwSignal<Selection>,
     list: RwSignal<ListData>,
-    /// Which messages a mailbox's list shows (unread, flagged, with attachments only): kept
-    /// from folder to folder, not saved.
+    /// Which messages a mailbox's list shows: its marks (unread, flagged, with attachments
+    /// only) kept from folder to folder, the quick filter's text until another folder opens;
+    /// not saved.
     list_filter: RwSignal<MessageFilter>,
     dialog: RwSignal<Option<Dialog>>,
     toasts: RwSignal<ToastStack>,
@@ -542,11 +543,22 @@ impl Ui {
     }
 
     /// Opens `mailbox` in the list; the screen stays (the INBOX that takes over at start leaves
-    /// an open agenda or the settings alone).
+    /// an open agenda or the settings alone). Another folder than the open one starts without
+    /// the quick filter's text (the marks filtered by stay).
     pub(crate) fn open_mailbox(self, mailbox: &MailboxSummary) {
         self.query.set(String::new());
         self.message.set(None);
         self.selection().set(Selection::default());
+        let other = self
+            .mailbox
+            .with_untracked(|open| open.as_ref().map(|open| open.id) != Some(mailbox.id));
+        if other
+            && self
+                .list_filter()
+                .with_untracked(|filter| !filter.text.is_empty())
+        {
+            self.list_filter().update(|filter| filter.text.clear());
+        }
         self.mailbox.set(Some(OpenMailbox::of(mailbox)));
     }
 

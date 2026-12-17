@@ -18,17 +18,16 @@ use crate::search_suggestions::{
 };
 use crate::state::{ScopeChoice, SearchOptions, Ui};
 use crate::technical_text::technical_text;
-use hermod_protocol::{
-    DatePrecision, ParsedQuery, SEARCH_KEYS, SearchDate, SearchFilter, SearchSort,
-};
+use hermod_protocol::{DatePrecision, ParsedQuery, SEARCH_KEYS, SearchDate, SearchSort};
 use leptos::html;
 use leptos::prelude::*;
 use std::collections::BTreeSet;
 use std::time::Duration;
 use wasm_bindgen::JsCast;
 
-/// How long typing pauses before the box searches what it holds.
-const TYPING_PAUSE: Duration = Duration::from_millis(250);
+/// How long typing pauses before the box searches what it holds (and the quick filter
+/// filters by it).
+pub(crate) const TYPING_PAUSE: Duration = Duration::from_millis(250);
 
 /// How long typing pauses before the address book is asked for the contacts after `from:`.
 const CONTACT_PAUSE_MS: u32 = 90;
@@ -51,32 +50,14 @@ pub(crate) fn searches_as_typed(text: &str) -> bool {
     value.chars().filter(|c| c.is_alphanumeric()).count() >= 2
 }
 
-/// `query` with `filter` taken out if it holds it, else with it added at the end: what a
-/// quick filter does to a running search.
-pub(crate) fn toggled_filter(query: &str, filter: &SearchFilter) -> String {
-    let parsed = ParsedQuery::parse(query);
-    match parsed.filters.iter().position(|known| known == filter) {
-        Some(index) => parsed.without_filter(index).to_query(),
-        None => format!("{} {}", query.trim_end(), filter.to_query())
-            .trim_start()
-            .to_owned(),
-    }
-}
-
-/// Runs `query` as the list's search; the box follows (see [`SearchBox`]). An empty query
-/// goes back to the folder.
-pub(crate) fn search_for(ui: Ui, query: String) {
+/// Runs `query` (as typed) as the list's search.
+fn run(ui: Ui, typed: RwSignal<String>, query: String) {
+    typed.set(query.clone());
     ui.message.set(None);
     if ui.search.with_untracked(|options| options.server) {
         ui.search.update(|options| options.server = false);
     }
     ui.query.set(query);
-}
-
-/// Runs `query` (as typed) as the list's search.
-fn run(ui: Ui, typed: RwSignal<String>, query: String) {
-    typed.set(query.clone());
-    search_for(ui, query);
 }
 
 /// Runs the search of what is typed once typing pauses for [`TYPING_PAUSE`]; a key typed
@@ -110,8 +91,9 @@ impl Pause {
     }
 }
 
-/// ↓ in the box: the focus moves to the first hit (the list's keys take over from there).
-fn focus_first_hit(ui: Ui) -> bool {
+/// ↓ in the box (or the quick filter): the focus moves to the first row of the list (the list's
+/// keys take over from there).
+pub(crate) fn focus_first_hit(ui: Ui) -> bool {
     let Some(first) = ui.list().with_untracked(|list| list.order.first().copied()) else {
         return false;
     };
@@ -877,19 +859,5 @@ mod tests {
         for typed in ["a", "from:", "from:a", "-s", "invoice -", "is:"] {
             assert!(!searches_as_typed(typed), "{typed:?}");
         }
-    }
-
-    #[test]
-    fn a_quick_filter_adds_its_filter_to_the_query_or_takes_it_out() {
-        assert_eq!(toggled_filter("", &SearchFilter::Unread), "is:unread");
-        assert_eq!(
-            toggled_filter("invoice ", &SearchFilter::Unread),
-            "invoice is:unread"
-        );
-        assert_eq!(
-            toggled_filter("invoice is:unread from:anna", &SearchFilter::Unread),
-            "from:anna invoice"
-        );
-        assert_eq!(toggled_filter("is:flagged", &SearchFilter::Flagged), "");
     }
 }

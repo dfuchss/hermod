@@ -288,19 +288,27 @@ fn mail(store: &mut Store) -> (MailboxId, MessageId) {
     (inbox, ids[0])
 }
 
-/// The list's order by every key either way, with and without every filter.
+/// The list's order by every key either way, with and without every filter, with and
+/// without a quick filter's text.
 fn list_orders(store: &Store, inbox: MailboxId, keep: &[MessageId]) {
     use hermod_protocol::{MessageFilter, MessageSort, SortKey};
-    let filters = (0..8).map(|bits: u8| MessageFilter {
+    let filters = (0..16).map(|bits: u8| MessageFilter {
         unread: bits & 1 != 0,
         flagged: bits & 2 != 0,
         attachments: bits & 4 != 0,
+        text: if bits & 8 == 0 {
+            String::new()
+        } else {
+            "plan".to_owned()
+        },
     });
     for filter in filters {
         for key in SortKey::ALL {
             for descending in [true, false] {
                 let sort = MessageSort { key, descending };
-                store.listed_message_ids(inbox, sort, filter, keep).unwrap();
+                store
+                    .listed_message_ids(inbox, sort, &filter, keep)
+                    .unwrap();
             }
         }
     }

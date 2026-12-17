@@ -1105,14 +1105,16 @@ impl Store {
 
     /// The ids of the messages listed in `mailbox` (as [`Self::list_messages`] lists them)
     /// that pass `filter`, in `sort` order; equal keys newest first, then by id. Those of
-    /// `keep` listed there stay whatever the filter (a message just marked read stays in the
-    /// list of the unread while it is selected). Ids only: the list loads the summaries of the
-    /// rows it shows with [`Self::message_summaries`].
+    /// `keep` listed there stay whatever marks the filter asks for (a message just marked read
+    /// stays in the list of the unread while it is selected), as long as they hold its text.
+    /// The text matches as the search does, every word a prefix, but only in the subject,
+    /// sender and recipients. Ids only: the list loads the summaries of the rows it shows with
+    /// [`Self::message_summaries`].
     pub fn listed_message_ids(
         &self,
         mailbox: MailboxId,
         sort: hermod_protocol::MessageSort,
-        filter: hermod_protocol::MessageFilter,
+        filter: &hermod_protocol::MessageFilter,
         keep: &[MessageId],
     ) -> Result<Vec<MessageId>, Error> {
         sort::listed_ids(&self.connection, mailbox, sort, filter, keep)

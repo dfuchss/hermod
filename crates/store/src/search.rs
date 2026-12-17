@@ -309,6 +309,24 @@ fn match_expression(criteria: &SearchCriteria) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" AND "))
 }
 
+/// The columns a list's quick filter looks in: who wrote and got a message and its subject,
+/// not its text, so that it narrows a folder by what the list shows (the search finds text).
+const QUICK_FILTER_COLUMNS: &str = "{subject sender recipients}";
+
+/// The FTS5 query of a list's quick filter: every word of `text` as a prefix in the subject,
+/// sender or recipients (in its German spellings too, see the module); None without a word.
+/// Like a search it takes at most [`MAX_SEARCH_TERMS`] words of [`MAX_SEARCH_CHARS`]
+/// characters, and leaves the rest out instead of refusing the text: the list stays usable.
+pub(crate) fn quick_filter_expression(text: &str) -> Option<String> {
+    let text: String = text.chars().take(MAX_SEARCH_CHARS).collect();
+    let parts: Vec<String> = text
+        .split(|character: char| character.is_whitespace() || character.is_control())
+        .filter_map(|word| term(Some(QUICK_FILTER_COLUMNS), word))
+        .take(MAX_SEARCH_TERMS)
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" AND "))
+}
+
 /// The FTS5 query of the text no hit may match (the text of each entry of `not`); None if
 /// there is none.
 fn exclusion_expression(criteria: &SearchCriteria) -> Option<String> {
@@ -632,6 +650,23 @@ mod tests {
             r#""annual budget"* AND sender : "ada"" OR body:x"* AND recipients : "bob@example.org"* AND subject : "a b"*"#
         );
         assert_eq!(match_expression(&SearchCriteria::default()), None);
+    }
+
+    #[test]
+    fn the_quick_filter_quotes_its_words_in_the_columns_the_list_shows() {
+        assert_eq!(
+            quick_filter_expression(r#"mara "plan OR *"#).unwrap(),
+            r#"{subject sender recipients} : "mara"* AND {subject sender recipients} : """plan"* AND {subject sender recipients} : "OR"*"#
+        );
+        assert_eq!(quick_filter_expression("  * \" - "), None);
+        let many = "word ".repeat(MAX_SEARCH_TERMS + 5);
+        assert_eq!(
+            quick_filter_expression(&many)
+                .unwrap()
+                .matches(" AND ")
+                .count(),
+            MAX_SEARCH_TERMS - 1
+        );
     }
 
     #[test]

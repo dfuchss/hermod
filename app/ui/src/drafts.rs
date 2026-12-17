@@ -27,21 +27,25 @@ pub(crate) fn is_drafts(mailbox: &MailboxSummary, all: &[MailboxSummary]) -> boo
     }
 }
 
+/// The account whose drafts the list shows instead of messages: while its Drafts mailbox is
+/// open and nothing is searched. Read in a reactive context, it tracks them.
+pub(crate) fn drafts_shown(ui: Ui) -> Option<String> {
+    if !ui.query.with(|query| query.trim().is_empty()) {
+        return None;
+    }
+    let open = ui.mailbox.get()?;
+    ui.mailboxes.with(|all| {
+        let mailboxes = all.get(&open.account)?;
+        let mailbox = mailboxes.iter().find(|mailbox| mailbox.id == open.id)?;
+        is_drafts(mailbox, mailboxes).then(|| open.account.clone())
+    })
+}
+
 /// The message list, or the drafts while the Drafts mailbox is open (and nothing is searched).
 #[component]
 pub(crate) fn MailList() -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let drafts_of = Memo::new(move |_| {
-        if !ui.query.with(|query| query.trim().is_empty()) {
-            return None;
-        }
-        let open = ui.mailbox.get()?;
-        ui.mailboxes.with(|all| {
-            let mailboxes = all.get(&open.account)?;
-            let mailbox = mailboxes.iter().find(|mailbox| mailbox.id == open.id)?;
-            is_drafts(mailbox, mailboxes).then(|| open.account.clone())
-        })
-    });
+    let drafts_of = Memo::new(move |_| drafts_shown(ui));
     move || match drafts_of.get() {
         Some(account) => view! { <DraftList account /> }.into_any(),
         None => view! { <MessageList /> }.into_any(),

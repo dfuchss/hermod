@@ -482,7 +482,8 @@ impl<C: Connector> Engine<C> {
     }
 
     /// The ids of the messages listed in `mailbox` that pass `filter` (and of those of `keep`
-    /// listed there whatever the filter), in `sort` order (equal keys newest first).
+    /// listed there whatever marks it asks for, if they hold its text), in `sort` order (equal
+    /// keys newest first).
     pub async fn message_ids(
         &self,
         mailbox: MailboxId,
@@ -491,7 +492,7 @@ impl<C: Connector> Engine<C> {
         keep: Vec<MessageId>,
     ) -> Result<Vec<MessageId>, Error> {
         self.store
-            .read(move |store| store.listed_message_ids(mailbox, sort, filter, &keep))
+            .read(move |store| store.listed_message_ids(mailbox, sort, &filter, &keep))
             .await
     }
 

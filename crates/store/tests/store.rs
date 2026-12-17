@@ -793,7 +793,7 @@ fn the_list_order_follows_every_sort_key_and_breaks_ties_by_date_then_id() {
             .listed_message_ids(
                 inbox,
                 MessageSort { key, descending },
-                MessageFilter::default(),
+                &MessageFilter::default(),
                 &[],
             )
             .unwrap();
@@ -819,7 +819,12 @@ fn the_list_order_follows_every_sort_key_and_breaks_ties_by_date_then_id() {
         .collect();
     assert_eq!(
         store
-            .listed_message_ids(inbox, MessageSort::default(), MessageFilter::default(), &[])
+            .listed_message_ids(
+                inbox,
+                MessageSort::default(),
+                &MessageFilter::default(),
+                &[]
+            )
             .unwrap(),
         pages
     );
@@ -833,7 +838,7 @@ fn the_list_order_follows_every_sort_key_and_breaks_ties_by_date_then_id() {
                     key,
                     descending: false,
                 },
-                MessageFilter::default(),
+                &MessageFilter::default(),
                 &[],
             )
             .unwrap();
@@ -868,7 +873,10 @@ fn listed_positions(
     store: &Store,
     inbox: MailboxId,
     ids: &[MessageId],
-    (sort, filter): (hermod_protocol::MessageSort, hermod_protocol::MessageFilter),
+    (sort, filter): (
+        hermod_protocol::MessageSort,
+        &hermod_protocol::MessageFilter,
+    ),
     keep: &[MessageId],
 ) -> Vec<usize> {
     store
@@ -897,7 +905,7 @@ fn the_list_sorts_by_recipient() {
             key: SortKey::To,
             descending,
         };
-        listed_positions(&store, inbox, &ids, (sort, MessageFilter::default()), &[])
+        listed_positions(&store, inbox, &ids, (sort, &MessageFilter::default()), &[])
     };
     assert_eq!(by_to(false), [4, 2, 3, 5, 1]);
     assert_eq!(by_to(true), [1, 5, 3, 2, 4]);
@@ -917,9 +925,10 @@ fn filters_list_only_the_unread_flagged_or_with_attachments() {
         unread,
         flagged,
         attachments,
+        ..MessageFilter::default()
     };
     let listed = |sort, filter, keep: &[MessageId]| {
-        listed_positions(&store, inbox, &ids, (sort, filter), keep)
+        listed_positions(&store, inbox, &ids, (sort, &filter), keep)
     };
     assert_eq!(
         listed(newest, filter(false, false, false), &[]),
@@ -947,11 +956,156 @@ fn filters_list_only_the_unread_flagged_or_with_attachments() {
 
     // A read message kept in the list of the unread, in its place.
     let unread = filter(true, false, false);
-    assert_eq!(listed(newest, unread, &[ids[2]]), [4, 3, 1]);
-    assert_eq!(listed(by_subject, unread, &[ids[2], ids[0]]), [3, 1, 4]);
+    assert_eq!(listed(newest, unread.clone(), &[ids[2]]), [4, 3, 1]);
+    assert_eq!(
+        listed(by_subject, unread.clone(), &[ids[2], ids[0]]),
+        [3, 1, 4]
+    );
     // Kept, but deleted or listed elsewhere: gone all the same.
     store.set_hidden(ids[2], true).unwrap();
     assert_eq!(listed(newest, unread, &[ids[2], MessageId(9_999)]), [4, 1]);
+}
+
+/// The messages of [`sortable_with_recipients`] in an inbox, for the quick filter's tests.
+struct QuickFilterInbox {
+    _data_dir: TempDir,
+    store: Store,
+    inbox: MailboxId,
+    ids: Vec<MessageId>,
+}
+
+impl QuickFilterInbox {
+    fn new() -> Self {
+        let (data_dir, mut store, inbox) = open_with_inbox();
+        let ids = store
+            .insert_messages(inbox, &sortable_with_recipients())
+            .expect("insert the messages");
+        Self {
+            _data_dir: data_dir,
+            store,
+            inbox,
+            ids,
+        }
+    }
+
+    /// The positions (from 1) of what the inbox lists by `sort` and `filter`, keeping `keep`.
+    fn listed(
+        &self,
+        sort: hermod_protocol::MessageSort,
+        filter: &hermod_protocol::MessageFilter,
+        keep: &[MessageId],
+    ) -> Vec<usize> {
+        listed_positions(&self.store, self.inbox, &self.ids, (sort, filter), keep)
+    }
+
+    /// The positions of what the quick filter's `text` alone lists, newest first.
+    fn matching(&self, text: &str) -> Vec<usize> {
+        self.listed(
+            hermod_protocol::MessageSort::default(),
+            &quick_filter(text),
+            &[],
+        )
+    }
+}
+
+/// A filter with the quick filter's `text` only.
+fn quick_filter(text: &str) -> hermod_protocol::MessageFilter {
+    hermod_protocol::MessageFilter {
+        text: text.to_owned(),
+        ..hermod_protocol::MessageFilter::default()
+    }
+}
+
+/// Every word starts a word of the subject, the sender or the recipients, without case or
+/// accents.
+#[test]
+fn the_quick_filter_matches_prefixes_in_subject_sender_and_recipients() {
+    let listed = QuickFilterInbox::new();
+    // In the subject, as a prefix, without case.
+    assert_eq!(listed.matching("alpha"), [3, 2]);
+    assert_eq!(listed.matching("ALP"), [3, 2]);
+    // In the sender (anna, Anna) and the recipients (Ann).
+    assert_eq!(listed.matching("ann"), [2, 1, 5]);
+    // Without accents either way.
+    assert_eq!(listed.matching("emile"), [1]);
+    assert_eq!(listed.matching("ÉMMA"), [5]);
+}
+
+/// Every word must match, anywhere among the three; without a letter or digit the text lists
+/// the whole folder.
+#[test]
+fn the_quick_filter_needs_every_word_and_ignores_blank_text() {
+    let listed = QuickFilterInbox::new();
+    assert_eq!(listed.matching("ann alpha"), [2]);
+    assert_eq!(listed.matching("  ann   beta "), [1]);
+    for blank in ["", "   ", "\"", "*", " - ^ "] {
+        assert_eq!(listed.matching(blank), [4, 3, 2, 1, 5], "{blank:?}");
+    }
+}
+
+/// With the marks both must hold; a kept message still needs the text.
+#[test]
+fn the_quick_filter_combines_with_the_marks_and_the_kept_messages() {
+    let listed = QuickFilterInbox::new();
+    let newest = hermod_protocol::MessageSort::default();
+    let unread_ann = hermod_protocol::MessageFilter {
+        unread: true,
+        ..quick_filter("ann")
+    };
+    assert_eq!(listed.listed(newest, &unread_ann, &[]), [1]);
+    assert_eq!(listed.listed(newest, &unread_ann, &[listed.ids[1]]), [2, 1]);
+    assert_eq!(listed.listed(newest, &unread_ann, &[listed.ids[2]]), [1]);
+}
+
+/// The filtered list keeps any order: by subject (no subject first) or by sender.
+#[test]
+fn the_quick_filter_keeps_the_order() {
+    use hermod_protocol::{MessageSort, SortKey};
+    let listed = QuickFilterInbox::new();
+    let ann = quick_filter("ann");
+    let by_subject = MessageSort::default().choose(SortKey::Subject);
+    assert_eq!(listed.listed(by_subject, &ann, &[]), [5, 2, 1]);
+    let by_sender = MessageSort {
+        key: SortKey::From,
+        descending: false,
+    };
+    assert_eq!(listed.listed(by_sender, &ann, &[]), [2, 5, 1]);
+}
+
+/// What is typed is taken literally: no operators, column names or wildcards of FTS5.
+#[test]
+fn the_quick_filter_takes_what_is_typed_literally() {
+    let listed = QuickFilterInbox::new();
+    assert_eq!(listed.matching("alpha OR gamma"), Vec::<usize>::new());
+    assert_eq!(listed.matching("subject:gamma"), Vec::<usize>::new());
+    assert_eq!(listed.matching("al*"), [3, 2]);
+    assert_eq!(listed.matching("\"gamma"), [4]);
+    assert_eq!(listed.matching("(gamma) bob"), [4]);
+}
+
+/// The text of a message is not looked into: that is what the search is for.
+#[test]
+fn the_quick_filter_does_not_match_the_text_of_a_message() {
+    let QuickFilterInbox {
+        _data_dir,
+        mut store,
+        inbox,
+        ..
+    } = QuickFilterInbox::new();
+    store
+        .insert_message(inbox, &message(9, "", b"raw", "zebracrossing"))
+        .unwrap();
+    assert_eq!(
+        store
+            .listed_message_ids(
+                inbox,
+                hermod_protocol::MessageSort::default(),
+                &quick_filter("zebracrossing"),
+                &[]
+            )
+            .unwrap(),
+        Vec::<MessageId>::new()
+    );
 }
 
 #[test]

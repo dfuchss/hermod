@@ -262,25 +262,37 @@ fn descending_by_default() -> bool {
 }
 
 /// Which messages a mailbox's list shows: every one, or only those with all the marks asked
-/// for (unread, flagged, with attachments). Not saved: it lasts until the app closes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// for (unread, flagged, with attachments) and whose sender, recipients or subject hold every
+/// word of `text` (the list's quick filter). Not saved: the marks last until the app closes,
+/// the text until another folder opens.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MessageFilter {
     pub unread: bool,
     pub flagged: bool,
     pub attachments: bool,
+    /// Words that must each start a word of the sender, the recipients or the subject (in any
+    /// case, with or without accents); blank for every message.
+    pub text: String,
 }
 
 impl MessageFilter {
     /// Whether it lists every message.
     #[must_use]
-    pub fn is_empty(self) -> bool {
-        self == Self::default()
+    pub fn is_empty(&self) -> bool {
+        !self.has_marks() && self.text.trim().is_empty()
     }
 
-    /// Whether `summary` has every mark the filter asks for.
+    /// Whether it asks for a mark (unread, flagged, with attachments).
     #[must_use]
-    pub fn matches(self, summary: &MessageSummary) -> bool {
+    pub fn has_marks(&self) -> bool {
+        self.unread || self.flagged || self.attachments
+    }
+
+    /// Whether `summary` has every mark the filter asks for. The text is not checked here: it
+    /// does not change with the marks, so a listed message keeps passing it.
+    #[must_use]
+    pub fn matches(&self, summary: &MessageSummary) -> bool {
         let has = |flag: &str| summary.flags.iter().any(|known| known == flag);
         (!self.unread || !has("\\Seen"))
             && (!self.flagged || has("\\Flagged"))
@@ -897,16 +909,32 @@ mod tests {
             !MessageFilter {
                 unread: true,
                 flagged: true,
-                attachments: true
+                attachments: true,
+                ..MessageFilter::default()
             }
             .matches(&read_flagged)
         );
+        let blank_text = MessageFilter {
+            text: "  ".to_owned(),
+            ..MessageFilter::default()
+        };
+        assert!(blank_text.is_empty());
+        let only_text = MessageFilter {
+            text: "mara".to_owned(),
+            ..MessageFilter::default()
+        };
+        assert!(!only_text.is_empty() && !only_text.has_marks());
+        assert!(flagged_with_attachments.has_marks());
         assert_eq!(
             serde_json::from_value::<MessageFilter>(serde_json::json!({"flagged": true})).unwrap(),
             MessageFilter {
                 flagged: true,
                 ..MessageFilter::default()
             }
+        );
+        assert_eq!(
+            serde_json::from_value::<MessageFilter>(serde_json::json!({"text": "mara"})).unwrap(),
+            only_text
         );
     }
 
