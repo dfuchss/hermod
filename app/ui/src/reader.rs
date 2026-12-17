@@ -226,10 +226,14 @@ fn Message(message: DisplayMessage) -> impl IntoView {
         remote,
     );
     view! {
-        <MessageActions open print rule_seed />
+        // The subject and the actions share one bar above the scrolling message, so the
+        // actions stay at hand and no row is left empty.
+        <header class="reader-header">
+            <h2 class="message-subject">{subject}</h2>
+            <MessageActions open print rule_seed />
+        </header>
         <div class="reader-scroll">
             <article class="message">
-                <h2 class="message-subject">{subject}</h2>
                 <div class="message-head">
                     <div class=avatar_class aria-hidden="true">{initials}</div>
                     <div class="sender-block">
@@ -250,14 +254,18 @@ fn Message(message: DisplayMessage) -> impl IntoView {
                         {idn_sender.map(|ascii| view! { <LookAlikeDomain ascii /> })}
                         {recipients("To", message.to, message.to_mailboxes)}
                         {recipients("Cc", message.cc, message.cc_mailboxes)}
+                        // The verdicts as small badges in one row under the addresses; their
+                        // details and warnings open below them.
+                        <div class="message-status">
+                            <SecurityStatus
+                                security=message.security
+                                header_protection=message.header_protection
+                                message=message.id
+                            />
+                            <DomainStatus authentication=message.authentication message=message.id />
+                        </div>
                     </div>
                 </div>
-                <SecurityStatus
-                    security=message.security
-                    header_protection=message.header_protection
-                    message=message.id
-                />
-                <DomainStatus authentication=message.authentication message=message.id />
                 {match message.download_size {
                     Some(size) => {
                         view! {

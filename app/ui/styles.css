@@ -147,6 +147,8 @@
   --col-date-w: 104px;
   /* The reading column: about 80 characters of the 15 px body text. */
   --reading-width: 680px;
+  /* The most width of a card in the reader (an invitation, a message to download). */
+  --message-card-w: 880px;
   /* Settings pages and full-width forms (contact editor). */
   --form-width: 680px;
   --settings-nav-w: 208px;
@@ -671,30 +673,56 @@ select:disabled { opacity: .55; cursor: default; }
 .welcome .welcome-note svg { width: 14px; height: 14px; }
 
 /* ---------------------------------------------------------------- Reader */
-.reader { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface-reader); }
-.reader-toolbar {
-  flex-shrink: 0; height: var(--toolbar-h); display: flex; align-items: center; gap: var(--space-1);
-  padding: 0 var(--space-3); border-bottom: 1px solid var(--line); min-width: 0; overflow: hidden;
+/* The reader is the container its header and message adapt to (a narrow column, a message
+   window), whatever the window's width. --reader-pad is the left edge the subject, the header
+   and the text share. */
+.reader {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface-reader);
+  container: reader / inline-size; --reader-pad: var(--space-6);
 }
+/* One bar above the scrolling message: the subject at the left, the actions at the right. A
+   long subject wraps; where both do not fit, the actions move under the subject. */
+.reader-header {
+  flex-shrink: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-4);
+  min-height: var(--toolbar-h); padding: var(--space-2) var(--space-3) var(--space-2) var(--reader-pad);
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(180deg, var(--surface-raised), var(--surface-reader));
+}
+.reader-header .message-subject { flex: 1 1 320px; min-width: 0; padding: var(--space-1) 0; }
+.reader-toolbar { flex: 0 1 auto; display: flex; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%; }
 .toolbar-group { display: flex; gap: var(--space-0-5); }
 .toolbar-divider { width: 1px; height: 20px; background: var(--line); margin: 0 var(--space-1-5); flex-shrink: 0; }
 @media (max-width: 1100px) {
-  .reader-toolbar { padding: 0 var(--space-2); gap: 0; }
+  .reader-toolbar { gap: 0; }
   .reader-toolbar .icon-button { width: 30px; }
   .reader-toolbar .toolbar-divider { margin: 0 var(--space-1); }
 }
 .reader-scroll { flex: 1; min-height: 0; overflow-y: auto; }
-/* One centred reading column: subject, header, chips and text share its edges. */
+/* The message uses the pane's width: the header, the badges, the files and HTML mail span it,
+   plain text keeps a readable measure (.body) and cards a bounded one (--message-card-w). */
 .message {
-  padding: var(--space-6) var(--space-8) var(--space-10); display: flex; flex-direction: column; min-height: 100%;
-  width: 100%; max-width: calc(var(--reading-width) + 2 * var(--space-8)); margin: 0 auto;
+  padding: var(--space-5) var(--reader-pad) var(--space-10); display: flex; flex-direction: column;
+  min-height: 100%; width: 100%;
 }
-@media (max-width: 1100px) { .message { padding: var(--space-5) var(--space-5) var(--space-8); } }
 .message-subject {
-  font-size: var(--text-xl); font-weight: var(--weight-bold); line-height: var(--leading-tight);
-  letter-spacing: -.015em; overflow-wrap: anywhere;
+  font-size: var(--text-lg); font-weight: var(--weight-bold); line-height: var(--leading-tight);
+  letter-spacing: -.01em; overflow-wrap: anywhere;
 }
-.message-head { display: flex; gap: var(--space-3); margin-top: var(--space-5); align-items: flex-start; }
+/* Where the subject and all actions do not fit beside each other, the actions take a row of
+   their own under the subject (the right-hand ones still at the right); a narrow reader also
+   brings the edges closer. */
+@container reader (max-width: 880px) {
+  .reader-header { padding-top: var(--space-3); padding-bottom: var(--space-1); }
+  .reader-header .message-subject { flex-basis: 100%; }
+  .reader-header .reader-toolbar { flex: 1 1 100%; flex-wrap: wrap; margin-left: calc(-1 * var(--space-1-5)); }
+}
+@container reader (max-width: 640px) {
+  .reader-header, .message { --reader-pad: var(--space-4); }
+  .message { padding-bottom: var(--space-8); }
+}
+.app.compact .reader-header { min-height: 44px; padding-top: var(--space-1); padding-bottom: var(--space-1); }
+.app.compact .message { padding-top: var(--space-4); }
+.message-head { display: flex; gap: var(--space-3); align-items: flex-start; }
 .avatar {
   width: 40px; height: 40px; border-radius: 50%; flex-shrink: 0; display: grid; place-items: center;
   color: #ffffff; font-weight: var(--weight-semibold); font-size: var(--text-base); letter-spacing: .02em;
@@ -727,7 +755,7 @@ button.address-button.sender-button { display: inline-flex; align-items: baselin
 .address-menu { min-width: 220px; max-width: min(360px, calc(100vw - 16px)); }
 .address-menu .menu-label { padding: var(--space-1) var(--space-2) var(--space-2); font-size: var(--text-sm); color: var(--text-tertiary); }
 
-.message-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-4); }
+.message-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
 .message-meta .segmented { margin-left: auto; }
 
 .banner {
@@ -814,9 +842,10 @@ button.address-button.sender-button { display: inline-flex; align-items: baselin
   border-top: 1px solid var(--line-subtle); font-size: var(--text-xs); color: var(--text-tertiary);
 }
 
-.message-divider { border: none; border-top: 1px solid var(--line); margin: var(--space-5) 0; }
+.message-divider { border: none; border-top: 1px solid var(--line); margin: var(--space-4) 0 var(--space-5); }
+/* Plain text keeps a readable line length however wide the pane is. */
 .body {
-  margin: 0; white-space: pre-wrap; overflow-wrap: anywhere;
+  margin: 0; max-width: 84ch; white-space: pre-wrap; overflow-wrap: anywhere;
   font: var(--text-body)/var(--leading-body) var(--font-ui); color: var(--text);
 }
 .body-view-html { flex: 1; display: flex; flex-direction: column; min-height: 480px; }
@@ -1481,8 +1510,8 @@ button.security-chip.invalid:hover:not(:disabled) { background: color-mix(in srg
 .domain-status { margin-top: var(--space-2); }
 .domain-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .domain-chip {
-  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 10px 0 8px;
-  border-radius: var(--radius-md); border: 1px dashed var(--line-strong); background: transparent; box-shadow: none;
+  display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px 0 7px;
+  border-radius: var(--radius-pill); border: 1px solid var(--line); background: var(--surface-sunken); box-shadow: none;
   font: var(--weight-medium) var(--text-xs)/1 var(--font-ui); color: var(--text-secondary);
 }
 .domain-chip svg { width: 13px; height: 13px; flex-shrink: 0; }
@@ -1490,11 +1519,13 @@ button.security-chip.invalid:hover:not(:disabled) { background: color-mix(in srg
 .domain-chip .chip-detail::after { content: "·"; margin-left: 5px; }
 .domain-chip .chevron svg { width: 12px; height: 12px; transition: transform var(--duration-fast) var(--ease); }
 .domain-chip[aria-expanded="true"] .chevron svg { transform: rotate(180deg); }
-.domain-chip.pass { color: var(--success); border-color: color-mix(in srgb, var(--success), transparent 55%); }
-.domain-chip.fail, .domain-chip.server.failing { color: var(--danger); border-color: color-mix(in srgb, var(--danger), transparent 50%); }
+.domain-chip.pass { color: var(--success); background: var(--success-soft); border-color: color-mix(in srgb, var(--success), transparent 72%); }
+.domain-chip.fail, .domain-chip.server.failing { color: var(--danger); background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger), transparent 60%); }
 .domain-chip.checking svg { animation: spin 1s linear infinite; }
 .domain-chip.unknown { color: var(--text-tertiary); }
-button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
+button.domain-chip:hover:not(:disabled) { background: var(--surface-hover); }
+button.domain-chip.pass:hover:not(:disabled) { background: color-mix(in srgb, var(--success-soft), var(--success) 8%); }
+button.domain-chip.fail:hover:not(:disabled) { background: color-mix(in srgb, var(--danger-soft), var(--danger) 8%); }
 .domain-details {
   margin-top: var(--space-2); padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-lg); border: 1px solid var(--line); background: var(--surface-raised);
@@ -1502,6 +1533,23 @@ button.domain-chip:hover:not(:disabled) { background: var(--surface-sunken); }
 .domain-details .hint { margin-top: var(--space-2); font-size: var(--text-xs); color: var(--text-tertiary); }
 .key-facts .fact-note { color: var(--text-tertiary); }
 @media (prefers-reduced-motion: reduce) { .domain-chip.checking svg { animation: none; } }
+
+/* ---------------------------------------------------------------- Reader: the badges row */
+/* The OpenPGP/S/MIME chips and the sender domain's badges in one row under the addresses: their
+   wrappers give up their boxes, so all chips line up; details, banners and notes open below,
+   each across the row. */
+.message-status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1-5); margin-top: var(--space-1-5); }
+.message-status:empty { display: none; }
+.message-status > .security, .message-status > .domain-status, .message-status .security-chips { display: contents; }
+.message-status > .security > *, .message-status > .domain-status > *, .message-status .signature-details {
+  flex-basis: 100%; order: 1; min-width: 0;
+}
+.message-status .security-chip, .message-status > .domain-status > .domain-chips { flex-basis: auto; order: 0; }
+.message-status .domain-chips { gap: var(--space-1-5); }
+.message-status .security .banner, .message-status .domain-status .banner,
+.message-status .signature-details, .message-status .domain-details, .message-status .security-note { margin-top: var(--space-1); }
+.message-status .security-chip { height: 24px; padding: 0 10px 0 8px; font-size: var(--text-xs); gap: 5px; }
+.message-status .security-chip svg { width: 13px; height: 13px; }
 
 /* The list row of a message whose subject is encrypted. */
 .row .subject.encrypted-subject { font-style: italic; color: var(--text-tertiary); }
@@ -2066,7 +2114,7 @@ button.add-row { align-self: flex-start; }
 
 /* A message to download by hand, in the reader */
 .download-by-hand {
-  margin-top: var(--space-4); padding: var(--space-4); display: flex; gap: var(--space-3);
+  max-width: var(--message-card-w); margin-top: var(--space-4); padding: var(--space-4); display: flex; gap: var(--space-3);
   border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-raised);
 }
 .download-icon {
@@ -2080,7 +2128,7 @@ button.add-row { align-self: flex-start; }
 
 /* Invitation card in the reader */
 .invitation {
-  margin-top: var(--space-4); padding: var(--space-4);
+  max-width: var(--message-card-w); margin-top: var(--space-4); padding: var(--space-4);
   border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-raised);
   box-shadow: var(--shadow-sm); display: flex; flex-direction: column; gap: var(--space-3);
 }
