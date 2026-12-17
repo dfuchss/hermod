@@ -104,6 +104,10 @@ Type in the search box (`/`, `⌘F` or `⌘K`; Ctrl+F or Ctrl+K on Windows and L
 | `in:inbox`, `in:"Sent Items"` | mail in a folder, by its name, its path (`in:Archive/2026`) or its role (`inbox`, `sent`, `drafts`, `trash`, `junk`, `archive`) in every account; a name no folder has is reported at the box |
 | `account:work` | mail of one account, by its id |
 
+While you type, the box suggests: focused while empty, your recent searches and every filter with what it finds; in a word, the filters it starts (`fr` offers `from:`); after a filter's colon, its values: contacts after `from:`, `to:` and `cc:`, folders and roles after `in:`, accounts after `account:`, dates after `after:` and `before:`, and the choices of `is:`, `has:`, `newer_than:` and the like. `↑` and `↓` pick a suggestion, `↩` or `Tab` takes it (`Tab` takes the first while you type a word), `Esc` closes the list. Nothing is picked until you press an arrow key, so `↩` still searches what you typed. The `?` button at the end of the box lists the filters; picking one adds it.
+
+Above the list, the quick filters **Unread**, **Flagged** and **Attachments** filter the open folder like the icon column headers; while a search runs, they add their filter to it (`is:unread`, `is:flagged`, `has:attachment`) or take it out again. Screen readers hear how many results a search found.
+
 A `-` in front leaves out: `-draft`, `-"weekly report"`, `-from:anna`, `-is:unread`. `OR` (in capitals) between two words or quoted phrases finds either and binds tighter than the space: `invoice march OR april` is *invoice* and (*march* or *april*). Anything else, `OR` next to a filter and unknown filters included, is searched as text.
 
 Trash and Junk are left out of a search of the account or of everything, unless `in:trash` or `in:junk` names them; searching in Trash or Junk itself finds their mail. Beyond one folder, each hit names its folder (a column above the reader, beside the sender next to it). While a search is shown, the hits load again shortly after a sync changed mail.

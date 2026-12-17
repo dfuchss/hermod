@@ -65,6 +65,7 @@ mod rule_editor;
 mod rule_form;
 mod rules;
 mod search;
+mod search_suggestions;
 mod security;
 mod selection;
 mod settings;

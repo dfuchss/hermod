@@ -135,7 +135,7 @@ test('a double-click on a draft opens it in the compose window', async ({ app })
   const page = app.main;
   await waitForInbox(page);
   // Left in Drafts by another client; a search lists it among the messages.
-  const box = page.getByRole('searchbox', { name: 'Search mail' });
+  const box = page.getByRole('combobox', { name: 'Search mail' });
   await box.fill('Glazing samples');
   await box.press('Enter');
   await textCell(row(page, /Glazing samples/)).dblclick();
