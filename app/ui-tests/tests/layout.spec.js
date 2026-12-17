@@ -29,6 +29,11 @@ test('the list is above the reader by default; Columns puts it beside and back',
   expect(list.y + list.height).toBeLessThanOrEqual(message.y + 1);
   expect(Math.abs(list.x - message.x)).toBeLessThanOrEqual(1);
   expect(Math.abs(list.width - message.width)).toBeLessThanOrEqual(1);
+  // The wide reader has one bar: the subject at the left, the actions beside it.
+  let subject = await heading(page).boundingBox();
+  let actions = await reader(page).getByRole('toolbar', { name: 'Message actions' }).boundingBox();
+  expect(actions.x).toBeGreaterThan(subject.x + subject.width - 1);
+  expect(actions.y).toBeLessThan(subject.y + subject.height);
   // One line per message, under column headers, as wide as the reader.
   const oneLine = await row(page, /revised floor plan/).boundingBox();
   expect(oneLine.width).toBeGreaterThan(message.width / 2);
@@ -62,6 +67,10 @@ test('the list is above the reader by default; Columns puts it beside and back',
   list = await listPane(page).boundingBox();
   message = await reader(page).boundingBox();
   expect(list.x + list.width).toBeLessThanOrEqual(message.x + 1);
+  // The narrower reader puts the actions in a row of their own under the subject.
+  subject = await heading(page).boundingBox();
+  actions = await reader(page).getByRole('toolbar', { name: 'Message actions' }).boundingBox();
+  expect(actions.y).toBeGreaterThanOrEqual(subject.y + subject.height - 1);
   const twoLines = await row(page, /revised floor plan/).boundingBox();
   expect(oneLine.height).toBeLessThan(twoLines.height);
   expect(oneLine.width).toBeGreaterThan(twoLines.width);
