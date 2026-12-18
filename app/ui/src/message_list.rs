@@ -735,7 +735,8 @@ fn follow_source(
 fn follow_kept(ui: Ui, loading: Loading) {
     let selection = Memo::new(move |_| ui.selection().get());
     Effect::new(move |previous: Option<()>| {
-        selection.track();
+        // Read, not only tracked: a memo computes when read, and one never read never changes.
+        selection.with(|_| ());
         if previous.is_none() {
             return;
         }

@@ -69,6 +69,10 @@ test('month: the grid, chips, today, dimmed neighbours', async ({ app }) => {
 
 test('month: a crowded day, day numbers and events lead to the week and the editor', async ({ app }) => {
   const page = app.main;
+  // A day holds as many lines as fit its cell, so the count depends on the window and the
+  // platform's fonts (at 800 px a row can hold all four). 600 px keeps the rows at their
+  // least height (96 px), which holds three lines below the day number with any font.
+  await page.setViewportSize({ width: 1280, height: 600 });
   await openCalendar(page);
   await views(page).getByRole('button', { name: 'Month' }).click();
 
