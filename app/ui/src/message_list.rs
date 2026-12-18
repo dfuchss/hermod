@@ -712,8 +712,8 @@ fn follow_source(
     let revision = Memo::new(move |_| ui.list().with(|list| list.revision));
     let sort = Memo::new(move |_| list_sort());
     Effect::new(move |previous: Option<ListQuery>| {
-        loading.source.track();
-        revision.track();
+        loading.source.with(|_| ());
+        revision.with(|_| ());
         let query = ListQuery {
             sort: sort.get(),
             filter: ui.list_filter().get(),
@@ -1446,7 +1446,7 @@ impl QuickFilterField {
                 .with(|open| open.as_ref().map(|open| open.id))
         });
         Effect::new(move |_| {
-            folder.track();
+            folder.with(|_| ());
             if cleared.get() {
                 self.cancel();
                 self.typed.set(String::new());

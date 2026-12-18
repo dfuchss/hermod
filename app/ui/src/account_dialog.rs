@@ -255,7 +255,7 @@ fn AccountForm(
     });
     // A confirmation is for the servers it named only.
     Effect::new(move |previous: Option<()>| {
-        foreign.track();
+        foreign.with(|_| ());
         if previous.is_some() {
             trusted.set(false);
         }

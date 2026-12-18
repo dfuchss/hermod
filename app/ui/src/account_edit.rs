@@ -78,7 +78,7 @@ fn password_goes_elsewhere(old: &NewAccount, hosts: &[String; 2], users: &[Strin
 fn confirmation(foreign: Memo<Vec<String>>) -> RwSignal<bool> {
     let trusted = RwSignal::new(false);
     Effect::new(move |previous: Option<()>| {
-        foreign.track();
+        foreign.with(|_| ());
         if previous.is_some() {
             trusted.set(false);
         }
