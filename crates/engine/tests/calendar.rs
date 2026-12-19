@@ -10,7 +10,7 @@ use hermod_engine::fake::{FakeConnector, FakeDavServer, FakeServer, QRESYNC};
 use hermod_engine::{
     AccountId, AgendaItem, AgendaQuery, CalendarId, ConflictChoice, DavAccountConfig, DavItemKind,
     DavProblem, Engine, EngineEvent, EngineSettings, Error, EventDraft, EventId, EventStatus,
-    ItemCounts, OccurrenceRef, PasswordSource,
+    InvitationResponse, ItemCounts, OccurrenceRef, PasswordSource,
 };
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -800,4 +800,38 @@ async fn with_only_a_calendar_account_my_own_events_are_mine_to_change() {
     let summaries = setup.summaries().await;
     assert!(summaries.contains(&"Mine (later)".to_owned()), "{summaries:?}");
     assert!(summaries.contains(&"Login".to_owned()), "{summaries:?}");
+}
+
+/// Olga's invitation to a calendar address of mine, with no mail account: the server that
+/// schedules sends my answer, so none is needed.
+#[tokio::test]
+async fn with_only_a_calendar_account_the_server_sends_my_answer() {
+    let setup = Setup::new().await;
+    setup.dav.set_auto_schedule(true);
+    setup.dav.set_calendar_addresses(&["ada@example.invalid"]);
+    let year = year();
+    setup.put(
+        "olga.ics",
+        &object(&format!(
+            "BEGIN:VEVENT\r\nUID:olga\r\nDTSTAMP:20260101T000000Z\r\n\
+             DTSTART:{year}0420T100000Z\r\nDTEND:{year}0420T110000Z\r\n\
+             SUMMARY:Review\r\nORGANIZER:mailto:olga@example.invalid\r\n\
+             ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:ada@example.invalid\r\n\
+             END:VEVENT\r\n"
+        )),
+    );
+    setup.sync().await;
+    let event = EventId(setup.spring().await[0].event);
+    setup
+        .engine
+        .respond_to_event(event, None, InvitationResponse::Accept)
+        .await
+        .expect("accept");
+    let stored = setup.engine.event(event).await.expect("stored");
+    let copy = setup.dav.data(&stored.remote_id).expect("on the server");
+    assert!(copy.contains("PARTSTAT=ACCEPTED"), "{copy}");
+    assert!(
+        !copy.contains("SCHEDULE-AGENT"),
+        "the server replies: {copy}"
+    );
 }

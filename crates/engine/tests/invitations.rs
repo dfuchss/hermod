@@ -1945,3 +1945,40 @@ async fn a_deletion_cut_off_after_the_marked_copy_went_finishes_without_a_confli
             .any(|object| object.contains("Review"))
     );
 }
+
+/// Another mailbox of mine (a calendar address of the DAV account, not of the mail account)
+/// invited to my event is an attendee like any other.
+#[tokio::test]
+async fn my_other_calendar_address_invited_to_my_event_is_invited() {
+    let setup = Setup::new().await;
+    setup
+        .schedules_for(&["ada@example.invalid", "ada@cal.example.invalid"])
+        .await;
+    setup.choose(InvitationsBy::Hermod).await;
+    let draft = setup
+        .new_draft("Review", vec![invitee("Ada", "ada@cal.example.invalid")])
+        .await;
+    let plan = setup
+        .engine
+        .invitation_plan(None, None, Some(&draft))
+        .await
+        .expect("plan");
+    let invited: Vec<&str> = plan
+        .invited
+        .iter()
+        .map(|person| person.email.as_str())
+        .collect();
+    assert_eq!(invited, vec!["ada@cal.example.invalid"], "{plan:?}");
+    setup.engine.create_event(&draft).await.expect("create");
+    let sent = setup.land_and_send().await;
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent[0]
+            .recipients
+            .iter()
+            .any(|recipient| recipient == "ada@cal.example.invalid"),
+        "{:?}",
+        sent[0].recipients
+    );
+}
+

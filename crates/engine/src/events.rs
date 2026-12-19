@@ -363,9 +363,14 @@ impl<C: Connector> Engine<C> {
         else {
             return Ok(None);
         };
-        let me = self.all_own_addresses().await?;
-        if !me.contains(&organizer.email) {
+        if !self.all_own_addresses().await?.contains(&organizer.email) {
             return Ok(None);
+        }
+        // Who "me" is among its attendees: the mail accounts' addresses and the organizer, not
+        // every calendar address (another of the user's mailboxes may well be invited).
+        let mut me = self.mail_addresses();
+        if !me.contains(&organizer.email) {
+            me.push(organizer.email.clone());
         }
         Ok(Some(Organizing {
             // None for a calendar address no mail account sends from: the server tells the
@@ -501,14 +506,14 @@ impl<C: Connector> Engine<C> {
             instance(&loaded, occurrence)?.filter(|instance| instance.recurrence_id.is_some());
         let (copy, reply) = answered(&loaded, instance.as_ref(), &me.email, response)?;
         let summary = ical_summary(&loaded.object);
-        let sending = self.sending_account(&me.email)?;
-        let mail = ReplyMail {
-            account: &sending,
-            message: None,
-            summary: &summary,
-        };
         if loaded.calendar.read_only && response == InvitationResponse::Decline {
             // The copy in a read-only calendar stays as it is: only the reply goes, by mail.
+            let sending = self.sending_account(&me.email)?;
+            let mail = ReplyMail {
+                account: &sending,
+                message: None,
+                summary: &summary,
+            };
             let answer = Answer {
                 me,
                 organizer,
@@ -517,6 +522,14 @@ impl<C: Connector> Engine<C> {
             };
             return self.send_reply(&mail, &answer).await;
         }
+        // A mail account is needed only if Hermod mails the reply; then it is asked for before
+        // the copy changes. The server sends it without one.
+        let by_server = replies_by_server(&loaded.scheduling, &me.email, Some(&loaded.object));
+        let sending = match self.sending_account(&me.email) {
+            Ok(sending) => Some(sending),
+            Err(_) if by_server => None,
+            Err(error) => return Err(error),
+        };
         let respond = Respond {
             me: me.email.clone(),
             uid: loaded.event.uid.clone().unwrap_or_default(),
@@ -528,6 +541,14 @@ impl<C: Connector> Engine<C> {
         };
         let Some(reply) = self.respond_through_backend(respond).await? else {
             return Ok(());
+        };
+        let sending = sending.ok_or_else(|| {
+            refused("no mail account that can send has the address you were invited at")
+        })?;
+        let mail = ReplyMail {
+            account: &sending,
+            message: None,
+            summary: &summary,
         };
         let answer = Answer {
             me,
