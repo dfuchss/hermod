@@ -1,8 +1,14 @@
 # Windows
 
-Hermod is meant to run on Windows 10 and 11, and the CI workflow runs `scripts/check.sh` there (it is currently disabled), but it has not been used on Windows yet. What follows is what the code does.
+Hermod runs on Windows 10 and 11 (x86_64) and uses the WebView2 Runtime, which Windows 11 and current Windows 10 include.
 
-Build it as described in [Building](Building.md#linux-and-windows); it needs the WebView2 runtime and the Microsoft C++ build tools.
+## Install
+
+Download `hermod-windows-x86_64.exe` from the [latest release](https://github.com/<<REPO>>/releases/latest). It is a single portable program without an installer: move it to a folder of your own and start it from there. `SHA256SUMS` holds the checksums (`sha256sum -c SHA256SUMS --ignore-missing` in Git Bash, or compare with `Get-FileHash hermod-windows-x86_64.exe` in PowerShell).
+
+The build is not signed, so Windows SmartScreen warns on the first start of a downloaded copy ("Windows protected your PC"). Click **More info**, then **Run anyway**.
+
+Hermod updates itself from the releases (About Hermod) when it runs from that file in a folder you may write to. To build it yourself, see [Building](Building#linux-and-windows); that needs the Microsoft C++ build tools.
 
 ## Data locations
 
@@ -16,7 +22,7 @@ Build it as described in [Building](Building.md#linux-and-windows); it needs the
 
 - Windows has no number badge: the taskbar button gets a red dot while there is unread mail.
 - Default mail app: Settings → Apps → Default apps → Hermod.
-- Opened and saved attachments get a `Zone.Identifier` (from the internet), so Office opens them in protected view. This code has not been compiled or tested on Windows yet.
+- Opened and saved attachments get a `Zone.Identifier` (from the internet), so Office opens them in protected view.
 
 ## GnuPG
 

@@ -22,11 +22,11 @@ Hermod needs macOS 14 or later.
 (cd app/src-tauri && cargo tauri build --bundles app)   # → target/release/bundle/macos/Hermod.app
 ```
 
-The bundle is ad-hoc signed only (release assets are re-signed and zipped as [Releasing](Releasing.md) describes). Copy it to `/Applications`; if Gatekeeper refuses a copy that was downloaded or sent over AirDrop, right-click it and choose Open. [Trying Hermod](try-it.md) keeps a copy in `target/dist/` and explains how to run it against local test servers.
+The bundle is ad-hoc signed only (release assets are re-signed and zipped as [Releasing](Releasing) describes). Copy it to `/Applications`; if Gatekeeper refuses a copy that was downloaded or sent over AirDrop, right-click it and choose Open. [Trying Hermod](try-it) keeps a copy in `target/dist/` and explains how to run it against local test servers.
 
 ## Linux and Windows
 
-Hermod is written for macOS, Linux and Windows, and the CI workflow runs `scripts/check.sh` on all three (it is currently disabled), but only macOS has been used so far. See [Linux](Linux.md) and [Windows](Windows.md) for what is known.
+Hermod is written for macOS, Linux and Windows, and the CI workflow runs `scripts/check.sh` on all three (it is currently disabled). Hermod is used on macOS and Windows and has been tried on Linux with KDE Plasma; see [Linux](Linux) and [Windows](Windows).
 
 On Linux, Tauri needs the WebKitGTK development packages:
 
@@ -48,7 +48,7 @@ cargo run -p hermod-cli -- sync
 cargo run -p hermod-cli -- search invoice
 ```
 
-It uses the same accounts file, data directory, keychain and GnuPG home as the app; `--config`, `--data-dir` and `--gnupg-home` (or `HERMOD_CONFIG`, `HERMOD_DATA_DIR` and `HERMOD_GNUPG_HOME`) choose others. For the data directory, `--data-dir` (or `HERMOD_DATA_DIR`) comes first, then a folder chosen in the app's Settings → Storage (named in `storage.toml` next to the accounts file), then the platform's folder; see [Settings](Settings.md#where-the-mail-data-is). Quit the app first: one data directory is used by one process at a time.
+It uses the same accounts file, data directory, keychain and GnuPG home as the app; `--config`, `--data-dir` and `--gnupg-home` (or `HERMOD_CONFIG`, `HERMOD_DATA_DIR` and `HERMOD_GNUPG_HOME`) choose others. For the data directory, `--data-dir` (or `HERMOD_DATA_DIR`) comes first, then a folder chosen in the app's Settings → Storage (named in `storage.toml` next to the accounts file), then the platform's folder; see [Settings](Settings#where-the-mail-data-is). Quit the app first: one data directory is used by one process at a time.
 
 ## Demo mode
 
@@ -60,11 +60,11 @@ cargo build -p hermod --features demo
 HERMOD_DEMO=1 target/debug/hermod
 ```
 
-`HERMOD_DEMO_VIEW` opens a given screen (for example `reader`, `compose`, `discover`, `encrypted`, `calendar`, `invitation`, `settings`), `HERMOD_DEMO_THEME=dark` the dark theme. The full list is in the [manual test checklist](manual-test-checklist.md#setup) and in `app/src-tauri/src/demo.rs`. Signed and encrypted demo mail needs `gpg` (and `gpgsm` for S/MIME) on `PATH`.
+`HERMOD_DEMO_VIEW` opens a given screen (for example `reader`, `compose`, `discover`, `encrypted`, `calendar`, `invitation`, `settings`), `HERMOD_DEMO_THEME=dark` the dark theme. The full list is in the [manual test checklist](manual-test-checklist#setup) and in `app/src-tauri/src/demo.rs`. Signed and encrypted demo mail needs `gpg` (and `gpgsm` for S/MIME) on `PATH`.
 
 ## Local test servers
 
-`scripts/dev-servers.sh` runs Dovecot, Postfix, Nextcloud and Radicale in Docker with fictional, seeded accounts, and `scripts/dev-app.sh` starts a debug Hermod against them in its own directories. See [Trying Hermod](try-it.md#against-the-docker-test-servers).
+`scripts/dev-servers.sh` runs Dovecot, Postfix, Nextcloud and Radicale in Docker with fictional, seeded accounts, and `scripts/dev-app.sh` starts a debug Hermod against them in its own directories. See [Trying Hermod](try-it#against-the-docker-test-servers).
 
 ## Keeping `target/` small
 

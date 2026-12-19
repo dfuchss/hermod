@@ -67,4 +67,4 @@ sync again; mail stays on the server).
 - Still manual: look and feel in light and dark, Thunderbird/Outlook/Mutt interop, the real
   pinentry, the real keychain, DKIM with real DNS, and Windows/Linux.
 
-The click-through list is the [manual test checklist](manual-test-checklist.md) (`docs/manual-test-checklist.md`).
+The click-through list is the [manual test checklist](manual-test-checklist) (`docs/manual-test-checklist.md`).

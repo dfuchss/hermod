@@ -29,10 +29,21 @@ A release without a machine's file, or without its line in `SHA256SUMS`, is only
 The shared reusable workflow `tauri-build.yml` of [dfuchss/actions](https://github.com/dfuchss/actions/wiki/Tauri-Workflows), which PRism uses, builds exactly these files, checks the tag against the Cargo version and the bundle identifier, writes `SHA256SUMS` and publishes the release. Before using it here, Hermod would need:
 
 - a caller `.github/workflows/release.yml` (on tags `v*`, `contents: write` for the job only) with `package: hermod`, `app-name: Hermod`, `bundle-id: org.fuchss.hermod`;
-- a `CHANGELOG.md` with a section per version and `.github/release-install.md` for the download part of the notes, as PRism has;
 - the repository made public (see above), and CI enabled.
 
-Release steps, once that exists: set the version in the workspace `Cargo.toml`, run `scripts/check.sh`, commit, then push a signed tag (`git tag -s vX.Y.Z -m "vX.Y.Z"`, `git push origin vX.Y.Z`) and check the published release: assets, `SHA256SUMS`, notes.
+The release notes are the version's section of [`CHANGELOG.md`](https://github.com/<<REPO>>/blob/main/CHANGELOG.md) plus [`.github/release-install.md`](https://github.com/<<REPO>>/blob/main/.github/release-install.md), the download table and first-start steps (`{{tag}}` stands for the tag), as in PRism.
+
+## Changelog
+
+Notes for the user-visible changes go under `## [Unreleased]` in `CHANGELOG.md` as they happen, in the format of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): sections *Added*, *Changed*, *Fixed*, *Security*; leave out what is empty. Versions follow [Semantic Versioning](https://semver.org/).
+
+## Release steps
+
+1. Set `version` in the workspace `Cargo.toml` (`tauri.conf.json` has no version of its own and inherits it) and let `Cargo.lock` follow.
+2. Move the `## [Unreleased]` entries of `CHANGELOG.md` under a new `## [X.Y.Z] - YYYY-MM-DD` heading, leave an empty `## [Unreleased]` above it and update the link references at the bottom.
+3. Run `scripts/check.sh`, commit and push to `main`.
+4. Create a signed tag and push it: `git tag -s vX.Y.Z -m "vX.Y.Z"`, `git push origin vX.Y.Z`.
+5. Check the published GitHub Release: assets, `SHA256SUMS` and the notes.
 
 ## Trying an update by hand
 
@@ -42,3 +53,7 @@ The folder holds what a release holds, plus the `release.json` of GitHub's `rele
 
 - a debug build, which then updates itself: `cargo build -p hermod --features update-testing`, the UI with `(cd app/ui && trunk serve --features update-testing)` (so its updates section talks to the backend), and `HERMOD_DEV_RELEASE_DIR=<folder> target/debug/hermod`; or
 - a bundle: `(cd app/src-tauri && cargo tauri build --bundles app --features update-testing)`, installed in `/Applications`, started as `HERMOD_DEV_RELEASE_DIR=<folder> /Applications/Hermod.app/Contents/MacOS/hermod`.
+
+## Wiki
+
+The pages of this wiki live in `docs/` of the repository; `.github/workflows/docs.yml` mirrors them into the wiki on every push to `main` that changes `docs/` (the shared `docs.yml` of [dfuchss/actions](https://github.com/dfuchss/actions)). Edit them there, not in the wiki: the next run replaces the wiki's content. Pages link to each other by page name without `.md` (`[Usage](Usage#reading-mail)`), screenshots relatively (`screenshots/main-light.png`, copied along), and links to the repository use the placeholder REPO in double angle brackets (written here in words, since the workflow replaces every occurrence with the repository name, `dfuchss/hermod`). The workflow needs the repository secret `PAT_TOKEN` (a personal access token that can push to the wiki).

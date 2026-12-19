@@ -15,7 +15,7 @@ use wasm_bindgen::JsCast;
 use web_sys::HtmlElement;
 
 /// The documentation, opened in the browser (after the usual confirmation of the address).
-pub(crate) const DOCUMENTATION: &str = "https://github.com/dfuchss/hermod/blob/main/docs/Home.md";
+pub(crate) const DOCUMENTATION: &str = "https://github.com/dfuchss/hermod/wiki";
 
 /// The license Hermod is under.
 const LICENSE: &str = "GPL-3.0-or-later";

@@ -1,6 +1,6 @@
 # Settings and the accounts file
 
-Everything Hermod keeps about accounts and preferences is in one TOML file, `accounts.toml`; passwords are not in it but in the [system keychain](Privacy-and-Security.md#where-your-data-lives). The Settings view changes every key except the account ids, the protocol of an account (IMAP or POP3) and the two test-only keys marked below, and applies changes at once; the sections are General, Accounts, Identities, Signatures, Rules, Security, Storage and Remote images. You can also edit the file by hand while Hermod is not running. Hermod writes it atomically and readable by you only (mode `0600`).
+Everything Hermod keeps about accounts and preferences is in one TOML file, `accounts.toml`; passwords are not in it but in the [system keychain](Privacy-and-Security#where-your-data-lives). The Settings view changes every key except the account ids, the protocol of an account (IMAP or POP3) and the two test-only keys marked below, and applies changes at once; the sections are General, Accounts, Identities, Signatures, Rules, Security, Storage and Remote images. You can also edit the file by hand while Hermod is not running. Hermod writes it atomically and readable by you only (mode `0600`).
 
 | Platform | File |
 |---|---|
@@ -8,7 +8,7 @@ Everything Hermod keeps about accounts and preferences is in one TOML file, `acc
 | Linux | `~/.config/org.fuchss.hermod/accounts.toml` (or under `$XDG_CONFIG_HOME`) |
 | Windows | `%APPDATA%\org.fuchss.hermod\accounts.toml` |
 
-The environment variable `HERMOD_CONFIG` names another file, `HERMOD_DATA_DIR` another [data directory](Privacy-and-Security.md#where-your-data-lives); the command-line client has flags of the same names. A data directory chosen in Settings → Storage is named in `storage.toml`, see [Where the mail data is](#where-the-mail-data-is).
+The environment variable `HERMOD_CONFIG` names another file, `HERMOD_DATA_DIR` another [data directory](Privacy-and-Security#where-your-data-lives); the command-line client has flags of the same names. A data directory chosen in Settings → Storage is named in `storage.toml`, see [Where the mail data is](#where-the-mail-data-is).
 
 Dates and times follow the system's regional format, not a setting of Hermod's: on macOS the region and the 24-hour time switch (also when the system language differs from the region, e.g. English with the region Germany), on Windows the regional format and its short time, on Linux `LC_ALL`, `LC_TIME` or `LANG`. Hermod reads them at start. `HERMOD_LOCALE` (a language tag such as `en-GB`) replaces them; the UI tests set it. Mail you send keeps the standard date format in its headers and in the "On …, … wrote:" line of replies.
 
@@ -126,7 +126,7 @@ Without both, the account can read mail but not send it. SMTP logs in with the a
 | `signing_key` | fingerprint, unset | Own key that signs and that encrypted mail is also encrypted to. Unset: the only secret key with a user ID for the sender address. |
 | `sign_by_default` | bool, `false` | New OpenPGP messages start signed. |
 | `encrypt_by_default` | bool, `false` | New OpenPGP messages start encrypted; sending unencrypted then needs an explicit choice. |
-| `autocrypt` | `"off"`, `"on"`, `"mutual"`; `"on"` | [Autocrypt](Encryption.md#autocrypt). |
+| `autocrypt` | `"off"`, `"on"`, `"mutual"`; `"on"` | [Autocrypt](Encryption#autocrypt). |
 
 ### `[account.smime]`
 
@@ -213,7 +213,7 @@ Named plain-text signatures, edited in Settings → Signatures. Deleting one cle
 
 ## Rules: `[[rule]]`
 
-[Mail rules](Usage.md#mail-rules), edited in Settings → Rules, in the order they run. They name folders by Hermod's own folder numbers, which is why they are not part of a settings export and are better edited in the app than by hand.
+[Mail rules](Usage#mail-rules), edited in Settings → Rules, in the order they run. They name folders by Hermod's own folder numbers, which is why they are not part of a settings export and are better edited in the app than by hand.
 
 ![Settings → Rules](screenshots/settings-rules-light.png)
 
@@ -269,11 +269,11 @@ Settings → Storage → Database shows the size of `index.sqlite` (with its wri
 
 ## Export and import
 
-Settings → Accounts → *Export settings…* writes a TOML file of this file's contents without passwords, file paths and `[[rule]]`; *Import settings…* reads one. The calendar for invitations of an account comes along (it is ignored where its DAV account or calendar does not exist). Security settings (`[account.openpgp]`, `[account.smime]`, `[account.authentication]`) are never imported: an existing account keeps its own, a new one gets the defaults. See [Usage](Usage.md#import-and-export).
+Settings → Accounts → *Export settings…* writes a TOML file of this file's contents without passwords, file paths and `[[rule]]`; *Import settings…* reads one. The calendar for invitations of an account comes along (it is ignored where its DAV account or calendar does not exist). Security settings (`[account.openpgp]`, `[account.smime]`, `[account.authentication]`) are never imported: an existing account keeps its own, a new one gets the defaults. See [Usage](Usage#import-and-export).
 
 ## Where the mail data is
 
-Settings → Storage → Location shows the [data directory](Privacy-and-Security.md#where-your-data-lives) in use, with a button to show it in Finder (Explorer, the file manager).
+Settings → Storage → Location shows the [data directory](Privacy-and-Security#where-your-data-lives) in use, with a button to show it in Finder (Explorer, the file manager).
 
 *Move…* asks for a folder and moves the mail data there:
 
@@ -306,4 +306,4 @@ The chosen folder is named in `storage.toml` next to `accounts.toml`. It is not 
 
 ## Stored elsewhere
 
-Some choices live in the [store](Privacy-and-Security.md#where-your-data-lives), not in the file: *Show HTML* and the per-sender Text/HTML choice, the remote-image sender list (and whether images may also load over plain `http`), the pinned recipient keys and the Autocrypt keys of other people.
+Some choices live in the [store](Privacy-and-Security#where-your-data-lives), not in the file: *Show HTML* and the per-sender Text/HTML choice, the remote-image sender list (and whether images may also load over plain `http`), the pinned recipient keys and the Autocrypt keys of other people.

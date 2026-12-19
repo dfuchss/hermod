@@ -1,8 +1,18 @@
 # macOS
 
-Hermod needs macOS 14 or later. There is no download yet; [build it](Building.md#macos) with `cargo tauri build --bundles app` and copy `Hermod.app` to `/Applications`.
+Hermod runs on macOS 14 or later, on Apple silicon and Intel, and uses the system's WebKit.
 
-The app is ad-hoc signed, not notarized. If macOS refuses a copy that came from a download or AirDrop, right-click it and choose **Open**, or open it from the build folder.
+## Install
+
+Download `hermod-macos-arm64.zip` (Apple silicon) or `hermod-macos-x86_64.zip` (Intel) from the [latest release](https://github.com/<<REPO>>/releases/latest). `SHA256SUMS` holds the checksums (`shasum -a 256 -c SHA256SUMS`).
+
+1. Unzip the file and move **Hermod.app** into your **Applications** folder.
+2. Start Hermod. The app is ad-hoc signed, not signed with an Apple certificate or notarized, so macOS blocks the first start. Click **Done**.
+3. Open **System Settings** > **Privacy & Security**, scroll to **Security**, click **Open Anyway** next to the note about Hermod and confirm with your login password. (On older macOS versions: right-click the app, choose **Open**, then **Open**.)
+
+If macOS says Hermod is "damaged and can't be opened", clear the quarantine flag once: `xattr -cr /Applications/Hermod.app`. You only need to do this once.
+
+Hermod updates itself from the releases (About Hermod: check, install, switch automatic checks off) when it lies in `/Applications` or `~/Applications`. To build it yourself, see [Building](Building#macos).
 
 ## Data locations
 

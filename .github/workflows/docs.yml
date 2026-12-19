@@ -1,0 +1,17 @@
+name: docs
+
+# Mirrors docs/ into the repository's GitHub wiki with the shared workflow (dfuchss/actions); needs the secret
+# PAT_TOKEN.
+on:
+  push:
+    branches: [main]
+    paths: ['docs/**', '.github/workflows/docs.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wiki:
+    uses: dfuchss/actions/.github/workflows/docs.yml@main
+    secrets: inherit

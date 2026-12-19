@@ -1,6 +1,35 @@
 # Linux
 
-Hermod is meant to run on Linux and has been tried on a KDE Plasma 6 (Wayland) desktop with the AppImage and a debug build; it has not been used on other desktops. There are no prebuilt downloads: build the packages yourself.
+Hermod runs on Linux with WebKitGTK 4.1, on x86_64 and aarch64. It has been tried on a KDE Plasma 6 (Wayland) desktop, not widely on others.
+
+## Install
+
+Hermod comes in two forms: the AppImage, which brings its own libraries, and a plain binary, much smaller, which uses the libraries of your system. Download one for your machine from the [latest release](https://github.com/<<REPO>>/releases/latest):
+
+| Machine | AppImage | Binary |
+|---|---|---|
+| 64-bit Intel/AMD | `hermod-linux-x86_64.AppImage` | `hermod-linux-x86_64` |
+| 64-bit ARM | `hermod-linux-aarch64.AppImage` | `hermod-linux-aarch64` |
+
+`SHA256SUMS` holds the checksums (`sha256sum -c SHA256SUMS --ignore-missing`).
+
+**AppImage.** Make it executable and start it:
+
+```sh
+chmod +x hermod-linux-x86_64.AppImage
+./hermod-linux-x86_64.AppImage
+```
+
+AppImages need FUSE 2 (`libfuse2` on Debian/Ubuntu, `fuse` on Fedora); without it, start Hermod with `--appimage-extract-and-run`.
+
+**Binary.** It needs WebKitGTK 4.1 and GTK 3 from your distribution (Debian/Ubuntu: `libwebkit2gtk-4.1-0`, `libgtk-3-0`). Put it in a folder of your own:
+
+```sh
+install -Dm755 hermod-linux-x86_64 ~/.local/bin/hermod
+hermod
+```
+
+Both update themselves from the releases (About Hermod) when they run from a folder you may write to. Neither brings an app menu entry; Settings → General → App menu entry adds one (see below).
 
 ## Data locations
 
@@ -30,4 +59,4 @@ Hermod stores passwords in the Secret Service: GNOME Keyring, or KWallet through
 
 Install GnuPG 2.4 or newer from your distribution (Debian/Ubuntu: `gnupg` and `gpgsm`; Fedora: `gnupg2` and `gnupg2-smime`); Hermod finds them on `PATH` and reads mail without them. Creating a key needs a pinentry program for your desktop.
 
-**libksba older than 1.9** (Fedora 1.8): `gpgsm` cannot read S/MIME mail encrypted with AES-GCM; see [Known limitations](Known-Limitations.md). OpenPGP is not affected.
+**libksba older than 1.9** (Fedora 1.8): `gpgsm` cannot read S/MIME mail encrypted with AES-GCM; see [Known limitations](Known-Limitations). OpenPGP is not affected.

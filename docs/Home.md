@@ -10,27 +10,32 @@ It is written in Rust: a headless engine over SQLite with FTS5, a [Tauri v2](htt
 
 ## Using Hermod
 
-- [Features](Features.md): what Hermod does, with screenshots.
-- [Usage](Usage.md): accounts, reading, triage, folders, search, writing, shortcuts.
-- [Contacts and calendar](Contacts-and-Calendar.md): CardDAV, CalDAV and invitations.
-- [Encryption and signatures](Encryption.md): OpenPGP, S/MIME, Autocrypt, protected headers, DKIM and DMARC.
-- [Settings](Settings.md): every setting and the accounts file.
-- [Privacy and security](Privacy-and-Security.md): where data lives, what goes over the network, the security design and audit.
-- [Known limitations](Known-Limitations.md): what does not work yet.
-- [Troubleshooting](Troubleshooting.md): common problems.
-- [Roadmap](Roadmap.md): what is planned.
+- [Features](Features): what Hermod does, with screenshots.
+- [Usage](Usage): accounts, reading, triage, folders, search, writing, shortcuts.
+- [Contacts and calendar](Contacts-and-Calendar): CardDAV, CalDAV and invitations.
+- [Encryption and signatures](Encryption): OpenPGP, S/MIME, Autocrypt, protected headers, DKIM and DMARC.
+- [Settings](Settings): every setting and the accounts file.
+- [Privacy and security](Privacy-and-Security): where data lives, what goes over the network, the security design and audit.
+- [Known limitations](Known-Limitations): what does not work yet.
+- [Troubleshooting](Troubleshooting): common problems.
+- [Roadmap](Roadmap): what is planned.
 
 ## Platforms
 
-- [macOS](macOS.md): macOS 14 or later; the platform Hermod is used on.
-- [Linux](Linux.md): AppImage and plain binary.
-- [Windows](Windows.md): meant to work, not tried yet.
+Install, data locations and desktop integration per platform:
+
+- [macOS](macOS): macOS 14 or later, Apple silicon and Intel.
+- [Linux](Linux): AppImage and plain binary for x86_64 and aarch64.
+- [Windows](Windows): Windows 10 and 11, x86_64, as a portable program.
 
 ## Development
 
-- [Building](Building.md): building from source, the CLI and the demo mode.
-- [Architecture](Architecture.md): the crates, the engine and the store.
-- [Checks](Checks.md): `scripts/check.sh`, the Docker integration suites and the browser UI tests.
-- [Screenshots](Screenshots.md): how the screenshots are taken.
-- [Trying Hermod](try-it.md): the built app and the local test servers.
-- [Manual test checklist](manual-test-checklist.md): click-through checks.
+- [Building](Building): building from source, the CLI and the demo mode.
+- [Architecture](Architecture): the crates, the engine and the store.
+- [Checks](Checks): `scripts/check.sh`, the Docker integration suites and the browser UI tests.
+- [Screenshots](Screenshots): how the screenshots are taken.
+- [Trying Hermod](try-it): the built app and the local test servers.
+- [Manual test checklist](manual-test-checklist): click-through checks.
+- [Releasing](Releasing): the release files and how Hermod updates itself.
+
+The changes of every version are in the [changelog](https://github.com/<<REPO>>/blob/main/CHANGELOG.md).

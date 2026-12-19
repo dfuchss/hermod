@@ -15,6 +15,10 @@
 
 Hermod is a mail client for macOS, Windows and Linux. It works with the mail accounts you already have (IMAP or POP3), and with your calendars and address books (CalDAV and CardDAV, such as Nextcloud, iCloud, Fastmail or Google). Every message is kept on your computer, so you can read, search and answer mail on a train without a connection. Hermod sends your changes once you are back online.
 
+## Why Hermod
+
+I wanted one client for mail, calendar and contacts that fits the way I work and is fast, even with tens of thousands of messages. None of the existing ones did both, so I built Hermod. It is a personal project: it does what I need every day, and it may well suit you too.
+
 ## What you get
 
 **Mail that is always there**
@@ -50,7 +54,7 @@ Hermod is a mail client for macOS, Windows and Linux. It works with the mail acc
 - Notifications, an unread badge, `mailto:` links and printing.
 - Light and dark theme. Every option is in the Settings screen, with no config files needed.
 
-The full list is on [Features](docs/Features.md).
+The full list is on [Features](https://github.com/dfuchss/hermod/wiki/Features).
 
 | Signed and encrypted mail | Writing with Markdown |
 |---|---|
@@ -62,15 +66,23 @@ The full list is on [Features](docs/Features.md).
 
 The screenshots show the demo mode with made-up people. Each one also exists in dark mode.
 
-## Getting Hermod
+## Installation
 
-Hermod is a personal project and still in development. Its author uses it every day on macOS and Windows, and it has been tried on Linux with KDE Plasma.
+Download the file for your machine from the [latest release](https://github.com/dfuchss/hermod/releases/latest); `SHA256SUMS` lists the checksums. The builds are not signed with a vendor certificate, so the first start needs one confirmation.
 
-**Download** Hermod for macOS, Windows or Linux from the [Releases page](https://github.com/dfuchss/hermod/releases). Open the app and add your first account with your email address. You only download it once: Hermod checks GitHub for new versions, shows a dot on the Help button when one is out, and installs it from **About Hermod**, where you can also turn the automatic check off.
+| Platform | File | Install and first start |
+|---|---|---|
+| macOS 14+, Apple silicon | `hermod-macos-arm64.zip` | [macOS](https://github.com/dfuchss/hermod/wiki/macOS) |
+| macOS 14+, Intel | `hermod-macos-x86_64.zip` | [macOS](https://github.com/dfuchss/hermod/wiki/macOS) |
+| Linux, x86_64 | `hermod-linux-x86_64.AppImage` (bundles its libraries) or `hermod-linux-x86_64` (uses the system's WebKitGTK 4.1) | [Linux](https://github.com/dfuchss/hermod/wiki/Linux) |
+| Linux, aarch64 | `hermod-linux-aarch64.AppImage` or `hermod-linux-aarch64` | [Linux](https://github.com/dfuchss/hermod/wiki/Linux) |
+| Windows 10 and 11, x86_64 | `hermod-windows-x86_64.exe` (portable, no installer) | [Windows](https://github.com/dfuchss/hermod/wiki/Windows) |
 
-The first release is still being prepared. Until it is published, Hermod has to be built from source; see [For developers](#for-developers).
+The macOS app is ad-hoc signed but not notarized: allow it once under System Settings → Privacy & Security → **Open Anyway** (on older macOS, right-click it and choose **Open**). Windows SmartScreen asks once too: **More info**, then **Run anyway**. For OpenPGP and S/MIME, install GnuPG 2.4 or newer.
 
-Not there yet: sign-in with OAuth2 (needed for Gmail and Microsoft 365 when app passwords are off) and a few other things, listed on [Known limitations](docs/Known-Limitations.md) and the [Roadmap](docs/Roadmap.md).
+You only download Hermod once: it checks GitHub for new versions, shows a dot on the Help button when one is out, and installs it from **About Hermod**, where you can also turn the automatic check off. This works when it runs from the downloaded file in a folder you may write to, on macOS from `/Applications` or `~/Applications`. The changes of every version are in the [changelog](CHANGELOG.md).
+
+Hermod is a personal project. Its author uses it every day on macOS and Windows, and it has been tried on Linux with KDE Plasma. Not there yet: sign-in with OAuth2 (needed for Gmail and Microsoft 365 when app passwords are off), Exchange, and a few other things listed on [Known limitations](https://github.com/dfuchss/hermod/wiki/Known-Limitations) and the [Roadmap](https://github.com/dfuchss/hermod/wiki/Roadmap).
 
 ## Your privacy
 
@@ -82,42 +94,15 @@ Hermod connects only to your own mail and calendar servers, and otherwise only w
 - to check certificate revocation, if you turn that on;
 - to look for a new version, which you can switch off.
 
-Your mail is stored in your user's data folder. The store itself is not encrypted, but encrypted mail stays encrypted in it, and its decrypted text is never written to disk or indexed. Details: [Privacy and security](docs/Privacy-and-Security.md).
+Your mail is stored in your user's data folder. The store itself is not encrypted, but encrypted mail stays encrypted in it, and its decrypted text is never written to disk or indexed. Details: [Privacy and security](https://github.com/dfuchss/hermod/wiki/Privacy-and-Security).
 
-## Help
+## Documentation
 
-- [Using Hermod](docs/Usage.md)
-- [Contacts and calendar](docs/Contacts-and-Calendar.md)
-- [Encryption](docs/Encryption.md)
-- [All settings](docs/Settings.md)
-- [Troubleshooting](docs/Troubleshooting.md)
-- Platform notes: [macOS](docs/macOS.md), [Windows](docs/Windows.md), [Linux](docs/Linux.md)
+The [wiki](https://github.com/dfuchss/hermod/wiki) has [using Hermod](https://github.com/dfuchss/hermod/wiki/Usage), [contacts and calendar](https://github.com/dfuchss/hermod/wiki/Contacts-and-Calendar), [encryption and signatures](https://github.com/dfuchss/hermod/wiki/Encryption), [all settings](https://github.com/dfuchss/hermod/wiki/Settings), [privacy and security](https://github.com/dfuchss/hermod/wiki/Privacy-and-Security), the [known limitations](https://github.com/dfuchss/hermod/wiki/Known-Limitations), [troubleshooting](https://github.com/dfuchss/hermod/wiki/Troubleshooting) and, per platform ([macOS](https://github.com/dfuchss/hermod/wiki/macOS), [Windows](https://github.com/dfuchss/hermod/wiki/Windows), [Linux](https://github.com/dfuchss/hermod/wiki/Linux)), the install steps and data locations.
 
-## For developers
+## Building from source
 
-Hermod is written in Rust. A headless engine stores mail in SQLite with full-text search, and both the desktop app ([Tauri v2](https://v2.tauri.app/) with a [Leptos](https://leptos.dev/) UI) and a command-line client run on that engine.
-
-You need:
-- Rust through rustup (the version is pinned in `rust-toolchain.toml`);
-- [Trunk](https://trunkrs.dev/);
-- the Tauri CLI (`cargo install tauri-cli --version "^2"`);
-- for encryption, GnuPG 2.4 or newer.
-
-```sh
-scripts/check.sh                                        # formatting, lints and tests
-(cd app/src-tauri && cargo tauri dev)                   # run with a live-reloading UI
-(cd app/src-tauri && cargo tauri build --bundles app)   # build the macOS app
-```
-
-To build the Linux AppImage, run `cargo tauri build --bundles appimage` in `app/src-tauri`.
-
-More for developers:
-- [Building](docs/Building.md)
-- [Architecture](docs/Architecture.md)
-- [Checks](docs/Checks.md)
-- [Trying Hermod](docs/try-it.md) (demo mode and local test servers)
-- [Screenshots](docs/Screenshots.md)
-- [Releasing](docs/Releasing.md)
+Hermod is written in Rust. A headless engine stores mail in SQLite with full-text search, and both the desktop app ([Tauri v2](https://v2.tauri.app/) with a [Leptos](https://leptos.dev/) UI) and a command-line client run on that engine. To build it yourself or to contribute, see [DEVELOPMENT.md](DEVELOPMENT.md) and [Building](https://github.com/dfuchss/hermod/wiki/Building).
 
 ## License
 

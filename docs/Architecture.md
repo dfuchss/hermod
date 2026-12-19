@@ -18,7 +18,7 @@ Hermod is a headless mail engine with two front ends: the desktop app (Tauri v2 
 | `crates/testkit` | Real servers in Docker for the integration tests, and the seeding of the local test servers. |
 | `app/src-tauri` | The Tauri app: commands that call the engine, engine events forwarded to the UI, windows and their capabilities, notifications, badge, `mailto:`, links, attachments, the keychain prompt; the demo mode and the UI test bridge (features `demo` and `ui-bridge`, debug builds only). |
 | `app/ui` | The UI in Leptos (client-side rendering, built with Trunk to wasm). |
-| `app/ui-tests` | Click-through tests in Playwright WebKit against the demo app, and the [screenshot](Screenshots.md) specs. |
+| `app/ui-tests` | Click-through tests in Playwright WebKit against the demo app, and the [screenshot](Screenshots) specs. |
 
 ## Engine and actors
 
@@ -44,7 +44,7 @@ Outgoing mail sits in a durable **outbox** (queued, sending, sent, failed); mail
 
 ## App and UI
 
-The Tauri backend opens the engine at start, registers the commands (each also listed in `build.rs` and granted in `capabilities/`), and forwards engine events. The main window and every compose window get a navigation guard; compose windows have their own capability with only the compose commands. HTML mail is shown in a sandboxed `iframe`, links go through a custom protocol that asks before opening them. Release builds add the self-update plugin (`src/updates.rs`, the only plugin the main window's capability grants; see [Releasing](Releasing.md)); its swap helper is the app itself, started with `--hermod-apply-update`, which `run` hands over before anything else starts.
+The Tauri backend opens the engine at start, registers the commands (each also listed in `build.rs` and granted in `capabilities/`), and forwards engine events. The main window and every compose window get a navigation guard; compose windows have their own capability with only the compose commands. HTML mail is shown in a sandboxed `iframe`, links go through a custom protocol that asks before opening them. Release builds add the self-update plugin (`src/updates.rs`, the only plugin the main window's capability grants; see [Releasing](Releasing)); its swap helper is the app itself, started with `--hermod-apply-update`, which `run` hands over before anything else starts.
 
 The UI is a Leptos single-page app with a virtualised message list. It talks to the backend only through Tauri's `invoke` and events, which is what the browser tests replace with a bridge to the real backend. The About dialog holds the updates section of the library's Leptos crate; debug builds show its offline status.
 
