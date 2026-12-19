@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Drag messages onto a folder of the same account in the sidebar to move them there (with Undo)
+
 ## [0.1.0] - 2026-12-19
 
 First release, a beta: Hermod is used every day by its author, but expect rough edges.
