@@ -60,7 +60,7 @@ impl<C: Connector> Engine<C> {
         let instance = instance(&loaded, occurrence)?;
         let draft = event_edit::draft(&loaded.event.ical, loaded.calendar.id.0, instance.as_ref())
             .ok_or_else(|| Error::InvalidEvent("the event cannot be read".to_owned()))?;
-        let me = self.all_own_addresses();
+        let me = self.all_own_addresses().await?;
         let pending = self
             .store
             .try_run(move |store| dav_queue::is_pending(store, Item::Event(event)))
@@ -78,9 +78,7 @@ impl<C: Connector> Engine<C> {
                 .collect()
         });
         let organizer = imip::organizer(&loaded.object);
-        let invited = organizer
-            .as_ref()
-            .is_some_and(|organizer| !me.contains(&organizer.email));
+        let invited = invited(&loaded.object, &me);
         let by_server = invited
             && imip::attendee(&loaded.object, &me)
                 .and_then(imip::person)
@@ -134,7 +132,7 @@ impl<C: Connector> Engine<C> {
         draft: &EventDraft,
     ) -> Result<(), Error> {
         let loaded = self.load_event(event).await?;
-        self.check_editable(&loaded)?;
+        self.check_editable(&loaded).await?;
         let (change, one_occurrence) = self.updated(&loaded, occurrence, draft)?;
         if draft.calendar == loaded.calendar.id.0 {
             return self.save_change(change).await.map(drop);
@@ -146,7 +144,7 @@ impl<C: Connector> Engine<C> {
         }
         // Refused before anything is saved: a save first would tell the attendees of a change
         // the user never confirmed, and the move would be refused anyway.
-        let me = self.all_own_addresses();
+        let me = self.all_own_addresses().await?;
         let changed = ICalendar::parse(&change.text).map_err(|_| {
             Error::InvalidEvent("the event is no valid iCalendar object".to_owned())
         })?;
@@ -177,7 +175,7 @@ impl<C: Connector> Engine<C> {
             (None, Some(draft)) => self.created(draft).await?,
             (Some(event), Some(draft)) => {
                 let loaded = self.load_event(event).await?;
-                self.check_editable(&loaded)?;
+                self.check_editable(&loaded).await?;
                 self.updated(&loaded, occurrence, draft)?.0
             }
             (Some(event), None) => {
@@ -185,12 +183,12 @@ impl<C: Connector> Engine<C> {
                 if occurrence.is_none() {
                     return self.deletion_plan(&loaded).await;
                 }
-                self.check_editable(&loaded)?;
+                self.check_editable(&loaded).await?;
                 without_occurrence(&loaded, occurrence)?
             }
             (None, None) => return Ok(InvitationPlan::default()),
         };
-        let organizing = self.organizing(&change.text);
+        let organizing = self.organizing(&change.text).await?;
         let Some(organizing) = organizing else {
             return Ok(InvitationPlan::default());
         };
@@ -218,7 +216,7 @@ impl<C: Connector> Engine<C> {
 
     /// The cancellations deleting the event would send.
     async fn deletion_plan(&self, loaded: &Loaded) -> Result<InvitationPlan, Error> {
-        let Some(organizing) = self.organizing(&loaded.event.ical) else {
+        let Some(organizing) = self.organizing(&loaded.event.ical).await? else {
             return Ok(InvitationPlan::default());
         };
         let from = organizing.sender.as_ref().map(Sender::person);
@@ -250,7 +248,9 @@ impl<C: Connector> Engine<C> {
         let draft = with_weekday(draft);
         let mut text = event_edit::new_event(&draft, unix_now()).map_err(Error::InvalidEvent)?;
         let calendar = CalendarId(draft.calendar);
-        let me = self.all_own_addresses();
+        // Only the mail accounts' addresses: an attendee at a calendar address is still
+        // written (see the backlog on own addresses among the attendees).
+        let me = self.mail_addresses();
         if draft
             .attendees
             .iter()
@@ -337,7 +337,7 @@ impl<C: Connector> Engine<C> {
     /// them (see [`Organizing::prepare`]), and asks the mail account to send it once the
     /// server has the change.
     async fn save_change(&self, change: Change) -> Result<EventId, Error> {
-        let organizing = self.organizing(&change.text);
+        let organizing = self.organizing(&change.text).await?;
         self.store_event(change.calendar, change.event, change.text, organizing)
             .await
     }
@@ -356,18 +356,26 @@ impl<C: Connector> Engine<C> {
             .collect()
     }
 
-    fn organizing(&self, text: &str) -> Option<Organizing> {
-        let object = ICalendar::parse(text).ok()?;
-        let me = self.all_own_addresses();
-        let organizer =
-            imip::organizer(&object).filter(|organizer| me.contains(&organizer.email))?;
-        Some(Organizing {
+    async fn organizing(&self, text: &str) -> Result<Option<Organizing>, Error> {
+        let Some(organizer) = ICalendar::parse(text)
+            .ok()
+            .and_then(|object| imip::organizer(&object))
+        else {
+            return Ok(None);
+        };
+        let me = self.all_own_addresses().await?;
+        if !me.contains(&organizer.email) {
+            return Ok(None);
+        }
+        Ok(Some(Organizing {
+            // None for a calendar address no mail account sends from: the server tells the
+            // attendees if it schedules for it, else a change that needs mail is refused.
             sender: self.sender_with(&organizer.email),
             me,
             now: unix_now(),
             least_sequence: 0,
             choices: self.invitation_choices(),
-        })
+        }))
     }
 
     /// Who organizes a new event: on a server that schedules, a mail account that can send
@@ -429,7 +437,8 @@ impl<C: Connector> Engine<C> {
     /// the server could tell the attendees it was cancelled. Returns the event's new id.
     pub async fn move_event(&self, event: EventId, calendar: CalendarId) -> Result<EventId, Error> {
         let loaded = self.load_event(event).await?;
-        if !loaded.calendar.read_only && shared(&loaded.object, &self.all_own_addresses()) {
+        let me = self.all_own_addresses().await?;
+        if !loaded.calendar.read_only && shared(&loaded.object, &me) {
             return Err(Error::DavChange(NOT_MOVABLE.to_owned()));
         }
         let accounts = self.dav_account_ids();
@@ -461,7 +470,7 @@ impl<C: Connector> Engine<C> {
         occurrence: OccurrenceRef,
     ) -> Result<(), Error> {
         let loaded = self.load_event(event).await?;
-        self.check_editable(&loaded)?;
+        self.check_editable(&loaded).await?;
         let change = without_occurrence(&loaded, Some(occurrence))?;
         if !event_edit::has_occurrences(&change.text) {
             return self.delete_event(event).await;
@@ -479,7 +488,7 @@ impl<C: Connector> Engine<C> {
         response: InvitationResponse,
     ) -> Result<(), Error> {
         let loaded = self.load_event(event).await?;
-        let addresses = self.all_own_addresses();
+        let addresses = self.all_own_addresses().await?;
         let me = imip::attendee(&loaded.object, &addresses)
             .and_then(imip::person)
             .ok_or_else(|| {
@@ -564,18 +573,44 @@ impl<C: Connector> Engine<C> {
             // An event that cannot be read is no one's invitation.
             return Ok(None);
         };
-        Ok(self.organizing(&loaded.event.ical))
+        self.organizing(&loaded.event.ical).await
     }
 
-    fn check_editable(&self, loaded: &Loaded) -> Result<(), Error> {
-        match locked(loaded, &self.all_own_addresses()) {
+    async fn check_editable(&self, loaded: &Loaded) -> Result<(), Error> {
+        match locked(loaded, &self.all_own_addresses().await?) {
             Some(reason) => Err(Error::DavChange(reason.to_owned())),
             None => Ok(()),
         }
     }
 
+    /// The user's own addresses, lowercase: those of every mail account, and of every DAV
+    /// account its login if that is an email address and the user's calendar addresses on its
+    /// server (the `calendar-user-address-set` the last discovery found). So an event the user
+    /// organizes is theirs also with only a calendar account for that address.
+    async fn all_own_addresses(&self) -> Result<Vec<String>, Error> {
+        let accounts = self.config().dav;
+        let logins: Vec<String> = accounts
+            .iter()
+            .map(|account| account.username.clone())
+            .collect();
+        let ids: Vec<AccountId> = accounts.into_iter().map(|account| account.id).collect();
+        let calendar = self
+            .store
+            .try_run(move |store| {
+                let mut found = Vec::new();
+                for id in &ids {
+                    if let Some(scheduling) = store.scheduling(id)? {
+                        found.extend(scheduling.addresses);
+                    }
+                }
+                Ok(found)
+            })
+            .await?;
+        Ok(own_with(self.mail_addresses(), logins.iter().chain(&calendar)))
+    }
+
     /// The own addresses of every mail account, lowercase.
-    fn all_own_addresses(&self) -> Vec<String> {
+    fn mail_addresses(&self) -> Vec<String> {
         self.accounts()
             .iter()
             .filter_map(|summary| {
@@ -644,8 +679,24 @@ fn locked(loaded: &Loaded, me: &[String]) -> Option<&'static str> {
             "This calendar is read-only on the server."
         });
     }
-    let organizer = imip::organizer(&loaded.object)?;
-    (!me.contains(&organizer.email)).then_some(INVITED)
+    invited(&loaded.object, me).then_some(INVITED)
+}
+
+/// Whether someone else (not one of the user's addresses `me`) organizes the event.
+fn invited(object: &ICalendar, me: &[String]) -> bool {
+    imip::organizer(object).is_some_and(|organizer| !me.contains(&organizer.email))
+}
+
+/// The user's addresses: `mail` (the mail accounts') and of `more` those that are email
+/// addresses, lowercase, each once.
+fn own_with<'a>(mut mail: Vec<String>, more: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+    for address in more {
+        let address = address.trim().to_ascii_lowercase();
+        if address.contains('@') && !mail.contains(&address) {
+            mail.push(address);
+        }
+    }
+    mail
 }
 
 /// An event as a change would save it: into `calendar`, replacing `event` (None: new).
@@ -1034,7 +1085,7 @@ fn with_attendees(text: &str, attendees: &[Person], organizer: &Person) -> Resul
 /// them it was cancelled: an organizer that is not the user, or an attendee in the series or
 /// in any changed occurrence, with or without an organizer.
 fn shared(object: &ICalendar, me: &[String]) -> bool {
-    imip::organizer(object).is_some_and(|organizer| !me.contains(&organizer.email))
+    invited(object, me)
         || imip::events(object)
             .flat_map(|event| event.properties(&ICalendarProperty::Attendee))
             .filter_map(imip::person)
@@ -1086,7 +1137,10 @@ fn with_weekday(draft: &EventDraft) -> EventDraft {
 
 #[cfg(test)]
 mod tests {
-    use super::{InvitationsBy, Mode, Scheduling, mode_for, replies_by_server, server_tells};
+    use super::{
+        InvitationsBy, Mode, Scheduling, invited, mode_for, own_with, replies_by_server,
+        server_tells,
+    };
     use calcard::icalendar::ICalendar;
 
     /// My event organized by `organizer`, marked SCHEDULE-AGENT=CLIENT with `client`.
@@ -1168,5 +1222,55 @@ mod tests {
             &event("ada@example.invalid", false),
             None
         ));
+    }
+
+    /// The user's addresses with no mail account: a DAV account whose login is `login` and
+    /// whose server lists `calendar` as the user's calendar addresses.
+    fn calendar_only(login: &str, calendar: &[&str]) -> Vec<String> {
+        let more: Vec<String> = std::iter::once(login)
+            .chain(calendar.iter().copied())
+            .map(str::to_owned)
+            .collect();
+        own_with(Vec::new(), &more)
+    }
+
+    #[test]
+    fn an_event_organized_at_my_calendar_address_is_mine_without_a_mail_account() {
+        // A gateway login that is no address of the user's, and the address the server lists.
+        let me = calendar_only("ys0704@kit.example", &["Dominik.Fuchss@KIT.example"]);
+        assert!(!invited(&event("dominik.fuchss@kit.example", false), &me));
+    }
+
+    #[test]
+    fn an_event_organized_at_my_calendar_login_is_mine() {
+        let me = calendar_only("ada@example.invalid", &[]);
+        assert!(!invited(&event("ada@example.invalid", false), &me));
+    }
+
+    #[test]
+    fn someone_elses_event_stays_an_invitation() {
+        let me = calendar_only("ys0704@kit.example", &["dominik.fuchss@kit.example"]);
+        for organizer in [
+            "group-calendar@kit.example",
+            "olga@example.invalid",
+            "ys0704@kit.example.invalid",
+        ] {
+            assert!(invited(&event(organizer, false), &me), "{organizer}");
+        }
+        assert!(invited(&event("dominik.fuchss@kit.example", false), &[]));
+    }
+
+    #[test]
+    fn a_login_that_is_no_address_adds_nothing_and_none_is_listed_twice() {
+        let mail = vec!["ada@example.invalid".to_owned()];
+        let more = vec![
+            "ada".to_owned(),
+            " ADA@example.invalid ".to_owned(),
+            "ada@cal.example.invalid".to_owned(),
+        ];
+        assert_eq!(
+            own_with(mail, &more),
+            vec!["ada@example.invalid", "ada@cal.example.invalid"]
+        );
     }
 }

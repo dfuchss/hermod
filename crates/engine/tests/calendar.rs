@@ -93,15 +93,20 @@ struct Setup {
 
 impl Setup {
     async fn new() -> Self {
+        Self::with_login("ada").await
+    }
+
+    /// The DAV account (and no mail account) logs in as `login`.
+    async fn with_login(login: &str) -> Self {
         let directory = TempDir::new().expect("temp dir");
-        let dav = FakeDavServer::start("ada", "secret").await;
+        let dav = FakeDavServer::start(login, "secret").await;
         let calendar = dav.calendar("personal");
         let mail = FakeServer::new(QRESYNC);
         mail.set_dav_passwords(Arc::new(Password));
         let account = DavAccountConfig {
             id: cloud(),
             url: dav.url(),
-            username: "ada".to_owned(),
+            username: login.to_owned(),
             contacts: false,
             calendars: true,
             insecure_plain_loopback: false,
@@ -182,6 +187,17 @@ impl Setup {
             .expect("personal calendar");
         CalendarId(personal.id)
     }
+}
+
+/// An event at `month`/`day` of next year organized by `organizer`, with Bob invited.
+fn organized(uid: &str, summary: &str, day: u32, organizer: &str) -> String {
+    let year = year();
+    object(&format!(
+        "BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20260101T000000Z\r\n\
+         DTSTART:{year}04{day:02}T100000Z\r\nDTEND:{year}04{day:02}T110000Z\r\n\
+         SUMMARY:{summary}\r\nORGANIZER;CN=Me:mailto:{organizer}\r\n\
+         ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.invalid\r\nEND:VEVENT\r\n"
+    ))
 }
 
 fn counts(changed: u32, removed: u32, skipped: u32, reset: bool) -> ItemCounts {
@@ -703,4 +719,85 @@ async fn switching_calendars_or_contacts_off_removes_what_they_stored() {
     let accounts = engine.dav_accounts().await.expect("accounts");
     assert!(accounts[0].address_books.is_empty() && accounts[0].calendars.is_empty());
     engine.shutdown().await;
+}
+
+/// A calendar account only (a gateway login that is no address of the user's): the events the
+/// user organizes at the calendar address the server lists, or at the login, are theirs to
+/// change; a group calendar's stay invitations.
+#[tokio::test]
+async fn with_only_a_calendar_account_my_own_events_are_mine_to_change() {
+    let setup = Setup::with_login("ys0704@kit.example").await;
+    setup.dav.set_auto_schedule(true);
+    setup
+        .dav
+        .set_calendar_addresses(&["dominik.fuchss@kit.example"]);
+    setup.put(
+        "mine.ics",
+        &organized("mine", "Mine", 20, "Dominik.Fuchss@kit.example"),
+    );
+    setup.put(
+        "login.ics",
+        &organized("login", "Login", 21, "ys0704@kit.example"),
+    );
+    setup.put(
+        "group.ics",
+        &organized("group", "Group", 22, "group-calendar@kit.example"),
+    );
+    setup.sync().await;
+    let items = setup.spring().await;
+    let id = |summary: &str| {
+        EventId(
+            items
+                .iter()
+                .find(|item| item.summary.as_deref() == Some(summary))
+                .unwrap_or_else(|| panic!("{summary} in the agenda"))
+                .event,
+        )
+    };
+    let mine = setup
+        .engine
+        .event_details(id("Mine"), None)
+        .await
+        .expect("details");
+    let login = setup
+        .engine
+        .event_details(id("Login"), None)
+        .await
+        .expect("details");
+    let group = setup
+        .engine
+        .event_details(id("Group"), None)
+        .await
+        .expect("details");
+    assert_eq!(mine.locked, None);
+    assert!(mine.my_participation.is_none());
+    assert_eq!(login.locked, None);
+    assert_eq!(
+        group.locked.as_deref(),
+        Some("You were invited to this event; only its organizer can change it.")
+    );
+
+    // The server schedules for the calendar address, so no mail account is needed.
+    let mut fields = mine.draft;
+    fields.summary = "Mine (later)".to_owned();
+    setup
+        .engine
+        .update_event(id("Mine"), None, &fields)
+        .await
+        .expect("update");
+
+    // Not for the login: Hermod would have to mail Bob, and no mail account can.
+    let mut fields = login.draft;
+    fields.summary = "Login (later)".to_owned();
+    let refused = setup.engine.update_event(id("Login"), None, &fields).await;
+    assert!(matches!(refused, Err(Error::Invitation(_))), "{refused:?}");
+    let refused = setup
+        .engine
+        .update_event(id("Group"), None, &group.draft)
+        .await;
+    assert!(matches!(refused, Err(Error::DavChange(_))), "{refused:?}");
+    setup.replay().await;
+    let summaries = setup.summaries().await;
+    assert!(summaries.contains(&"Mine (later)".to_owned()), "{summaries:?}");
+    assert!(summaries.contains(&"Login".to_owned()), "{summaries:?}");
 }
