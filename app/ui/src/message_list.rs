@@ -1076,8 +1076,10 @@ fn Row(
             aria-selected=move || selected.get().to_string()
             tabindex=move || if focused.get() { "0" } else { "-1" }
             draggable="true"
-            on:dragstart=move |_| crate::folders::drag_messages(ui, id)
-            on:dragend=move |_| crate::folders::drag_ended()
+            on:dragstart=move |event| {
+                let subject = row.with_untracked(|row| row.as_ref().map_or_default(|row| row.subject.clone()));
+                crate::message_drag::start(ui, id, subject, &event);
+            }
             on:click=move |event| click_row(ui, id, &event)
             on:contextmenu=move |event| {
                 if let Some(menus) = menus {

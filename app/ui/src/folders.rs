@@ -1,16 +1,14 @@
 //! Folder management from the sidebar: a context menu on accounts and folders, dialogs to
-//! create, rename (or move into another folder) and delete folders, and dropping dragged
-//! messages onto a folder to move them there.
+//! create, rename (or move into another folder) and delete folders.
 
 use crate::api;
 use crate::dialog::Modal;
 use crate::icon::Icon;
 use crate::state::Ui;
-use crate::triage::{self, Triage};
+use crate::triage;
 use hermod_protocol::MailboxSummary;
 use leptos::html;
 use leptos::prelude::*;
-use std::cell::RefCell;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{HtmlElement, KeyboardEvent, MouseEvent};
 
@@ -176,40 +174,6 @@ fn parent_choices(
         .filter(|candidate| moving.is_none_or(|moving| !is_within(candidate, moving)))
         .cloned()
         .collect()
-}
-
-thread_local! {
-    /// The messages being dragged from the list.
-    static DRAGGED: RefCell<Vec<i64>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Starts dragging the message `id`, with the rest of the selection if it is selected.
-pub(crate) fn drag_messages(ui: Ui, id: i64) {
-    let ids = ui.selection().with_untracked(|selection| {
-        if selection.contains(id) {
-            ui.list()
-                .with_untracked(|list| selection.in_order(&list.order))
-        } else {
-            vec![id]
-        }
-    });
-    DRAGGED.with(|dragged| *dragged.borrow_mut() = ids);
-}
-
-/// Moves the dragged messages into `mailbox` (of the same account: the move checks).
-pub(crate) fn drop_messages(ui: Ui, mailbox: i64) {
-    let ids = DRAGGED.with(|dragged| std::mem::take(&mut *dragged.borrow_mut()));
-    triage::request(ui, Triage::Move(mailbox), ids);
-}
-
-/// Whether messages are being dragged.
-pub(crate) fn dragging() -> bool {
-    DRAGGED.with(|dragged| !dragged.borrow().is_empty())
-}
-
-/// Ends a drag that was not dropped on a folder.
-pub(crate) fn drag_ended() {
-    DRAGGED.with(|dragged| dragged.borrow_mut().clear());
 }
 
 /// The context menu and dialogs; placed once in the sidebar.

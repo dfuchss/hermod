@@ -44,7 +44,8 @@ fn main_config<R: Runtime>(
 }
 
 /// `builder` with the navigation guard: the window may only show the app's own pages (served
-/// like the main window's), and never opens another window.
+/// like the main window's), and never opens another window; and without the native file drop
+/// handler.
 pub(crate) fn guarded<'a, R: Runtime, M: Manager<R>>(
     app: &impl Manager<R>,
     builder: WebviewWindowBuilder<'a, R, M>,
@@ -65,6 +66,9 @@ pub(crate) fn guarded<'a, R: Runtime, M: Manager<R>>(
         builder
     };
     Ok(builder
+        // The page's own drag and drop (messages onto folders): the webview's file drop handler
+        // would take every drag on Windows and macOS. No window takes dropped files.
+        .disable_drag_drop_handler()
         .use_https_scheme(use_https_scheme)
         .on_navigation(move |url| {
             // A clicked mail link is caught here and confirmed; the navigation never happens.

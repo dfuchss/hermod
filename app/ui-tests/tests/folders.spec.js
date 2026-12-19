@@ -1,7 +1,7 @@
 // Flow 4: folders (context menu by mouse and keyboard, create/rename/delete, drag and drop)
 // and search.
 import { test, expect, shoot } from '../support/fixtures.js';
-import { dialog, mailbox, messageList, row, waitForInbox } from '../support/ui.js';
+import { dialog, mailbox, messageList, openMessage, row, sidebar, waitForInbox } from '../support/ui.js';
 
 const folderMenu = (page) => page.getByRole('menu', { name: 'Folder actions' });
 
@@ -86,8 +86,39 @@ test('drag a message onto a folder', async ({ app }) => {
   await message.dragTo(mailbox(page, 'Work', 'Receipts'));
   await expect(page.getByText('Moved to Receipts')).toBeVisible();
   await expect(row(page, /Lunch on Friday/)).toHaveCount(0);
+  // The highlight and the drag badge are gone.
+  await expect(sidebar(page).locator('.drop-over')).toHaveCount(0);
+  await expect(page.locator('.drag-badge')).toHaveCount(0);
+  await expect(page.locator('body')).not.toHaveClass(/dragging-messages/);
   await mailbox(page, 'Work', 'Receipts').click();
   await expect(row(page, /Lunch on Friday/)).toBeVisible();
+});
+
+test('drag the selection onto a folder, and Undo', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await openMessage(page, /revised floor plan/);
+  await page.keyboard.press('Shift+J');
+  await expect(messageList(page).getByRole('row', { selected: true })).toHaveCount(2);
+  const second = messageList(page).getByRole('row', { selected: true }).nth(1);
+  await second.dragTo(mailbox(page, 'Work', 'Receipts'));
+  await expect(page.getByText('Moved 2 messages to Receipts')).toBeVisible();
+  expect(app.bridge.callsOf('move_messages').at(-1).error).toBeUndefined();
+  await expect(row(page, /revised floor plan/)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(row(page, /revised floor plan/)).toBeVisible();
+});
+
+test('drag onto the folder itself or another account does not move', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  const moves = () => app.bridge.callsOf('move_messages').length;
+  const before = moves();
+  await row(page, /Lunch on Friday/).dragTo(mailbox(page, 'Work', /^Inbox/));
+  await row(page, /Lunch on Friday/).dragTo(mailbox(page, 'Personal', /^Inbox/));
+  await expect(row(page, /Lunch on Friday/)).toBeVisible();
+  await expect(sidebar(page).locator('.drop-over')).toHaveCount(0);
+  expect(moves()).toBe(before);
 });
 
 test('search: filter chips, scope, a too-long query, paging', async ({ app }) => {

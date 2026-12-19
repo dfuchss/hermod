@@ -196,6 +196,7 @@ pub(crate) fn MessageWindowApp() -> impl IntoView {
     crate::printing::Printing::provide();
     crate::tooltip::install();
     crate::shortcuts::handle(ui);
+    crate::message_drag::refuse_files();
     let shown = RwSignal::new(Shown::Opening);
     let gone = RwSignal::new(false);
     start_page(ui, shown, gone);

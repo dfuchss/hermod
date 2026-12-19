@@ -47,6 +47,7 @@ mod key_setup;
 mod keys;
 mod links;
 mod mail_app;
+mod message_drag;
 mod message_list;
 mod message_window;
 mod move_dialog;
@@ -282,6 +283,8 @@ fn App() -> impl IntoView {
     connect(ui);
     shortcuts::handle(ui);
     tooltip::install();
+    message_drag::DropTarget::provide();
+    message_drag::refuse_files();
     let sidebar_split = sidebar_split::SidebarSplit::provide();
     let welcome = move || ui.accounts_loaded.get() && ui.accounts.with(Vec::is_empty);
     view! {

@@ -3,8 +3,9 @@
 //! contacts, Help and Settings.
 
 use crate::api;
-use crate::folders::{self, FolderActions, FolderMenu};
+use crate::folders::{FolderActions, FolderMenu};
 use crate::icon::Icon;
+use crate::message_drag::{self, DropTarget};
 use crate::state::{Connection, Screen, Ui};
 use crate::status::{self, AccountStatus};
 use crate::tree::{Row, collapse_key, mailbox_tree, visible_rows};
@@ -423,16 +424,28 @@ fn Entry(row: Row, account: String) -> impl IntoView {
         }
         Some(mailbox) => {
             let actions = expect_context::<FolderActions>();
-            let over = RwSignal::new(false);
+            let target = expect_context::<DropTarget>();
             let id = mailbox.id;
             let menu_mailbox = mailbox.clone();
             let account = mailbox.account.clone();
             let name = mailbox.name.clone();
-            let is_open = move || {
-                ui.query.with(String::is_empty)
-                    && ui
-                        .mailbox
-                        .with(|open| open.as_ref().is_some_and(|open| open.is(&account, &name)))
+            let is_open = {
+                let (account, name) = (account.clone(), name.clone());
+                move || {
+                    ui.query.with(String::is_empty)
+                        && ui
+                            .mailbox
+                            .with(|open| open.as_ref().is_some_and(|open| open.is(&account, &name)))
+                }
+            };
+            // Messages dragged here from the list: from this folder, or another account's, they
+            // cannot move here.
+            let drag_over = move |event: web_sys::DragEvent| {
+                let here = ui.query.with_untracked(String::is_empty)
+                    && ui.mailbox.with_untracked(|open| {
+                        open.as_ref().is_some_and(|open| open.is(&account, &name))
+                    });
+                message_drag::over(&event, target, id, &account, here);
             };
             let icon = mailbox_icon(&mailbox);
             let synced = mailbox.synced;
@@ -447,7 +460,7 @@ fn Entry(row: Row, account: String) -> impl IntoView {
                     class="entry"
                     class:unsynced=!synced
                     class:active=is_open.clone()
-                    class:drop-over=move || over.get()
+                    class:drop-over=move || target.is(id)
                     aria-current=move || is_open().then_some("page")
                     aria-expanded=expanded
                     style=indent
@@ -470,18 +483,10 @@ fn Entry(row: Row, account: String) -> impl IntoView {
                         actions
                             .open_menu_from_key(&event, menu_mailbox.account.clone(), Some(menu_mailbox.clone()));
                     }
-                    on:dragover=move |event| {
-                        if folders::dragging() {
-                            event.prevent_default();
-                            over.set(true);
-                        }
-                    }
-                    on:dragleave=move |_| over.set(false)
-                    on:drop=move |event| {
-                        event.prevent_default();
-                        over.set(false);
-                        folders::drop_messages(ui, id);
-                    }
+                    on:dragenter=drag_over.clone()
+                    on:dragover=drag_over
+                    on:dragleave=move |_| message_drag::leave(target, id)
+                    on:drop=move |event| message_drag::drop_on(ui, &event, target, id)
                 >
                     <Icon icon />
                     <span class="label ellipsis">{entry.label}</span>
