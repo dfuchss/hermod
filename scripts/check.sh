@@ -11,10 +11,15 @@ step() { printf '\n==> %s\n' "$*"; }
 step "rustfmt"
 cargo fmt --all --check
 
+# The dependency trees below are read offline, which needs every dependency's manifest at
+# hand: on a fresh machine (a first CI run) nothing is downloaded yet. The versions of the lock
+# file, for every target.
+step "fetch dependencies"
+cargo fetch --locked
+
 # The test-only extra TLS roots (hermod-core feature `test-roots`, which the TLS crates' own
 # `test-roots` features turn on) must never reach the app or the CLI, not even through a
 # dev-dependency. Inverted on hermod-core, as the plain tree omits repeated feature nodes.
-# Offline: only the lock file is read.
 step "test-roots stays out of the app and the CLI"
 for package in hermod hermod-cli; do
     tree=$(cargo tree --offline --target all -e features -i hermod-core -p "$package")
