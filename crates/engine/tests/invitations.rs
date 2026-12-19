@@ -1981,4 +1981,3 @@ async fn my_other_calendar_address_invited_to_my_event_is_invited() {
         sent[0].recipients
     );
 }
-

@@ -798,7 +798,10 @@ async fn with_only_a_calendar_account_my_own_events_are_mine_to_change() {
     assert!(matches!(refused, Err(Error::DavChange(_))), "{refused:?}");
     setup.replay().await;
     let summaries = setup.summaries().await;
-    assert!(summaries.contains(&"Mine (later)".to_owned()), "{summaries:?}");
+    assert!(
+        summaries.contains(&"Mine (later)".to_owned()),
+        "{summaries:?}"
+    );
     assert!(summaries.contains(&"Login".to_owned()), "{summaries:?}");
 }
 

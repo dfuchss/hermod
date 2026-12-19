@@ -627,7 +627,10 @@ impl<C: Connector> Engine<C> {
                 Ok(found)
             })
             .await?;
-        Ok(own_with(self.mail_addresses(), logins.iter().chain(&calendar)))
+        Ok(own_with(
+            self.mail_addresses(),
+            logins.iter().chain(&calendar),
+        ))
     }
 
     /// The own addresses of every mail account, lowercase.
