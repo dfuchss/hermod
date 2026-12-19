@@ -75,7 +75,7 @@ Hermod never downloads a message above 64 MiB (IMAP) or 256 MiB (POP3) by itself
 
 ## Triage
 
-Archive (`E`), Junk (`!`; in Junk it means *not junk*), Delete (`⌫`), Move (`V`), Flag (`S`) and Read/Unread (`U`) work on the selected messages; `⇧J`/`⇧K` extend the selection and `⌘A` selects all. Messages can also be dragged onto a folder. After an action the next message is selected.
+Archive (`E`), Junk (`!`; in Junk it means *not junk*), Delete (`⌫`), Move (`V`), Flag (`S`) and Read/Unread (`U`) work on the selected messages; `⇧J`/`⇧K` extend the selection and `⌘A` selects all. After an action the next message is selected.
 
 Right-click a message, or press `⇧F10` or the context-menu key on the focused one, for its menu: **Open in new window**, **Reply**, **Reply all**, **Forward**, **Mark as read** or **unread**, **Flag**, **Move to…**, **Archive** (when the account has an Archive folder and the mail is not in it) and **Delete**. On a message that is part of a selection of several, the menu acts on all of them (answering and opening a window then need a single message); on any other message it selects that one. The arrow keys move through the menu, `Enter` chooses, `Esc`, a click elsewhere or scrolling closes it.
 

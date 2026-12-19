@@ -20,7 +20,7 @@ First release, a beta: Hermod is used every day by its author, but expect rough 
 - Offline first: every message is stored locally; moves, deletes and sent mail made offline wait in a queue and outbox until the server is back
 - IMAP IDLE on the INBOX, QRESYNC and CONDSTORE where the server has them; POP3 into local folders with leave-on-server options
 - Archive, Junk, flag, move, delete, multi-select and bulk actions, with Undo before a change reaches the server
-- A classic message list with sorting and quick filters; folders created, renamed and deleted also offline; drag and drop onto folders
+- A classic message list with sorting and quick filters; folders created, renamed and deleted also offline
 - Full-text search over all stored mail with filters (`from:`, `subject:`, `has:attachment`, `is:unread`, `after:` and more), and a search on the server
 - Mail rules on new INBOX mail and on demand
 - Download options per account and folder (headers only, recent or small mail whole), a storage view and Free space; large mail is downloaded only by hand
