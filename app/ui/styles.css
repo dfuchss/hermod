@@ -1357,6 +1357,8 @@ input[type="checkbox"].switch:disabled { opacity: .55; cursor: default; }
 /* While messages are dragged, a folder's label and icons let the pointer through: moving over
    them is no leaving of the folder (no flicker of its highlight). */
 .dragging-messages .sidebar .entry > * { pointer-events: none; }
+/* Nothing gets text-selected while messages are dragged. */
+.dragging-messages { user-select: none; -webkit-user-select: none; }
 /* What a message drag shows at the pointer: the subject, or the count. In the page only while
    the browser takes its picture. */
 .drag-badge { position: fixed; z-index: 10000; pointer-events: none; max-width: 320px; padding: 4px 10px; border-radius: var(--radius-pill); background: var(--accent); color: var(--text-on-accent); font: 600 var(--text-sm) var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: var(--shadow-md); }
