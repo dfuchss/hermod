@@ -17,10 +17,10 @@
 - **Writing.**
   - Markdown in a compose window of its own; optionally also sent as HTML.
   - Recipient completion from your contacts and from stored mail.
-  - Drafts save themselves; drafts of encrypted mail are stored encrypted.
+  - Drafts of encrypted mail are stored encrypted.
   - Undo send, an outbox for mail that could not be sent, several sender identities per account.
   - Named plain-text [signatures](Usage#signatures) per identity, switched in the compose window.
-  - `Enter` never sends, `⌘↩` (Ctrl+Enter) does; mail without a subject asks first. Recipients are chips you can edit and remove from the keyboard.
+  - `⌘↩` (Ctrl+Enter) sends; mail without a subject asks first. Recipients are chips you can edit and remove from the keyboard.
 - **Reading.**
   - HTML mail is sanitised and shown without scripts in a sandbox; mail opens as text unless you choose HTML, and the choice is remembered per sender.
   - Remote images are blocked; load them once, or always for a sender whose domain is verified.

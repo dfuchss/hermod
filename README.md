@@ -31,7 +31,6 @@ I wanted one client for mail, calendar and contacts that fits the way I work and
 
 **Writing**
 - Write in Markdown in a separate compose window. Hermod sends it as normal formatted mail.
-- Drafts save themselves. Pressing `Enter` never sends by accident.
 - Recipients complete from your address books and appear as chips. Pick identities and named signatures.
 
 **Staying organised**

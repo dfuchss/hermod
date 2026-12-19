@@ -31,8 +31,8 @@ First release, a beta: Hermod is used every day by its author, but expect rough 
 **Writing**
 
 - Markdown in a separate compose window, optionally also sent as HTML
-- Drafts that save themselves, Undo send, an outbox, several identities per account and named plain-text signatures
-- Recipient chips with completion from address books and stored mail; `Enter` never sends
+- Undo send, an outbox, several identities per account and named plain-text signatures
+- Recipient chips with completion from address books and stored mail
 
 **Reading and privacy**
 
