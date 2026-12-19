@@ -274,7 +274,7 @@ test('the Help menu: shortcuts, documentation, intro and about', async ({ app })
   await help.click();
   await menu.getByRole('menuitem', { name: 'Documentation' }).click();
   await expect.poll(() => app.bridge.callsOf('open_url').length).toBe(1);
-  expect(app.bridge.callsOf('open_url')[0].args.url).toMatch(/^https:\/\/github\.com\/dfuchss\/hermod\/.*docs/);
+  expect(app.bridge.callsOf('open_url')[0].args.url).toBe("https://github.com/dfuchss/hermod/wiki");
 
   await help.click();
   await menu.getByRole('menuitem', { name: 'About Hermod' }).click();
