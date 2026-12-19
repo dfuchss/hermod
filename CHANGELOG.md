@@ -7,7 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-First release.
+## [0.1.0] - not released yet
+
+First release, a beta: Hermod is used every day by its author, but expect rough edges.
 
 ### Added
 
@@ -56,4 +58,5 @@ First release.
 - Release builds update themselves from GitHub Releases, checked against `SHA256SUMS`; the automatic check can be switched off
 - Light and dark theme; every option in the Settings screen
 
-[Unreleased]: https://github.com/dfuchss/hermod/commits/main
+[Unreleased]: https://github.com/dfuchss/hermod/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/dfuchss/hermod/releases/tag/v0.1.0
