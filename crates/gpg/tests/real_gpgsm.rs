@@ -209,16 +209,14 @@ async fn decrypts_openssl_mail_and_refuses_mail_for_others() {
         ("openssl-enveloped.eml", false),
         ("openssl-authenveloped.eml", true),
     ] {
-        let der = body_of(name);
-        if integrity_protected && !ksba_reads_openssl_gcm(&home.gpgsm) {
-            let refused = backend.decrypt(&der, PassphrasePrompt::Allow).await;
-            assert!(refused.is_err(), "{name}: {refused:?}");
+        let decrypted = backend
+            .decrypt(&body_of(name), PassphrasePrompt::Allow)
+            .await;
+        if integrity_protected && decrypted.is_err() && !ksba_must_read_openssl_gcm(&home.gpgsm) {
+            // An older libksba may fail to read OpenSSL's AES-GCM parameters: a refusal, fine.
             continue;
         }
-        let decrypted = backend
-            .decrypt(&der, PassphrasePrompt::Allow)
-            .await
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let decrypted = decrypted.unwrap_or_else(|error| panic!("{name}: {error}"));
         assert!(
             String::from_utf8_lossy(&decrypted.plaintext).contains("fictional encrypted"),
             "{name}"
@@ -592,7 +590,9 @@ fn base64_decode(text: &str) -> Vec<u8> {
 
 /// EFAIL: `EnvelopedData` encrypted with AES-256-CBC, relabelled as `AuthEnvelopedData` with a
 /// made-up MAC. gpgsm decrypts it without complaint, as CBC has no tag to check, so the content
-/// type alone must not make it count as integrity protected.
+/// type alone must not make it count as integrity protected. Some older libksba versions read no
+/// `AuthEnvelopedData` at all (an error, as safe), others decrypt it like a new one (1.6.7 of
+/// Gpg4win); either way it is never integrity protected.
 #[tokio::test]
 async fn cbc_relabelled_as_auth_enveloped_data_is_not_integrity_protected() {
     let Some(home) = Home::new().await else {
@@ -604,9 +604,7 @@ async fn cbc_relabelled_as_auth_enveloped_data_is_not_integrity_protected() {
         .backend()
         .decrypt(&relabelled, PassphrasePrompt::Allow)
         .await;
-    if !ksba_reads_openssl_gcm(&home.gpgsm) {
-        // libksba before 1.9 reads no `AuthEnvelopedData` at all.
-        assert!(decrypted.is_err(), "{decrypted:?}");
+    if decrypted.is_err() && !ksba_must_read_openssl_gcm(&home.gpgsm) {
         return;
     }
     let decrypted = decrypted.expect("gpgsm decrypts CBC as AuthEnvelopedData");
@@ -674,9 +672,11 @@ fn der(tag: u8, content: &[u8]) -> Vec<u8> {
     element
 }
 
-/// Whether `gpgsm`'s libksba reads OpenSSL's AES-GCM `AuthEnvelopedData`: 1.9.2 (macOS) does,
-/// 1.8.0 (Fedora 45) fails with "error getting IV: Buffer too short".
-fn ksba_reads_openssl_gcm(gpgsm: &Path) -> bool {
+/// Whether `gpgsm`'s libksba is one (1.9 or later) that must read OpenSSL's AES-GCM
+/// `AuthEnvelopedData`, so that failing to is a test failure: 1.9.2 (macOS) reads it, 1.8.0
+/// (Fedora 45) fails with "error getting IV: Buffer too short", and what older ones read differs
+/// from version to version.
+fn ksba_must_read_openssl_gcm(gpgsm: &Path) -> bool {
     let output = Command::new(gpgsm)
         .arg("--version")
         .output()

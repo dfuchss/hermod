@@ -511,13 +511,10 @@ async fn decrypts_mail_encrypted_by_openssl() {
     ] {
         let id = setup.deliver(&fixture(name)).await;
         let shown = setup.open(id, PassphrasePrompt::Allow).await;
-        if !without_integrity && !ksba_reads_openssl_gcm() {
-            assert!(
-                matches!(&shown.security.encryption, EncryptionSummary::Locked { reason, .. }
-                    if reason.contains("could not be decrypted")),
-                "{name}: {:?}",
-                shown.security.encryption
-            );
+        let locked = matches!(&shown.security.encryption, EncryptionSummary::Locked { reason, .. }
+            if reason.contains("could not be decrypted"));
+        if !without_integrity && locked && !ksba_must_read_openssl_gcm() {
+            // An older libksba may fail to read OpenSSL's AES-GCM parameters.
             continue;
         }
         assert_eq!(
@@ -533,10 +530,11 @@ async fn decrypts_mail_encrypted_by_openssl() {
     }
 }
 
-/// Whether gpgsm's libksba reads OpenSSL's AES-GCM `AuthEnvelopedData`: 1.9.2 (macOS) does,
-/// 1.8.0 (Fedora 45) fails with "error getting IV: Buffer too short", and Hermod shows the
-/// message as locked.
-fn ksba_reads_openssl_gcm() -> bool {
+/// Whether gpgsm's libksba is one (1.9 or later) that must read OpenSSL's AES-GCM
+/// `AuthEnvelopedData`: 1.9.2 (macOS) reads it, 1.8.0 (Fedora 45) fails with "error getting IV:
+/// Buffer too short", and Hermod shows the message as locked; what older ones read differs from
+/// version to version.
+fn ksba_must_read_openssl_gcm() -> bool {
     let Some(gpgsm) = hermod_gpg::find_gpgsm(None, &hermod_gpg::SystemEnvironment) else {
         return false;
     };
