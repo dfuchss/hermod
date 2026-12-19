@@ -7,9 +7,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-20
+
 ### Added
 
 - Drag messages onto a folder of the same account in the sidebar to move them there (with Undo)
+
+### Fixed
+
+- Events you organize can be edited when only a calendar account knows your address (no mail account for it, or a login that differs from your calendar address); the server tells the attendees where it schedules
+- Answering an invitation needs no mail account when the calendar server sends the answer
 
 ## [0.1.0] - 2026-12-19
 
@@ -62,5 +69,6 @@ First release, a beta: Hermod is used every day by its author, but expect rough 
 - Release builds update themselves from GitHub Releases, checked against `SHA256SUMS`; the automatic check can be switched off
 - Light and dark theme; every option in the Settings screen
 
-[Unreleased]: https://github.com/dfuchss/hermod/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/dfuchss/hermod/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/dfuchss/hermod/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/dfuchss/hermod/releases/tag/v0.1.0
