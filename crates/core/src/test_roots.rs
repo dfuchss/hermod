@@ -15,6 +15,7 @@
 
 use rustls_platform_verifier::Verifier;
 use std::sync::{Arc, Mutex, PoisonError};
+use tokio_rustls::rustls::crypto::aws_lc_rs;
 use tokio_rustls::rustls::pki_types::CertificateDer;
 use tokio_rustls::rustls::{ClientConfig, Error};
 
@@ -34,9 +35,11 @@ pub fn roots() -> Vec<CertificateDer<'static>> {
     ROOTS.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
-/// The client configuration of `ClientConfig::with_platform_verifier()`, plus [`roots`].
+/// The client configuration of `ClientConfig::with_platform_verifier()`, plus [`roots`]: aws-lc-rs,
+/// the only crypto provider in the tree, and rustls' default protocol versions.
 pub fn client_config() -> Result<ClientConfig, Error> {
-    let builder = ClientConfig::builder();
+    let builder = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()?;
     let verifier = Verifier::new_with_extra_roots(roots(), builder.crypto_provider().clone())?;
     Ok(builder
         .dangerous()

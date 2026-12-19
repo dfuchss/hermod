@@ -85,8 +85,10 @@ socket2 = "0.6"
 rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
 blake3 = "1"
 tempfile = "3"
-# Walking an .eml folder tree to import (Andrew Gallant's; already in the tree).
-walkdir = "2"
+# Walking an .eml folder tree to import (Andrew Gallant's; version 2 is in the tree through tauri-build,
+# 3 opens each directory relative to its parent, so a folder renamed or swapped for a link mid-walk
+# cannot lead it astray).
+walkdir = "3"
 # The free space of the disk a download by hand goes to (no libc or unsafe: rustix and
 # windows-sys, already in the tree).
 fs4 = { version = "1", default-features = false }
@@ -109,7 +111,7 @@ winreg = "0.56"
 # (kotauskas' crate; tokio's pipes take security attributes only through a raw pointer). It
 # hands gpgsm its input on Windows. getrandom names the pipe; widestring spells the SDDL.
 interprocess = { version = "2.4", features = ["tokio"] }
-getrandom = "0.3"
+getrandom = "0.4"
 widestring = "1"
 rusqlite_migration = "2.9"
 encodify = "1"
@@ -148,7 +150,7 @@ mime = "0.3"
 proptest = "1"
 # Real servers in Docker for hermod-testkit; no TLS provider of its own (the Docker socket is
 # local), so rustls keeps aws-lc-rs as its only one.
-testcontainers = { version = "0.28", default-features = false }
+testcontainers = { version = "0.29", default-features = false }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 jiff = { version = "1", default-features = false, features = ["std"] }
 toml = "1"

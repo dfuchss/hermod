@@ -872,7 +872,7 @@ fn tree_item(
         return Some(skipped("outside the picked folder"));
     };
     let metadata = entry.metadata().ok();
-    *position += metadata.as_ref().map_or(0, std::fs::Metadata::len);
+    *position += metadata.as_ref().map_or(0, walkdir::Metadata::len);
     Some(
         match prepare(entry.path(), modified_at(metadata.as_ref())) {
             Ok(mut mail) => {
@@ -912,7 +912,7 @@ fn folder_item(entry: &DirEntry, folders: &mut HashMap<PathBuf, usize>) -> Item 
 }
 
 /// A file's modification time in Unix seconds; now if unknown.
-fn modified_at(metadata: Option<&std::fs::Metadata>) -> i64 {
+fn modified_at(metadata: Option<&walkdir::Metadata>) -> i64 {
     metadata
         .and_then(|metadata| metadata.modified().ok())
         .and_then(|modified| modified.duration_since(SystemTime::UNIX_EPOCH).ok())
