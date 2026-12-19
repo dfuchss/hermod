@@ -1,0 +1,23 @@
+name: release
+
+# A version tag builds the release with the shared Tauri workflow (dfuchss/actions) and publishes it as a GitHub
+# Release with a SHA256SUMS file. A manual run is a dry run: it builds everything and keeps the release files, the
+# notes included, as a workflow artifact without publishing.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    uses: dfuchss/actions/.github/workflows/tauri-build.yml@main
+    permissions:
+      contents: write
+    with:
+      package: hermod
+      app-name: Hermod
+      bundle-id: org.fuchss.hermod
+      publish: ${{ github.event_name == 'push' }}

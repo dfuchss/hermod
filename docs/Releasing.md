@@ -1,6 +1,6 @@
 # Releasing
 
-Hermod has no releases yet, and the repository has no release workflow (CI is disabled). This page is what a release needs, for the day there is one: release builds update themselves from the repository's GitHub Releases through [tauri-self-update](https://github.com/dfuchss/tauri-self-update) (pinned by tag in the workspace `Cargo.toml`), so every release has to contain the files the updater looks for, named the way it expects.
+Release builds update themselves from the repository's GitHub Releases through [tauri-self-update](https://github.com/dfuchss/tauri-self-update) (pinned by tag in the workspace `Cargo.toml`), so every release has to contain the files the updater looks for, named the way it expects.
 
 ## How the update works
 
@@ -26,10 +26,7 @@ A release without a machine's file, or without its line in `SHA256SUMS`, is only
 
 ## Building a release
 
-The shared reusable workflow `tauri-build.yml` of [dfuchss/actions](https://github.com/dfuchss/actions/wiki/Tauri-Workflows), which PRism uses, builds exactly these files, checks the tag against the Cargo version and the bundle identifier, writes `SHA256SUMS` and publishes the release. Before using it here, Hermod would need:
-
-- a caller `.github/workflows/release.yml` (on tags `v*`, `contents: write` for the job only) with `package: hermod`, `app-name: Hermod`, `bundle-id: org.fuchss.hermod`;
-- the repository made public (see above), and CI enabled.
+The shared reusable workflow `tauri-build.yml` of [dfuchss/actions](https://github.com/dfuchss/actions/wiki/Tauri-Workflows), which PRism uses, builds exactly these files, checks the tag against the Cargo version and the bundle identifier, writes `SHA256SUMS` and publishes the release. `.github/workflows/release.yml` calls it for every `v*` tag; started by hand, it is a dry run that keeps the files as a workflow artifact instead of publishing them. A release must not be marked as a pre-release: the updater never offers those.
 
 The release notes are the version's section of [`CHANGELOG.md`](https://github.com/<<REPO>>/blob/main/CHANGELOG.md) plus [`.github/release-install.md`](https://github.com/<<REPO>>/blob/main/.github/release-install.md), the download table and first-start steps (`{{tag}}` stands for the tag), as in PRism.
 
