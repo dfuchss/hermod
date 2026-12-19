@@ -20,6 +20,7 @@ mail-builder.workspace = true
 percent-encoding.workspace = true
 pulldown-cmark.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

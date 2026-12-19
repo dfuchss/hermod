@@ -119,7 +119,7 @@ pub fn compose_with_body(draft: &Draft, body: &[u8]) -> Result<ComposedMessage, 
         return Err(ComposeError::NoRecipients);
     }
     let identity = MessageIdentity {
-        message_id: format!("{}@{domain}", make_boundary(".")),
+        message_id: format!("{}@{domain}", uuid::Uuid::new_v4()),
         date: unix_now(),
     };
     let headers = OuterHeaders {
