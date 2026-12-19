@@ -509,18 +509,13 @@ impl<C: Connector> Engine<C> {
         if loaded.calendar.read_only && response == InvitationResponse::Decline {
             // The copy in a read-only calendar stays as it is: only the reply goes, by mail.
             let sending = self.sending_account(&me.email)?;
-            let mail = ReplyMail {
-                account: &sending,
-                message: None,
-                summary: &summary,
-            };
             let answer = Answer {
                 me,
                 organizer,
                 response,
                 reply,
             };
-            return self.send_reply(&mail, &answer).await;
+            return self.mail_answer(&sending, &summary, &answer).await;
         }
         // A mail account is needed only if Hermod mails the reply; then it is asked for before
         // the copy changes. The server sends it without one.
@@ -545,18 +540,28 @@ impl<C: Connector> Engine<C> {
         let sending = sending.ok_or_else(|| {
             refused("no mail account that can send has the address you were invited at")
         })?;
-        let mail = ReplyMail {
-            account: &sending,
-            message: None,
-            summary: &summary,
-        };
         let answer = Answer {
             me,
             organizer,
             response,
             reply,
         };
-        self.send_reply(&mail, &answer).await
+        self.mail_answer(&sending, &summary, &answer).await
+    }
+
+    /// Mails the user's `answer` to an invitation from `sending`.
+    async fn mail_answer(
+        &self,
+        sending: &AccountId,
+        summary: &str,
+        answer: &Answer,
+    ) -> Result<(), Error> {
+        let mail = ReplyMail {
+            account: sending,
+            message: None,
+            summary,
+        };
+        self.send_reply(&mail, answer).await
     }
 
     async fn load_event(&self, event: EventId) -> Result<Loaded, Error> {

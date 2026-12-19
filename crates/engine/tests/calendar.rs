@@ -725,24 +725,23 @@ async fn switching_calendars_or_contacts_off_removes_what_they_stored() {
 /// user organizes at the calendar address the server lists, or at the login, are theirs to
 /// change; a group calendar's stay invitations.
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn with_only_a_calendar_account_my_own_events_are_mine_to_change() {
     let setup = Setup::with_login("ys0704@kit.example").await;
     setup.dav.set_auto_schedule(true);
     setup
         .dav
         .set_calendar_addresses(&["dominik.fuchss@kit.example"]);
-    setup.put(
-        "mine.ics",
-        &organized("mine", "Mine", 20, "Dominik.Fuchss@kit.example"),
-    );
-    setup.put(
-        "login.ics",
-        &organized("login", "Login", 21, "ys0704@kit.example"),
-    );
-    setup.put(
-        "group.ics",
-        &organized("group", "Group", 22, "group-calendar@kit.example"),
-    );
+    for (uid, summary, hour, organizer) in [
+        ("mine", "Mine", 20, "Dominik.Fuchss@kit.example"),
+        ("login", "Login", 21, "ys0704@kit.example"),
+        ("group", "Group", 22, "group-calendar@kit.example"),
+    ] {
+        setup.put(
+            &format!("{uid}.ics"),
+            &organized(uid, summary, hour, organizer),
+        );
+    }
     setup.sync().await;
     let items = setup.spring().await;
     let id = |summary: &str| {
@@ -754,21 +753,19 @@ async fn with_only_a_calendar_account_my_own_events_are_mine_to_change() {
                 .event,
         )
     };
-    let mine = setup
-        .engine
-        .event_details(id("Mine"), None)
-        .await
-        .expect("details");
-    let login = setup
-        .engine
-        .event_details(id("Login"), None)
-        .await
-        .expect("details");
-    let group = setup
-        .engine
-        .event_details(id("Group"), None)
-        .await
-        .expect("details");
+    let details = async |summary: &str| {
+        let event = id(summary);
+        setup
+            .engine
+            .event_details(event, None)
+            .await
+            .expect("details")
+    };
+    let (mine, login, group) = (
+        details("Mine").await,
+        details("Login").await,
+        details("Group").await,
+    );
     assert_eq!(mine.locked, None);
     assert!(mine.my_participation.is_none());
     assert_eq!(login.locked, None);
