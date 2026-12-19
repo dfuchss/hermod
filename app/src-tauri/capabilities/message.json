@@ -13,6 +13,7 @@
     "allow-list-mailboxes",
     "allow-list-calendars",
     "allow-list-dav-accounts",
+    "allow-local-address-book",
     "allow-message-window-start",
     "allow-message-window-title",
     "allow-close-message-window",

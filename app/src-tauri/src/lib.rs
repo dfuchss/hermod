@@ -484,6 +484,7 @@ mod tests {
         "list_calendars",
         "list_dav_accounts",
         "list_mailboxes",
+        "local_address_book",
         "load_remote_images",
         "message_window_start",
         "message_window_title",
