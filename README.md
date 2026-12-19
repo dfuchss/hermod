@@ -82,7 +82,7 @@ The macOS app is ad-hoc signed but not notarized: allow it once under System Set
 
 You only download Hermod once: it checks GitHub for new versions, shows a dot on the Help button when one is out, and installs it from **About Hermod**, where you can also turn the automatic check off. This works when it runs from the downloaded file in a folder you may write to, on macOS from `/Applications` or `~/Applications`. The changes of every version are in the [changelog](CHANGELOG.md).
 
-Hermod is a personal project. Its author uses it every day on macOS and Windows, and it has been tried on Linux with KDE Plasma. Not there yet: sign-in with OAuth2 (needed for Gmail and Microsoft 365 when app passwords are off), Exchange, and a few other things listed on [Known limitations](https://github.com/dfuchss/hermod/wiki/Known-Limitations) and the [Roadmap](https://github.com/dfuchss/hermod/wiki/Roadmap).
+Hermod is a personal project. Its author uses it every day on macOS, Windows and Linux. Not there yet: sign-in with OAuth2 (needed for Gmail and Microsoft 365 when app passwords are off), Exchange, and a few other things listed on [Known limitations](https://github.com/dfuchss/hermod/wiki/Known-Limitations) and the [Roadmap](https://github.com/dfuchss/hermod/wiki/Roadmap).
 
 ## Your privacy
 
