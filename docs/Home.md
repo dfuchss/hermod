@@ -16,9 +16,7 @@ It is written in Rust: a headless engine over SQLite with FTS5, a [Tauri v2](htt
 - [Encryption and signatures](Encryption): OpenPGP, S/MIME, Autocrypt, protected headers, DKIM and DMARC.
 - [Settings](Settings): every setting and the accounts file.
 - [Privacy and security](Privacy-and-Security): where data lives, what goes over the network, the security design and audit.
-- [Known limitations](Known-Limitations): what does not work yet.
 - [Troubleshooting](Troubleshooting): common problems.
-- [Roadmap](Roadmap): what is planned.
 
 ## Platforms
 

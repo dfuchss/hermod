@@ -82,7 +82,7 @@ The macOS app is ad-hoc signed but not notarized: allow it once under System Set
 
 You only download Hermod once: it checks GitHub for new versions, shows a dot on the Help button when one is out, and installs it from **About Hermod**, where you can also turn the automatic check off. This works when it runs from the downloaded file in a folder you may write to, on macOS from `/Applications` or `~/Applications`. The changes of every version are in the [changelog](CHANGELOG.md).
 
-Hermod is a personal project. Its author uses it every day on macOS, Windows and Linux. Not there yet: sign-in with OAuth2 (needed for Gmail and Microsoft 365 when app passwords are off), Exchange, and a few other things listed on [Known limitations](https://github.com/dfuchss/hermod/wiki/Known-Limitations) and the [Roadmap](https://github.com/dfuchss/hermod/wiki/Roadmap).
+Hermod is a personal project. Its author uses it every day on macOS, Windows and Linux. Not there yet: sign-in with OAuth2 (needed for Gmail and Microsoft 365 when app passwords are off) and Exchange.
 
 ## Your privacy
 
@@ -98,7 +98,7 @@ Your mail is stored in your user's data folder. The store itself is not encrypte
 
 ## Documentation
 
-The [wiki](https://github.com/dfuchss/hermod/wiki) has [using Hermod](https://github.com/dfuchss/hermod/wiki/Usage), [contacts and calendar](https://github.com/dfuchss/hermod/wiki/Contacts-and-Calendar), [encryption and signatures](https://github.com/dfuchss/hermod/wiki/Encryption), [all settings](https://github.com/dfuchss/hermod/wiki/Settings), [privacy and security](https://github.com/dfuchss/hermod/wiki/Privacy-and-Security), the [known limitations](https://github.com/dfuchss/hermod/wiki/Known-Limitations), [troubleshooting](https://github.com/dfuchss/hermod/wiki/Troubleshooting) and, per platform ([macOS](https://github.com/dfuchss/hermod/wiki/macOS), [Windows](https://github.com/dfuchss/hermod/wiki/Windows), [Linux](https://github.com/dfuchss/hermod/wiki/Linux)), the install steps and data locations.
+The [wiki](https://github.com/dfuchss/hermod/wiki) has [using Hermod](https://github.com/dfuchss/hermod/wiki/Usage), [contacts and calendar](https://github.com/dfuchss/hermod/wiki/Contacts-and-Calendar), [encryption and signatures](https://github.com/dfuchss/hermod/wiki/Encryption), [all settings](https://github.com/dfuchss/hermod/wiki/Settings), [privacy and security](https://github.com/dfuchss/hermod/wiki/Privacy-and-Security), [troubleshooting](https://github.com/dfuchss/hermod/wiki/Troubleshooting) and, per platform ([macOS](https://github.com/dfuchss/hermod/wiki/macOS), [Windows](https://github.com/dfuchss/hermod/wiki/Windows), [Linux](https://github.com/dfuchss/hermod/wiki/Linux)), the install steps and data locations.
 
 ## Building from source
 

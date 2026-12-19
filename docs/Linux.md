@@ -59,4 +59,4 @@ Hermod stores passwords in the Secret Service: GNOME Keyring, or KWallet through
 
 Install GnuPG 2.4 or newer from your distribution (Debian/Ubuntu: `gnupg` and `gpgsm`; Fedora: `gnupg2` and `gnupg2-smime`); Hermod finds them on `PATH` and reads mail without them. Creating a key needs a pinentry program for your desktop.
 
-**libksba older than 1.9** (Fedora 1.8): `gpgsm` cannot read S/MIME mail encrypted with AES-GCM; see [Known limitations](Known-Limitations). OpenPGP is not affected.
+**libksba older than 1.9** (Fedora 1.8): `gpgsm` cannot read S/MIME mail encrypted with AES-GCM; update libksba, or use OpenPGP, which is not affected.

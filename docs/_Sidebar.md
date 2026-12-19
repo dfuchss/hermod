@@ -7,9 +7,7 @@
 - [Encryption and signatures](Encryption)
 - [Settings](Settings)
 - [Privacy and security](Privacy-and-Security)
-- [Known limitations](Known-Limitations)
 - [Troubleshooting](Troubleshooting)
-- [Roadmap](Roadmap)
 
 **Platforms**
 - [macOS](macOS)
