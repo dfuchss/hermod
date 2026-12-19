@@ -1,0 +1,6 @@
+{
+  "productName": "hermod",
+  "bundle": {
+    "targets": ["appimage"]
+  }
+}
