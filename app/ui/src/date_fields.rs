@@ -49,7 +49,11 @@ fn parse_date(text: &str, order: [DatePart; 3], year: Option<i16>) -> Option<Dat
             DatePart::Month => month = number.parse::<i8>().ok(),
             DatePart::Year => {
                 let value = number.parse::<i16>().ok()?;
-                found_year = Some(if number.len() <= 2 { 2000 + value } else { value });
+                found_year = Some(if number.len() <= 2 {
+                    2000 + value
+                } else {
+                    value
+                });
             }
         }
     }
@@ -383,7 +387,9 @@ fn DatePicker(
         (0..month.weeks)
             .map(|week| {
                 let days = (0..7)
-                    .map(|weekday| day_button(month.first + week * 7 + weekday, current, month, marks))
+                    .map(|weekday| {
+                        day_button(month.first + week * 7 + weekday, current, month, marks)
+                    })
                     .collect_view();
                 view! { <div class="date-picker-week" role="row">{days}</div> }
             })
@@ -425,7 +431,13 @@ mod tests {
     #[test]
     fn dates_are_read_in_the_regional_order() {
         let december_20 = Some(Date::constant(2026, 12, 20));
-        for text in ["20.12.2026", "20/12/2026", "20.12.26", "2026-12-20", " 20 . 12 . 2026 "] {
+        for text in [
+            "20.12.2026",
+            "20/12/2026",
+            "20.12.26",
+            "2026-12-20",
+            " 20 . 12 . 2026 ",
+        ] {
             assert_eq!(parse_date(text, DMY, None), december_20, "{text}");
         }
         assert_eq!(parse_date("12/20/2026", MDY, None), december_20);
@@ -470,14 +482,23 @@ mod tests {
         assert_eq!(Kind::Date.text("2026-12-20"), "20/12/2026");
         assert_eq!(Kind::Time.text("09:05"), "09:05");
         assert_eq!(Kind::Date.text("next week"), "next week");
-        assert_eq!(Kind::Date.read("20/12", "2026-01-01").as_deref(), Some("2026-12-20"));
+        assert_eq!(
+            Kind::Date.read("20/12", "2026-01-01").as_deref(),
+            Some("2026-12-20")
+        );
         assert_eq!(Kind::Time.read("905", "").as_deref(), Some("09:05"));
     }
 
     #[test]
     fn arrows_step_by_a_day_or_a_quarter_hour() {
-        assert_eq!(Kind::Date.step("2026-12-31", true).as_deref(), Some("2027-01-01"));
-        assert_eq!(Kind::Date.step("2026-03-01", false).as_deref(), Some("2026-02-28"));
+        assert_eq!(
+            Kind::Date.step("2026-12-31", true).as_deref(),
+            Some("2027-01-01")
+        );
+        assert_eq!(
+            Kind::Date.step("2026-03-01", false).as_deref(),
+            Some("2026-02-28")
+        );
         assert_eq!(Kind::Time.step("10:07", true).as_deref(), Some("10:15"));
         assert_eq!(Kind::Time.step("10:07", false).as_deref(), Some("10:00"));
         assert_eq!(Kind::Time.step("10:00", false).as_deref(), Some("09:45"));
