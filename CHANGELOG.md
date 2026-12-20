@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-20
+
 ### Fixed
 
 - The event editor's date and time fields follow the regional format (24-hour time and day-first dates for an English system set to Germany) instead of the system language; a date field has a calendar to pick from
@@ -73,6 +75,7 @@ First release, a beta: Hermod is used every day by its author, but expect rough 
 - Release builds update themselves from GitHub Releases, checked against `SHA256SUMS`; the automatic check can be switched off
 - Light and dark theme; every option in the Settings screen
 
-[Unreleased]: https://github.com/dfuchss/hermod/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/dfuchss/hermod/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/dfuchss/hermod/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/dfuchss/hermod/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/dfuchss/hermod/releases/tag/v0.1.0
