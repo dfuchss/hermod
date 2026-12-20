@@ -96,7 +96,7 @@ fn parse_time(text: &str, (am, pm): (&str, &str)) -> Option<Time> {
     } else {
         None
     };
-    let (hour, minute): (i8, i8) = match numbers(text).as_slice() {
+    let (hour, minute): (i8, i8) = match numbers(&text).as_slice() {
         [both] if both.len() > 2 => {
             let (hour, minute) = both.split_at(both.len() - 2);
             (hour.parse().ok()?, minute.parse().ok()?)
