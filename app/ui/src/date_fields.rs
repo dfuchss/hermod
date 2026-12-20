@@ -266,7 +266,7 @@ pub(crate) fn DateField(
             </button>
             <Show when=move || open.get()>
                 <DatePicker label open on_pick=pick
-                    selected=value.get_untracked().parse::<Date>().ok().map(calendar_time::day_number) />
+                    selected={value.get_untracked().parse::<Date>().ok().map(calendar_time::day_number)} />
             </Show>
         </div>
     }
@@ -373,7 +373,7 @@ fn DatePicker(
                 picker.contains(
                     active
                         .as_ref()
-                        .map(|active| active.unchecked_ref::<web_sys::Node>()),
+                        .map(wasm_bindgen::JsCast::unchecked_ref::<web_sys::Node>),
                 )
             });
             if !inside {

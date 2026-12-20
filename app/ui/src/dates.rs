@@ -39,8 +39,16 @@ pub(crate) struct Style {
     year: bool,
     time: bool,
     calendar: Calendar,
-    /// Latin digits whatever the locale, for text a form field reads back.
-    latin_digits: bool,
+    digits: Digits,
+}
+
+/// The digits a date is written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Digits {
+    /// The locale's own, e.g. Arabic-Indic digits in `ar-EG`.
+    Locale,
+    /// Latin whatever the locale: text a form field reads back.
+    Latin,
 }
 
 /// A part of a numeric date.
@@ -59,7 +67,7 @@ impl Style {
         year: false,
         time: false,
         calendar: Calendar::Locale,
-        latin_digits: false,
+        digits: Digits::Locale,
     };
     /// `14:05`, or `2:05 PM`.
     pub(crate) const TIME: Self = Self {
@@ -101,12 +109,12 @@ impl Style {
     /// `08/12/2026` in a date field: Gregorian with Latin digits, so it reads back.
     pub(crate) const FIELD_DATE: Self = Self {
         calendar: Calendar::Gregorian,
-        latin_digits: true,
+        digits: Digits::Latin,
         ..Self::SHORT_DATE
     };
     /// `14:05` in a time field, with Latin digits.
     pub(crate) const FIELD_TIME: Self = Self {
-        latin_digits: true,
+        digits: Digits::Latin,
         ..Self::TIME
     };
     /// `8 Dec 2026`.
@@ -186,7 +194,7 @@ pub(crate) fn range(style: Style, first: i64, last: i64) -> String {
 /// The formatters of the web view's `Intl`.
 #[cfg(target_arch = "wasm32")]
 mod intl {
-    use super::{Calendar, DatePart, Style, Width};
+    use super::{Calendar, DatePart, Digits, Style, Width};
     use hermod_protocol::{HourCycle, RegionalFormat};
     use js_sys::Intl::{
         DateTimeFormat, DateTimeFormatOptions, DayFormat, MonthFormat, NumericFormat,
@@ -275,7 +283,7 @@ mod intl {
         if style.calendar == Calendar::Gregorian {
             options.set_calendar("gregory");
         }
-        if style.latin_digits {
+        if style.digits == Digits::Latin {
             options.set_numbering_system("latn");
         }
         match style.weekday {
@@ -355,8 +363,7 @@ mod intl {
                 .into_iter()
                 // Older engines spell it `dayperiod`.
                 .find(|(kind, _)| kind.eq_ignore_ascii_case("dayPeriod"))
-                .map(|(_, text)| text)
-                .unwrap_or_default()
+                .map_or_else(String::new, |(_, text)| text)
         };
         (period(3 * 3_600), period(15 * 3_600))
     }
