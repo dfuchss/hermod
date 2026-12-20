@@ -20,12 +20,18 @@ use wasm_bindgen::JsCast;
 /// `text` with Arabic-Indic and Persian digits (`٢٠`, `۲۰`) as ASCII digits.
 fn ascii_digits(text: &str) -> String {
     text.chars()
-        .map(|character| match character {
-            '\u{660}'..='\u{669}' => char::from_u32(u32::from(character) - 0x660 + u32::from('0')),
-            '\u{6f0}'..='\u{6f9}' => char::from_u32(u32::from(character) - 0x6f0 + u32::from('0')),
-            _ => None,
-        }
-        .unwrap_or(character))
+        .map(|character| {
+            match character {
+                '\u{660}'..='\u{669}' => {
+                    char::from_u32(u32::from(character) - 0x660 + u32::from('0'))
+                }
+                '\u{6f0}'..='\u{6f9}' => {
+                    char::from_u32(u32::from(character) - 0x6f0 + u32::from('0'))
+                }
+                _ => None,
+            }
+            .unwrap_or(character)
+        })
         .collect()
 }
 
@@ -190,7 +196,12 @@ impl Kind {
 
 /// Takes what `input` holds: a value it names is written back in the regional format; text
 /// that names none is passed on as it is.
-fn commit(kind: Kind, input: &HtmlInputElement, value: Signal<String>, on_change: Callback<String>) {
+fn commit(
+    kind: Kind,
+    input: &HtmlInputElement,
+    value: Signal<String>,
+    on_change: Callback<String>,
+) {
     let text = input.value();
     let current = value.get_untracked();
     let new = kind.read(&text, &current).unwrap_or(text);
@@ -502,7 +513,10 @@ mod tests {
 
     #[test]
     fn a_year_takes_two_or_four_digits() {
-        assert_eq!(parse_date("20.12.6", DMY, None), Some(Date::constant(2006, 12, 20)));
+        assert_eq!(
+            parse_date("20.12.6", DMY, None),
+            Some(Date::constant(2006, 12, 20))
+        );
         assert_eq!(parse_date("20.12.202", DMY, None), None);
         assert_eq!(parse_date("20.12.20260", DMY, None), None);
     }
