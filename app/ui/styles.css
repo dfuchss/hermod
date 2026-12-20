@@ -2043,8 +2043,9 @@ input.event-title-input:focus-visible { background: var(--surface-raised); }
   border-radius: var(--radius-md); background: var(--surface-sunken);
 }
 .event-time-row { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
-.event-time-row input[type="date"] { width: 150px; }
-.event-time-row input[type="time"] { width: 104px; }
+.event-time-row .date-field { width: 150px; }
+.event-time-row input.time-input { width: 96px; }
+.repeat-details .date-field { width: 150px; }
 .event-time-label { width: 52px; font-size: var(--text-sm); color: var(--text-secondary); font-weight: var(--weight-medium); }
 .form .event-time-row label.check-row { flex-direction: row; align-items: center; gap: 6px; margin-left: 60px; font-size: var(--text-sm); }
 .zone-choice { flex: 1; min-width: 180px; }
@@ -2066,6 +2067,45 @@ input.narrow { width: 72px; }
 }
 .weekday-choice button[aria-pressed="true"] {
   background: var(--accent); border-color: transparent; color: var(--text-on-accent);
+}
+input.date-input, input.time-input { font-variant-numeric: tabular-nums; }
+input.date-input[aria-invalid="true"], input.time-input[aria-invalid="true"] { border-color: var(--danger); }
+
+/* Date fields (date_fields.rs): the calendar button sits inside the field, the month calendar
+   opens below it. */
+.date-field { position: relative; display: inline-flex; }
+.date-field input.date-input { width: 100%; padding-right: var(--control-h); }
+.date-field .date-field-button {
+  position: absolute; top: 3px; right: 3px; width: calc(var(--control-h) - 6px); height: calc(var(--control-h) - 6px);
+  border-radius: var(--radius-sm);
+}
+.date-field .date-field-button svg { width: var(--icon-md); height: var(--icon-md); }
+.date-field .date-field-button[aria-expanded="true"] { color: var(--accent-text); background: var(--accent-soft); }
+.date-picker {
+  position: absolute; z-index: 30; top: calc(100% + var(--space-1)); left: 0;
+  padding: var(--space-2); background: var(--surface-raised); color: var(--text);
+  border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg);
+  animation: suggestions-in 90ms ease-out; user-select: none;
+}
+.date-picker-header { display: flex; align-items: center; gap: var(--space-1); margin-bottom: var(--space-1); }
+.date-picker-header .icon-button { width: var(--control-h-sm); height: var(--control-h-sm); }
+.date-picker-header .icon-button svg { width: var(--icon-md); height: var(--icon-md); }
+.date-picker-title { flex: 1; text-align: center; font-size: var(--text-md); font-weight: var(--weight-semibold); }
+.date-picker-week { display: grid; grid-template-columns: repeat(7, 32px); gap: 2px; }
+.date-picker-weekday {
+  display: grid; place-items: center; height: 24px;
+  font-size: var(--text-xs); font-weight: var(--weight-medium); color: var(--text-tertiary);
+}
+button.date-picker-day {
+  width: 32px; height: 32px; padding: 0; border: none; box-shadow: none; background: transparent;
+  border-radius: var(--radius-pill); font-size: var(--text-sm); font-weight: var(--weight-regular);
+  font-variant-numeric: tabular-nums; color: var(--text);
+}
+button.date-picker-day:hover:not(:disabled) { background: var(--surface-hover); }
+button.date-picker-day.outside { color: var(--text-tertiary); }
+button.date-picker-day.today { color: var(--accent-text); font-weight: var(--weight-semibold); box-shadow: inset 0 0 0 1px var(--accent-ring); }
+button.date-picker-day[aria-selected="true"], button.date-picker-day[aria-selected="true"]:hover:not(:disabled) {
+  background: var(--accent); color: var(--text-on-accent); box-shadow: none;
 }
 .event-actions { align-items: center; }
 /* Delete and Move at the start, Cancel and Save at the end, also when the row wraps. */

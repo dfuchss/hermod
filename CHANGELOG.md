@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The event editor's date and time fields follow the regional format (24-hour time and day-first dates for an English system set to Germany) instead of the system language; a date field has a calendar to pick from
+
 ## [0.1.1] - 2026-12-20
 
 ### Added

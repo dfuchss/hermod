@@ -10,7 +10,7 @@ Everything Hermod keeps about accounts and preferences is in one TOML file, `acc
 
 The environment variable `HERMOD_CONFIG` names another file, `HERMOD_DATA_DIR` another [data directory](Privacy-and-Security#where-your-data-lives); the command-line client has flags of the same names. A data directory chosen in Settings → Storage is named in `storage.toml`, see [Where the mail data is](#where-the-mail-data-is).
 
-Dates and times follow the system's regional format, not a setting of Hermod's: on macOS the region and the 24-hour time switch (also when the system language differs from the region, e.g. English with the region Germany), on Windows the regional format and its short time, on Linux `LC_ALL`, `LC_TIME` or `LANG`. Hermod reads them at start. `HERMOD_LOCALE` (a language tag such as `en-GB`) replaces them; the UI tests set it. Mail you send keeps the standard date format in its headers and in the "On …, … wrote:" line of replies.
+Dates and times follow the system's regional format, not a setting of Hermod's: on macOS the region and the 24-hour time switch (also when the system language differs from the region, e.g. English with the region Germany), on Windows the regional format and its short time, on Linux `LC_ALL`, `LC_TIME` or `LANG`. Hermod reads them at start; the date and time fields of the event editor use them as well (not the web view's language). `HERMOD_LOCALE` (a language tag such as `en-GB`) replaces them; the UI tests set it. Mail you send keeps the standard date format in its headers and in the "On …, … wrote:" line of replies.
 
 ## Example
 

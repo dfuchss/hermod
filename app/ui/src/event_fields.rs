@@ -1,6 +1,7 @@
 //! The fields of the event editor and the draft they make: start and end (date and time in a
 //! time zone, or whole days), the repetition, the reminder, the attendees.
 
+use crate::date_fields::{DateField, TimeField};
 use crate::dates::{self, Style};
 use hermod_protocol::{EventDraft, Frequency, Repeat, RepeatEnd};
 use jiff::civil::{Date, DateTime, Time};
@@ -42,7 +43,7 @@ const REMINDERS: [(u32, &str); 7] = [
     (1440, "1 day before"),
 ];
 
-const WEEKDAYS: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+pub(crate) const WEEKDAYS: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
 
 /// The editor's state, one signal per field.
 #[derive(Clone, Copy)]
@@ -363,18 +364,20 @@ pub(crate) fn TimeFields(form: DraftForm) -> impl IntoView {
         <div class="event-times">
             <div class="event-time-row">
                 <span class="event-time-label">"Starts"</span>
-                <input type="date" aria-label="Start date" prop:value=form.start_date
-                    on:change=move |event| set_start(Some(event_target_value(&event)), None) />
+                <DateField label="Start date" value=form.start_date
+                    on_change=move |date: String| set_start(Some(date), None) />
                 <Show when=move || !form.all_day.get()>
-                    <input type="time" aria-label="Start time" prop:value=form.start_time
-                        on:change=move |event| set_start(None, Some(event_target_value(&event))) />
+                    <TimeField label="Start time" value=form.start_time
+                        on_change=move |time: String| set_start(None, Some(time)) />
                 </Show>
             </div>
             <div class="event-time-row">
                 <span class="event-time-label">"Ends"</span>
-                <input type="date" aria-label="End date" bind:value=form.end_date />
+                <DateField label="End date" value=form.end_date
+                    on_change=move |date: String| form.end_date.set(date) />
                 <Show when=move || !form.all_day.get()>
-                    <input type="time" aria-label="End time" bind:value=form.end_time />
+                    <TimeField label="End time" value=form.end_time
+                        on_change=move |time: String| form.end_time.set(time) />
                 </Show>
             </div>
             <div class="event-time-row">
@@ -464,7 +467,8 @@ fn RepeatDetails(form: DraftForm) -> impl IntoView {
                     <option value="count" selected=current == "count">"After"</option>
                 </select>
                 <Show when=move || end_kind.get() == "until">
-                    <input type="date" aria-label="Last day" bind:value=form.rule().until />
+                    <DateField label="Last day" value=form.rule().until
+                        on_change=move |day: String| form.rule().until.set(day) />
                 </Show>
                 <Show when=move || end_kind.get() == "count">
                     <input class="narrow" type="number" min="1" max="999" aria-label="Occurrences" bind:value=form.rule().count />

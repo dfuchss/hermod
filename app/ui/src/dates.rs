@@ -39,6 +39,16 @@ pub(crate) struct Style {
     year: bool,
     time: bool,
     calendar: Calendar,
+    /// Latin digits whatever the locale, for text a form field reads back.
+    latin_digits: bool,
+}
+
+/// A part of a numeric date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DatePart {
+    Day,
+    Month,
+    Year,
 }
 
 impl Style {
@@ -49,6 +59,7 @@ impl Style {
         year: false,
         time: false,
         calendar: Calendar::Locale,
+        latin_digits: false,
     };
     /// `14:05`, or `2:05 PM`.
     pub(crate) const TIME: Self = Self {
@@ -86,6 +97,17 @@ impl Style {
         month: Some(Width::Numeric),
         year: true,
         ..Self::DAY
+    };
+    /// `08/12/2026` in a date field: Gregorian with Latin digits, so it reads back.
+    pub(crate) const FIELD_DATE: Self = Self {
+        calendar: Calendar::Gregorian,
+        latin_digits: true,
+        ..Self::SHORT_DATE
+    };
+    /// `14:05` in a time field, with Latin digits.
+    pub(crate) const FIELD_TIME: Self = Self {
+        latin_digits: true,
+        ..Self::TIME
     };
     /// `8 Dec 2026`.
     pub(crate) const MEDIUM_DATE: Self = Self {
@@ -145,6 +167,16 @@ pub(crate) fn format(style: Style, local: i64) -> String {
     backend::format(style, local)
 }
 
+/// The order of day, month and year in [`Style::FIELD_DATE`].
+pub(crate) fn date_order() -> [DatePart; 3] {
+    backend::date_order()
+}
+
+/// The words for AM and PM of [`Style::FIELD_TIME`] (empty with a 24-hour clock).
+pub(crate) fn day_periods() -> (String, String) {
+    backend::day_periods()
+}
+
 /// The days `first` to `last` (local seconds) in `style`, as short as the locale writes them:
 /// `8–14 March 2027` rather than `8 March 2027 – 14 March 2027`.
 pub(crate) fn range(style: Style, first: i64, last: i64) -> String {
@@ -154,7 +186,7 @@ pub(crate) fn range(style: Style, first: i64, last: i64) -> String {
 /// The formatters of the web view's `Intl`.
 #[cfg(target_arch = "wasm32")]
 mod intl {
-    use super::{Calendar, Style, Width};
+    use super::{Calendar, DatePart, Style, Width};
     use hermod_protocol::{HourCycle, RegionalFormat};
     use js_sys::Intl::{
         DateTimeFormat, DateTimeFormatOptions, DayFormat, MonthFormat, NumericFormat,
@@ -243,6 +275,9 @@ mod intl {
         if style.calendar == Calendar::Gregorian {
             options.set_calendar("gregory");
         }
+        if style.latin_digits {
+            options.set_numbering_system("latn");
+        }
         match style.weekday {
             Some(Width::Long) => options.set_weekday(WeekdayFormat::Long),
             Some(_) => options.set_weekday(WeekdayFormat::Short),
@@ -279,6 +314,53 @@ mod intl {
         })
     }
 
+    /// The parts of `local` in `style`, as (type, text) pairs.
+    fn parts(style: Style, local: i64) -> Vec<(String, String)> {
+        let date = date(local);
+        with_formatter(style, |formatter| {
+            formatter
+                .format_to_parts(&date)
+                .iter()
+                .map(|part| {
+                    let field = |name: &str| {
+                        js_sys::Reflect::get(&part, &JsValue::from_str(name))
+                            .ok()
+                            .and_then(|value| value.as_string())
+                            .unwrap_or_default()
+                    };
+                    (field("type"), field("value"))
+                })
+                .collect()
+        })
+    }
+
+    pub(super) fn date_order() -> [DatePart; 3] {
+        let order: Vec<DatePart> = parts(Style::FIELD_DATE, 0)
+            .into_iter()
+            .filter_map(|(kind, _)| match kind.as_str() {
+                "day" => Some(DatePart::Day),
+                "month" => Some(DatePart::Month),
+                "year" => Some(DatePart::Year),
+                _ => None,
+            })
+            .collect();
+        order
+            .try_into()
+            .unwrap_or([DatePart::Day, DatePart::Month, DatePart::Year])
+    }
+
+    pub(super) fn day_periods() -> (String, String) {
+        let period = |local| {
+            parts(Style::FIELD_TIME, local)
+                .into_iter()
+                // Older engines spell it `dayperiod`.
+                .find(|(kind, _)| kind.eq_ignore_ascii_case("dayPeriod"))
+                .map(|(_, text)| text)
+                .unwrap_or_default()
+        };
+        (period(3 * 3_600), period(15 * 3_600))
+    }
+
     pub(super) fn range(style: Style, first: i64, last: i64) -> String {
         let (start, end) = (date(first), date(last));
         with_formatter(style, |formatter| {
@@ -291,13 +373,21 @@ mod intl {
 /// What native builds show instead: close to `en-GB`, from `strftime` patterns.
 #[cfg(not(target_arch = "wasm32"))]
 mod stand_in {
-    use super::{Style, Width};
+    use super::{DatePart, Style, Width};
     use hermod_protocol::RegionalFormat;
     use jiff::Timestamp;
     use jiff::tz::TimeZone;
 
     /// Native builds have no `Intl` to hand the format to.
     pub(super) fn set_regional(_format: &RegionalFormat) {}
+
+    pub(super) fn date_order() -> [DatePart; 3] {
+        [DatePart::Day, DatePart::Month, DatePart::Year]
+    }
+
+    pub(super) fn day_periods() -> (String, String) {
+        ("AM".to_owned(), "PM".to_owned())
+    }
 
     /// The `strftime` pattern of `style`.
     fn pattern(style: Style) -> String {
@@ -383,6 +473,8 @@ mod tests {
             (Style::DAY_MONTH_LONG, "8 December"),
             (Style::YEARLESS_DAY_MONTH, "8 December"),
             (Style::SHORT_DATE, "08/12/2026"),
+            (Style::FIELD_DATE, "08/12/2026"),
+            (Style::FIELD_TIME, "14:05"),
             (Style::MEDIUM_DATE, "8 Dec 2026"),
             (Style::LONG_DATE, "8 December 2026"),
             (Style::WEEKDAY, "Tuesday"),

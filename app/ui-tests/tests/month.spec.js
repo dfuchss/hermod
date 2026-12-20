@@ -110,8 +110,61 @@ test('month: a crowded day, day numbers and events lead to the week and the edit
   // A free spot of a day creates an event there at nine.
   await days(page).nth(8).click({ position: { x: 10, y: 85 } });
   await expect(dialog(page).getByRole('textbox', { name: 'Title' })).toBeVisible();
-  await expect(dialog(page).getByLabel('Start date')).toHaveValue('2027-03-09');
-  await expect(dialog(page).getByLabel('Start time')).toHaveValue('09:00');
+  await expect(dialog(page).getByRole('textbox', { name: 'Start date', exact: true })).toHaveValue('09/03/2027');
+  await expect(dialog(page).getByRole('textbox', { name: 'Start time', exact: true })).toHaveValue('09:00');
+});
+
+test('month: the editor writes dates and times in the regional format, with a calendar', async ({ app }) => {
+  const page = app.main;
+  await openCalendar(page);
+  await page.keyboard.press('m');
+  await days(page).nth(8).click({ position: { x: 10, y: 85 } });
+  const editor = dialog(page);
+  const field = (name) => editor.getByRole('textbox', { name, exact: true });
+  // en-GB: day first and a 24-hour clock, whatever language the web view itself has.
+  await expect(field('Start date')).toHaveValue('09/03/2027');
+  await expect(field('Start time')).toHaveValue('09:00');
+  await expect(field('End time')).toHaveValue('10:00');
+
+  // A time typed with either clock is written back in 24 hours; the end keeps the length.
+  await field('Start time').fill('4:05 pm');
+  await field('Start time').press('Tab');
+  await expect(field('Start time')).toHaveValue('16:05');
+  await expect(field('End time')).toHaveValue('17:05');
+  await field('Start time').press('ArrowUp');
+  await expect(field('Start time')).toHaveValue('16:15');
+  await expect(field('End time')).toHaveValue('17:15');
+
+  // A date is read day first.
+  await field('End date').fill('12.3.27');
+  await field('End date').press('Tab');
+  await expect(field('End date')).toHaveValue('12/03/2027');
+
+  // The calendar picks a day by click; the end moves with the start.
+  const open = editor.getByRole('button', { name: 'Choose start date' });
+  const picker = editor.getByRole('dialog', { name: 'Start date' });
+  await open.click();
+  await expect(picker.getByText('March 2027')).toBeVisible();
+  await expect(picker.getByRole('gridcell', { selected: true })).toHaveAccessibleName(day('Tue', '9 March 2027'));
+  await picker.getByRole('gridcell', { name: day('Thu', '11 March 2027') }).click();
+  await expect(picker).toHaveCount(0);
+  await expect(field('Start date')).toHaveValue('11/03/2027');
+  await expect(field('End date')).toHaveValue('14/03/2027');
+
+  // And by keys: arrows, Page Down for the next month, Enter; Escape closes only the calendar.
+  await open.click();
+  await expect(picker.getByRole('gridcell', { name: day('Thu', '11 March 2027') })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('PageDown');
+  await expect(picker.getByText('April 2027')).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(field('Start date')).toHaveValue('12/04/2027');
+  await expect(field('Start date')).toBeFocused();
+  await open.click();
+  await expect(picker).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(picker).toHaveCount(0);
+  await expect(editor.getByRole('textbox', { name: 'Title' })).toBeVisible();
 });
 
 test('month: keys move by month, M, W, L and T switch views', async ({ app }) => {

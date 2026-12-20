@@ -53,7 +53,7 @@ pub(crate) fn week_start(day: i64) -> i64 {
 }
 
 /// The calendar date of a day number.
-fn civil(day: i64) -> Date {
+pub(crate) fn civil(day: i64) -> Date {
     Timestamp::from_second(day * DAY).map_or_else(
         |_| Date::constant(1970, 1, 1),
         |time| time.to_zoned_datetime(TimeZone::UTC).date(),
@@ -61,7 +61,7 @@ fn civil(day: i64) -> Date {
 }
 
 /// The day number of a calendar date.
-fn day_number(date: Date) -> i64 {
+pub(crate) fn day_number(date: Date) -> i64 {
     date.to_zoned_datetime(TimeZone::UTC)
         .map_or(0, |zoned| zoned.timestamp().as_second().div_euclid(DAY))
 }

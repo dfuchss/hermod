@@ -21,6 +21,7 @@ mod contact_editor;
 mod contact_photos;
 mod contacts;
 mod data_location;
+mod date_fields;
 mod dates;
 mod dav_api;
 mod dav_collections;
