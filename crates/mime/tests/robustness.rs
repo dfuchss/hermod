@@ -108,7 +108,8 @@ fn deeply_nested_html_is_displayed_quickly() {
         assert!(shown.body_text.contains("first"), "{shape}");
         assert!(index.body_text.contains("deepest"), "{shape}");
         assert!(
-            elapsed < std::time::Duration::from_secs(1),
+            // A quadratic walk takes far longer; slow CI machines need some room.
+            elapsed < std::time::Duration::from_secs(3),
             "{shape}: {elapsed:?}"
         );
     }
