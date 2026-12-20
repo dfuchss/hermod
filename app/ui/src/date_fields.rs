@@ -283,7 +283,15 @@ pub(crate) fn DateField(
         }
     });
     view! {
-        <div class="date-field">
+        // Escape while the calendar is open closes only the calendar, also before it has taken
+        // the focus from the field.
+        <div class="date-field" on:keydown=move |event: KeyboardEvent| {
+            if event.key() == "Escape" && open.get_untracked() {
+                event.prevent_default();
+                event.stop_propagation();
+                open.set(false);
+            }
+        }>
             <TextField kind=Kind::Date label value on_change input_ref=input />
             <button type="button" class="icon-button date-field-button"
                 aria-label=format!("Choose {}", label.to_lowercase())
@@ -345,6 +353,14 @@ fn focus_day(grid: NodeRef<html::Div>) {
             let _ = day.focus();
         }
     });
+}
+
+/// Whether `event` happened on a day of the calendar (not on its month buttons).
+fn on_day(event: &KeyboardEvent) -> bool {
+    event
+        .target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        .is_some_and(|target| target.class_list().contains("date-picker-day"))
 }
 
 /// What marks a day of the calendar, and what a click on it does.
@@ -414,6 +430,11 @@ fn DatePicker(
             event.prevent_default();
             event.stop_propagation();
             on_pick.run(None);
+        } else if matches!(event.key().as_str(), "Enter" | " ") && on_day(&event) {
+            // The marked day, not the button under the focus: after a month change the focus
+            // reaches the new day only a frame later.
+            event.prevent_default();
+            on_pick.run(Some(focused.get_untracked()));
         } else if let Some(day) = moved(&event.key(), focused.get_untracked()) {
             event.prevent_default();
             go(day);
