@@ -9,7 +9,6 @@
 
 use crate::calendar_time::{self, DAY, MonthGrid};
 use crate::dates::{self, DatePart, Style};
-use crate::event_fields::WEEKDAYS;
 use crate::format;
 use crate::icon::Icon;
 use jiff::civil::{Date, Time};
@@ -18,7 +17,19 @@ use leptos::prelude::*;
 use leptos::web_sys::{HtmlInputElement, KeyboardEvent};
 use wasm_bindgen::JsCast;
 
-/// The numbers in `text`: its runs of digits.
+/// `text` with Arabic-Indic and Persian digits (`٢٠`, `۲۰`) as ASCII digits.
+fn ascii_digits(text: &str) -> String {
+    text.chars()
+        .map(|character| match character {
+            '\u{660}'..='\u{669}' => char::from_u32(u32::from(character) - 0x660 + u32::from('0')),
+            '\u{6f0}'..='\u{6f9}' => char::from_u32(u32::from(character) - 0x6f0 + u32::from('0')),
+            _ => None,
+        }
+        .unwrap_or(character))
+        .collect()
+}
+
+/// The numbers in `text`: its runs of ASCII digits.
 fn numbers(text: &str) -> Vec<&str> {
     text.split(|character: char| !character.is_ascii_digit())
         .filter(|run| !run.is_empty())
@@ -28,7 +39,8 @@ fn numbers(text: &str) -> Vec<&str> {
 /// The date `text` names, read in the regional `order`: `20.12.2026`, `20.12.26`, `20.12` (in
 /// `year`), or ISO `2026-12-20`.
 fn parse_date(text: &str, order: [DatePart; 3], year: Option<i16>) -> Option<Date> {
-    let numbers = numbers(text);
+    let text = ascii_digits(text);
+    let numbers = numbers(&text);
     let order: Vec<DatePart> = if numbers.first().is_some_and(|first| first.len() == 4) {
         vec![DatePart::Year, DatePart::Month, DatePart::Day]
     } else if numbers.len() == 2 {
@@ -48,11 +60,12 @@ fn parse_date(text: &str, order: [DatePart; 3], year: Option<i16>) -> Option<Dat
             DatePart::Day => day = number.parse::<i8>().ok(),
             DatePart::Month => month = number.parse::<i8>().ok(),
             DatePart::Year => {
+                // Two digits are this century's; a year half typed (`202`) is none.
                 let value = number.parse::<i16>().ok()?;
-                found_year = Some(if number.len() <= 2 {
-                    2000 + value
-                } else {
-                    value
+                found_year = Some(match number.len() {
+                    1 | 2 => 2000 + value,
+                    4 => value,
+                    _ => return None,
                 });
             }
         }
@@ -63,6 +76,7 @@ fn parse_date(text: &str, order: [DatePart; 3], year: Option<i16>) -> Option<Dat
 /// The time `text` names: `16:05`, `16.05`, `1605`, `9`, `4:05 PM`, `4 pm`. `am` and `pm` are
 /// the regional words; an `a` or a `p` counts as well.
 fn parse_time(text: &str, (am, pm): (&str, &str)) -> Option<Time> {
+    let text = ascii_digits(text);
     let lower = text.to_lowercase();
     let says = |word: &str| !word.is_empty() && lower.contains(&word.to_lowercase());
     let afternoon = if says(pm) {
@@ -174,6 +188,18 @@ impl Kind {
     }
 }
 
+/// Takes what `input` holds: a value it names is written back in the regional format; text
+/// that names none is passed on as it is.
+fn commit(kind: Kind, input: &HtmlInputElement, value: Signal<String>, on_change: Callback<String>) {
+    let text = input.value();
+    let current = value.get_untracked();
+    let new = kind.read(&text, &current).unwrap_or(text);
+    input.set_value(&kind.text(&new));
+    if new != current {
+        on_change.run(new);
+    }
+}
+
 /// The text field of a date or a time. A value it names is written back in the regional format
 /// when the field is left or Enter is pressed (before the form is submitted).
 #[component]
@@ -184,15 +210,7 @@ fn TextField(
     on_change: Callback<String>,
     input_ref: NodeRef<html::Input>,
 ) -> impl IntoView {
-    let commit = move |input: &HtmlInputElement| {
-        let text = input.value();
-        let current = value.get_untracked();
-        let new = kind.read(&text, &current).unwrap_or(text);
-        input.set_value(&kind.text(&new));
-        if new != current {
-            on_change.run(new);
-        }
-    };
+    let take = move |input: &HtmlInputElement| commit(kind, input, value, on_change);
     let step = move |input: &HtmlInputElement, later: bool| {
         let current = value.get_untracked();
         let shown = kind.read(&input.value(), &current).unwrap_or(current);
@@ -207,11 +225,11 @@ fn TextField(
             autocomplete="off" spellcheck="false" placeholder=kind.placeholder()
             aria-invalid=move || invalid().to_string()
             prop:value=move || kind.text(&value.get())
-            on:change=move |event| commit(&event_target::<HtmlInputElement>(&event))
+            on:change=move |event| take(&event_target::<HtmlInputElement>(&event))
             on:keydown=move |event: KeyboardEvent| {
                 let input = event_target::<HtmlInputElement>(&event);
                 match event.key().as_str() {
-                    "Enter" => commit(&input),
+                    "Enter" => take(&input),
                     "ArrowUp" | "ArrowDown" => {
                         event.prevent_default();
                         step(&input, event.key() == "ArrowUp");
@@ -261,7 +279,16 @@ pub(crate) fn DateField(
                 aria-haspopup="dialog" aria-expanded=move || open.get().to_string()
                 // The calendar keeps the focus, so a click here closes it rather than reopening it.
                 on:mousedown=|event| event.prevent_default()
-                on:click=move |_| open.update(|open| *open = !*open)>
+                on:click=move |_| {
+                    // The field kept the focus, so what was typed is not taken yet: the calendar
+                    // opens on it.
+                    if !open.get_untracked()
+                        && let Some(input) = input.get_untracked()
+                    {
+                        commit(Kind::Date, &input, value, on_change);
+                    }
+                    open.update(|open| *open = !*open);
+                }>
                 <Icon icon=icondata::LuCalendar />
             </button>
             <Show when=move || open.get()>
@@ -330,6 +357,22 @@ fn day_button(day: i64, focused: i64, month: MonthGrid, marks: Marks) -> impl In
             {calendar_time::civil(day).day().to_string()}
         </button>
     }
+}
+
+/// The weekday names over the calendar, regional and from the week start the month view uses.
+fn weekday_heads(today: i64) -> impl IntoView {
+    let first = calendar_time::week_start(today);
+    let heads = (first..first + 7)
+        .map(|day| {
+            view! {
+                <span class="date-picker-weekday" role="columnheader"
+                    aria-label=dates::format(Style::WEEKDAY, day * DAY)>
+                    {dates::format(Style::WEEKDAY_SHORT, day * DAY)}
+                </span>
+            }
+        })
+        .collect_view();
+    view! { <div class="date-picker-week" role="row">{heads}</div> }
 }
 
 /// The month calendar of a date field. `on_pick` gets the day picked, or None for Escape; it
@@ -412,9 +455,7 @@ fn DatePicker(
                 </button>
             </div>
             <div class="date-picker-grid" role="grid" node_ref=grid>
-                <div class="date-picker-week" role="row">
-                    {WEEKDAYS.iter().map(|name| view! { <span class="date-picker-weekday" role="columnheader">{*name}</span> }).collect_view()}
-                </div>
+                {weekday_heads(today)}
                 {weeks}
             </div>
         </div>
@@ -447,6 +488,23 @@ mod tests {
         for text in ["", "31.02.2026", "20.13.2026", "tomorrow", "1.2.3.4"] {
             assert_eq!(parse_date(text, DMY, Some(2026)), None, "{text}");
         }
+    }
+
+    #[test]
+    fn arabic_and_persian_digits_are_read() {
+        let december_20 = Some(Date::constant(2026, 12, 20));
+        assert_eq!(parse_date("٢٠/١٢/٢٠٢٦", DMY, None), december_20);
+        assert_eq!(parse_date("۲۰/۱۲/۲۰۲۶", DMY, None), december_20);
+        let five_past_four = Some(Time::constant(16, 5, 0, 0));
+        assert_eq!(parse_time("١٦:٠٥", ("AM", "PM")), five_past_four);
+        assert_eq!(parse_time("۱۶:۰۵", ("AM", "PM")), five_past_four);
+    }
+
+    #[test]
+    fn a_year_takes_two_or_four_digits() {
+        assert_eq!(parse_date("20.12.6", DMY, None), Some(Date::constant(2006, 12, 20)));
+        assert_eq!(parse_date("20.12.202", DMY, None), None);
+        assert_eq!(parse_date("20.12.20260", DMY, None), None);
     }
 
     #[test]

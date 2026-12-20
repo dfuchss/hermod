@@ -6,10 +6,12 @@ use leptos::html;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-/// The controls Tab can reach.
-const FOCUSABLE: &str = "a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), \
-     select:not([disabled]), textarea:not([disabled]), summary, iframe, \
-     [tabindex]:not([tabindex='-1'])";
+/// The controls Tab can reach: not those taken out of the tab order (`tabindex="-1"`, such as
+/// the days of a date field's calendar besides the focused one).
+const FOCUSABLE: &str = "a[href], button:not([disabled]):not([tabindex='-1']), \
+     input:not([disabled]):not([type=hidden]):not([tabindex='-1']), \
+     select:not([disabled]):not([tabindex='-1']), textarea:not([disabled]):not([tabindex='-1']), \
+     summary, iframe, [tabindex]:not([tabindex='-1'])";
 
 /// Shows `children` as a modal while `open` is true; `on_close` runs when the user closes it
 /// (Escape) and should set `open` to false. `class` adds a class for dialogs of another size.

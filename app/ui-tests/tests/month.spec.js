@@ -165,6 +165,20 @@ test('month: the editor writes dates and times in the regional format, with a ca
   await page.keyboard.press('Escape');
   await expect(picker).toHaveCount(0);
   await expect(editor.getByRole('textbox', { name: 'Title' })).toBeVisible();
+
+  // Tab leaves the calendar after the focused day instead of walking through every day.
+  await open.click();
+  await expect(picker.getByRole('gridcell', { name: day('Mon', '12 April 2027') })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(picker).toHaveCount(0);
+
+  // A date typed and not yet taken: the calendar opens on it.
+  await field('Start date').fill('15.6.27');
+  await open.click();
+  await expect(picker.getByText('June 2027')).toBeVisible();
+  await expect(picker.getByRole('gridcell', { name: day('Tue', '15 June 2027') })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(field('Start date')).toHaveValue('15/06/2027');
 });
 
 test('month: keys move by month, M, W, L and T switch views', async ({ app }) => {

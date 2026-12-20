@@ -43,7 +43,7 @@ const REMINDERS: [(u32, &str); 7] = [
     (1440, "1 day before"),
 ];
 
-pub(crate) const WEEKDAYS: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+const WEEKDAYS: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
 
 /// The editor's state, one signal per field.
 #[derive(Clone, Copy)]
