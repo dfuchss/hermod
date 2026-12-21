@@ -1,9 +1,10 @@
 //! Account passwords in the OS keyring (keyring-core with the platform's native store).
 //!
 //! All passwords share one keyring entry (a JSON map from account id to password), so the
-//! macOS Keychain asks once for the whole app instead of once per account. The entry is read
-//! at most once per run and kept in memory; every change writes the whole map back. Passwords
-//! of older versions (one entry per account) move into the map when they are first read.
+//! macOS Keychain asks once for the whole app instead of once per account. The map is kept in
+//! memory to answer loads; a load it cannot answer and every change read the entry again first,
+//! as another process (the CLI) may have changed it. Passwords of older versions (one entry per
+//! account) move into the map when they are first read.
 //!
 //! Call [`use_platform_keyring`] once at startup. It picks the macOS Keychain, the Windows
 //! Credential Manager or the Secret Service (Linux/BSD, via zbus). Without a store (e.g. Linux
@@ -15,7 +16,7 @@ use crate::error::Error;
 use hermod_core::AccountId;
 use keyring_core::{CredentialStore, Entry};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Service and user name of the one entry holding every password. A service of its own: under
 /// the legacy service any user name could be an account id.
@@ -94,41 +95,53 @@ fn save_in(
     account: &AccountId,
     password: &str,
 ) -> Result<(), Error> {
-    with_secrets(cache, store, |secrets| {
-        let mut passwords = secrets.passwords.clone();
+    change_passwords(cache, store.clone(), |passwords| {
         passwords.insert(account.to_string(), password.to_owned());
-        write_passwords(&secrets.store, &passwords)?;
-        secrets.passwords = passwords;
-        // The map wins from now on, so a legacy entry left behind does no harm.
-        let _ = delete_legacy(&secrets.store, account);
-        Ok(())
-    })
+        true
+    })?;
+    // The map wins from now on, so a legacy entry left behind does no harm.
+    let _ = delete_legacy(&store, account);
+    Ok(())
 }
 
-/// Falls back to the account's legacy entry and moves its password into the map.
+/// A hit in the cache is answered from it. A miss reads the entry again (another process, such
+/// as the CLI, may have added the password), then falls back to the account's legacy entry and
+/// moves its password into the map. A damaged entry is an error.
 fn load_in(
     cache: &Mutex<Option<CachedSecrets>>,
     store: Arc<CredentialStore>,
     account: &AccountId,
 ) -> Result<Option<String>, Error> {
-    with_secrets(cache, store, |secrets| {
-        if let Some(password) = secrets.passwords.get(account.as_str()) {
-            return Ok(Some(password.clone()));
-        }
-        let password = match legacy_entry(&secrets.store, account)?.get_password() {
-            Ok(password) => password,
-            Err(keyring_core::Error::NoEntry) => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        let mut passwords = secrets.passwords.clone();
-        passwords.insert(account.to_string(), password.clone());
-        // If the map cannot be written, the legacy entry stays and is read again next time.
-        if write_passwords(&secrets.store, &passwords).is_ok() {
-            secrets.passwords = passwords;
-            let _ = delete_legacy(&secrets.store, account);
-        }
-        Ok(Some(password))
-    })
+    let mut cached = lock(cache);
+    if let Some(password) =
+        cached_passwords(&cached, &store).and_then(|passwords| passwords.get(account.as_str()))
+    {
+        return Ok(Some(password.clone()));
+    }
+    let mut passwords = read_passwords(&store)?;
+    let found = passwords.get(account.as_str()).cloned();
+    *cached = Some(CachedSecrets {
+        store: store.clone(),
+        passwords: passwords.clone(),
+    });
+    if found.is_some() {
+        return Ok(found);
+    }
+    let password = match legacy_entry(&store, account)?.get_password() {
+        Ok(password) => password,
+        Err(keyring_core::Error::NoEntry) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    passwords.insert(account.to_string(), password.clone());
+    // If the map cannot be written, the legacy entry stays and is read again next time.
+    if write_passwords(&store, &passwords).is_ok() {
+        *cached = Some(CachedSecrets {
+            store: store.clone(),
+            passwords,
+        });
+        let _ = delete_legacy(&store, account);
+    }
+    Ok(Some(password))
 }
 
 fn delete_in(
@@ -136,36 +149,46 @@ fn delete_in(
     store: Arc<CredentialStore>,
     account: &AccountId,
 ) -> Result<(), Error> {
-    with_secrets(cache, store, |secrets| {
-        if secrets.passwords.contains_key(account.as_str()) {
-            let mut passwords = secrets.passwords.clone();
-            passwords.remove(account.as_str());
-            write_passwords(&secrets.store, &passwords)?;
-            secrets.passwords = passwords;
-        }
-        delete_legacy(&secrets.store, account)
-    })
+    change_passwords(cache, store.clone(), |passwords| {
+        passwords.remove(account.as_str()).is_some()
+    })?;
+    delete_legacy(&store, account)
 }
 
-/// Runs `action` on the secrets of `store`, read from the keyring unless `cache` holds them
-/// already. The lock is held throughout, so concurrent changes never lose one another.
-fn with_secrets<T>(
+/// Applies `change` (true if it changed anything) to the entry as stored right now, not to the
+/// cache: another process may have changed the entry since it was read. The lock is held
+/// throughout, so concurrent changes in this process never lose one another. A damaged entry
+/// is started afresh, as its passwords are lost anyway and it must not block new ones.
+fn change_passwords(
     cache: &Mutex<Option<CachedSecrets>>,
     store: Arc<CredentialStore>,
-    action: impl FnOnce(&mut CachedSecrets) -> Result<T, Error>,
-) -> Result<T, Error> {
-    let mut cached = cache.lock().unwrap_or_else(PoisonError::into_inner);
-    let current = cached
+    change: impl FnOnce(&mut Passwords) -> bool,
+) -> Result<(), Error> {
+    let mut cached = lock(cache);
+    let mut passwords = match read_passwords(&store) {
+        Err(Error::Keyring(keyring_core::Error::BadDataFormat(..))) => Passwords::new(),
+        read => read?,
+    };
+    if change(&mut passwords) {
+        write_passwords(&store, &passwords)?;
+    }
+    *cached = Some(CachedSecrets { store, passwords });
+    Ok(())
+}
+
+/// The cached passwords, if `cache` holds those of `store`.
+fn cached_passwords<'cache>(
+    cache: &'cache Option<CachedSecrets>,
+    store: &Arc<CredentialStore>,
+) -> Option<&'cache Passwords> {
+    cache
         .as_ref()
-        .is_some_and(|secrets| Arc::ptr_eq(&secrets.store, &store));
-    if !current {
-        let passwords = read_passwords(&store)?;
-        *cached = Some(CachedSecrets { store, passwords });
-    }
-    match cached.as_mut() {
-        Some(secrets) => action(secrets),
-        None => unreachable!("the cache was just filled"),
-    }
+        .filter(|secrets| Arc::ptr_eq(&secrets.store, store))
+        .map(|secrets| &secrets.passwords)
+}
+
+fn lock(cache: &Mutex<Option<CachedSecrets>>) -> MutexGuard<'_, Option<CachedSecrets>> {
+    cache.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The passwords of the secrets entry; none if there is no entry yet.
@@ -388,6 +411,62 @@ mod tests {
         assert_eq!(
             load_in(&cache, first, &account("work")).unwrap().as_deref(),
             Some("secret")
+        );
+    }
+
+    #[test]
+    fn a_save_keeps_a_password_another_process_added() {
+        let store = mock_store();
+        let cache = empty_cache();
+        save_in(&cache, store.clone(), &account("work"), "one").unwrap();
+        // The CLI writes the entry behind the cache's back.
+        let mut theirs = read_passwords(&store).unwrap();
+        theirs.insert("cli".to_owned(), "two".to_owned());
+        write_passwords(&store, &theirs).unwrap();
+
+        save_in(&cache, store.clone(), &account("home"), "three").unwrap();
+        let stored = read_passwords(&store).unwrap();
+        assert_eq!(stored.get("cli").map(String::as_str), Some("two"));
+        assert_eq!(stored.get("work").map(String::as_str), Some("one"));
+        assert_eq!(stored.get("home").map(String::as_str), Some("three"));
+    }
+
+    #[test]
+    fn a_load_finds_a_password_another_process_added() {
+        let store = mock_store();
+        let cache = empty_cache();
+        save_in(&cache, store.clone(), &account("work"), "one").unwrap();
+        assert_eq!(
+            load_in(&cache, store.clone(), &account("cli")).unwrap(),
+            None
+        );
+        let mut theirs = read_passwords(&store).unwrap();
+        theirs.insert("cli".to_owned(), "two".to_owned());
+        write_passwords(&store, &theirs).unwrap();
+
+        assert_eq!(
+            load_in(&cache, store, &account("cli")).unwrap().as_deref(),
+            Some("two")
+        );
+    }
+
+    #[test]
+    fn a_damaged_entry_fails_loads_but_not_saves() {
+        let store = mock_store();
+        secrets_entry(&store)
+            .unwrap()
+            .set_password("not json")
+            .unwrap();
+        let cache = empty_cache();
+        assert!(load_in(&cache, store.clone(), &account("work")).is_err());
+        delete_in(&cache, store.clone(), &account("work")).unwrap();
+
+        save_in(&cache, store.clone(), &account("work"), "new").unwrap();
+        assert_eq!(
+            load_in(&empty_cache(), store, &account("work"))
+                .unwrap()
+                .as_deref(),
+            Some("new")
         );
     }
 }
