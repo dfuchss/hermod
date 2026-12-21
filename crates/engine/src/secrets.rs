@@ -1,5 +1,10 @@
 //! Account passwords in the OS keyring (keyring-core with the platform's native store).
 //!
+//! All passwords share one keyring entry (a JSON map from account id to password), so the
+//! macOS Keychain asks once for the whole app instead of once per account. The entry is read
+//! at most once per run and kept in memory; every change writes the whole map back. Passwords
+//! of older versions (one entry per account) move into the map when they are first read.
+//!
 //! Call [`use_platform_keyring`] once at startup. It picks the macOS Keychain, the Windows
 //! Credential Manager or the Secret Service (Linux/BSD, via zbus). Without a store (e.g. Linux
 //! without a Secret Service daemon) it fails; there is deliberately no file fallback, callers
@@ -9,10 +14,30 @@
 use crate::error::Error;
 use hermod_core::AccountId;
 use keyring_core::{CredentialStore, Entry};
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
-/// Service name of Hermod's keyring entries; the user name is the account id.
-const KEYRING_SERVICE: &str = "org.fuchss.hermod";
+/// Service and user name of the one entry holding every password. A service of its own: under
+/// the legacy service any user name could be an account id.
+const SECRETS_SERVICE: &str = "org.fuchss.hermod.secrets";
+const SECRETS_USER: &str = "passwords";
+
+/// Service name of the legacy per-account entries (Hermod 0.1); the user name is the account id.
+const LEGACY_SERVICE: &str = "org.fuchss.hermod";
+
+/// Passwords by account id, as stored in the secrets entry.
+type Passwords = BTreeMap<String, String>;
+
+/// The secrets entry as last read from or written to `store`.
+struct CachedSecrets {
+    /// The store the passwords came from. Holding it keeps its address from being reused, so a
+    /// swapped default store (tests install mock stores) is never mistaken for this one.
+    store: Arc<CredentialStore>,
+    passwords: Passwords,
+}
+
+/// The process's cache of the secrets entry of the default store.
+static CACHE: Mutex<Option<CachedSecrets>> = Mutex::new(None);
 
 /// Makes the platform's native credential store the default store of keyring-core.
 pub fn use_platform_keyring() -> Result<(), Error> {
@@ -44,33 +69,164 @@ fn platform_store() -> Result<Arc<CredentialStore>, Error> {
     )
 }
 
+/// Stores the account's password, replacing an older one (also a legacy entry).
 pub fn save_password(account: &AccountId, password: &str) -> Result<(), Error> {
-    Ok(entry(account)?.set_password(password)?)
+    save_in(&CACHE, default_store()?, account, password)
 }
 
 /// The stored password, or None if the keyring has none for the account.
 pub fn load_password(account: &AccountId) -> Result<Option<String>, Error> {
-    match entry(account)?.get_password() {
-        Ok(password) => Ok(Some(password)),
-        Err(keyring_core::Error::NoEntry) => Ok(None),
+    load_in(&CACHE, default_store()?, account)
+}
+
+/// Deletes the account's password (also a legacy entry); nothing stored is fine.
+pub fn delete_password(account: &AccountId) -> Result<(), Error> {
+    delete_in(&CACHE, default_store()?, account)
+}
+
+fn default_store() -> Result<Arc<CredentialStore>, Error> {
+    keyring_core::get_default_store().ok_or_else(|| keyring_core::Error::NoDefaultStore.into())
+}
+
+fn save_in(
+    cache: &Mutex<Option<CachedSecrets>>,
+    store: Arc<CredentialStore>,
+    account: &AccountId,
+    password: &str,
+) -> Result<(), Error> {
+    with_secrets(cache, store, |secrets| {
+        let mut passwords = secrets.passwords.clone();
+        passwords.insert(account.to_string(), password.to_owned());
+        write_passwords(&secrets.store, &passwords)?;
+        secrets.passwords = passwords;
+        // The map wins from now on, so a legacy entry left behind does no harm.
+        let _ = delete_legacy(&secrets.store, account);
+        Ok(())
+    })
+}
+
+/// Falls back to the account's legacy entry and moves its password into the map.
+fn load_in(
+    cache: &Mutex<Option<CachedSecrets>>,
+    store: Arc<CredentialStore>,
+    account: &AccountId,
+) -> Result<Option<String>, Error> {
+    with_secrets(cache, store, |secrets| {
+        if let Some(password) = secrets.passwords.get(account.as_str()) {
+            return Ok(Some(password.clone()));
+        }
+        let password = match legacy_entry(&secrets.store, account)?.get_password() {
+            Ok(password) => password,
+            Err(keyring_core::Error::NoEntry) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let mut passwords = secrets.passwords.clone();
+        passwords.insert(account.to_string(), password.clone());
+        // If the map cannot be written, the legacy entry stays and is read again next time.
+        if write_passwords(&secrets.store, &passwords).is_ok() {
+            secrets.passwords = passwords;
+            let _ = delete_legacy(&secrets.store, account);
+        }
+        Ok(Some(password))
+    })
+}
+
+fn delete_in(
+    cache: &Mutex<Option<CachedSecrets>>,
+    store: Arc<CredentialStore>,
+    account: &AccountId,
+) -> Result<(), Error> {
+    with_secrets(cache, store, |secrets| {
+        if secrets.passwords.contains_key(account.as_str()) {
+            let mut passwords = secrets.passwords.clone();
+            passwords.remove(account.as_str());
+            write_passwords(&secrets.store, &passwords)?;
+            secrets.passwords = passwords;
+        }
+        delete_legacy(&secrets.store, account)
+    })
+}
+
+/// Runs `action` on the secrets of `store`, read from the keyring unless `cache` holds them
+/// already. The lock is held throughout, so concurrent changes never lose one another.
+fn with_secrets<T>(
+    cache: &Mutex<Option<CachedSecrets>>,
+    store: Arc<CredentialStore>,
+    action: impl FnOnce(&mut CachedSecrets) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let mut cached = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    let current = cached
+        .as_ref()
+        .is_some_and(|secrets| Arc::ptr_eq(&secrets.store, &store));
+    if !current {
+        let passwords = read_passwords(&store)?;
+        *cached = Some(CachedSecrets { store, passwords });
+    }
+    match cached.as_mut() {
+        Some(secrets) => action(secrets),
+        None => unreachable!("the cache was just filled"),
+    }
+}
+
+/// The passwords of the secrets entry; none if there is no entry yet.
+fn read_passwords(store: &Arc<CredentialStore>) -> Result<Passwords, Error> {
+    match secrets_entry(store)?.get_password() {
+        Ok(text) => serde_json::from_str(&text).map_err(|error| {
+            keyring_core::Error::BadDataFormat(text.into_bytes(), Box::new(error)).into()
+        }),
+        Err(keyring_core::Error::NoEntry) => Ok(Passwords::new()),
         Err(error) => Err(error.into()),
     }
 }
 
-pub fn delete_password(account: &AccountId) -> Result<(), Error> {
-    match entry(account)?.delete_credential() {
+fn write_passwords(store: &Arc<CredentialStore>, passwords: &Passwords) -> Result<(), Error> {
+    let text = serde_json::to_string(passwords)
+        .map_err(|error| keyring_core::Error::Invalid("passwords".into(), error.to_string()))?;
+    Ok(secrets_entry(store)?.set_password(&text)?)
+}
+
+fn delete_legacy(store: &Arc<CredentialStore>, account: &AccountId) -> Result<(), Error> {
+    match legacy_entry(store, account)?.delete_credential() {
         Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
         Err(error) => Err(error.into()),
     }
 }
 
-fn entry(account: &AccountId) -> Result<Entry, Error> {
-    Ok(Entry::new(KEYRING_SERVICE, &account.to_string())?)
+fn secrets_entry(store: &Arc<CredentialStore>) -> Result<Entry, Error> {
+    Ok(Entry::new_in_store(store, SECRETS_SERVICE, SECRETS_USER)?)
+}
+
+fn legacy_entry(store: &Arc<CredentialStore>, account: &AccountId) -> Result<Entry, Error> {
+    Ok(Entry::new_in_store(
+        store,
+        LEGACY_SERVICE,
+        account.as_str(),
+    )?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mock_store() -> Arc<CredentialStore> {
+        keyring_core::mock::Store::new().unwrap()
+    }
+
+    fn empty_cache() -> Mutex<Option<CachedSecrets>> {
+        Mutex::new(None)
+    }
+
+    fn account(id: &str) -> AccountId {
+        AccountId::new(id).unwrap()
+    }
+
+    fn legacy_password(store: &Arc<CredentialStore>, id: &str) -> Option<String> {
+        match legacy_entry(store, &account(id)).unwrap().get_password() {
+            Ok(password) => Some(password),
+            Err(keyring_core::Error::NoEntry) => None,
+            Err(error) => panic!("legacy entry: {error}"),
+        }
+    }
 
     #[test]
     fn passwords_round_trip_through_the_default_store() {
@@ -83,5 +239,155 @@ mod tests {
 
         delete_password(&account).unwrap();
         assert_eq!(load_password(&account).unwrap(), None);
+    }
+
+    #[test]
+    fn passwords_round_trip_through_the_secrets_entry() {
+        let store = mock_store();
+        let cache = empty_cache();
+        save_in(&cache, store.clone(), &account("work"), "secret").unwrap();
+        save_in(&cache, store.clone(), &account("work"), "newer").unwrap();
+        assert_eq!(
+            load_in(&cache, store.clone(), &account("work"))
+                .unwrap()
+                .as_deref(),
+            Some("newer")
+        );
+        // Read anew from the keyring, as in the next run.
+        assert_eq!(
+            load_in(&empty_cache(), store.clone(), &account("work"))
+                .unwrap()
+                .as_deref(),
+            Some("newer")
+        );
+        assert_eq!(legacy_password(&store, "work"), None);
+
+        delete_in(&cache, store.clone(), &account("work")).unwrap();
+        assert_eq!(
+            load_in(&cache, store.clone(), &account("work")).unwrap(),
+            None
+        );
+        assert_eq!(
+            load_in(&empty_cache(), store, &account("work")).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn one_entry_holds_the_passwords_of_several_accounts() {
+        let store = mock_store();
+        let cache = empty_cache();
+        save_in(&cache, store.clone(), &account("work"), "one").unwrap();
+        save_in(&cache, store.clone(), &account("home"), "two").unwrap();
+
+        let stored = read_passwords(&store).unwrap();
+        let expected = Passwords::from([
+            ("home".to_owned(), "two".to_owned()),
+            ("work".to_owned(), "one".to_owned()),
+        ]);
+        assert_eq!(stored, expected);
+
+        delete_in(&cache, store.clone(), &account("work")).unwrap();
+        let fresh = empty_cache();
+        assert_eq!(
+            load_in(&fresh, store.clone(), &account("work")).unwrap(),
+            None
+        );
+        assert_eq!(
+            load_in(&fresh, store, &account("home")).unwrap().as_deref(),
+            Some("two")
+        );
+    }
+
+    #[test]
+    fn a_legacy_password_moves_into_the_secrets_entry() {
+        let store = mock_store();
+        legacy_entry(&store, &account("work"))
+            .unwrap()
+            .set_password("old")
+            .unwrap();
+
+        let cache = empty_cache();
+        assert_eq!(
+            load_in(&cache, store.clone(), &account("work"))
+                .unwrap()
+                .as_deref(),
+            Some("old")
+        );
+        assert_eq!(legacy_password(&store, "work"), None);
+        assert_eq!(
+            read_passwords(&store)
+                .unwrap()
+                .get("work")
+                .map(String::as_str),
+            Some("old")
+        );
+        assert_eq!(
+            load_in(&cache, store, &account("work")).unwrap().as_deref(),
+            Some("old")
+        );
+    }
+
+    #[test]
+    fn deleting_a_password_deletes_its_legacy_entry() {
+        let store = mock_store();
+        legacy_entry(&store, &account("work"))
+            .unwrap()
+            .set_password("old")
+            .unwrap();
+
+        let cache = empty_cache();
+        delete_in(&cache, store.clone(), &account("work")).unwrap();
+        assert_eq!(legacy_password(&store, "work"), None);
+        assert_eq!(load_in(&cache, store, &account("work")).unwrap(), None);
+    }
+
+    #[test]
+    fn saving_a_password_replaces_its_legacy_entry() {
+        let store = mock_store();
+        legacy_entry(&store, &account("work"))
+            .unwrap()
+            .set_password("old")
+            .unwrap();
+
+        save_in(&empty_cache(), store.clone(), &account("work"), "new").unwrap();
+        assert_eq!(legacy_password(&store, "work"), None);
+        assert_eq!(
+            load_in(&empty_cache(), store, &account("work"))
+                .unwrap()
+                .as_deref(),
+            Some("new")
+        );
+    }
+
+    #[test]
+    fn concurrent_saves_keep_every_password() {
+        let store = mock_store();
+        let cache = empty_cache();
+        let ids: Vec<String> = (0..8).map(|number| format!("account-{number}")).collect();
+        std::thread::scope(|scope| {
+            for id in &ids {
+                let (cache, store) = (&cache, store.clone());
+                scope.spawn(move || save_in(cache, store, &account(id), id).unwrap());
+            }
+        });
+
+        let stored = read_passwords(&store).unwrap();
+        assert_eq!(stored.len(), ids.len());
+        for id in &ids {
+            assert_eq!(stored.get(id), Some(id));
+        }
+    }
+
+    #[test]
+    fn another_store_is_read_anew() {
+        let (first, second) = (mock_store(), mock_store());
+        let cache = empty_cache();
+        save_in(&cache, first.clone(), &account("work"), "secret").unwrap();
+        assert_eq!(load_in(&cache, second, &account("work")).unwrap(), None);
+        assert_eq!(
+            load_in(&cache, first, &account("work")).unwrap().as_deref(),
+            Some("secret")
+        );
     }
 }
