@@ -114,31 +114,57 @@ fn is_invisible(character: char) -> bool {
     )
 }
 
-/// Splits a plain text body so separator lines become rules; the stored text is untouched.
+/// Splits a plain text body for display; the stored text is untouched. Separator lines become
+/// rules, and rules with only blank lines between them merge into one. A run of blank lines
+/// shows as one, and blank lines at the start, the end and around a rule go.
 pub(crate) fn blocks(text: &str) -> Vec<Block<'_>> {
     let mut result = Vec::new();
-    let mut start = 0;
+    // The text lines not yet pushed, as a range of `text`.
+    let mut run: Option<(usize, usize)> = None;
+    // Blank lines seen since the last text line: zero, one (kept in the run) or more.
+    let mut blanks = 0;
     let mut position = 0;
     for line in text.split_inclusive('\n') {
-        let end = position + line.len();
+        let (start, end) = (position, position + line.len());
+        position = end;
         if is_separator_line(line) {
-            let between = &text[start..position];
-            // Rules with only blank lines between them merge into one.
-            let merges = result.last() == Some(&Block::Rule) && between.trim().is_empty();
-            if !merges {
-                if !between.is_empty() {
-                    result.push(Block::Text(between));
-                }
+            push_run(&mut result, text, run.take());
+            if result.last() != Some(&Block::Rule) {
                 result.push(Block::Rule);
             }
-            start = end;
+            blanks = 0;
+        } else if is_blank(line) {
+            blanks += 1;
+        } else {
+            run = Some(match run {
+                // No or one blank line since the last text line: the run goes on as it is.
+                Some((run_start, _)) if blanks <= 1 => (run_start, end),
+                // More: the run ends and one blank line stands for them all.
+                Some(open) => {
+                    push_run(&mut result, text, Some(open));
+                    result.push(Block::Text("\n"));
+                    (start, end)
+                }
+                // At the start or after a rule, blank lines before the text go.
+                None => (start, end),
+            });
+            blanks = 0;
         }
-        position = end;
     }
-    if start < text.len() {
-        result.push(Block::Text(&text[start..]));
-    }
+    push_run(&mut result, text, run);
     result
+}
+
+fn push_run<'a>(result: &mut Vec<Block<'a>>, text: &'a str, run: Option<(usize, usize)>) {
+    if let Some((start, end)) = run {
+        result.push(Block::Text(&text[start..end]));
+    }
+}
+
+/// Whether `line` shows nothing: only whitespace and invisible characters.
+fn is_blank(line: &str) -> bool {
+    line.chars()
+        .all(|character| character.is_whitespace() || is_invisible(character))
 }
 
 /// The address of a `mailto:` link, without the scheme and any `?subject=…` part.
@@ -193,6 +219,22 @@ mod tests {
             [Block::Text("Hi\n"), Block::Rule, Block::Text("Bye\n")]
         );
         assert_eq!(blocks("--\n==\n"), [Block::Text("--\n==\n")]);
+    }
+
+    #[test]
+    fn blank_line_runs_show_as_one() {
+        assert_eq!(
+            blocks("\n \nHi\n\nthere\n\n  \n\u{200B}\nBye\n\n\n"),
+            [
+                Block::Text("Hi\n\nthere\n"),
+                Block::Text("\n"),
+                Block::Text("Bye\n")
+            ]
+        );
+        assert_eq!(
+            blocks("Hi\n\n\n-----\n\n\nBye"),
+            [Block::Text("Hi\n"), Block::Rule, Block::Text("Bye")]
+        );
     }
 
     #[test]
