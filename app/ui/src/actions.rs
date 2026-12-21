@@ -8,7 +8,7 @@ use crate::icon::Icon;
 use crate::keys;
 use crate::roles::Role;
 use crate::sidebar::mailbox_icon;
-use crate::state::{Dialog, ListData, Ui};
+use crate::state::{Dialog, ListData, NoticeKind, Ui};
 use crate::tree::mailbox_tree;
 use crate::triage::{self, Availability, FLAGGED, SEEN, Triage};
 use hermod_protocol::ReplyKind;
@@ -155,6 +155,7 @@ pub(crate) fn MessageActions(
                 <crate::rules::CreateRuleButton account=open.account.get_value() sender subject />
             })}
             {(!in_window).then(|| view! { <OpenWindowButton id=open.id /> })}
+            <SourceButton id=open.id />
             <SaveButton id=open.id />
             <PrintButton print />
         </div>
@@ -194,6 +195,69 @@ fn SaveButton(id: i64) -> impl IntoView {
         <button class="icon-button" aria-label="Save as .eml" data-tooltip="Save as .eml" on:click=save>
             <Icon icon=icondata::LuDownload />
         </button>
+    }
+}
+
+/// Shows the open message as stored (headers and body) in a dialog, with Copy.
+#[component]
+fn SourceButton(id: i64) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let shown = RwSignal::new(false);
+    let source = RwSignal::new(None::<String>);
+    let show = move |_| {
+        source.set(None);
+        shown.set(true);
+        leptos::task::spawn_local(async move {
+            match crate::transfer::message_source(id).await {
+                Ok(text) => source.set(Some(text)),
+                Err(error) => {
+                    shown.set(false);
+                    ui.report::<()>(Err(error));
+                }
+            }
+        });
+    };
+    let copy = move |_| {
+        let Some(text) = source.get_untracked() else {
+            return;
+        };
+        let Some(clipboard) = web_sys::window().map(|window| window.navigator().clipboard())
+        else {
+            return;
+        };
+        let promise = clipboard.write_text(&text);
+        leptos::task::spawn_local(async move {
+            match wasm_bindgen_futures::JsFuture::from(promise).await {
+                Ok(_) => ui.notify(NoticeKind::Success, "Source copied"),
+                Err(_) => ui.notify(
+                    NoticeKind::Info,
+                    "The source could not be copied: the system did not allow it.",
+                ),
+            }
+        });
+    };
+    view! {
+        <button class="icon-button" aria-label="View source" data-tooltip="View source" on:click=show>
+            <Icon icon=icondata::LuCode />
+        </button>
+        <Modal open=shown on_close=move || shown.set(false) class="source-dialog">
+            <div class="dialog-body">
+                <div class="dialog-header">
+                    <div class="dialog-icon"><Icon icon=icondata::LuCode /></div>
+                    <div>
+                        <h3>"Message source"</h3>
+                        <p>"The message as stored: headers and body."</p>
+                    </div>
+                </div>
+                <pre class="source-view" tabindex="0" aria-label="Message source">
+                    {move || source.get().unwrap_or_else(|| "Loading…".to_owned())}
+                </pre>
+                <div class="dialog-actions">
+                    <button type="button" disabled=move || source.with(Option::is_none) on:click=copy>"Copy"</button>
+                    <button type="button" class="primary" autofocus on:click=move |_| shown.set(false)>"Close"</button>
+                </div>
+            </div>
+        </Modal>
     }
 }
 

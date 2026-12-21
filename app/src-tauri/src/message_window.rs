@@ -453,6 +453,7 @@ const OWN_ID: &[&str] = &[
     "load_remote_images",
     "download_message",
     "save_message_eml",
+    "message_source",
     "reply_draft",
 ];
 

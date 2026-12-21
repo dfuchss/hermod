@@ -116,6 +116,12 @@ impl<C: Connector> Engine<C> {
         write_private(path, raw).await
     }
 
+    /// The stored message as bytes for a source view: as the reader gets it (the start of one
+    /// too large to read into memory, the stand-in of one not downloaded).
+    pub async fn message_source(&self, message: MessageId) -> Result<Vec<u8>, Error> {
+        self.readable_raw(message).await
+    }
+
     /// How many messages `mailbox` lists.
     async fn mailbox_size(&self, mailbox: MailboxId) -> Result<u64, Error> {
         self.store

@@ -79,6 +79,8 @@ crate::tauri::commands! {
 
     fn save_message_eml(id: i64, subject: &str) -> bool;
 
+    pub(crate) fn message_source(id: i64) -> String;
+
     fn apply_settings_import(choice: &SettingsImport) -> SettingsImported;
 }
 

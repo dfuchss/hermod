@@ -1006,6 +1006,14 @@ button.address-button.sender-button { display: inline-flex; align-items: baselin
   font-size: var(--text-sm); color: var(--text-secondary);
 }
 .discard-offer p { margin: 0; }
+/* The message source: the dialog is as wide as dialogs get; the text scrolls inside it. */
+.dialog.source-dialog { width: min(calc(var(--dialog-lg) + 200px), calc(100vw - var(--dialog-margin))); overflow-y: hidden; }
+.source-view {
+  margin: 0; height: min(60vh, 640px); overflow: auto; padding: var(--space-3) var(--space-4);
+  background: var(--surface-sunken); border: 1px solid var(--line); border-radius: var(--radius-md);
+  color: var(--text); font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.5;
+  white-space: pre; tab-size: 4; user-select: text; -webkit-user-select: text;
+}
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
 .dialog-actions button { min-width: 84px; }
 /* In a dialog that scrolls, its buttons stay at the bottom edge. */

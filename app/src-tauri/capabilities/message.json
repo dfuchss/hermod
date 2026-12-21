@@ -38,6 +38,7 @@
     "allow-transfer-progress",
     "allow-cancel-transfer",
     "allow-save-message-eml",
+    "allow-message-source",
     "allow-print-message",
     "allow-set-flags",
     "allow-move-messages",

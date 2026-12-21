@@ -198,6 +198,16 @@ pub(crate) async fn save_message_eml(
     Ok(true)
 }
 
+/// The stored message as text for the source view (bytes decoded lossy as UTF-8).
+#[tauri::command]
+pub(crate) async fn message_source(
+    state: State<'_, AppState>,
+    id: i64,
+) -> CommandResult<String> {
+    let raw = state.engine.message_source(MessageId(id)).await?;
+    Ok(String::from_utf8_lossy(&raw).into_owned())
+}
+
 /// Downloads message `id`, one too large to download by itself, from its server, streamed to
 /// disk (progress in bytes under `transfer`); afterwards it is stored whole like any message.
 /// A failed or cancelled download leaves it as it was.
