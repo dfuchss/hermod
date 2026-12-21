@@ -74,6 +74,48 @@ fn push_text(result: &mut Vec<Segment>, text: &str) {
     }
 }
 
+/// A stretch of a plain text body: text to show, or a separator line to draw as a rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Block<'a> {
+    Text(&'a str),
+    Rule,
+}
+
+/// Whether `line` is only a separator: at least five characters, trimmed, all from a
+/// separator set. `-- ` (the signature delimiter) is too short and stays text.
+fn is_separator_line(line: &str) -> bool {
+    let line = line.trim();
+    line.chars().count() >= 5
+        && line.chars().all(|character| {
+            matches!(
+                character,
+                '-' | '_' | '=' | '*' | '~' | '#' | '+' | '.' | '\u{2010}'..='\u{2015}' | '\u{2500}'..='\u{257F}'
+            )
+        })
+}
+
+/// Splits a plain text body so separator lines become rules; the stored text is untouched.
+pub(crate) fn blocks(text: &str) -> Vec<Block<'_>> {
+    let mut result = Vec::new();
+    let mut start = 0;
+    let mut position = 0;
+    for line in text.split_inclusive('\n') {
+        let end = position + line.len();
+        if is_separator_line(line) {
+            if start < position {
+                result.push(Block::Text(&text[start..position]));
+            }
+            result.push(Block::Rule);
+            start = end;
+        }
+        position = end;
+    }
+    if start < text.len() {
+        result.push(Block::Text(&text[start..]));
+    }
+    result
+}
+
 /// The address of a `mailto:` link, without the scheme and any `?subject=…` part.
 pub(crate) fn mail_address(link: &str) -> &str {
     let address = link.get(7..).unwrap_or_default();
@@ -86,6 +128,22 @@ mod tests {
 
     fn text(value: &str) -> Segment {
         Segment::Text(value.to_owned())
+    }
+
+    #[test]
+    fn separator_lines_become_rules() {
+        assert_eq!(
+            blocks("Hi\n\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\nBye\n  =====  \n"),
+            [Block::Text("Hi\n"), Block::Rule, Block::Text("Bye\n"), Block::Rule]
+        );
+        assert_eq!(blocks("-----"), [Block::Rule]);
+    }
+
+    #[test]
+    fn short_or_mixed_lines_stay_text() {
+        for text in ["-- \nSignature", "----", "--- hello ---", "a-----"] {
+            assert_eq!(blocks(text), [Block::Text(text)]);
+        }
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::api;
 use crate::authentication::{DomainBadges, DomainNotes, SenderDomain};
 use crate::format;
 use crate::icon::Icon;
-use crate::links::{self, Segment};
+use crate::links::{self, Block, Segment};
 use crate::printing::{PrintBody, PrintDocument, Printing};
 use crate::reading::{Attachments, HtmlChoice};
 use crate::remote_images::{RemoteImagesBar, RemoteView};
@@ -510,12 +510,18 @@ fn MessageBody(
 /// native confirmation, mail links open the compose window.
 #[component]
 fn LinkedText(text: String) -> impl IntoView {
-    let parts = links::segments(&text)
+    let parts = links::blocks(&text)
         .into_iter()
-        .map(|segment| match segment {
-            Segment::Text(text) => text.into_any(),
-            Segment::Web(url) => view! { <TextLink url mail=false/> }.into_any(),
-            Segment::Mail(url) => view! { <TextLink url mail=true/> }.into_any(),
+        .flat_map(|block| match block {
+            Block::Rule => vec![view! { <hr class="body-rule"/> }.into_any()],
+            Block::Text(text) => links::segments(text)
+                .into_iter()
+                .map(|segment| match segment {
+                    Segment::Text(text) => text.into_any(),
+                    Segment::Web(url) => view! { <TextLink url mail=false/> }.into_any(),
+                    Segment::Mail(url) => view! { <TextLink url mail=true/> }.into_any(),
+                })
+                .collect(),
         })
         .collect_view();
     view! { <pre class="body">{parts}</pre> }

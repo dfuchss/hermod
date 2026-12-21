@@ -2541,3 +2541,6 @@ p.rule-problem { padding: var(--space-2) var(--space-3); border-radius: var(--ra
 .rule-accounts { display: flex; flex-direction: column; gap: var(--space-2); }
 .rule-accounts .field-label { font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text-secondary); }
 .rule-account-list { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+
+/* A separator line of a plain text mail, drawn as a thin rule instead of wrapping text. */
+.body-rule { border: 0; border-top: 1px solid var(--line-strong); margin: var(--space-2) 0; }
