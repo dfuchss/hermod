@@ -10,8 +10,8 @@ use crate::state::{NoticeKind, Ui};
 use crate::tauri::call;
 use gloo_timers::future::TimeoutFuture;
 use hermod_protocol::{
-    ExportReport, ImportIssueKind, MessageSource, ImportReport, MailboxSummary, SettingsChange, SettingsImport,
-    SettingsImported, SettingsPreview, TransferProgress,
+    ExportReport, ImportIssueKind, ImportReport, MailboxSummary, MessageSource, SettingsChange,
+    SettingsImport, SettingsImported, SettingsPreview, TransferProgress,
 };
 use leptos::prelude::*;
 use std::cell::Cell;

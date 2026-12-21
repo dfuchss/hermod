@@ -12,7 +12,8 @@ use crate::mail::account_id;
 use crate::state::AppState;
 use hermod_engine::{Config, MailboxId, MessageId, TransferControl};
 use hermod_protocol::{
-    ExportReport, ImportReport, MessageSource, SettingsImport, SettingsImported, SettingsPreview, TransferProgress,
+    ExportReport, ImportReport, MessageSource, SettingsImport, SettingsImported, SettingsPreview,
+    TransferProgress,
 };
 use std::collections::HashMap;
 use std::io::Read;

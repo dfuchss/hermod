@@ -72,17 +72,17 @@ fn platform_store() -> Result<Arc<CredentialStore>, Error> {
 
 /// Stores the account's password, replacing an older one (also a legacy entry).
 pub fn save_password(account: &AccountId, password: &str) -> Result<(), Error> {
-    save_in(&CACHE, default_store()?, account, password)
+    save_in(&CACHE, &default_store()?, account, password)
 }
 
 /// The stored password, or None if the keyring has none for the account.
 pub fn load_password(account: &AccountId) -> Result<Option<String>, Error> {
-    load_in(&CACHE, default_store()?, account)
+    load_in(&CACHE, &default_store()?, account)
 }
 
 /// Deletes the account's password (also a legacy entry); nothing stored is fine.
 pub fn delete_password(account: &AccountId) -> Result<(), Error> {
-    delete_in(&CACHE, default_store()?, account)
+    delete_in(&CACHE, &default_store()?, account)
 }
 
 fn default_store() -> Result<Arc<CredentialStore>, Error> {
@@ -91,7 +91,7 @@ fn default_store() -> Result<Arc<CredentialStore>, Error> {
 
 fn save_in(
     cache: &Mutex<Option<CachedSecrets>>,
-    store: Arc<CredentialStore>,
+    store: &Arc<CredentialStore>,
     account: &AccountId,
     password: &str,
 ) -> Result<(), Error> {
@@ -100,7 +100,7 @@ fn save_in(
         true
     })?;
     // The map wins from now on, so a legacy entry left behind does no harm.
-    let _ = delete_legacy(&store, account);
+    let _ = delete_legacy(store, account);
     Ok(())
 }
 
@@ -109,16 +109,16 @@ fn save_in(
 /// moves its password into the map. A damaged entry is an error.
 fn load_in(
     cache: &Mutex<Option<CachedSecrets>>,
-    store: Arc<CredentialStore>,
+    store: &Arc<CredentialStore>,
     account: &AccountId,
 ) -> Result<Option<String>, Error> {
     let mut cached = lock(cache);
-    if let Some(password) =
-        cached_passwords(&cached, &store).and_then(|passwords| passwords.get(account.as_str()))
+    if let Some(password) = cached_passwords(cached.as_ref(), store)
+        .and_then(|passwords| passwords.get(account.as_str()))
     {
         return Ok(Some(password.clone()));
     }
-    let mut passwords = read_passwords(&store)?;
+    let mut passwords = read_passwords(store)?;
     let found = passwords.get(account.as_str()).cloned();
     *cached = Some(CachedSecrets {
         store: store.clone(),
@@ -127,32 +127,32 @@ fn load_in(
     if found.is_some() {
         return Ok(found);
     }
-    let password = match legacy_entry(&store, account)?.get_password() {
+    let password = match legacy_entry(store, account)?.get_password() {
         Ok(password) => password,
         Err(keyring_core::Error::NoEntry) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     passwords.insert(account.to_string(), password.clone());
     // If the map cannot be written, the legacy entry stays and is read again next time.
-    if write_passwords(&store, &passwords).is_ok() {
+    if write_passwords(store, &passwords).is_ok() {
         *cached = Some(CachedSecrets {
             store: store.clone(),
             passwords,
         });
-        let _ = delete_legacy(&store, account);
+        let _ = delete_legacy(store, account);
     }
     Ok(Some(password))
 }
 
 fn delete_in(
     cache: &Mutex<Option<CachedSecrets>>,
-    store: Arc<CredentialStore>,
+    store: &Arc<CredentialStore>,
     account: &AccountId,
 ) -> Result<(), Error> {
     change_passwords(cache, store.clone(), |passwords| {
         passwords.remove(account.as_str()).is_some()
     })?;
-    delete_legacy(&store, account)
+    delete_legacy(store, account)
 }
 
 /// Applies `change` (true if it changed anything) to the entry as stored right now, not to the
@@ -178,11 +178,10 @@ fn change_passwords(
 
 /// The cached passwords, if `cache` holds those of `store`.
 fn cached_passwords<'cache>(
-    cache: &'cache Option<CachedSecrets>,
+    cache: Option<&'cache CachedSecrets>,
     store: &Arc<CredentialStore>,
 ) -> Option<&'cache Passwords> {
     cache
-        .as_ref()
         .filter(|secrets| Arc::ptr_eq(&secrets.store, store))
         .map(|secrets| &secrets.passwords)
 }
@@ -268,30 +267,27 @@ mod tests {
     fn passwords_round_trip_through_the_secrets_entry() {
         let store = mock_store();
         let cache = empty_cache();
-        save_in(&cache, store.clone(), &account("work"), "secret").unwrap();
-        save_in(&cache, store.clone(), &account("work"), "newer").unwrap();
+        save_in(&cache, &store, &account("work"), "secret").unwrap();
+        save_in(&cache, &store, &account("work"), "newer").unwrap();
         assert_eq!(
-            load_in(&cache, store.clone(), &account("work"))
+            load_in(&cache, &store, &account("work"))
                 .unwrap()
                 .as_deref(),
             Some("newer")
         );
         // Read anew from the keyring, as in the next run.
         assert_eq!(
-            load_in(&empty_cache(), store.clone(), &account("work"))
+            load_in(&empty_cache(), &store, &account("work"))
                 .unwrap()
                 .as_deref(),
             Some("newer")
         );
         assert_eq!(legacy_password(&store, "work"), None);
 
-        delete_in(&cache, store.clone(), &account("work")).unwrap();
+        delete_in(&cache, &store, &account("work")).unwrap();
+        assert_eq!(load_in(&cache, &store, &account("work")).unwrap(), None);
         assert_eq!(
-            load_in(&cache, store.clone(), &account("work")).unwrap(),
-            None
-        );
-        assert_eq!(
-            load_in(&empty_cache(), store, &account("work")).unwrap(),
+            load_in(&empty_cache(), &store, &account("work")).unwrap(),
             None
         );
     }
@@ -300,8 +296,8 @@ mod tests {
     fn one_entry_holds_the_passwords_of_several_accounts() {
         let store = mock_store();
         let cache = empty_cache();
-        save_in(&cache, store.clone(), &account("work"), "one").unwrap();
-        save_in(&cache, store.clone(), &account("home"), "two").unwrap();
+        save_in(&cache, &store, &account("work"), "one").unwrap();
+        save_in(&cache, &store, &account("home"), "two").unwrap();
 
         let stored = read_passwords(&store).unwrap();
         let expected = Passwords::from([
@@ -310,14 +306,13 @@ mod tests {
         ]);
         assert_eq!(stored, expected);
 
-        delete_in(&cache, store.clone(), &account("work")).unwrap();
+        delete_in(&cache, &store, &account("work")).unwrap();
         let fresh = empty_cache();
+        assert_eq!(load_in(&fresh, &store, &account("work")).unwrap(), None);
         assert_eq!(
-            load_in(&fresh, store.clone(), &account("work")).unwrap(),
-            None
-        );
-        assert_eq!(
-            load_in(&fresh, store, &account("home")).unwrap().as_deref(),
+            load_in(&fresh, &store, &account("home"))
+                .unwrap()
+                .as_deref(),
             Some("two")
         );
     }
@@ -332,7 +327,7 @@ mod tests {
 
         let cache = empty_cache();
         assert_eq!(
-            load_in(&cache, store.clone(), &account("work"))
+            load_in(&cache, &store, &account("work"))
                 .unwrap()
                 .as_deref(),
             Some("old")
@@ -346,7 +341,9 @@ mod tests {
             Some("old")
         );
         assert_eq!(
-            load_in(&cache, store, &account("work")).unwrap().as_deref(),
+            load_in(&cache, &store, &account("work"))
+                .unwrap()
+                .as_deref(),
             Some("old")
         );
     }
@@ -360,9 +357,9 @@ mod tests {
             .unwrap();
 
         let cache = empty_cache();
-        delete_in(&cache, store.clone(), &account("work")).unwrap();
+        delete_in(&cache, &store, &account("work")).unwrap();
         assert_eq!(legacy_password(&store, "work"), None);
-        assert_eq!(load_in(&cache, store, &account("work")).unwrap(), None);
+        assert_eq!(load_in(&cache, &store, &account("work")).unwrap(), None);
     }
 
     #[test]
@@ -373,10 +370,10 @@ mod tests {
             .set_password("old")
             .unwrap();
 
-        save_in(&empty_cache(), store.clone(), &account("work"), "new").unwrap();
+        save_in(&empty_cache(), &store, &account("work"), "new").unwrap();
         assert_eq!(legacy_password(&store, "work"), None);
         assert_eq!(
-            load_in(&empty_cache(), store, &account("work"))
+            load_in(&empty_cache(), &store, &account("work"))
                 .unwrap()
                 .as_deref(),
             Some("new")
@@ -390,7 +387,7 @@ mod tests {
         let ids: Vec<String> = (0..8).map(|number| format!("account-{number}")).collect();
         std::thread::scope(|scope| {
             for id in &ids {
-                let (cache, store) = (&cache, store.clone());
+                let (cache, store) = (&cache, &store);
                 scope.spawn(move || save_in(cache, store, &account(id), id).unwrap());
             }
         });
@@ -406,10 +403,12 @@ mod tests {
     fn another_store_is_read_anew() {
         let (first, second) = (mock_store(), mock_store());
         let cache = empty_cache();
-        save_in(&cache, first.clone(), &account("work"), "secret").unwrap();
-        assert_eq!(load_in(&cache, second, &account("work")).unwrap(), None);
+        save_in(&cache, &first, &account("work"), "secret").unwrap();
+        assert_eq!(load_in(&cache, &second, &account("work")).unwrap(), None);
         assert_eq!(
-            load_in(&cache, first, &account("work")).unwrap().as_deref(),
+            load_in(&cache, &first, &account("work"))
+                .unwrap()
+                .as_deref(),
             Some("secret")
         );
     }
@@ -418,13 +417,13 @@ mod tests {
     fn a_save_keeps_a_password_another_process_added() {
         let store = mock_store();
         let cache = empty_cache();
-        save_in(&cache, store.clone(), &account("work"), "one").unwrap();
+        save_in(&cache, &store, &account("work"), "one").unwrap();
         // The CLI writes the entry behind the cache's back.
         let mut theirs = read_passwords(&store).unwrap();
         theirs.insert("cli".to_owned(), "two".to_owned());
         write_passwords(&store, &theirs).unwrap();
 
-        save_in(&cache, store.clone(), &account("home"), "three").unwrap();
+        save_in(&cache, &store, &account("home"), "three").unwrap();
         let stored = read_passwords(&store).unwrap();
         assert_eq!(stored.get("cli").map(String::as_str), Some("two"));
         assert_eq!(stored.get("work").map(String::as_str), Some("one"));
@@ -435,17 +434,14 @@ mod tests {
     fn a_load_finds_a_password_another_process_added() {
         let store = mock_store();
         let cache = empty_cache();
-        save_in(&cache, store.clone(), &account("work"), "one").unwrap();
-        assert_eq!(
-            load_in(&cache, store.clone(), &account("cli")).unwrap(),
-            None
-        );
+        save_in(&cache, &store, &account("work"), "one").unwrap();
+        assert_eq!(load_in(&cache, &store, &account("cli")).unwrap(), None);
         let mut theirs = read_passwords(&store).unwrap();
         theirs.insert("cli".to_owned(), "two".to_owned());
         write_passwords(&store, &theirs).unwrap();
 
         assert_eq!(
-            load_in(&cache, store, &account("cli")).unwrap().as_deref(),
+            load_in(&cache, &store, &account("cli")).unwrap().as_deref(),
             Some("two")
         );
     }
@@ -458,12 +454,12 @@ mod tests {
             .set_password("not json")
             .unwrap();
         let cache = empty_cache();
-        assert!(load_in(&cache, store.clone(), &account("work")).is_err());
-        delete_in(&cache, store.clone(), &account("work")).unwrap();
+        assert!(load_in(&cache, &store, &account("work")).is_err());
+        delete_in(&cache, &store, &account("work")).unwrap();
 
-        save_in(&cache, store.clone(), &account("work"), "new").unwrap();
+        save_in(&cache, &store, &account("work"), "new").unwrap();
         assert_eq!(
-            load_in(&empty_cache(), store, &account("work"))
+            load_in(&empty_cache(), &store, &account("work"))
                 .unwrap()
                 .as_deref(),
             Some("new")
