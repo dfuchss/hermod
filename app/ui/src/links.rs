@@ -81,34 +81,37 @@ pub(crate) enum Block<'a> {
     Rule,
 }
 
-/// Whether `line` is only one repeated horizontal separator character (spaces between them
-/// allowed, so `- - - - -` counts): at least five of them. Table borders such as `+---+---+`
-/// or `├───┼───┤` mix in junctions and stay text, as does the signature delimiter `-- `.
+/// Whether `line` is only one repeated horizontal separator character (spaces and invisible
+/// characters between them allowed, so `- - - - -` counts). Box-drawing lines such as `──`
+/// count at any length, as text never uses them; ASCII and dash lines need at least five, so
+/// the signature delimiter `-- ` stays text. Table borders such as `+---+---+` or `├───┼───┤`
+/// mix in junctions and stay text too.
 fn is_separator_line(line: &str) -> bool {
-    let mut characters = line.chars().filter(|character| !character.is_whitespace());
+    let mut characters = line
+        .chars()
+        .filter(|character| !character.is_whitespace() && !is_invisible(*character));
     let Some(first) = characters.next() else {
         return false;
     };
+    let minimum = match first {
+        '\u{2500}' | '\u{2501}' | '\u{2550}' | '\u{2504}' | '\u{2505}' | '\u{2508}'
+        | '\u{2509}' | '\u{254C}' | '\u{254D}' => 1,
+        '-' | '_' | '=' | '*' | '~' | '\u{2010}'..='\u{2015}' => 5,
+        _ => return false,
+    };
+    let mut count = 1;
+    characters.all(|character| {
+        count += 1;
+        character == first
+    }) && count >= minimum
+}
+
+/// Zero-width and other invisible characters that newsletters scatter through their text.
+fn is_invisible(character: char) -> bool {
     matches!(
-        first,
-        '-' | '_' | '=' | '*' | '~' | '\u{2010}'
-            ..='\u{2015}'
-                | '\u{2500}'
-                | '\u{2501}'
-                | '\u{2550}'
-                | '\u{2504}'
-                | '\u{2505}'
-                | '\u{2508}'
-                | '\u{2509}'
-                | '\u{254C}'
-                | '\u{254D}'
-    ) && {
-        let mut count = 1;
-        characters.all(|character| {
-            count += 1;
-            character == first
-        }) && count >= 5
-    }
+        character,
+        '\u{00AD}' | '\u{034F}' | '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}'
+    )
 }
 
 /// Splits a plain text body so separator lines become rules; the stored text is untouched.
@@ -180,6 +183,16 @@ mod tests {
                 Block::Rule,
             ]
         );
+    }
+
+    #[test]
+    fn short_box_drawing_lines_become_one_rule() {
+        let text = "Hi\n\u{2500}\u{2500}\n\u{2500}\u{2500}\n\n\u{2500}\u{2500}\u{200B}\n \u{2500}\u{2500}\nBye\n";
+        assert_eq!(
+            blocks(text),
+            [Block::Text("Hi\n"), Block::Rule, Block::Text("Bye\n")]
+        );
+        assert_eq!(blocks("--\n==\n"), [Block::Text("--\n==\n")]);
     }
 
     #[test]
