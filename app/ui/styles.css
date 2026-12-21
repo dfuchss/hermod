@@ -823,8 +823,13 @@ button.address-button.sender-button { display: inline-flex; align-items: baselin
 .address-menu { min-width: 220px; max-width: min(360px, calc(100vw - 16px)); }
 .address-menu .menu-label { padding: var(--space-1) var(--space-2) var(--space-2); font-size: var(--text-sm); color: var(--text-tertiary); }
 
-.message-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
-.message-meta .segmented { margin-left: auto; }
+/* The view switch sits at the right end of the divider line, so it costs no row of its own. */
+.message-meta { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-3) 0 var(--space-4); }
+.message-meta .message-divider { flex: 1; min-width: var(--space-4); margin: 0; }
+.message-meta .segmented { padding: 2px; }
+.message-meta .segmented button { height: 24px; padding: 0 var(--space-2); gap: var(--space-1); font-size: var(--text-xs); }
+.message-meta .html-choice > summary { width: 28px; height: 28px; }
+.message-meta .html-choice > summary svg { width: 14px; height: 14px; }
 
 .banner {
   display: flex; gap: var(--space-3); align-items: flex-start; margin-top: var(--space-5);

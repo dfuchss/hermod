@@ -461,6 +461,7 @@ fn MessageBody(
             .then(|| {
                 view! {
                     <div class="message-meta">
+                        <hr class="message-divider" />
                         <div class="segmented" role="group" aria-label="Show the message as">
                             <button
                                 data-view="text"
@@ -484,7 +485,7 @@ fn MessageBody(
                     </div>
                 }
             })}
-        <hr class="message-divider" />
+        {(kind == BodyKind::Text).then(|| view! { <hr class="message-divider" /> })}
         {move || {
             if show_html.get() {
                 view! {
