@@ -221,8 +221,7 @@ fn SourceButton(id: i64) -> impl IntoView {
         let Some(text) = source.get_untracked() else {
             return;
         };
-        let Some(clipboard) = web_sys::window().map(|window| window.navigator().clipboard())
-        else {
+        let Some(clipboard) = web_sys::window().map(|window| window.navigator().clipboard()) else {
             return;
         };
         let promise = clipboard.write_text(&text);
@@ -238,12 +237,12 @@ fn SourceButton(id: i64) -> impl IntoView {
     };
     view! {
         <button class="icon-button" aria-label="View source" data-tooltip="View source" on:click=show>
-            <Icon icon=icondata::LuCode />
+            <Icon icon=icondata::LuFileCode />
         </button>
         <Modal open=shown on_close=move || shown.set(false) class="source-dialog">
             <div class="dialog-body">
                 <div class="dialog-header">
-                    <div class="dialog-icon"><Icon icon=icondata::LuCode /></div>
+                    <div class="dialog-icon"><Icon icon=icondata::LuFileCode /></div>
                     <div>
                         <h3>"Message source"</h3>
                         <p>"The message as stored: headers and body."</p>

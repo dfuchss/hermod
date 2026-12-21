@@ -134,7 +134,12 @@ mod tests {
     fn separator_lines_become_rules() {
         assert_eq!(
             blocks("Hi\n\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\nBye\n  =====  \n"),
-            [Block::Text("Hi\n"), Block::Rule, Block::Text("Bye\n"), Block::Rule]
+            [
+                Block::Text("Hi\n"),
+                Block::Rule,
+                Block::Text("Bye\n"),
+                Block::Rule
+            ]
         );
         assert_eq!(blocks("-----"), [Block::Rule]);
     }

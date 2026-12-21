@@ -200,10 +200,7 @@ pub(crate) async fn save_message_eml(
 
 /// The stored message as text for the source view (bytes decoded lossy as UTF-8).
 #[tauri::command]
-pub(crate) async fn message_source(
-    state: State<'_, AppState>,
-    id: i64,
-) -> CommandResult<String> {
+pub(crate) async fn message_source(state: State<'_, AppState>, id: i64) -> CommandResult<String> {
     let raw = state.engine.message_source(MessageId(id)).await?;
     Ok(String::from_utf8_lossy(&raw).into_owned())
 }
