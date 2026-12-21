@@ -203,7 +203,7 @@ fn SaveButton(id: i64) -> impl IntoView {
 fn SourceButton(id: i64) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let shown = RwSignal::new(false);
-    let source = RwSignal::new(None::<String>);
+    let source = RwSignal::new(None::<hermod_protocol::MessageSource>);
     let show = move |_| {
         source.set(None);
         shown.set(true);
@@ -218,7 +218,7 @@ fn SourceButton(id: i64) -> impl IntoView {
         });
     };
     let copy = move |_| {
-        let Some(text) = source.get_untracked() else {
+        let Some(text) = source.get_untracked().map(|source| source.text) else {
             return;
         };
         let Some(clipboard) = web_sys::window().map(|window| window.navigator().clipboard()) else {
@@ -249,8 +249,18 @@ fn SourceButton(id: i64) -> impl IntoView {
                     </div>
                 </div>
                 <pre class="source-view" tabindex="0" aria-label="Message source">
-                    {move || source.get().unwrap_or_else(|| "Loading…".to_owned())}
+                    {move || source.get().map_or_else(|| "Loading…".to_owned(), |source| source.text)}
                 </pre>
+                {move || source.get().and_then(|source| {
+                    let note = if source.partial {
+                        "Only the start of this message is stored here (it is large or not downloaded); the source is incomplete."
+                    } else if source.cut {
+                        "Showing the first 2 MiB; save as .eml for the whole message."
+                    } else {
+                        return None;
+                    };
+                    Some(view! { <p class="hint">{note}</p> })
+                })}
                 <div class="dialog-actions">
                     <button type="button" disabled=move || source.with(Option::is_none) on:click=copy>"Copy"</button>
                     <button type="button" class="primary" autofocus on:click=move |_| shown.set(false)>"Close"</button>

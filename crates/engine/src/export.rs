@@ -116,10 +116,16 @@ impl<C: Connector> Engine<C> {
         write_private(path, raw).await
     }
 
-    /// The stored message as bytes for a source view: as the reader gets it (the start of one
-    /// too large to read into memory, the stand-in of one not downloaded).
-    pub async fn message_source(&self, message: MessageId) -> Result<Vec<u8>, Error> {
-        self.readable_raw(message).await
+    /// The stored message as bytes for a source view, and whether they are only part of it:
+    /// the start of one too large to read into memory, the stand-in of one not downloaded.
+    pub async fn message_source(&self, message: MessageId) -> Result<(Vec<u8>, bool), Error> {
+        match self.raw_message(message).await {
+            Ok(raw) => Ok((raw, false)),
+            Err(Error::NotDownloaded(_) | Error::TooLargeToOpen(_)) => {
+                Ok((self.readable_raw(message).await?, true))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// How many messages `mailbox` lists.

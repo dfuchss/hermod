@@ -90,7 +90,7 @@ pub use signature::{
     swap_signature,
 };
 pub use transfer::{
-    AccountChange, ExportReport, ImportIssue, ImportIssueKind, ImportReport, RemovalProgress,
+    AccountChange, ExportReport, MessageSource, ImportIssue, ImportIssueKind, ImportReport, RemovalProgress,
     RemovalStep, SettingsChange, SettingsImport, SettingsImported, SettingsPreview,
     TransferProgress,
 };

@@ -92,6 +92,16 @@ impl ImportReport {
     pub const MAX_ISSUES: usize = 500;
 }
 
+/// A message as text for the source view.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageSource {
+    pub text: String,
+    /// The text is not the whole message: cut at the size limit.
+    pub cut: bool,
+    /// Only the start (or a stand-in) of the message is stored here.
+    pub partial: bool,
+}
+
 /// What an export wrote.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportReport {

@@ -12,7 +12,7 @@ use crate::mail::account_id;
 use crate::state::AppState;
 use hermod_engine::{Config, MailboxId, MessageId, TransferControl};
 use hermod_protocol::{
-    ExportReport, ImportReport, SettingsImport, SettingsImported, SettingsPreview, TransferProgress,
+    ExportReport, ImportReport, MessageSource, SettingsImport, SettingsImported, SettingsPreview, TransferProgress,
 };
 use std::collections::HashMap;
 use std::io::Read;
@@ -198,11 +198,24 @@ pub(crate) async fn save_message_eml(
     Ok(true)
 }
 
-/// The stored message as text for the source view (bytes decoded lossy as UTF-8).
+/// The most of a message the source view gets, so one view cannot freeze the webview.
+const SOURCE_LIMIT: usize = 2 * 1024 * 1024;
+
+/// The stored message as text for the source view (bytes decoded lossy as UTF-8, cut at
+/// [`SOURCE_LIMIT`]).
 #[tauri::command]
-pub(crate) async fn message_source(state: State<'_, AppState>, id: i64) -> CommandResult<String> {
-    let raw = state.engine.message_source(MessageId(id)).await?;
-    Ok(String::from_utf8_lossy(&raw).into_owned())
+pub(crate) async fn message_source(
+    state: State<'_, AppState>,
+    id: i64,
+) -> CommandResult<MessageSource> {
+    let (raw, partial) = state.engine.message_source(MessageId(id)).await?;
+    let cut = raw.len() > SOURCE_LIMIT;
+    // Cutting the bytes may split a character; the lossy decoding makes it a replacement.
+    let mut text = String::from_utf8_lossy(&raw[..raw.len().min(SOURCE_LIMIT)]).into_owned();
+    if cut && text.ends_with('\u{FFFD}') {
+        text.pop();
+    }
+    Ok(MessageSource { text, cut, partial })
 }
 
 /// Downloads message `id`, one too large to download by itself, from its server, streamed to

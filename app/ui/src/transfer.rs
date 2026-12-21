@@ -10,7 +10,7 @@ use crate::state::{NoticeKind, Ui};
 use crate::tauri::call;
 use gloo_timers::future::TimeoutFuture;
 use hermod_protocol::{
-    ExportReport, ImportIssueKind, ImportReport, MailboxSummary, SettingsChange, SettingsImport,
+    ExportReport, ImportIssueKind, MessageSource, ImportReport, MailboxSummary, SettingsChange, SettingsImport,
     SettingsImported, SettingsPreview, TransferProgress,
 };
 use leptos::prelude::*;
@@ -79,7 +79,7 @@ crate::tauri::commands! {
 
     fn save_message_eml(id: i64, subject: &str) -> bool;
 
-    pub(crate) fn message_source(id: i64) -> String;
+    pub(crate) fn message_source(id: i64) -> MessageSource;
 
     fn apply_settings_import(choice: &SettingsImport) -> SettingsImported;
 }
