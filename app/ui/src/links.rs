@@ -119,10 +119,15 @@ pub(crate) fn blocks(text: &str) -> Vec<Block<'_>> {
     for line in text.split_inclusive('\n') {
         let end = position + line.len();
         if is_separator_line(line) {
-            if start < position {
-                result.push(Block::Text(&text[start..position]));
+            let between = &text[start..position];
+            // Rules with only blank lines between them merge into one.
+            let merges = result.last() == Some(&Block::Rule) && between.trim().is_empty();
+            if !merges {
+                if !between.is_empty() {
+                    result.push(Block::Text(between));
+                }
+                result.push(Block::Rule);
             }
-            result.push(Block::Rule);
             start = end;
         }
         position = end;
@@ -159,7 +164,22 @@ mod tests {
             ]
         );
         assert_eq!(blocks("-----"), [Block::Rule]);
-        assert_eq!(blocks("- - - - -\n* * * * *"), [Block::Rule, Block::Rule]);
+        assert_eq!(blocks("- - - - -\n* * * * *"), [Block::Rule]);
+    }
+
+    #[test]
+    fn rules_with_only_blank_lines_between_merge() {
+        assert_eq!(
+            blocks("Hi\n-----\n\n  \n=====\nBye\n-----\nText\n-----\n"),
+            [
+                Block::Text("Hi\n"),
+                Block::Rule,
+                Block::Text("Bye\n"),
+                Block::Rule,
+                Block::Text("Text\n"),
+                Block::Rule,
+            ]
+        );
     }
 
     #[test]
