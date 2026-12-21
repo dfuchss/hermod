@@ -81,17 +81,26 @@ pub(crate) enum Block<'a> {
     Rule,
 }
 
-/// Whether `line` is only a separator: at least five characters, trimmed, all from a
-/// separator set. `-- ` (the signature delimiter) is too short and stays text.
+/// Whether `line` is only one repeated horizontal separator character (spaces between them
+/// allowed, so `- - - - -` counts): at least five of them. Table borders such as `+---+---+`
+/// or `├───┼───┤` mix in junctions and stay text, as does the signature delimiter `-- `.
 fn is_separator_line(line: &str) -> bool {
-    let line = line.trim();
-    line.chars().count() >= 5
-        && line.chars().all(|character| {
-            matches!(
-                character,
-                '-' | '_' | '=' | '*' | '~' | '#' | '+' | '.' | '\u{2010}'..='\u{2015}' | '\u{2500}'..='\u{257F}'
-            )
-        })
+    let mut characters = line.chars().filter(|character| !character.is_whitespace());
+    let Some(first) = characters.next() else {
+        return false;
+    };
+    matches!(
+        first,
+        '-' | '_' | '=' | '*' | '~' | '\u{2010}'..='\u{2015}'
+            | '\u{2500}' | '\u{2501}' | '\u{2550}' | '\u{2504}' | '\u{2505}'
+            | '\u{2508}' | '\u{2509}' | '\u{254C}' | '\u{254D}'
+    ) && {
+        let mut count = 1;
+        characters.all(|character| {
+            count += 1;
+            character == first
+        }) && count >= 5
+    }
 }
 
 /// Splits a plain text body so separator lines become rules; the stored text is untouched.
@@ -142,11 +151,21 @@ mod tests {
             ]
         );
         assert_eq!(blocks("-----"), [Block::Rule]);
+        assert_eq!(blocks("- - - - -\n* * * * *"), [Block::Rule, Block::Rule]);
     }
 
     #[test]
     fn short_or_mixed_lines_stay_text() {
-        for text in ["-- \nSignature", "----", "--- hello ---", "a-----"] {
+        for text in [
+            "-- \nSignature",
+            "----",
+            "--- hello ---",
+            "a-----",
+            "+------+------+",
+            "\u{251C}\u{2500}\u{2500}\u{2500}\u{2500}\u{253C}\u{2500}\u{2500}\u{2500}\u{2500}\u{2524}",
+            "|-----|-----|",
+            "=====+=====",
+        ] {
             assert_eq!(blocks(text), [Block::Text(text)]);
         }
     }
