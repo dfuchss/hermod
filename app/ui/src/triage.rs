@@ -8,6 +8,7 @@ use crate::roles::{self, Role};
 use crate::selection::{Selection, next_after_removal};
 use crate::state::{Dialog, ListData, ListSource, NoticeKind, Ui};
 use crate::toasts::{NewToast, ToastAction};
+use hermod_protocol::{MailboxSummary, MessageFilter, MessageSort};
 use leptos::prelude::*;
 use std::collections::HashSet;
 
@@ -276,17 +277,61 @@ fn removed(ui: Ui, ids: &[i64], action: i64, toast: NewToast, undoable: bool) {
         .update(|ListData { order, .. }| order.retain(|id| !gone.contains(id)));
     ui.selection()
         .set(next.map_or_else(Selection::default, Selection::single));
+    confirm(ui, ids.to_vec(), action, toast, undoable);
+    changed(ui);
+}
+
+/// Shows `toast`, offering Undo for the hold window if the action can be undone; `ids` are
+/// selected again by it.
+fn confirm(ui: Ui, ids: Vec<i64>, action: i64, toast: NewToast, undoable: bool) {
     let window = ui.backend().with_untracked(|backend| backend.undo_window);
     if undoable && !window.is_zero() {
-        let undo = ToastAction::Undo {
-            action,
-            ids: ids.to_vec(),
-        };
+        let undo = ToastAction::Undo { action, ids };
         ui.toast_for(toast.with_action(undo), window);
     } else {
         ui.toast(toast);
     }
-    changed(ui);
+}
+
+/// Moves every message of the Junk folder `junk` to the folder `trash` of its account, also
+/// those the list has not loaded or filters out, as one action. A move, not a delete: that
+/// would delete for good if the Trash folder were gone meanwhile.
+pub(crate) fn clear_junk(ui: Ui, junk: MailboxSummary, trash: i64) {
+    leptos::task::spawn_local(async move {
+        let all = api::list_message_ids(
+            junk.id,
+            MessageSort::default(),
+            MessageFilter::default(),
+            &[],
+        );
+        let Some(ids) = ui.report(all.await) else {
+            return;
+        };
+        if ids.is_empty() {
+            ui.changed_locally(junk.account);
+            return;
+        }
+        let Some(action) = ui.report(api::move_messages(&ids, trash).await) else {
+            return;
+        };
+        let text = done_text(Triage::Delete, ids.len(), false, "");
+        let toast = NewToast::new(NoticeKind::Success, text);
+        if is_listed(ui, junk.id) {
+            removed(ui, &ids, action, toast, true);
+        } else {
+            // Another list is open: its selection stays, also after Undo.
+            confirm(ui, Vec::new(), action, toast, true);
+            ui.changed_locally(junk.account);
+        }
+    });
+}
+
+/// Whether the list shows the folder with this id (and not a search).
+pub(crate) fn is_listed(ui: Ui, mailbox: i64) -> bool {
+    ui.query.with_untracked(|query| query.trim().is_empty())
+        && ui
+            .mailbox
+            .with_untracked(|open| open.as_ref().is_some_and(|open| open.id == mailbox))
 }
 
 /// Loads the mailboxes, the list and the pending count again after a local change (a
@@ -398,11 +443,13 @@ pub(crate) fn run_toast_action(ui: Ui, action: ToastAction) {
     match action {
         ToastAction::Undo { action, ids } => leptos::task::spawn_local(async move {
             if ui.report(api::undo_action(action).await).is_some() {
-                let mut selection = Selection::default();
-                for id in &ids {
-                    selection.toggle(*id);
+                if !ids.is_empty() {
+                    let mut selection = Selection::default();
+                    for id in &ids {
+                        selection.toggle(*id);
+                    }
+                    ui.selection().set(selection);
                 }
-                ui.selection().set(selection);
                 ui.notify(NoticeKind::Info, "Undone");
                 ui.changed_anywhere();
             }

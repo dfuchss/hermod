@@ -374,6 +374,50 @@ test('Mark all as read: every message of the folder, its count at once', async (
   await page.keyboard.press('Escape');
 });
 
+test('Clear spam: only on the Junk folder, all its mail to Trash, with Undo', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  const inbox = mailbox(page, 'Work', /^Inbox/);
+  // Work is the first account. Not by its header as `mailbox` does: that names the changes
+  // waiting for the server too while there are any.
+  const inWork = (name) => sidebar(page).getByRole('button', { name }).first();
+  const junk = inWork('Junk');
+  const clearSpam = folderMenu(page).getByRole('menuitem', { name: 'Clear spam' });
+  await inbox.click({ button: 'right' });
+  await expect(folderMenu(page)).toBeVisible();
+  await expect(clearSpam).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  // From another folder: its open message stays selected, also after Undo.
+  await openMessage(page, /revised floor plan/);
+  const selected = messageList(page).locator('[aria-selected="true"]');
+  await expect(selected).toHaveCount(1);
+  await junk.click({ button: 'right' });
+  await clearSpam.click();
+  await expect(folderMenu(page)).toBeHidden();
+  const confirmation = page.getByText(/^Moved( \d+ messages)? to Trash$/);
+  await expect(confirmation).toBeVisible();
+  await expect(selected).toHaveCount(1);
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(page.getByText('Undone')).toBeVisible();
+  await expect(selected).toHaveCount(1);
+
+  // With the folder open: the list empties, the mail is in Trash, nothing is left to clear.
+  await junk.click();
+  await expect(row(page, /You have won a cruise/)).toBeVisible();
+  await junk.click({ button: 'right' });
+  await clearSpam.click();
+  await expect(messageList(page).locator('.message-row')).toHaveCount(0);
+  // The menu shows the count of when it opens: wait for the new one.
+  await expect(junk).toHaveAttribute('title', /\b0 messages/);
+  await junk.click({ button: 'right' });
+  await expect(clearSpam).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await inWork('Trash').click();
+  await expect(row(page, /You have won a cruise/)).toBeVisible();
+  expect(app.bridge.callsOf('delete_messages')).toHaveLength(0);
+});
+
 test('account header: the dot and the name line up with the folder icons and names', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);

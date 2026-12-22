@@ -4,6 +4,7 @@
 use crate::api;
 use crate::dialog::Modal;
 use crate::icon::Icon;
+use crate::roles::{self, Role};
 use crate::state::Ui;
 use crate::triage;
 use hermod_protocol::MailboxSummary;
@@ -237,6 +238,7 @@ fn MenuItems() -> impl IntoView {
             </button>
         }
     });
+    let clear_spam = menu.mailbox.clone().and_then(clear_spam_item);
     let run_rules = menu.mailbox.clone().map(|mailbox| {
         let ui = expect_context::<Ui>();
         let run = move |_| {
@@ -322,12 +324,44 @@ fn MenuItems() -> impl IntoView {
             </button>
             {run_rules}
             {mark_read}
+            {clear_spam}
             {transfer_items}
             {account_tree_import}
             {changes}
         </div>
     }
     .into_any()
+}
+
+/// "Clear spam", in the menu of the account's Junk folder only: moves all its mail to Trash.
+fn clear_spam_item(mailbox: MailboxSummary) -> Option<impl IntoView> {
+    let actions = expect_context::<FolderActions>();
+    let ui = expect_context::<Ui>();
+    let (is_junk, trash) = ui.mailboxes.with_untracked(|all| {
+        let mailboxes = all.get(&mailbox.account).map_or(&[][..], Vec::as_slice);
+        let id_of = |role| roles::find(mailboxes, role).map(|found| found.id);
+        (id_of(Role::Junk) == Some(mailbox.id), id_of(Role::Trash))
+    });
+    let blocked = if trash.is_none() {
+        Some("This account has no Trash folder")
+    } else if mailbox.message_count == 0 {
+        Some("No mail in this folder")
+    } else {
+        None
+    };
+    let clear = move |_| {
+        actions.close_menu(false);
+        if let Some(trash) = trash {
+            triage::clear_junk(ui, mailbox.clone(), trash);
+        }
+    };
+    is_junk.then(|| {
+        view! {
+            <button role="menuitem" disabled=blocked.is_some() title=blocked on:click=clear>
+                <Icon icon=icondata::LuTrash2 />"Clear spam"
+            </button>
+        }
+    })
 }
 
 /// Marks every message of `mailbox` read, also those the list has not loaded: its unread
@@ -342,11 +376,7 @@ fn mark_all_read(ui: Ui, mailbox: &MailboxSummary) {
             found.unread_count = 0;
         }
     });
-    let listed = ui.query.with_untracked(|query| query.trim().is_empty())
-        && ui
-            .mailbox
-            .with_untracked(|open| open.as_ref().is_some_and(|open| open.id == id));
-    if listed {
+    if triage::is_listed(ui, id) {
         ui.list().update(|list| {
             for row in list.rows.values_mut() {
                 if !row.flags.iter().any(|flag| flag == triage::SEEN) {

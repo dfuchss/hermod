@@ -8,6 +8,7 @@ pub(crate) enum Role {
     Inbox,
     Archive,
     Junk,
+    Trash,
 }
 
 impl Role {
@@ -16,6 +17,7 @@ impl Role {
             Self::Inbox => None,
             Self::Archive => Some("\\Archive"),
             Self::Junk => Some("\\Junk"),
+            Self::Trash => Some("\\Trash"),
         }
     }
 
@@ -25,6 +27,7 @@ impl Role {
             Self::Inbox => &["INBOX"],
             Self::Archive => &["Archive", "Archives", "Archiv"],
             Self::Junk => &["Junk", "Spam", "Junk E-mail", "Junk Email"],
+            Self::Trash => &["Trash"],
         }
     }
 
