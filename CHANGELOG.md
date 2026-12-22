@@ -7,6 +7,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-22
+
+### Added
+
+- **View source** in the reader's toolbar shows the stored message as text, to read or copy
+
+### Changed
+
+- macOS asks for Keychain access once for Hermod instead of once per account: all passwords now live in one keychain entry, and existing ones move there on first use
+- Plain text mail is easier to read: separator lines (`──────`, `=====`) show as a thin rule and runs of empty lines as one
+- The Text/HTML switch and the pin sit at the end of the divider line instead of taking a row of their own
+
 ## [0.1.2] - 2026-12-20
 
 ### Fixed
@@ -75,7 +87,8 @@ First release, a beta: Hermod is used every day by its author, but expect rough 
 - Release builds update themselves from GitHub Releases, checked against `SHA256SUMS`; the automatic check can be switched off
 - Light and dark theme; every option in the Settings screen
 
-[Unreleased]: https://github.com/dfuchss/hermod/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/dfuchss/hermod/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/dfuchss/hermod/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/dfuchss/hermod/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/dfuchss/hermod/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/dfuchss/hermod/releases/tag/v0.1.0
