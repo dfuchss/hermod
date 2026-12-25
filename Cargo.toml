@@ -82,7 +82,7 @@ tokio = "1"
 tokio-rustls = "0.26"
 tokio-util = "0.7"
 socket2 = "0.6"
-rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 blake3 = "1"
 tempfile = "3"
 # Walking an .eml folder tree to import (Andrew Gallant's; version 2 is in the tree through tauri-build,
