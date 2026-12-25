@@ -26,6 +26,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -4190,9 +4191,9 @@ dependencies = [
 
 [[package]]
 name = "mail-auth"
-version = "0.17.1"
+version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7c559c3d43b1456d215a1ff9cfa00fa18258030875c480b156eb78649197cea"
+checksum = "1e5a606e46c842aae19523dfec2842c968d4f9f8bbcf9563933837bb3cf2540d"
 dependencies = [
  "aws-lc-rs",
  "aws-lc-sys",
@@ -7131,7 +7132,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
