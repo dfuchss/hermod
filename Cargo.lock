@@ -1477,7 +1477,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2845,7 +2845,7 @@ dependencies = [
  "html2text",
  "idna",
  "mail-builder 2.0.1",
- "mail-parser 1.0.4",
+ "mail-parser 1.0.6",
  "mime",
  "percent-encoding",
  "proptest",
@@ -4202,7 +4202,7 @@ dependencies = [
  "hashify 0.3.2",
  "hickory-resolver",
  "idna",
- "mail-parser 1.0.4",
+ "mail-parser 1.0.6",
  "memchr",
  "rustls-pki-types",
  "serde",
@@ -4238,9 +4238,9 @@ dependencies = [
 
 [[package]]
 name = "mail-parser"
-version = "1.0.4"
+version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8327f86a65209fd5f54006de983f5ee116135a85e6e529442c069adc098ae21"
+checksum = "6379255df2007202a5aa9999f2fccbff6d74607e04a5692d708eda01c366a1c7"
 dependencies = [
  "encodify",
  "encoding_rs",
