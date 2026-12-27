@@ -362,11 +362,7 @@ impl MailboxRole {
         store: &Store,
         account: &AccountId,
     ) -> Result<Option<StoredMailbox>, Error> {
-        Ok(self.find_in(&store.mailboxes(account)?).cloned())
-    }
-
-    /// [`Self::find`] among the `mailboxes` of an account.
-    pub(crate) fn find_in(self, mailboxes: &[StoredMailbox]) -> Option<&StoredMailbox> {
+        let mailboxes = store.mailboxes(account)?;
         let by_use = mailboxes.iter().position(|mailbox| {
             mailbox
                 .special_use
@@ -385,7 +381,9 @@ impl MailboxRole {
                 })
             })
         };
-        by_use.or_else(by_name).map(|index| &mailboxes[index])
+        Ok(by_use
+            .or_else(by_name)
+            .map(|index| mailboxes[index].clone()))
     }
 }
 
@@ -394,7 +392,7 @@ impl MailboxRole {
 const ROLE_PREFIXES: [&str; 4] = ["INBOX.", "INBOX/", "[Gmail]/", "[Google Mail]/"];
 
 /// The name without one of [`ROLE_PREFIXES`] (`INBOX.Junk` is `Junk`).
-fn unprefixed(name: &str) -> &str {
+pub(crate) fn unprefixed(name: &str) -> &str {
     ROLE_PREFIXES
         .iter()
         .find_map(|prefix| {

@@ -4,24 +4,14 @@
 use crate::connector::Connector;
 use crate::engine::Engine;
 use crate::error::Error;
-use crate::operations::MailboxRole;
 use hermod_core::{AccountId, MailboxId, MessageId};
 use hermod_protocol::{MessageFilter, MessageSort, SmartFolders, SmartInbox};
 use hermod_store::{KeptMessages, StoredMailbox};
 use std::collections::HashSet;
 
-/// The roles of folders whose mail is not waiting to be read.
-const LEFT_OUT: [MailboxRole; 5] = [
-    MailboxRole::Trash,
-    MailboxRole::Sent,
-    MailboxRole::Drafts,
-    MailboxRole::Archive,
-    MailboxRole::Junk,
-];
-
-/// The special uses of folders left out: those of [`LEFT_OUT`], and the server's views of mail
-/// that is in other folders already.
-const LEFT_OUT_USES: [&str; 7] = [
+/// The special uses of folders left out: those whose mail is not waiting to be read, and the
+/// server's views of mail that is in other folders already.
+const LEFT_OUT_USES: [&str; 8] = [
     "\\Trash",
     "\\Sent",
     "\\Drafts",
@@ -29,10 +19,17 @@ const LEFT_OUT_USES: [&str; 7] = [
     "\\Junk",
     "\\All",
     "\\Flagged",
+    "\\Important",
 ];
 
 fn is_inbox(mailbox: &StoredMailbox) -> bool {
     mailbox.name.eq_ignore_ascii_case("INBOX")
+}
+
+/// Whether `mailbox` is named like a folder of a role, at the top or where servers keep those.
+fn has_role_name(mailbox: &StoredMailbox) -> bool {
+    let name = hermod_imap::display_mailbox_name(&mailbox.name);
+    crate::eml_tree::known_role(crate::operations::unprefixed(&name)).is_some()
 }
 
 /// Whether `mailbox` is inside `parent`, by its name.
@@ -50,15 +47,11 @@ fn is_inside(mailbox: &StoredMailbox, parent: &StoredMailbox) -> bool {
 }
 
 /// The mailboxes among `mailboxes` (all of one account) whose unread mail All unread lists:
-/// the INBOX and, unless only `Inboxes` are asked for, the ordinary folders. A folder of a role
-/// of [`LEFT_OUT`] (by its special use, else its name, as the actions find it) is left out with
-/// everything inside it.
+/// the INBOX and, unless only `Inboxes` are asked for, the ordinary folders. A folder with a
+/// special use of [`LEFT_OUT_USES`] is left out with everything inside it, and so is every one
+/// named like Trash, Sent, Drafts, Archive or Junk: an account can have a second one beside the
+/// one its server marks.
 pub(crate) fn members(mailboxes: &[StoredMailbox], folders: SmartFolders) -> HashSet<MailboxId> {
-    let by_role: Vec<MailboxId> = LEFT_OUT
-        .iter()
-        .filter_map(|role| role.find_in(mailboxes))
-        .map(|mailbox| mailbox.id)
-        .collect();
     let left_out: Vec<&StoredMailbox> = mailboxes
         .iter()
         .filter(|mailbox| {
@@ -67,7 +60,7 @@ pub(crate) fn members(mailboxes: &[StoredMailbox], folders: SmartFolders) -> Has
                     .iter()
                     .any(|known| known.eq_ignore_ascii_case(special_use))
             });
-            !is_inbox(mailbox) && (marked || by_role.contains(&mailbox.id))
+            !is_inbox(mailbox) && (marked || has_role_name(mailbox))
         })
         .collect();
     mailboxes
@@ -204,6 +197,7 @@ mod tests {
             ("Entwürfe", Some("\\Drafts")),
             ("Everything", Some("\\All")),
             ("Starred", Some("\\Flagged")),
+            ("[Gmail]/Wichtig", Some("\\Important")),
         ];
         assert_eq!(
             members_of(&mailboxes, SmartFolders::All),
@@ -216,6 +210,32 @@ mod tests {
             ]
         );
         assert_eq!(members_of(&mailboxes, SmartFolders::Inboxes), ["INBOX"]);
+    }
+
+    /// Left by another mail program beside the one the server marks.
+    #[test]
+    fn a_second_folder_of_a_role_is_left_out_too() {
+        let mailboxes = [
+            ("INBOX", None),
+            ("Junk", Some("\\Junk")),
+            ("Spam", None),
+            ("Spam/2025", None),
+            ("Trash", Some("\\Trash")),
+            ("Deleted Items", None),
+            ("INBOX/Deleted Messages", None),
+            ("Gel&APY-scht", None),
+            ("Sent", Some("\\Sent")),
+            ("Sent Items", None),
+            ("Drafts", Some("\\Drafts")),
+            ("Entw&APw-rfe", None),
+            ("Old", Some("\\Archive")),
+            ("Archives", None),
+            ("Spam reports", None),
+        ];
+        assert_eq!(
+            members_of(&mailboxes, SmartFolders::All),
+            ["INBOX", "Spam reports"]
+        );
     }
 
     /// A server that marks nothing (and keeps every folder under INBOX): by the names the

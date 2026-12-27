@@ -61,7 +61,7 @@ Each account in the sidebar shows its connection state. When a server is unreach
 
 ### All unread
 
-One list of the unread mail of all accounts, above them in the sidebar with its count. It is off at first: Settings → General → **All unread** switches it on. **Look in** chooses *Inboxes and folders* or *Inboxes only*, and **Accounts** leaves accounts out. Junk, Trash, Sent, Drafts and Archive and the folders inside them never take part, nor do folders that are not synced (see [Download options](#download-options-and-storage)).
+One list of the unread mail of all accounts, above them in the sidebar with its count. It is off at first: Settings → General → **All unread** switches it on. **Look in** chooses *Inboxes and folders* or *Inboxes only*, and **Accounts** leaves accounts out. Junk, Trash, Sent, Drafts and Archive (every folder with such a name) and the folders inside them never take part, nor do Gmail's Important and All Mail, which show mail of other folders again, nor folders that are not synced (see [Download options](#download-options-and-storage)).
 
 - Two more columns name each message's account and folder. A folder inside others shows its path; a long one loses its start, and the tooltip has all of it. Beside the reader and in a narrow window both are one label, `Work · Atlas`.
 - A message you read stays in the list until you open another folder; the calendar, the settings or a search do not count as one. Then it is gone from All unread. Its own folder keeps it as always.

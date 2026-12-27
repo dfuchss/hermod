@@ -290,6 +290,9 @@ fn mailbox_info_from_parts(
         NameAttribute::Junk => Some(SpecialUse::Junk),
         NameAttribute::Sent => Some(SpecialUse::Sent),
         NameAttribute::Trash => Some(SpecialUse::Trash),
+        NameAttribute::Extension(extension) if extension.eq_ignore_ascii_case("\\Important") => {
+            Some(SpecialUse::Important)
+        }
         _ => None,
     });
     MailboxInfo {
@@ -556,6 +559,17 @@ mod tests {
                 special_use: Some(SpecialUse::Drafts),
             }
         );
+    }
+
+    /// Gmail's view of mail that is in other folders too, whatever language names it.
+    #[test]
+    fn important_is_known_by_its_attribute() {
+        let attributes = [
+            NameAttribute::Extension("\\HasNoChildren".into()),
+            NameAttribute::Extension("\\Important".into()),
+        ];
+        let info = mailbox_info_from_parts("[Gmail]/Wichtig", Some("/"), &attributes);
+        assert_eq!(info.special_use, Some(SpecialUse::Important));
     }
 
     #[test]

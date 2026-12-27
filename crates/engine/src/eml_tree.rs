@@ -731,6 +731,14 @@ fn known(name: &str) -> Option<Known> {
     Some(Known::Role(role))
 }
 
+/// The role of a folder called `name` in most mail programs, as [`known`] tells it.
+pub(crate) fn known_role(name: &str) -> Option<MailboxRole> {
+    match known(name) {
+        Some(Known::Role(role)) => Some(role),
+        Some(Known::Inbox) | None => None,
+    }
+}
+
 /// Whether the directory `root` is a whole mailbox: it directly holds an `Inbox` directory.
 fn is_whole_mailbox(root: &Path) -> bool {
     std::fs::read_dir(root).is_ok_and(|entries| {
