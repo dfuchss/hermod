@@ -362,7 +362,11 @@ impl MailboxRole {
         store: &Store,
         account: &AccountId,
     ) -> Result<Option<StoredMailbox>, Error> {
-        let mailboxes = store.mailboxes(account)?;
+        Ok(self.find_in(&store.mailboxes(account)?).cloned())
+    }
+
+    /// [`Self::find`] among the `mailboxes` of an account.
+    pub(crate) fn find_in(self, mailboxes: &[StoredMailbox]) -> Option<&StoredMailbox> {
         let by_use = mailboxes.iter().position(|mailbox| {
             mailbox
                 .special_use
@@ -381,9 +385,7 @@ impl MailboxRole {
                 })
             })
         };
-        Ok(by_use
-            .or_else(by_name)
-            .map(|index| mailboxes[index].clone()))
+        by_use.or_else(by_name).map(|index| &mailboxes[index])
     }
 }
 

@@ -149,6 +149,9 @@ pub struct MailboxSummary {
     /// opened). Its stored mail stays.
     #[serde(default = "synced_by_default")]
     pub synced: bool,
+    /// All unread lists its unread mail (it is switched on, and this folder takes part).
+    #[serde(default)]
+    pub in_all_unread: bool,
 }
 
 fn synced_by_default() -> bool {

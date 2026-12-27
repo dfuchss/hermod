@@ -109,6 +109,7 @@ impl AppState {
             .with_dav_accounts(config.dav)?
             .with_identities(config.identities)
             .with_signatures(config.signatures)
+            .with_smart_inbox(config.smart_inbox)
             .with_rules(config.rules)
             .keeping_config_file(paths.config_file.clone(), preferences);
         if let Some(backend) = crypto.openpgp {

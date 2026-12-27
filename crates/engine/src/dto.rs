@@ -45,6 +45,7 @@ pub(crate) fn mailbox_summary(account: &AccountId, mailbox: StoredMailbox) -> Ma
         message_count: mailbox.message_count,
         unread_count: mailbox.unread_count,
         synced: true,
+        in_all_unread: false,
     }
 }
 

@@ -19,6 +19,7 @@ mod search;
 mod settings;
 mod signature;
 mod transfer;
+mod views;
 
 pub use authentication::{
     DkimOutcome, DkimSignatureResult, DmarcOutcome, DmarcPolicy, DmarcSummary, DomainCheck,
@@ -94,6 +95,7 @@ pub use transfer::{
     RemovalProgress, RemovalStep, SettingsChange, SettingsImport, SettingsImported,
     SettingsPreview, TransferProgress,
 };
+pub use views::{LastFolder, LastScreen, LastView, SmartFolders, SmartInbox};
 
 /// Names of the events the backend sends to the UI.
 pub mod event {

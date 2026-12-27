@@ -121,6 +121,7 @@ mod tests {
             message_count: 10,
             unread_count: unread,
             synced: true,
+            in_all_unread: false,
         }
     }
 
