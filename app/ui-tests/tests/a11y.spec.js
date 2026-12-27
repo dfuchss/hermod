@@ -20,6 +20,8 @@ async function check(page, view) {
 }
 
 test('axe: inbox, reader, settings, contacts, calendar, compose', async ({ app }) => {
+  // Two dozen axe runs of 3 to 5 s each on Windows.
+  test.setTimeout(240_000);
   const page = app.main;
   await waitForInbox(page);
   await check(page, 'inbox');
