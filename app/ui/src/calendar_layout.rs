@@ -216,7 +216,8 @@ pub(crate) fn clock_change(day: i64, offset_at: impl Fn(i64) -> i32) -> Option<C
     // Twelve hours around noon at the least, whatever the zone: the offsets are read from
     // UTC instants a day apart, then the change is found between them.
     let instant = |local: i64| local - offset(local - offset(local));
-    let (mut before, mut after) = (instant(day * DAY), instant((day + 1) * DAY));
+    // A second earlier at the start: where midnight itself is skipped, its instant is the change.
+    let (mut before, mut after) = (instant(day * DAY) - 1, instant((day + 1) * DAY));
     let (old, new) = (offset(before), offset(after));
     if old == new {
         return None;
@@ -630,6 +631,48 @@ mod tests {
         };
         assert_eq!(autumn, Some(twice));
         assert_eq!(clock_change(day(2027, 11, 1), berlin), None);
+    }
+
+    #[test]
+    fn clock_changes_at_midnight_are_found_on_their_day() {
+        // Offsets in hours that change at `hour` UTC of `utc_day`.
+        let zone = |utc_day: i64, hour: i64, old: i32, new: i32| {
+            move |utc: i64| {
+                let changed = utc >= utc_day * DAY + hour * 3_600;
+                (if changed { new } else { old }) * 3_600
+            }
+        };
+        let skipped = ClockChange {
+            start: 0,
+            end: 60,
+            twice: false,
+        };
+        let (cairo, beirut) = (day(2027, 4, 30), day(2027, 3, 28));
+        let santiago = day(2027, 9, 5);
+        for (day, offsets) in [
+            (cairo, zone(cairo - 1, 22, 2, 3)),
+            (beirut, zone(beirut - 1, 22, 2, 3)),
+            (santiago, zone(santiago, 4, -4, -3)),
+        ] {
+            assert_eq!(clock_change(day - 1, offsets), None);
+            assert_eq!(clock_change(day, offsets), Some(skipped));
+            assert_eq!(clock_change(day + 1, offsets), None);
+        }
+        // Back at midnight: the last hour of the day before happens twice.
+        let last_hour = ClockChange {
+            start: 23 * 60,
+            end: 24 * 60,
+            twice: true,
+        };
+        let (cairo, santiago) = (day(2027, 10, 28), day(2027, 4, 3));
+        for (day, offsets) in [
+            (cairo, zone(cairo, 21, 3, 2)),
+            (santiago, zone(santiago + 1, 3, -3, -4)),
+        ] {
+            assert_eq!(clock_change(day - 1, offsets), None);
+            assert_eq!(clock_change(day, offsets), Some(last_hour));
+            assert_eq!(clock_change(day + 1, offsets), None);
+        }
     }
 
     #[test]
